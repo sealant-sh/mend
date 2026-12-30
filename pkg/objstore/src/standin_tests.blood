@@ -1,0 +1,319 @@
+namespace objstore
+
+// A store of the tests' own, in the test's process: plain HTTP or TLS (through `ossl`, with a
+// certificate the test makes), doing for each connection it accepts what a script says, well or
+// badly. It answers with the bytes it is given, never parsing more of a request than its head and
+// its length.
+
+priv enum Act {
+    /// Reads a request, then sends `text`.
+    Answer { text: str }
+    /// Reads a request, then closes without answering.
+    Hangup
+    /// Closes the connection without reading anything more.
+    Close
+    /// Reads a request's head and `n` bytes of its body, then reads nothing for `ms`.
+    StallBody { n: u64, ms: u64 }
+    /// Reads a request, sends the first `n` bytes of `text`, then nothing for `ms`.
+    StallAnswer { text: str, n: u64, ms: u64 }
+    /// Reads a request, then sends `text` a byte every `gap_ms`.
+    Trickle { text: str, gap_ms: u64 }
+    /// For TLS: reads the client's hello and says nothing for `ms`.
+    StallHandshake { ms: u64 }
+    /// Sends `text` at once, reading nothing, then closes.
+    Blurt { text: str }
+}
+
+priv struct Srv {
+    raw: i32
+    tls: Option<ossl.Conn>
+    plain: std.bytes.Bytes
+    until: u64
+}
+
+priv fn ms_now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+priv fn wait_fd(raw: i32, readable: bool, until: u64) -> bool needs { std.sys.Poll, std.sys.Clock } {
+    let now = ms_now()
+    if now >= until { return false }
+    let opened = try std.sys.Poll.open()
+    let .Ok(p) = opened else { return false }
+    let flag: std.sys.InterestFlag = if readable { .Readable } else { .Writable }
+    let reg = try std.sys.Poll.register(mut p, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(flag))
+    let events: Vec<std.sys.PollEvent> = []
+    let n = if reg.is_ok() { (try std.sys.Poll.wait(mut p, mut events, .Some((until - now) * 1_000_000))).ok() ?? 0 } else { 0 }
+    let _ = try std.sys.Poll.close(mut p)
+    n > 0
+}
+
+priv fn raw_recv(raw: i32, mut into: std.bytes.Bytes, until: u64) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    loop {
+        let fd = std.os.from_raw(raw)
+        let r = try std.sys.Net.recv_upto(fd, mut into, 1_048_576)
+        let _ = std.os.into_raw(move fd)
+        match r {
+            .Ok(n) => return n,
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { return 0 }
+                if !wait_fd(raw, true, until) { return 0 }
+            },
+        }
+    }
+}
+
+priv fn raw_send(raw: i32, bytes: [u8], until: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let tx = std.bytes.Bytes.new()
+    tx.push_bytes(bytes)
+    let at: u64 = 0
+    while at < tx.len() {
+        let fd = std.os.from_raw(raw)
+        let n = try std.sys.Net.send_from(fd, tx, at)
+        let _ = std.os.into_raw(move fd)
+        match n {
+            .Ok(k) => at += k,
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { return false }
+                if !wait_fd(raw, false, until) { return false }
+            },
+        }
+    }
+    true
+}
+
+priv fn srv_send(s: Srv, bytes: [u8]) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } {
+    match s.tls {
+        .Some(c) => {
+            if !c.write(bytes) { return false }
+            let out = std.bytes.Bytes.new()
+            c.take(mut out)
+            raw_send(s.raw, out.view_of(), s.until)
+        },
+        .None => raw_send(s.raw, bytes, s.until),
+    }
+}
+
+/// More of the request: false when the client closed or went quiet past the deadline.
+priv fn srv_more(mut s: Srv) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } {
+    let .Some(c) = s.tls else { return raw_recv(s.raw, mut s.plain, s.until) > 0 }
+    loop {
+        match c.read(mut s.plain, 1_048_576) {
+            .Bytes(_) => return true,
+            .More => {
+                let wire = std.bytes.Bytes.new()
+                if raw_recv(s.raw, mut wire, s.until) == 0 { return false }
+                if !c.feed(wire.view_of()) { return false }
+            },
+            _ => return false,
+        }
+    }
+}
+
+priv fn srv_shake(s: Srv, c: ossl.Conn) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } {
+    loop {
+        let st = c.handshake()
+        let out = std.bytes.Bytes.new()
+        c.take(mut out)
+        if out.len() > 0 && !raw_send(s.raw, out.view_of(), s.until) { return false }
+        if st == .Done { return true }
+        if st == .Failed { return false }
+        let wire = std.bytes.Bytes.new()
+        if raw_recv(s.raw, mut wire, s.until) == 0 { return false }
+        if !c.feed(wire.view_of()) { return false }
+    }
+}
+
+priv fn crlf2(b: [u8]) -> Option<u64> {
+    if b.len() < 4 { return .None }
+    for i in 0..b.len() - 3 {
+        if b[i] == '\r' && b[i + 1] == '\n' && b[i + 2] == '\r' && b[i + 3] == '\n' { return .Some(i) }
+    }
+    .None
+}
+
+priv fn length_of(head: str) -> u64 {
+    for l in head.split("\r\n") {
+        let c = l.find(":") ?? continue
+        let k: str = l[0..c].clone()
+        if k.eq_ignore_ascii_case("content-length") {
+            let v: str = l[c + 1..].trim()
+            return std.num.parse_u64(v) ?? 0
+        }
+    }
+    0
+}
+
+/// A request's head, after reading its body unless `body_limit` stops it sooner.
+priv fn srv_request(mut s: Srv, body_limit: u64) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } {
+    let at = loop {
+        if crlf2(s.plain.view_of()) is .Some(a) { break a }
+        if !srv_more(mut s) { return .None }
+    }
+    let head = std.text.from_utf8_slice(s.plain.view_of()[0..at]) ?? ""
+    let want = std.num.min(length_of(head), body_limit)
+    while s.plain.len() < at + 4 + want {
+        if !srv_more(mut s) { return .None }
+    }
+    let used = std.num.min(s.plain.len(), at + 4 + length_of(head))
+    let rest = s.plain.view_of()[used..].to_vec()
+    s.plain = std.bytes.Bytes.new()
+    s.plain.push_bytes(rest.view_of())
+    .Some(head)
+}
+
+priv fn first_line(head: str) -> str { head.split("\r\n").get_cloned(0) ?? "" }
+
+priv fn host_of(head: str) -> str {
+    for l in head.split("\r\n") {
+        if l.starts_with("Host: ") { return l[6..].clone() }
+    }
+    ""
+}
+
+priv fn accept_one(listener: i32, until: u64) -> i32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    loop {
+        let fd = std.os.from_raw(listener)
+        let r = try std.sys.Net.accept_nonblocking(fd)
+        let _ = std.os.into_raw(move fd)
+        match r {
+            .Ok(c) => return std.os.into_raw(move c),
+            .Err(_) => if !wait_fd(listener, true, until) { return -1 },
+        }
+    }
+}
+
+/// Runs `script`, a list of acts for each connection it accepts in turn, for up to `ms`. Says
+/// what it saw: `conns=N`, then a line for each request (`C<i> <request line> host=<Host>`) and
+/// each handshake (`C<i> sni=<name>` or `C<i> handshake failed`).
+priv fn serve(listener: i32, ctx: Option<ossl.Ctx>, script: Vec<Vec<Act>>, ms: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } {
+    let until = ms_now() + ms
+    let log: Vec<str> = []
+    let conns: u64 = 0
+    for acts in script {
+        let raw = accept_one(listener, until)
+        if raw < 0 { break }
+        conns += 1
+        let i = conns
+        let s = Srv { raw, tls: .None, plain: std.bytes.Bytes.new(), until }
+        let ok = true
+        if ctx is .Some(cx) {
+            let c = (try ossl.Conn.server(cx)).ok() ?? return "no server conn"
+            s.tls = .Some(c)
+            let stall = acts.get_cloned(0) ?? Act.Close
+            if stall is .StallHandshake { ms: hold } {
+                let wire = std.bytes.Bytes.new()
+                let _ = raw_recv(raw, mut wire, until)
+                std.sys.Clock.sleep(std.time.millis(hold.to_i64()))
+                ok = false
+                log.push("C$i stalled the handshake")
+            } else if srv_shake(s, c) {
+                log.push("C$i sni=${c.sni()}")
+            } else {
+                ok = false
+                log.push("C$i handshake failed")
+            }
+        }
+        if ok {
+            for act in acts {
+                let go = match act {
+                    .Close => false,
+                    .Hangup => {
+                        if srv_request(mut s, std.u64.MAX) is .Some(h) { log.push("C$i ${first_line(h)} host=${host_of(h)} (hung up)") }
+                        false
+                    },
+                    .Answer { text } => {
+                        match srv_request(mut s, std.u64.MAX) {
+                            .Some(h) => {
+                                log.push("C$i ${first_line(h)} host=${host_of(h)}")
+                                srv_send(s, std.bytes.of_str(text).view_of())
+                            },
+                            .None => false,
+                        }
+                    },
+                    .StallBody { n, ms: hold } => {
+                        if srv_request(mut s, n) is .Some(h) { log.push("C$i ${first_line(h)} (stalled the body)") }
+                        std.sys.Clock.sleep(std.time.millis(hold.to_i64()))
+                        false
+                    },
+                    .StallAnswer { text, n, ms: hold } => {
+                        if srv_request(mut s, std.u64.MAX) is .Some(h) {
+                            log.push("C$i ${first_line(h)} (stalled the answer)")
+                            let b = std.bytes.of_str(text)
+                            let _ = srv_send(s, b.view_of()[0..std.num.min(n, b.len())])
+                        }
+                        std.sys.Clock.sleep(std.time.millis(hold.to_i64()))
+                        false
+                    },
+                    .Trickle { text, gap_ms } => {
+                        if srv_request(mut s, std.u64.MAX) is .Some(h) {
+                            log.push("C$i ${first_line(h)} (trickled)")
+                            let b = std.bytes.of_str(text)
+                            let sent = true
+                            for k in 0..b.len() {
+                                if sent {
+                                    sent = srv_send(s, b.view_of()[k..k + 1])
+                                    std.sys.Clock.sleep(std.time.millis(gap_ms.to_i64()))
+                                }
+                            }
+                        }
+                        false
+                    },
+                    .StallHandshake { .. } => false,
+                    .Blurt { text } => {
+                        let _ = srv_send(s, std.bytes.of_str(text).view_of())
+                        false
+                    },
+                }
+                if !go { break }
+            }
+        }
+        if s.tls is .Some(c) { c.free() }
+        std.sys.Net.close_quiet(std.os.from_raw(raw))
+    }
+    "conns=$conns\n${std.text.join(log, "\n")}"
+}
+
+/// A listener on `ip` (127.0.0.1 when empty), port 0 for any: its socket and port.
+priv fn listen_on(ip: str, port: u16) -> (i32, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let addr = match egress.parse_ip(if ip.is_empty() { "127.0.0.1" } else { ip }) {
+        .Some(.V6(hi, lo)) => std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi, lo }, port),
+        .Some(.V4(a)) => std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: a }, port),
+        .None => std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x7f000001 }, port),
+    }
+    let fd = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    let p = try std.sys.Net.local_port(fd)
+    let nb = try std.sys.Net.set_nonblocking(fd, true)
+    let raw = std.os.into_raw(move fd)
+    if p is .Err(e) {
+        std.sys.Net.close_quiet(std.os.from_raw(raw))
+        fail e.clone()
+    }
+    if nb is .Err(e) {
+        std.sys.Net.close_quiet(std.os.from_raw(raw))
+        fail e.clone()
+    }
+    (raw, p.ok() ?? 0)
+}
+
+priv fn ok_answer(body: str) -> str { "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\n\r\n$body" }
+
+/// A test CA, written to `dir/name.pem`, and its path.
+priv fn ca_file(dir: str, name: str) -> (ossl.Ca, str, str) needs { std.sys.Fs, ossl.Sys } fails { ossl.Error, std.sys.IoError } {
+    let (cert, key) = ossl.make_ca(name)?
+    let ca = ossl.Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key))?
+    let path = "$dir/$name.pem"
+    std.sys.write_text(path, cert)?
+    (ca, path, cert)
+}
+
+/// A server context for a leaf of `ca` naming `host`, valid `days` days.
+priv fn leaf_ctx(ca: ossl.Ca, host: str, days: i32) -> ossl.Ctx needs { ossl.Sys } fails { ossl.Error } {
+    let (c, k) = ca.issue(host, days)?
+    ossl.Ctx.server_pem(std.bytes.of_str(c), std.bytes.of_str(k))?
+}
+
+/// `url` with what the tests change about reaching it.
+priv fn dialed(url: str, ca: str, quiet_ms: u64) -> Url {
+    let u = parse_url(url) ?? Url { tls: false, host: "", port: 0, authority: "", target: "" }
+    u.dial = Dial { ca_file: ca.clone(), quiet_ms }
+    u
+}

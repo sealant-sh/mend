@@ -48,10 +48,30 @@ priv fn node_upgrade(req: http.Request) -> http.Outcome needs { Hub } {
     }
 }
 
+priv fn head_refusal(status: u16, code: str, message: str) -> Option<http.Response> {
+    .Some(http.Response.json(status, api.ErrorBody { error: code.clone(), message: message.clone() }))
+}
+
+/// Whether a put to the disk store may send its body, from its head alone: a token this server
+/// signed that has not expired, and a length within the grant's, said up front. Run on the reactor
+/// before any byte of the body is read, so a stranger can make the server hold no more than a
+/// head. `disk_put` checks the token again once the body is in: it may expire meanwhile.
+pub fn store_head_verdict(req: http.Request, secret: [u8]) -> Option<http.Response> needs { std.sys.Clock, ossl.Sys } {
+    if secret.is_empty() { return head_refusal(503, "no_store", "this server keeps no saves: start it with --store") }
+    if req.header("Transfer-Encoding") is .Some(_) { return head_refusal(411, "length_required", "put the object with a Content-Length, not in chunks") }
+    let .Some(len_text) = req.header("Content-Length") else { return head_refusal(411, "length_required", "put the object with a Content-Length") }
+    let .Some(len) = (try std.num.parse_u64(len_text.trim())).ok() else { return head_refusal(400, "invalid", "a Content-Length that is not a number") }
+    let token = req.param(0) ?? ""
+    let .Some(g) = objstore.check_grant(secret, token, objstore.unix_now()) else { return head_refusal(403, "refused", "this URL does not let that be put") }
+    if len > g.max || len < capture.vault.HEADER { return head_refusal(403, "refused", "this URL does not let that be put") }
+    .None
+}
+
 /// The reactor's side of the API. Health answers here, on the reactor, and touches nothing else.
 /// Every other route runs on a worker, so a slow query never holds up the reactor. Event streams
-/// are pulled from `Hub`, which the feeder fills from the session record.
-pub layer mend.server.Front: http.Exchange needs { Hub, std.sys.Clock, std.sys.Net } {
+/// are pulled from `Hub`, which the feeder fills from the session record. `store_secret` signs the
+/// disk store's tokens, empty when the server keeps no saves.
+pub layer mend.server.Front(store_secret: Vec<u8>): http.Exchange needs { Hub, std.sys.Clock, std.sys.Net, ossl.Sys } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, nodeproto.PATH, NODE_ROUTE_ID, .Discard)?
         for (method, path, id, max) in capture_routes() {
@@ -64,6 +84,14 @@ pub layer mend.server.Front: http.Exchange needs { Hub, std.sys.Clock, std.sys.N
                 .Worker { max_bytes: .Some(api.MAX_BODY_BYTES) }
             }
             b.add_with_plan(method_of(r), r.pattern(), r.id(), plan)?
+        }
+    }
+
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if meta.route_id != STORE_ROUTE { return .Proceed }
+        match store_head_verdict(req, store_secret.view_of()) {
+            .Some(answer) => .Reply(answer),
+            .None => .Proceed,
         }
     }
 

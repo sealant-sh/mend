@@ -24,6 +24,11 @@ pub struct Reach {
     /// for each time the test makes the file.
     pub put_delay_ms: u64 = 0
     pub put_delay_file: str = ""
+    /// MEND_S3_CA_FILE: the CA the store's certificate must chain to, when it has its own. Only
+    /// for the store: the server is reached without it.
+    pub store_ca_file: str = ""
+    /// For measurements (MEND_TEST_STORE_NO_REUSE): a new connection for every put to the store.
+    pub store_reuse: bool = true
 }
 
 priv fn token_of(r: Reach) -> str needs { std.sys.Fs } {
@@ -116,7 +121,7 @@ pub struct Answered {
 }
 
 /// POSTs `body` as JSON to `path` on the server, with the node's token.
-pub fn post_json<T: std.Json, R: std.Json>(reach: Reach, path: str, body: T, ms: u64) -> R needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { Answered } {
+pub fn post_json<T: std.Json, R: std.Json>(reach: Reach, path: str, body: T, ms: u64) -> R needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } fails { Answered } {
     let url = objstore.parse_url("${reach.server}$path") catch { _ => fail Answered { status: 0, why: "the server's URL" } }
     let text = std.json.encode(body)
     let r = objstore.fetch("POST", url, [("Authorization", "Bearer ${token_of(reach)}"), ("Content-Type", "application/json")], std.bytes.of_str(text).view_of(), 1_048_576, ms) catch {
@@ -128,7 +133,7 @@ pub fn post_json<T: std.Json, R: std.Json>(reach: Reach, path: str, body: T, ms:
 }
 
 /// The lease of `session`'s worktree for `workspace`.
-pub fn lease_for(reach: Reach, session: str, workspace: str) -> nodeproto.LeaseGiven needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { Broke } {
+pub fn lease_for(reach: Reach, session: str, workspace: str) -> nodeproto.LeaseGiven needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } fails { Broke } {
     let ask = nodeproto.LeaseAsk { session: session.clone(), workspace: workspace.clone() }
     post_json<nodeproto.LeaseAsk, nodeproto.LeaseGiven>(reach, "/node/lease", ask, 30_000) catch { a => fail broke("the server gave no lease for $workspace: ${a.status} ${a.why}") }
 }
@@ -169,6 +174,9 @@ priv fn object_size(mut c: guesthost.Conn<runtime.Channel>, space: guestproto.Sp
 priv fn put_object(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, mut timing: Timing, space: guestproto.Space, key: capture.format.Key, size: u64, url: str, recipient: [u8]) -> Put needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { guesthost.Error } {
     let full = if url.starts_with("/") { "${reach.server}$url" } else { url.clone() }
     let .Some(u) = (try objstore.parse_url(full)).ok() else { return .Failed { why: "a URL this node cannot reach: $full" } }
+    // A URL of the store's own, not the server's: checked against the store's CA when it has one.
+    if !url.starts_with("/") { u.dial.ca_file = reach.store_ca_file.clone() }
+    u.dial.reuse = reach.store_reuse
     // For tests: an upload that starts late, so its URL has expired, once for each time the test
     // makes the file `MEND_NODE_TEST_PUT_DELAY_FILE` names.
     if reach.put_delay_ms > 0 && !reach.put_delay_file.is_empty() && (std.sys.Fs.exists(reach.put_delay_file) ?? false) {
@@ -545,7 +553,7 @@ pub const STALL_MS: u64 = 120_000
 
 /// Keeps a lane on each kind of each leased workspace, tells the server what stops came to, and
 /// says when a stop's save has stalled. Runs until `stop` closes.
-pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<LaneMsg>>, up: std.sync.Channel<LaneUp>, stop: std.sync.Channel<u8>) needs { runtime.Runtime, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<LaneMsg>>, up: std.sync.Channel<LaneUp>, stop: std.sync.Channel<u8>) needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     // Which (workspace, bulk) each lane ships, "" when free.
     let given: Vec<(str, bool)> = []
     for _ in 0..lanes.len() { given.push(("", false)) }

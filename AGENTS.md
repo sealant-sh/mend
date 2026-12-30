@@ -31,7 +31,8 @@ rules describe `main` and do not apply here.
   stated bounds, asking what earlier checks found through its `Facts` service. `pkg/capture/vault`: sealed objects (to a project's X25519 key, AES-256-GCM in
   segments) and project keys sealed under the server's master key, through `pkg/ossl`.
 - `pkg/objstore`: the server's store, a directory or S3, written only through presigned URLs
-  (SigV4, or the server's own tokens), and a small HTTP client for it.
+  (SigV4, or the server's own tokens), and a small HTTP client for it: TLS through `pkg/ossl`,
+  names resolved with a deadline, kept connections (`docs/blood-store-tls.md`).
 - `pkg/capture/format`: the one capture format (chunks, packs, directory objects, manifests),
   pure, with decoders that take hostile bytes, and the `Store` service. `pkg/capture/disk`: reading
   a directory into it and writing one back, with `openat`-style calls in its own C, a store on

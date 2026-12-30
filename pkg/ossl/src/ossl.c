@@ -10,12 +10,19 @@
  * Every connection runs over memory BIOs: OpenSSL never touches a socket, never blocks and never
  * reads a file or openssl.cnf. The caller moves ciphertext in and out. Handles are pointers
  * passed as uint64_t, 0 meaning failure. Nothing here logs.
+ *
+ * For the object store's client (pkg/objstore) it also keeps client contexts by their roots, so a
+ * machine's bundle is parsed once, and idle connections between requests: the one place here that
+ * holds sockets, which it only polls and closes.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
+#include <poll.h>
+#include <pthread.h>
+#include <unistd.h>
 #include <arpa/inet.h>
 
 #include <openssl/bio.h>
@@ -44,6 +51,7 @@ typedef struct {
     BIO *wbio; /* ciphertext for the peer, read by the caller */
     int server;
     int failed;
+    unsigned long err; /* the first OpenSSL error of the step that failed, 0 if none */
 } eo_conn;
 
 static int inited = 0;
@@ -464,6 +472,7 @@ int32_t eo_conn_handshake(uint64_t h) {
     int e = SSL_get_error(c->ssl, r);
     if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) return 0;
     c->failed = 1;
+    c->err = ERR_peek_error();
     ERR_clear_error();
     return -1;
 }
@@ -479,6 +488,7 @@ int64_t eo_conn_read(uint64_t h, uint8_t *out, size_t cap) {
     if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) return -1;
     if (e == SSL_ERROR_ZERO_RETURN) return -2;
     c->failed = 1;
+    c->err = ERR_peek_error();
     ERR_clear_error();
     return -3;
 }
@@ -491,6 +501,7 @@ int64_t eo_conn_write(uint64_t h, const uint8_t *buf, size_t n) {
     size_t done = 0;
     if (SSL_write_ex(c->ssl, buf, n, &done) == 1) return (int64_t)done;
     c->failed = 1;
+    c->err = ERR_peek_error();
     ERR_clear_error();
     return -3;
 }
@@ -589,4 +600,224 @@ int64_t eo_issue(uint64_t h, const uint8_t *host, size_t n, int32_t days, uint8_
     EVP_PKEY_free(key);
     ERR_clear_error();
     return r;
+}
+
+/* ---- The object store's client: roots loaded once, why a handshake failed, kept connections. */
+
+/* What a failed handshake or read was, in words a caller can act on:
+ * 1 the peer speaks no TLS version this client allows (TLS 1.2 or newer),
+ * 2 the peer does not speak TLS at all,
+ * 3 the certificate did not verify (see eo_conn_verify),
+ * 4 the peer closed or the stream ended in the middle,
+ * 0 anything else. */
+int32_t eo_conn_failure(uint64_t h, uint8_t *out, size_t cap, int64_t *len) {
+    eo_conn *c = (eo_conn *)(uintptr_t)h;
+    *len = 0;
+    if (c == NULL) return 0;
+    unsigned long e = c->err;
+    const char *why = e == 0 ? "" : ERR_reason_error_string(e);
+    if (why == NULL) why = "";
+    size_t n = strlen(why);
+    if (n > cap) n = cap;
+    memcpy(out, why, n);
+    *len = (int64_t)n;
+    if (e == 0) return 0;
+    if (ERR_GET_LIB(e) != ERR_LIB_SSL) return 0;
+    switch (ERR_GET_REASON(e)) {
+    case SSL_R_UNSUPPORTED_PROTOCOL:
+    case SSL_R_TLSV1_ALERT_PROTOCOL_VERSION:
+    case SSL_R_NO_PROTOCOLS_AVAILABLE:
+    case SSL_R_VERSION_TOO_LOW:
+        return 1;
+    case SSL_R_WRONG_VERSION_NUMBER:
+    case SSL_R_PACKET_LENGTH_TOO_LONG:
+    case SSL_R_HTTP_REQUEST:
+    case SSL_R_RECORD_LENGTH_MISMATCH:
+        return 2;
+    case SSL_R_CERTIFICATE_VERIFY_FAILED:
+        return 3;
+    case SSL_R_UNEXPECTED_EOF_WHILE_READING:
+        return 4;
+    default:
+        return 0;
+    }
+}
+
+static pthread_mutex_t store_lock = PTHREAD_MUTEX_INITIALIZER;
+
+#define CTX_CACHE 8
+static struct {
+    unsigned char digest[32];
+    SSL_CTX *ctx;
+    int64_t count;
+    uint64_t used;
+} ctx_cache[CTX_CACHE];
+static uint64_t ctx_clock = 0;
+
+/* A client context for the roots whose SHA-256 is `digest` (32 bytes), made from `roots` the first
+ * time and kept: loading a machine's bundle parses a few hundred certificates. Returns it with a
+ * reference of the caller's own, freed with eo_ctx_free, so a context evicted meanwhile stays
+ * alive while the caller uses it. */
+uint64_t eo_client_ctx_cached(const uint8_t *digest, size_t dlen, const uint8_t *roots, size_t n, int64_t *count) {
+    *count = 0;
+    if (dlen != 32) return 0;
+    pthread_mutex_lock(&store_lock);
+    for (int i = 0; i < CTX_CACHE; i++) {
+        if (ctx_cache[i].ctx != NULL && memcmp(ctx_cache[i].digest, digest, 32) == 0) {
+            SSL_CTX *ctx = ctx_cache[i].ctx;
+            SSL_CTX_up_ref(ctx);
+            ctx_cache[i].used = ++ctx_clock;
+            *count = ctx_cache[i].count;
+            pthread_mutex_unlock(&store_lock);
+            return (uint64_t)(uintptr_t)ctx;
+        }
+    }
+    pthread_mutex_unlock(&store_lock);
+    int64_t loaded = 0;
+    uint64_t made = eo_client_ctx(roots, n, &loaded);
+    if (made == 0) return 0;
+    SSL_CTX *ctx = (SSL_CTX *)(uintptr_t)made;
+    pthread_mutex_lock(&store_lock);
+    int slot = 0;
+    for (int i = 0; i < CTX_CACHE; i++) {
+        if (ctx_cache[i].ctx == NULL) {
+            slot = i;
+            break;
+        }
+        if (ctx_cache[i].used < ctx_cache[slot].used) slot = i;
+    }
+    if (ctx_cache[slot].ctx != NULL) SSL_CTX_free(ctx_cache[slot].ctx);
+    memcpy(ctx_cache[slot].digest, digest, 32);
+    ctx_cache[slot].ctx = ctx;
+    ctx_cache[slot].count = loaded;
+    ctx_cache[slot].used = ++ctx_clock;
+    SSL_CTX_up_ref(ctx);
+    pthread_mutex_unlock(&store_lock);
+    *count = loaded;
+    return made;
+}
+
+/* Idle connections to the store, kept for the next request to the same place. A key names the
+ * place and how it was checked (scheme, host, port, the roots' digest); a connection is only ever
+ * handed back for its own key. The pool owns what it holds: it closes the socket and frees the TLS
+ * state of what it drops. */
+#define POOL_MAX 32
+#define POOL_PER_KEY 4
+#define POOL_KEY 320
+static struct {
+    char key[POOL_KEY];
+    size_t klen;
+    int fd;
+    eo_conn *conn;
+    uint64_t at_ms;
+} pool[POOL_MAX];
+static int pool_used = 0;
+
+static uint64_t mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static void pool_drop(int i) {
+    if (pool[i].fd >= 0) close(pool[i].fd);
+    conn_free(pool[i].conn);
+    pool[i] = pool[pool_used - 1];
+    pool_used--;
+}
+
+/* Whether an idle socket is still open and quiet: a peer that closed it, reset it or sent
+ * anything unasked makes it readable, and such a connection is not used again. */
+static int quiet(int fd) {
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    int r = poll(&p, 1, 0);
+    return r == 0;
+}
+
+/* Keeps `fd` (and its TLS connection, 0 for plain HTTP) under `key`. Returns 1 when kept; 0 when
+ * refused, and then the caller still owns both. A connection with bytes waiting, unread or unsent,
+ * is refused: it is not at a request's boundary. */
+int32_t eo_pool_give(const uint8_t *key, size_t klen, int32_t fd, uint64_t ch) {
+    eo_conn *c = (eo_conn *)(uintptr_t)ch;
+    if (klen == 0 || klen >= POOL_KEY || fd < 0) return 0;
+    if (c != NULL && (c->failed || c->server || SSL_pending(c->ssl) > 0 || BIO_ctrl_pending(c->rbio) > 0 ||
+                      BIO_ctrl_pending(c->wbio) > 0))
+        return 0;
+    if (!quiet(fd)) return 0;
+    pthread_mutex_lock(&store_lock);
+    int same = 0, oldest = -1;
+    for (int i = 0; i < pool_used; i++) {
+        if (pool[i].klen == klen && memcmp(pool[i].key, key, klen) == 0) {
+            same++;
+            if (oldest < 0 || pool[i].at_ms < pool[oldest].at_ms) oldest = i;
+        }
+    }
+    if (same >= POOL_PER_KEY && oldest >= 0) {
+        pool_drop(oldest);
+    } else if (pool_used == POOL_MAX) {
+        int o = 0;
+        for (int i = 1; i < pool_used; i++)
+            if (pool[i].at_ms < pool[o].at_ms) o = i;
+        pool_drop(o);
+    }
+    int i = pool_used++;
+    memcpy(pool[i].key, key, klen);
+    pool[i].klen = klen;
+    pool[i].fd = fd;
+    pool[i].conn = c;
+    pool[i].at_ms = mono_ms();
+    pthread_mutex_unlock(&store_lock);
+    return 1;
+}
+
+/* The most recently kept connection under `key` idle at most `idle_ms`, still open and quiet: its
+ * socket, with its TLS connection in *conn (0 for plain HTTP). -1 when there is none. Connections
+ * idle longer, or closed meanwhile, are dropped on the way. */
+int32_t eo_pool_take(const uint8_t *key, size_t klen, int64_t idle_ms, uint64_t *conn) {
+    *conn = 0;
+    if (klen == 0 || klen >= POOL_KEY) return -1;
+    uint64_t now = mono_ms();
+    pthread_mutex_lock(&store_lock);
+    int fd = -1;
+    for (;;) {
+        int best = -1;
+        for (int i = 0; i < pool_used; i++) {
+            if (now - pool[i].at_ms > (uint64_t)idle_ms) {
+                pool_drop(i);
+                i--;
+                continue;
+            }
+            if (pool[i].klen == klen && memcmp(pool[i].key, key, klen) == 0 &&
+                (best < 0 || pool[i].at_ms > pool[best].at_ms))
+                best = i;
+        }
+        if (best < 0) break;
+        if (!quiet(pool[best].fd)) {
+            pool_drop(best);
+            continue;
+        }
+        fd = pool[best].fd;
+        *conn = (uint64_t)(uintptr_t)pool[best].conn;
+        pool[best].fd = -1;
+        pool[best].conn = NULL;
+        pool_drop(best);
+        break;
+    }
+    pthread_mutex_unlock(&store_lock);
+    return fd;
+}
+
+/* Idle connections kept, in all. */
+int64_t eo_pool_count(void) {
+    pthread_mutex_lock(&store_lock);
+    int64_t n = pool_used;
+    pthread_mutex_unlock(&store_lock);
+    return n;
+}
+
+/* Closes every kept connection. */
+void eo_pool_clear(void) {
+    pthread_mutex_lock(&store_lock);
+    while (pool_used > 0) pool_drop(pool_used - 1);
+    pthread_mutex_unlock(&store_lock);
 }

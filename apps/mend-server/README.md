@@ -22,14 +22,33 @@ was made by a newer Mend, and is refused.
 ## Saves
 
 With `--store`, the server keeps workspaces' saves (`docs/blood-capture-step3.md`): in `DIR`, or in
-the S3 bucket `MEND_S3_ENDPOINT` (`http://ADDR:PORT`: only plain HTTP yet, so only a store on this
-machine or a private network you trust; TLS to the store is needed before any other; the store must
-refuse a put with `If-None-Match: *` to a taken name, as AWS S3 and MinIO do),
-`MEND_S3_BUCKET`, `MEND_S3_REGION`, `MEND_S3_ACCESS_KEY_ID` and `MEND_S3_SECRET_ACCESS_KEY_FILE`
-name. Objects are sealed by the node to each project's key; each project's private key is sealed
+the S3 bucket `MEND_S3_ENDPOINT`, `MEND_S3_BUCKET`, `MEND_S3_REGION`, `MEND_S3_ACCESS_KEY_ID` and
+`MEND_S3_SECRET_ACCESS_KEY_FILE` name. The store must refuse a put with `If-None-Match: *` to a
+taken name, as AWS S3 does.
+
+- `MEND_S3_ENDPOINT` is `https://HOST[:PORT]`, such as `https://s3.eu-central-1.amazonaws.com`.
+  The server and every node speak TLS 1.2 or newer to it (`pkg/objstore`, through OpenSSL), check
+  its certificate against the machine's roots and its host name, and send the name in SNI.
+  Checking cannot be turned off. Plain `http://` is taken only for this machine or a private
+  network (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7, loopback), and a name is checked
+  once it is resolved.
+- `MEND_S3_CA_FILE` names a PEM file of the CA a store with its own CA signs with. The store's
+  certificate must then chain to it, and the machine's roots are not used. Give the node the same
+  variable. A file that cannot be read stops the start.
+- `MEND_S3_STYLE` is `path` (the default: `https://HOST/BUCKET/KEY`) or `virtual`
+  (`https://BUCKET.HOST/KEY`). AWS takes both, for now, and recommends `virtual`.
+
+On start the server asks the bucket for an object that is not there. A certificate that does not
+verify, plain HTTP to a public address, or a redirect (a wrong region or style) stops the start,
+saying which setting to change. A store that does not answer yet is said, and the server starts. Objects are sealed by the node to each project's key; each project's private key is sealed
 under the master key in `--store-key-file`, made 0600 on first start, which the server says as it
 makes it. Lose that file and no save can be read again: back it up with the database, apart from the
 store. Without `--store`, sessions run and nothing is saved off their machines.
+
+`PUT /store/{token}` is the disk store's door. A put is judged on its head, before any byte of its
+body is read: its token must be this server's and unexpired, it must say a `Content-Length`
+within the token's grant, and it must not come in chunks. Anyone else gets 403 or 411 at once,
+so a stranger can make the server hold a head (64 KiB at most) and no body.
 
 A node, under its token, takes a worktree's lease (`POST /node/lease`), asks which objects the store
 lacks and gets a presigned URL for each (`/node/plan`), and registers a capture (`/node/register`):

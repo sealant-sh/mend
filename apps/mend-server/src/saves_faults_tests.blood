@@ -27,7 +27,7 @@ priv fn bg_server_env(s: Saving) -> Bg needs { std.sys.Process, std.sys.Fs, std.
         let env: Vec<str> = s.server_env.clone()
         if s.store == "s3" {
             argv.push("s3")
-            for (from, to) in [("MEND_TEST_S3_ENDPOINT", "MEND_S3_ENDPOINT"), ("MEND_TEST_S3_BUCKET", "MEND_S3_BUCKET"), ("MEND_TEST_S3_REGION", "MEND_S3_REGION"), ("MEND_TEST_S3_ACCESS_KEY", "MEND_S3_ACCESS_KEY_ID"), ("MEND_TEST_S3_SECRET_KEY", "MEND_S3_SECRET_ACCESS_KEY")] {
+            for (from, to) in [("MEND_TEST_S3_ENDPOINT", "MEND_S3_ENDPOINT"), ("MEND_TEST_S3_BUCKET", "MEND_S3_BUCKET"), ("MEND_TEST_S3_REGION", "MEND_S3_REGION"), ("MEND_TEST_S3_ACCESS_KEY", "MEND_S3_ACCESS_KEY_ID"), ("MEND_TEST_S3_SECRET_KEY", "MEND_S3_SECRET_ACCESS_KEY"), ("MEND_TEST_S3_CA_FILE", "MEND_S3_CA_FILE"), ("MEND_TEST_S3_STYLE", "MEND_S3_STYLE"), ("MEND_TEST_STORE_NO_REUSE", "MEND_TEST_STORE_NO_REUSE")] {
                 env.push("$to=${std.sys.Env.var(from) ?? ""}")
             }
         } else {

@@ -1,0 +1,182 @@
+namespace objstore
+
+// Where a request goes, and how the far end is checked. A URL is `http://` or `https://`, then a
+// host name, an IPv4 address or an IPv6 one in brackets, an optional port, and a path. Plain
+// HTTP is only ever spoken to this machine or a private network: `connect` refuses it to any
+// other address, after the name is resolved. HTTPS checks the certificate against the machine's
+// roots, or against the CA file `Dial.ca_file` names, and the host name, and cannot be turned
+// off.
+
+/// How a request reaches its host. The defaults are the machine's own files.
+@derive(Eq, Show)
+pub struct Dial {
+    /// A PEM file of the CAs the far end's certificate must chain to, in place of the machine's
+    /// roots: a store with a CA of its own. Empty: the machine's roots.
+    pub ca_file: str = ""
+    /// The machine's roots. Empty: the first bundle of `machine_roots`  that is there.
+    pub roots_file: str = ""
+    pub hosts_file: str = "/etc/hosts"
+    pub resolv_file: str = "/etc/resolv.conf"
+    /// The port the name servers of `resolv_file` answer on: 53, but for tests.
+    pub dns_port: u16 = 53
+    /// Whether a connection may be kept for the next request to the same place, and one kept used.
+    pub reuse: bool = true
+    /// The longest the far end may go without taking or sending a byte, once connected.
+    pub quiet_ms: u64 = 30_000
+    /// The longest one address is given to accept the connection before the next is tried.
+    pub connect_ms: u64 = 3_000
+}
+
+/// Where the machine's roots are kept: Debian, Ubuntu and NixOS, Fedora and RHEL, Alpine,
+/// openSUSE.
+pub fn machine_roots() -> Vec<str> {
+    ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem", "/etc/ssl/ca-bundle.pem"]
+}
+
+@derive(Eq, Show)
+pub struct Url {
+    /// `https://`.
+    pub tls: bool
+    /// A host name in lower case, or an address literal (an IPv6 one without its brackets).
+    pub host: str
+    pub port: u16
+    /// The host and port as written, for the Host header and a signature.
+    pub authority: str
+    /// The path and query, starting with `/`.
+    pub target: str
+    pub dial: Dial = Dial {}
+}
+
+@derive(Copy, Eq, Show)
+pub struct BadUrl {}
+
+/// Whether `s` is a host name: labels of letters, digits and hyphens, none at either end of a
+/// label, at most 63 bytes each and 253 in all.
+pub fn is_host_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 253 { return false }
+    for label in s.split(".") {
+        if label.is_empty() || label.len() > 63 { return false }
+        if label.byte(0) == '-' || label.byte(label.len() - 1) == '-' { return false }
+        for i in 0..label.len() {
+            let b = label.byte(i)
+            let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+            if !ok { return false }
+        }
+    }
+    true
+}
+
+priv fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    out.to_str() ?? ""
+}
+
+/// `http[s]://HOST[:PORT]/...`, HOST a name, an IPv4 address or `[IPv6]`. No user, no fragment.
+pub fn parse_url(url: str) -> Url fails { BadUrl } {
+    let tls = url.starts_with("https://")
+    if !tls && !url.starts_with("http://") { fail BadUrl {} }
+    let rest: str = if tls { url[8..].clone() } else { url[7..].clone() }
+    let slash = rest.find("/") ?? rest.len()
+    let authority: str = rest[0..slash].clone()
+    let target: str = if slash < rest.len() { rest[slash..].clone() } else { "/" }
+    if authority.is_empty() || authority.contains("@") { fail BadUrl {} }
+    let host: str = ""
+    let port_text: str = ""
+    if authority.starts_with("[") {
+        let close = authority.find("]") ?? fail BadUrl {}
+        host = authority[1..close].clone()
+        if egress.parse_v6(host) is .None { fail BadUrl {} }
+        let after: str = authority[close + 1..].clone()
+        if !after.is_empty() {
+            if !after.starts_with(":") { fail BadUrl {} }
+            port_text = after[1..].clone()
+            if port_text.is_empty() { fail BadUrl {} }
+        }
+    } else {
+        let colon = authority.find(":") ?? authority.len()
+        host = lower(authority[0..colon].clone())
+        if colon < authority.len() {
+            port_text = authority[colon + 1..].clone()
+            if port_text.is_empty() { fail BadUrl {} }
+        }
+        let literal = egress.parse_ip(host)
+        if literal is .Some(ip) {
+            if ip is .V6(_, _) { fail BadUrl {} }
+        } else if !is_host_name(host) {
+            fail BadUrl {}
+        }
+    }
+    let port: u64 = if port_text.is_empty() { if tls { 443 } else { 80 } } else {
+        for i in 0..port_text.len() {
+            if port_text.byte(i) < '0' || port_text.byte(i) > '9' { fail BadUrl {} }
+        }
+        std.num.parse_u64(port_text) catch { _ => fail BadUrl {} }
+    }
+    if port == 0 || port > 65_535 { fail BadUrl {} }
+    for i in 0..target.len() {
+        let b = target.byte(i)
+        if b <= 0x20 || b >= 0x7f || b == '#' { fail BadUrl {} }
+    }
+    Url { tls, host, port: port.to_u16(), authority, target }
+}
+
+/// `scheme://authority`, as the URL was written.
+pub fn Url.origin(u: Url) -> str { "${if u.tls { "https" } else { "http" }}://${u.authority}" }
+
+/// Whether plain HTTP may go to `ip`: this machine, or a private network.
+pub fn plain_ok(ip: egress.Ip) -> bool {
+    match egress.classify(ip) {
+        .Some(b) => b is .Loopback || b is .Private || b is .CarrierGradeNat,
+        .None => false,
+    }
+}
+
+/// Why a URL may not be used, before anything is resolved: "" when it may. A plain HTTP URL to a
+/// public address literal never may; one to a name is checked once the name is resolved.
+pub fn url_problem(u: Url) -> str {
+    if u.tls { return "" }
+    if egress.parse_ip(u.host) is .Some(ip) {
+        if !plain_ok(ip) { return "http://${u.authority} is not on this machine or a private network: use https://" }
+    }
+    ""
+}
+
+/// Why `MEND_S3_CA_FILE`, naming `path`, cannot be used; "" when it can. Read at start, so a file
+/// that cannot be read stops the start rather than letting the machine's roots stand in for it.
+pub fn ca_file_problem(path: str) -> str needs { std.sys.Fs, ossl.Sys } {
+    if path.is_empty() { return "" }
+    let .Ok(pem) = try std.sys.Fs.read(path) else { return "MEND_S3_CA_FILE names $path, which cannot be read" }
+    let .Ok((ctx, n)) = try ossl.Ctx.client(pem.view_of()) else { return "MEND_S3_CA_FILE names $path, which holds no certificate" }
+    ctx.free()
+    if n == 0 { return "MEND_S3_CA_FILE names $path, which holds no certificate" }
+    ""
+}
+
+test "URLs: https by name, literals, ports, and what is refused" {
+    let a = parse_url("https://s3.eu-central-1.amazonaws.com/b/k?x=1") ?? Url { tls: false, host: "", port: 0, authority: "", target: "" }
+    assert a.tls && a.host == "s3.eu-central-1.amazonaws.com" && a.port == 443 && a.authority == "s3.eu-central-1.amazonaws.com" && a.target == "/b/k?x=1"
+    let b = parse_url("http://127.0.0.1:9000") ?? a.clone()
+    assert !b.tls && b.host == "127.0.0.1" && b.port == 9000 && b.target == "/" && b.authority == "127.0.0.1:9000"
+    let c = parse_url("https://[::1]:8443/x") ?? a.clone()
+    assert c.host == "::1" && c.port == 8443 && c.authority == "[::1]:8443"
+    let d = parse_url("https://Store.Example.COM:443/") ?? a.clone()
+    assert d.host == "store.example.com" && d.authority == "Store.Example.COM:443"
+    for bad in ["ftp://x/", "https://", "https://u@h/", "https://h:/", "https://h:0/", "https://h:65536/", "https://h:12a/", "https://-h/", "https://h_/", "https://[::1/", "https://[zz]/", "https://::1/", "https://h/a b", "https://h/#f", "https://a..b/"] {
+        assert (try parse_url(bad)).is_err()
+    }
+}
+
+test "plain HTTP only to this machine or a private network" {
+    for ok in ["http://127.0.0.1:1/", "http://10.1.2.3/", "http://192.168.1.1/", "http://172.20.0.1/", "http://100.64.0.1/", "http://[::1]/", "http://[fd00::1]/", "https://8.8.8.8/", "http://minio.internal:9000/"] {
+        let u = parse_url(ok) ?? return
+        assert url_problem(u) == ""
+    }
+    for bad in ["http://8.8.8.8/", "http://[2606:4700::1111]/", "http://169.254.169.254/"] {
+        let u = parse_url(bad) ?? return
+        assert url_problem(u).contains("use https://")
+    }
+}

@@ -215,3 +215,58 @@ test "measured over a far store: an edit with 5, 100 and 500 packs on its chain,
         assert report(failures)
     }
 }
+
+// MEND_MEASURE_COUNT_FILE and MEND_MEASURE_NODE_MODULES as above; the store over plain HTTP or TLS
+// as MEND_TEST_S3_ENDPOINT says, with connections kept or not as MEND_TEST_STORE_NO_REUSE says.
+@tag("measure")
+@timeout(ms: 3_600_000)
+test "measured over a far store, by connection: five edits, a first save of a node_modules, and the edit after it" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "measured over a far store, by connection"
+        let failures: Vec<str> = []
+        let count_file = std.sys.Env.var("MEND_MEASURE_COUNT_FILE") ?? ""
+        let .Some((s, srv, node)) = saving(name, [], [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let ran = try {
+            check(mut failures, !count_file.is_empty(), "MEND_MEASURE_COUNT_FILE names the proxy's count")
+            check(mut failures, turn(s, "start", mut failures)? == "completed", "the first turn completed")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 300_000), "every chain registered")
+            sleep_ms(5_000)
+            let how = "${std.sys.Env.var("MEND_TEST_S3_ENDPOINT") ?? "?"}${if (std.sys.Env.var("MEND_TEST_STORE_NO_REUSE") ?? "").is_empty() { "" } else { ", no kept connections" }}"
+            let ms: Vec<u64> = []
+            let conns: Vec<u64> = []
+            for i in 0u64..5 {
+                let (m, c) = timed_edit(s, "m$i/f.txt", count_file)?
+                ms.push(m)
+                conns.push(c)
+                sleep_ms(5_000)
+            }
+            std.sys.Stdio.eprintln("measure ($how): one edit to registered, ms ${std.text.show(ms)}, connections to the store ${std.text.show(conns)}")
+            let bulk = bulk_chain(s.port, s.r.key, s.sid)
+            let bn = chain_place(s.port, s.r.key, s.sid, bulk)
+            let ws = "s-${s.sid.replace("-", "")}"
+            let cname = sh_run("docker ps --format '{{.Names}}' | grep -- '$ws' | head -1")?.stdout.trim()
+            let c0 = requests(count_file)
+            let t1 = now_ns()
+            for item in (std.sys.Env.var("MEND_MEASURE_NODE_MODULES") ?? "").split(",") {
+                let kv = item.split("=")
+                if kv.len() != 2 { continue }
+                let _ = sh_run("set -e; docker exec '$cname' mkdir -p /workspace/repo/apps/${kv[1]}; tar -C '${kv[0]}/..' -cf - node_modules | docker exec -i '$cname' tar -xf - -C /workspace/repo/apps/${kv[1]}; docker exec '$cname' chown -R agent: /workspace/repo/apps")?
+            }
+            let shape = in_workspace(s.r, s.sid, "root", "cd /workspace/repo/apps && du -sm . | cut -f1 && find . -type f | wc -l")?.stdout.trim().lines()
+            let waited = until_past(s.port, s.r.key, s.sid, bulk, bn, 1_800_000)
+            let took = (now_ns() - t1) / 1_000_000
+            std.sys.Stdio.eprintln("measure ($how): a first save of node_modules, ${shape.get_cloned(0) ?? "?"} MB in ${shape.get_cloned(1) ?? "?"} files, to registered: ${if waited == 0 { "not in time" } else { "$took ms" }} (30 s of it the build chain's quiet time), ${requests(count_file) - c0} connections to the store")
+            sleep_ms(5_000)
+            let (m2, c2) = timed_edit(s, "after/f.txt", count_file)?
+            std.sys.Stdio.eprintln("measure ($how): the edit after it: $m2 ms to registered, $c2 connections to the store")
+            let shipped = sh_run("grep 'shipped' '${s.node_log}' | tail -3")?
+            std.sys.Stdio.eprintln("measure ($how): the node's ships:\n${shipped.stdout}")
+        }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}

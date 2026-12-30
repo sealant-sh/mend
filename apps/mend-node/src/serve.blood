@@ -605,7 +605,11 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str) -> u8 needs { runti
         server: "http://${addr_text(srv.addr)}:${srv.port}", token_file: token_file.clone(),
         put_delay_ms: std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_PUT_DELAY_MS") ?? "") ?? 0,
         put_delay_file: std.sys.Env.var("MEND_NODE_TEST_PUT_DELAY_FILE") ?? "",
+        store_ca_file: std.sys.Env.var("MEND_S3_CA_FILE") ?? "",
+        store_reuse: (std.sys.Env.var("MEND_TEST_STORE_NO_REUSE") ?? "").is_empty(),
     }
+    let ca_problem = objstore.ca_file_problem(cfg.reach.store_ca_file)
+    if !ca_problem.is_empty() { fail broke(ca_problem) }
     if !(std.sys.Fs.exists(cfg.login) ?? false) { fail broke("no Codex login file at ${cfg.login}") }
     std.sys.Fs.make_dir_all(std.path.join(cfg.ctx.root, "sessions")) catch { e => fail io("make", e) }
     let lock_fd = std.sys.Fs.open(std.path.join(cfg.ctx.root, "serve.lock"), std.sys.OpenHow.ReadWriteCreate) catch { e => fail io("open", e) }

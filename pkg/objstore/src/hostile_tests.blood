@@ -1,0 +1,303 @@
+namespace objstore
+
+// A store that means harm, or is broken: it closes kept connections, stops half way through a put
+// or an answer, answers a byte at a time, sends heads and bodies past their bounds, redirects. And
+// names: a hosts file, an address that does not answer, IPv6, and name servers of the tests' own.
+
+priv fn shown(r: Result<Response, HttpError>) -> str {
+    match r {
+        .Ok(x) => "${x.status} ${std.text.from_utf8(x.body) ?? "?"}",
+        .Err(e) => std.text.show(e),
+    }
+}
+
+priv fn get(u: str, quiet: u64, max: u64, ms: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
+    shown(try fetch("GET", dialed(u, "", quiet), [], [], max, ms))
+}
+
+test "a kept connection the store closed is not used, and a request lost on one is sent again only when repeating it is harmless" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let (l, port) = listen_on("", 0)?
+        let script: Vec<Vec<Act>> = [
+            [Act.Answer { text: ok_answer("a") }, Act.Close],
+            [Act.Answer { text: ok_answer("b") }, Act.Hangup],
+            [Act.Answer { text: ok_answer("c") }, Act.Hangup],
+            [Act.Answer { text: ok_answer("d") }],
+        ]
+        let got: Vec<str> = []
+        let log = ""
+        let base = "http://127.0.0.1:$port"
+        scope {
+            let t = fork { serve(l, .None, script, 20_000) }
+            got.push(get("$base/1", 5_000, 100, 10_000))
+            // The store closed the first connection: a new one, whether the close is seen before
+            // the request goes out or after, when the GET goes again.
+            got.push(get("$base/2", 5_000, 100, 10_000))
+            // The store takes this one on the kept connection and hangs up: a GET goes again.
+            got.push(get("$base/3", 5_000, 100, 10_000))
+            // A POST lost the same way is never sent twice.
+            got.push(shown(try fetch("POST", dialed("$base/4", "", 5_000), [], std.bytes.of_str("x").view_of(), 100, 10_000)))
+            // Nor is a request the store did not finish with: a new connection for the next.
+            got.push(get("$base/5", 5_000, 100, 10_000))
+            log = std.tasks.Task.join_ok(move t)
+        }
+        std.sys.Net.close_quiet(std.os.from_raw(l))
+        std.sys.Stdio.eprintln(log)
+        assert got[0] == "200 a"
+        assert got[1] == "200 b"
+        assert got[2] == "200 c"
+        assert got[3].starts_with("HttpError.Broken")
+        assert got[4] == "200 d"
+        assert log.starts_with("conns=4\n")
+        assert log.contains("C2 GET /3 HTTP/1.1 host=127.0.0.1:$port (hung up)")
+        assert log.contains("C3 GET /3 HTTP/1.1")
+        assert log.contains("C3 POST /4 HTTP/1.1 host=127.0.0.1:$port (hung up)")
+        assert !log.contains("C4 POST")
+    }
+}
+
+priv fn stalled_put(base: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
+    let opened = try Exchange.open("PUT", dialed("$base/p", "", 1_500), [], 64 * 1_048_576, true, 30_000)
+    let x = match move opened {
+        .Ok(x) => x,
+        .Err(e) => return std.text.show(e),
+    }
+    let chunk = Vec.filled(1_048_576, 7u8)
+    for _ in 0u64..64 {
+        let w = try x.write(chunk.view_of())
+        if w is .Err(e) {
+            x.abort()
+            return std.text.show(e)
+        }
+    }
+    shown(try x.finish(100))
+}
+
+test "a store that stops half way through a put or an answer, or answers slowly, is given up on in time" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let (l, port) = listen_on("", 0)?
+        let body = "0123456789012345678901234567890123456789"
+        let script: Vec<Vec<Act>> = [
+            [Act.StallBody { n: 1_000, ms: 1_800 }],
+            [Act.StallAnswer { text: ok_answer(body), n: 30, ms: 1_800 }],
+            [Act.Trickle { text: ok_answer(body), gap_ms: 150 }],
+        ]
+        let got: Vec<(str, u64)> = []
+        let base = "http://127.0.0.1:$port"
+        scope {
+            let t = fork { serve(l, .None, script, 60_000) }
+            let t0 = ms_now()
+            got.push((stalled_put(base), ms_now() - t0))
+            let t1 = ms_now()
+            got.push((get("$base/a", 1_500, 1_000, 30_000), ms_now() - t1))
+            let t2 = ms_now()
+            got.push((get("$base/b", 1_500, 1_000, 2_500), ms_now() - t2))
+            let _ = std.tasks.Task.join_ok(move t)
+        }
+        std.sys.Net.close_quiet(std.os.from_raw(l))
+        for (g, ms) in got { std.sys.Stdio.eprintln("$ms ms: $g") }
+        assert got[0].0.contains("127.0.0.1:$port took nothing for 1500 ms")
+        assert got[0].1 < 5_000
+        assert got[1].0.contains("127.0.0.1:$port sent nothing for 1500 ms")
+        assert got[1].1 < 5_000
+        assert got[2].0.contains("127.0.0.1:$port timed out")
+        assert got[2].1 < 4_500
+    }
+}
+
+priv fn padded_head() -> str {
+    let s = std.bytes.Bytes.new()
+    s.push_str("HTTP/1.1 200 OK\r\n")
+    for i in 0u64..800 { s.push_str("X-Pad-$i: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n") }
+    s.push_str("Content-Length: 0\r\n\r\n")
+    s.to_str() ?? ""
+}
+
+priv fn repeat(c: str, n: u64) -> str {
+    let s = std.bytes.Bytes.new()
+    for _ in 0..n { s.push_str(c) }
+    s.to_str() ?? ""
+}
+
+test "a head or a body past its bound, a coding it does not read and a redirect are refused, naming what came" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let (l, port) = listen_on("", 0)?
+        let big = repeat("z", 3_000)
+        let cases: Vec<(str, str)> = [
+            (padded_head(), "a head past 64 KiB"),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n", "an answer of 5000 bytes, past the 1000 asked for"),
+            ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nbb8\r\n$big\r\n0\r\n\r\n", "an answer past 1000 bytes"),
+            ("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n$big", "an answer past the 1000 bytes asked for"),
+            ("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n", "the transfer coding \"gzip\""),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab", "two lengths"),
+            ("HTTP/1.1 307 Temporary Redirect\r\nLocation: https://elsewhere.example/x\r\nContent-Length: 0\r\n\r\n", "Redirect { status: 307, to: https://elsewhere.example/x }"),
+            ("HTTP/1.1 301 Moved Permanently\r\nx-amz-bucket-region: eu-west-3\r\nContent-Length: 0\r\n\r\n", "the bucket's region, eu-west-3"),
+            ("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", "200 ok"),
+            ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n", "200 ok"),
+        ]
+        let script: Vec<Vec<Act>> = []
+        for (text, _) in cases { script.push([Act.Answer { text: text.clone() }]) }
+        let got: Vec<str> = []
+        scope {
+            let t = fork { serve(l, .None, script, 30_000) }
+            for i in 0..cases.len() { got.push(get("http://127.0.0.1:$port/$i", 5_000, 1_000, 10_000)) }
+            let _ = std.tasks.Task.join_ok(move t)
+        }
+        std.sys.Net.close_quiet(std.os.from_raw(l))
+        let failures: Vec<str> = []
+        for i in 0..cases.len() {
+            if !got[i].contains(cases[i].1) { failures.push("case $i: wanted \"${cases[i].1}\", got ${got[i]}") }
+        }
+        for f in failures { std.sys.Stdio.eprintln(f) }
+        assert failures.is_empty()
+    }
+}
+
+test "plain HTTP to a public address is refused before anything is sent, and says to use https" {
+    provide { std.sys.Host, ossl.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-hosts-")?
+        let hosts = "${tmp.path()}/hosts"
+        let wrote = try std.sys.write_text(hosts, "192.0.2.10 public.test\n")
+        let u = dialed("http://public.test:9000/x", "", 1_000)
+        u.dial.hosts_file = hosts
+        let named = shown(try fetch("GET", u, [], [], 100, 5_000))
+        let literal = get("http://8.8.8.8:9/", 1_000, 100, 5_000)
+        tmp.close()?
+        assert wrote.is_ok()
+        assert named.contains("NotAllowed") && named.contains("http://public.test:9000 is 192.0.2.10, not on this machine or a private network: use https://")
+        assert literal.contains("NotAllowed") && literal.contains("use https://")
+    }
+}
+
+test "each of a name's addresses is tried in turn, past one that does not answer, IPv6 among them" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-hosts-")?
+        let r: Option<()> = try addresses_in_turn(tmp.path())
+        tmp.close()?
+        assert r.is_some()
+    }
+}
+
+priv fn addresses_in_turn(dir: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ossl.Sys } fails { std.sys.IoError } {
+    {
+        let (good, port) = listen_on("127.0.0.3", 0)?
+        let (six, port6) = listen_on("::1", 0)?
+        std.sys.write_text("$dir/hosts", "127.0.0.2 two.test\n127.0.0.3 two.test\n::1 six.test\n")?
+        // A listener whose queue is full and that never accepts: the next SYN is dropped, as from
+        // an address that does not answer.
+        let deaf = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x7f000002 }, port), std.sys.ListenOptions { backlog: 0 })?
+        let fillers: Vec<i32> = []
+        for _ in 0u64..3 {
+            let r = try std.sys.Net.connect_start(std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x7f000002 }, port))
+            match move r {
+                .Ok(started) => match move started {
+                    .Connected { fd } => fillers.push(std.os.into_raw(move fd)),
+                    .InProgress { fd } => fillers.push(std.os.into_raw(move fd)),
+                },
+                .Err(_) => {},
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(300))
+        let got = ""
+        let took: u64 = 0
+        let got6 = ""
+        scope {
+            let t = fork { serve(good, .None, [[Act.Answer { text: ok_answer("third") }]], 20_000) }
+            let t6 = fork { serve(six, .None, [[Act.Answer { text: ok_answer("six") }]], 20_000) }
+            let u = dialed("http://two.test:$port/", "", 5_000)
+            u.dial.hosts_file = "$dir/hosts"
+            u.dial.connect_ms = 1_000
+            let t0 = ms_now()
+            got = shown(try fetch("GET", u, [], [], 100, 15_000))
+            took = ms_now() - t0
+            let u6 = dialed("http://six.test:$port6/", "", 5_000)
+            u6.dial.hosts_file = "$dir/hosts"
+            got6 = shown(try fetch("GET", u6, [], [], 100, 15_000))
+            let _ = std.tasks.Task.join_ok(move t)
+            let _ = std.tasks.Task.join_ok(move t6)
+        }
+        for f in fillers { std.sys.Net.close_quiet(std.os.from_raw(f)) }
+        std.sys.Net.close_quiet(move deaf)
+        std.sys.Net.close_quiet(std.os.from_raw(good))
+        std.sys.Net.close_quiet(std.os.from_raw(six))
+        std.sys.Stdio.eprintln("two.test: $got in $took ms; six.test: $got6")
+        assert got == "200 third"
+        assert took >= 900 && took < 5_000
+        assert got6 == "200 six"
+    }
+}
+
+/// A name server of the test's own on 127.0.0.1, for `ms`: `dns.test` is 127.0.0.1 and ::1,
+/// `nx.test` is no name, and the first `drop` questions go unanswered. Says how many it was asked.
+priv fn name_server(raw: i32, drop: u64, ms: u64) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let until = ms_now() + ms
+    let asked: u64 = 0
+    while ms_now() < until {
+        let buf = std.bytes.Bytes.new()
+        let fd = std.os.from_raw(raw)
+        let r = try std.sys.Net.recv_from(fd, mut buf, 4_096)
+        let _ = std.os.into_raw(move fd)
+        let .Ok(info) = r else {
+            if !wait_fd(raw, true, until) { break }
+            continue
+        }
+        asked += 1
+        if asked <= drop { continue }
+        let .Ok(q) = try egress.parse_query(buf.view_of()) else { continue }
+        let reply = if q.host == "dns.test" {
+            let ips: Vec<egress.Ip> = if q.qtype == egress.DNS_A { [.V4(0x7f000001)] } else { [.V6(0, 1)] }
+            egress.build_reply(q, egress.RCODE_OK, ips, 60, 512)
+        } else if q.host == "quiet.test" {
+            continue
+        } else {
+            egress.build_reply(q, egress.RCODE_NXDOMAIN, [], 60, 512)
+        }
+        let out = std.os.from_raw(raw)
+        let _ = try std.sys.Net.send_to(out, info.addr, reply.view_of())
+        let _ = std.os.into_raw(move out)
+    }
+    asked
+}
+
+test "names are asked of the name servers, again when one does not answer, and given up on in time" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-dns-")?
+        let r: Option<()> = try asked_names(tmp.path())
+        tmp.close()?
+        assert r.is_some()
+    }
+}
+
+priv fn asked_names(dir: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ossl.Sys } fails { std.sys.IoError } {
+    {
+        let fd = std.sys.Net.socket(.V4, .Datagram)?
+        let b = try std.sys.Net.bind(fd, std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x7f000001 }, 0))
+        let p = try std.sys.Net.local_port(fd)
+        let nb = try std.sys.Net.set_nonblocking(fd, true)
+        let raw = std.os.into_raw(move fd)
+        let port = p.ok() ?? 0
+        assert b.is_ok() && nb.is_ok() && port != 0
+        std.sys.write_text("$dir/resolv.conf", "nameserver 127.0.0.1\n")?
+        let dial = Dial { resolv_file: "$dir/resolv.conf", hosts_file: "$dir/none", dns_port: port }
+        let found = ""
+        let nx = ""
+        let quiet = ""
+        let quiet_ms: u64 = 0
+        let asked: u64 = 0
+        scope {
+            let t = fork { name_server(raw, 2, 12_000) }
+            found = std.text.show(try resolve("dns.test", dial, ms_now() + 8_000))
+            nx = std.text.show(try resolve("nx.test", dial, ms_now() + 8_000))
+            let t0 = ms_now()
+            quiet = std.text.show(try resolve("quiet.test", dial, ms_now() + 2_000))
+            quiet_ms = ms_now() - t0
+            asked = std.tasks.Task.join_ok(move t)
+        }
+        std.sys.Net.close_quiet(std.os.from_raw(raw))
+        std.sys.Stdio.eprintln("$found / $nx / $quiet in $quiet_ms ms / asked $asked")
+        assert found.contains("Ip.V4 { 0: 2130706433 }") && found.contains("Ip.V6 { 0: 0, 1: 1 }")
+        assert nx.contains("no such name: nx.test")
+        assert quiet.contains("NoName") && quiet_ms < 3_000
+        assert asked >= 6
+    }
+}

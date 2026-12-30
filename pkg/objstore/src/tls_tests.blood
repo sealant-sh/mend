@@ -1,0 +1,189 @@
+namespace objstore
+
+// The client over TLS against a store of the tests' own (`standin_tests.blood`) with certificates
+// made for each test, and against OpenSSL's own s_server for TLS 1.1. Each refusal names what a
+// person can do about it. Checking cannot be turned off, so none of these can be passed by
+// turning it off: each was seen failing with it off, in a scratch copy (the PR says how).
+
+priv fn err_text(r: Result<Response, HttpError>) -> str {
+    match r {
+        .Ok(x) => "status ${x.status}",
+        .Err(e) => std.text.show(e),
+    }
+}
+
+test "over TLS: a good certificate works, the name goes in SNI and Host, and the connection is used again" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-tls-")?
+        let r: Option<()> = try good_cert(tmp.path())
+        tmp.close()?
+        assert r.is_some()
+    }
+}
+
+priv fn good_cert(dir: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ossl.Sys } fails { ossl.Error, std.sys.IoError } {
+    {
+        let (ca, path, _) = ca_file(dir, "store-ca")?
+        let ctx = leaf_ctx(ca, "localhost", 7)?
+        let (l, port) = listen_on("", 0)?
+        let script: Vec<Vec<Act>> = [[Act.Answer { text: ok_answer("one") }, Act.Answer { text: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\ntwo\r\n0\r\n\r\n" }, Act.Answer { text: ok_answer("three") }]]
+        let log = ""
+        let bodies: Vec<str> = []
+        scope {
+            let t = fork { serve(l, .Some(ctx), script, 20_000) }
+            for p in ["/a", "/b?x=1", "/c"] {
+                let r = try fetch("GET", dialed("https://localhost:$port$p", path, 5_000), [], [], 1_000, 10_000)
+                bodies.push(match r { .Ok(x) => std.text.from_utf8(x.body) ?? "?", .Err(e) => std.text.show(e) })
+            }
+            log = std.tasks.Task.join_ok(move t)
+        }
+        std.sys.Net.close_quiet(std.os.from_raw(l))
+        ctx.free()
+        ca.free()
+        assert bodies == ["one", "two", "three"]
+        assert log.starts_with("conns=1\n")
+        assert log.contains("C1 sni=localhost")
+        assert log.contains("C1 GET /a HTTP/1.1 host=localhost:$port")
+        assert log.contains("C1 GET /b?x=1 HTTP/1.1")
+    }
+}
+
+test "over TLS: an expired certificate, one for another name, one from an unknown CA and a self-signed one are refused, saying what to do" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-tls-")?
+        let r: Option<()> = try bad_certs(tmp.path())
+        tmp.close()?
+        assert r.is_some()
+    }
+}
+
+priv fn bad_certs(dir: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ossl.Sys } fails { ossl.Error, std.sys.IoError } {
+    {
+        let (ca, path, _) = ca_file(dir, "store-ca")?
+        let (other, _, _) = ca_file(dir, "other-ca")?
+        let (self_cert, self_key) = ossl.make_ca("localhost")?
+        let cases: Vec<(ossl.Ctx, str, str)> = [
+            (leaf_ctx(ca, "localhost", -1)?, path.clone(), "has expired"),
+            (leaf_ctx(ca, "other.test", 7)?, path.clone(), "is for another name"),
+            (leaf_ctx(other, "localhost", 7)?, path.clone(), "is not signed by a CA among the roots in $path: name its CA in MEND_S3_CA_FILE"),
+            (ossl.Ctx.server_pem(std.bytes.of_str(self_cert), std.bytes.of_str(self_key))?, path.clone(), "self-signed"),
+            // No CA file: the machine's roots, which hold no test CA.
+            (leaf_ctx(ca, "localhost", 7)?, "", "is not signed by a CA among the roots in /"),
+        ]
+        let failures: Vec<str> = []
+        for (ctx, ca_path, want) in cases {
+            let (l, port) = listen_on("", 0)?
+            let log = ""
+            let got = ""
+            scope {
+                let t = fork { serve(l, .Some(ctx), [[Act.Answer { text: ok_answer("no") }]], 20_000) }
+                got = err_text(try fetch("GET", dialed("https://localhost:$port/", ca_path, 5_000), [], [], 1_000, 10_000))
+                log = std.tasks.Task.join_ok(move t)
+            }
+            std.sys.Net.close_quiet(std.os.from_raw(l))
+            ctx.free()
+            if !got.starts_with("HttpError.Tls") || !got.contains(want) { failures.push("wanted a TLS refusal saying \"$want\", got $got") }
+            if log.contains("GET") { failures.push("a request went out over a connection that did not verify: $log") }
+        }
+        // A CA file that cannot be read is refused, never read as the machine's roots.
+        let missing = err_text(try fetch("GET", dialed("https://localhost:1/", "$dir/none.pem", 2_000), [], [], 1_000, 5_000))
+        if !missing.contains("cannot read the CA file $dir/none.pem") { failures.push("a missing CA file: $missing") }
+        ca.free()
+        other.free()
+        for f in failures { std.sys.Stdio.eprintln(f) }
+        assert failures.is_empty()
+    }
+}
+
+test "over TLS: a server that speaks plain HTTP, or stops half way through the handshake, is refused in time" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let (l, port) = listen_on("", 0)?
+        let plain = ""
+        scope {
+            let t = fork { serve(l, .None, [[Act.Blurt { text: "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n" }]], 20_000) }
+            plain = err_text(try fetch("GET", dialed("https://127.0.0.1:$port/", "", 2_000), [], [], 1_000, 10_000))
+            let _ = std.tasks.Task.join_ok(move t)
+        }
+        std.sys.Net.close_quiet(std.os.from_raw(l))
+        assert plain.contains("does not answer in TLS")
+        let tmp = std.r#test.TempDir.with_prefix("mend-tls-")?
+        let r: Option<()> = try stalled_handshake(tmp.path())
+        tmp.close()?
+        assert r.is_some()
+    }
+}
+
+priv fn stalled_handshake(dir: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ossl.Sys } fails { ossl.Error, std.sys.IoError } {
+    {
+        let (ca, path, _) = ca_file(dir, "store-ca")?
+        let ctx = leaf_ctx(ca, "localhost", 7)?
+        let (l2, port2) = listen_on("", 0)?
+        let stalled = ""
+        let took: u64 = 0
+        scope {
+            let t = fork { serve(l2, .Some(ctx), [[Act.StallHandshake { ms: 4_000 }]], 20_000) }
+            let t0 = ms_now()
+            stalled = err_text(try fetch("GET", dialed("https://localhost:$port2/", path, 1_500), [], [], 1_000, 30_000))
+            took = ms_now() - t0
+            let _ = std.tasks.Task.join_ok(move t)
+        }
+        std.sys.Net.close_quiet(std.os.from_raw(l2))
+        ctx.free()
+        ca.free()
+        assert stalled.contains("sent nothing for 1500 ms")
+        assert took < 4_000
+    }
+}
+
+priv fn sh(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", script.clone()]
+    std.sys.Process.run(c)?.stdout.trim()
+}
+
+priv fn can_connect(port: u16) -> bool needs { std.sys.Net } {
+    let r = try std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x7f000001 }, port), .Some(std.os.Timespec { sec: 1, nsec: 0 }))
+    match move r {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+// Tagged `tls`: it needs the `openssl` program, for a server that speaks only TLS 1.1.
+@tag("tls")
+test "over TLS: a store that speaks only TLS 1.1 is refused, saying so" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-tls-")?
+        let r: Option<()> = try old_tls(tmp.path())
+        tmp.close()?
+        assert r.is_some()
+    }
+}
+
+priv fn old_tls(dir: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Process, ossl.Sys } fails { ossl.Error, std.sys.IoError, std.sys.Nonzero } {
+    {
+        let (ca, path, _) = ca_file(dir, "store-ca")?
+        let (c, k) = ca.issue("localhost", 7)?
+        std.sys.write_text("$dir/leaf.pem", c)?
+        std.sys.write_text("$dir/leaf.key", k)?
+        let (l, port) = listen_on("", 0)?
+        std.sys.Net.close_quiet(std.os.from_raw(l))
+        let has: Option<str> = try sh("command -v openssl")
+        if has.is_none() {
+            std.sys.Stdio.eprintln("FAILED: needs the openssl program on PATH")
+            assert false
+        }
+        let pid = sh("cd '$dir' && setsid openssl s_server -quiet -accept 127.0.0.1:$port -cert leaf.pem -key leaf.key -tls1_1 -cipher 'DEFAULT:@SECLEVEL=0' >s_server.log 2>&1 </dev/null & echo $$!")?
+        let t0 = ms_now()
+        while !can_connect(port) && ms_now() < t0 + 20_000 { std.sys.Clock.sleep(std.time.millis(50)) }
+        let got = err_text(try fetch("GET", dialed("https://localhost:$port/", path, 5_000), [], [], 1_000, 10_000))
+        let _: Option<str> = try sh("kill $pid")
+        let log = (try sh("cat '$dir/s_server.log'")).ok() ?? ""
+        ca.free()
+        if !got.contains("does not speak TLS 1.2 or newer") { std.sys.Stdio.eprintln("got: $got\ns_server: $log") }
+        assert got.contains("does not speak TLS 1.2 or newer")
+    }
+}

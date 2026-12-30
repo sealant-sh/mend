@@ -1,0 +1,244 @@
+namespace objstore
+
+// Reading a store's answer, pure: its head, and a chunked body. Nothing the store sends is
+// trusted: a head is at most HEAD_MAX bytes and HEADERS_MAX lines, a body at most what the caller
+// bounds it to, and anything that could be read two ways (two lengths, a length and chunks, a
+// folded line, a coding other than chunked) is refused rather than guessed at.
+
+pub const HEAD_MAX: u64 = 65_536
+pub const HEADERS_MAX: u64 = 128
+/// The longest chunk size line, its extensions included.
+priv const CHUNK_LINE_MAX: u64 = 1_024
+
+/// How an answer's body ends.
+@derive(Copy, Eq, Show)
+pub enum Framing {
+    /// It has none: a HEAD's answer, 204, 304.
+    Empty
+    Length(u64)
+    Chunked
+    /// It runs to the end of the connection.
+    Close
+}
+
+@derive(Eq, Show)
+pub struct Head {
+    pub status: u16
+    pub headers: Vec<(str, str)>
+    pub framing: Framing
+    /// The connection ends after this answer.
+    pub close: bool
+}
+
+priv fn garbled(why: str) -> HttpError { HttpError.Garbled { why: "the store sent ${why}" } }
+
+priv fn all_digits(s: str) -> bool {
+    if s.is_empty() || s.len() > 19 { return false }
+    for i in 0..s.len() {
+        if s.byte(i) < '0' || s.byte(i) > '9' { return false }
+    }
+    true
+}
+
+priv fn token_list_has(v: str, want: str) -> bool {
+    for t in v.split(",") {
+        if t.trim().eq_ignore_ascii_case(want) { return true }
+    }
+    false
+}
+
+/// The head `b` holds, the blank line left out, of an answer to a HEAD when `head_only`.
+pub fn parse_head(b: [u8], head_only: bool) -> Head fails { HttpError } {
+    if b.len() > HEAD_MAX { fail garbled("a head past 64 KiB") }
+    let text = std.text.from_utf8_slice(b) catch { _ => fail garbled("a head that is not text") }
+    let lines = text.split("\r\n")
+    let first = lines.get_cloned(0) ?? ""
+    let http11 = first.starts_with("HTTP/1.1 ")
+    if !(http11 || first.starts_with("HTTP/1.0 ")) || first.len() < 12 { fail garbled("an answer that is not HTTP/1.x") }
+    let code: str = first[9..12].clone()
+    if !all_digits(code) || (first.len() > 12 && first.byte(12) != ' ') { fail garbled("a status that is not three digits") }
+    let status = (std.num.parse_u64(code) catch { _ => fail garbled("a status that is not three digits") }).to_u16()
+    if status < 100 { fail garbled("status $status") }
+    if lines.len() - 1 > HEADERS_MAX { fail garbled("more than $HEADERS_MAX header lines") }
+    let headers: Vec<(str, str)> = []
+    let length: Option<u64> = .None
+    let chunked = false
+    let close = !http11
+    for i in 1..lines.len() {
+        let l = lines[i].clone()
+        if l.is_empty() { fail garbled("an empty line in a head") }
+        if l.byte(0) == ' ' || l.byte(0) == '\t' { fail garbled("a folded header line") }
+        for j in 0..l.len() {
+            let c = l.byte(j)
+            if (c < 0x20 && c != '\t') || c == 0x7f { fail garbled("a control byte in a header") }
+        }
+        let c = l.find(":") ?? fail garbled("a header line without a colon")
+        let k: str = l[0..c].clone()
+        if k.is_empty() || k.contains(" ") || k.contains("\t") { fail garbled("a header name with space in it") }
+        let v: str = l[c + 1..].trim()
+        if k.eq_ignore_ascii_case("content-length") {
+            if !all_digits(v) { fail garbled("a length that is not a number") }
+            let n = std.num.parse_u64(v) catch { _ => fail garbled("a length that is not a number") }
+            if length is .Some(m) && m != n { fail garbled("two lengths") }
+            length = .Some(n)
+        } else if k.eq_ignore_ascii_case("transfer-encoding") {
+            if !v.eq_ignore_ascii_case("chunked") || chunked { fail garbled("the transfer coding \"$v\", of which only chunked is read") }
+            chunked = true
+        } else if k.eq_ignore_ascii_case("connection") {
+            if token_list_has(v, "close") { close = true }
+            if !http11 && token_list_has(v, "keep-alive") { close = false }
+        }
+        headers.push((k, v))
+    }
+    if chunked && length.is_some() { fail garbled("both a length and chunks") }
+    if chunked && !http11 { fail garbled("chunks over HTTP/1.0") }
+    let framing: Framing = if head_only || status == 204 || status == 304 || status < 200 {
+        .Empty
+    } else if chunked {
+        .Chunked
+    } else if length is .Some(n) {
+        .Length(n)
+    } else {
+        .Close
+    }
+    if framing == .Close { close = true }
+    Head { status, headers, framing, close }
+}
+
+pub fn Head.header(h: Head, name: str) -> Option<str> {
+    for (k, v) in h.headers { if k.eq_ignore_ascii_case(name) { return .Some(v.clone()) } }
+    .None
+}
+
+/// A chunked body read as it arrives. `step` is given every byte of the body's wire so far, and
+/// takes up from where it stopped.
+pub struct Dechunk {
+    /// Wire bytes read so far.
+    pub pos: u64 = 0
+    priv state: u64 = 0
+    priv left: u64 = 0
+    priv trailers: u64 = 0
+    pub body: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn line_end(wire: [u8], from: u64, limit: u64) -> Option<u64> fails { HttpError } {
+    let i = from
+    while i + 1 < wire.len() {
+        if i - from > limit { fail garbled("a chunk line past ${limit} bytes") }
+        if wire[i] == '\r' {
+            if wire[i + 1] != '\n' { fail garbled("a bare CR in chunks") }
+            return .Some(i)
+        }
+        if wire[i] == '\n' { fail garbled("a bare LF in chunks") }
+        i += 1
+    }
+    if wire.len() > from && wire.len() - from > limit { fail garbled("a chunk line past ${limit} bytes") }
+    .None
+}
+
+priv fn hex_size(line: [u8]) -> u64 fails { HttpError } {
+    let n: u64 = 0
+    let digits: u64 = 0
+    for b in line {
+        if b == ';' || b == ' ' || b == '\t' { break }
+        let d: u64 = if b >= '0' && b <= '9' { (b - '0').to_u64() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u64() + 10 } else if b >= 'A' && b <= 'F' { (b - 'A').to_u64() + 10 } else { fail garbled("a chunk size that is not hex") }
+        digits += 1
+        if digits > 15 { fail garbled("a chunk size past 2^60") }
+        n = n * 16 + d
+    }
+    if digits == 0 { fail garbled("a chunk without a size") }
+    n
+}
+
+/// Reads what it can of `wire`. True once the last chunk and its trailers are in; then `pos` is
+/// where the body's wire ended. Fails past `max` bytes of body.
+pub fn Dechunk.step(mut d: Dechunk, wire: [u8], max: u64) -> bool fails { HttpError } {
+    loop {
+        match d.state {
+            0 => {
+                let .Some(e) = line_end(wire, d.pos, CHUNK_LINE_MAX)? else { return false }
+                let size = hex_size(wire[d.pos..e])?
+                d.pos = e + 2
+                if size == 0 {
+                    d.state = 3
+                } else {
+                    if d.body.len() + size > max { fail garbled("an answer past ${max} bytes") }
+                    d.left = size
+                    d.state = 1
+                }
+            },
+            1 => {
+                if d.pos >= wire.len() { return false }
+                let n = std.num.min(d.left, wire.len() - d.pos)
+                d.body.push_bytes(wire[d.pos..d.pos + n])
+                d.pos += n
+                d.left -= n
+                if d.left > 0 { return false }
+                d.state = 2
+            },
+            2 => {
+                if d.pos + 2 > wire.len() { return false }
+                if wire[d.pos] != '\r' || wire[d.pos + 1] != '\n' { fail garbled("a chunk longer than its size") }
+                d.pos += 2
+                d.state = 0
+            },
+            3 => {
+                let .Some(e) = line_end(wire, d.pos, HEAD_MAX)? else { return false }
+                let empty = e == d.pos
+                d.trailers += e + 2 - d.pos
+                if d.trailers > HEAD_MAX { fail garbled("trailers past 64 KiB") }
+                d.pos = e + 2
+                if empty {
+                    d.state = 4
+                    return true
+                }
+            },
+            _ => return true,
+        }
+    }
+}
+
+test "a head is read one way or refused" {
+    let h = parse_head(std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 12\r\nETag: \"x\"").view_of(), false) ?? Head { status: 0, headers: [], framing: .Empty, close: true }
+    assert h.status == 200 && h.framing == .Length(12) && !h.close
+    assert h.header("etag") == .Some("\"x\"")
+    let c = parse_head(std.bytes.of_str("HTTP/1.1 500 Oops\r\nTransfer-Encoding: Chunked\r\nConnection: close").view_of(), false) ?? h.clone()
+    assert c.framing == .Chunked && c.close
+    let e = parse_head(std.bytes.of_str("HTTP/1.1 200 OK").view_of(), false) ?? h.clone()
+    assert e.framing == .Close && e.close
+    let hd = parse_head(std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 99").view_of(), true) ?? h.clone()
+    assert hd.framing == .Empty && !hd.close
+    let old = parse_head(std.bytes.of_str("HTTP/1.0 200 OK\r\nContent-Length: 1").view_of(), false) ?? h.clone()
+    assert old.close
+    for bad in ["HTTP/2 200", "HTTP/1.1 2000 OK", "HTTP/1.1 20x OK", "SSH-2.0", "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2", "HTTP/1.1 200 OK\r\nContent-Length: -1", "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked", "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked", "HTTP/1.1 200 OK\r\nX: a\r\n folded", "HTTP/1.1 200 OK\r\nno colon", "HTTP/1.1 200 OK\r\nBad Name: x", "HTTP/1.1 200 OK\r\nX: a\u{1}b", "HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked"] {
+        assert (try parse_head(std.bytes.of_str(bad).view_of(), false)).is_err()
+    }
+    let many = std.bytes.Bytes.new()
+    many.push_str("HTTP/1.1 200 OK")
+    for i in 0u64..200 { many.push_str("\r\nX-$i: y") }
+    assert (try parse_head(many.view_of(), false)).is_err()
+}
+
+test "chunks are read as they come, a byte at a time or all at once, and refused when wrong" {
+    let wire = std.bytes.of_str("5;ext=1\r\nhello\r\n1\r\n \r\n6\r\nworld!\r\n0\r\nX-T: 1\r\n\r\nNEXT")
+    let whole = Dechunk {}
+    assert whole.step(wire.view_of(), 100) ?? false
+    assert (whole.body.to_str() ?? "") == "hello world!"
+    assert whole.pos == wire.len() - 4
+    let bytewise = Dechunk {}
+    let done = false
+    for n in 1..wire.len() + 1 {
+        if !done { done = bytewise.step(wire.view_of()[0..n], 100) ?? false }
+    }
+    assert done && (bytewise.body.to_str() ?? "") == "hello world!"
+    let over = Dechunk {}
+    assert (try over.step(wire.view_of(), 11)).is_err()
+    for bad in ["zz\r\n", "5\r\nhelloXX", "5\nhello\r\n", "\r\n", "1000000000000000\r\n", "5\r\nhel\rlo\r\n0\r\n\r\n"] {
+        let d = Dechunk {}
+        assert (try d.step(std.bytes.of_str(bad).view_of(), 1_000)).is_err()
+    }
+    let long = std.bytes.Bytes.new()
+    for _ in 0u64..2_000 { long.push_str("1") }
+    let d2 = Dechunk {}
+    assert (try d2.step(long.view_of(), 1_000)).is_err()
+}

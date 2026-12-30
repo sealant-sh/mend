@@ -289,13 +289,8 @@ No longer apply:
 
 ## What is not covered yet
 
-- **TLS to S3 is required before anyone uses S3.** The server and every node speak plain HTTP to
-  the store: the objects are sealed, but the presigned URLs and the server's own reads are not, and
-  a store reached over a network others share must be reached over TLS from the server and from
-  each node. Until the client speaks TLS (through `pkg/ossl`), only a store on the same machine or a
-  private network the operator trusts may be used.
-- `PUT /store/{token}` takes up to 64 MiB of body before it looks at the token, from anyone who can
-  reach the server: the server should read the token first and refuse before the body.
+- TLS to S3, and a store reached by name, came after this step: `docs/blood-store-tls.md`.
+- `PUT /store/{token}` is judged on its head before its body since `docs/blood-store-tls.md`.
 - A pack that does not open in the store is `again` for good, and its capture never lands; a pack
   that opens and is not its key's is removed and put again (tested).
 - A pack checked once is not checked again, so a store that loses an object after its register is
