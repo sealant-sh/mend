@@ -22,6 +22,16 @@ pub fn node_token_hashes() -> Vec<Vec<u8>> needs { sql.Db } fails { sql.Error } 
     out
 }
 
+@derive(sql.Row)
+priv struct TokenRow { token_sha256: Vec<u8>, id: str }
+
+/// Every node token that is not revoked: its hash and the node it names.
+pub fn node_tokens() -> Vec<(Vec<u8>, str)> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<(Vec<u8>, str)> = []
+    for r in move sql"SELECT token_sha256, id::text AS id FROM nodes WHERE revoked_at IS NULL ORDER BY created_at".query_as<TokenRow>()? { out.push((r.token_sha256, r.id)) }
+    out
+}
+
 /// The node whose token hashes to `hash`, while it is not revoked.
 pub fn node_for_token(hash: Vec<u8>) -> Option<str> needs { sql.Db } fails { sql.Error } {
     sql"SELECT id::text FROM nodes WHERE token_sha256 = $hash AND revoked_at IS NULL".scalar_opt<str>()?
@@ -39,10 +49,11 @@ pub struct NodeMark {
     pub node_pos: i64
 }
 
-/// The position of each session in `ids` that the server has from the node's log.
-pub fn node_positions(ids: Vec<str>) -> Vec<NodeMark> needs { sql.Db } fails { sql.Error } {
+/// The position of each session in `ids` that the server has from node `node`'s log: -2 for a
+/// session placed on another node, whose entries from this one are never applied.
+pub fn node_positions(ids: Vec<str>, node: str) -> Vec<NodeMark> needs { sql.Db } fails { sql.Error } {
     if ids.is_empty() { return [] }
-    sql"SELECT id::text AS id, node_pos FROM sessions WHERE id IN ${sql.list(ids)}".query_as<NodeMark>()?
+    sql"SELECT s.id::text AS id, CASE WHEN s.node_id = $node OR s.node_id = '' THEN coalesce((SELECT l.pos FROM node_logs l WHERE l.session_id = s.id AND l.node_id = $node), 0) ELSE -2 END AS node_pos FROM sessions s WHERE s.id IN ${sql.list(ids)}".query_as<NodeMark>()?
 }
 
 /// `s` with each NUL byte replaced by U+FFFD: Postgres keeps no NUL in text, and an agent's reply
@@ -77,6 +88,8 @@ pub struct Applied {
     /// Turns the node's log moved to running, and turns it settled.
     pub running: Vec<str> = []
     pub settled: Vec<str> = []
+    /// The session runs on another node: nothing was applied, and the node is told so.
+    pub elsewhere: bool = false
 }
 
 priv fn node_outcome(o: nodeproto.Outcome) -> session.Outcome {
@@ -104,9 +117,16 @@ priv fn held_turn(tx: sql.Tx, session_id: str, id: str) -> Option<session.Turn> 
 /// node that sends again after a lost acknowledgement changes nothing twice. An entry that does not
 /// follow from where its turn is, such as text after the turn settled, is kept as read and does
 /// nothing. Returns `None` when there is no such session.
-pub fn apply_entries(session_id: str, entries: Vec<nodeproto.Entry>) -> Option<Applied> needs { sql.Db } fails { sql.Error } {
+pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>) -> Option<Applied> needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
-        let .Some(have) = tx.scalar_opt<i64>(sql"SELECT node_pos FROM sessions WHERE id = $session_id::uuid FOR UPDATE")? else { return .None }
+        let .Some(placed) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $session_id::uuid FOR UPDATE")? else { return .None }
+        // Another node's log, or one from before the session moved: acknowledged, never applied.
+        if placed != node && !placed.is_empty() {
+            let last: u64 = if entries.get_view(entries.len().saturating_sub(1)) is .Some(e) { e.pos } else { 0 }
+            return .Some(Applied { upto: last, skipped: entries.len(), gap: false, elsewhere: true })
+        }
+        let _ = tx.exec(sql"INSERT INTO node_logs (session_id, node_id) VALUES ($session_id::uuid, $node) ON CONFLICT DO NOTHING")?
+        let .Some(have) = tx.scalar_opt<i64>(sql"SELECT pos FROM node_logs WHERE session_id = $session_id::uuid AND node_id = $node FOR UPDATE")? else { return .None }
         let pos: u64 = if have < 0 { 0 } else { have.to_u64() }
         let skipped: u64 = 0
         let running: Vec<str> = []
@@ -141,6 +161,10 @@ pub fn apply_entries(session_id: str, entries: Vec<nodeproto.Entry>) -> Option<A
                     let _ = append_event(tx, session_id, turn_id, "turn.settled", settled_data(turn_id, o, without_nul(reason)))?
                     settled.push(turn_id.clone())
                 },
+                .Thread { id } => {
+                    let t = without_nul(id)
+                    let _ = tx.exec(sql"UPDATE sessions SET agent_thread = $t WHERE id = $session_id::uuid AND agent_thread <> $t")?
+                },
                 .Change { part, data, last, size } => {
                     let total = if size > std.i64.MAX.to_u64() { std.i64.MAX } else { size.to_i64() }
                     if part == 0 {
@@ -152,7 +176,7 @@ pub fn apply_entries(session_id: str, entries: Vec<nodeproto.Entry>) -> Option<A
             }
         }
         let at = pos.to_i64()
-        let _ = tx.exec(sql"UPDATE sessions SET node_pos = $at WHERE id = $session_id::uuid")?
+        let _ = tx.exec(sql"UPDATE node_logs SET pos = $at WHERE session_id = $session_id::uuid AND node_id = $node")?
         .Some(Applied { upto: pos, skipped, gap: false, running, settled })
     })?
 }
@@ -166,6 +190,18 @@ pub fn mark_waiting(session_id: str, turn_id: str) -> bool needs { sql.Db } fail
         let _ = tx.exec(sql"UPDATE sessions SET waiting = true WHERE id = $session_id::uuid")?
         let reason = "no machine is connected; the prompt waits until one is"
         let _ = append_event(tx, session_id, turn_id, "session.waiting", sql"jsonb_build_object('turn_id', $turn_id::text, 'reason', $reason::text)")?
+        true
+    })?
+}
+
+/// Says once on the session record why its next turn waits: `why`, in a person's words. Returns
+/// whether it said so now.
+pub fn mark_waiting_why(session_id: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(waiting) = tx.scalar_opt<bool>(sql"SELECT waiting FROM sessions WHERE id = $session_id::uuid FOR UPDATE")? else { return false }
+        if waiting { return false }
+        let _ = tx.exec(sql"UPDATE sessions SET waiting = true WHERE id = $session_id::uuid")?
+        let _ = append_event(tx, session_id, "", "session.waiting", sql"jsonb_build_object('reason', $why::text)")?
         true
     })?
 }

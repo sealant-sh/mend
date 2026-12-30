@@ -1,6 +1,7 @@
 # Work survives the machine: the design of Phase 3
 
-Status: accepted, 29 December 2026; steps 1 to 3 built (`docs/blood-capture-step3.md` is step 3).
+Status: accepted, 29 December 2026; steps 1 to 4 built (`docs/blood-capture-step3.md` is step 3,
+`docs/blood-capture-step4.md` step 4).
 Ticket SLNT-1792. It ports the rules of today's capture (sealantd
 `259578ed`, 28,000 lines), its receiver, removal ledger and landing (sealant `22222060`, Mend
 `bb38dddb`), and drops most of the mechanism. `pkg/capture` and `pkg/removal` hold its two state
@@ -80,8 +81,10 @@ presigned URLs the server mints for it. Built: each workspace has two lanes, its
 and the rest, each its own connection to the guest (vsock port 1024 in a microVM, the guest socket
 through `docker exec` in Docker), so a large upload never holds up an edit; port 1025 is not needed.
 The node asks the server over HTTP on its own listener under its node token (`/node/lease`,
-`/node/plan`, `/node/register`, `/node/save`), not on the node channel, so a register that takes
-a while never holds up a turn.
+`/node/plan`, `/node/register`, `/node/save`, and for a restore `/node/restore`, `/node/restored`,
+`/node/stale`, `/node/export`), not on the node channel, so a register that takes a while never
+holds up a turn. A restore reads the store with GET URLs the server signs for each object, and the
+object's own key (step 4).
 
 - Bytes on the network are the same: the node is on the workspace's machine, so the extra hop is a
   local copy. The estimate was 0.5 to 1 GB/s over vsock. Measured in step 3: 0.7 to 0.9 GB/s over
@@ -185,7 +188,9 @@ include ignored files such as `.env`, and let the owner exclude paths.
 
 A worktree has one lease. Taking it is one transaction: the epoch rises and the head to restore comes
 back in the same statement, so no register under the old epoch lands between the two (Mend's
-`capture-chains.ts`). The new workspace's guest restores that head before any user code runs. It
+`capture-chains.ts`). A new workspace fetches what it restores before it takes the lease, so a
+restore that cannot be done takes nothing from the old one, and then fetches the heads that moved
+meanwhile (step 4). The new workspace's guest restores that head before any user code runs. It
 checks the manifest, every pack against its key and the whole tree against the bounds before it
 writes anything, then writes every file to a fresh `O_EXCL` name and renames it, leaving 4 KiB blocks
 of zeros as holes, applies links, then directory modes and mtimes deepest first, and checks every
@@ -333,7 +338,7 @@ lifetimes, the old-writer trigger, the drain and recovery claims, and the remova
    `pkg/store`, and objects on disk or S3. Killing the guest, the node and the server at every step
    in Docker loses nothing. A person sees `saved` after a Stop. Built: `docs/blood-capture-step3.md`.
 4. **Resume on another node.** Lease take, restore, the agent's session files, the stale writer's
-   pause and `Export as branch`. In both runtimes.
+   pause and `Export as branch`. In both runtimes. Built: `docs/blood-capture-step4.md`.
 5. **Removal.** `pkg/removal` in the server, the node's answers, labels in the API and CLI, discard.
    Workspaces go away once saved, and only then.
 6. **Checkpoints and landing**, then retention.

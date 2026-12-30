@@ -1,0 +1,58 @@
+namespace store
+
+/// Work resumes on another node: where each session runs, the agent's id for its conversation,
+/// what its last restore came to, the seals the server derives restore keys from, and the stale
+/// workspaces a takeover left, with their exports.
+pub const M0003_RESUME: str = r#"
+-- How far the server has each node's log of a session, so a session that moves and comes back
+-- never applies an entry twice. It replaces `sessions.node_pos`, which held one node's.
+CREATE TABLE node_logs (
+    session_id uuid NOT NULL REFERENCES sessions (id),
+    node_id text NOT NULL CHECK (length(node_id) <= 64),
+    pos bigint NOT NULL DEFAULT 0 CHECK (pos >= 0),
+    PRIMARY KEY (session_id, node_id)
+);
+INSERT INTO node_logs (session_id, node_id, pos) SELECT id, '', node_pos FROM sessions WHERE node_pos > 0;
+
+-- The node a session runs on (nodes.id, as text; '' before it has one). Entries from any other
+-- node's log are acknowledged and never applied.
+ALTER TABLE sessions
+    ADD COLUMN node_id text NOT NULL DEFAULT '' CHECK (length(node_id) <= 64),
+    ADD COLUMN moved_at timestamptz,
+    -- The agent's own id for the conversation, as the node reported it: a workspace on another
+    -- node resumes it.
+    ADD COLUMN agent_thread text NOT NULL DEFAULT '' CHECK (length(agent_thread) <= 4096),
+    -- What the session's last restore on a new workspace came to: '' (none, or it went well),
+    -- 'restoring', or 'failed' with why, in a person's words.
+    ADD COLUMN restore_state text NOT NULL DEFAULT '' CHECK (restore_state IN ('', 'restoring', 'failed')),
+    ADD COLUMN restore_why text NOT NULL DEFAULT '' CHECK (length(restore_why) <= 4000),
+    -- What the person chose after a restore that failed: '' (nothing yet), or `earlier` with the
+    -- capture of each chain to restore instead (jsonb, [{"chain", "n"}]).
+    ADD COLUMN restore_choice jsonb NOT NULL DEFAULT '[]'::jsonb;
+
+-- The header of each sealed pack and manifest as the store holds it, read once by the server:
+-- the server derives each object's own key from it for a node that restores it, so a node never
+-- holds a key that opens another object. NULL until read.
+ALTER TABLE capture_packs ADD COLUMN seal bytea CHECK (seal IS NULL OR length(seal) = 64);
+ALTER TABLE captures ADD COLUMN seal bytea CHECK (seal IS NULL OR length(seal) = 64);
+
+-- A workspace that lost its worktree to another while it held work the chain does not have: it
+-- ships nothing, its agent is paused, its disk is kept, and the person may export its work as a
+-- branch. `export_ask` numbers the person's exports; a node's word on an older one changes nothing.
+CREATE TABLE stale_workspaces (
+    session_id uuid NOT NULL REFERENCES sessions (id),
+    node_id text NOT NULL CHECK (length(node_id) BETWEEN 1 AND 64),
+    workspace text NOT NULL CHECK (length(workspace) BETWEEN 1 AND 63),
+    epoch bigint NOT NULL,
+    -- Captures it holds that no chain registered, as its node counted them.
+    unsaved bigint NOT NULL DEFAULT 0 CHECK (unsaved >= 0),
+    since timestamptz NOT NULL DEFAULT now(),
+    reported_at timestamptz NOT NULL DEFAULT now(),
+    export_ask bigint NOT NULL DEFAULT 0 CHECK (export_ask >= 0),
+    export_state text NOT NULL DEFAULT '' CHECK (export_state IN ('', 'asked', 'exported', 'failed')),
+    export_branch text NOT NULL DEFAULT '' CHECK (length(export_branch) <= 200),
+    export_commit text NOT NULL DEFAULT '' CHECK (length(export_commit) <= 64),
+    export_why text NOT NULL DEFAULT '' CHECK (length(export_why) <= 2000),
+    PRIMARY KEY (session_id, node_id, workspace)
+);
+"#

@@ -1,0 +1,296 @@
+namespace node
+
+// A session that moved here, or whose workspace here is new, comes back from its registered saves
+// before anything runs in it. The node asks the server for each chain the workspace restores: its
+// head's manifest and every pack it names, each with a URL that reads it alone and the key that
+// opens it alone. It reads the ciphertext straight from the store, several objects at a time,
+// opens each with its key, checks it against its content key, and puts it in the guest's store,
+// which checks it again. Only once every object is in the guest's store does it take the
+// worktree's lease, so a restore that cannot be done leaves the old workspace holding it and the
+// registered heads as they are; the heads that moved meanwhile are fetched again. Then the guest
+// restores, before any process runs, and setup never runs over it.
+//
+// A pack the store lost or holds damaged, a store out of reach, a full disk: the restore stops,
+// says which, and starts no agent. Nothing of a half restored tree is ever run.
+
+/// The most objects fetched at once, each by a thread of its own, and the most plain bytes out at
+/// once between them. A fetcher holds one object sealed and then plain for a moment while it opens
+/// it, so a restore holds at most twice this, and the guest connection's parts besides.
+pub const RESTORE_PARALLEL: u64 = 4
+pub const RESTORE_BYTES: u64 = 134_217_728
+
+/// Why a restore stopped.
+@derive(Eq, Show)
+pub enum RestoreFault {
+    /// The store no longer has these objects, or holds them damaged: (chain, n, keys in hex).
+    Lost { chain: str, n: u64, keys: Vec<str> }
+    Damaged { chain: str, n: u64, keys: Vec<str> }
+    /// The store or the server could not be reached, or the guest refused: try again later.
+    Later { why: str }
+    /// The workspace's own disk is full.
+    Full
+}
+
+pub fn RestoreFault.words(f: RestoreFault) -> str {
+    match f {
+        .Lost { chain, n, keys } => "the store no longer has ${keys.len()} packs of $chain capture $n",
+        .Damaged { chain, n, keys } => "${keys.len()} packs of $chain capture $n are damaged in the store",
+        .Later { why } => why.clone(),
+        .Full => "the new workspace's disk is full",
+    }
+}
+
+/// Why a restore stopped when something already ran in the new workspace: a guest restores only
+/// before anything runs, so the workspace is made again from nothing.
+pub const RAN_BEFORE: str = "something ran in the new workspace before its restore"
+
+/// The heads of the session's worktree, and its lease's epoch, without taking anything.
+pub fn lease_peek(reach: Reach, session: str, workspace: str) -> nodeproto.LeaseGiven needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { Broke } {
+    let ask = nodeproto.LeaseAsk { session: session.clone(), workspace: workspace.clone(), peek: true }
+    post_json<nodeproto.LeaseAsk, nodeproto.LeaseGiven>(reach, "/node/lease", ask, 30_000) catch { a => fail broke("the server gave no heads for $workspace: ${a.status} ${a.why}") }
+}
+
+/// The chains a workspace of `platform` restores of `heads`: its repository, its home, and its
+/// own build chain. Another platform's build chain stays on the server as it is.
+pub fn chains_for(heads: [nodeproto.ChainHead], platform: str) -> Vec<nodeproto.ChainHead> {
+    let out: Vec<nodeproto.ChainHead> = []
+    for h in heads {
+        if h.chain == "repo" || h.chain == "home" || h.chain == "bulk-$platform" { out.push(h.clone()) }
+    }
+    out
+}
+
+/// What one fetch brought.
+priv enum Got {
+    Bytes(Vec<u8>)
+    Lost
+    Damaged
+    Failed { why: str }
+}
+
+/// Reads one object from the store and opens it: its plain bytes, found to be its key's.
+priv fn fetch_one(reach: Reach, f: nodeproto.Fetch) -> Got needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let max = if f.space == "packs" { capture.format.PACK_MAX } else { capture.format.MANIFEST_MAX }
+    if f.size > max { return .Damaged }
+    let .Some(key) = capture.format.Key.parse(f.key) else { return .Damaged }
+    let dk = store_unhex_key(f.data_key)
+    if dk.len() != 32 { return .Failed { why: "a key the server gave is not one" } }
+    let full = if f.url.starts_with("/") { "${reach.server}${f.url}" } else { f.url.clone() }
+    let .Some(u) = (try objstore.parse_url(full)).ok() else { return .Failed { why: "a URL this node cannot reach: $full" } }
+    // A URL of the store's own, not the server's: checked against the store's CA when it has one.
+    if !f.url.starts_with("/") { u.dial.ca_file = reach.store_ca_file.clone() }
+    u.dial.reuse = reach.store_reuse
+    let sealed = capture.vault.sealed_size(f.size)
+    // Two minutes, and a second more for each 4 MB: a stalled store is given up on. The server's
+    // own disk store reads a pack whole before it answers, so it may be quiet that long too.
+    let ms = 120_000 + sealed / 4_000
+    u.dial.quiet_ms = ms
+    let got = try objstore.fetch("GET", u, [], [], sealed + 1, ms)
+    let r = match move got {
+        .Ok(r) => r,
+        .Err(e) => return .Failed { why: "reading ${f.key} from the store: ${std.text.show(e)}" },
+    }
+    if r.status == 404 { return .Lost }
+    if r.status != 200 { return .Failed { why: "the store answered ${r.status} for ${f.key}" } }
+    if r.body.len() != sealed { return .Damaged }
+    let plain = try capture.vault.open_with_key(dk.view_of(), r.body.view_of(), max)
+    let .Ok(bytes) = plain else { return .Damaged }
+    if bytes.len() != f.size || capture.format.Key.of(bytes.view_of()) != key { return .Damaged }
+    .Bytes(bytes)
+}
+
+priv fn store_unhex_key(s: str) -> Vec<u8> { store_unhex(s) }
+
+/// The size of an object in the guest's store, or `None` when it has none.
+priv fn guest_size(mut c: guesthost.Conn<runtime.Channel>, space: guestproto.Space, key: capture.format.Key) -> Option<u64> needs { std.sys.Clock } fails { guesthost.Error } {
+    match c.call(.ReadObject { space, key: key.b.to_vec(), at: 0, len: 0 })? {
+        .Object { size, .. } => .Some(size),
+        .Failed { error: .NoObject } => .None,
+        .Failed { error } => fail guesthost.Error.Refused { error },
+        other => fail guesthost.Error.Unexpected { reply: std.text.show(other) },
+    }
+}
+
+/// What a restore fetched: objects and bytes, and how many requests went to the store.
+pub struct Fetched {
+    pub objects: u64 = 0
+    pub bytes: u64 = 0
+    pub skipped: u64 = 0
+}
+
+/// A fetcher's thread: fetches and opens each object it is given, until the jobs close. Each holds
+/// one object at a time, sealed and then plain.
+priv fn fetcher(reach: Reach, jobs: std.sync.Channel<(u64, nodeproto.Fetch)>, done: std.sync.Channel<(u64, Got)>) needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    loop {
+        let got = try jobs.recv()
+        let .Ok((i, f)) = got else { return }
+        let _ = done.send((i, fetch_one(reach, f)))
+    }
+}
+
+/// Puts every object of `fetches` the guest lacks in its store. `RESTORE_PARALLEL` fetchers read
+/// and open objects while this thread puts the ones they opened, and no more than
+/// `RESTORE_BYTES` of plain bytes are out at once.
+priv fn fetch_all(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, chain: str, n: u64, fetches: Vec<nodeproto.Fetch>, mut done: Fetched) needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { RestoreFault } {
+    let want: Vec<nodeproto.Fetch> = []
+    for f in fetches {
+        let sp: guestproto.Space = if f.space == "packs" { .Packs } else { .Manifests }
+        let .Some(k) = capture.format.Key.parse(f.key) else { fail RestoreFault.Damaged { chain: chain.clone(), n, keys: [f.key.clone()] } }
+        let have = guest_size(mut c, sp, k) catch { e => fail RestoreFault.Later { why: "the guest: ${show_error(e)}" } }
+        if have == .Some(f.size) {
+            done.skipped += 1
+            continue
+        }
+        want.push(f.clone())
+    }
+    if want.is_empty() { return }
+    let lost: Vec<str> = []
+    let damaged: Vec<str> = []
+    let fault: Option<RestoreFault> = .None
+    let jobs: std.sync.Channel<(u64, nodeproto.Fetch)> = std.sync.Channel.new(0)
+    let results: std.sync.Channel<(u64, Got)> = std.sync.Channel.new(0)
+    scope {
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..std.num.min(RESTORE_PARALLEL, want.len()) {
+            let t = fork { fetcher(reach, jobs, results) }
+            workers.push_linear(move t)
+        }
+        let next: u64 = 0
+        let out: u64 = 0
+        let bytes: u64 = 0
+        loop {
+            // A failure stops what is not sent yet; what is out comes back first.
+            while fault.is_none() && next < want.len() && out < RESTORE_PARALLEL && (out == 0 || bytes + want[next].size <= RESTORE_BYTES) {
+                let _ = jobs.send((next, want[next].clone()))
+                bytes += want[next].size
+                out += 1
+                next += 1
+            }
+            if out == 0 { break }
+            let got = try results.recv()
+            let .Ok((i, g)) = got else { break }
+            out -= 1
+            let f = want[i].clone()
+            bytes -= f.size
+            match g {
+                .Lost => lost.push(f.key.clone()),
+                .Damaged => damaged.push(f.key.clone()),
+                .Failed { why } => if fault.is_none() { fault = .Some(.Later { why: why.clone() }) },
+                .Bytes(b) => {
+                    if fault.is_some() { continue }
+                    let sp: guestproto.Space = if f.space == "packs" { .Packs } else { .Manifests }
+                    let key = capture.format.Key.parse(f.key) ?? capture.format.Key { b: [0; 32] }
+                    let put = try c.put_object(sp, key.b, b.view_of())
+                    match put {
+                        .Ok(()) => {
+                            done.objects += 1
+                            done.bytes += b.len()
+                        },
+                        .Err(.Refused { error: .System { errno } }) => fault = .Some(if errno == 28 { RestoreFault.Full } else { RestoreFault.Later { why: "the guest's store: errno $errno" } }),
+                        .Err(e) => fault = .Some(.Later { why: "the guest: ${show_error(e)}" }),
+                    }
+                },
+            }
+        }
+        std.sync.Channel.close(jobs)
+        workers.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move results)
+    if fault is .Some(f) { fail f }
+    if !lost.is_empty() { fail RestoreFault.Lost { chain: chain.clone(), n, keys: lost } }
+    if !damaged.is_empty() { fail RestoreFault.Damaged { chain: chain.clone(), n, keys: damaged } }
+}
+
+/// Every object of one chain's capture, as the server names them, put in the guest's store.
+priv fn fetch_chain(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, session: str, workspace: str, h: nodeproto.ChainHead, mut done: Fetched) needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { RestoreFault } {
+    let from: u64 = 0
+    loop {
+        let ask = nodeproto.RestoreAsk { session: session.clone(), workspace: workspace.clone(), chain: h.chain.clone(), n: h.n, from }
+        let planned = try post_json<nodeproto.RestoreAsk, nodeproto.RestoreChain>(reach, "/node/restore", ask, 300_000)
+        let plan = match move planned {
+            .Ok(p) => p,
+            .Err(a) => {
+                if a.status == 410 { fail RestoreFault.Lost { chain: h.chain.clone(), n: h.n, keys: [h.id.clone()] } }
+                fail RestoreFault.Later { why: "the server's restore of ${h.chain}: ${a.status} ${a.why}" }
+            },
+        }
+        if plan.id != h.id { fail RestoreFault.Later { why: "the server's ${h.chain} moved on while it was restored" } }
+        if !plan.lost.is_empty() { fail RestoreFault.Lost { chain: h.chain.clone(), n: h.n, keys: plan.lost.clone() } }
+        let fetches = plan.packs.clone()
+        // The manifest last: the guest finds every pack it names there before it.
+        if !plan.more { fetches.push(plan.manifest.clone()) }
+        fetch_all(reach, mut c, h.chain, h.n, fetches, mut done)?
+        if !plan.more { return }
+        from += plan.packs.len()
+    }
+}
+
+/// Tells the server what the restore came to, for the person to read. A word that does not reach
+/// it changes nothing here.
+priv fn say_restore(reach: Reach, session: str, workspace: str, state: str, fault: Option<RestoreFault>) needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let chains: Vec<nodeproto.ChainTrouble> = []
+    let why = ""
+    if fault is .Some(f) {
+        match f {
+            .Lost { chain, n, keys } => chains.push(nodeproto.ChainTrouble { chain: chain.clone(), n, lost: keys.clone() }),
+            .Damaged { chain, n, keys } => chains.push(nodeproto.ChainTrouble { chain: chain.clone(), n, damaged: keys.clone() }),
+            other => why = other.words(),
+        }
+    }
+    let word = nodeproto.RestoredWord { session: session.clone(), workspace: workspace.clone(), state: state.clone(), why, chains }
+    let _ = try post_json<nodeproto.RestoredWord, nodeproto.SaveState>(reach, "/node/restored", word, 30_000)
+}
+
+/// Restores the session's registered saves into the new workspace of `c`, then takes the
+/// worktree's lease and keeps it in `dir`. Returns the lease and the commit the repository is at.
+pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, session: str, workspace: str, peek: nodeproto.LeaseGiven) -> (LeaseFile, str) needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Broke } {
+    let reach = cfg.reach
+    let t0 = now_ms()
+    let saves = c.saves() catch { e => fail guest_failed("the new workspace's saves", e) }
+    let platform = saves.platform.clone()
+    say_restore(reach, session, workspace, "restoring", .None)
+    let done = Fetched {}
+    let fetched: Map<str, str> = Map.new()
+    let heads: Vec<nodeproto.ChainHead> = chains_for(peek.heads, platform)
+    let lease: Option<nodeproto.LeaseGiven> = .None
+    // The heads may move while they are fetched: the old workspace may still register, cut off
+    // from the channel and not from the store. A few rounds catch it up; the lease is taken once
+    // nothing is missing, and the heads it gives are fetched before the restore.
+    for round in 0u64..4 {
+        for h in heads {
+            if fetched.lookup(h.chain) == .Some(h.id.clone()) { continue }
+            let r = try fetch_chain(reach, mut c, session, workspace, h, mut done)
+            if r is .Err(f) {
+                say("session $session: restore: ${f.words()}")
+                say_restore(reach, session, workspace, "failed", .Some(f.clone()))
+                fail broke("the restore stopped: ${f.words()}")
+            }
+            fetched.insert(h.chain.clone(), h.id.clone())
+        }
+        if lease is .Some(_) { break }
+        if round == 3 { break }
+        let taken = lease_for(reach, session, workspace)?
+        let again = chains_for(taken.heads, platform)
+        heads = again
+        lease = .Some(taken)
+    }
+    let .Some(g) = lease else { fail broke("the worktree's heads kept moving while they were restored") }
+    let wanted: Vec<guestproto.Head> = []
+    for h in heads {
+        if fetched.lookup(h.chain) != .Some(h.id.clone()) { fail broke("the worktree's heads kept moving while they were restored") }
+        wanted.push(guestproto.Head { chain: h.chain.clone(), id: store_unhex(h.id), n: h.n })
+    }
+    let fetch_ms = now_ms() - t0
+    c.restore(wanted, keep_of(cfg.user, g.worktree, g.epoch), RESTORE_MS) catch { e => {
+        if e is .Refused { error: .TooLate } { fail broke(RAN_BEFORE) }
+        say_restore(reach, session, workspace, "failed", .Some(.Later { why: "the workspace could not restore: ${show_error(e)}" }))
+        fail guest_failed("restoring the saves", e)
+    } }
+    let head = exec(mut c, cfg.user, ["git", "-C", REPO, "rev-parse", "HEAD"], "/", [])?
+    let base = if head.ok() { (head.out.to_str() ?? "").trim() } else { "" }
+    let l = LeaseFile { session: session.clone(), workspace: workspace.clone(), worktree: g.worktree.clone(), project: g.project.clone(), epoch: g.epoch, recipient: g.recipient.clone() }
+    say("session $session: restored ${wanted.len()} chains under epoch ${g.epoch}: ${done.objects} objects, ${done.bytes / 1_048_576} MiB fetched in $fetch_ms ms (${done.skipped} already here), ${now_ms() - t0} ms in all")
+    say_restore(reach, session, workspace, "restored", .None)
+    (l, base)
+}

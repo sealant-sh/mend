@@ -164,5 +164,16 @@ priv fn disk_round_trip(dir: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll,
         c.args = ["-c", "%a", path.clone(), "$dir/projects/$project", "$dir/projects"]
         let mode = std.sys.Process.run(c)?
         assert mode.stdout.trim().split("\n") == ["600", "700", "700"]
+        // A read token reads that one object, sealed, and puts nothing; a put token reads nothing.
+        let get = objs.get_url(project, .Packs, key)?
+        assert get.starts_with("/store/")
+        let gtoken: str = get[7..].clone()
+        assert objs.disk_get(gtoken) == .Some(sealed.clone())
+        assert objs.disk_get(token) is .None
+        assert other.disk_get(gtoken) is .None
+        assert objs.disk_put(gtoken, sealed.view_of()) == .Refused
+        let missing = objs.get_url(project, .Packs, capture.format.Key.of(std.bytes.of_str("none").view_of()))?
+        let mtoken: str = missing[7..].clone()
+        assert objs.disk_get(mtoken) is .None
     }
 }

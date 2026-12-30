@@ -171,6 +171,13 @@ pub struct SessionState {
     pub turns: Vec<TurnRec>
     /// The SHA-256 of the login copy last written into the workspace, in hex.
     pub login_hash: str
+    /// The thread last logged for the server, which gives it to a workspace on another node.
+    pub thread_told: str = ""
+    /// The server said the session runs on another node now: nothing more of it runs here, and
+    /// its agent is paused, until the server gives this node a turn of it again.
+    pub moved: bool = false
+    /// The agent's process was paused for it.
+    pub paused: str = ""
 }
 
 pub fn session_dir(root: str, session: str) -> str { std.path.join(std.path.join(root, "sessions"), session) }

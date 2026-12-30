@@ -403,14 +403,27 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             say("the store plays ${faults.len()} faults for a test")
             Hub.set_faults(faults)
         }
+        // And its reads, for restores: `lose`, `flip`, `cut`, `down`, `slowMS` or `ok`, each `name*count`.
+        let get_faults: Vec<str> = []
+        for item in (std.sys.Env.var("MEND_SERVER_TEST_STORE_GET_FAULTS") ?? "").split(",") {
+            let t = item.trim()
+            if t.is_empty() { continue }
+            let parts = t.split("*")
+            let times = std.num.parse_u64(parts.get_cloned(1) ?? "1") ?? 1
+            for _ in 0..std.num.min(times, 10_000) { get_faults.push(parts[0].clone()) }
+        }
+        if !get_faults.is_empty() {
+            say("the store's reads play ${get_faults.len()} faults for a test")
+            Hub.set_get_faults(get_faults)
+        }
         // Before anything is answered: a node that connects at once must not hear that its token
         // is wrong. Its next try would pass, but its log would have said so.
         let tokens = provide { sql.pg.Pooled(pool) } {
-            try store.node_token_hashes()
+            try store.node_tokens()
         }
         // Without them the engine tries again on its next refresh, and nodes retry until then.
         match tokens {
-            .Ok(hashes) => Hub.set_node_tokens(hashes),
+            .Ok(list) => Hub.set_node_tokens(list),
             .Err(e) => say("could not read the node tokens: database error ${std.text.show(e)}"),
         }
         say("listening on http://${addr_text(o.listen_addr)}:${srv.port()}")

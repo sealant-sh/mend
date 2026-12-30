@@ -15,6 +15,8 @@ pub enum Cmd {
     Attach { session: str, json: bool }
     Stop { session: str, json: bool, save: bool = false, wait: bool = true }
     Saves { session: str, json: bool }
+    /// `mend export <session> <workspace>`: a stale workspace's work as a branch.
+    Export { session: str, workspace: str, json: bool, wait: bool = true }
     Sessions { json: bool }
     Diff { session: str }
     /// `mend server start`. Empty fields were not given, so what the install remembers is used.
@@ -263,6 +265,12 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             if w.help { return .Help { topic } }
             .Saves { session: one(w, topic, "a session")?, json: w.json }
         },
+        "export" => {
+            let w = words(args, 1, topic, ["--json", "--no-wait"])?
+            if w.help { return .Help { topic } }
+            if w.operands.len() != 2 { fail usage("export needs a session and the stale workspace to export, as `mend saves` names it.", topic) }
+            .Export { session: w.operands[0].clone(), workspace: w.operands[1].clone(), json: w.json, wait: !w.switches.contains("--no-wait") }
+        },
         "sessions" => {
             let w = words(args, 1, topic, ["--json"])?
             if w.help { return .Help { topic } }
@@ -300,6 +308,8 @@ pub const MAIN_HELP: str = """
       mend attach <session> [--json]
       mend stop <session> [--json]
       mend sessions [--json]
+      mend saves <session> [--json]
+      mend export <session> <workspace> [--json] [--no-wait]
       mend diff <session>
       mend server start | stop | status | logs
       mend --help, mend <command> --help, mend --version
@@ -400,6 +410,16 @@ pub fn help_for(topic: str) -> Option<str> {
 
             Says whether the session's work is saved, when each part of it last was, and why
             not: `saving as it goes`, `saving`, `saved`, or `not saved · <why> · workspace kept`.
+
+            """,
+        "export" => """
+            Usage: mend export <session> <workspace> [--json] [--no-wait]
+
+            Exports the work a stale workspace holds, one that lost the session to another
+            (`mend saves` names it), as a new branch mend/export/... of the project's
+            repository: the work tree as git add -A stages it, on its HEAD, with each stash as a
+            parent. The session's own branch is not touched. Ignored files, the index and other
+            refs are not in it; the workspace keeps them. Waits for the export unless --no-wait.
 
             """,
         "sessions" => """

@@ -90,3 +90,29 @@ test "a project key opens only under its master key and its own project" {
         assert b.is_none()
     }
 }
+
+test "an object's own data key opens it, and no other object of the project" {
+    provide { ossl.Sys } {
+        let pk = ProjectKey.new()?
+        let a = pattern(SEGMENT + 5)
+        let b = pattern(77)
+        let ka = capture.format.Key.of(a.view_of())
+        let kb = capture.format.Key.of(b.view_of())
+        let sa = seal(pk.public.view_of(), .Packs, ka, a.view_of())?
+        let sb = seal(pk.public.view_of(), .Packs, kb, b.view_of())?
+        let da = data_key(pk.private.view_of(), pk.public.view_of(), .Packs, ka, sa.view_of()[0..HEADER], 1 << 30)?
+        assert open_with_key(da.view_of(), sa.view_of(), 1 << 30)? == a
+        // The same key on another object of the project, or on this one under another name.
+        assert (try open_with_key(da.view_of(), sb.view_of(), 1 << 30)).is_err()
+        let wrong_name = data_key(pk.private.view_of(), pk.public.view_of(), .Packs, kb, sa.view_of()[0..HEADER], 1 << 30)?
+        assert (try open_with_key(wrong_name.view_of(), sa.view_of(), 1 << 30)).is_err()
+        let wrong_space = data_key(pk.private.view_of(), pk.public.view_of(), .Manifests, ka, sa.view_of()[0..HEADER], 1 << 30)?
+        assert (try open_with_key(wrong_space.view_of(), sa.view_of(), 1 << 30)).is_err()
+        // A flipped bit anywhere is refused, and a size past the caller's bound is never taken.
+        let flipped = sa.clone()
+        flipped[HEADER + 9] = flipped[HEADER + 9] ^ 1
+        assert (try open_with_key(da.view_of(), flipped.view_of(), 1 << 30)).is_err()
+        assert (try open_with_key(da.view_of(), sa.view_of(), 100)).is_err()
+        assert (try open_with_key(da.view_of(), sa.view_of()[0..sa.len() - 1], 1 << 30)).is_err()
+    }
+}

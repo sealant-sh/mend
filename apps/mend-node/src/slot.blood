@@ -30,11 +30,15 @@ priv const UNCERTAIN_WRITE: str = "the node stopped while it was writing to Code
 pub enum SlotMsg {
     /// Serve `session`. `gen` numbers the assignment, and the slot names it in what it says.
     Assign { session: str, gen: u64 }
-    Run { turn: str, prompt: str, repo: str }
+    Run { turn: str, prompt: str, repo: str, thread: str }
     Interrupt { turn: str }
     Ask { turn: str }
     /// A person stopped the session: a final save, under the server's stop `ask`.
     Stop { ask: u64 }
+    /// The session runs on another node now.
+    Moved
+    /// Export the stale workspace's work as `branch`, under the server's `ask`.
+    Export { ask: u64, branch: str }
     /// The session leaves the slot: the link takes it back.
     Leave
 }
@@ -90,6 +94,10 @@ priv struct Slot {
     gen: u64
     /// A stop the server asked for that this slot has not made a final save for: 0 when none.
     stop_ask: u64 = 0
+    /// Exports the server asked for and this slot has not made.
+    exports: Vec<(u64, str)> = []
+    /// When a workspace that was not here was asked for, until its agent is ready: 0 otherwise.
+    asked_ms: u64 = 0
 }
 
 /// The workspace id of a session: `s-` and the hex digits of its id.
@@ -160,6 +168,7 @@ priv fn open_slot(cfg: Serve, session: str, up: std.sync.Channel<Up>) -> Slot ne
     let st = load_state(dir)? ?? SessionState {
         session: session.clone(), workspace: workspace_of(session), repo: "", thread: "", run: "", run_no: 0,
         started: false, opened_with: "", writes: 0, writing: false, inputs: [], doomed: false, turns: [], login_hash: "",
+        thread_told: "", moved: false, paused: "",
     }
     let (log, entries) = SessionLog.open(std.path.join(dir, "log"), session) catch { e => fail io("read the session log", e) }
     let s = Slot { cfg: cfg.clone(), dir, st, log, seen: 0, left: false, gen: 0 }
@@ -189,6 +198,12 @@ priv fn open_slot(cfg: Serve, session: str, up: std.sync.Channel<Up>) -> Slot ne
     s
 }
 
+/// The turn a log entry about the session as a whole goes under: the first not ended, or "".
+priv fn open_turn_of(s: Slot) -> str {
+    for r in s.st.turns { if !rec_ended(r) { return r.turn.clone() } }
+    ""
+}
+
 /// Whether anything is left for Codex to do.
 priv fn has_work(s: Slot) -> bool {
     for r in s.st.turns { if !rec_ended(r) { return true } }
@@ -203,7 +218,18 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             s.left = true
             return
         },
-        .Run { turn, prompt, repo } => {
+        .Run { turn, prompt, repo, thread } => {
+            // The server gives this node a turn: the session runs here again.
+            if s.st.moved {
+                s.st.moved = false
+                save(s)?
+            }
+            // A session new to this node resumes the agent's conversation where it was.
+            if s.st.thread.is_empty() && !thread.is_empty() {
+                s.st.thread = thread.clone()
+                s.st.thread_told = thread.clone()
+                save(s)?
+            }
             if find(s.st, turn) is .Some(_) { return }
             std.sys.Fs.write_atomic(prompt_path(s.dir, turn), std.bytes.of_str(prompt).view_of()) catch { e => fail io("write", e) }
             log_entry(mut s, up, turn, .Taken, NO_SRC)?
@@ -228,6 +254,15 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
         .Stop { ask } => {
             // Recorded first: the final save is made next, also after this node starts again.
             s.stop_ask = ask
+        },
+        .Moved => {
+            if !s.st.moved {
+                s.st.moved = true
+                save(s)?
+            }
+        },
+        .Export { ask, branch } => {
+            if !s.exports.contains((ask, branch.clone())) { s.exports.push((ask, branch.clone())) }
         },
     }
 }
@@ -267,13 +302,41 @@ priv fn fail_waiting(mut s: Slot, up: std.sync.Channel<Up>, why: str) needs { st
 
 /// Runs one session in slot `slot` until it leaves or the link closes. Returns false when the
 /// link closed.
-priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { Broke } {
+priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
     let idle_since = now_ms()
     let told_at: u64 = std.u64.MAX
     loop {
         if !take_msgs(mut s, inbox, up)? { return s.left }
         if s.stop_ask > 0 {
             final_save(mut s)
+            continue
+        }
+        if !s.exports.is_empty() {
+            let (ask, branch) = s.exports.remove(0) ?? (0, "")
+            if ask > 0 { export_stale(s.cfg, s.st.session, s.st.workspace, s.st.paused, ask, branch) }
+            continue
+        }
+        // A session that runs elsewhere now, or whose workspace here lost its worktree: nothing
+        // more runs here. Its turns end here (the server settled them when the session moved),
+        // its agent is paused, and its disk and queue stay for the person.
+        if s.st.moved || lease_fenced(s.cfg.ctx.root, s.st.workspace) {
+            stand_down(mut s, up)?
+            if !has_work(s) {
+                let got = inbox.recv_timeout(100_000_000)
+                match move got {
+                    .Ok(m) => {
+                        take(mut s, up, m)?
+                        if s.left { return true }
+                    },
+                    .Err(.Timeout) => {
+                        if now_ms() >= idle_since + s.cfg.idle_ms && told_at != s.seen {
+                            let _ = up.send(.Idle { slot, gen: s.gen, seen: s.seen })
+                            told_at = s.seen
+                        }
+                    },
+                    .Err(_) => return false,
+                }
+            }
             continue
         }
         if !has_work(s) && !s.st.doomed {
@@ -299,19 +362,9 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             continue
         }
         let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: s.cfg.access.clone() }
-        let leased = try ensure_lease(s.cfg, s.st.session, s.st.workspace)
-        match leased {
-            .Ok(l) => {
-                w.worktree = l.worktree.clone()
-                w.epoch = l.epoch
-            },
-            .Err(b) => {
-                say("session ${s.st.session}: ${b.why}")
-                fail_waiting(mut s, up, "the workspace's saves have no lease: ${b.why}")?
-                continue
-            },
-        }
-        let opened = try open_workspace(s.cfg.ctx, w)
+        let fresh = load_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace)) ?? .None
+        if fresh is .None { s.asked_ms = now_ms() }
+        let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
         match move opened {
             .Err(b) => {
                 say("session ${s.st.session}: ${b.why}")
@@ -356,7 +409,7 @@ priv fn lock_waiting(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { Broke }
 /// A slot's thread: serves each session the link assigns to it, one at a time, until the link
 /// closes. A session that fails is reported with how many messages it took, and the messages
 /// still waiting for it here are left for the link to give again.
-pub fn run_slot(cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } {
+pub fn run_slot(cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
     loop {
         let got = try inbox.recv()
         let .Ok(m) = got else {
@@ -394,6 +447,92 @@ pub fn run_slot(cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std
             },
         }
     }
+}
+
+/// Whether workspace `workspace` of this node lost its worktree to another.
+pub fn lease_fenced(root: str, workspace: str) -> bool needs { std.sys.Fs } {
+    let .Some(l) = load_lease(workspace_dir(root, workspace)) else { return false }
+    l.fenced
+}
+
+/// Nothing of the session runs here any more: every turn not ended ends here, and the agent's
+/// process is paused, not ended, so the workspace stays as it is for the person.
+priv fn stand_down(mut s: Slot, up: std.sync.Channel<Up>) needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    let why = if s.st.moved { "the session runs on another machine now" } else { "another workspace took over this session's work" }
+    for i in 0..s.st.turns.len() {
+        let t = s.st.turns[i].state()
+        if t.ended() { continue }
+        let tried = if t.held == session.Held.Taken { t.refuse() ?? t } else if t.held == session.Held.Delivering { t.restart() } else { t.lose() }
+        let next = if tried.ended() { tried } else { session.NodeTurn { held: .Ended { outcome: .Interrupted } } }
+        turn_to(mut s, up, i, next, why)?
+    }
+    if s.st.run.is_empty() || !s.st.started || s.st.paused == s.st.run { return }
+    let opened = try connect(s.st.workspace, 10_000)
+    let .Ok(c) = opened else { return }
+    let conn = c
+    let r = try conn.done(.Signal { name: s.st.run.clone(), signal: .Stop })
+    hang_up(conn)
+    if r.is_ok() {
+        say("session ${s.st.session}: ${why}; its agent is paused and its workspace kept")
+        s.st.paused = s.st.run.clone()
+        save(s)?
+    }
+}
+
+/// The session's workspace here, running and ready for its agent. One this node has goes on with
+/// its lease. A new one comes back from the session's registered saves before anything runs in
+/// it, or, for a session that never saved anything, gets its code brought in.
+priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
+    let again = w.clone()
+    let got = try prepare_once(cfg, session, workspace, move w)
+    match move got {
+        .Ok(x) => x,
+        .Err(b) => {
+            if b.why != RAN_BEFORE { fail b }
+            // A workspace never restored, in which something ran (a person's `mend-node exec`):
+            // it holds nothing of the session's, and is made again from nothing.
+            say("session $session: ${b.why}; the workspace is made again from nothing")
+            runtime.Runtime.remove(workspace) catch { e => fail broke("remove $workspace: ${show_runtime(e)}") }
+            let _ = try std.sys.Fs.remove(std.path.join(workspace_dir(cfg.ctx.root, workspace), "workspace.json"))
+            prepare_once(cfg, session, workspace, move again)?
+        },
+    }
+}
+
+priv fn prepare_once(cfg: Serve, session: str, workspace: str, move w: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
+    let dir = workspace_dir(cfg.ctx.root, workspace)
+    let rec = load_workspace(dir)?
+    let based = if rec is .Some(r) { !r.base.is_empty() } else { false }
+    let here = based || load_lease(dir).is_some() || cfg.reach.server.is_empty()
+    if !here {
+        let peek = lease_peek(cfg.reach, session, workspace)?
+        if !peek.heads.is_empty() {
+            w.no_code = true
+            let (made, c) = open_workspace(cfg.ctx, w)?
+            let conn = c
+            let restored = try restore_from_server(cfg, mut conn, session, workspace, peek)
+            let (l, base) = match move restored {
+                .Ok(x) => x,
+                .Err(b) => {
+                    hang_up(conn)
+                    fail b
+                },
+            }
+            let saved = try save_lease(dir, l)
+            let rec2 = made
+            rec2.base = if base.is_empty() { "HEAD" } else { base }
+            let saved2 = try save_workspace(dir, rec2)
+            if saved.is_err() || saved2.is_err() {
+                hang_up(conn)
+                fail broke("the restored workspace's records cannot be written")
+            }
+            return (rec2, conn)
+        }
+    }
+    let l = ensure_lease(cfg, session, workspace)?
+    w.worktree = l.worktree.clone()
+    w.epoch = l.epoch
+    open_workspace(cfg.ctx, w)?
 }
 
 /// The lease of the session's worktree for its workspace: the one this node keeps, or one the

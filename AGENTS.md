@@ -16,17 +16,22 @@ rules describe `main` and do not apply here.
 
 - `apps/mend`: the CLI. Its commands use the public API only, except `mend server`, which runs
   Postgres, the server and a node on this machine.
-- `apps/mend-server`: the API, the engine and the event streams, on Postgres.
+- `apps/mend-server`: the API, the engine and the event streams, on Postgres. The engine holds a
+  channel for each node and places each session on one (`engine.blood`); `restore.blood` answers
+  a new workspace's restore with each object's own key and URL.
 - `apps/mend-node`: runs sessions on a machine and keeps their durable logs, and relays each
-  workspace's saves to the store and the server (`ship.blood`).
+  workspace's saves to the store and the server (`ship.blood`). A new workspace of a session that
+  moved comes back from its registered saves (`restore.blood`); a stale one is paused, and its work
+  exported as a branch on the person's word (`export.blood`). `docs/blood-capture-step4.md`.
 - `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output,
   and saves the workspace into a store on its own disk (`saver.blood`, `saves.blood`, `watch.blood`),
   queues each save to ship (`queue.blood`), gives the node the oldest and sweeps what nothing needs
   (`ship.blood`), and restores a save before anything runs. `docs/blood-capture.md` steps 2 and 3.
-- `pkg/session`: the turn rules on both sides, with their models. `pkg/store`: SQL and migrations.
+- `pkg/session`: the turn rules on both sides, and where a session runs (`place.blood`), with
+  their models. `pkg/store`: SQL and migrations.
 - `pkg/capture`: the capture queue and the server's chain, pure, with their model. `pkg/removal`:
   when a workspace may be removed, the same way. `docs/blood-capture.md` is Phase 3's design, and
-  `docs/blood-capture-step3.md` what step 3 built.
+  `docs/blood-capture-step3.md` and `docs/blood-capture-step4.md` what steps 3 and 4 built.
 - `pkg/capture/check`: what the server reads of a capture before it acknowledges it, pure, within
   stated bounds, asking what earlier checks found through its `Facts` service. `pkg/capture/vault`: sealed objects (to a project's X25519 key, AES-256-GCM in
   segments) and project keys sealed under the server's master key, through `pkg/ossl`.

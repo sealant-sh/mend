@@ -1,0 +1,282 @@
+namespace store
+
+// Where each session runs, and what moving it does. `session.place` decides; this file holds the
+// decision to Postgres. The session's row is always locked before its worktree's, as a register
+// and a report of a save take them, so the two never wait on each other:
+//
+// - a move is a compare-and-set on the node the decision read, and in the same transaction the
+//   turns the old node may have settle as interrupted, never to be sent again: their node may
+//   still hold them and run them, cut off from the server;
+// - a node takes the worktree's lease only while the session is placed on it, in one transaction
+//   with the session's row locked, so a move back to the old node and a takeover by the new one
+//   never both happen;
+// - entries of a node's log are applied only while the session is placed on that node.
+
+@derive(sql.Row, Eq, Show)
+pub struct Placement {
+    pub id: str
+    pub node_id: str
+    /// The worktree's holder, `<node>/<workspace>`, '' when none.
+    pub holder: str
+}
+
+/// Where sessions `ids` run.
+pub fn placements(ids: Vec<str>) -> Vec<Placement> needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return [] }
+    sql"SELECT s.id::text AS id, s.node_id, coalesce(w.holder, '') AS holder FROM sessions s LEFT JOIN worktrees w ON w.session_id = s.id WHERE s.id IN ${sql.list(ids)}".query_as<Placement>()?
+}
+
+pub fn placement(id: str) -> Option<Placement> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT s.id::text AS id, s.node_id, coalesce(w.holder, '') AS holder FROM sessions s LEFT JOIN worktrees w ON w.session_id = s.id WHERE s.id = $id::uuid".query_opt<Placement>()?
+}
+
+/// How many sessions with an open turn run on each node: what a new session's placement weighs.
+@derive(sql.Row, Eq, Show)
+pub struct Load { pub node_id: str, pub sessions: i64 }
+
+pub fn loads() -> Vec<Load> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT s.node_id, count(DISTINCT s.id)::bigint AS sessions FROM sessions s JOIN turns t ON t.session_id = s.id WHERE s.node_id <> '' AND t.phase <> 'settled' GROUP BY s.node_id".query_as<Load>()?
+}
+
+/// The words a person reads on a turn its machine took with it: what is gone, and from when.
+pub fn moved_reason(saved_secs: i64) -> str {
+    let since = if saved_secs < 0 { "nothing of its work had been saved yet" } else if saved_secs < 120 { "its work is saved up to $saved_secs s before the move" } else { "its work is saved up to ${saved_secs / 60} min before the move" }
+    "the machine running it stopped answering, and the session moved to another; work after its last save is gone ($since)"
+}
+
+/// Moves session `id` from node `from` (`''` for none) to `to`, when it is still on `from`.
+/// Every turn that may have reached `from` settles as interrupted with `reason`, so none is ever
+/// sent twice. Returns the turns settled, or `None` when the session is no longer on `from`.
+pub fn move_session(id: str, from: str, to: str, reason: str) -> Option<Vec<str>> needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(now) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return .None }
+        if now != from { return .None }
+        let _ = tx.exec(sql"UPDATE sessions SET node_id = $to, moved_at = CASE WHEN $from = '' THEN moved_at ELSE now() END, restore_state = '', restore_why = '' WHERE id = $id::uuid")?
+        let settled: Vec<str> = []
+        if from.is_empty() { return .Some(settled) }
+        let select = turn_select()
+        for row in move tx.query_as<TurnRow>(sql"${sql.frag(select)} WHERE t.session_id = $id::uuid AND t.phase IN ('sending', 'running') FOR UPDATE")? {
+            let t = row.state()?
+            // Whoever holds it, it ends here: the node that had it is not this server's to ask.
+            let held = if t.held { t } else { t.claim() ?? t }
+            let .Some(next) = held.apply(held.epoch, .Settle { outcome: .Interrupted }) else { continue }
+            write_turn(tx, row.id, next)?
+            let _ = append_event(tx, id, row.id, "turn.settled", settled_data(row.id, .Interrupted, reason))?
+            settled.push(row.id.clone())
+        }
+        .Some(settled)
+    })?
+}
+
+/// What taking the lease for a node answered.
+@derive(Eq, Show)
+pub enum Taken {
+    Lease(Lease)
+    /// The session is not placed on this node.
+    NotHere
+}
+
+/// Gives worktree `w` of session `session` to `holder`, `<node>/<workspace>`: it keeps it if it
+/// holds it, and takes it, the epoch rising, only while the session is placed on `node`.
+pub fn take_placed(session: str, node: str, holder: str) -> Taken needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(placed) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $session::uuid FOR UPDATE")? else { return Taken.NotHere }
+        let .Some(w) = tx.query_opt<TakeRow2>(sql"SELECT id::text AS id, epoch, holder, heads::text AS heads FROM worktrees WHERE session_id = $session::uuid FOR UPDATE")? else { return Taken.NotHere }
+        if w.holder == holder && w.epoch > 0 {
+            return Taken.Lease(.Held { epoch: w.epoch.to_u64().to_u32(), heads: decode_heads(w.heads), taken: false })
+        }
+        if placed != node { return Taken.NotHere }
+        let wid = w.id.clone()
+        let r = tx.query_one<TakeRow>(sql"UPDATE worktrees SET epoch = epoch + 1, holder = $holder WHERE id = $wid::uuid RETURNING epoch, heads::text AS heads")?
+        Taken.Lease(.Held { epoch: r.epoch.to_u64().to_u32(), heads: decode_heads(r.heads), taken: true })
+    })?
+}
+
+/// The heads of session `session`'s worktree, and its epoch, for the node it is placed on or the
+/// workspace that holds it: nothing is taken.
+pub fn peek_placed(session: str, node: str, holder: str) -> Taken needs { sql.Db } fails { sql.Error } {
+    let .Some(placed) = sql"SELECT node_id FROM sessions WHERE id = $session::uuid".scalar_opt<str>()? else { return Taken.NotHere }
+    let .Some(w) = sql"SELECT id::text AS id, epoch, holder, heads::text AS heads FROM worktrees WHERE session_id = $session::uuid".query_opt<TakeRow2>()? else { return Taken.NotHere }
+    if placed != node && w.holder != holder { return Taken.NotHere }
+    Taken.Lease(.Held { epoch: w.epoch.to_u64().to_u32(), heads: decode_heads(w.heads), taken: false })
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct TakeRow2 { id: str, epoch: i64, holder: str, heads: str }
+
+/// Node `node` is back while session `id` is placed on another that never took its worktree:
+/// the session goes back to `node`, which still holds it, and what the other node was given
+/// settles as interrupted. Returns whether it went back.
+pub fn move_back(id: str, node: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let back = sql.tx({ mut tx =>
+        let .Some(placed) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return "" }
+        let holder = tx.scalar_opt<str>(sql"SELECT holder FROM worktrees WHERE session_id = $id::uuid FOR UPDATE")? ?? ""
+        if placed == node || !holder.starts_with("$node/") { return "" }
+        placed
+    })?
+    if back.is_empty() { return false }
+    let got = move_session(id, back, node, "the session went back to the machine that holds its work before this turn reached the agent")?
+    // Between the two, the other node may have taken the worktree: then it stays there.
+    if got.is_some() {
+        let holder = (placement(id)? ?? Placement { id: "", node_id: "", holder: "" }).holder
+        if !holder.starts_with("$node/") { return false }
+    }
+    got.is_some()
+}
+
+/// How long ago session `id`'s newest capture was registered, on any chain: -1 for none.
+pub fn last_saved_secs(id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT coalesce(min(extract(epoch FROM now() - c.registered_at))::bigint, -1) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = $id::uuid".scalar<i64>()?
+}
+
+/// The agent's id for session `id`'s conversation.
+pub fn thread_of(id: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT agent_thread FROM sessions WHERE id = $id::uuid".scalar_opt<str>()? ?? ""
+}
+
+// A restore on a new workspace, as the person reads it.
+
+/// Node `node`'s word on its restore of session `id`: `restoring`, done (`''`), or `failed` and
+/// why. A word from a node the session is not placed on changes nothing.
+pub fn report_restore(id: str, node: str, state: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let w = if why.len() > 3_900 { why[0..why.floor_char_boundary(3_900)].clone() } else { why.clone() }
+    let n = sql"UPDATE sessions SET restore_state = $state, restore_why = $w WHERE id = $id::uuid AND node_id = $node".exec()?
+    n == 1
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct RestoreRow { pub state: str, pub why: str }
+
+pub fn restore_of(id: str) -> RestoreRow needs { sql.Db } fails { sql.Error } {
+    sql"SELECT restore_state AS state, restore_why AS why FROM sessions WHERE id = $id::uuid".query_opt<RestoreRow>()? ?? RestoreRow { state: "", why: "" }
+}
+
+// The seals the server derives restore keys from.
+
+@derive(sql.Row, Eq, Show)
+pub struct SealRow { pub key: Vec<u8>, pub seal: Option<Vec<u8>> }
+
+/// Of `keys`, the packs of `project` a check found good, with their seals where read.
+pub fn pack_seals(project: str, keys: Vec<Vec<u8>>) -> Vec<SealRow> needs { sql.Db } fails { sql.Error } {
+    if keys.is_empty() { return [] }
+    let list = hex_list(keys.view_of())
+    sql"SELECT key, seal FROM capture_packs WHERE project_id = $project::uuid AND key IN (SELECT decode(x, 'hex') FROM unnest(string_to_array($list, ',')) AS x)".query_as<SealRow>()?
+}
+
+pub fn set_pack_seal(project: str, key: Vec<u8>, seal: Vec<u8>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE capture_packs SET seal = $seal WHERE project_id = $project::uuid AND key = $key AND seal IS NULL".exec()?
+}
+
+/// A capture registered on worktree `w`: its chain, place, id, kind, when, and its seal.
+@derive(sql.Row, Eq, Show)
+pub struct CaptureAt {
+    pub chain: str
+    pub n: i64
+    pub id: Vec<u8>
+    pub kind: str
+    pub secs: i64
+    pub seal: Option<Vec<u8>>
+}
+
+/// Capture `n` of `chain` on worktree `w`.
+pub fn capture_at(w: str, chain: str, n: i64) -> Option<CaptureAt> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT chain, n, id, kind, extract(epoch FROM now() - registered_at)::bigint AS secs, seal FROM captures WHERE worktree_id = $w::uuid AND chain = $chain AND n = $n".query_opt<CaptureAt>()?
+}
+
+/// The captures of `chain` on worktree `w` below `n`, newest first, at most `limit`.
+pub fn captures_below(w: str, chain: str, n: i64, limit: i64) -> Vec<CaptureAt> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT chain, n, id, kind, extract(epoch FROM now() - registered_at)::bigint AS secs, seal FROM captures WHERE worktree_id = $w::uuid AND chain = $chain AND n < $n ORDER BY n DESC LIMIT $limit".query_as<CaptureAt>()?
+}
+
+pub fn set_capture_seal(w: str, chain: str, n: i64, seal: Vec<u8>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE captures SET seal = $seal WHERE worktree_id = $w::uuid AND chain = $chain AND n = $n AND seal IS NULL".exec()?
+}
+
+// Stale workspaces and their exports.
+
+@derive(sql.Row, Eq, Show)
+pub struct StaleRow {
+    pub node_id: str
+    pub workspace: str
+    pub epoch: i64
+    pub unsaved: i64
+    pub since_secs: i64
+    pub export_ask: i64
+    pub export_state: str
+    pub export_branch: str
+    pub export_commit: str
+    pub export_why: str
+}
+
+priv fn stale_select() -> str {
+    "SELECT node_id, workspace, epoch, unsaved, extract(epoch FROM now() - since)::bigint AS since_secs, export_ask, export_state, export_branch, export_commit, export_why FROM stale_workspaces"
+}
+
+/// A node's word that its workspace of session `id`, under `epoch`, lost the worktree with
+/// `unsaved` captures no chain has. A workspace that holds the worktree now is never stale, and
+/// only a node that ran the session (its log of it is here) may say it.
+pub fn report_stale(id: str, node: str, workspace: str, epoch: i64, unsaved: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return false }
+        let holder = tx.scalar_opt<str>(sql"SELECT holder FROM worktrees WHERE session_id = $id::uuid")? ?? ""
+        let live = tx.scalar_opt<i64>(sql"SELECT epoch FROM worktrees WHERE session_id = $id::uuid")? ?? 0
+        if holder == "$node/$workspace" || epoch >= live { return false }
+        let ran = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM node_logs WHERE session_id = $id::uuid AND node_id = $node)")?
+        if !ran { return false }
+        let _ = tx.exec(sql"INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved) VALUES ($id::uuid, $node, $workspace, $epoch, $unsaved) ON CONFLICT (session_id, node_id, workspace) DO UPDATE SET unsaved = EXCLUDED.unsaved, epoch = EXCLUDED.epoch, reported_at = now()")?
+        true
+    })?
+}
+
+/// The nodes that keep a stale workspace of session `id`: the session cannot run there again
+/// until it is discarded, for the workspace's name is the session's.
+pub fn stale_nodes(id: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for r in move sql"SELECT DISTINCT node_id FROM stale_workspaces WHERE session_id = $id::uuid".query_as<NodeIdRow>()? { out.push(r.node_id) }
+    out
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct NodeIdRow { node_id: str }
+
+pub fn stale_of(id: str) -> Vec<StaleRow> needs { sql.Db } fails { sql.Error } {
+    let select = stale_select()
+    sql"${sql.frag(select)} WHERE session_id = $id::uuid ORDER BY since".query_as<StaleRow>()?
+}
+
+/// The branch an export of a stale workspace goes to: under `mend/export/`, never the session's.
+pub fn export_branch(session: str, ask: i64) -> str { "mend/export/${session[0..8].clone()}-$ask" }
+
+/// A person asks to export the stale workspace `workspace` of session `id` as a branch. Returns
+/// the ask's number and its branch, or `None` when `owner` has no such stale workspace.
+pub fn ask_export(owner: str, id: str, workspace: str) -> Option<(i64, str)> needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND owner_id = $owner::uuid FOR UPDATE")? else { return .None }
+        let .Some(ask) = tx.scalar_opt<i64>(sql"UPDATE stale_workspaces SET export_ask = (SELECT coalesce(max(export_ask), 0) + 1 FROM stale_workspaces WHERE session_id = $id::uuid), export_state = 'asked', export_why = '' WHERE session_id = $id::uuid AND workspace = $workspace RETURNING export_ask")? else { return .None }
+        let branch = export_branch(id, ask)
+        let _ = tx.exec(sql"UPDATE stale_workspaces SET export_branch = $branch WHERE session_id = $id::uuid AND workspace = $workspace")?
+        .Some((ask, branch))
+    })?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ExportAsk {
+    pub session_id: str
+    pub node_id: str
+    pub workspace: str
+    pub ask: i64
+    pub branch: str
+}
+
+/// Exports asked and not answered, oldest first: at most 64.
+pub fn open_exports() -> Vec<ExportAsk> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT session_id::text AS session_id, node_id, workspace, export_ask AS ask, export_branch AS branch FROM stale_workspaces WHERE export_state = 'asked' ORDER BY reported_at LIMIT 64".query_as<ExportAsk>()?
+}
+
+/// The node's word on export `ask`: `exported` with the commit, or `failed` and why. A word on
+/// an older ask changes nothing.
+pub fn report_export(id: str, node: str, workspace: str, ask: i64, state: str, commit: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let w = if why.len() > 1_900 { why[0..why.floor_char_boundary(1_900)].clone() } else { why.clone() }
+    let n = sql"UPDATE stale_workspaces SET export_state = $state, export_commit = $commit, export_why = $w WHERE session_id = $id::uuid AND node_id = $node AND workspace = $workspace AND export_ask = $ask AND export_state = 'asked'".exec()?
+    n == 1
+}

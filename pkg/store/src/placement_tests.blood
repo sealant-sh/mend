@@ -1,0 +1,116 @@
+namespace store
+
+// Where a session runs, on Postgres. Tagged `db`: they need MEND_TEST_DATABASE_URL.
+
+priv fn sending_turn(owner: str, sid: str, text: str) -> str needs { sql.Db } fails { sql.Error } {
+    let t = queue_prompt(owner, sid, text)? ?? fail sql.Error.NotFound
+    let c = step_turn(t.id, 0, .Claim)? ?? fail sql.Error.NotFound
+    let _ = step_turn(t.id, c.epoch, .Send)? ?? fail sql.Error.NotFound
+    t.id.clone()
+}
+
+@tag("db")
+test "a move settles what the old node may have, the lease goes only to the node the session is on, and each node's log counts alone" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("placement") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, sid, w) = a_session()?
+                // A new session is placed, once: a second placement from a stale read changes nothing.
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                assert move_session(sid, "", "n2", "")? is .None
+                assert (placement(sid)? ?? fail sql.Error.NotFound).node_id == "n1"
+                // n1 runs a turn and logs it.
+                let t1 = sending_turn(ada, sid, "one")?
+                let e1: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 1, turn: t1.clone(), body: .Taken }, nodeproto.Entry { pos: 2, turn: t1.clone(), body: .Thread { id: "th-1" } }]
+                assert apply_entries(sid, "n1", e1)? == .Some(Applied { upto: 2, skipped: 0, gap: false, running: [t1.clone()] })
+                assert thread_of(sid)? == "th-1"
+                assert take_placed(sid, "n1", "n1/s-a")? == Taken.Lease(.Held { epoch: 1, heads: [], taken: true })
+                // Another node cannot take it while the session is not placed on it.
+                assert take_placed(sid, "n2", "n2/s-a")? == Taken.NotHere
+                assert peek_placed(sid, "n2", "n2/s-a")? == Taken.NotHere
+                // The session moves: n1's running turn settles, with words a person reads.
+                let why = moved_reason(last_saved_secs(sid)?)
+                assert why.contains("work after its last save is gone") && why.contains("nothing of its work had been saved")
+                assert move_session(sid, "n1", "n2", why)? == .Some([t1.clone()])
+                let settled = session_turns(sid)?.find { t => t.id == t1 } ?? fail sql.Error.NotFound
+                assert settled.phase == "settled" && settled.outcome == .Some("interrupted") && !settled.held
+                // n1's log goes on being acknowledged and is never applied again.
+                let late: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 3, turn: t1.clone(), body: .Ended { outcome: .Completed, reason: "" } }]
+                let a = apply_entries(sid, "n1", late)? ?? fail sql.Error.NotFound
+                assert a.elsewhere && a.upto == 3
+                assert node_positions([sid.clone()], "n1")? == [NodeMark { id: sid.clone(), node_pos: -2 }]
+                // n2 may look before it takes, then takes under the next epoch with the heads.
+                assert peek_placed(sid, "n2", "n2/s-b")? == Taken.Lease(.Held { epoch: 1, heads: [], taken: false })
+                assert take_placed(sid, "n2", "n2/s-b")? == Taken.Lease(.Held { epoch: 2, heads: [], taken: true })
+                // The old holder's register is fenced, and n1 coming back moves nothing.
+                assert register(reg(w, "repo", 1, 1, 1, 0), true, "")?.answer == .LeaseLost
+                assert !move_back(sid, "n1")?
+                // n2's log starts at its own first entry.
+                let t2 = sending_turn(ada, sid, "two")?
+                let e2: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 1, turn: t2.clone(), body: .Taken }]
+                assert apply_entries(sid, "n2", e2)? == .Some(Applied { upto: 1, skipped: 0, gap: false, running: [t2.clone()] })
+                assert node_positions([sid.clone()], "n2")? == [NodeMark { id: sid.clone(), node_pos: 1 }]
+                // A stale workspace: only one under an old epoch, never the holder.
+                assert !report_stale(sid, "n2", "s-b", 2, 0)?
+                // A node that never ran the session cannot make it a stale workspace.
+                assert !report_stale(sid, "n9", "s-z", 1, 3)?
+                assert report_stale(sid, "n1", "s-a", 1, 3)?
+                let st = stale_of(sid)?
+                assert st.len() == 1 && st[0].unsaved == 3 && st[0].export_state == ""
+                assert ask_export(create_person("Bob", key_of(2), "")?.id, sid, "s-a")? is .None
+                let (ask, branch) = ask_export(ada, sid, "s-a")? ?? fail sql.Error.NotFound
+                assert ask == 1 && branch == export_branch(sid, 1) && branch.starts_with("mend/export/")
+                assert open_exports()? == [ExportAsk { session_id: sid.clone(), node_id: "n1", workspace: "s-a", ask: 1, branch: branch.clone() }]
+                assert !report_export(sid, "n1", "s-a", 0, "exported", "abc", "")?
+                assert !report_export(sid, "n2", "s-a", 1, "exported", "abc", "")?
+                assert report_export(sid, "n1", "s-a", 1, "exported", "abc", "")?
+                assert !report_export(sid, "n1", "s-a", 1, "failed", "", "late")?
+                assert open_exports()?.is_empty()
+                // A restore's word counts only from the node the session is on.
+                assert !report_restore(sid, "n1", "failed", "x")?
+                assert report_restore(sid, "n2", "failed", "the store no longer has 1 packs")?
+                assert restore_of(sid)? == RestoreRow { state: "failed", why: "the store no longer has 1 packs" }
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a session goes back to the node that still holds its worktree when the node it moved to never took it" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("move back") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                assert take_placed(sid, "n1", "n1/s-a")? is .Lease(_)
+                assert move_session(sid, "n1", "n2", "moved")? == .Some([])
+                // n2 is given a turn, and n1 comes back before n2 took the worktree.
+                let t = sending_turn(ada, sid, "two")?
+                assert move_back(sid, "n1")?
+                let p = placement(sid)? ?? fail sql.Error.NotFound
+                assert p.node_id == "n1" && p.holder == "n1/s-a"
+                let back = session_turns(sid)?.find { x => x.id == t } ?? fail sql.Error.NotFound
+                assert back.phase == "settled" && back.outcome == .Some("interrupted")
+                // n2 can no longer take it.
+                assert take_placed(sid, "n2", "n2/s-b")? == Taken.NotHere
+                assert !move_back(sid, "n1")?
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}

@@ -1,7 +1,7 @@
 namespace nodeproto
 
 /// The message version. Server and node refuse each other's messages when it differs.
-pub const VERSION: u8 = 2
+pub const VERSION: u8 = 3
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
 pub const PATH: str = "/node/channel"
@@ -47,6 +47,9 @@ pub enum Body {
     /// `last` ends it. `size` is the whole change's size; a change over `MAX_CHANGE` comes as one
     /// empty last part that only says how large it is.
     Change { part: u32, data: Vec<u8>, last: bool, size: u64 }
+    /// The agent's own id for the conversation (Codex's thread), so a workspace on another node
+    /// resumes it.
+    Thread { id: str }
 }
 
 /// One entry of a session's log. Positions start at 1 and rise by one, with no gap.
@@ -80,8 +83,10 @@ pub enum ToServer {
 pub enum ToNode {
     /// The server accepted the node's hello.
     Welcome { version: u8 }
-    /// Run this turn. A node that already has a turn by this id does nothing more.
-    Run { session: str, turn: str, prompt: str, repo: str }
+    /// Run this turn. A node that already has a turn by this id does nothing more. `thread` is the
+    /// agent's id for the conversation, "" before it has one: a node that has no record of the
+    /// session resumes it from there.
+    Run { session: str, turn: str, prompt: str, repo: str, thread: str }
     /// Stop this turn. A node that never had it records it as stopped, so it never runs it.
     Interrupt { session: str, turn: str }
     /// The server has every entry of the session's log up to `upto`.
@@ -91,4 +96,10 @@ pub enum ToNode {
     /// A person stopped the session: make a final save, ship it, and say so with
     /// `POST /node/save` under this `ask`. A later `Run` lets the workspace go on.
     Stop { session: str, ask: u64 }
+    /// The session runs on another node now. This node's workspace of it is a stale writer: it
+    /// ships nothing, its agent is paused, and its queue and disk are kept.
+    Moved { session: str }
+    /// Export what the stale workspace of the session holds as branch `branch` of the project's
+    /// repository, and say how it went with `POST /node/export` under `ask`.
+    Export { session: str, ask: u64, branch: str }
 }

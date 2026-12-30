@@ -55,6 +55,8 @@ pub struct LeaseFile {
     pub stop_told: bool = true
     /// A final save stopped the workspace's processes: a new turn lets them go on first.
     pub frozen: bool = false
+    /// The server heard that this workspace is a stale writer.
+    pub stale_told: bool = false
 }
 
 pub fn lease_path(dir: str) -> str { std.path.join(dir, "lease.json") }
@@ -78,6 +80,7 @@ pub enum LeaseChange {
     Thawed
     Recipient { recipient: str }
     Told { ask: u64 }
+    StaleTold
     Stop { ask: u64, state: str, why: str, heads: Vec<nodeproto.ChainHead>, frozen: bool }
 }
 
@@ -96,6 +99,7 @@ pub fn change_lease(dir: str, change: LeaseChange) -> Option<LeaseFile> needs { 
                 .Thawed => l.frozen = false,
                 .Recipient { recipient } => l.recipient = recipient.clone(),
                 .Told { ask } => if l.stop_ask == ask { l.stop_told = true },
+                .StaleTold => l.stale_told = true,
                 .Stop { ask, state, why, heads, frozen } => {
                     l.stop_ask = ask
                     l.stop_state = state.clone()
@@ -403,6 +407,19 @@ pub fn ship_one(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, lease: Lea
     tell(mut c, chain, id, ans)
 }
 
+/// How many captures workspace `id` holds queued that no chain registered.
+priv fn unsaved_of(id: str) -> u64 needs { runtime.Runtime, std.sys.Process, std.sys.Clock } {
+    let opened = try connect(id, 10_000)
+    let .Ok(c) = opened else { return 0 }
+    let conn = c
+    let got = try conn.saves()
+    hang_up(conn)
+    let .Ok(s) = got else { return 0 }
+    let n: u64 = 0
+    for ch in s.chains { n += ch.queued.to_u64() }
+    n
+}
+
 /// How long a lane waits to ask a busy server again, and for how long in all.
 pub const BUSY_WAIT_MS: u64 = 1_000
 pub const BUSY_MAX_MS: u64 = 600_000
@@ -556,7 +573,7 @@ pub const STALL_MS: u64 = 120_000
 
 /// Keeps a lane on each kind of each leased workspace, tells the server what stops came to, and
 /// says when a stop's save has stalled. Runs until `stop` closes.
-pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<LaneMsg>>, up: std.sync.Channel<LaneUp>, stop: std.sync.Channel<u8>) needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<LaneMsg>>, up: std.sync.Channel<LaneUp>, stop: std.sync.Channel<u8>) needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     // Which (workspace, bulk) each lane ships, "" when free.
     let given: Vec<(str, bool)> = []
     for _ in 0..lanes.len() { given.push(("", false)) }
@@ -596,6 +613,17 @@ pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<Lan
                         let _ = try post_json<nodeproto.SaveWord, nodeproto.SaveState>(reach, "/node/save", word, 30_000)
                         trouble.insert(e.name.clone(), (why.clone(), now_ms()))
                     }
+                }
+            }
+            // A workspace that lost its worktree: the server hears it once, with how much of its
+            // work no chain has, so the person can export it.
+            if lease.fenced && !lease.stale_told {
+                let unsaved = unsaved_of(e.name)
+                let word = nodeproto.StaleWord { session: lease.session.clone(), workspace: e.name.clone(), epoch: lease.epoch, unsaved }
+                let said = try post_json<nodeproto.StaleWord, nodeproto.SaveState>(reach, "/node/stale", word, 30_000)
+                if said.is_ok() {
+                    let _ = try change_lease(dir, .StaleTold)
+                    say("workspace ${e.name}: another workspace took its worktree; $unsaved captures of it no chain has stay on its disk")
                 }
             }
             // A server that keeps no saves gives no key to seal to: nothing of it ships.

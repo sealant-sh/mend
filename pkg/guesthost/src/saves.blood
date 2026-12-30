@@ -30,11 +30,12 @@ pub struct Saves {
     pub frozen: bool
     pub restoring: bool
     pub keep: Option<guestproto.Keep>
+    pub platform: str
 }
 
 pub fn Conn.saves<S: ?Discard + Stream>(mut c: Conn<S>) -> Saves needs { std.sys.Clock } fails { Error } {
     match c.call(.Saves)? {
-        .Saves { chains, frozen, restoring, keep } => Saves { chains, frozen, restoring, keep },
+        .Saves { chains, frozen, restoring, keep, platform } => Saves { chains, frozen, restoring, keep, platform },
         .Failed { error } => fail Error.Refused { error },
         other => fail Error.Unexpected { reply: std.text.show(other) },
     }

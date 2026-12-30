@@ -1,0 +1,782 @@
+namespace mend.server
+
+// Work resumes on another node: the real server with a store, two real nodes on this machine, each
+// with its own state and token, and workspaces in Docker (or microVMs with
+// MEND_NODE_TEST_RUNTIME=vm, or one of each with MEND_NODE_TEST_RUNTIME_B). The first node's
+// workspace is killed, or cut off from the server, and the session goes on on the second, from
+// its registered saves. What the second workspace holds is compared with what the first held by
+// git, `find` and `sha256sum`, never by this code.
+
+/// A second node of the rig: its own state, token and log.
+priv struct NodeB {
+    state: str
+    token: str
+    log: str
+    runtime: str
+}
+
+priv fn node_b(r: Rig) -> NodeB needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
+    let state = rig_path(r, "state-b")
+    std.sys.Fs.make_dir_all(state)?
+    let cmd = std.sys.command(r.kit.server)
+    cmd.args = ["create-node", "--name", "second", "--database-url", r.db_url.clone()]
+    let token = std.sys.Process.run(cmd)?.stdout.trim()
+    let file = rig_path(r, "token-b")
+    std.sys.Fs.write(file, std.bytes.of_str("$token\n"))?
+    let rt = std.sys.Env.var("MEND_NODE_TEST_RUNTIME_B") ?? ""
+    NodeB { state, token: file, log: rig_path(r, "node-b.log"), runtime: if rt.is_empty() { r.kit.runtime.clone() } else { rt } }
+}
+
+/// The environment node B runs with: the rig's, with its own state and runtime.
+priv fn env_b(r: Rig, b: NodeB) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for e in node_env(r) {
+        if e.starts_with("MEND_NODE_STATE=") || e.starts_with("MEND_NODE_RUNTIME=") { continue }
+        out.push(e.clone())
+    }
+    out.push("MEND_NODE_STATE=${b.state}")
+    out.push("MEND_NODE_RUNTIME=${b.runtime}")
+    // A store over TLS with a CA of its own, as node A is given it.
+    let ca = std.sys.Env.var("MEND_TEST_S3_CA_FILE") ?? ""
+    if !ca.is_empty() { out.push("MEND_S3_CA_FILE=$ca") }
+    if b.runtime == "vm" {
+        for name in VM_VARS {
+            let set = out.any({ x => x.starts_with("$name=") })
+            if !set && std.sys.Env.var(name) is .Some(v) { out.push("$name=$v") }
+        }
+        if !out.any({ x => x.starts_with("MEND_NODE_VM_MEMORY_MIB=") }) { out.push("MEND_NODE_VM_MEMORY_MIB=1024") }
+    }
+    out
+}
+
+priv fn bg_node_b(r: Rig, b: NodeB, port: u16) -> Bg needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    start_bg([r.kit.node.clone(), "serve", "--server", "http://127.0.0.1:$port", "--token-file", b.token.clone(), "--codex-login", rig_path(r, "auth.json"), "--image", r.kit.image.clone()], env_b(r, b), b.log)?
+}
+
+/// Runs `script` in session `sid`'s workspace on node B.
+priv fn in_workspace_b(r: Rig, b: NodeB, sid: str, user: str, script: str) -> std.sys.Output needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let ws = "s-${sid.replace("-", "")}"
+    let c = std.sys.command(r.kit.node)
+    c.args = ["exec", ws.clone(), "--user", user.clone(), "--", "sh", "-c", script.clone()]
+    c.env = .Some(env_b(r, b))
+    run_limited(r, c, "mend-node exec $ws on node B")?
+}
+
+/// Ends node B's workspaces and proxies, whatever they run in.
+priv fn end_b(r: Rig, b: NodeB) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let owner = (std.sys.Fs.read_text(std.path.join(b.state, "node-id")) ?? "").trim()
+    if b.runtime == "vm" {
+        for e in std.sys.Fs.list(std.path.join(b.state, "vm/workspaces")) ?? [] {
+            let c = std.sys.command(r.kit.node)
+            c.args = ["rm", e.name.clone()]
+            c.env = .Some(env_b(r, b))
+            let _ = try run_limited(r, c, "mend-node rm ${e.name} on node B")
+        }
+    } else if !owner.is_empty() {
+        let _ = try sh_run("ids=$$('${r.kit.docker}' ps --all --quiet --filter label=sh.mend.owner=$owner); [ -z \"$$ids\" ] || '${r.kit.docker}' rm --force --volumes $$ids >/dev/null")
+    }
+    let _ = try sh_run(end_proxies(b.state))
+}
+
+/// The machine of node A dies: its node, then its workspace, with no final save.
+priv fn kill_machine_a(r: Rig, node: Bg, sid: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    kill_bg(node)
+    let ws = "s-${sid.replace("-", "")}"
+    if r.kit.runtime == "vm" {
+        let _ = try run_limited(r, node_tool(r, ["stop", ws.clone()]), "mend-node stop $ws")
+    } else {
+        let _ = try sh_run("'${r.kit.docker}' kill 'mend-${node_owner(r)}-$ws' >/dev/null 2>&1; true")
+    }
+}
+
+/// What git and `find` and `sha256sum` say of a workspace's repository and of the agent's
+/// conversation in its home: every name with its mode, size and mtime, every file's hash, every
+/// ref and stash, and the status. git runs with no optional locks, so it changes nothing.
+pub const RESUME_LISTING: str = "cd /workspace/repo && export GIT_OPTIONAL_LOCKS=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' && { LC_ALL=C find . -mindepth 1 -type d -printf '%p d %m %T@\\n'; LC_ALL=C find . -mindepth 1 ! -type d -printf '%p %y %m %s %T@ %l\\n'; } | LC_ALL=C sort && LC_ALL=C find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum && echo '--- refs' && git for-each-ref --format='%(refname) %(objectname)' && echo '--- stash' && git stash list --format='%H %gs' && echo '--- status' && git status --porcelain=v1 --untracked-files=all --ignored && echo '--- home' && cd /home/agent/.codex/sessions && LC_ALL=C find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum"
+
+/// Lines of `before` that `after` lacks, but for the file the stand-in Codex writes on each turn,
+/// its conversation (it says more after the resume), and the directories git adds an object to
+/// when the node takes the change after a turn.
+priv fn missing_lines(before: str, after: str) -> Vec<str> {
+    let have: Set<str> = Set.new()
+    for l in after.lines() { let _ = have.insert(without_object_time(l)) }
+    let out: Vec<str> = []
+    let home = false
+    for l in before.lines() {
+        if l == "--- home" { home = true }
+        if have.contains(without_object_time(l)) { continue }
+        if l.contains("changes.txt") || home { continue }
+        if l.starts_with("./.git/objects") && l.contains(" d ") { continue }
+        if l.starts_with("./.git d ") { continue }
+        out.push(l.clone())
+    }
+    out
+}
+
+/// A listing line with the mtime of a file of `.git/objects` left out: git freshens an object it
+/// would write again (the node's `git add` for a turn's diff does, after every turn), so that
+/// time is git's, and the object's bytes are compared by its hash.
+priv fn without_object_time(l: str) -> str {
+    if !l.starts_with("./.git/objects/") { return l.clone() }
+    let w = l.split(" ")
+    if w.len() < 6 || w[1] != "f" { return l.clone() }
+    "${w[0]} ${w[1]} ${w[2]} ${w[3]}"
+}
+
+/// Makes the work a session's agent would leave: commits, a stash, untracked and ignored files,
+/// a `node_modules`, a file whose name is not UTF-8, and a sparse one.
+pub const WORK: str = "set -e; cd /workspace/repo; export GIT_OPTIONAL_LOCKS=0; git config user.email a@example.com; git config user.name agent; printf 'node_modules/\\n*.log\\n' > .gitignore; printf 'one\\n' > one.txt; git add -A; git commit -qm one; printf 'two\\n' > two.txt; git add two.txt; git commit -qm two; printf 'stashed\\n' >> one.txt; git stash -q; printf 'untracked\\n' > untracked.txt; printf 'ignored\\n' > debug.log; mkdir -p node_modules/pkg/lib; printf 'module.exports = 1\\n' > node_modules/pkg/index.js; head -c 200000 /dev/urandom > node_modules/pkg/lib/blob.bin; printf 'x' > \"$$(printf 'caf\\351.txt')\"; truncate -s 5M sparse.bin; printf 'end' >> sparse.bin"
+
+/// Each chain's place, as the workspace on node A says it: `chain n=N ...` lines.
+priv fn chain_places(r: Rig, sid: str) -> Map<str, u64> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let ws = "s-${sid.replace("-", "")}"
+    let out: Map<str, u64> = Map.new()
+    let shown = try run_limited(r, node_tool(r, ["saves", ws]), "mend-node saves")
+    let .Ok(o) = shown else { return out }
+    for l in o.stdout.lines() {
+        let words = l.split(" ")
+        if words.len() < 2 || !words[1].starts_with("n=") { continue }
+        let n: Option<u64> = try std.num.parse_u64(words[1][2..].clone())
+        if !l.contains("pending=false") || !l.contains("queued=0") { continue }
+        if n is .Some(v) { out.insert(words[0].clone(), v) }
+    }
+    out
+}
+
+/// Waits until every chain of the workspace on node A has saved past `since` and shipped all it
+/// holds, twice in a row three seconds apart: what it has is on the server.
+priv fn wait_shipped(r: Rig, sid: str, since: Map<str, u64>, ms: u64) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    let last: Map<str, u64> = Map.new()
+    loop {
+        let now = chain_places(r, sid)
+        let past = now.len() == 3
+        now.for_each({ c, n => if n <= (since.lookup(c) ?? 0) { past = false } })
+        if past && now == last { return true }
+        last = now
+        if now_ns() > deadline { return false }
+        sleep_ms(3_000)
+    }
+}
+
+/// The text of turn `turn` once it settled, and how.
+priv fn settled_text(s: Saving, turn: str) -> (str, str) needs { std.sys.Net, std.sys.Clock } {
+    let seen = try read_until_settled(s.port, s.r.key, s.sid, turn, 600_000)
+    let .Ok(v) = seen else { return ("", "") }
+    turn_text(v.view_of(), turn)
+}
+
+/// The worktree's holder and epoch, as the database has them.
+priv fn holder_of(r: Rig, sid: str) -> (str, i64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let got: Option<(str, i64)> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let w = provide { sql.pg.Pooled(pool) } { try store.worktree_of_session(sid) }
+        pool.close()
+        let row = w? ?? fail sql.Error.NotFound
+        (row.holder.clone(), row.epoch)
+    }
+    got ?? ("", -1)
+}
+
+/// The session on node A, its work made and shipped, then node A's machine dead, with or without
+/// a stop first, and the session on node B: what B restores is what A had.
+priv fn resume_after_death(name: str, stop_first: bool) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, [], [], mut failures) else { return node_unset() }
+    let made_b: Option<NodeB> = try node_b(s.r)
+    let .Some(b) = made_b else {
+        end_saving(s, srv, node, ["node B could not be made"])
+        return false
+    }
+    let nb: Option<Bg> = .None
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+        check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered once")
+        let since = chain_places(s.r, s.sid)
+        let made = in_workspace(s.r, s.sid, "agent", WORK)?
+        check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the work is made: ${made.stderr}")
+        check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed on node A")
+        // A long reply for the turn the machine dies in, without a stop.
+        if !stop_first { let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf '600\n' > codex-words && printf '0.05\n' > codex-delay")? }
+        check(mut failures, wait_shipped(s.r, s.sid, since, 300_000), "node A saved the work and shipped everything its workspace holds")
+        let before = in_workspace(s.r, s.sid, "root", RESUME_LISTING)?
+        check(mut failures, before.status == (std.sys.Exit.Code { code: 0 }) && before.stdout.contains("--- stash"), "listed node A's workspace: ${before.stderr}")
+        if stop_first {
+            let stopped = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+            check(mut failures, stopped.status == 202, "the stop is taken")
+            let (saved, body) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+            check(mut failures, saved, "the stop says saved: $body")
+        }
+        // What the server registered, restored by capture.disk here: the same as node A had.
+        let out = rig_path(s.r, "registered")
+        std.sys.Fs.make_dir_all(out)?
+        let why = restore_registered(s.r, s.sid, s.store, out, rig_path(s.r, "master.key"))
+        check(mut failures, why.is_empty(), "the registered heads restore: $why")
+        let here = sh_run(RESUME_LISTING.replace("cd /workspace/repo", "cd '$out'").replace(" && echo '--- home' && cd /home/agent/.codex/sessions && LC_ALL=C find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum", ""))?
+        let unregistered = missing_lines(before.stdout, here.stdout)
+        check(mut failures, unregistered.is_empty(), "what the server registered is what node A had; missing:\n${std.text.join(unregistered, "\n")}")
+        let (holder_a, epoch_a) = holder_of(s.r, s.sid)
+        // Without a stop, the machine dies in the middle of a turn: a long reply, its first words out.
+        let long: str = ""
+        if !stop_first {
+            long = prompt(s.port, s.r.key, s.sid, "long", mut failures)?
+            let deadline = now_ns() + 120_000_000_000
+            loop {
+                let seen: Vec<Seen> = []
+                let _ = try read_stream(s.port, s.r.key, s.sid, .None, mut seen, 2_000, { x => turn_text(x, long).0.contains(" w20") })
+                if turn_text(seen.view_of(), long).0.contains(" w20") || now_ns() > deadline { break }
+                sleep_ms(200)
+            }
+        }
+        // Node A's machine dies; node B comes up.
+        let killed = now_ns()
+        kill_machine_a(s.r, node, s.sid)
+        nb = .Some(bg_node_b(s.r, b, s.port)?)
+        if !stop_first {
+            let (_, how) = settled_text(s, long)
+            check(mut failures, how.starts_with("interrupted") && how.contains("work after its last save is gone") && how.contains("saved up to"), "the turn the machine took with it settles as interrupted, saying what is gone and from when: $how")
+        }
+        let t0 = now_ns()
+        let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+        let (text, outcome) = settled_text(s, t)
+        let resumed_ms = (now_ns() - t0) / 1_000_000
+        let since_kill_ms = (now_ns() - killed) / 1_000_000
+        check(mut failures, outcome == "completed", "the turn after the move completed: $outcome")
+        check(mut failures, text.contains("history: first second"), "the agent answers with its history: $text")
+        let (holder_b, epoch_b) = holder_of(s.r, s.sid)
+        check(mut failures, holder_b != holder_a && epoch_b == epoch_a + 1, "node B took the worktree under the next epoch: $holder_a $epoch_a, then $holder_b $epoch_b")
+        // It waited for the lease: a lapsed lease is not an ended holder.
+        check(mut failures, since_kill_ms >= 25_000, "the move waited for the lease: $since_kill_ms ms from the kill")
+        let after = in_workspace_b(s.r, b, s.sid, "root", RESUME_LISTING)?
+        let gone = missing_lines(before.stdout, after.stdout)
+        let extra = missing_lines(after.stdout, before.stdout)
+        check(mut failures, gone.is_empty(), "git, find and sha256sum say node B has what node A had; missing:\n${std.text.join(gone, "\n")}\nand node B has besides:\n${std.text.join(extra, "\n")}")
+        // The login is the new workspace's own, and Codex resumed the thread and started none.
+        let login = in_workspace_b(s.r, b, s.sid, "root", "test -s /home/agent/.codex/auth.json && echo ok")?
+        check(mut failures, login.stdout.trim() == "ok", "the new workspace has a login of its own")
+        let codex = in_workspace_b(s.r, b, s.sid, "root", "grep -c '\"thread/resume\"' /tmp/fake-codex.in; grep -c '\"thread/start\"' /tmp/fake-codex.in || true")?
+        check(mut failures, codex.stdout.starts_with("1\n0"), "Codex resumed the thread and started none: ${codex.stdout}")
+        std.sys.Stdio.eprintln("resumed on node B in $resumed_ms ms (the lease's 30 s of it)")
+        // The session works on, on node B.
+        let _ = in_workspace_b(s.r, b, s.sid, "agent", "cd /workspace/repo && printf '10\n' > codex-words && printf '0.01\n' > codex-delay")?
+        check(mut failures, turn(s, "third", mut failures)? == "completed", "a turn after the move completes on node B")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    if nb is .Some(x) { kill_bg(x) }
+    if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
+    end_b(s.r, b)
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("resume")
+@timeout(ms: 1_800_000)
+test "a session resumes on another node after its machine dies without a final save" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert resume_after_death("a session resumes on another node after its machine dies without a final save", false)
+    }
+}
+
+@tag("db")
+@tag("resume")
+@timeout(ms: 1_800_000)
+test "a session resumes on another node after a stop that said saved" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert resume_after_death("a session resumes on another node after a stop that said saved", true)
+    }
+}
+
+/// A proxy between node A and the server that a test cuts and restores (`tooling/tcp-delay.py`).
+priv struct Cut {
+    proc: Bg
+    port: u16
+    file: str
+}
+
+priv fn cut_proxy(r: Rig, to: u16) -> Cut needs { std.sys.Process, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let root = sh_run("git rev-parse --show-toplevel")?.stdout.trim()
+    let tool = std.path.join(root, "tooling/tcp-delay.py")
+    let file = rig_path(r, "cut")
+    let deadline = now_ns() + 30_000_000_000
+    loop {
+        let port = (20_000 + (now_ns() / 1_000) % 30_000).to_u16()
+        let p = start_bg(["python3", "-I", tool.clone(), "$port", "$to", "0", "", file.clone()], ["PATH=${std.sys.Env.var("PATH") ?? ""}"], rig_path(r, "cut.log"))?
+        sleep_ms(500)
+        let up = try sh_run("bash -c 'exec 3<>/dev/tcp/127.0.0.1/$port && echo up'")
+        if up is .Ok(o) && o.stdout.contains("up") { return Cut { proc: p, port, file } }
+        kill_bg(p)
+        if now_ns() > deadline { fail std.sys.IoError { kind: .TimedOut, path: "the cut proxy" } }
+    }
+}
+
+priv fn cut_off(c: Cut) needs { std.sys.Fs } { let _ = try std.sys.Fs.write(c.file, []) }
+priv fn cut_back(c: Cut) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(c.file) }
+
+/// How many captures the worktree has under `epoch`.
+priv fn captures_under(r: Rig, sid: str, epoch: i64) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let got: Option<i64> = try {
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let n = provide { sql.pg.Pooled(pool) } { try sql"SELECT count(*)::bigint FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = $sid::uuid AND c.epoch = $epoch".scalar<i64>() }
+        pool.close()
+        n?
+    }
+    got ?? -1
+}
+
+@tag("db")
+@tag("resume")
+@timeout(ms: 1_800_000)
+test "a node cut off while its agent writes loses the session, ships nothing when it is back, and its work becomes a branch" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "a node cut off while its agent writes loses the session"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let failures: Vec<str> = []
+        let r = new_rig(kit)?
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 10)?
+        let main_before = sh_run("git -C '$repo' rev-parse main")?.stdout.trim()
+        let port = free_port(r)?
+        let s = Saving { r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: [], node_env: [], sid: "", starts: 0 }
+        let srv = bg_server_env(s)?
+        let b = node_b(r)?
+        let cut = cut_proxy(r, port)?
+        // Node A reaches the server, and the store behind it, only through the proxy.
+        let node_a = bg_node(r, cut.port, s.node_log)?
+        let nb: Option<Bg> = .None
+        let ran = try {
+            s.sid = session_on(port, r.key, repo, mut failures)?
+            check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+            check(mut failures, wait_chains(port, r.key, s.sid, 3, 180_000), "every chain registered")
+            let since = chain_places(r, s.sid)
+            let made = in_workspace(r, s.sid, "agent", WORK)?
+            check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the work is made: ${made.stderr}")
+            check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed on node A")
+            check(mut failures, wait_shipped(r, s.sid, since, 300_000), "node A shipped the work")
+            // Cut off for less than the lease, and back: the session waits for node A, saying so,
+            // and stays there.
+            cut_off(cut)
+            let waiting = prompt(port, r.key, s.sid, "while cut", mut failures)?
+            sleep_ms(8_000)
+            let seen_w: Vec<Seen> = []
+            let _ = try read_stream(port, r.key, s.sid, .None, mut seen_w, 3_000, { _ => false })
+            let told = seen_w.any({ e => e.kind == "session.waiting" && e.data.contains("not answering") && e.data.contains("waited for") })
+            check(mut failures, told, "the person reads that the session waits for its machine, and for how long")
+            cut_back(cut)
+            let (_, w_out) = settled_text(s, waiting)
+            check(mut failures, w_out == "completed", "a turn asked while node A was briefly cut off runs on node A once it is back: $w_out")
+            let (h_back, e_back) = holder_of(r, s.sid)
+            check(mut failures, e_back == 1 && h_back.contains("/s-"), "nothing was taken from node A for a lapse: $h_back $e_back")
+            check(mut failures, wait_shipped(r, s.sid, since, 300_000), "node A shipped what it did after it was back")
+            let (_, epoch_a) = holder_of(r, s.sid)
+            let landed_a = captures_under(r, s.sid, epoch_a)
+            // Cut off: node A and its agent go on, and nothing of it reaches the server.
+            cut_off(cut)
+            let after_cut = "set -e; cd /workspace/repo; export GIT_OPTIONAL_LOCKS=0; printf 'after the cut\\n' > after-cut.txt; git add after-cut.txt; git commit -qm 'after the cut'; printf 'stash after the cut\\n' >> two.txt; git stash -q; printf 'edited, not committed\\n' >> one.txt; printf 'new and untracked\\n' > fresh.txt"
+            let cut_work = in_workspace(r, s.sid, "agent", after_cut)?
+            check(mut failures, cut_work.status == (std.sys.Exit.Code { code: 0 }), "node A's agent writes while cut off: ${cut_work.stderr}")
+            nb = .Some(bg_node_b(r, b, port)?)
+            let t = prompt(port, r.key, s.sid, "recall", mut failures)?
+            let (text0, outcome0) = settled_text(s, t)
+            // A prompt that reached node A before its channel was found dead settles when the
+            // session moves, interrupted, never sent again: the person asks again, on node B.
+            let (text, outcome) = if outcome0.starts_with("interrupted") && outcome0.contains("moved to another") {
+                let t2 = prompt(port, r.key, s.sid, "recall", mut failures)?
+                settled_text(s, t2)
+            } else { (text0, outcome0) }
+            check(mut failures, outcome == "completed" && text.contains("history: first second while cut"), "the session goes on on node B with its history: $outcome $text")
+            let on_b = in_workspace_b(r, b, s.sid, "root", "cd /workspace/repo; ls after-cut.txt fresh.txt 2>&1; grep -c stashed one.txt || true")?
+            check(mut failures, on_b.stdout.contains("No such file") && !on_b.stdout.contains("\nafter-cut.txt"), "node B has what was registered, and nothing of the cut-off work: ${on_b.stdout}")
+            // Node A writes on, and then the network comes back.
+            let _ = in_workspace(r, s.sid, "agent", "cd /workspace/repo && printf 'still writing\\n' > still.txt")?
+            cut_back(cut)
+            let (stale, body) = wait_saves(port, r.key, s.sid, "state", "live", 5_000)
+            let deadline = now_ns() + 180_000_000_000
+            let shown = body
+            while !shown.contains("another workspace took over") && now_ns() < deadline {
+                sleep_ms(1_000)
+                shown = saves_body(port, r.key, s.sid)
+            }
+            check(mut failures, stale && shown.contains("not saved · another workspace took over · workspace kept"), "the person reads that another workspace took over: $shown")
+            // Nothing of node A landed after the takeover, and its agent is paused, not ended.
+            sleep_ms(10_000)
+            check(mut failures, captures_under(r, s.sid, epoch_a) == landed_a, "node A registered nothing after the takeover")
+            let paused = in_workspace(r, s.sid, "root", "for p in /proc/[0-9]*; do grep -q fake-codex $$p/cmdline 2>/dev/null && grep '^State' $$p/status; done; true")?
+            check(mut failures, paused.stdout.contains("T (stopped)") && !paused.stdout.contains("R (running)"), "node A's agent is paused: ${paused.stdout}")
+            let kept = in_workspace(r, s.sid, "root", "cat /workspace/repo/still.txt")?
+            check(mut failures, kept.stdout.contains("still writing"), "node A's disk is kept")
+            // Its work becomes a branch, by the CLI as a person types it.
+            let ws = "s-${s.sid.replace("-", "")}"
+            let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+            let exported = if cli.is_empty() {
+                std.sys.Stdio.eprintln("SKIPPED (not passed): `mend export` runs the built CLI; set MEND_CLI_BIN")
+                failures.push("MEND_CLI_BIN is not set")
+                ""
+            } else {
+                let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+                let _ = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
+                let saves = sh_run("$at saves ${s.sid}")?
+                check(mut failures, saves.stdout.contains("workspace $ws: not saved · another workspace took over") && saves.stdout.contains("mend export"), "`mend saves` names the stale workspace and what to do: ${saves.stdout}")
+                let ex = sh_run("timeout 300 $at export ${s.sid} $ws")?
+                check(mut failures, ex.status == (std.sys.Exit.Code { code: 0 }) && ex.stdout.starts_with("exported as mend/export/"), "`mend export` makes a branch: ${ex.stdout}${ex.stderr}")
+                (ex.stdout.split(" ").get_cloned(2) ?? "").trim()
+            }
+            if !exported.is_empty() {
+                // git says what the branch holds; the session's branch is as it was.
+                let g = "git -C '$repo'"
+                check(mut failures, sh_run("$g rev-parse main")?.stdout.trim() == main_before, "the session's branch is not touched")
+                let files = sh_run("$g ls-tree -r --name-only '$exported'")?.stdout
+                for f in ["after-cut.txt", "fresh.txt", "one.txt", "two.txt", "untracked.txt", "a.txt", ".gitignore"] {
+                    check(mut failures, files.lines().contains(f), "the branch holds $f: $files")
+                }
+                check(mut failures, !files.contains("node_modules") && !files.contains("debug.log"), "the branch holds no ignored file: $files")
+                check(mut failures, sh_run("$g show '$exported:one.txt'")?.stdout == "one\nedited, not committed\n", "the branch holds the uncommitted edit")
+                let parents = sh_run("$g log -1 --format=%P '$exported'")?.stdout.trim().split(" ")
+                check(mut failures, parents.len() == 3, "the branch's commit has HEAD and both stashes as parents: ${std.text.show(parents)}")
+                check(mut failures, sh_run("$g log -1 --format=%s '$exported^1'")?.stdout.trim() == "after the cut", "its first parent is the commit made while cut off")
+                let stashes = "${sh_run("$g show '$exported^2:two.txt'")?.stdout}${sh_run("$g show '$exported^3:one.txt'")?.stdout}"
+                check(mut failures, stashes.contains("stash after the cut") && stashes.contains("stashed"), "its other parents are the stashes: $stashes")
+                check(mut failures, sh_run("$g fsck --no-dangling")?.status == (std.sys.Exit.Code { code: 0 }), "git fsck finds the project's repository whole")
+            }
+        }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if nb is .Some(x) { kill_bg(x) }
+        kill_bg(cut.proc)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
+        end_b(r, b)
+        end_saving(s, srv, node_a, failures)
+        assert report(failures)
+    }
+}
+
+/// Asks the server's node route `path` with the node token in `token_file`. Returns the status and
+/// the body.
+priv fn as_node(port: u16, token_file: str, path: str, body: str) -> (u16, str) needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let token = (std.sys.Fs.read_text(token_file) ?? "").trim()
+    let .Some(u) = (try objstore.parse_url("http://127.0.0.1:$port$path")).ok() else { return (0, "") }
+    let got = try objstore.fetch("POST", u, [("Authorization", "Bearer $token"), ("Content-Type", "application/json")], std.bytes.of_str(body).view_of(), 4_194_304, 60_000)
+    match move got {
+        .Ok(r) => (r.status, std.text.from_utf8(r.body) ?? ""),
+        .Err(_) => (0, ""),
+    }
+}
+
+/// Every pack file of the disk store, by path.
+priv fn store_packs(s: Saving) -> Vec<str> needs { std.sys.Process } {
+    let got = try sh_run("find '${s.store}/projects' -path '*/packs/*' -type f | sort")
+    match got { .Ok(o) => o.stdout.lines(), .Err(_) => [] }
+}
+
+/// A turn that settles, its outcome and reason.
+priv fn turn_outcome(s: Saving, text: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let t = prompt(s.port, s.r.key, s.sid, text, mut failures)?
+    let (_, outcome) = settled_text(s, t)
+    outcome
+}
+
+@tag("db")
+@tag("resume")
+@timeout(ms: 2_400_000)
+test "a restore the store cannot give says why, takes nothing and runs no agent, and goes on once the store is whole" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "a restore the store cannot give says why"
+        let failures: Vec<str> = []
+        // The store's reads: two, then one that does not answer, then all of them.
+        let .Some((s, srv, node)) = saving(name, ["MEND_SERVER_TEST_STORE_GET_FAULTS=ok*2,down*1"], [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let made_b: Option<NodeB> = try node_b(s.r)
+        let .Some(b) = made_b else {
+            end_saving(s, srv, node, ["node B could not be made"])
+            assert false
+            return
+        }
+        let nb: Option<Bg> = .None
+        let ran: Option<()> = try {
+            if s.store == "s3" {
+                std.sys.Stdio.eprintln("SKIPPED (not passed): the store's faults are the disk store's; run this test without MEND_TEST_SAVES_STORE=s3")
+                failures.push("the disk store is needed")
+                fail std.sys.IoError { kind: .Other { code: 0 }, path: "s3" }
+            }
+            check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered once")
+            let since = chain_places(s.r, s.sid)
+            let _ = in_workspace(s.r, s.sid, "agent", WORK)?
+            check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed on node A")
+            check(mut failures, wait_shipped(s.r, s.sid, since, 300_000), "node A shipped the work")
+            let (holder_a, epoch_a) = holder_of(s.r, s.sid)
+            kill_machine_a(s.r, node, s.sid)
+            nb = .Some(bg_node_b(s.r, b, s.port)?)
+            let packs = store_packs(s)
+            check(mut failures, packs.len() >= 3, "the store holds packs: ${packs.len()}")
+            let keep = rig_path(s.r, "packs-kept")
+            let _ = sh_run("mkdir -p '$keep' && cp -p ${std.text.join(packs.map({ p => "'$p'" }), " ")} '$keep/'")?
+            // 1. The store stops answering half way.
+            let o1 = turn_outcome(s, "recall", mut failures)?
+            check(mut failures, o1.starts_with("failed") && o1.contains("the store answered 503"), "a store out of reach half way fails the turn, saying so: $o1")
+            let sv1 = saves_body(s.port, s.r.key, s.sid)
+            check(mut failures, json_field(sv1, "restore") == "failed" && sv1.contains("503"), "the person reads that the restore failed and why: $sv1")
+            check(mut failures, holder_of(s.r, s.sid) == (holder_a.clone(), epoch_a), "the worktree is still node A's, under its epoch")
+            let ran1 = in_workspace_b(s.r, b, s.sid, "root", "test -e /tmp/fake-codex.in && echo ran || echo none")?
+            check(mut failures, ran1.stdout.trim() == "none", "no agent ran on half a tree: ${ran1.stdout}")
+            // 2. Every pack damaged in the store: a bit flipped after the seal.
+            let _ = sh_run("for f in ${std.text.join(packs.map({ p => "'$p'" }), " ")}; do printf 'X' | dd of=\"$$f\" bs=1 seek=200 conv=notrunc 2>/dev/null; done")?
+            let o2 = turn_outcome(s, "recall", mut failures)?
+            check(mut failures, o2.starts_with("failed") && o2.contains("damaged in the store"), "damaged packs fail the turn, saying so: $o2")
+            let sv2 = saves_body(s.port, s.r.key, s.sid)
+            check(mut failures, json_field(sv2, "restore") == "failed" && sv2.contains("damaged in the store"), "the person reads which packs are damaged: $sv2")
+            // 3. Packs lost from the store.
+            let _ = sh_run("rm -f ${std.text.join(packs.map({ p => "'$p'" }), " ")}")?
+            let o3 = turn_outcome(s, "recall", mut failures)?
+            check(mut failures, o3.starts_with("failed") && o3.contains("no longer has"), "lost packs fail the turn, saying so: $o3")
+            let sv3 = saves_body(s.port, s.r.key, s.sid)
+            check(mut failures, sv3.contains("the store no longer has"), "the person reads which packs are lost: $sv3")
+            check(mut failures, holder_of(s.r, s.sid) == (holder_a.clone(), epoch_a), "still nothing taken from node A")
+            let ran3 = in_workspace_b(s.r, b, s.sid, "root", "test -e /tmp/fake-codex.in && echo ran || echo none")?
+            check(mut failures, ran3.stdout.trim() == "none", "still no agent ran: ${ran3.stdout}")
+            // The store whole again: the same restore goes on, with what it fetched before.
+            for p in packs {
+                let parts = p.split("/")
+                let base = parts.get_cloned(parts.len() - 1) ?? ""
+                let _ = sh_run("cp -p '$keep/$base' '$p'")?
+            }
+            let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+            let (text, o4) = settled_text(s, t)
+            check(mut failures, o4 == "completed" && text.contains("history: first second"), "once the store is whole the session goes on with its history: $o4 $text")
+            let (holder_b, epoch_b) = holder_of(s.r, s.sid)
+            check(mut failures, holder_b != holder_a && epoch_b == epoch_a + 1, "node B took the worktree, once: $epoch_a then $epoch_b")
+            check(mut failures, json_field(saves_body(s.port, s.r.key, s.sid), "restore") == "", "the restore reads as done")
+            let starts = in_workspace_b(s.r, b, s.sid, "root", "grep -c '\"initialize\"' /tmp/fake-codex.in")?
+            check(mut failures, starts.stdout.trim() == "1", "Codex started once, after the restore: ${starts.stdout}")
+            // What a node can ask for: node A, which lost the worktree, gets nothing of it; node B
+            // gets nothing of a session of another project; a read token changed to name another
+            // object reads nothing.
+            let ask = "{\"session\":\"${s.sid}\",\"workspace\":\"s-${s.sid.replace("-", "")}\",\"chain\":\"repo\"}"
+            let (sb, plan) = as_node(s.port, b.token, "/node/restore", ask)
+            check(mut failures, sb == 200 && plan.contains("\"data_key\""), "node B, which holds it, gets the restore: $sb")
+            let (sa, body_a) = as_node(s.port, rig_path(s.r, "token"), "/node/restore", ask)
+            check(mut failures, sa == 409 && !body_a.contains("data_key"), "node A, which lost it, gets nothing: $sa $body_a")
+            let p2 = call(s.port, "POST", "/projects", s.r.key, "{\"name\":\"other\",\"repositories\":[${std.json.encode(rig_path(s.r, "repo"))}]}")?
+            let s2 = call(s.port, "POST", "/sessions", s.r.key, "{\"project_id\":\"${json_field(p2.body, "id")}\"}")?
+            let other = json_field(s2.body, "id")
+            let (so, body_o) = as_node(s.port, b.token, "/node/restore", "{\"session\":\"$other\",\"workspace\":\"s-${other.replace("-", "")}\",\"chain\":\"repo\"}")
+            check(mut failures, so == 409 && !body_o.contains("data_key"), "another project's session gets nothing: $so $body_o")
+            let url = json_field(plan, "url")
+            if url.starts_with("/store/") {
+                let forged = forge(url[7..].clone(), json_field(plan, "key"), capture.format.Key.of(std.bytes.of_str("another").view_of()).hex())
+                let fu = objstore.parse_url("http://127.0.0.1:${s.port}/store/$forged")?
+                let r = objstore.fetch("GET", fu, [], [], 4_096, 30_000)?
+                check(mut failures, r.status == 404 && r.body.len() < 200, "a read token changed to name another object reads nothing: ${r.status}")
+            }
+        }
+        check(mut failures, ran.is_some() || !failures.is_empty(), "ran without errors")
+        if nb is .Some(x) { kill_bg(x) }
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
+        end_b(s.r, b)
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}
+
+/// The last line of `log` that says `marker`, or "".
+priv fn said_line(log: str, marker: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(log) ?? ""
+    let found: str = ""
+    for l in text.lines() { if l.contains(marker) { found = l.clone() } }
+    found
+}
+
+/// The number in `line` just before `after`, from the space before it, or 0.
+priv fn number_before(line: str, after: str) -> u64 {
+    let at = (try line.find(after)).ok() ?? return 0
+    let head: str = line[0..at].clone()
+    let words = head.split(" ")
+    std.num.parse_u64(words.get_cloned(words.len() - 1) ?? "") ?? 0
+}
+
+/// The number in `line` just after `before` and up to the next space, or 0.
+priv fn number_after(line: str, before: str) -> u64 {
+    let at = (try line.find(before)).ok() ?? return 0
+    let rest: str = line[at + before.len()..].clone()
+    let end = (try rest.find(" ")).ok() ?? rest.len()
+    std.num.parse_u64(rest[0..end].clone()) ?? 0
+}
+
+/// From "resume" to the agent ready, on node B, with node B's requests to the store counted and
+/// every round trip of them 40 ms long: through `tooling/tcp-delay.py` between node B and the
+/// server for the disk store, or the one in front of the S3 stand-in that MEND_MEASURE_COUNT_FILE
+/// counts for S3. MEND_MEASURE_RESUME_NODE_MODULES (`DIR=NAME,...`) makes the session's
+/// repository hold each node_modules as apps/NAME/node_modules (Docker only).
+priv fn measure_resume(name: str, large: bool) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, [], [], mut failures) else { return node_unset() }
+    let made_b: Option<NodeB> = try node_b(s.r)
+    let .Some(b) = made_b else {
+        end_saving(s, srv, node, ["node B could not be made"])
+        return false
+    }
+    let nb: Option<Bg> = .None
+    let delay: Option<Bg> = .None
+    let ran: Option<()> = try {
+        let modules = std.sys.Env.var("MEND_MEASURE_RESUME_NODE_MODULES") ?? ""
+        if large && (modules.is_empty() || s.r.kit.runtime != "docker") {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): the large measure needs MEND_MEASURE_RESUME_NODE_MODULES and Docker")
+            failures.push("MEND_MEASURE_RESUME_NODE_MODULES is not set, or the runtime is not Docker")
+            fail std.sys.IoError { kind: .Other { code: 0 }, path: "unset" }
+        }
+        let count_file = if s.store == "s3" { std.sys.Env.var("MEND_MEASURE_COUNT_FILE") ?? "" } else { rig_path(s.r, "count-b") }
+        check(mut failures, !count_file.is_empty(), "the store's requests are counted (MEND_MEASURE_COUNT_FILE for S3)")
+        let b_port = s.port
+        if s.store != "s3" {
+            let root = sh_run("git rev-parse --show-toplevel")?.stdout.trim()
+            let p = (21_000 + (now_ns() / 1_000) % 20_000).to_u16()
+            delay = .Some(start_bg(["python3", "-I", std.path.join(root, "tooling/tcp-delay.py"), "$p", "${s.port}", "40", count_file.clone()], ["PATH=${std.sys.Env.var("PATH") ?? ""}"], rig_path(s.r, "delay.log"))?)
+            sleep_ms(500)
+            b_port = p
+        }
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+        check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered once")
+        let since = chain_places(s.r, s.sid)
+        if large {
+            // As a real repository does: git ignores what installs make.
+            let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'node_modules/\n' > .gitignore")?
+            let ws = "s-${s.sid.replace("-", "")}"
+            let cname = "mend-${node_owner(s.r)}-$ws"
+            for item in modules.split(",") {
+                let kv = item.split("=")
+                if kv.len() != 2 { continue }
+                let _ = sh_run("set -e; docker exec '$cname' mkdir -p /workspace/repo/apps/${kv[1]}; tar -C '${kv[0]}/..' -cf - node_modules | docker exec -i '$cname' tar -xf - -C /workspace/repo/apps/${kv[1]}; docker exec '$cname' chown -R agent: /workspace/repo/apps")?
+            }
+        } else {
+            let _ = in_workspace(s.r, s.sid, "agent", WORK)?
+        }
+        check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed on node A")
+        check(mut failures, wait_shipped(s.r, s.sid, since, 3_600_000), "node A shipped everything")
+        let shape = in_workspace(s.r, s.sid, "root", "cd /workspace/repo && du -sm --apparent-size . | cut -f1 && find . -type d | wc -l && find . -type f | wc -l")?.stdout.trim().lines()
+        kill_machine_a(s.r, node, s.sid)
+        let c0 = requests(count_file)
+        nb = .Some(start_bg([s.r.kit.node.clone(), "serve", "--server", "http://127.0.0.1:$b_port", "--token-file", b.token.clone(), "--codex-login", rig_path(s.r, "auth.json"), "--image", s.r.kit.image.clone()], env_b(s.r, b), b.log)?)
+        let t0 = now_ns()
+        let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+        let (text, outcome) = settled_text(s, t)
+        let total = (now_ns() - t0) / 1_000_000
+        check(mut failures, outcome == "completed" && text.contains("history: first second"), "the session resumed on node B with its history: $outcome $text")
+        let same = in_workspace_b(s.r, b, s.sid, "root", "cd /workspace/repo && find . -type d | wc -l && find . -type f | wc -l")?.stdout.trim().lines()
+        check(mut failures, shape.len() == 3 && same.len() == 2 && shape[1] == same[0] && shape[2] == same[1], "node B holds as many directories and files as node A: ${std.text.show(shape)} ${std.text.show(same)}")
+        let ready = number_after(said_line(b.log, "its agent is ready"), "its agent is ready ")
+        let line = said_line(b.log, "restored ")
+        let fetched = number_before(line, " objects,")
+        let fetch_ms = number_after(line, "fetched in ")
+        let restore_ms = number_after(line, "already here), ")
+        let mib = number_after(line, "objects, ")
+        let result = in_workspace_b(s.r, b, s.sid, "root", "cat /var/lib/mend-guest/capture/chains/restore/result; echo; grep VmHWM /proc/1/status")?.stdout
+        let peak_node = match nb { .Some(x) => peak_kib(x.pid) / 1024, .None => 0 }
+        std.sys.Stdio.eprintln("measure resume (${s.r.kit.runtime}, ${if s.store == "s3" { "s3" } else { "disk" }}, 40 ms round trips): ${shape.get_cloned(0) ?? "?"} MB in ${shape.get_cloned(1) ?? "?"} directories and ${shape.get_cloned(2) ?? "?"} files; prompt to settled $total ms (the lease's 30 s in it); workspace asked for to agent ready $ready ms; restore $restore_ms ms, fetching $fetched objects ($mib MiB) in $fetch_ms ms; ${requests(count_file) - c0} connections from node B through the delay; peak memory: node B $peak_node MiB, server ${peak_kib(srv.pid) / 1024} MiB; the guest's restore and daemon: $result")
+    }
+    check(mut failures, ran.is_some() || !failures.is_empty(), "ran without errors")
+    if nb is .Some(x) { kill_bg(x) }
+    if delay is .Some(x) { kill_bg(x) }
+    if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
+    end_b(s.r, b)
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("measure")
+@timeout(ms: 1_800_000)
+test "measured: from resume to the agent ready, for a small repository" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert measure_resume("measured: from resume to the agent ready, for a small repository", false)
+    }
+}
+
+@tag("measure")
+@timeout(ms: 7_200_000)
+test "measured: from resume to the agent ready, with a real node_modules of more than 50,000 directories" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert measure_resume("measured: from resume to the agent ready, with a real node_modules of more than 50,000 directories", true)
+    }
+}
+
+
+@tag("db")
+@tag("resume")
+@timeout(ms: 2_400_000)
+test "a takeover killed on the new node and on the server, and the old node back after it: one take, no agent on half a tree, and the session goes on" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "a takeover killed on the new node and on the server"
+        let failures: Vec<str> = []
+        // Every read of the store slow, so a restore takes seconds and can be killed in the middle.
+        let slow = "MEND_SERVER_TEST_STORE_GET_FAULTS=slow1500*400"
+        let .Some((s, srv0, node)) = saving(name, [slow.clone()], [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let made_b: Option<NodeB> = try node_b(s.r)
+        let .Some(b) = made_b else {
+            end_saving(s, srv0, node, ["node B could not be made"])
+            assert false
+            return
+        }
+        let srv = srv0
+        let nb: Option<Bg> = .None
+        let na: Option<Bg> = .None
+        let ran: Option<()> = try {
+            check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered once")
+            let since = chain_places(s.r, s.sid)
+            let _ = in_workspace(s.r, s.sid, "agent", WORK)?
+            check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed on node A")
+            check(mut failures, wait_shipped(s.r, s.sid, since, 300_000), "node A shipped the work")
+            let (holder_a, epoch_a) = holder_of(s.r, s.sid)
+            let landed_a = captures_under(s.r, s.sid, epoch_a)
+            kill_machine_a(s.r, node, s.sid)
+            nb = .Some(bg_node_b(s.r, b, s.port)?)
+            let t1 = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+            // The server dies in the middle of the restore, and comes back.
+            let (r1, _) = wait_saves(s.port, s.r.key, s.sid, "restore", "restoring", 120_000)
+            check(mut failures, r1, "the restore began")
+            kill_bg(srv)
+            check(mut failures, holder_of(s.r, s.sid) == (holder_a.clone(), epoch_a), "a restore cut short by the server took nothing")
+            srv = bg_server_env(Saving { server_env: [slow], ..s.clone() })?
+            let (_, o1) = settled_text(s, t1)
+            // The turn either went on once the server was back, or failed saying the restore stopped.
+            check(mut failures, o1 == "completed" || o1.contains("restore"), "the turn cut by the server's death settled: $o1")
+            if o1 != "completed" {
+                // The new node dies in the middle of the next restore, and comes back.
+                let t2 = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+                let (r2, _) = wait_saves(s.port, s.r.key, s.sid, "restore", "restoring", 120_000)
+                check(mut failures, r2, "the second restore began")
+                if nb is .Some(x) { kill_bg(x) }
+                check(mut failures, holder_of(s.r, s.sid) == (holder_a.clone(), epoch_a), "a restore cut short by the node's death took nothing")
+                nb = .Some(bg_node_b(s.r, b, s.port)?)
+                let (text2, o2) = settled_text(s, t2)
+                check(mut failures, o2 == "completed" && text2.contains("history: first second"), "after the node's death the restore goes on and the agent answers with its history: $o2 $text2")
+            }
+            let (holder_b, epoch_b) = holder_of(s.r, s.sid)
+            check(mut failures, holder_b != holder_a && epoch_b == epoch_a + 1, "the worktree was taken once: $holder_a $epoch_a, then $holder_b $epoch_b")
+            let starts = in_workspace_b(s.r, b, s.sid, "root", "grep -c '\"initialize\"' /tmp/fake-codex.in")?
+            check(mut failures, starts.stdout.trim() == "1", "Codex started once, after the restore: ${starts.stdout}")
+            // The old node comes back after the takeover: nothing of it lands, and the session
+            // stays where it is.
+            na = .Some(bg_node_with(s.r, s.port, s.node_log, [], s.node_env.clone())?)
+            let o3 = turn_outcome(s, "after the old node is back", mut failures)?
+            check(mut failures, o3 == "completed", "a turn after the old node is back runs on node B: $o3")
+            sleep_ms(10_000)
+            check(mut failures, captures_under(s.r, s.sid, epoch_a) == landed_a, "nothing of the old node landed")
+            check(mut failures, holder_of(s.r, s.sid) == (holder_b, epoch_b), "the worktree stays node B's")
+        }
+        check(mut failures, ran.is_some() || !failures.is_empty(), "ran without errors")
+        if nb is .Some(x) { kill_bg(x) }
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
+        end_b(s.r, b)
+        let a_proc = na ?? node
+        end_saving(s, srv, a_proc, failures)
+        assert report(failures)
+    }
+}

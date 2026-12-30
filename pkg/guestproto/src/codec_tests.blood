@@ -57,7 +57,7 @@ priv fn every_event() -> Vec<Event> {
         .Gap { name: "a", from: 0, to: 2 },
         .Exited { name: "a", seq: 9, exit: .Code { code: 0 } },
         .Reply { id: 8, reply: .Saved { heads: [sample_head()] } },
-        .Reply { id: 9, reply: .Saves { chains: [Chain { chain: "repo", id: [1u8; 32].to_vec(), n: 3, saved_at: 10, pending: true, watched: false, error: "x", unreadable: 1, saves: 2, queued: 2, shipped_n: 1, fenced: false, repair: true }], frozen: true, restoring: false, keep: .Some(sample_keep()) } },
+        .Reply { id: 9, reply: .Saves { chains: [Chain { chain: "repo", id: [1u8; 32].to_vec(), n: 3, saved_at: 10, pending: true, watched: false, error: "x", unreadable: 1, saves: 2, queued: 2, shipped_n: 1, fenced: false, repair: true }], frozen: true, restoring: false, keep: .Some(sample_keep()), platform: "linux-x86_64-gnu" } },
         .Reply { id: 10, reply: .Object { data: [0, 1], size: 2 } },
         .Reply { id: 11, reply: .Restored { heads: [] } },
         .Reply { id: 12, reply: .Failed { error: .NotSaved { why: .Changing, detail: "d", paths: [[0xffu8, 0x2f].to_vec()], count: 4 } } },
@@ -86,7 +86,7 @@ test "every event survives encoding" {
 // so a toolchain upgrade that changes it fails here instead of between a new host and an old guest.
 test "the encoding of a call is pinned" {
     let got = encode_call(Call { id: 300, request: .Attach { name: "ab", from: 5 } })
-    let want: Vec<u8> = [0x4d, 0x47, 3, 0xac, 0x02, 8, 2, 0x61, 0x62, 5]
+    let want: Vec<u8> = [0x4d, 0x47, 4, 0xac, 0x02, 8, 2, 0x61, 0x62, 5]
     assert got == want
 }
 

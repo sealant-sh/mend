@@ -9,6 +9,10 @@ namespace nodeproto
 pub struct LeaseAsk {
     pub session: str
     pub workspace: str
+    /// Only the heads, and the lease's epoch as it is: nothing is taken. A new workspace fetches
+    /// what it restores before it takes the worktree, so a restore that cannot be done leaves the
+    /// old workspace holding it.
+    pub peek: bool = false
 }
 
 /// One chain's head on the server.
@@ -94,4 +98,92 @@ pub struct SaveWord {
 @derive(std.Json, Eq, Show)
 pub struct SaveState {
     pub state: str
+}
+
+/// `POST /node/restore`: what a workspace needs to restore one chain of the session's saves: its
+/// head (or capture `n`, when the person chose an earlier one: 0 for the head), the manifest, and
+/// the packs it names from `from`, at most `RESTORE_PAGE` at a time. Asked by the node the session
+/// is placed on, or that holds its worktree, and answered only for that worktree's captures.
+@derive(std.Json, Eq, Show)
+pub struct RestoreAsk {
+    pub session: str
+    pub workspace: str
+    pub chain: str
+    pub n: u64 = 0
+    pub from: u64 = 0
+}
+
+/// One object to fetch: a URL that reads it alone, sealed, and the key that opens it alone.
+@derive(std.Json, Eq, Show)
+pub struct Fetch {
+    /// `packs` or `manifests`, and its content key in hex.
+    pub space: str
+    pub key: str
+    /// A presigned GET, or a path on this server (`/store/...`).
+    pub url: str
+    /// The object's own data key, in hex: it opens this object and no other.
+    pub data_key: str
+    /// Its plain size, as its seal says.
+    pub size: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RestoreChain {
+    pub chain: str
+    /// The capture's id in hex, its place, its kind, and how long ago it was registered.
+    pub id: str
+    pub n: u64
+    pub kind: str
+    pub secs: i64
+    pub manifest: Fetch
+    pub packs: Vec<Fetch>
+    /// The manifest names more packs after these.
+    pub more: bool
+    /// Packs of it the store no longer has, by key in hex.
+    pub lost: Vec<str> = []
+}
+
+/// The most packs one restore answer names.
+pub const RESTORE_PAGE: u64 = 2_048
+
+/// `POST /node/restored`: what a restore on a new workspace came to, for the person to read.
+@derive(std.Json, Eq, Show)
+pub struct RestoredWord {
+    pub session: str
+    pub workspace: str
+    /// `restoring`, `restored` or `failed`.
+    pub state: str
+    pub why: str = ""
+    /// The chains whose restore failed, with the packs found lost or damaged, by key in hex.
+    pub chains: Vec<ChainTrouble> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ChainTrouble {
+    pub chain: str
+    pub n: u64
+    pub lost: Vec<str> = []
+    pub damaged: Vec<str> = []
+}
+
+/// `POST /node/stale`: a workspace of this node lost the session's worktree to another, with
+/// `unsaved` captures queued that no chain registered.
+@derive(std.Json, Eq, Show)
+pub struct StaleWord {
+    pub session: str
+    pub workspace: str
+    pub epoch: u32
+    pub unsaved: u64
+}
+
+/// `POST /node/export`: what export `ask` of a stale workspace came to.
+@derive(std.Json, Eq, Show)
+pub struct ExportWord {
+    pub session: str
+    pub workspace: str
+    pub ask: u64
+    /// `exported` with the branch's commit, or `failed` and why.
+    pub state: str
+    pub commit: str = ""
+    pub why: str = ""
 }

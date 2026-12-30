@@ -31,20 +31,26 @@ priv struct Stream {
 priv struct HubState {
     streams: Map<u64, Stream>
     next_flight: u64
-    /// The hashes of the node tokens that may open the node channel.
-    tokens: Vec<Vec<u8>>
-    /// Node channels the reactor upgraded and the engine has not taken yet, as raw descriptors.
-    nodes: Vec<i32>
-    /// The id of the node whose channel the engine holds and that said hello, or "".
+    /// The hashes of the node tokens that may open the node channel, with the node each names.
+    tokens: Vec<(Vec<u8>, str)>
+    /// Node channels the reactor upgraded and the engine has not taken yet: the raw descriptor
+    /// and the node its token names.
+    nodes: Vec<(i32, str)>
+    /// Upgrades answered and not yet handed over: the connection, the request and the node.
+    upgrades: Vec<(u64, u64, str)>
+    /// The nodes whose channels the engine holds and that said hello, by the names they gave,
+    /// comma-separated, or "".
     node: str
     /// Projects whose capture a register is checking now, and whether of a build chain.
     checking: Vec<(str, bool)>
-    /// For tests: what the disk store does to its next puts (`MEND_SERVER_TEST_STORE_FAULTS`).
+    /// For tests: what the disk store does to its next puts (`MEND_SERVER_TEST_STORE_FAULTS`),
+    /// and to its next reads (`get:` faults).
     faults: Vec<str>
+    get_faults: Vec<str>
 }
 
 /// The most upgraded node channels waiting for the engine. More are refused and closed.
-pub const MAX_WAITING_NODES: u64 = 4
+pub const MAX_WAITING_NODES: u64 = 16
 
 /// A stream the feeder should fill.
 @derive(Eq, Show)
@@ -90,17 +96,23 @@ pub shareable service Hub {
     /// Rings the feeder's doorbell.
     fn ring_feeder()
     fn feeder_rang() -> bool
-    /// Replaces the node tokens the channel accepts.
-    fn set_node_tokens(hashes: Vec<Vec<u8>>)
-    /// Whether `hash` is the hash of a node token the channel accepts.
-    fn node_token_ok(hash: Vec<u8>) -> bool
-    /// Hands an upgraded node channel to the engine. `false` when too many wait: close it.
-    fn offer_node(fd: i32) -> bool
-    /// The oldest node channel waiting for the engine.
-    fn take_node() -> Option<i32>
-    /// The engine says which node is connected, "" for none.
+    /// Replaces the node tokens the channel accepts: each hash and the node it names.
+    fn set_node_tokens(tokens: Vec<(Vec<u8>, str)>)
+    /// The node a token hashing to `hash` names, when the channel accepts it.
+    fn node_for_token(hash: Vec<u8>) -> Option<str>
+    /// Hands an upgraded channel of node `node` to the engine. `false` when too many wait: close
+    /// it.
+    fn offer_node(fd: i32, node: str) -> bool
+    /// The upgrade of request `request` on connection `conn` is node `node`'s, until it is handed
+    /// over.
+    fn note_upgrade(conn: u64, request: u64, node: str)
+    /// The node of an upgrade noted, taken out.
+    fn take_upgrade(conn: u64, request: u64) -> Option<str>
+    /// The oldest node channel waiting for the engine, with its node.
+    fn take_node() -> Option<(i32, str)>
+    /// The engine says which nodes are connected, comma-separated names, "" for none.
     fn set_node(id: str)
-    /// The node that is connected, or "".
+    /// The nodes that are connected, or "".
     fn node() -> str
     /// A check of a capture of `project` may start: of those of its kind (a build chain's, or
     /// the rest), fewer than `slots` run, and fewer than `per_project` of this project's. Pair
@@ -113,10 +125,13 @@ pub shareable service Hub {
     fn next_fault() -> str
     /// Gives a fault back, for the put after this one.
     fn keep_fault(f: str)
+    /// For tests: the faults the disk store's reads play, one read each, in order.
+    fn set_get_faults(list: Vec<str>)
+    fn next_get_fault() -> str
 }
 
 pub layer mend.server.Hub.Memory: Hub {
-    let st: std.sync.Shared<std.sync.Mutex<HubState>> = std.sync.Shared.new_mutex<HubState>(HubState { streams: Map.new(), next_flight: 1, tokens: [], nodes: [], node: "", checking: [], faults: [] })
+    let st: std.sync.Shared<std.sync.Mutex<HubState>> = std.sync.Shared.new_mutex<HubState>(HubState { streams: Map.new(), next_flight: 1, tokens: [], nodes: [], upgrades: [], node: "", checking: [], faults: [], get_faults: [] })
     let engine_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let feeder_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
@@ -243,8 +258,8 @@ pub layer mend.server.Hub.Memory: Hub {
     fn ring_feeder() { feeder_bell.store(1, .Release) }
     fn feeder_rang() -> bool { feeder_bell.swap(0, .AcqRel) != 0 }
 
-    fn set_node_tokens(hashes: Vec<Vec<u8>>) {
-        std.sync.Shared.with_mutex(st, { mut s => s.tokens = hashes.clone() })
+    fn set_node_tokens(tokens: Vec<(Vec<u8>, str)>) {
+        std.sync.Shared.with_mutex(st, { mut s => s.tokens = tokens.clone() })
     }
 
     fn set_node(id: str) {
@@ -297,29 +312,61 @@ pub layer mend.server.Hub.Memory: Hub {
         })
     }
 
-    fn node_token_ok(hash: Vec<u8>) -> bool {
+    fn set_get_faults(list: Vec<str>) {
+        std.sync.Shared.with_mutex(st, { mut s => s.get_faults = list.clone() })
+    }
+
+    fn next_get_fault() -> str {
         std.sync.Shared.with_mutex(st, { mut s =>
-            let found = false
-            for t in s.tokens { if std.crypto.ct_eq(t.view_of(), hash.view_of()) { found = true } }
+            if s.get_faults.is_empty() { return "" }
+            s.get_faults.remove(0) ?? ""
+        })
+    }
+
+    fn node_for_token(hash: Vec<u8>) -> Option<str> {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let found: Option<str> = .None
+            for (t, id) in s.tokens { if std.crypto.ct_eq(t.view_of(), hash.view_of()) { found = .Some(id.clone()) } }
             found
         })
     }
 
-    fn offer_node(fd: i32) -> bool {
+    fn offer_node(fd: i32, node: str) -> bool {
         let taken = std.sync.Shared.with_mutex(st, { mut s =>
             if s.nodes.len() >= MAX_WAITING_NODES { return false }
-            s.nodes.push(fd)
+            s.nodes.push((fd, node.clone()))
             true
         })
         if taken { engine_bell.store(1, .Release) }
         taken
     }
 
-    fn take_node() -> Option<i32> {
+    fn note_upgrade(conn: u64, request: u64, node: str) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            // An upgrade whose connection closed before it was handed over is forgotten in time.
+            if s.upgrades.len() >= 64 { let _: Option<(u64, u64, str)> = try s.upgrades.remove(0) }
+            s.upgrades.push((conn, request, node.clone()))
+        })
+    }
+
+    fn take_upgrade(conn: u64, request: u64) -> Option<str> {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            for i in 0..s.upgrades.len() {
+                let (c, r, n) = s.upgrades[i].clone()
+                if c == conn && r == request {
+                    let _: Option<(u64, u64, str)> = try s.upgrades.remove(i)
+                    return .Some(n)
+                }
+            }
+            .None
+        })
+    }
+
+    fn take_node() -> Option<(i32, str)> {
         std.sync.Shared.with_mutex(st, { mut s =>
             if s.nodes.is_empty() { return .None }
-            let fd = s.nodes.remove(0) catch { std.NotFound { .. } => return .None }
-            .Some(fd)
+            let got = s.nodes.remove(0) catch { std.NotFound { .. } => return .None }
+            .Some(got)
         })
     }
 }

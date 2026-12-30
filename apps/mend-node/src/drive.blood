@@ -161,9 +161,22 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
         match e {
             .SessionReady { thread_id } => {
                 r.ready = true
+                if s.asked_ms > 0 {
+                    say("session ${s.st.session}: its agent is ready ${now_ms() - s.asked_ms} ms after its new workspace was asked for")
+                    s.asked_ms = 0
+                }
                 if s.st.thread != thread_id {
                     s.st.thread = thread_id.clone()
                     save(s)?
+                }
+                // The server keeps it, for a workspace on another node to resume.
+                if s.st.thread_told != thread_id && !thread_id.is_empty() && thread_id.len() <= nodeproto.MAX_REASON {
+                    let turn = open_turn_of(s)
+                    if !turn.is_empty() {
+                        log_entry(mut s, up, turn, .Thread { id: thread_id.clone() }, NO_SRC)?
+                        s.st.thread_told = thread_id.clone()
+                        save(s)?
+                    }
                 }
             },
             .TurnStarted { request_id, turn_id } => {
