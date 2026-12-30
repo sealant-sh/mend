@@ -69,7 +69,8 @@ comes back from a save.
   them names. `Saves` says each chain's queue, the place the server last took, and whether it is
   fenced or waits for a rebuild.
 - **A final save asked again**: one that worked answers the same heads; one that failed runs again,
-  its processes still stopped.
+  its processes still stopped. While frozen, the only save that runs is a rebuild the node asked
+  for; a rebuild that folds a final save is a final save itself.
 
 - **What is kept** (`Keep`, kept across a restart of the guest): three chains. `repo` is the
   repository without its build directories; `bulk-<platform>` (`linux-x86_64-gnu`, the libc of the

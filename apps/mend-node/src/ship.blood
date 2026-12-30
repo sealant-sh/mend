@@ -458,12 +458,19 @@ priv fn lane_ship(reach: Reach, root: str, workspace: str, bulk: bool, inbox: st
             },
         }
         unreachable = 0
-        // Ship whatever is next, until something fails or the lane is told to leave.
+        let idle: u64 = 0
+        // Ship whatever is next, until something fails or the lane is told to leave. A lane whose
+        // workspace has had nothing to ship for a minute lets it go, so a node with more
+        // workspaces than lanes ships them all in turn; the manager gives it back at once.
         let outcome: Option<str> = loop {
             if inbox.try_recv() is .Ok(.Leave) { break .Some("leave") }
             let next = try c.call_within(.Next { bulk, wait_ms: 15_000 }, 30_000)
             match move next {
-                .Ok(.Idle) => continue,
+                .Ok(.Idle) => {
+                    idle += 1
+                    if idle >= IDLE_ROUNDS { break .Some("idle") }
+                    continue
+                },
                 .Ok(.Queued { chain, id, n, parent, .. }) => {
                     let .Some(k) = capture.format.Key.from_bytes(id.view_of()) else { break .Some("bad") }
                     let r = ship_one(reach, mut c, lease, chain, k, n, parent)
@@ -471,6 +478,7 @@ priv fn lane_ship(reach: Reach, root: str, workspace: str, bulk: bool, inbox: st
                         .Told { .. } => {
                             backoff = 0
                             failing_since = 0
+                            idle = 0
                             let _ = up.send(.Shipped { workspace: workspace.clone() })
                         },
                         .Later { why } => {
@@ -500,12 +508,15 @@ priv fn lane_ship(reach: Reach, root: str, workspace: str, bulk: bool, inbox: st
         }
         hang_up(c)
         match outcome {
-            .Some("leave") => return false,
+            .Some("leave") | .Some("idle") => return false,
             .Some("fenced") => return true,
             _ => backoff = std.num.clamp(backoff * 2, 1_000, 60_000),
         }
     }
 }
+
+/// How many empty waits for a capture (15 s each) a lane takes before it lets its workspace go.
+pub const IDLE_ROUNDS: u64 = 4
 
 /// How long shipping may fail before a stop waiting on it says it is not saved.
 pub const STALL_MS: u64 = 120_000
@@ -517,6 +528,7 @@ pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<Lan
     let given: Vec<(str, bool)> = []
     for _ in 0..lanes.len() { given.push(("", false)) }
     let trouble: Map<str, (str, u64)> = Map.new()
+    let said: Set<str> = Set.new()
     loop {
         let got = stop.recv_timeout(1_000_000_000)
         match move got {
@@ -559,7 +571,7 @@ pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<Lan
                 if (given.find { g => g.0 == e.name && g.1 == bulk }) is .Some(_) { continue }
                 let .Some(free) = given.find_index { g => g.0.is_empty() } else { continue }
                 given[free] = (e.name.clone(), bulk)
-                if !bulk { say("workspace ${e.name}: its saves ship from here") }
+                if !bulk && said.insert(e.name.clone()) { say("workspace ${e.name}: its saves ship from here") }
                 let _ = lanes[free].send(.Ship { workspace: e.name.clone(), bulk })
             }
         }

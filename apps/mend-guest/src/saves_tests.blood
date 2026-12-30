@@ -1114,6 +1114,11 @@ test "the guest ships through its node: the oldest goes first, answers take it o
         let rebuilt = second.clone()
         while now() < deadline {
             rebuilt = next_of(a, false)?
+            // The other small chain's captures ship meanwhile: this node takes them.
+            if rebuilt is .Queued { chain, id, .. } && chain != ch2 {
+                let _ = call(a, .Shipped { chain: chain.clone(), id: id.clone(), answer: .Taken }, 10_000)?
+                continue
+            }
             if rebuilt is .Queued { id, .. } && id != id2 { break }
             let _ = Sys.sleep_ms(200)
         }
@@ -1142,6 +1147,8 @@ test "the guest ships through its node: the oldest goes first, answers take it o
         }
         let _ = call(a, .Thaw, 10_000)?
         // The lease lost: nothing more of that chain ships, and its queue stays.
+        let _ = bash("printf 'more\\n' >> '${a.repo}/a.txt'")?
+        let _ = save(a, false)?
         let next = next_of(a, false)?
         let .Queued { chain: ch4, id: id4, .. } = next else { fail Broke { why: "Next: ${std.text.show(next)}" } }
         assert call(a, .Shipped { chain: ch4.clone(), id: id4.clone(), answer: .LeaseLost }, 10_000)? == guestproto.Reply.Done

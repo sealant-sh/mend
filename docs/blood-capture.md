@@ -84,9 +84,9 @@ The node asks the server over HTTP on its own listener under its node token (`/n
 a while never holds up a turn.
 
 - Bytes on the network are the same: the node is on the workspace's machine, so the extra hop is a
-  local copy. The estimate was 0.5 to 1 GB/s over vsock. Measured (step 3): see
-  `docs/blood-capture-step3.md`; reading over the guest channel is a request and an answer for each
-  512 KiB, one at a time, and the measured rate is what a save pays.
+  local copy. The estimate was 0.5 to 1 GB/s over vsock. Measured in step 3: 0.7 to 0.9 GB/s over
+  vsock and 1.1 to 1.3 GB/s through `docker exec`, a small part of each ship
+  (`docs/blood-capture-step3.md`).
 - What goes: the capture token in the workspace, URL quotas and lifetimes, and the proxy rule.
   Neither the workspace nor the node holds bucket credentials.
 - What it costs: saving needs the node. If it is down, the guest keeps queueing and ships when it

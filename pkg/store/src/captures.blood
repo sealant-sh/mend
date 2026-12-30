@@ -357,12 +357,15 @@ pub fn save_live(tx: sql.Tx, id: str) needs { sql.Db } fails { sql.Error } {
     let _ = tx.exec(sql"UPDATE sessions SET save_state = 'live', save_why = '' WHERE id = $id::uuid AND save_state <> 'live'")?
 }
 
-/// Whether every head the final save named is its chain's head in `heads`, and there is one.
+/// Whether every chain the final save named ends, in `heads`, in a final capture. Which one is the
+/// caller's to check (`settle_save`: registered after the stop was asked), since its id and place
+/// may not be those the node reported: a capture the server refused is rebuilt at its own place
+/// with every later one folded in, so a final save rebuilt can land below where it was made.
 pub fn heads_reached(final_heads: [HeadJson], heads: [HeadJson]) -> bool {
     if final_heads.is_empty() { return false }
     for f in final_heads {
         let .Some(h) = head_in(heads, f.chain) else { return false }
-        if h.id != f.id || h.n != f.n { return false }
+        if h.kind != "final" { return false }
     }
     true
 }
@@ -375,7 +378,18 @@ priv struct SaveLock { state: str, heads: str }
 priv fn settle_save(tx: sql.Tx, session_id: str, chain_heads: [HeadJson]) -> bool needs { sql.Db } fails { sql.Error } {
     let .Some(s) = tx.query_opt<SaveLock>(sql"SELECT save_state AS state, save_heads::text AS heads FROM sessions WHERE id = $session_id::uuid FOR UPDATE")? else { return false }
     if s.state != "saving" && s.state != "not_saved" { return false }
-    if !heads_reached(decode_heads(s.heads).view_of(), chain_heads) { return false }
+    let finals = decode_heads(s.heads)
+    if !heads_reached(finals.view_of(), chain_heads) { return false }
+    // Each of those final captures was registered after the stop was asked: one of an earlier stop
+    // is not this one's. Nothing but this stop's final save, or its rebuild, can land after it:
+    // the processes stay stopped until a turn, and a turn makes the save live again.
+    for f in finals {
+        let .Some(h) = head_in(chain_heads, f.chain) else { return false }
+        let chain = f.chain.clone()
+        let n = h.n.to_i64()
+        let fresh = tx.scalar<bool>(sql"SELECT coalesce((SELECT c.registered_at >= s.save_asked_at FROM captures c JOIN worktrees w ON w.id = c.worktree_id JOIN sessions s ON s.id = w.session_id WHERE s.id = $session_id::uuid AND c.chain = $chain AND c.n = $n), false)")?
+        if !fresh { return false }
+    }
     let _ = tx.exec(sql"UPDATE sessions SET save_state = 'saved', save_why = '' WHERE id = $session_id::uuid")?
     true
 }

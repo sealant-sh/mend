@@ -225,8 +225,8 @@ pub fn Saver.next_due(sv: Saver, now: u64) -> u64 {
     if !sv.asked.is_empty() && sv.jobs.is_empty() { return now }
     if sv.shippers_due() is .Some(t) { due = std.num.min(due, t) }
     if sv.sweep_due && sv.jobs.is_empty() { return now }
-    if sv.is_frozen { return due }
     for c in sv.chains {
+        if sv.is_frozen && c.queue.q.repair == 0 { continue }
         if !c.running && !sv.slot_busy(!c.def.bulk) { due = std.num.min(due, c.due()) }
         if c.watch.rewatch_at > 0 { due = std.num.min(due, c.watch.rewatch_at) }
     }
@@ -311,9 +311,11 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
         sv.jobs.push(Job { pid, run, chain: "all", final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true })
         return
     }
-    if sv.is_frozen { return }
     for i in 0..sv.chains.len() {
         if sv.chains[i].running || now < sv.chains[i].due() { continue }
+        // Frozen by a final save, nothing is saved but a rebuild the server asked for, which
+        // reads the same still disk.
+        if sv.is_frozen && sv.chains[i].queue.q.repair == 0 { continue }
         let small = !sv.chains[i].def.bulk
         if sv.slot_busy(small) { continue }
         let name = sv.chains[i].def.name.clone()

@@ -322,7 +322,8 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
     result.plan_parent = plan.parent.clone()
     result.plan_mark = plan.mark
     result.plan_count = plan.count
-    result.final_save = final_save
+    result.final_save = final_save || plan.fin
+    let kind: capture.format.CaptureKind = if plan.fin { .Final } else { kind }
     let n = plan.n
     let parent_id: Option<capture.format.Key> = capture.format.Key.parse(plan.parent)
     let base: Option<capture.format.Manifest> = .None

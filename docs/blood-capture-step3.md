@@ -30,7 +30,9 @@ the code that covers them.
   `node_modules` never holds up an edit and no workspace waits on another's. A lane holds at most
   two segments of one object (2 MiB) and one 512 KiB part. Every object is hashed against its key
   as it streams; one that is not is never stored, because the connection ends before its last
-  segment. A failed try waits from 1 s, doubling to a minute.
+  segment. A failed try waits from 1 s, doubling to a minute. A node runs two lanes for each
+  session it may run at once (64 at most); a lane whose workspace has had nothing to ship for a
+  minute lets it go, so more workspaces than lanes ship in turn.
 - **The store** (`pkg/objstore`): a directory on the server, or S3 through SigV4 presigned URLs.
   Both are written only through presigned URLs, both write once (`If-None-Match: *`, or a link that
   fails on a taken name), and both keep objects under `projects/<project>/<packs|manifests>/<key>`.
@@ -97,6 +99,27 @@ most one slot. A refusal is final; a store that failed or ran out of time is `ag
 Chunks are not decompressed: a pack read whole and found to be its key's holds the bytes it was
 written with. A frame that does not decode only harms the capture of the workspace that wrote it.
 
+## Measured
+
+On this 32-core machine, the real server, node and guest (`apps/mend-server/src/saves_measure_tests.blood`,
+tag `measure`):
+
+| | Docker, disk | Docker, S3 | microVM, disk | microVM, S3 |
+| :--- | ---: | ---: | ---: | ---: |
+| One edit, from the write to `registered` (five times; 2,000 ms of it is the guest's quiet time) | 2,124 to 2,126 ms | 2,124 ms | 2,142 to 2,143 ms | 2,143 ms |
+| A first save of `node_modules` (133 MB, 4,202 files) to `registered` (30 s of it is the build chain's quiet time) | 30.9 s | 31.5 s | 31.0 s | 31.7 s |
+| That save's ship, 43 to 44 MiB of packs | 205 ms | 862 ms | 220 ms | 940 ms |
+| Of which reading over the guest channel | 35 ms, 1.3 GB/s | 42 ms, 1.1 GB/s | 51 ms, 0.9 GB/s | 64 ms, 0.7 GB/s |
+| Peak memory meanwhile, node and server | 16 and 55 MiB | 16 and 38 MiB | 16 and 58 MiB | 16 and 38 MiB |
+
+Over an hour of steady edits (1,768 edits, one every 2 s, Docker, disk), the guest's store went from
+44,932 KiB to 45,012 KiB, and the node's and server's peak memory stayed at 16 and 55 MiB.
+
+The guest channel is a request and an answer for each 512 KiB, one at a time, over `docker exec`'s
+pipes in Docker and vsock in a microVM; it reads at 0.7 to 1.3 GB/s, as the design estimated, and
+is a small part of each ship. The S3 stand-in is Garage in a container on this machine, so its puts
+are the larger part of the S3 columns; a real bucket adds its network.
+
 ## Who lets a stopped workspace go on
 
 A final save stops every process with SIGSTOP until `Thaw`. The node records in the workspace's
@@ -113,6 +136,13 @@ A final save stops every process with SIGSTOP until `Thaw`. The node records in 
 
 A stop asked again tries again. A save that failed with its processes stopped tries again with them
 still stopped; one that worked answers the same heads.
+
+The server says `saved` once every chain the final save named ends in a final capture at or past
+the place the node reported. Not by its id: a final capture the server refuses (an object missing,
+or one the node found not its key's) is rebuilt at its place as a final capture again, with another
+id. A frozen guest runs such a rebuild, and nothing else: it reads the same still disk. Nothing else
+can land after a final save, since every process stays stopped until a turn, and a turn makes the
+save live again.
 
 ## Scenarios from today's code
 

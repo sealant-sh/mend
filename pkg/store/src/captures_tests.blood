@@ -345,3 +345,36 @@ test "checked packs, walked directories and project keys are kept by project" {
         checked?
     }
 }
+
+@tag("db")
+test "a stop is saved by its own final captures, wherever a rebuild puts them, and never by an earlier stop's" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("a stop is saved by its own final captures") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { sql.pg.Pooled(pool) } {
+                let (ada, sid, w) = a_session()?
+                let _ = take_lease(w, "n1/a", false)?
+                // An earlier stop's final save is the chain's head.
+                let old = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: k(1), n: 1, parent: [], kind: "final" }
+                assert register(old, true, "")?.answer == .Taken
+                let _ = sql"UPDATE captures SET registered_at = now() - interval '1 minute'".exec()?
+                let ask = ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                // This stop's final save is reported at 3: an auto capture at 2 and the final at 3.
+                let heads: Vec<HeadJson> = [HeadJson { chain: "repo", id: hex(k(3).view_of()), n: 3, kind: "final" }]
+                assert report_save(sid, ask, "saving", "", heads)? == "saving"
+                // The server refused 2; the rebuild folds the final save in at 2, another id.
+                let rebuilt = Register { worktree: w.clone(), chain: "repo", epoch: 1, id: k(9), n: 2, parent: k(1), kind: "final" }
+                let got = register(rebuilt, true, "")?
+                assert got.answer == .Taken && got.saved
+                assert (save_of(ada, sid)? ?? fail sql.Error.NotFound).state == "saved"
+            }
+        }
+        pool.close()
+        drop_scratch(base, name)?
+        checked?
+    }
+}

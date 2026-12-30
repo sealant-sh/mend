@@ -153,6 +153,8 @@ pub struct Plan {
     pub count: u64
     /// What it is read against: the chain's head, or for a rebuild the refused capture's parent.
     pub base: str
+    /// A final save, or a rebuild that folds one in: it is saved as a final save.
+    pub fin: bool = false
 }
 
 /// The plan of the next save of `cq`: a rebuild when one is due, else a snap.
@@ -161,17 +163,21 @@ pub fn ChainQueue.plan(cq: ChainQueue, final_save: bool) -> Option<Plan> {
     if cq.q.repair != 0 {
         let .Some(r) = cq.q.rebuild(std.u64.MAX) else { return .None }
         let count: u64 = 0
+        let fin = final_save
         for e in r.folded {
-            if cq.keys.get_view(e.id) is .Some(k) { count = std.num.max(count, k.rebuild) }
+            if cq.keys.get_view(e.id) is .Some(k) {
+                count = std.num.max(count, k.rebuild)
+                if k.final_save { fin = true }
+            }
         }
         let parent = (cq.key_of(r.entry.parent) ?? capture.format.Key { b: [0; 32] }).hex()
         let p = if r.entry.parent == 0 { "" } else { parent }
-        return .Some(Plan { rebuild: true, n: r.entry.n, parent: p.clone(), mark: r.entry.mark || mark, count: count + 1, base: p })
+        return .Some(Plan { rebuild: true, n: r.entry.n, parent: p.clone(), mark: r.entry.mark || mark, count: count + 1, base: p, fin })
     }
     let .Some(s) = cq.q.snap(std.u64.MAX, mark) else { return .None }
     let parent = if s.entry.parent == 0 { "" } else { (cq.key_of(s.entry.parent) ?? capture.format.Key { b: [0; 32] }).hex() }
     let base = if cq.key_of(cq.q.tip().id) is .Some(k) { k.hex() } else { "" }
-    .Some(Plan { rebuild: false, n: s.entry.n, parent, mark, count: 0, base })
+    .Some(Plan { rebuild: false, n: s.entry.n, parent, mark, count: 0, base, fin: final_save })
 }
 
 /// Puts capture `key`, saved as `p` planned, in the queue, if the queue still puts it there.
@@ -196,7 +202,7 @@ pub fn ChainQueue.commit(mut cq: ChainQueue, p: Plan, key: capture.format.Key, f
         if s.entry.n != p.n || parent != planned_parent { return false }
         cq.q = s.queue
     }
-    cq.keys.insert(id, KeyText { id, key: key.hex(), rebuild: p.count, final_save })
+    cq.keys.insert(id, KeyText { id, key: key.hex(), rebuild: p.count, final_save: final_save || p.fin })
     cq.next = id + 1
     true
 }
