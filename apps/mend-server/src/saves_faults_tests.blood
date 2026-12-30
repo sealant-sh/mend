@@ -420,7 +420,10 @@ test "a stop whose node or server goes away before its answer still ends saved, 
         let ran = try {
             check(mut failures, turn(s, "start", mut failures)? == "completed", "the first turn completed")
             check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered")
-            // The node dies as the stop reaches it.
+            // The node goes away before its answer: frozen as the stop is sent, then killed, so it
+            // never answers whichever comes first. (A sleep of 300 ms let a fast machine save
+            // before the kill.)
+            let _ = try std.sys.Process.kill(node.pid, 19)
             let _ = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
             sleep_ms(300)
             kill_bg(node)

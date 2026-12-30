@@ -1,0 +1,118 @@
+namespace store
+
+/// What is kept, and for how long: which packs each capture names, each pack's generation and
+/// state, the store's deletions, the uploads planned and the restores under way that retention
+/// must not cut short, the idle stop, and a session's deletion. Number 6: number 5 is the
+/// checkpoint thread's (`capture_needs`, `checkpoints`), which this one reads when it is there.
+pub const M0006_RETENTION: str = r#"
+-- A pack's generation is in its name in the store, so a deletion that lands late, after the pack
+-- was put again, removes a generation nothing names. Its state is `capture.PackState`'s: `live`
+-- (a check found generation `gen` good), `doomed` (no kept capture names it, and it is being
+-- deleted), `gone` (the store said `gen` is gone; the next put is `gen + 1`) or `lost` (a restore
+-- found `gen` missing and the store said so).
+ALTER TABLE capture_packs
+    ADD COLUMN gen integer NOT NULL DEFAULT 0 CHECK (gen >= 0),
+    ADD COLUMN state text NOT NULL DEFAULT 'live' CHECK (state IN ('live', 'doomed', 'gone', 'lost')),
+    ADD COLUMN state_at timestamptz NOT NULL DEFAULT now();
+CREATE INDEX capture_packs_doomed ON capture_packs (project_id) WHERE state = 'doomed';
+
+-- Which packs each capture names, as spans of `n` on one chain: pack `pack` is named by every
+-- capture of the chain from `first_n` to `last_n`, NULL while the chain's head still names it. A
+-- register writes only what changed from its parent, so an edit costs a few rows however many
+-- packs the chain names.
+CREATE TABLE capture_spans (
+    worktree_id uuid NOT NULL REFERENCES worktrees (id),
+    chain text NOT NULL,
+    pack bigint NOT NULL REFERENCES capture_packs (id),
+    first_n bigint NOT NULL CHECK (first_n > 0),
+    last_n bigint CHECK (last_n IS NULL OR last_n >= first_n),
+    PRIMARY KEY (worktree_id, chain, pack, first_n)
+);
+CREATE INDEX capture_spans_pack ON capture_spans (pack);
+CREATE INDEX capture_spans_open ON capture_spans (worktree_id, chain) WHERE last_n IS NULL;
+CREATE INDEX capture_spans_place ON capture_spans (worktree_id, chain, first_n);
+
+-- The manifest's size, for what the store costs. `spanned`: its packs are in `capture_spans`.
+-- Captures registered before this migration are not, so nothing of their projects is deleted.
+ALTER TABLE captures
+    ADD COLUMN size bigint NOT NULL DEFAULT 0 CHECK (size >= 0),
+    ADD COLUMN spanned boolean NOT NULL DEFAULT true;
+UPDATE captures SET spanned = false;
+CREATE INDEX captures_unspanned ON captures (worktree_id) WHERE NOT spanned;
+
+-- When retention next looks at a worktree: the earliest time a kept capture may go on its age,
+-- or now, for a session being deleted. NULL: nothing will go on its age.
+ALTER TABLE worktrees ADD COLUMN retain_at timestamptz;
+UPDATE worktrees SET retain_at = now() WHERE EXISTS (SELECT 1 FROM captures c WHERE c.worktree_id = worktrees.id);
+CREATE INDEX worktrees_retain ON worktrees (retain_at) WHERE retain_at IS NOT NULL;
+
+-- Packs a drop left no span of: each is looked at again under the project's guard, and doomed if
+-- nothing names it then.
+CREATE TABLE pack_candidates (
+    project_id uuid NOT NULL REFERENCES projects (id),
+    pack bigint NOT NULL REFERENCES capture_packs (id),
+    PRIMARY KEY (project_id, pack)
+);
+
+-- Objects to delete from the store, each deleted twice, a day apart (`again`): the second takes
+-- what a put signed before the first, landing after it, left there. `sending`: the delete is on
+-- its way, or was when the server stopped. A manifest's name carries no generation, so a register
+-- takes its row away before the delete is sent, and never commits while one is on its way.
+CREATE TABLE store_trash (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id uuid NOT NULL REFERENCES projects (id),
+    space text NOT NULL CHECK (space IN ('packs', 'manifests')),
+    key bytea NOT NULL CHECK (length(key) = 32),
+    gen integer NOT NULL DEFAULT 0 CHECK (gen >= 0),
+    again boolean NOT NULL DEFAULT false,
+    sending boolean NOT NULL DEFAULT false,
+    due_at timestamptz NOT NULL DEFAULT now(),
+    tries integer NOT NULL DEFAULT 0 CHECK (tries >= 0),
+    why text NOT NULL DEFAULT '' CHECK (length(why) <= 1000),
+    UNIQUE (project_id, space, key, gen, again)
+);
+CREATE INDEX store_trash_due ON store_trash (due_at);
+
+-- Every put the server signed for an object no check had found good: one planned a day ago that
+-- nothing registered since is put in the trash, so an upload whose register never came does not
+-- stay for good. A put signed again moves `planned_at`.
+CREATE TABLE capture_uploads (
+    project_id uuid NOT NULL REFERENCES projects (id),
+    space text NOT NULL CHECK (space IN ('packs', 'manifests')),
+    key bytea NOT NULL CHECK (length(key) = 32),
+    gen integer NOT NULL DEFAULT 0 CHECK (gen >= 0),
+    planned_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (project_id, space, key, gen)
+);
+CREATE INDEX capture_uploads_planned ON capture_uploads (planned_at);
+
+-- A restore under way: the server signed URLs for the objects of this capture, which work until
+-- `until`. Retention keeps it until then.
+CREATE TABLE capture_pins (
+    worktree_id uuid NOT NULL REFERENCES worktrees (id),
+    chain text NOT NULL,
+    n bigint NOT NULL,
+    until timestamptz NOT NULL,
+    PRIMARY KEY (worktree_id, chain, n)
+);
+
+-- A capture's directory facts name packs by number: when a pack goes, the facts that name it go,
+-- and the places of its objects, found by its number.
+CREATE INDEX capture_dirs_packs ON capture_dirs USING gin (packs);
+CREATE INDEX capture_objects_pack ON capture_objects (pack);
+
+-- The idle stop: when the session last had a turn queued or settled (`active_at`), and when it was
+-- last stopped for being idle, and how many times in a row that stop did not save.
+-- A session's deletion: who, when, what they were told it loses, and when nothing of it was left.
+ALTER TABLE sessions
+    ADD COLUMN active_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN idle_asked_at timestamptz,
+    ADD COLUMN idle_tries integer NOT NULL DEFAULT 0 CHECK (idle_tries >= 0),
+    ADD COLUMN deleted_at timestamptz,
+    ADD COLUMN deleted_by uuid REFERENCES people (id),
+    ADD COLUMN delete_lost text NOT NULL DEFAULT '' CHECK (length(delete_lost) <= 4000),
+    ADD COLUMN purged_at timestamptz;
+UPDATE sessions SET active_at = coalesce((SELECT max(coalesce(t.settled_at, t.created_at)) FROM turns t WHERE t.session_id = sessions.id), created_at);
+CREATE INDEX sessions_idle ON sessions (active_at) WHERE deleted_at IS NULL;
+CREATE INDEX sessions_deleting ON sessions (deleted_at) WHERE deleted_at IS NOT NULL AND purged_at IS NULL;
+"#

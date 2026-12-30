@@ -12,6 +12,7 @@ pub const USAGE: str = """
       mend-server create-person --name NAME [--key-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server create-node --name NAME [--token-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server forget-node --node ID [--yes] [--database-url URL | --database-url-file FILE]
+      mend-server store [--database-url URL | --database-url-file FILE]
       mend-server --version
 
     The database URL comes from --database-url, the first line of --database-url-file, or
@@ -28,7 +29,8 @@ pub const USAGE: str = """
     --token-file they take the key or token from that file instead, print nothing, and do nothing
     when it is already recorded. forget-node says what is lost with a node that never comes back
     and, with --yes, forgets it: its token opens nothing again, every workspace it held reads gone,
-    and their sessions go on elsewhere from their saves.
+    and their sessions go on elsewhere from their saves. store says what each project's saves
+    hold in the store, what is being deleted, and the deletions the store refused, with why.
 
     """
 
@@ -44,6 +46,8 @@ pub enum Command {
     /// The server's owner forgets a node that never comes back: `yes` to do it, else only what
     /// it would lose is said.
     ForgetNode { node: str, yes: bool }
+    /// What the store holds for each project, and its deletions.
+    Store
     Version
 }
 
@@ -117,6 +121,9 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             i = 1
         } else if first == "forget-node" {
             o.command = .ForgetNode { node: "", yes: false }
+            i = 1
+        } else if first == "store" {
+            o.command = .Store
             i = 1
         } else if first == "--version" {
             o.command = .Version
@@ -205,6 +212,7 @@ pub fn main() -> u8 {
             .CreatePerson { name } => create_person_command(o.database_url, name, o.secret_file),
             .CreateNode { name } => create_node_command(o.database_url, name, o.secret_file),
             .ForgetNode { node, yes } => forget_node_command(o.database_url, node, yes),
+            .Store => store_command(o.database_url),
             .Serve => serve(o),
         }
     }

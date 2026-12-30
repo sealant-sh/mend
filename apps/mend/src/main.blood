@@ -142,6 +142,9 @@ priv fn with_login(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.F
             .Sessions { json } => sessions(mut io, at, json)?,
             .Discard { session, workspace, node, confirm, json } => discard(mut io, at, session, workspace, node, confirm, json)?,
             .Diff { session } => diff(mut io, at, session)?,
+            .SessionDelete { session, confirm, json } => session_delete(mut io, at, session, confirm, json)?,
+            .Recover { session, chain, choice, n, confirm, json } => recover(mut io, at, session, chain, choice, n, confirm, json)?,
+            .ProjectStore { project, json } => project_store(mut io, at, project, json)?,
             _ => 2u8,
         }
     } catch {
@@ -484,6 +487,17 @@ priv fn show_saves(s: api.Saves) -> str {
     }
     if s.restore == "restoring" { out.push("restoring on a new workspace\n") }
     if s.restore == "failed" { out.push("not restored · ${clean_text(s.restore_why)} · nothing runs until it is\n") }
+    for r in s.recover {
+        out.push("  ${clean_text(r.chain)} capture ${r.n} lacks ${r.lost} packs the store lost. To go on:\n")
+        for e in r.earlier {
+            let ago = if e.secs < 120 { "${e.secs} s" } else if e.secs < 7_200 { "${e.secs / 60} min" } else { "${e.secs / 3_600} h" }
+            out.push("    mend recover <session> ${clean_text(r.chain)} --earlier ${e.n}   (capture ${e.n}, ${clean_text(e.kind)}, $ago ago, needs no lost pack)\n")
+        }
+        out.push("    mend recover <session> ${clean_text(r.chain)} --without   (every file but those that need a lost pack, each named first)\n")
+    }
+    for c in s.chosen { out.push("chosen after a lost pack: ${clean_text(c)}\n") }
+    if s.store.captures > 0 { out.push("in the store: ${bytes_words(s.store.bytes)} in ${s.store.captures} captures; ${bytes_words(s.store.only)} of it is this session's alone\n") }
+    if !s.idle_words.is_empty() { out.push("${clean_text(s.idle_words)}\n") }
     if s.state == "not_saved" { out.push("  mend stop --save <session> tries again now; mend discard <session> loses what is not saved\n") }
     for w in s.workspaces {
         out.push("workspace ${clean_text(w.workspace)} (${w.inc}) on machine ${clean_text(w.node)}: ${clean_text(w.words)}\n")
@@ -805,6 +819,102 @@ priv fn typed_line() -> str needs { std.sys.Stdio } {
         if got.len() > 64 { break }
     }
     (got.to_str() ?? "").trim()
+}
+
+/// Bytes as a person reads them.
+priv fn bytes_words(b: i64) -> str {
+    if b < 1_048_576 { return "${(b + 1_023) / 1_024} KiB" }
+    if b < 10_737_418_240 { return "${(b + 524_288) / 1_048_576} MiB" }
+    "${(b + 536_870_912) / 1_073_741_824} GiB"
+}
+
+/// `mend session delete`: says what is lost, then, once confirmed, deletes the session.
+priv fn session_delete(mut io: Io, at: Endpoint, wanted: str, confirm: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    let path = api.Route.DeleteSession.path_for(session.id)
+    let shown = call_json<api.DeleteAnswer>(mut io, at, .Post, path, std.json.encode(api.DeleteDraft {}), 200)?
+    if shown.result != "preview" {
+        if json { out_text("${std.json.encode(shown)}\n") } else { out_text("session $short was deleted already: ${shown.workspaces} workspaces and ${shown.captures} saves of it are still going\n") }
+        return 0
+    }
+    if !shown.busy.is_empty() {
+        say("session $short is not deleted: ${clean_text(shown.busy)}.")
+        return 1
+    }
+    let code = if !confirm.is_empty() { confirm.clone() } else {
+        let lead = "deleting session $short loses ${clean_text(shown.lost)}"
+        if !std.sys.Stdio.is_tty(0) || json {
+            if json { out_text("${std.json.encode(shown)}\n") } else {
+                out_text("$lead\n")
+                out_text("nothing was deleted: run mend session delete $short --confirm ${clean_text(shown.code)} to delete it\n")
+            }
+            return 5
+        }
+        out_text("$lead\n")
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("Type delete to lose it, or anything else to keep it: ").view_of())
+        if typed_line() != "delete" {
+            say("nothing was deleted.")
+            return 5
+        }
+        shown.code.clone()
+    }
+    let done = call_json<api.DeleteAnswer>(mut io, at, .Post, path, std.json.encode(api.DeleteDraft { confirm: code }), 200)?
+    if json { out_text("${std.json.encode(done)}\n") } else { out_text("deleted session $short; its ${done.workspaces} workspaces are removed as their machines answer, and its saves are deleted from the store\n") }
+    0
+}
+
+/// `mend recover`: after a lost pack, says what going on this way loses, then, once confirmed,
+/// goes on.
+priv fn recover(mut io: Io, at: Endpoint, wanted: str, chain: str, choice: str, n: u64, confirm: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    let path = api.Route.Recover.path_for(session.id)
+    let shown = call_json<api.RecoverAnswer>(mut io, at, .Post, path, std.json.encode(api.RecoverDraft { chain: chain.clone(), choice: choice.clone(), n }), 200)?
+    let code = if !confirm.is_empty() { confirm.clone() } else {
+        let lead = "going on this way loses ${clean_text(shown.lost)}"
+        let named = ""
+        for f in shown.files { named.push("  ${clean_text(f)}\n") }
+        if shown.files_count > shown.files.len() { named.push("  and ${shown.files_count - shown.files.len()} more\n") }
+        if !std.sys.Stdio.is_tty(0) || json {
+            if json { out_text("${std.json.encode(shown)}\n") } else {
+                out_text("$lead\n$named")
+                out_text("nothing was changed: run mend recover $short ${clean_text(chain)} ${if choice == "without" { "--without" } else { "--earlier $n" }} --confirm ${clean_text(shown.code)} to go on\n")
+            }
+            return 5
+        }
+        out_text("$lead\n$named")
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("Type recover to go on this way, or anything else to wait: ").view_of())
+        if typed_line() != "recover" {
+            say("nothing was changed.")
+            return 5
+        }
+        shown.code.clone()
+    }
+    let done = call_json<api.RecoverAnswer>(mut io, at, .Post, path, std.json.encode(api.RecoverDraft { chain: chain.clone(), choice: choice.clone(), n, confirm: code }), 200)?
+    if json { out_text("${std.json.encode(done)}\n") } else { out_text("session $short goes on from ${clean_text(chain)} capture ${done.n}; the next prompt restores it\n") }
+    0
+}
+
+/// `mend project store`: what a project's saves cost in the store.
+priv fn project_store(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let projects = list_projects(mut io, at)?
+    let project = match pick_project(projects, wanted) {
+        .One { index } => projects.get_cloned(index) ?? fail done(1),
+        .Nothing => {
+            say("no project is called ${clean_text(wanted)} or has an id starting with it. mend project ls lists them.")
+            fail done(2)
+        },
+        .Several { .. } => {
+            say("${clean_text(wanted)} names more than one project. Give its id.")
+            fail done(2)
+        },
+    }
+    let z = call_json<api.StoreBytes>(mut io, at, .Get, api.Route.ProjectStore.path_for(project.id), "", 200)?
+    if json { out_text("${std.json.encode(z)}\n") } else {
+        out_text("project ${clean_text(project.name)}: ${bytes_words(z.bytes)} in the store, ${z.captures} captures in ${z.packs} packs")
+        if z.deleting > 0 { out_text("; ${bytes_words(z.deleting)} of it nothing names, being deleted") }
+        out_text("\n")
+    }
+    0
 }
 
 /// `mend discard`: says what is lost, then, once confirmed, discards it.

@@ -28,9 +28,15 @@ pub fn sealed_max() -> u64 { capture.vault.sealed_size(capture.format.PACK_MAX) 
 
 pub fn space_dir(s: capture.format.Space) -> str { match s { .Packs => "packs", .Manifests => "manifests" } }
 
-/// The object's name in the store.
-pub fn object_name(project: str, space: capture.format.Space, key: capture.format.Key) -> str {
-    "projects/$project/${space_dir(space)}/${key.hex()}"
+/// The object's name in the store, generation 0.
+pub fn object_name(project: str, space: capture.format.Space, key: capture.format.Key) -> str { object_name_at(project, space, key, 0) }
+
+/// The name of generation `gen` of the object. A pack deleted and put again is the next
+/// generation, under another name, so a delete of an older one that lands late removes nothing a
+/// capture needs (`capture.PackState`).
+pub fn object_name_at(project: str, space: capture.format.Space, key: capture.format.Key, gen: u32) -> str {
+    if gen == 0 { return "projects/$project/${space_dir(space)}/${key.hex()}" }
+    "projects/$project/${space_dir(space)}/${key.hex()}.g$gen"
 }
 
 /// The wall clock in Unix seconds.
@@ -69,26 +75,36 @@ pub enum StoreFault {
 
 /// Where a node puts `key`: an absolute URL, or a path on the server it talks to.
 pub fn Objects.put_url(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key, sealed: u64) -> str needs { std.sys.Clock, ossl.Sys } fails { StoreFault } {
+    o.put_url_at(project, space, key, sealed, 0)?
+}
+
+/// Where a node puts generation `gen` of `key`.
+pub fn Objects.put_url_at(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key, sealed: u64, gen: u32) -> str needs { std.sys.Clock, ossl.Sys } fails { StoreFault } {
     match o.backend {
         .Disk { .. } => {
-            let g = Grant { project: project.clone(), space, key, max: sealed, expires: unix_now() + o.url_seconds.to_i64() }
+            let g = Grant { project: project.clone(), space, key, max: sealed, expires: unix_now() + o.url_seconds.to_i64(), gen }
             let t = sign_grant(o.token_secret.view_of(), g) catch { _ => fail StoreFault.Unavailable }
             "/store/$t"
         },
-        .S3 { s3 } => s3.url("PUT", object_name(project, space, key), unix_now(), o.url_seconds) catch { _ => fail StoreFault.Unavailable },
+        .S3 { s3 } => s3.url("PUT", object_name_at(project, space, key, gen), unix_now(), o.url_seconds) catch { _ => fail StoreFault.Unavailable },
     }
 }
 
 /// Where a node reads `key` from: a presigned GET on S3, or a path on the server it talks to
 /// whose token reads that one object and nothing else.
 pub fn Objects.get_url(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key) -> str needs { std.sys.Clock, ossl.Sys } fails { StoreFault } {
+    o.get_url_at(project, space, key, 0)?
+}
+
+/// Where a node reads generation `gen` of `key`.
+pub fn Objects.get_url_at(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key, gen: u32) -> str needs { std.sys.Clock, ossl.Sys } fails { StoreFault } {
     match o.backend {
         .Disk { .. } => {
-            let g = Grant { project: project.clone(), space, key, max: sealed_max(), expires: unix_now() + o.url_seconds.to_i64(), get: true }
+            let g = Grant { project: project.clone(), space, key, max: sealed_max(), expires: unix_now() + o.url_seconds.to_i64(), get: true, gen }
             let t = sign_grant(o.token_secret.view_of(), g) catch { _ => fail StoreFault.Unavailable }
             "/store/$t"
         },
-        .S3 { s3 } => s3.url("GET", object_name(project, space, key), unix_now(), o.url_seconds) catch { _ => fail StoreFault.Unavailable },
+        .S3 { s3 } => s3.url("GET", object_name_at(project, space, key, gen), unix_now(), o.url_seconds) catch { _ => fail StoreFault.Unavailable },
     }
 }
 
@@ -98,7 +114,7 @@ pub fn Objects.disk_get(o: Objects, token: str) -> Option<Vec<u8>> needs { std.s
     let .Disk { .. } = o.backend else { return .None }
     let .Some(g) = check_grant(o.token_secret.view_of(), token, unix_now()) else { return .None }
     if !g.get { return .None }
-    let got: Option<Vec<u8>> = try o.get(g.project, g.space, g.key, g.max)
+    let got: Option<Vec<u8>> = try o.get_at(g.project, g.space, g.key, g.max, g.gen)
     got
 }
 
@@ -106,7 +122,11 @@ priv fn disk_path(dir: str, name: str) -> str { "$dir/$name" }
 
 /// The sealed object's size.
 pub fn Objects.size(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key) -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { StoreFault } {
-    let name = object_name(project, space, key)
+    o.size_at(project, space, key, 0)?
+}
+
+pub fn Objects.size_at(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key, gen: u32) -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { StoreFault } {
+    let name = object_name_at(project, space, key, gen)
     match o.backend {
         .Disk { dir } => {
             let st = std.sys.Fs.stat(disk_path(dir, name)) catch { e => if e.kind is .NotFound { fail StoreFault.Missing } else { fail StoreFault.Unavailable } }
@@ -125,8 +145,12 @@ pub fn Objects.size(o: Objects, project: str, space: capture.format.Space, key: 
 
 /// `len` bytes of the sealed object from `offset`, exactly.
 pub fn Objects.read(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key, offset: u64, len: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { StoreFault } {
+    o.read_at(project, space, key, offset, len, 0)?
+}
+
+pub fn Objects.read_at(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key, offset: u64, len: u64, gen: u32) -> Vec<u8> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { StoreFault } {
     if len == 0 { return [] }
-    let name = object_name(project, space, key)
+    let name = object_name_at(project, space, key, gen)
     match o.backend {
         .Disk { dir } => {
             let fd = std.sys.Fs.open(disk_path(dir, name), std.sys.OpenHow.Read) catch { e => if e.kind is .NotFound { fail StoreFault.Missing } else { fail StoreFault.Unavailable } }
@@ -150,7 +174,11 @@ pub fn Objects.read(o: Objects, project: str, space: capture.format.Space, key: 
 
 /// The whole sealed object, in one request: `Unavailable` when it holds more than `max` bytes.
 pub fn Objects.get(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key, max: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { StoreFault } {
-    let name = object_name(project, space, key)
+    o.get_at(project, space, key, max, 0)?
+}
+
+pub fn Objects.get_at(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key, max: u64, gen: u32) -> Vec<u8> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { StoreFault } {
+    let name = object_name_at(project, space, key, gen)
     match o.backend {
         .Disk { dir } => {
             let path = disk_path(dir, name)
@@ -184,13 +212,33 @@ pub fn Objects.get(o: Objects, project: str, space: capture.format.Space, key: c
 /// Removes an object the server found is not its key's, so the next upload of it can land. Only a
 /// pack no check ever found good is removed: what a registered capture names never is.
 pub fn Objects.remove(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } {
-    let name = object_name(project, space, key)
+    o.delete(project, space, key, 0) == Deleted.Gone
+}
+
+/// What a delete came to.
+@derive(Eq, Show)
+pub enum Deleted {
+    /// The object is not there now: deleted, or it was not there. S3 answers a delete of a name
+    /// that is not there as one that is, so both are this.
+    Gone
+    /// The store refused it, did not answer, or answered something else; `why` says which.
+    Failed { why: str }
+}
+
+/// Deletes generation `gen` of `key`, in one request. Retention's only way to delete.
+pub fn Objects.delete(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key, gen: u32) -> Deleted needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } {
+    let name = object_name_at(project, space, key, gen)
     match o.backend {
-        .Disk { dir } => (try std.sys.Fs.remove(disk_path(dir, name))).is_ok(),
+        .Disk { dir } => match try std.sys.Fs.remove(disk_path(dir, name)) {
+            .Ok(_) => .Gone,
+            .Err(e) => if e.kind is .NotFound { .Gone } else { .Failed { why: "the store's disk: ${std.text.show(e.kind)}" } },
+        },
         .S3 { s3 } => {
-            let .Some(url) = (try s3.request("DELETE", name, unix_now(), URL_SECONDS)).ok() else { return false }
-            let .Some(r) = (try fetch("DELETE", url, [], [], 65_536, 30_000)).ok() else { return false }
-            r.status == 204 || r.status == 200
+            let .Some(url) = (try s3.request("DELETE", name, unix_now(), URL_SECONDS)).ok() else { return .Failed { why: "cannot sign a delete" } }
+            match try fetch("DELETE", url, [], [], 65_536, 30_000) {
+                .Ok(r) => if r.status == 204 || r.status == 200 || r.status == 404 { .Gone } else { .Failed { why: "the store answered ${r.status}" } },
+                .Err(e) => .Failed { why: "the store: ${std.text.show(e)}" },
+            }
         },
     }
 }
@@ -215,7 +263,7 @@ pub fn Objects.disk_put(o: Objects, token: str, body: [u8]) -> DiskPut needs { s
     if body.len() > g.max || body.len() < capture.vault.HEADER { return .Refused }
     let folder = "$dir/projects/${g.project}/${space_dir(g.space)}"
     if !make_private_dirs(dir, ["projects", g.project.clone(), space_dir(g.space)]) { return .Failed }
-    let dest = "$folder/${g.key.hex()}"
+    let dest = "$dir/${object_name_at(g.project, g.space, g.key, g.gen)}"
     if std.sys.Fs.exists(dest) ?? false { return .There }
     let nonce = std.sys.Random.bytes(8) ?? []
     let tmp = "$dir/tmp/${g.key.hex()}.${std.text.to_hex(nonce)}"
@@ -265,6 +313,14 @@ pub struct SealedReader {
     pub project: str
     pub public: Vec<u8>
     pub private: Vec<u8>
+    /// Each pack's generation, as the server's rows say it reads; a pack not named is 0, and a
+    /// manifest always is.
+    pub gens: Map<Vec<u8>, u32> = Map.new()
+}
+
+priv fn SealedReader.gen_of(r: SealedReader, space: capture.format.Space, key: capture.format.Key) -> u32 {
+    if space != .Packs { return 0 }
+    r.gens.lookup(key.b.to_vec()) ?? 0
 }
 
 priv fn store_err(f: StoreFault) -> capture.format.StoreError {
@@ -272,7 +328,7 @@ priv fn store_err(f: StoreFault) -> capture.format.StoreError {
 }
 
 priv fn opener_of(r: SealedReader, space: capture.format.Space, key: capture.format.Key) -> capture.vault.Opener needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { capture.format.StoreError } {
-    let head = r.objects.read(r.project, space, key, 0, capture.vault.HEADER) catch { f => fail store_err(f) }
+    let head = r.objects.read_at(r.project, space, key, 0, capture.vault.HEADER, r.gen_of(space, key)) catch { f => fail store_err(f) }
     let max = if space == .Packs { capture.format.PACK_MAX } else { capture.format.MANIFEST_MAX }
     capture.vault.Opener.new(r.private.view_of(), r.public.view_of(), space, key, head.view_of(), max) catch { _ => fail capture.format.StoreError.Short }
 }
@@ -280,7 +336,7 @@ priv fn opener_of(r: SealedReader, space: capture.format.Space, key: capture.for
 /// The plain size of an object.
 pub fn SealedReader.size(r: SealedReader, space: capture.format.Space, key: capture.format.Key) -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { capture.format.StoreError } {
     let o = opener_of(r, space, key)?
-    let total = r.objects.size(r.project, space, key) catch { f => fail store_err(f) }
+    let total = r.objects.size_at(r.project, space, key, r.gen_of(space, key)) catch { f => fail store_err(f) }
     if total != capture.vault.sealed_size(o.size) { fail capture.format.StoreError.Short }
     o.size
 }
@@ -295,7 +351,7 @@ pub fn SealedReader.read(r: SealedReader, space: capture.format.Space, key: capt
     let last = (offset + len - 1) / capture.vault.SEGMENT
     let (start, _) = o.place(first)
     let (lstart, llen) = o.place(last)
-    let sealed = r.objects.read(r.project, space, key, start, lstart + llen - start) catch { f => fail store_err(f) }
+    let sealed = r.objects.read_at(r.project, space, key, start, lstart + llen - start, r.gen_of(space, key)) catch { f => fail store_err(f) }
     for i in first..last + 1 {
         let (s, l) = o.place(i)
         let at = s - start
@@ -311,7 +367,7 @@ pub fn SealedReader.read(r: SealedReader, space: capture.format.Space, key: capt
 
 /// The plain bytes of a whole object, in one read of the store.
 pub fn SealedReader.get(r: SealedReader, space: capture.format.Space, key: capture.format.Key, max: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { capture.format.StoreError } {
-    let sealed = r.objects.get(r.project, space, key, capture.vault.sealed_size(max)) catch { f => fail store_err(f) }
+    let sealed = r.objects.get_at(r.project, space, key, capture.vault.sealed_size(max), r.gen_of(space, key)) catch { f => fail store_err(f) }
     capture.vault.open(r.private.view_of(), r.public.view_of(), space, key, sealed.view_of(), max) catch { _ => fail capture.format.StoreError.Short }
 }
 
@@ -358,6 +414,24 @@ pub fn S3.probe(s: S3) -> Probe needs { std.sys.Net, std.sys.Poll, std.sys.Clock
             .NotAllowed { why } => .Refused { why: why.clone() },
             .Redirect { status, to } => .Refused { why: "the store at ${s.endpoint} redirects ($status) to $to: MEND_S3_ENDPOINT, MEND_S3_REGION or MEND_S3_STYLE is not the bucket's" },
             other => .Away { why: std.text.show(other) },
+        },
+    }
+}
+
+/// The server puts generation `gen` of object `key` itself, sealed: what a person's choice after
+/// a lost pack writes. Write-once as a node's put is: an object already there is kept, and counts.
+pub fn Objects.put(o: Objects, project: str, space: capture.format.Space, key: capture.format.Key, gen: u32, sealed: [u8]) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, ossl.Sys } {
+    let .Some(url) = (try o.put_url_at(project, space, key, sealed.len(), gen)).ok() else { return false }
+    match o.backend {
+        .Disk { .. } => {
+            let token = url.replace("/store/", "")
+            let got = o.disk_put(token, sealed)
+            got == DiskPut.Kept || got == DiskPut.There
+        },
+        .S3 { s3 } => {
+            let .Some(u) = (try s3.request("PUT", object_name_at(project, space, key, gen), unix_now(), URL_SECONDS)).ok() else { return false }
+            let .Some(r) = (try fetch("PUT", u, [("If-None-Match", "*")], sealed, 65_536, 300_000)).ok() else { return false }
+            r.status == 200 || r.status == 412
         },
     }
 }

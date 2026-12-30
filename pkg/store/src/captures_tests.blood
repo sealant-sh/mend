@@ -329,8 +329,8 @@ test "checked packs, walked directories and project keys are kept by project" {
                 // A pack and where its objects are, kept once.
                 let objects: Vec<ObjectRow> = []
                 for i in 0u64..5_000 { objects.push(ObjectRow { key: k(100 + i), pack: 0, kind: (i % 3).to_i64(), off: i.to_i64() * 10, len: 10, size: 20 }) }
-                let id = add_pack(p1, k(1), 10, objects)?
-                assert add_pack(p1, k(1), 10, [])? == id
+                let id = add_pack(p1, k(1), 10, objects, 0)? ?? 0
+                assert add_pack(p1, k(1), 10, [], 0)? == .Some(id)
                 assert pack_checked(p1, k(1))?
                 assert !pack_checked(p2, k(1))?
                 assert known_packs(p1, [k(1), k(2)])? == [PackId { key: k(1), id }]

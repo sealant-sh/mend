@@ -564,3 +564,24 @@ pub fn session_labels(owner: str) -> Vec<WsRow> needs { sql.Db } fails { sql.Err
     let select = ws_select()
     sql"${sql.frag(select)} WHERE id IN (SELECT DISTINCT ON (x.session_id) x.id FROM workspaces x JOIN sessions s ON s.id = x.session_id WHERE s.owner_id = $owner::uuid ORDER BY x.session_id, (x.removal <> 'removed') DESC, x.created_at DESC)".query_as<WsRow>()?
 }
+
+/// The select every workspace read goes through, for the other files of this package.
+pub fn ws_select_text() -> str { ws_select() }
+
+/// Discards workspace `w` of session `session` on the ledger, in the caller's transaction with the
+/// session's row and `w`'s locked, on its owner's word: audited, and nothing is asked of it after.
+/// Its node removes it as it removes any, after its fence.
+pub fn discard_row(tx: sql.Tx, owner: str, session: str, w: WsRow, lost: str) needs { sql.Db } fails { sql.Error } {
+    let r = w.row()
+    let next = r.discard()
+    if next == r { return }
+    let wid = w.id.clone()
+    write_ws(tx, wid, r, next)?
+    let _ = tx.exec(sql"UPDATE workspaces SET discarded_by = $owner::uuid, discarded_at = now(), discard_lost = $lost WHERE id = $wid::uuid")?
+    let node = w.node_id.clone()
+    let name = w.name.clone()
+    let _ = append_event(tx, session, "", "workspace.discarded", sql"jsonb_build_object('node', $node::text, 'workspace', $name::text, 'by', $owner::text, 'lost', $lost::text)")?
+}
+
+/// What discarding `w` would lose, for the other files of this package.
+pub fn lost_words_of(w: WsRow) -> str needs { sql.Db } fails { sql.Error } { lost_of(w)? }

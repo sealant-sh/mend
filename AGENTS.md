@@ -21,7 +21,11 @@ rules describe `main` and do not apply here.
   workspace's removal ledger row before every `Run`, `Stop` and `Export`; `restore.blood` answers
   a new workspace's restore with each object's own key and URL; `remover.blood` authorizes and
   issues the removals that are due, on a thread of its own. `mend-server forget-node` writes off a
-  node that never comes back. `docs/blood-capture-step5.md`.
+  node that never comes back. `docs/blood-capture-step5.md`. `retention.blood`, another thread of
+  its own: which captures are kept (`capture.retain`), the doom of packs nothing names under the
+  project's guard, the store's deletions, the idle stop and what is left of deleted sessions;
+  `recover.blood` writes the capture a person's choice after a lost pack makes.
+  `docs/blood-capture-step6-retention.md`.
 - `apps/mend-node`: runs sessions on a machine and keeps their durable logs, and relays each
   workspace's saves to the store and the server (`ship.blood`), with its guest's statuses. A new
   workspace of a session that moved comes back from its registered saves (`restore.blood`); a stale
@@ -38,15 +42,20 @@ rules describe `main` and do not apply here.
   statuses on its own disk (`Take`, `Status`, `Close`; step 5).
 - `pkg/session`: the turn rules on both sides, and where a session runs (`place.blood`), with
   their models. `pkg/store`: SQL and migrations; `removal.blood` holds `pkg/removal`'s row to
-  Postgres, every writer locking the session, then the worktree, then the workspace.
-- `pkg/capture`: the capture queue and the server's chain, pure, with their model. `pkg/removal`:
-  when a workspace may be removed, the same way. `docs/blood-capture.md` is Phase 3's design, and
+  Postgres, every writer locking the session, then the worktree, then the workspace;
+  `retention.blood` holds `capture.retain` and `capture.PackState` to it: the spans that say which
+  packs each capture names, the project's guard a register and a doom meet on (taken after those
+  three), the trash, pins, the idle stop and a session's deletion.
+- `pkg/capture`: the capture queue and the server's chain, pure, with their model; what is kept
+  (`retain.blood`: `retain` and `PackState`, with the guard's model in `guard_tests.blood`).
+  `pkg/removal`: when a workspace may be removed, the same way. `docs/blood-capture.md` is Phase 3's design, and
   `docs/blood-capture-step3.md`, `-step4.md` and `-step5.md` what steps 3 to 5 built.
 - `pkg/capture/check`: what the server reads of a capture before it acknowledges it, pure, within
   stated bounds, asking what earlier checks found through its `Facts` service. `pkg/capture/vault`: sealed objects (to a project's X25519 key, AES-256-GCM in
   segments) and project keys sealed under the server's master key, through `pkg/ossl`.
 - `pkg/objstore`: the server's store, a directory or S3, written only through presigned URLs
-  (SigV4, or the server's own tokens), and a small HTTP client for it: TLS through `pkg/ossl`,
+  (SigV4, or the server's own tokens), each pack under a name that carries its generation, and a
+  small HTTP client for it: TLS through `pkg/ossl`,
   names resolved with a deadline, kept connections (`docs/blood-store-tls.md`).
 - `pkg/capture/format`: the one capture format (chunks, packs, directory objects, manifests),
   pure, with decoders that take hostile bytes, and the `Store` service. `pkg/capture/disk`: reading
@@ -89,7 +98,7 @@ blood test
   `std.sys.Host`.
 - A test that needs Postgres is tagged `db`, one that needs Docker `docker`, and one that needs the
   private `marrow` program `marrow`, which no CI job runs. The end-to-end suites are tagged by their
-  step too (`saves`, `resume`, `removal`), each run by a CI job of its own. A skipped test has
+  step too (`saves`, `resume`, `removal`, `retention`, `recover`), each run by a CI job of its own. A skipped test has
   proved nothing: say so, and make CI fail on it.
 - Tests wait for a condition with a generous deadline, never for a fixed short time.
 - Output from an agent, a repository or a diff may be any bytes. Never turn a decoding failure into

@@ -1,0 +1,387 @@
+namespace capture
+
+// The guard between registers and retention, explored with every order of its steps. One pack P
+// of a project, and three things that may need it:
+//
+// - capture C1, registered, naming P, which retention may drop (it aged out, or its session was
+//   deleted), unless the checkpoint thread needs it or a restore of it is under way;
+// - capture C2, of another chain or session of the project, being shipped: it names P too, and
+//   its plan may find P stored and not put it;
+// - a restore of C1, which signs P's URL and reads it some time later.
+//
+// The server's steps are each one transaction: a register's check, its commit under the
+// project's guard (shared), retention's drop under the worktree's lock, its doom under the
+// project's guard (exclusive), and the confirmation that a generation is gone. Messages to the
+// store are late, repeated or lost: a put or a delete is on the wire until it lands, at any later
+// step. The node and the server crash at any step, losing what they held in memory.
+
+/// A generation's bit in the store's set of objects.
+priv fn gbit(m: GuardModel, gen: u32) -> u8 {
+    let g = if m.no_generations { 0u32 } else { gen }
+    if g >= 4 { return 0 }
+    1u8 << g.to_u8()
+}
+
+@derive(Copy, Eq, Hash, Show, Ord)
+priv enum GMsg {
+    /// A put of generation `gen` of P.
+    Put { gen: u32 }
+    /// A delete of generation `gen` of P.
+    Delete { gen: u32 }
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum GShip {
+    Idle
+    /// Planned, and every object the plan named put: on the wire until it lands.
+    Planned
+    /// The check found every object of C2: P as generation `gen`.
+    Checked { gen: u32 }
+}
+
+@derive(Eq, Hash, Show)
+priv struct GWorld {
+    /// The server's row of P.
+    row: PackState = .Absent
+    /// Generations of P the store holds, as bits.
+    store: u8 = 0
+    wire: Vec<GMsg> = []
+    /// C1 is registered and kept; C2 is registered.
+    c1: bool = false
+    c2: bool = false
+    /// The checkpoint thread's row naming C1, written under the worktree's lock once C1 is there.
+    need: bool = false
+    /// A restore of C1 holds signed URLs for P's generation `pin_gen` (`pinned`), which work until
+    /// they lapse.
+    pinned: bool = false
+    pin_gen: u32 = 0
+    /// C1's capture row was dropped, and P is a candidate for the doom step.
+    candidate: bool = false
+    ship: GShip = .Idle
+    // Retention's memory, which a crash loses.
+    /// Planted bug `need_outside_lock`: the drop decided before its write.
+    decided: bool = false
+    /// Planted bug `doom_snapshot`: what the doom read of P's names before its write.
+    doom_read: Option<bool> = .None
+    deletes: u8 = 0
+    puts: u8 = 0
+    gens: u32 = 0
+    // Ghosts.
+    /// A restore that held live URLs found P's generation missing.
+    restore_short: bool = false
+    /// The checkpoint thread named C1 and C1 was dropped.
+    need_lost: bool = false
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum GAct {
+    Plan
+    Land { i: u8 }
+    Check
+    Commit
+    ShipCrash
+    Need
+    Pin
+    Fetch
+    Lapse
+    Decide
+    Drop
+    DoomRead
+    Doom
+    SendDelete
+    Confirm
+    ServerCrash
+}
+
+priv struct GuardModel {
+    /// C1 is registered with P live at the start; otherwise nothing is.
+    seeded: bool = true
+    max_puts: u8 = 2
+    max_deletes: u8 = 2
+    max_gens: u32 = 2
+    only: str = ""
+    // Planted bugs.
+    /// Every generation of P has one name in the store.
+    no_generations: bool = false
+    /// A register commits on what its check found, without reading P again under the guard.
+    trust_check: bool = false
+    /// The doom reads which captures name P in one step and dooms it in a later one.
+    doom_snapshot: bool = false
+    /// A check that reads a doomed pack whole brings it back to life.
+    revive_doomed: bool = false
+    /// Retention decides to drop C1 in one step and drops it in a later one, outside the
+    /// worktree's lock: a need written between is missed.
+    need_outside_lock: bool = false
+    /// Retention drops a capture a restore is reading.
+    pin_ignored: bool = false
+}
+
+impl verify.Named<GAct> for GuardModel {
+    fn action_name(_m: GuardModel, a: GAct) -> str {
+        match a {
+            .Plan => "plan",
+            .Land { .. } => "land",
+            .Check => "check",
+            .Commit => "commit",
+            .ShipCrash => "ship crash",
+            .Need => "need",
+            .Pin => "pin",
+            .Fetch => "fetch",
+            .Lapse => "lapse",
+            .Decide => "decide",
+            .Drop => "drop",
+            .DoomRead => "doom read",
+            .Doom => "doom",
+            .SendDelete => "send delete",
+            .Confirm => "confirm",
+            .ServerCrash => "server crash",
+        }
+    }
+}
+
+priv fn gflag(m: GuardModel, mut broken: Vec<verify.FailureId>, what: str) {
+    if !m.only.is_empty() && m.only != what { return }
+    broken.push(verify.FailureId.invariant("state", .Custom(what.clone())))
+}
+
+priv fn add_msg(mut n: GWorld, x: GMsg) {
+    n.wire.push(x)
+    n.wire.sort()
+}
+
+priv fn named(s: GWorld) -> bool { s.c1 || s.c2 }
+
+/// The drop of C1, under the worktree's lock: it stays while something needs it.
+priv fn drop_c1(m: GuardModel, mut n: GWorld, need: bool) -> bool {
+    if !n.c1 || need { return false }
+    if n.pinned && !m.pin_ignored { return false }
+    n.c1 = false
+    n.candidate = true
+    true
+}
+
+impl verify.Model<GWorld, GAct> for GuardModel {
+    fn init(m: GuardModel, mut out: Vec<GWorld>) {
+        if m.seeded {
+            out.push(GWorld { row: .Live { gen: 0 }, store: 1, c1: true })
+        } else {
+            out.push(GWorld {})
+        }
+    }
+
+    fn actions(m: GuardModel, s: GWorld, mut out: Vec<GAct>) {
+        for a in [GAct.Plan, .Check, .Commit, .ShipCrash, .Need, .Pin, .Fetch, .Lapse, .Drop, .Doom, .SendDelete, .Confirm, .ServerCrash] { out.push(a) }
+        if m.need_outside_lock { out.push(.Decide) }
+        if m.doom_snapshot { out.push(.DoomRead) }
+        for i in 0..s.wire.len() { out.push(.Land { i: i.to_u8() }) }
+    }
+
+    fn step(m: GuardModel, s: GWorld, a: GAct) -> Option<GWorld> {
+        let n = s.clone()
+        match a {
+            .Plan => {
+                // The node asks which objects the store lacks. A capture registered ships nothing.
+                if s.c2 || s.ship != GShip.Idle { return .None }
+                match s.row.plan() {
+                    .Skip => {},
+                    .Put { gen } => {
+                        if s.puts >= m.max_puts || gen > m.max_gens { return .None }
+                        add_msg(mut n, .Put { gen })
+                        n.puts += 1
+                    },
+                    .Wait => return .None,
+                }
+                n.ship = .Planned
+            },
+            .Land { i } => {
+                let .Some(x) = s.wire.get_cloned(i.to_u64()) else { return .None }
+                let rest: Vec<GMsg> = []
+                for k in 0..s.wire.len() { if k != i.to_u64() { rest.push(s.wire.get_cloned(k) ?? x) } }
+                n.wire = rest
+                match x {
+                    // Write-once: a put to a name that is taken changes nothing.
+                    .Put { gen } => n.store = n.store | gbit(m, gen),
+                    .Delete { gen } => n.store = n.store & (gbit(m, gen) ^ 0xff),
+                }
+            },
+            .Check => {
+                // The register reads its manifest and every pack no check found good.
+                if s.ship != GShip.Planned { return .None }
+                let gen = match s.row {
+                    .Live { gen } => gen,
+                    .Doomed { gen } => if m.revive_doomed { gen } else {
+                        n.ship = .Idle
+                        return .Some(n)
+                    },
+                    _ => {
+                        let .Some(g) = s.row.reads() else {
+                            n.ship = .Idle
+                            return .Some(n)
+                        }
+                        g
+                    },
+                }
+                if (s.store & gbit(m, gen)) == 0 {
+                    // Missing: refused, and rebuilt from the workspace's disk; it ships again.
+                    n.ship = .Idle
+                    return .Some(n)
+                }
+                let next: Option<PackState> = if m.revive_doomed && s.row is .Doomed { .. } { .Some(PackState.Live { gen }) } else { s.row.verified(gen) }
+                let .Some(row) = next else {
+                    n.ship = .Idle
+                    return .Some(n)
+                }
+                n.row = row
+                n.ship = .Checked { gen }
+            },
+            .Commit => {
+                // Under the project's guard, shared: every pack C2 names is live now.
+                let .Checked { .. } = s.ship else { return .None }
+                if m.trust_check || may_take([s.row]) {
+                    n.c2 = true
+                }
+                n.ship = .Idle
+            },
+            .ShipCrash => {
+                if s.ship == GShip.Idle { return .None }
+                n.ship = .Idle
+            },
+            .Need => {
+                // The checkpoint thread names C1, under the worktree's lock, once C1 is there.
+                if !s.c1 || s.need { return .None }
+                n.need = true
+            },
+            .Pin => {
+                // A restore of C1 signs P's URL, pinning C1 for the URL's life.
+                if !s.c1 || s.pinned { return .None }
+                let .Live { gen } = s.row else { return .None }
+                n.pinned = true
+                n.pin_gen = gen
+            },
+            .Fetch => {
+                if !s.pinned { return .None }
+                if (s.store & gbit(m, s.pin_gen)) == 0 { n.restore_short = true }
+                n.pinned = false
+            },
+            .Lapse => {
+                // The URLs lapse: the node asks again, and is told the capture is gone if it is.
+                if !s.pinned { return .None }
+                n.pinned = false
+            },
+            .Decide => {
+                if !s.c1 || s.decided { return .None }
+                n.decided = !s.need
+            },
+            .Drop => {
+                if m.need_outside_lock {
+                    if !s.decided { return .None }
+                    n.decided = false
+                    if !drop_c1(m, mut n, false) { return .None }
+                } else {
+                    if !drop_c1(m, mut n, s.need) { return .None }
+                }
+                if s.need { n.need_lost = true }
+            },
+            .DoomRead => {
+                if !s.candidate || s.doom_read is .Some(_) { return .None }
+                n.doom_read = .Some(named(s))
+            },
+            .Doom => {
+                // Under the project's guard, exclusive: P goes if no capture names it now.
+                if !s.candidate { return .None }
+                let seen = if m.doom_snapshot {
+                    let .Some(r) = s.doom_read else { return .None }
+                    n.doom_read = .None
+                    r
+                } else { named(s) }
+                n.candidate = false
+                if s.row.doom(seen) is .Some(row) { n.row = row }
+            },
+            .SendDelete => {
+                let .Doomed { gen } = s.row else { return .None }
+                if s.deletes >= m.max_deletes { return .None }
+                add_msg(mut n, .Delete { gen })
+                n.deletes += 1
+            },
+            .Confirm => {
+                // The store answers that the generation is not there.
+                let .Doomed { gen } = s.row else { return .None }
+                if (s.store & gbit(m, gen)) != 0 { return .None }
+                let .Some(row) = s.row.deleted(gen) else { return .None }
+                n.row = row
+            },
+            .ServerCrash => {
+                if !s.decided && s.doom_read is .None { return .None }
+                n.decided = false
+                n.doom_read = .None
+            },
+        }
+        .Some(n)
+    }
+
+    fn check(m: GuardModel, s: GWorld, mut broken: Vec<verify.FailureId>) {
+        // Every registered capture restores whole: P is live, and its generation in the store.
+        if named(s) {
+            let whole = match s.row {
+                .Live { gen } => (s.store & gbit(m, gen)) != 0,
+                _ => false,
+            }
+            if !whole { gflag(m, mut broken, "registered capture lacks a pack") }
+        }
+        if s.restore_short { gflag(m, mut broken, "restore lost a pack it was reading") }
+        if s.need_lost { gflag(m, mut broken, "needed capture dropped") }
+    }
+}
+
+priv fn gexplored(m: GuardModel) -> verify.Explored<GWorld, GAct, verify.Exact<GuardModel, GWorld>> {
+    verify.spec<GuardModel, GWorld, GAct>(m.clone()).try_explore(.{ name: "guard" })
+}
+
+priv fn gcaught(m: GuardModel, what: str) needs { std.test.Asserts } {
+    let one = m.clone()
+    one.only = what.clone()
+    let p = gexplored(one).verdict
+    if p is .Violated { id, .. } {
+        assert id.text().contains(what)
+    } else {
+        p.assert_violated()
+    }
+}
+
+@timeout(ms: 300_000)
+test "the guard: no register, upload, restore or deletion, late or crashed, leaves a kept capture without a pack" {
+    let r = gexplored(GuardModel {})
+    dbg(r.space.states_len())
+    r.verdict.assert_proved()
+    let fresh = gexplored(GuardModel { seeded: false })
+    dbg(fresh.space.states_len())
+    fresh.verdict.assert_proved()
+}
+
+test "the guard model catches a store that gives every generation one name" {
+    gcaught(GuardModel { no_generations: true }, "registered capture lacks a pack")
+}
+
+test "the guard model catches a register that trusts its check at commit" {
+    gcaught(GuardModel { trust_check: true }, "registered capture lacks a pack")
+}
+
+test "the guard model catches a doom that reads the names before it writes" {
+    gcaught(GuardModel { doom_snapshot: true }, "registered capture lacks a pack")
+}
+
+test "the guard model catches a check that brings a doomed pack back" {
+    gcaught(GuardModel { revive_doomed: true }, "registered capture lacks a pack")
+}
+
+test "the guard model catches a drop decided outside the worktree's lock" {
+    gcaught(GuardModel { need_outside_lock: true }, "needed capture dropped")
+}
+
+test "the guard model catches a drop of a capture a restore is reading" {
+    gcaught(GuardModel { pin_ignored: true }, "restore lost a pack it was reading")
+}
+
+test "one name for every generation is caught only with two deletes on the wire: a late one" {
+    gexplored(GuardModel { no_generations: true, max_deletes: 1 }).verdict.assert_proved()
+}

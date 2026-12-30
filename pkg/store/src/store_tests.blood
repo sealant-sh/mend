@@ -46,10 +46,10 @@ test "the migrations make every table, apply once and stay recorded" {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
         let checked = try {
             provide { sql.pg.Pooled(pool) } {
-                assert migrate()? == 4
+                assert migrate()? == 5
                 assert migrate()? == 0
-                let tables = sql"SELECT count(*)::bigint FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('people', 'access_keys', 'projects', 'repositories', 'sessions', 'turns', 'session_events', 'engine_lease', 'nodes', 'worktrees', 'captures', 'capture_refusals', 'capture_packs', 'capture_objects', 'capture_dirs', 'project_keys', 'node_logs', 'stale_workspaces', 'workspaces', 'workspace_asks')".scalar<i64>()?
-                assert tables == 20
+                let tables = sql"SELECT count(*)::bigint FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('people', 'access_keys', 'projects', 'repositories', 'sessions', 'turns', 'session_events', 'engine_lease', 'nodes', 'worktrees', 'captures', 'capture_refusals', 'capture_packs', 'capture_objects', 'capture_dirs', 'project_keys', 'node_logs', 'stale_workspaces', 'workspaces', 'workspace_asks', 'capture_spans', 'pack_candidates', 'store_trash', 'capture_uploads', 'capture_pins')".scalar<i64>()?
+                assert tables == 25
             }
         }
         pool.close()
@@ -73,7 +73,7 @@ test "a database migrated past what this program knows is refused, and an older 
             provide { sql.pg.Pooled(pool) } {
                 // An empty database is older than this program: it is migrated.
                 assert newest_applied()? == 0
-                assert (try migrate_unless_newer()).ok() == .Some(4u64)
+                assert (try migrate_unless_newer()).ok() == .Some(5u64)
                 assert newest_applied()? == newest_known()
                 assert (try migrate_unless_newer()).ok() == .Some(0u64)
                 // A newer program recorded a migration this one does not know.

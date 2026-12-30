@@ -408,8 +408,10 @@ the node take gigabytes for it after every turn.
   says it.
 - `Export as branch` to a repository reached by URL (needs the brokered Git login).
 - After a restore that failed on a lost pack, the person can read what is lost and wait or retry;
-  restoring an earlier capture, or everything but the files that need the lost pack, is not built.
+  restoring an earlier capture, or everything but the files that need the lost pack, is step 6's
+  (`docs/blood-capture-step6-retention.md`, `mend recover`).
 - The diff a session shows after it moved is against the commit the new workspace restored, not
   the one the session started from.
 - Discarding a stale workspace, and removing anything, is step 5's.
-- `docs/blood-capture.md` says the workspace's git runs with `gc.auto=0`; nothing sets it yet.
+- `docs/blood-capture.md` says the workspace's git runs with `gc.auto=0`; step 6 sets it, with
+  `maintenance.auto=false`, when the code is brought in.

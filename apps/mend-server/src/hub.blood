@@ -43,12 +43,15 @@ priv struct HubState {
     node: str
     /// How long a saved workspace stays before the remover takes it.
     grace: i64 = 600
+    /// The idle stop's time, 0 when it is off.
+    idle: i64 = 86_400
     /// Projects whose capture a register is checking now, and whether of a build chain.
     checking: Vec<(str, bool)>
     /// For tests: what the disk store does to its next puts (`MEND_SERVER_TEST_STORE_FAULTS`),
     /// and to its next reads (`get:` faults).
     faults: Vec<str>
     get_faults: Vec<str>
+    delete_faults: Vec<str>
 }
 
 /// The most upgraded node channels waiting for the engine. More are refused and closed.
@@ -117,6 +120,8 @@ pub shareable service Hub {
     /// How long a saved workspace stays before it is removed, in seconds.
     fn set_grace(secs: i64)
     fn grace() -> i64
+    fn set_idle(secs: i64)
+    fn idle() -> i64
     /// The nodes that are connected, or "".
     fn node() -> str
     /// A check of a capture of `project` may start: of those of its kind (a build chain's, or
@@ -133,10 +138,14 @@ pub shareable service Hub {
     /// For tests: the faults the disk store's reads play, one read each, in order.
     fn set_get_faults(list: Vec<str>)
     fn next_get_fault() -> str
+    /// For tests: the faults the store's deletes play, one delete each, in order (`refuse`,
+    /// `gone`, `slowMS`, `ok`).
+    fn set_delete_faults(list: Vec<str>)
+    fn next_delete_fault() -> str
 }
 
 pub layer mend.server.Hub.Memory: Hub {
-    let st: std.sync.Shared<std.sync.Mutex<HubState>> = std.sync.Shared.new_mutex<HubState>(HubState { streams: Map.new(), next_flight: 1, tokens: [], nodes: [], upgrades: [], node: "", checking: [], faults: [], get_faults: [] })
+    let st: std.sync.Shared<std.sync.Mutex<HubState>> = std.sync.Shared.new_mutex<HubState>(HubState { streams: Map.new(), next_flight: 1, tokens: [], nodes: [], upgrades: [], node: "", checking: [], faults: [], get_faults: [], delete_faults: [] })
     let engine_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let feeder_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
@@ -277,6 +286,10 @@ pub layer mend.server.Hub.Memory: Hub {
 
     fn grace() -> i64 { std.sync.Shared.with_mutex(st, { mut s => s.grace }) }
 
+    fn set_idle(secs: i64) { std.sync.Shared.with_mutex(st, { mut s => s.idle = secs }) }
+
+    fn idle() -> i64 { std.sync.Shared.with_mutex(st, { mut s => s.idle }) }
+
     fn verify_begin(project: str, bulk: bool, slots: u64, per_project: u64) -> bool {
         std.sync.Shared.with_mutex(st, { mut s =>
             let all: u64 = 0
@@ -323,6 +336,17 @@ pub layer mend.server.Hub.Memory: Hub {
 
     fn set_get_faults(list: Vec<str>) {
         std.sync.Shared.with_mutex(st, { mut s => s.get_faults = list.clone() })
+    }
+
+    fn set_delete_faults(list: Vec<str>) {
+        std.sync.Shared.with_mutex(st, { mut s => s.delete_faults = list.clone() })
+    }
+
+    fn next_delete_fault() -> str {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.delete_faults.is_empty() { return "" }
+            s.delete_faults.remove(0) ?? ""
+        })
     }
 
     fn next_get_fault() -> str {

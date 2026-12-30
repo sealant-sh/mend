@@ -136,7 +136,7 @@ pub layer mend.server.Front(store_secret: Vec<u8>): http.Exchange needs { Hub, s
 pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>): http.WorkerHandler needs { Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         provide { sql.pg.Pooled(pool) } {
-            let answered = if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else { try answer(meta, req) }
+            let answered = if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else if meta.route_id == api.Route.Recover.id() { try answer_recover(req, keep.clone()) } else { try answer(meta, req) }
             match answered {
                 .Ok(o) => o,
                 .Err(e) => {
@@ -199,7 +199,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
     }
     // A session route's id: anything that is not a UUID cannot name a session.
     let id = req.param(0) ?? ""
-    let needs_id = route == api.Route.GetSession || route == api.Route.SendPrompt || route == api.Route.Interrupt || route == api.Route.Events || route == api.Route.Diff || route == api.Route.StopSession || route == api.Route.Saves || route == api.Route.Export || route == api.Route.Discard
+    let needs_id = route == api.Route.GetSession || route == api.Route.SendPrompt || route == api.Route.Interrupt || route == api.Route.Events || route == api.Route.Diff || route == api.Route.StopSession || route == api.Route.Saves || route == api.Route.Export || route == api.Route.Discard || route == api.Route.DeleteSession || route == api.Route.ProjectStore
     if needs_id && !api.is_uuid(id) { return not_found() }
     match route {
         .Health => json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }),
@@ -329,6 +329,39 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
                 .NotFound => not_found(),
             }
         },
+        .DeleteSession => {
+            let draft = match move read_body<api.DeleteDraft>(req) {
+                .Ok(d) => d,
+                .Err(refusal) => return refusal,
+            }
+            if draft.confirm.len() > 16 { return error_reply(400, "invalid", "a code") }
+            // The owner's alone: anyone else's session answers as a missing one. One deleted
+            // before says how far its deletion has got.
+            let .Some(p) = store.delete_preview(person, id)? else {
+                let .Some(d) = store.deleting_of(person, id)? else { return not_found() }
+                return json_reply(200, api.DeleteAnswer { result: if d.purged { "deleted" } else { "deleting" }, lost: d.lost.clone(), workspaces: d.workspaces, captures: d.captures })
+            }
+            if draft.confirm.is_empty() {
+                return json_reply(200, api.DeleteAnswer { result: "preview", lost: p.lost.clone(), code: p.code.clone(), busy: p.busy.clone() })
+            }
+            match store.delete_session(person, id, draft.confirm)? {
+                .Done => {
+                    Hub.changed(id)
+                    Hub.kick()
+                    let d = store.deleting_of(person, id)? ?? store.Deleting { deleted_secs: 0, purged: false, workspaces: 0, captures: 0, lost: p.lost.clone() }
+                    json_reply(200, api.DeleteAnswer { result: "deleting", lost: p.lost.clone(), workspaces: d.workspaces, captures: d.captures })
+                },
+                .Changed => error_reply(409, "changed", "the session changed since you were told what deleting it loses; look again"),
+                .Busy { why } => error_reply(409, "busy", why),
+                .NotFound => not_found(),
+            }
+        },
+        .ProjectStore => {
+            let .Some(_) = store.project_repository_count(person, id)? else { return not_found() }
+            let z = store.project_size(id)?
+            json_reply(200, api.StoreBytes { bytes: z.bytes, captures: z.captures, packs: z.packs, deleting: z.deleting })
+        },
+        .Recover => not_found(),
         .Diff => {
             let .Some(c) = store.session_change(person, id)? else { return not_found() }
             if c.change_turn is .None { return error_reply(404, "no_change", "no turn of this session has reported its change yet") }
@@ -358,6 +391,23 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
     }
 }
 
+/// `POST /sessions/{id}/recover`: how the owner goes on after a lost pack.
+priv fn answer_recover(req: http.Request, keep: Option<Keeping>) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+    let .Some(person) = caller(req)? else { return error_reply(401, "unauthorized", "send Authorization: Bearer <access key>") }
+    let id = req.param(0) ?? ""
+    if !api.is_uuid(id) { return not_found() }
+    let .Some(k) = keep else { return error_reply(503, "no_store", "this server keeps no saves") }
+    let draft = match move read_body<api.RecoverDraft>(req) {
+        .Ok(d) => d,
+        .Err(refusal) => return refusal,
+    }
+    if draft.confirm.len() > 16 { return error_reply(400, "invalid", "a code") }
+    match recover_choice(k, person, id, draft)? {
+        .Ok(a) => json_reply(200, a),
+        .Err((status, why)) => error_reply(status, if status == 404 { "not_found" } else if status == 409 { "conflict" } else if status == 400 { "invalid" } else { "unavailable" }, why),
+    }
+}
+
 /// What a person reads about session `id`'s saves, when they have it.
 priv fn saves_now(person: str, id: str) -> Option<api.Saves> needs { sql.Db, Hub } fails { sql.Error } {
     let .Some(s) = store.save_of(person, id)? else { return .None }
@@ -371,5 +421,26 @@ priv fn saves_now(person: str, id: str) -> Option<api.Saves> needs { sql.Db, Hub
     for st in stale { out.stale.push(stale_of(st)) }
     let grace = Hub.grace()
     for w in move store.workspaces_of(id)? { out.workspaces.push(workspace_view(w, s, stale.view_of(), grace)) }
+    // When it stops for being idle, and what that does.
+    let idle = Hub.idle()
+    out.idle_at = store.idle_at(id, idle)?
+    if !out.idle_at.is_empty() {
+        out.idle_words = "stops on its own at ${out.idle_at}, ${idle / 3_600} h after its last turn, if nothing more is asked of it: its work is saved as a stop saves it, and its workspace removed. A process you started in it, a dev server too, does not keep it up: it stops with the session."
+    }
+    let size = store.session_size(id)?
+    out.store = api.StoreBytes { bytes: size.bytes, only: size.only, captures: size.captures }
+    if w is .Some(wt) {
+        for l in move store.lost_chains(wt.id)? {
+            let earlier: Vec<api.ChainSaved> = []
+            for c in move store.whole_below(wt.id, l.chain, l.n, 10)? {
+                earlier.push(api.ChainSaved { chain: c.chain.clone(), n: c.n.to_u64(), kind: store.capture_kind(wt.id, c.chain, c.n)?, secs: c.secs })
+            }
+            let can: Vec<str> = []
+            if !earlier.is_empty() { can.push("earlier") }
+            can.push("without")
+            out.recover.push(api.Recovery { chain: l.chain.clone(), n: l.n.to_u64(), lost: l.lost.to_u64(), earlier, can })
+        }
+    }
+    out.chosen = store.choices_of(id)?
     .Some(out)
 }

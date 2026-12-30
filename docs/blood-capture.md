@@ -1,7 +1,8 @@
 # Work survives the machine: the design of Phase 3
 
 Status: accepted, 29 December 2026; steps 1 to 5 built (`docs/blood-capture-step3.md` is step 3,
-`docs/blood-capture-step4.md` step 4, `docs/blood-capture-step5.md` step 5).
+`docs/blood-capture-step4.md` step 4, `docs/blood-capture-step5.md` step 5), and step 6's retention
+(`docs/blood-capture-step6-retention.md`).
 Ticket SLNT-1792. It ports the rules of today's capture (sealantd
 `259578ed`, 28,000 lines), its receiver, removal ledger and landing (sealant `22222060`, Mend
 `bb38dddb`), and drops most of the mechanism. `pkg/capture` and `pkg/removal` hold its two state
@@ -294,7 +295,8 @@ branch and never force-pushes. Multi-repo landing goes one repository after anot
 | Another platform's bulk is kept | #101 | Kept: one bulk chain per platform |
 | A byte-quota refusal holds the capture with every byte | #79, #99 | Kept. Final saves are never metered |
 | Register acknowledges only what restores; walk new sections | Mend decision 30 | Kept on the server |
-| Register and retention meet on a guard; tombstones are final | Mend decisions 30 to 32 | Kept in `pkg/store` |
+| Register and retention meet on a guard; tombstones are final | Mend decisions 30 to 32 | Kept: one advisory lock per project, shared by a register's commit and exclusive for the doom; a doomed pack is never live again, and its next put is the next generation, under another name (`capture.PackState`, model `guard_tests`) |
+| A deletion that lands late reaches no registered capture | Mend 0080 deletion claims | Generations in the name, and every delete sent again a day later. Model `no_generations` |
 | Never lay an older section under a newer head; no setup over a restore | Mend decisions 39 to 43 | Kept |
 | A launch waits for an ending holder instead of failing | Mend alpha 09-30 | Kept |
 | Evidence ordered by boot origin; unsaved answers kept as an antichain | sealant ceo, review 9 #4 | The guest's status count and the highest ask taken. Models `takes_old_status`, `record_closes_uncovered`, `node_delivers_late` |
@@ -351,7 +353,8 @@ lifetimes, the old-writer trigger, the drain and recovery claims, and the remova
    pause and `Export as branch`. In both runtimes. Built: `docs/blood-capture-step4.md`.
 5. **Removal.** `pkg/removal` in the server, the node's answers, labels in the API and CLI, discard.
    Workspaces go away once saved, and only then. Built: `docs/blood-capture-step5.md`.
-6. **Checkpoints and landing**, then retention.
+6. **Checkpoints and landing**, then retention. Retention, the idle stop, deleting a session and
+   going on after a lost pack: built, `docs/blood-capture-step6-retention.md`.
 
 ## Questions for Yiannis
 
@@ -361,6 +364,6 @@ lifetimes, the old-writer trigger, the drain and recovery claims, and the remova
 2. Should a stale writer's work be offered as a branch, or only kept and discarded? I recommend the
    branch, as today: it is the only copy of that work.
 3. Keep today's retention (every `auto` capture for 24 h, then one an hour for 7 days, marks and
-   finals for the session's life)? I recommend keeping it.
+   finals for the session's life)? I recommend keeping it. Built as that (step 6).
 
 The orchestrator puts these to Yiannis. Until he answers, the design assumes each recommendation.

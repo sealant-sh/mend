@@ -1,0 +1,159 @@
+namespace mend.server
+
+// Going on after a lost pack, end to end: the real server, two real nodes and the scripted Codex.
+// The store loses a pack the session's head needs: one the head made, one an older capture made
+// that the head still names, or one of the agent's conversation. The session's machine dies, the
+// restore on the second fails and says why, no agent runs on half a tree, and the owner chooses by
+// the CLI, as a person types it, how to go on. What the second workspace then holds is compared
+// with what the first held by `find` and `sha256sum`.
+
+/// A chunk pack of `chain` first named by capture `first` and still named by the head: losing it
+/// loses file contents and no directory.
+priv fn chunk_pack(r: Rig, sid: str, chain: str, first: u64) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let at = if first == 0 { "" } else { "AND s.first_n = $first" }
+    db_text(r, "SELECT coalesce((SELECT encode(p.key, 'hex') FROM capture_spans s JOIN capture_packs p ON p.id = s.pack JOIN worktrees w ON w.id = s.worktree_id WHERE w.session_id = '$sid'::uuid AND s.chain = '$chain' $at AND s.last_n IS NULL AND NOT EXISTS (SELECT 1 FROM capture_objects o WHERE o.pack = p.id AND o.kind <> 0) ORDER BY s.first_n DESC LIMIT 1), '')")
+}
+
+/// Lines of `before` that `after` lacks, each one that names none of `named`.
+priv fn lost_beyond(before: str, after: str, named: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in missing_lines(before, after) {
+        let ok = false
+        for n in named { if !n.is_empty() && l.contains(n) { ok = true } }
+        if !ok { out.push(l.clone()) }
+    }
+    out
+}
+
+/// The session on node A: a history of captures, each listed; a stop that saved; then the store
+/// loses the pack `case` names and node A's machine dies. On node B the restore fails and says
+/// why; the owner chooses by the CLI; node B then restores what the choice says.
+priv fn lost_pack(name: str, case: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, ["MEND_SERVER_RETENTION_TICK_MS=250"], [], mut failures) else { return node_unset() }
+    let made_b: Option<NodeB> = try node_b(s.r)
+    let .Some(b) = made_b else {
+        end_saving(s, srv, node, ["node B could not be made"])
+        return false
+    }
+    let nb: Option<Bg> = .None
+    let ran = try {
+        if s.store == "s3" {
+            failures.push("this test loses a pack from a disk store")
+            fail std.sys.IoError { kind: .Other { code: 22 }, path: "s3" }
+        }
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+        let listed: Map<u64, str> = Map.new()
+        let past = next_capture(s, 0, 120_000)
+        listed.insert(past, in_workspace(s.r, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone())
+        // Three captures: an old file, a small change, a new file, each alone in its edit.
+        let n_of: Map<str, u64> = Map.new()
+        for (what, script) in [("old", "head -c 300000 /dev/urandom > old.bin"), ("mid", "printf 'mid\\n' > mid.txt"), ("new", "head -c 300000 /dev/urandom > new.bin")] {
+            let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && $script")?
+            let n = next_capture(s, past, 120_000)
+            check(mut failures, n > past, "the $what edit was registered")
+            past = n
+            n_of.insert(what.clone(), n)
+            listed.insert(n, in_workspace(s.r, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone())
+        }
+        check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed on node A")
+        let before = in_workspace(s.r, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone()
+        let stopped = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+        check(mut failures, stopped.status == 202, "the stop is taken")
+        let (saved, sb) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+        check(mut failures, saved, "the stop says saved: $sb")
+        // The pack the store loses.
+        let chain = if case == "home" { "home" } else { "repo" }
+        let first = if case == "head" { n_of.lookup("new") ?? 0 } else if case == "older" { n_of.lookup("old") ?? 0 } else { 0 }
+        let pack = chunk_pack(s.r, s.sid, chain, first)
+        check(mut failures, pack.len() == 64, "a chunk pack of $chain the head names, first named by capture $first: $pack")
+        let pid = db_text(s.r, "SELECT project_id::text FROM sessions WHERE id = '${s.sid}'::uuid")
+        let path = "${s.store}/projects/$pid/packs/$pack"
+        check(mut failures, std.sys.Fs.exists(path) ?? false, "the store holds that pack")
+        let _ = sh_run("rm -f '$path'")?
+        // Node A's machine dies; node B comes up, and the next prompt's restore fails.
+        kill_machine_a(s.r, node, s.sid)
+        nb = .Some(bg_node_b(s.r, b, s.port)?)
+        let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+        let (_, outcome) = settled_text(s, t)
+        check(mut failures, outcome != "completed", "no agent runs on half a tree: the turn did not complete ($outcome)")
+        let (failed, fb) = wait_saves(s.port, s.r.key, s.sid, "restore", "failed", 120_000)
+        check(mut failures, failed && fb.contains("no longer has"), "the restore says the store lost a pack: $fb")
+        let codex = try in_workspace_b(s.r, b, s.sid, "root", "test -e /tmp/fake-codex.in && echo started || echo none")
+        let started = match codex { .Ok(o) => o.stdout.trim(), .Err(_) => "none" }
+        check(mut failures, started != "started", "Codex never started on node B before the choice: $started")
+        // The owner's choice, by the CLI as a person types it, without a terminal.
+        let at = cli_at(s.r, s.port, mut failures)?
+        if !at.is_empty() {
+            let shown = sh_run("$at saves ${s.sid}")?
+            check(mut failures, shown.stdout.contains("mend recover <session> $chain --without"), "`mend saves` says how to go on: ${shown.stdout}")
+            let choice = if case == "head" { "--without" } else {
+                let v: Option<api.Saves> = try std.json.decode<api.Saves>(saves_body(s.port, s.r.key, s.sid))
+                let e = (v ?? api.Saves { state: "", label: "" }).recover.find { x => x.chain == chain }
+                let n = match e { .Some(x) => (x.earlier.get_cloned(0) ?? api.ChainSaved { chain: "", n: 0, kind: "", secs: 0 }).n, .None => 0 }
+                if case == "older" { check(mut failures, n + 1 == (n_of.lookup("old") ?? 0), "the newest whole capture is the one before the old file: $n") }
+                "--earlier $n"
+            }
+            let preview = sh_run("$at recover ${s.sid} $chain $choice")?
+            check(mut failures, preview.status == (std.sys.Exit.Code { code: 5 }) && preview.stdout.contains("--confirm"), "without a terminal the choice says what it loses and changes nothing: ${preview.stdout}${preview.stderr}")
+            if case == "head" { check(mut failures, preview.stdout.contains("new.bin") && !preview.stdout.contains("old.bin"), "the files that need the lost pack are named, and only they: ${preview.stdout}") }
+            let code = code_in(preview.stdout)
+            let chosen = sh_run("$at recover ${s.sid} $chain $choice --confirm $code")?
+            check(mut failures, chosen.status == (std.sys.Exit.Code { code: 0 }) && chosen.stdout.contains("goes on from"), "with its code the choice is made: ${chosen.stdout}${chosen.stderr}")
+            let after_choice = saves_body(s.port, s.r.key, s.sid)
+            check(mut failures, after_choice.contains("\"chosen\":[\"$chain:"), "the choice is recorded: $after_choice")
+            check(mut failures, db_num(s.r, "SELECT count(*)::bigint FROM session_events WHERE session_id = '${s.sid}'::uuid AND kind = 'restore.chosen'") == 1, "and on the session's record")
+        }
+        // The next prompt restores what the choice made, on node B.
+        let t2 = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+        let (text, o2) = settled_text(s, t2)
+        check(mut failures, o2 == "completed", "the turn after the choice completed on node B: $o2 $text")
+        let on_b = in_workspace_b(s.r, b, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone()
+        if case == "head" {
+            let beyond = lost_beyond(before, on_b, ["new.bin"])
+            check(mut failures, beyond.is_empty() && !on_b.contains("new.bin"), "node B has everything node A had but the file that needed the lost pack; also missing:\n${std.text.join(beyond, "\n")}")
+        } else if case == "older" {
+            let want = listed.lookup((n_of.lookup("old") ?? 1) - 1) ?? ""
+            let gone = missing_lines(want, on_b)
+            let extra = missing_lines(on_b, want)
+            check(mut failures, gone.is_empty() && extra.is_empty() && !want.is_empty(), "node B holds the earlier capture exactly; missing:\n${std.text.join(gone, "\n")}\nbesides:\n${std.text.join(extra, "\n")}")
+        } else {
+            let gone = missing_lines(before, on_b)
+            check(mut failures, gone.is_empty(), "the repository is whole on node B; missing:\n${std.text.join(gone, "\n")}")
+            check(mut failures, text.contains("history: first") && !text.contains("second"), "the conversation goes on from the earlier capture of the home chain: $text")
+        }
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    if nb is .Some(x) { kill_bg(x) }
+    if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
+    end_b(s.r, b)
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("recover")
+@timeout(ms: 1_800_000)
+test "a pack lost in the head: on a second machine, the owner goes on without the files that need it, each named first" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert lost_pack("a pack lost in the head: on a second machine, the owner goes on without the files that need it, each named first", "head")
+    }
+}
+
+@tag("db")
+@tag("recover")
+@timeout(ms: 1_800_000)
+test "a pack lost in an older capture the head still names: on a second machine, the owner goes on from the capture before it" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert lost_pack("a pack lost in an older capture the head still names: on a second machine, the owner goes on from the capture before it", "older")
+    }
+}
+
+@tag("db")
+@tag("recover")
+@timeout(ms: 1_800_000)
+test "a pack lost in the home chain: on a second machine, the conversation goes on from an earlier capture of it" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert lost_pack("a pack lost in the home chain: on a second machine, the conversation goes on from an earlier capture of it", "home")
+    }
+}

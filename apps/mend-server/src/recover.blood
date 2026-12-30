@@ -1,0 +1,253 @@
+namespace mend.server
+
+// Going on after a lost pack. A restore that finds the store without a pack the head names fails,
+// says what is lost, and no agent runs on half a tree (step 4). The owner chooses how to go on,
+// by the API (`POST /sessions/{id}/recover`) or `mend recover`, and the choice is recorded on the
+// session's row and its record:
+//
+// - `earlier`: an earlier capture of the chain that names no lost pack. Its tree becomes the
+//   chain's next capture, so what came after it is still on the chain, and lost only from what
+//   the next workspace restores.
+// - `without`: the head's tree with every entry that needs a lost object left out, each named
+//   first: a file one of whose chunks, or whose chunk list, is in a lost pack, and a directory
+//   whose own object is.
+//
+// Either way the server writes a new capture: the new directory objects in a pack of their own,
+// sealed to the project's key as a node seals them, and a manifest continuing the chain. It takes
+// the worktree's lease first, so the workspace that held it, if its machine comes back, is fenced
+// and kept as any stale writer is. The capture is checked and registered as any other: the check
+// proves it restores before it is acknowledged. Nothing in a workspace runs until a restore of it.
+
+/// Why a walk stopped, in a person's words.
+@derive(Eq, Show)
+priv struct WalkFault { why: str }
+
+/// What the walk found: the paths left out, and the new directory objects, with the new root.
+priv struct Walk {
+    project: str
+    reader: objstore.SealedReader
+    live: Vec<i64>
+    lost: Set<Vec<u8>>
+    dropped: Vec<str>
+    count: u64 = 0
+    made: Vec<(capture.format.Key, Vec<u8>, u64)> = []
+    /// Directory objects read, against the bound.
+    read: u64 = 0
+}
+
+/// At most this many paths are named; the rest are counted.
+pub const NAMED_MAX: u64 = 1_000
+priv const READ_MAX: u64 = 1_000_000
+
+priv fn path_text(p: [u8]) -> str {
+    let s = std.text.from_utf8_slice(p) ?? ""
+    if s.is_empty() && !p.is_empty() { return "(a name that is not UTF-8, ${p.len()} bytes)" }
+    s
+}
+
+priv fn Walk.drop(mut w: Walk, path: [u8], dir: bool) {
+    w.count += 1
+    if w.dropped.len() < NAMED_MAX { w.dropped.push(if dir { "${path_text(path)}/" } else { path_text(path) }) }
+}
+
+/// The plain bytes of object `key` of `kind`, from a live pack of the project.
+priv fn Walk.object(mut w: Walk, key: capture.format.Key, kind: capture.format.ObjectKind) -> Vec<u8> needs { sql.Db, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { WalkFault } {
+    w.read += 1
+    if w.read > READ_MAX { fail WalkFault { why: "the tree is past the bound a walk reads" } }
+    let rows = store.find_objects(w.project, [key.b.to_vec()], w.live.clone()) catch { e => fail WalkFault { why: "the database: ${std.text.show(e)}" } }
+    let .Some(r) = rows.get_cloned(0) else { fail WalkFault { why: "object ${key.hex()} is in no pack the server has" } }
+    let packs = store.pack_ids(w.project, [r.pack]) catch { e => fail WalkFault { why: "the database: ${std.text.show(e)}" } }
+    let .Some(pk) = packs.get_cloned(0) else { fail WalkFault { why: "the pack of ${key.hex()}" } }
+    let .Some(pack) = capture.format.Key.from_bytes(pk.key.view_of()) else { fail WalkFault { why: "a pack key" } }
+    if r.len <= 0 || r.size <= 0 || r.off < 0 { fail WalkFault { why: "a place in a pack" } }
+    let frame = w.reader.read(.Packs, pack, r.off.to_u64(), r.len.to_u64()) catch { _ => fail WalkFault { why: "the store did not give object ${key.hex()}" } }
+    let max = capture.format.object_max(kind)
+    if r.size.to_u64() > max { fail WalkFault { why: "an object past its bound" } }
+    let plain = czstd.decompress(frame.view_of(), r.size.to_u64()) catch { _ => fail WalkFault { why: "object ${key.hex()} does not decompress" } }
+    if capture.format.Key.of_object(kind, plain.view_of()) != key { fail WalkFault { why: "object ${key.hex()} is not its key's" } }
+    plain
+}
+
+/// Directory `key` at `path`, its entries that need a lost object left out. Returns its new key,
+/// the same when nothing in it changed.
+priv fn Walk.dir(mut w: Walk, key: capture.format.Key, path: Vec<u8>, depth: u64, build: bool) -> capture.format.Key needs { sql.Db, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { WalkFault } {
+    if depth > capture.format.DEPTH_MAX { fail WalkFault { why: "the tree is deeper than a capture may be" } }
+    let bytes = w.object(key, .Dir)?
+    let entries = capture.format.decode_dir(bytes.view_of()) catch { _ => fail WalkFault { why: "directory ${key.hex()} does not decode" } }
+    let kept: Vec<capture.format.Entry> = []
+    let changed = false
+    for e in entries {
+        let here = path.clone()
+        if !here.is_empty() { here.push('/') }
+        for b in e.name { here.push(b) }
+        match e.kind {
+            .Dir => {
+                let .Some(c) = e.child else { kept.push(e.clone())
+                    continue }
+                if w.lost.contains(c.b.to_vec()) || (e.whole is .Some(x) && w.lost.contains(x.b.to_vec())) {
+                    w.drop(here.view_of(), true)
+                    changed = true
+                    continue
+                }
+                let nc = w.dir(c, here, depth + 1, build)?
+                if nc != c {
+                    let ne = e.clone()
+                    ne.child = .Some(nc)
+                    kept.push(ne)
+                    changed = true
+                } else { kept.push(e.clone()) }
+            },
+            .File => {
+                let gone = if e.list is .Some(l) {
+                    if w.lost.contains(l.b.to_vec()) { true } else {
+                        let lb = w.object(l, .List)?
+                        let xs = capture.format.decode_list(lb.view_of()) catch { _ => fail WalkFault { why: "a chunk list does not decode" } }
+                        let any = false
+                        for x in xs { if w.lost.contains(x.key.b.to_vec()) { any = true } }
+                        any
+                    }
+                } else {
+                    let any = false
+                    for x in e.extents { if w.lost.contains(x.key.b.to_vec()) { any = true } }
+                    any
+                }
+                if gone {
+                    w.drop(here.view_of(), false)
+                    changed = true
+                } else { kept.push(e.clone()) }
+            },
+            .Symlink => kept.push(e.clone()),
+        }
+    }
+    if !changed { return key }
+    if !build { return key }
+    let enc = capture.format.encode_dir(kept.view_of())
+    let nk = capture.format.Key.of_object(.Dir, enc.view_of())
+    let frame = czstd.compress(enc.view_of()) catch { _ => fail WalkFault { why: "a directory does not compress" } }
+    w.made.push((nk, frame, enc.len()))
+    nk
+}
+
+/// What a choice is, before it is made: the new manifest, the pack it needs, and what it loses.
+priv struct ChoicePlan {
+    manifest: capture.format.Manifest
+    pack: Option<(capture.format.Key, Vec<u8>)>
+    from: u64
+    files: Vec<str>
+    count: u64
+    lost: str
+}
+
+priv fn code_of(chain: str, choice: str, from: u64, head: str, lost: [Vec<u8>]) -> str {
+    let text = "$chain/$choice/$from/$head"
+    for k in lost { text.push("/${store.hex(k.view_of())}") }
+    let sum = std.crypto.sha256(std.bytes.of_str(text).view_of())
+    let out: Vec<u8> = []
+    for i in 0u64..3 { out.push(sum[i]) }
+    std.text.to_hex(out)
+}
+
+/// What going on with `choice` on `chain` of worktree `w` makes and loses. `build`: make the new
+/// directory objects too, not only name what is left out.
+priv fn plan_choice(k: Keeping, w: store.WorktreeRow, chain: str, choice: str, n: u64, build: bool) -> Result<(ChoicePlan, str), (u16, str)> needs { sql.Db, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    let .Some(head) = w.head_list().find { h => h.chain == chain } else { return .Err((404, "the session has no capture of $chain")) }
+    let lost_packs = store.not_live_at(w.id, chain, head.n.to_i64())?
+    if lost_packs.is_empty() { return .Err((409, "$chain capture ${head.n} names no lost pack: it restores as it is")) }
+    let .Some((public, private)) = project_keys(k, w.project_id)? else { return .Err((503, "the project's key cannot be opened")) }
+    let reader = objstore.SealedReader { objects: k.objects.clone(), project: w.project_id.clone(), public, private }
+    let from = if choice == "earlier" { n } else { head.n }
+    if choice == "earlier" {
+        let whole = store.whole_below(w.id, chain, head.n.to_i64(), 1_000)?
+        let found = false
+        for c in whole { if c.n.to_u64() == n { found = true } }
+        if !found { return .Err((409, "$chain capture $n is not an earlier capture that names no lost pack; mend saves lists those")) }
+    } else if choice != "without" { return .Err((400, "a choice is `earlier` or `without`")) }
+    let .Some(c) = store.capture_at(w.id, chain, from.to_i64())? else { return .Err((404, "no capture $from of $chain")) }
+    let .Some(id) = capture.format.Key.from_bytes(c.id.view_of()) else { return .Err((500, "a capture id")) }
+    let read = provide { objstore.SealedStore(reader) } { try capture.format.Store.get(.Manifests, id, capture.format.MANIFEST_MAX) }
+    let .Ok(mb) = read else { return .Err((503, "the store does not give the manifest of $chain capture $from")) }
+    let .Some(old) = (try capture.format.decode_manifest(mb.view_of())).ok() else { return .Err((500, "the manifest of $chain capture $from does not decode")) }
+    let m = capture.format.Manifest { root: old.root, root_mode: old.root_mode, root_sec: old.root_sec, root_nsec: old.root_nsec, packs: old.packs.clone() }
+    if choice == "earlier" {
+        let gone = (head.n - n).to_i64()
+        let words = "every change on $chain after capture $n: $gone captures. Capture $n was saved ${c.secs / 60} min ago. They stay on the chain; the next workspace restores capture $n"
+        return .Ok((ChoicePlan { manifest: m, pack: .None, from, files: [], count: 0, lost: words }, code_of(chain, choice, from, head.id, lost_packs.view_of())))
+    }
+    // Without: the objects the lost packs held, as the server's rows say.
+    let lost: Set<Vec<u8>> = Set.new()
+    for o in move store.objects_in(w.project_id, lost_packs.clone())? { let _ = lost.insert(o) }
+    let live: Vec<i64> = []
+    let lp: Set<Vec<u8>> = Set.new()
+    for p in lost_packs { let _ = lp.insert(p.clone()) }
+    let pkeys: Vec<Vec<u8>> = []
+    for p in old.packs { if !lp.contains(p.b.to_vec()) { pkeys.push(p.b.to_vec()) } }
+    for r in move store.known_packs(w.project_id, pkeys)? { live.push(r.id) }
+    if lost.contains(old.root.b.to_vec()) { return .Err((409, "the lost pack holds $chain's root directory: nothing of the tree is left; choose an earlier capture")) }
+    let walk = Walk { project: w.project_id.clone(), reader, live, lost, dropped: [] }
+    let root = match try walk.dir(old.root, [], 0, build) {
+        .Ok(r) => r,
+        .Err(f) => return .Err((503, "the tree of $chain capture $from: ${f.why}")),
+    }
+    m.root = root
+    let kept: Vec<capture.format.Key> = []
+    for p in old.packs { if !lp.contains(p.b.to_vec()) { kept.push(p) } }
+    let pack: Option<(capture.format.Key, Vec<u8>)> = .None
+    if build && !walk.made.is_empty() {
+        let b = capture.format.PackBuilder.new()
+        for (key, frame, size) in walk.made { if !b.holds(key) { b.add(key, .Dir, size, frame.clone()) } }
+        let (bytes, pk, _) = b.finish()
+        kept.push(pk)
+        pack = .Some((pk, bytes))
+    }
+    kept.sort()
+    m.packs = kept
+    let words = "${walk.count} entries of $chain that need a lost object, each left out, from capture $from on: their last saved content is gone"
+    .Ok((ChoicePlan { manifest: m, pack, from, files: walk.dropped.clone(), count: walk.count, lost: words }, code_of(chain, choice, from, head.id, lost_packs.view_of())))
+}
+
+/// `POST /sessions/{id}/recover`, for the session's owner: a preview, or the choice made.
+pub fn recover_choice(k: Keeping, person: str, sid: str, d: api.RecoverDraft) -> Result<api.RecoverAnswer, (u16, str)> needs { sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+    let .Some(_) = store.get_session(person, sid)? else { return .Err((404, "no such session")) }
+    let .Some(w) = store.worktree_of_session(sid)? else { return .Err((404, "the session has no saves")) }
+    if d.chain.is_empty() || d.chain.len() > capture.format.LABEL_MAX { return .Err((400, "a chain")) }
+    let build = !d.confirm.is_empty()
+    let (plan, code) = match plan_choice(k, w, d.chain, d.choice, d.n, build)? {
+        .Ok(x) => x,
+        .Err(e) => return .Err(e),
+    }
+    let answer = api.RecoverAnswer { result: "preview", chain: d.chain.clone(), choice: d.choice.clone(), from: plan.from, lost: plan.lost.clone(), files: plan.files.clone(), files_count: plan.count, code: code.clone() }
+    if !build { return .Ok(answer) }
+    if d.confirm != code { return .Err((409, "the saves changed since you were told what this loses; look again")) }
+    // The lease, so the workspace that held the worktree is fenced: its machine may come back.
+    let holder = "server/recover"
+    let .Held { epoch, heads, .. } = store.take_lease(w.id, holder, true)? else { return .Err((503, "the worktree's lease could not be taken")) }
+    let .Some(head) = heads.find { h => h.chain == d.chain } else { return .Err((409, "the chain moved")) }
+    let .Some((public, _)) = project_keys(k, w.project_id)? else { return .Err((503, "the project's key cannot be opened")) }
+    let m = plan.manifest
+    m.worktree = std.bytes.of_str(w.id)
+    m.chain = std.bytes.of_str(d.chain)
+    m.n = head.n + 1
+    m.parent = capture.format.Key.parse(head.id)
+    m.epoch = epoch.to_u64()
+    m.kind = .Auto
+    if plan.pack is .Some((pk, bytes)) {
+        let gen = store.pack_state(w.project_id, pk.b.to_vec())?.reads() ?? 0
+        let .Some(sealed) = (try capture.vault.seal(public.view_of(), .Packs, pk, bytes.view_of())).ok() else { return .Err((503, "the pack could not be sealed")) }
+        store.note_upload(w.project_id, "packs", pk.b.to_vec(), gen)?
+        if !k.objects.put(w.project_id, .Packs, pk, gen, sealed.view_of()) { return .Err((503, "the store did not take the new pack; try again")) }
+    }
+    let mb = capture.format.encode_manifest(m)
+    let id = capture.format.Key.of(mb.view_of())
+    let .Some(sealed) = (try capture.vault.seal(public.view_of(), .Manifests, id, mb.view_of())).ok() else { return .Err((503, "the manifest could not be sealed")) }
+    store.note_upload(w.project_id, "manifests", id.b.to_vec(), 0)?
+    if !k.objects.put(w.project_id, .Manifests, id, 0, sealed.view_of()) { return .Err((503, "the store did not take the new manifest; try again")) }
+    let wt = store.worktree(w.id)? ?? w
+    let got = register_capture(k, wt, d.chain, epoch, id)?
+    if got.answer != "taken" && got.answer != "held" { return .Err((503, "the new capture was not registered: ${got.answer} ${got.why}")) }
+    store.record_choice(sid, person, d.chain, d.choice, plan.from.to_i64(), m.n.to_i64(), plan.lost)?
+    Hub.changed(sid)
+    answer.result = "chosen"
+    answer.n = m.n
+    answer.code = ""
+    .Ok(answer)
+}

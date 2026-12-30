@@ -151,6 +151,89 @@ pub struct Saves {
     /// Every workspace the session has had on each machine, newest first: computed from the
     /// removal ledger's row, never stored.
     pub workspaces: Vec<Workspace> = []
+    /// When the session stops on its own for being idle, in UTC, and what that does; empty when
+    /// it will not now (a turn is queued or running, it is stopped, or the server's idle stop is
+    /// off).
+    @std.Json(omit_empty) pub idle_at: str = ""
+    @std.Json(omit_empty) pub idle_words: str = ""
+    /// What its saves cost in the store.
+    pub store: StoreBytes = StoreBytes {}
+    /// After a restore that lost a pack: each chain that lost one, and how the owner may go on.
+    pub recover: Vec<Recovery> = []
+    /// What the owner chose after a lost pack, each time, newest last.
+    pub chosen: Vec<str> = []
+}
+
+/// What saves cost in the store: bytes of packs and manifests, before sealing adds a few bytes
+/// each MiB.
+@derive(std.Json, Eq, Show)
+pub struct StoreBytes {
+    pub bytes: i64 = 0
+    /// Of a session's: what no other session of its project names, which deleting it frees.
+    pub only: i64 = 0
+    pub captures: i64 = 0
+    pub packs: i64 = 0
+    /// Bytes nothing names any more, still being deleted.
+    pub deleting: i64 = 0
+}
+
+/// One chain whose head a restore could not bring back whole, and how to go on.
+@derive(std.Json, Eq, Show)
+pub struct Recovery {
+    pub chain: str
+    /// The head that lost a pack, and how many packs it lacks.
+    pub n: u64
+    pub lost: u64
+    /// Earlier captures of the chain that name no lost pack, newest first: `n`, `kind`, `secs` ago.
+    pub earlier: Vec<ChainSaved> = []
+    /// What the owner can choose: `earlier`, `without`.
+    pub can: Vec<str> = []
+}
+
+/// `POST /sessions/{id}/recover`: on `chain`, go on from `earlier` capture `n`, or `without` the
+/// files that need a lost pack. Without `confirm` nothing changes.
+@derive(std.Json, Eq, Show)
+pub struct RecoverDraft {
+    pub chain: str
+    pub choice: str
+    pub n: u64 = 0
+    @std.Json(omit_empty) pub confirm: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RecoverAnswer {
+    /// `preview` or `chosen`.
+    pub result: str
+    pub chain: str
+    pub choice: str
+    /// The capture it goes on from, and the new head made of it.
+    pub from: u64
+    pub n: u64 = 0
+    /// What going on this way loses, in a person's words, and the files named.
+    pub lost: str
+    pub files: Vec<str> = []
+    /// Files that need the lost pack, in all; `files` names at most a thousand.
+    pub files_count: u64 = 0
+    @std.Json(omit_empty) pub code: str = ""
+}
+
+/// `POST /sessions/{id}/delete`. Without `confirm`, nothing changes.
+@derive(std.Json, Eq, Show)
+pub struct DeleteDraft {
+    @std.Json(omit_empty) pub confirm: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DeleteAnswer {
+    /// `preview`, `deleted`, or `deleting` for a session deleted before.
+    pub result: str
+    pub lost: str
+    @std.Json(omit_empty) pub code: str = ""
+    /// Why it cannot be deleted now, when it cannot.
+    @std.Json(omit_empty) pub busy: str = ""
+    /// After the deletion: workspaces not removed yet, and saves not deleted yet.
+    pub workspaces: i64 = 0
+    pub captures: i64 = 0
 }
 
 /// One workspace of a session on one machine, as the removal ledger holds it.
