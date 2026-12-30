@@ -339,10 +339,12 @@ mend.text keeps every character while the sequences around it go, however it is 
 mend.the property catches a filter that starts afresh at each event
 mend.the text property also catches a filter that starts afresh at each event
 mend.wrong usage is refused with a plain reason
+node.a guest that no longer has the process, or has it stopped already, counts as stopped
 node.a new conversation id is a version 4 UUID
 node.a new state directory is for its owner alone
 node.a prompt sent as its session gives its slot back is never lost, whatever the timing
 node.a workspace with no lease is left as it is, and a lease's writers each change their own part
+node.an agent the guest will not stop is kept, and one it stopped or no longer has is not
 node.contract gate, ended before acknowledged: the turn starts and ends once, in that order
 node.contract gate, joined again in the middle: the same output and inputs ask for the same writes
 node.contract: a question is opened by both agents and answered once, in each one's words

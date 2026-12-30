@@ -1,0 +1,69 @@
+namespace node
+
+// An agent process whose stop did not go through is stopped before the next one starts, and while
+// it cannot be, nothing starts beside it: two agents would take one conversation. A guest in
+// memory answers the stops.
+
+/// A guest that answers `Stop` of `refuse` with `refusal`, of a name it does not have with
+/// `UnknownProcess`, and of any other with `Done`.
+priv struct StopGuest {
+    inbox: wire.Decoder
+    out: std.bytes.Bytes
+    refuse: str
+    refusal: guestproto.Error
+    running: Vec<str>
+    stops: Vec<str>
+}
+
+impl guesthost.Stream for StopGuest {
+    fn send(mut g: StopGuest, bytes: [u8]) fails { guesthost.Closed } {
+        g.inbox.push(bytes)
+        while (try g.inbox.next()).ok() is .Some(.Some(body)) {
+            let .Ok(call) = try guestproto.decode_call(body.view_of()) else { fail guesthost.Closed { why: "bad call" } }
+            let reply: guestproto.Reply = match call.request {
+                .Stop { name, .. } => {
+                    g.stops.push(name.clone())
+                    if name == g.refuse { .Failed { error: g.refusal.clone() } } else if g.running.contains(name) { .Done } else { .Failed { error: .UnknownProcess } }
+                },
+                _ => .Done,
+            }
+            wire.put(mut g.out, guestproto.encode_event(.Reply { id: call.id, reply }).view_of(), guesthost.FRAME_MAX) catch { _ => fail guesthost.Closed { why: "frame" } }
+        }
+    }
+    fn recv(mut g: StopGuest, mut into: std.bytes.Bytes, ms: u64) -> u64 fails { guesthost.Closed } {
+        let n = g.out.len()
+        into.push_bytes(g.out.view_of())
+        g.out.clear()
+        n
+    }
+}
+
+priv fn stop_guest(refuse: str, refusal: guestproto.Error, running: Vec<str>) -> guesthost.Conn<StopGuest> {
+    guesthost.Conn.open(StopGuest { inbox: wire.Decoder.new(guesthost.FRAME_MAX), out: std.bytes.Bytes.new(), refuse: refuse.clone(), refusal: refusal.clone(), running: running.clone(), stops: [] })
+}
+
+test "an agent the guest will not stop is kept, and one it stopped or no longer has is not" {
+    provide { std.sys.Host } {
+        // codex-2 refuses its stop; codex-3 stops; codex-1 is gone already.
+        let c = stop_guest("codex-2-ab", .TooMany, ["codex-2-ab", "codex-3-cd"])
+        let left = stop_strays(mut c, ["codex-1-ef", "codex-2-ab", "codex-3-cd"])
+        assert left == ["codex-2-ab"]
+        let g = guesthost.Conn.into_stream(move c)
+        assert g.stops == ["codex-1-ef", "codex-2-ab", "codex-3-cd"]
+        // Next time the guest lets it stop: nothing is left, and a start may go on.
+        let again = stop_guest("", .TooMany, ["codex-2-ab"])
+        assert stop_strays(mut again, left).is_empty()
+        let _ = guesthost.Conn.into_stream(move again)
+    }
+}
+
+test "a guest that no longer has the process, or has it stopped already, counts as stopped" {
+    provide { std.sys.Host } {
+        let gone = stop_guest("codex-9-aa", .UnknownProcess, [])
+        assert stop_agent(mut gone, "codex-9-aa")
+        let _ = guesthost.Conn.into_stream(move gone)
+        let exited = stop_guest("codex-9-aa", .NotRunning, [])
+        assert stop_agent(mut exited, "codex-9-aa")
+        let _ = guesthost.Conn.into_stream(move exited)
+    }
+}
