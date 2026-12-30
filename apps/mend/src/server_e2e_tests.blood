@@ -13,6 +13,9 @@ priv struct Site {
     state: str
     env: Vec<str>
     kit: SiteKit
+    /// The server port this site's first start asks for: each site its own, so installs that run
+    /// at once in parallel tests do not race for 8470. 0 asks for the default, as a person does.
+    port: u64 = 0
 }
 
 @derive(Eq, Show)
@@ -40,7 +43,7 @@ priv fn site_unset() -> bool needs { std.sys.Env } {
 }
 
 /// A new site. Its CLI runs with an environment holding only what it needs.
-priv fn new_site(kit: SiteKit, extra: Vec<str>) -> Site needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+priv fn new_site(kit: SiteKit, extra: Vec<str>) -> Site needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Net } fails { std.sys.IoError } {
     let tmp = std.sys.Env.var("TMPDIR") ?? ""
     let b = std.sys.Random.bytes(5) catch { _ => fail std.sys.IoError { kind: .Other { code: 0 }, path: "random" } }
     let dir = std.path.join(if tmp.is_empty() { "/tmp" } else { tmp }, "mend-site-${std.enc.hex_str(b.view_of())}")
@@ -65,10 +68,16 @@ priv fn new_site(kit: SiteKit, extra: Vec<str>) -> Site needs { std.sys.Env, std
     }
     for e in extra { all.push(e.clone()) }
     let env = all
-    Site { dir: dir.clone(), state: std.path.join(dir, "state"), env, kit: kit.clone() }
+    // Below the kernel's ephemeral range, and apart from the ports other tests pick (20000 and up).
+    let port = pick_port(10_000 + (random_below(9_000) ?? 0), 0) catch { _ => fail std.sys.IoError { kind: .Other { code: 0 }, path: "a free port" } }
+    Site { dir: dir.clone(), state: std.path.join(dir, "state"), env, kit: kit.clone(), port }
 }
 
-priv fn start_args(s: Site) -> Vec<str> {
+/// `mend server start` for `s`. Until the site has an install, it asks for the site's own port;
+/// after that it starts as a person's next start does, on the port the install remembers, and
+/// another if that one is taken.
+priv fn start_args(s: Site) -> Vec<str> needs { std.sys.Fs } {
+    if s.port != 0 && site_install(s) is .None { return ["server", "start", "--port", "${s.port}", "--image", s.kit.image.clone()] }
     ["server", "start", "--image", s.kit.image.clone()]
 }
 
@@ -77,7 +86,7 @@ priv fn mend_run(s: Site, args: Vec<str>, ms: u64) -> Ran needs { std.sys.Proces
     finish_cli(spawn_cli(s.kit.cli, s.env, args, "")?, ms)?
 }
 
-priv fn start_site(s: Site) -> Ran needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+priv fn start_site(s: Site) -> Ran needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     mend_run(s, start_args(s), 400_000)?
 }
 
@@ -588,8 +597,12 @@ test "two installs side by side do not touch each other, nor an unrelated contai
             assert site_unset()
             return
         }
+        // Both want the default port, as two people's installs on one machine do: one takes it, and
+        // the other takes the next free one (the only test where two installs race for a port).
         let a = new_site(kit, [])?
+        a.port = 0
         let b = new_site(kit, [])?
+        b.port = 0
         let failures: Vec<str> = []
         // An unrelated container and process, and a record that names that process's pid.
         let stranger = "mend-unrelated-${std.text.show(std.sys.Process.pid())}"
