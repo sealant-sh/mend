@@ -139,8 +139,8 @@ priv fn pack_of(st: view std.sync.Shared<std.sync.Mutex<PackCache>>, reader: obj
     let kept = data.clone()
     std.sync.Shared.with_mutex(st, { mut c =>
         if c.keys.len() >= 2 {
-            let _ = try c.keys.remove(0)
-            let _ = try c.data.remove(0)
+            let _ = try c.keys.remove(0) // discard: the length is checked just above, so there is a first one
+            let _ = try c.data.remove(0) // discard: kept in step with `keys`, whose length is checked just above
         }
         c.keys.push(pack)
         c.data.push(kept)
@@ -165,8 +165,10 @@ priv fn range_of(st: view std.sync.Shared<std.sync.Mutex<PackCache>>, reader: ob
 /// What earlier derives of the project found, in the database.
 priv layer capture.git.Cache.Db(project: str): capture.git.Cache needs { sql.Db } {
     fn trees(keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> { cache_or_none(project, "tree", keys) }
+    // discard: a cache; a put that fails only means the next derive computes the tree again
     fn put_trees(items: Vec<(Vec<u8>, Vec<u8>)>) { let _ = try store.cache_put(project, "tree", items) }
     fn blobs(keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> { cache_or_none(project, "blob", keys) }
+    // discard: a cache; a put that fails only means the next derive hashes the blob again
     fn put_blobs(items: Vec<(Vec<u8>, Vec<u8>)>) { let _ = try store.cache_put(project, "blob", items) }
     fn imported(keys: Vec<Vec<u8>>) -> Vec<bool> {
         let got = cache_or_none(project, "imported", keys)
@@ -177,7 +179,7 @@ priv layer capture.git.Cache.Db(project: str): capture.git.Cache needs { sql.Db 
     fn put_imported(keys: Vec<Vec<u8>>) {
         let items: Vec<(Vec<u8>, Vec<u8>)> = []
         for k in keys { items.push((k.clone(), [])) }
-        let _ = try store.cache_put(project, "imported", items)
+        let _ = try store.cache_put(project, "imported", items) // discard: an object not noted as imported is imported again, which git takes as the same object
     }
 }
 
@@ -388,7 +390,7 @@ priv fn sweep_repo(r: Repos, dir: str, project: str, base: str) needs { sql.Db, 
 /// One of the checkpointer's `CHECKPOINT_WORKERS` threads; the one given `every` > 0 also sweeps
 /// the server's repositories that often, and says which git it runs.
 pub fn run_checkpointer(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping, r: Repos, every: u64) needs { Hub, ossl.Sys, czstd.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
-    let _ = try std.sys.Fs.make_dir_all(r.git.scratch)
+    let _ = try std.sys.Fs.make_dir_all(r.git.scratch) // discard: a git run that needs it fails on its own, and its checkpoint says why
     if every > 0 {
         let v = gitrepo.run(r.git, r.dir, ["--version"], "", 4_096, [])
         if v.ok() { say("checkpoints in ${r.dir}, with ${std.text.from_utf8_lossy(v.out.view_of()).trim()}") }

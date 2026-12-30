@@ -645,7 +645,7 @@ priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want) -> (Work
             // it holds nothing of the session's, and is made again from nothing.
             say("session $session: ${b.why}; the workspace is made again from nothing")
             runtime.Runtime.remove(workspace) catch { e => fail broke("remove $workspace: ${show_runtime(e)}") }
-            let _ = try std.sys.Fs.remove(std.path.join(workspace_dir(cfg.ctx.root, workspace), "workspace.json"))
+            let _ = try std.sys.Fs.remove(std.path.join(workspace_dir(cfg.ctx.root, workspace), "workspace.json")) // discard: prepare_once writes the record again, whole, before the workspace is made
             prepare_once(cfg, session, workspace, move again)?
         },
     }
@@ -722,7 +722,10 @@ priv fn thaw_if_frozen(ctx: Ctx, workspace: str, mut c: guesthost.Conn<runtime.C
         say("workspace $workspace: cannot let its processes go on: ${show_error(e)}")
         return
     }
-    let _ = try change_lease(dir, .Thawed)
+    // The processes run now whatever the lease says: one that still says frozen is thawed again
+    // at the next start.
+    let noted = try change_lease(dir, .Thawed)
+    if noted is .Err(b) { say("workspace $workspace: its processes go on, but the lease still says they are stopped: ${b.why}") }
 }
 
 /// Why a final save is not saved, in a person's words.
@@ -835,7 +838,35 @@ priv fn mark_for_landing(s: Slot, ask: u64) needs { runtime.Runtime, ossl.Sys, s
         },
     }
     say("session ${s.st.session}: landing mark $ask: capture ${word.n}${if word.why.is_empty() { "" } else { " (${word.why})" }}")
-    let _ = try post_json<nodeproto.MarkedWord, nodeproto.SaveState>(s.cfg.reach, "/node/marked", word, 30_000)
+    tell_marked(s, word)
+}
+
+/// Tells the server `body` at `path`, for a word the server asks for once on a link and then waits
+/// for: a landing's mark (`MARK_WAIT_SECS`, 120 s) or an export's result. One that is lost is sent
+/// again: 3 tries of at most 10 s each, 1 s and 2 s apart, so the caller waits at most about 33 s.
+/// A 4xx is the server's answer and is not sent again. Says what it could not tell; true once told.
+priv fn tell_server<T: std.Json>(reach: Reach, path: str, body: T, what: str) -> bool needs { ossl.Sys, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    let wait: u64 = 1_000
+    for attempt in 0u64..3 {
+        let said = try post_json<T, nodeproto.SaveState>(reach, path, body, 10_000)
+        let .Err(a) = said else { return true }
+        if a.status >= 400 && a.status < 500 {
+            say("the server refused $what: ${a.status} ${a.why}")
+            return false
+        }
+        if attempt == 2 {
+            say("the server did not hear $what (${a.status} ${a.why}); it fails after the server's wait, and can be asked again")
+            return false
+        }
+        sleep_ms(wait)
+        wait = wait * 2
+    }
+    false
+}
+
+/// Tells the server a landing's mark.
+priv fn tell_marked(s: Slot, word: nodeproto.MarkedWord) needs { ossl.Sys, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    let _ = tell_server(s.cfg.reach, "/node/marked", word, "session ${s.st.session}'s landing mark ${word.ask}")
 }
 
 /// A landing's mark, on the workspace's connection the slot holds while Codex is up.
@@ -849,7 +880,7 @@ pub fn mark_live(s: Slot, mut c: guesthost.Conn<runtime.Channel>, ask: u64) need
         word.why = why
     }
     say("session ${s.st.session}: landing mark $ask: capture ${word.n}${if word.why.is_empty() { "" } else { " (${word.why})" }}")
-    let _ = try post_json<nodeproto.MarkedWord, nodeproto.SaveState>(s.cfg.reach, "/node/marked", word, 30_000)
+    tell_marked(s, word)
 }
 
 /// Saves the repository as a mark now: its capture's place on the `repo` chain, or 0 and why.
@@ -883,8 +914,20 @@ priv fn noop_ask(root: str, session: str, workspace: str, inc: u64, ask: u64) ne
     let here = present(root, workspace)
     if (!here && inc >= l.inc) || inc <= l.dead {
         if inc > l.dead {
-            if l.inc < inc { let _ = try ledger_apply(root, workspace, .Adopt { inc }) }
-            let _ = try ledger_apply(root, workspace, .Record { rec: RemovalRec { inc, token: 0, outcome: "gone", session: session.clone() } })
+            // A record that cannot be written is not told: the server sends the no-op again
+            // (`NOOPS_AGAIN_MS`), and this is tried again then.
+            if l.inc < inc {
+                let adopted = try ledger_apply(root, workspace, .Adopt { inc })
+                if adopted is .Err(b) {
+                    say("session $session: cannot take workspace $inc into the ledger: ${b.why}; the server asks again")
+                    return
+                }
+            }
+            let recorded = try ledger_apply(root, workspace, .Record { rec: RemovalRec { inc, token: 0, outcome: "gone", session: session.clone() } })
+            if recorded is .Err(b) {
+                say("session $session: cannot record that workspace $inc was never made here: ${b.why}; the server asks again")
+                return
+            }
             say("session $session: its workspace $inc was never made here; the server hears it is gone")
         }
         return
@@ -897,7 +940,8 @@ priv fn noop_ask(root: str, session: str, workspace: str, inc: u64, ask: u64) ne
     hang_up(conn)
     if d is .Refused { .. } {
         // Covered already by a later ask the guest took: its next status says so.
-        let _ = try ledger_apply(root, workspace, .StatusDue)
+        let due = try ledger_apply(root, workspace, .StatusDue)
+        if due is .Err(b) { say("session $session: cannot note that a status is owed: ${b.why}; the server asks again") }
     }
 }
 
