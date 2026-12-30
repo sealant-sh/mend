@@ -1,0 +1,267 @@
+namespace mend.server
+
+// Passwords, browser sign-ins and where a request may come from. A password is kept as scrypt's
+// output with its settings and salt (OpenSSL's, through `ossl`), so a sign-in rehashes when the
+// settings change. A browser's sign-in is a random token in an `HttpOnly`, `SameSite=Lax` cookie,
+// `__Host-` and `Secure` over https; only its SHA-256 is kept. A cookie-bearing request from
+// another site is refused (ADR 0004). Repeated failed sign-ins are slowed per login, and per
+// browser for a browser that signed in as that login before, so a stranger's guesses never slow
+// a browser its person already used.
+
+/// scrypt's cost for new hashes: OWASP's first choice, 128 MiB each.
+pub const SCRYPT: ossl.ScryptCost = ossl.ScryptCost { log_n: 17, r: 8, p: 1 }
+/// The most hashes worked out at once, on 4 API workers: 256 MiB at most, and two workers always
+/// free for everyone else. More sign-ins at once are told to try again in a second.
+pub const HASH_SLOTS: u64 = 2
+/// The most a stored hash's settings may ask for, so a row that was tampered with cannot take the
+/// machine's memory: 2^20 × 8 × 128 bytes = 1 GiB, refused by OpenSSL past that.
+pub const SCRYPT_MAX_LOG_N: u32 = 20
+
+/// A new password hash: `$scrypt$ln=17,r=8,p=1$<salt hex>$<hash hex>`.
+pub fn hash_password(password: str) -> Option<str> needs { ossl.Sys } {
+    let salt = (try ossl.random(16)).ok() ?? return .None
+    let h = (try ossl.scrypt(std.bytes.of_str(password).view_of(), salt.view_of(), SCRYPT, 32)).ok() ?? return .None
+    .Some("$$scrypt$$ln=${SCRYPT.log_n},r=${SCRYPT.r},p=${SCRYPT.p}$$${std.enc.hex_str(salt.view_of())}$$${std.enc.hex_str(h.view_of())}")
+}
+
+/// A stored hash, read.
+@derive(Eq, Show)
+pub struct Stored {
+    pub cost: ossl.ScryptCost
+    pub salt: Vec<u8>
+    pub hash: Vec<u8>
+}
+
+priv fn unhex(s: str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 || s.len() > 256 { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let hi = hex_digit(s.byte(i)) ?? return .None
+        let lo = hex_digit(s.byte(i + 1)) ?? return .None
+        out.push(hi * 16 + lo)
+        i += 2
+    }
+    .Some(out)
+}
+
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') } else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) } else { .None }
+}
+
+/// Reads a stored hash, refusing any it does not understand or whose cost is past the bound.
+pub fn parse_hash(s: str) -> Option<Stored> {
+    let parts = s.split("$$")
+    if parts.len() != 5 || !parts[0].is_empty() || parts[1] != "scrypt" { return .None }
+    let ln: u64 = 0
+    let r: u64 = 0
+    let p: u64 = 0
+    for kv in parts[2].split(",") {
+        let pair = kv.split("=")
+        if pair.len() != 2 { return .None }
+        let v = (try std.num.parse_u64(pair[1])).ok() ?? return .None
+        if pair[0] == "ln" { ln = v } else if pair[0] == "r" { r = v } else if pair[0] == "p" { p = v } else { return .None }
+    }
+    if ln < 10 || ln > SCRYPT_MAX_LOG_N.to_u64() || r == 0 || r > 32 || p == 0 || p > 16 { return .None }
+    let salt = unhex(parts[3]) ?? return .None
+    let hash = unhex(parts[4]) ?? return .None
+    if salt.len() < 8 || hash.len() < 16 { return .None }
+    .Some(Stored { cost: ossl.ScryptCost { log_n: ln.to_u32(), r: r.to_u32(), p: p.to_u32() }, salt, hash })
+}
+
+/// What checking a password found.
+@derive(Copy, Eq, Show)
+pub enum Checked {
+    Wrong
+    Right
+    /// Right, and kept with older settings: hash it again.
+    RightOld
+}
+
+/// A hash no password has, checked when the login is unknown, so an unknown login takes as long
+/// as a wrong password.
+pub const DUMMY_HASH: str = "$$scrypt$$ln=17,r=8,p=1$$00000000000000000000000000000000$$0000000000000000000000000000000000000000000000000000000000000000"
+
+/// Checks `password` against `stored`, in time that does not depend on how much of it matches.
+/// Hashes once whatever `stored` is, a hash it cannot read included.
+pub fn check_password(password: str, stored: str) -> Checked needs { ossl.Sys } {
+    let s = parse_hash(stored) ?? (parse_hash(DUMMY_HASH) ?? return Checked.Wrong)
+    let real = parse_hash(stored).is_some()
+    let got = (try ossl.scrypt(std.bytes.of_str(password).view_of(), s.salt.view_of(), s.cost, s.hash.len())).ok() ?? return Checked.Wrong
+    if !ossl.equal(got.view_of(), s.hash.view_of()) || !real || stored == DUMMY_HASH { return Checked.Wrong }
+    if s.cost != SCRYPT { .RightOld } else { .Right }
+}
+
+// Cookies.
+
+pub fn session_cookie_name(secure: bool) -> str { if secure { "__Host-mend_session" } else { "mend_session" } }
+pub fn device_cookie_name(secure: bool) -> str { if secure { "__Host-mend_device" } else { "mend_device" } }
+
+/// A `Set-Cookie` value: host-only, for the whole origin, never readable by a page's scripts.
+pub fn set_cookie(name: str, value: str, max_age: i64, secure: bool) -> str {
+    let s = "$name=$value; Path=/; HttpOnly; SameSite=Lax; Max-Age=$max_age"
+    if secure { s.push("; Secure") }
+    s
+}
+
+/// The value of cookie `name`, when the request carries it once. Twice is a cookie planted
+/// beside ours (for a parent domain, over http): neither is trusted.
+pub fn cookie(req: http.Request, name: str) -> Option<str> {
+    let header = req.header("Cookie") ?? return .None
+    if header.len() > 8_192 { return .None }
+    let found: Option<str> = .None
+    let count: u64 = 0
+    for part in header.split(";") {
+        let p = part.trim()
+        let prefix = "$name="
+        if p.starts_with(prefix) {
+            count += 1
+            let v: str = p[prefix.len()..].clone()
+            found = .Some(v)
+        }
+    }
+    if count != 1 { return .None }
+    found
+}
+
+/// Whether `token` has the shape of a sign-in's cookie: 64 lowercase hex digits.
+pub fn is_token(token: str) -> bool { api.is_hex32(token) }
+
+/// A new random token: the hex of 32 bytes.
+pub fn new_token() -> Option<str> needs { ossl.Sys } {
+    let b = (try ossl.random(32)).ok() ?? return .None
+    .Some(std.enc.hex_str(b.view_of()))
+}
+
+/// The SHA-256 of a token, which is all the database keeps of it.
+pub fn token_hash(token: str) -> Vec<u8> { key_hash(token) }
+
+/// The device cookie for a browser that signed in as `login`: a nonce and its HMAC under the
+/// server's secret, so only this server makes one.
+pub fn device_cookie(login: str, secret: [u8]) -> Option<str> needs { ossl.Sys } {
+    let nonce = new_token() ?? return .None
+    let mac = (try ossl.hmac_sha256(secret, std.bytes.of_str("$login\n$nonce").view_of())).ok() ?? return .None
+    .Some("$nonce.${std.enc.hex_str(mac.view_of())}")
+}
+
+/// The nonce of a device cookie this server made for a browser that signed in as `login`.
+pub fn device_of(value: str, login: str, secret: [u8]) -> Option<str> needs { ossl.Sys } {
+    if value.len() != 129 || secret.is_empty() { return .None }
+    let nonce: str = value[0..64].clone()
+    let mac: str = value[65..].clone()
+    if value.byte(64) != '.' || !is_token(nonce) || !is_token(mac) { return .None }
+    let want = (try ossl.hmac_sha256(secret, std.bytes.of_str("$login\n$nonce").view_of())).ok() ?? return .None
+    let got = unhex(mac) ?? return .None
+    if ossl.equal(got.view_of(), want.view_of()) { .Some(nonce) } else { .None }
+}
+
+/// What failed sign-ins of `login` are counted under: this browser's own count when it signed in
+/// as `login` before, else the count of every browser that never did.
+pub fn failure_key(req: http.Request, login: str, w: Web) -> Vec<u8> needs { ossl.Sys } {
+    let device = cookie(req, device_cookie_name(w.secure)) ?? ""
+    match device_of(device, login, w.device_secret.view_of()) {
+        .Some(nonce) => key_hash("device:$nonce:$login"),
+        .None => key_hash("login:$login"),
+    }
+}
+
+// Where a request comes from.
+
+/// Whether the request's `Origin` is one this server is reached at. Nothing is taken from `Host`
+/// or a proxy's headers.
+pub fn origin_allowed(req: http.Request, w: Web) -> bool {
+    let .Some(o) = req.header("Origin") else { return false }
+    let t = o.trim()
+    for a in w.origins { if a == t { return true } }
+    false
+}
+
+/// ADR 0004's rule for a request that carries a cookie: a write needs an `Origin` this server is
+/// reached at; and anything a browser says came from another site (`Sec-Fetch-Site` same-site or
+/// cross-site) is refused unless its `Origin` is allowed, or it is a top-level `GET` navigation.
+pub fn cookie_request_ok(req: http.Request, method: str, w: Web) -> bool {
+    let allowed = origin_allowed(req, w)
+    let safe = method == "GET" || method == "HEAD"
+    if !safe && !allowed { return false }
+    let site = (req.header("Sec-Fetch-Site") ?? "").trim().lower()
+    if (site == "same-site" || site == "cross-site") && !allowed {
+        let navigation = method == "GET" && (req.header("Sec-Fetch-Mode") ?? "").trim().eq_ignore_ascii_case("navigate") && (req.header("Sec-Fetch-Dest") ?? "").trim().eq_ignore_ascii_case("document")
+        if !navigation { return false }
+    }
+    true
+}
+
+/// A write that needs no cookie (a sign-in, a reset, accepting an invitation) from a page of
+/// another site is refused too: a site must not sign a visitor in as someone else.
+pub fn cross_site_write(req: http.Request, w: Web) -> bool {
+    if origin_allowed(req, w) { return false }
+    if req.header("Origin") is .Some(_) { return true }
+    let site = (req.header("Sec-Fetch-Site") ?? "").trim().lower()
+    site == "same-site" || site == "cross-site"
+}
+
+/// Who a request is.
+@derive(Eq, Show)
+pub enum Caller {
+    Person(access.Actor)
+    Nobody
+    /// A cookie-bearing request from another site: refused before anything is read.
+    CrossSite
+}
+
+/// Who the request is: its access key, else its browser sign-in. A request that carries our
+/// sign-in cookie from another site is refused, even beside a key.
+pub fn caller_of(req: http.Request, method: str) -> Caller needs { sql.Db, Hub } fails { sql.Error } {
+    let w = Hub.web()
+    let token = cookie(req, session_cookie_name(w.secure))
+    if token is .Some(_) && !cookie_request_ok(req, method, w) { return Caller.CrossSite }
+    if req.header("Authorization") is .Some(h) {
+        let .Some(key) = api.bearer_key(h) else { return Caller.Nobody }
+        return match store.actor_for_key(key_hash(key))? {
+            .Some(a) => Caller.Person(a),
+            .None => Caller.Nobody,
+        }
+    }
+    let .Some(t) = token else { return Caller.Nobody }
+    if !is_token(t) { return Caller.Nobody }
+    match store.actor_for_web(token_hash(t))? {
+        .Some(a) => {
+            let cred = a.credential.clone()
+            if cred.starts_with("web:") { store.touch_web_session(cred[4..].clone())? }
+            Caller.Person(a)
+        },
+        .None => Caller.Nobody,
+    }
+}
+
+/// The id of a browser sign-in's credential (`web:<id>`), or "".
+pub fn web_id(a: access.Actor) -> str {
+    if a.credential.starts_with("web:") { a.credential[4..].clone() } else { "" }
+}
+
+/// `s` with ASCII letters lowercased; other bytes as they are.
+pub fn str.lower(s: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        out.push(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    std.text.from_utf8(out) ?? s.clone()
+}
+
+/// `s` with ASCII letters uppercased; other bytes as they are.
+pub fn str.upper(s: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        out.push(if b >= 'a' && b <= 'z' { b - 32 } else { b })
+    }
+    std.text.from_utf8(out) ?? s.clone()
+}
+
+/// `r` with a `Set-Cookie` line for each of `cookies`: `with_header` would keep only the last.
+pub fn with_cookies(move r: http.Response, cookies: Vec<str>) -> http.Response {
+    let h = http.HeaderBuf.new()
+    for c in cookies { let _ = h.push("Set-Cookie", c) }
+    r.with_headers(move h)
+}

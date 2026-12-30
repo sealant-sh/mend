@@ -17,12 +17,22 @@ priv fn session_select() -> str {
 }
 
 /// Starts a session of `g`'s person in project `project_id`, which `g` is for (`CreateSession`).
-/// `None` when the grant no longer stands.
+/// `None` when the grant no longer stands, or the organization has as many open sessions as the
+/// operator allows (`session_room` says which).
 pub fn create_session(g: access.Grant, project_id: str, title: str) -> Option<SessionRow> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.CreateSession || g.subject() != project_id { return .None }
     let owner = g.person()
     sql.tx({ mut tx =>
+        // The operator's limit for the organization, counted under its row's lock, so two sessions
+        // started at once never both take the last place. The organization's row comes before a
+        // member's, as in every writer of both.
+        let org = g.org()
+        let limit = tx.scalar_opt<i64>(sql"SELECT coalesce(max_open_sessions, -1)::bigint FROM organizations WHERE id = $org::uuid FOR UPDATE")? ?? -1
         if !hold(tx, g)? { return .None }
+        if limit >= 0 {
+            let open = tx.scalar<i64>(sql"SELECT count(*)::bigint FROM sessions s JOIN projects q ON q.id = s.project_id WHERE q.organization_id = $org::uuid AND s.deleted_at IS NULL AND (s.save_state <> 'saved' OR EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled'))")?
+            if open >= limit { return .None }
+        }
         let made = tx.scalar_opt<str>(sql"INSERT INTO sessions (project_id, owner_id, title) SELECT p.id, $owner::uuid, $title FROM projects p WHERE p.id = $project_id::uuid RETURNING id::text")?
         let .Some(id) = made else { return .None }
         let select = session_select()

@@ -159,7 +159,7 @@ priv fn is_change_route(id: u32) -> bool {
 
 priv fn answer_change_route(meta: http.RequestMeta, req: http.Request, keep: Option<Keeping>) -> http.Outcome needs { sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
     let .Some(route) = api.Route.from_id(meta.route_id) else { return not_found() }
-    let .Some(actor) = actor_of(req)? else { return unauthorized() }
+    let actor = match move person_of(req, route.method())? { .Ok(a) => a, .Err(r) => return r }
     let id = req.param(0) ?? ""
     if !api.is_uuid(id) { return not_found() }
     let .Some(act) = route_action(route) else { return not_found() }
@@ -171,7 +171,7 @@ priv fn answer_change_route(meta: http.RequestMeta, req: http.Request, keep: Opt
 }
 
 /// The body as `T`, or the reply that refuses it.
-priv fn read_body<T: std.Json>(req: http.Request) -> Result<T, http.Outcome> {
+pub fn read_body<T: std.Json>(req: http.Request) -> Result<T, http.Outcome> {
     let bytes = req.body_bytes()
     if bytes.len() > api.MAX_BODY_BYTES { return .Err(error_reply(413, "too_large", "the body is larger than ${api.MAX_BODY_BYTES} bytes")) }
     let text = std.text.from_utf8_slice(bytes) catch { _ => return .Err(error_reply(400, "invalid", "the body is not UTF-8")) }
@@ -203,10 +203,11 @@ pub fn turn_of(move r: store.TurnRow) -> api.Turn {
 
 /// Answers one authenticated API request. Someone else's session answers exactly like a missing
 /// one, and nothing from the request is indexed or added without a check.
-priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
+priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let .Some(route) = api.Route.from_id(meta.route_id) else { return not_found() }
     if route_access(route) == RouteAccess.Open { return json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }) }
-    let .Some(actor) = actor_of(req)? else { return unauthorized() }
+    if is_people_route(route) { return answer_people(route, meta, req)? }
+    let actor = match move person_of(req, route.method())? { .Ok(a) => a, .Err(r) => return r }
     // A route's id: anything that is not a UUID cannot name a thing.
     let id = req.param(0) ?? ""
     let .Some(act) = route_action(route) else { return not_found() }
@@ -417,12 +418,14 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             .Pull { head: stream_head() ?? http.ResponseHead.new(200), flight: http.FlightId.new(flight) }
         },
         .Diff | .Checkpoints | .Land | .Landings => not_found(),
+        // Answered by `answer_people` above; `route_access` names what each asks.
+        _ => not_found(),
     }
 }
 
 /// `POST /sessions/{id}/recover`: how the owner goes on after a lost pack.
 priv fn answer_recover(req: http.Request, keep: Option<Keeping>) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
-    let .Some(actor) = actor_of(req)? else { return unauthorized() }
+    let actor = match move person_of(req, "POST")? { .Ok(a) => a, .Err(r) => return r }
     let id = req.param(0) ?? ""
     if !api.is_uuid(id) { return not_found() }
     let g = match move gate(actor, access.Action.Recover, id)? {

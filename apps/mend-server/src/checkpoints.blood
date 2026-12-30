@@ -414,7 +414,7 @@ pub fn run_checkpointer(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping
     }
 }
 
-priv fn query_param(req: http.Request, name: str) -> str {
+pub fn query_param(req: http.Request, name: str) -> str {
     let q = std.text.from_utf8_lossy(req.query())
     for part in q.split("&") {
         let kv = part.split("=")

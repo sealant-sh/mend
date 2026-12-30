@@ -1,0 +1,220 @@
+namespace mend.server
+
+// A machine's `mend login`, approved in the browser. The machine makes its key and keeps it,
+// sending only its SHA-256, a secret it asks after the approval with, and its name. It shows a
+// code and opens `/approve?code=…`, the one page this server serves: plain HTML, no script. The
+// person signs in there if they have to, reads which machine asks and what approving gives it,
+// and approves or denies. Approving makes the machine's key theirs, in the organization their
+// sign-in acts in. Nothing secret ever crosses the page: the key never leaves the machine.
+
+/// The letters of a code: no vowels, and nothing that reads as another (0 and O, 1 and I).
+pub const CODE_LETTERS: str = "BCDFGHJKLMNPQRSTVWXZ23456789"
+
+/// A new code, `XXXX-XXXX`.
+pub fn new_code() -> Option<str> needs { ossl.Sys } {
+    let b = (try ossl.random(8)).ok() ?? return .None
+    let out: str = ""
+    for i in 0u64..8 {
+        if i == 4 { out.push("-") }
+        let at = (b[i].to_u64() % CODE_LETTERS.len())
+        let c: str = CODE_LETTERS[at..at + 1].clone()
+        out.push(c)
+    }
+    .Some(out)
+}
+
+/// Whether `s` is a code's shape.
+pub fn is_code(s: str) -> bool {
+    if s.len() != 9 || s.byte(4) != '-' { return false }
+    for i in 0u64..9 {
+        if i == 4 { continue }
+        let b = s.byte(i)
+        if !((b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) { return false }
+    }
+    true
+}
+
+priv fn unhex32(s: str) -> Option<Vec<u8>> {
+    if !api.is_hex32(s) { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < 64 {
+        let hi = s.byte(i)
+        let lo = s.byte(i + 1)
+        let h = if hi <= '9' { hi - '0' } else { hi - 'a' + 10 }
+        let l = if lo <= '9' { lo - '0' } else { lo - 'a' + 10 }
+        out.push(h * 16 + l)
+        i += 2
+    }
+    .Some(out)
+}
+
+/// `POST /auth/approvals`: a machine asks to be approved.
+pub fn start_approval_route(req: http.Request) -> http.Outcome needs { sql.Db, Hub, ossl.Sys } fails { sql.Error } {
+    let d = match move read_body<api.ApprovalDraft>(req) { .Ok(d) => d, .Err(r) => return r }
+    let machine = d.machine.trim()
+    if machine.is_empty() || machine.len() > 200 { return error_reply(400, "invalid", "name the machine") }
+    let .Some(key) = unhex32(d.key_sha256) else { return error_reply(400, "invalid", "key_sha256 is the hex of the key's SHA-256") }
+    if !is_token(d.poll) { return error_reply(400, "invalid", "poll is the hex of 32 random bytes") }
+    for _ in 0u64..5 {
+        let .Some(code) = new_code() else { return error_reply(503, "unavailable", "no randomness") }
+        if store.start_approval(code, token_hash(d.poll), key, machine)? is .Some(id) {
+            return json_reply(201, api.ApprovalStarted { id, code: code.clone(), url: "${link_base()}/approve?code=$code", expires_in_secs: (store.APPROVAL_MINUTES * 60).to_u64() })
+        }
+        if store.approval_by_code(code)? is .None { break }
+    }
+    error_reply(503, "busy", "too many machines are waiting to be approved; try again in a few minutes")
+}
+
+/// `text` safe inside HTML, as text or in a quoted attribute.
+pub fn esc(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        if c == '&' { out.push("&amp;") } else if c == '<' { out.push("&lt;") } else if c == '>' { out.push("&gt;") } else if c == '"' { out.push("&quot;") } else if c == '\'' { out.push("&#39;") } else { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+/// The fields of a form posted as `application/x-www-form-urlencoded`. A field that does not
+/// decode is left out, never read as empty.
+pub fn form_fields(body: [u8]) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let text = std.text.from_utf8_slice(body) ?? return out
+    for pair in text.split("&") {
+        let kv = pair.split("=")
+        if kv.len() != 2 { continue }
+        let .Some(k) = url_decode(kv[0]) else { continue }
+        let .Some(v) = url_decode(kv[1]) else { continue }
+        if !out.contains(k) { out.insert(k, v) }
+    }
+    out
+}
+
+priv fn url_decode(s: str) -> Option<str> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '+' {
+            out.push(' ')
+            i += 1
+        } else if b == '%' {
+            if i + 2 >= s.len() { return .None }
+            let hi = hex_val(s.byte(i + 1)) ?? return .None
+            let lo = hex_val(s.byte(i + 2)) ?? return .None
+            out.push(hi * 16 + lo)
+            i += 3
+        } else {
+            out.push(b)
+            i += 1
+        }
+    }
+    (try std.text.from_utf8(out)).ok()
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') } else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) } else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) } else { .None }
+}
+
+/// A whole page: no script, nothing loaded from elsewhere, never framed or cached.
+pub fn page(status: u16, title: str, body: str) -> http.Outcome {
+    let html = """
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>${esc(title)} · Mend</title>
+        <style>body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem;color:#1b1b1b;background:#fafaf7}
+        h1{font-size:1.4rem}.code{font:600 1.6rem ui-monospace,monospace;letter-spacing:.1em}.warn{border-left:3px solid #b45309;padding-left:.8rem}
+        label{display:block;margin:.8rem 0 .2rem}input,select{font:inherit;padding:.4rem;width:100%;box-sizing:border-box}
+        button{font:inherit;padding:.5rem 1rem;margin:1rem .5rem 0 0}.err{color:#b91c1c}
+        @media (prefers-color-scheme: dark){body{color:#eee;background:#161616}}</style></head>
+        <body>${body}</body></html>
+        """
+    let r = http.Response.text(status, html).with_content_type("text/html; charset=utf-8")
+    let r2 = r.with_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+    let r3 = r2.with_header("X-Frame-Options", "DENY").with_header("Referrer-Policy", "no-referrer").with_header("Cache-Control", "no-store").with_header("X-Content-Type-Options", "nosniff")
+    .Reply(r3)
+}
+
+priv fn sign_in_form(code: str, error: str) -> str {
+    let e = if error.is_empty() { "" } else { "<p class=\"err\">${esc(error)}</p>" }
+    """
+        <h1>Sign in to approve a machine</h1>
+        <p>A machine asked to sign in to Mend as you. Sign in first, then you will see which machine it is.</p>
+        $e
+        <form method="post" action="/approve">
+        <input type="hidden" name="do" value="sign-in"><input type="hidden" name="code" value="${esc(code)}">
+        <label for="login">Login</label><input id="login" name="login" autocomplete="username" required>
+        <label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button type="submit">Sign in</button>
+        </form>
+        """
+}
+
+priv fn decide_form(a: access.Actor, ap: store.ApprovalRow, code: str, org_name: str, error: str) -> str {
+    let e = if error.is_empty() { "" } else { "<p class=\"err\">${esc(error)}</p>" }
+    let what = if ap.kind == "machine" {
+        "<p class=\"warn\">This machine asks to run workspaces. Whoever has it can read the code and the logins of everything that runs on it.</p>"
+    } else {
+        "<p class=\"warn\">Approving gives <b>${esc(ap.machine)}</b> an access key that acts as you in <b>${esc(org_name)}</b>: it reads and steers what you can, until it expires or you revoke it. Approve only if you ran <code>mend login</code> just now and it shows this code.</p>"
+    }
+    let _ = a
+    """
+        <h1>Approve ${esc(ap.machine)}?</h1>
+        <p class="code">${esc(code)}</p>
+        $what
+        $e
+        <form method="post" action="/approve">
+        <input type="hidden" name="code" value="${esc(code)}">
+        <label for="days">The key lasts</label>
+        <select id="days" name="days"><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">a year</option><option value="0">until revoked</option></select>
+        <button type="submit" name="do" value="approve">Approve</button><button type="submit" name="do" value="deny">Deny</button>
+        </form>
+        """
+}
+
+priv fn gone_page(why: str) -> http.Outcome {
+    page(404, "Nothing to approve", "<h1>Nothing to approve</h1><p>${esc(why)}</p><p>Run <code>mend login</code> again for a new code.</p>")
+}
+
+/// `GET /approve` and its forms.
+pub fn answer_approve_page(route: api.Route, req: http.Request) -> http.Outcome needs { sql.Db, Hub, ossl.Sys } fails { sql.Error } {
+    let w = Hub.web()
+    let fields = if route == api.Route.ApproveForm { form_fields(req.body_bytes()) } else { Map.new() }
+    let code = if route == api.Route.ApproveForm { (fields.lookup("code") ?? "").trim().upper() } else { query_param(req, "code").trim().upper() }
+    if !is_code(code) { return gone_page("That is not a code this server made.") }
+    let .Some(ap) = store.approval_by_code(code)? else { return gone_page("No machine is waiting with this code.") }
+    if ap.state != "waiting" { return gone_page(if ap.state == "expired" { "This code expired." } else { "This code was already ${ap.state}." }) }
+    if ap.kind != "login" { return gone_page("This code is for pairing a machine, which this server does not do yet.") }
+    // A form from another site is refused before anything is read or changed.
+    if route == api.Route.ApproveForm && !origin_allowed(req, w) { return page(403, "Refused", "<h1>Refused</h1><p>That form came from another site.</p>") }
+    let action = fields.lookup("do") ?? ""
+    if route == api.Route.ApproveForm && action == "sign-in" {
+        let login = fields.lookup("login") ?? ""
+        let password = fields.lookup("password") ?? ""
+        return match move sign_in(req, login, password, "")? {
+            .Ok((_, cookies)) => {
+                .Reply(with_cookies(http.Response.text(303, "").with_header("Location", "/approve?code=$code").with_header("Cache-Control", "no-store"), cookies))
+            },
+            .Err(_) => page(401, "Sign in", sign_in_form(code, "Wrong login or password, or too many tries: wait a little and try again.")),
+        }
+    }
+    let a = match caller_of(req, route.method())? {
+        .Person(a) => a,
+        .Nobody => return page(200, "Sign in", sign_in_form(code, "")),
+        .CrossSite => return page(403, "Refused", "<h1>Refused</h1><p>That request came from another site.</p>"),
+    }
+    let org_name = store.org_name(a.org)?
+    if route == api.Route.ApprovePage || (action != "approve" && action != "deny") {
+        return page(200, "Approve a machine", decide_form(a, ap, code, org_name, ""))
+    }
+    let g = match move gate(a, access.Action.ApproveMachine, "")? {
+        .Ok(g) => g,
+        .Err(_) => return page(403, "Refused", "<h1>Refused</h1><p>Sign in with your password to approve a machine: an access key cannot.</p>"),
+    }
+    let days = std.num.parse_u64(fields.lookup("days") ?? "90") ?? 90
+    if days > store.KEY_MAX_DAYS.to_u64() { return page(400, "Approve a machine", decide_form(a, ap, code, org_name, "Choose how long the key lasts.")) }
+    match store.decide_approval(g, code, action == "approve", ap.machine, days.to_i64())? {
+        .Some(state) => page(200, "Done", if state == "approved" { "<h1>Approved</h1><p><b>${esc(ap.machine)}</b> is signed in to <b>${esc(org_name)}</b> as you. You can close this page.</p>" } else { "<h1>Denied</h1><p>${esc(ap.machine)} was not signed in.</p>" }),
+        .None => gone_page("This code is no longer waiting."),
+    }
+}

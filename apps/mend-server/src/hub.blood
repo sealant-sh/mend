@@ -53,11 +53,25 @@ priv struct HubState {
     deriving: Set<str> = Set.new()
     /// Diffs being made now.
     diffs: u64 = 0
+    /// Password hashes being worked out now.
+    hashes: u64 = 0
+    /// How the browser reaches this server, for cookies and the origin check.
+    web: Web = Web {}
     /// For tests: what the disk store does to its next puts (`MEND_SERVER_TEST_STORE_FAULTS`),
     /// and to its next reads (`get:` faults).
     faults: Vec<str>
     get_faults: Vec<str>
     delete_faults: Vec<str>
+}
+
+/// How browsers reach this server: the origins a cookie-bearing request may come from (the first is
+/// the one links are made with), whether it is https, and the secret device cookies are signed
+/// with.
+@derive(Eq, Show)
+pub struct Web {
+    pub origins: Vec<str> = []
+    pub secure: bool = false
+    pub device_secret: Vec<u8> = []
 }
 
 /// The most upgraded node channels waiting for the engine. More are refused and closed.
@@ -152,6 +166,11 @@ pub shareable service Hub {
     /// A diff may be made: fewer than `slots` are. Pair with `diff_end`.
     fn diff_begin(slots: u64) -> bool
     fn diff_end()
+    /// A password hash may start: fewer than `slots` run. Give it back with `hash_end`.
+    fn hash_begin(slots: u64) -> bool
+    fn hash_end()
+    fn set_web(w: Web)
+    fn web() -> Web
     /// For tests: the faults the disk store plays, one put each, in order.
     fn set_faults(list: Vec<str>)
     /// The fault for the next put, or "".
@@ -382,6 +401,22 @@ pub layer mend.server.Hub.Memory: Hub {
             true
         })
     }
+
+    fn hash_begin(slots: u64) -> bool {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.hashes >= slots { return false }
+            s.hashes += 1
+            true
+        })
+    }
+
+    fn hash_end() {
+        std.sync.Shared.with_mutex(st, { mut s => if s.hashes > 0 { s.hashes -= 1 } })
+    }
+
+    fn set_web(w: Web) { std.sync.Shared.with_mutex(st, { mut s => s.web = w.clone() }) }
+
+    fn web() -> Web { std.sync.Shared.with_mutex(st, { mut s => s.web.clone() }) }
 
     fn diff_end() {
         std.sync.Shared.with_mutex(st, { mut s => if s.diffs > 0 { s.diffs -= 1 } })

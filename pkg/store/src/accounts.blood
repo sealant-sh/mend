@@ -1,0 +1,188 @@
+namespace store
+
+// Accounts: a login and a password hash, browser sign-ins, the counts that slow repeated failed
+// sign-ins, the server's own secrets, and the audit log every change of access writes to. The
+// hashing itself is the server's (OpenSSL's scrypt): only its PHC string is kept here.
+
+/// How long a browser's sign-in lasts without being used, and at most.
+pub const WEB_IDLE_SECS: i64 = 7 * 86_400
+pub const WEB_MAX_SECS: i64 = 30 * 86_400
+
+/// Writes one audit row in `tx`. `org` is "" for what is the operator's alone; `detail` holds
+/// names and ids, never a secret.
+pub fn audit(tx: sql.Tx, org: str, actor: str, action: str, subject: str, detail: sql.Query) needs { sql.Db } fails { sql.Error } {
+    let o: Option<str> = if org.is_empty() { .None } else { .Some(org.clone()) }
+    let who: Option<str> = if actor.is_empty() { .None } else { .Some(actor.clone()) }
+    let _ = tx.exec(sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) VALUES ($o::uuid, $who::uuid, $action, $subject, ${detail})")?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct AccountRow {
+    pub id: str
+    pub name: str
+    pub login: str
+    pub password_hash: str
+    pub operator: bool
+}
+
+/// The live account that signs in as `login` (already lowercase), with its hash.
+pub fn account_for_login(login: str) -> Option<AccountRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id::text AS id, name, coalesce(login, '') AS login, coalesce(password_hash, '') AS password_hash, operator FROM people WHERE login = $login AND disabled_at IS NULL".query_opt<AccountRow>()?
+}
+
+pub fn account_of(person: str) -> Option<AccountRow> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(person) { return .None }
+    sql"SELECT id::text AS id, name, coalesce(login, '') AS login, coalesce(password_hash, '') AS password_hash, operator FROM people WHERE id = $person::uuid AND disabled_at IS NULL".query_opt<AccountRow>()?
+}
+
+/// Whether `login` is a login's shape: lowercase letters, digits, `.`, `_` and `-`, 1 to 64, not
+/// starting with punctuation. The table checks the same.
+pub fn login_ok(login: str) -> bool {
+    if login.is_empty() || login.len() > 64 { return false }
+    for i in 0u64..login.len() {
+        let b = login.byte(i)
+        let alnum = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+        if i == 0 && !alnum { return false }
+        if !alnum && b != '.' && b != '_' && b != '-' { return false }
+    }
+    true
+}
+
+/// A sign-in that ended, for its streams.
+@derive(sql.Row, Eq, Show)
+pub struct EndedSignIn { pub id: str }
+
+/// Sets `person`'s password hash, and ends every browser sign-in of theirs but `keep` (a
+/// `web_sessions` id, or ""): the ones ended, so their streams end too. Audited in each of their
+/// organizations, with nothing of the password.
+pub fn set_password(person: str, hash: str, keep: str, by: str, why: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = $person::uuid FOR UPDATE")? else { return [] }
+        let _ = tx.exec(sql"UPDATE people SET password_hash = $hash, password_changed_at = now() WHERE id = $person::uuid")?
+        let k: Option<str> = if is_uuid_text(keep) { .Some(keep.clone()) } else { .None }
+        let ended = tx.query_as<EndedSignIn>(sql"UPDATE web_sessions SET ended_at = now(), ended_why = 'password' WHERE person_id = $person::uuid AND ended_at IS NULL AND ($k::uuid IS NULL OR id <> $k::uuid) RETURNING id::text AS id")?
+        let orgs = tx.query_as<IdRow>(sql"SELECT organization_id::text AS id FROM memberships WHERE person_id = $person::uuid")?
+        for o in orgs { audit(tx, o.id, by, "account.password_changed", person, sql"jsonb_build_object('why', $why::text, 'sign_ins_ended', ${ended.len().to_i64()}::bigint)")? }
+        let out: Vec<str> = []
+        for e in ended { out.push("web:${e.id}") }
+        out
+    })?
+}
+
+/// Rehashes `person`'s password with newer settings after a sign-in, if it is still `old`: a
+/// password changed meanwhile is never put back. Ends nothing.
+pub fn rehash_password(person: str, old: str, hash: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE people SET password_hash = $hash WHERE id = $person::uuid AND password_hash = $old".exec()?
+}
+
+/// Sets `person`'s login, when it is free. `false` when another account has it.
+pub fn set_login(person: str, login: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if !login_ok(login) { return false }
+    let taken = sql"SELECT EXISTS (SELECT 1 FROM people WHERE login = $login AND id <> $person::uuid)".scalar<bool>()?
+    if taken { return false }
+    let n = sql"UPDATE people SET login = $login WHERE id = $person::uuid AND NOT EXISTS (SELECT 1 FROM people WHERE login = $login AND id <> $person::uuid)".exec() catch {
+        sql.Error.UniqueViolation => return false,
+        e => fail e,
+    }
+    n == 1
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct WebSignIn {
+    pub id: str
+    pub org: str
+}
+
+/// Starts a browser sign-in for `person`, keeping only `token_sha256`. It acts in `org` when they
+/// are a member of it, else where their last sign-in acted, else in the organization they joined
+/// first. `None` when they are a member of none.
+pub fn start_web_session(person: str, org: str, token_sha256: Vec<u8>) -> Option<WebSignIn> needs { sql.Db } fails { sql.Error } {
+    let wanted: Option<str> = if is_uuid_text(org) { .Some(org.clone()) } else { .None }
+    let chosen = sql"SELECT m.organization_id::text AS id FROM memberships m WHERE m.person_id = $person::uuid ORDER BY (m.organization_id = $wanted::uuid) DESC NULLS LAST, (SELECT max(w.created_at) FROM web_sessions w WHERE w.person_id = m.person_id AND w.organization_id = m.organization_id) DESC NULLS LAST, m.created_at, m.organization_id LIMIT 1".query_opt<IdRow>()?
+    let .Some(o) = chosen else { return .None }
+    if wanted is .Some(w) && w != o.id { return .None }
+    let oid = o.id.clone()
+    let idle = WEB_IDLE_SECS
+    let id = sql"INSERT INTO web_sessions (person_id, organization_id, token_sha256, expires_at) VALUES ($person::uuid, $oid::uuid, $token_sha256, now() + make_interval(secs => $idle)) RETURNING id::text".scalar<str>()?
+    .Some(WebSignIn { id, org: oid })
+}
+
+/// Ends browser sign-in `id` of `person`. Returns whether it was live.
+pub fn end_web_session(id: str, person: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) || !is_uuid_text(person) { return false }
+    let n = sql"UPDATE web_sessions SET ended_at = now(), ended_why = $why WHERE id = $id::uuid AND person_id = $person::uuid AND ended_at IS NULL".exec()?
+    n == 1
+}
+
+/// A sign-in that is used goes on: its idle end moves on, at most once a minute and never past its
+/// longest life.
+pub fn touch_web_session(id: str) needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return }
+    let idle = WEB_IDLE_SECS
+    let most = WEB_MAX_SECS
+    let _ = sql"UPDATE web_sessions SET seen_at = now(), expires_at = least(now() + make_interval(secs => $idle), created_at + make_interval(secs => $most)) WHERE id = $id::uuid AND ended_at IS NULL AND seen_at < now() - interval '1 minute'".exec()?
+}
+
+/// Moves browser sign-in `id` of `person` to `org`, of which they are a member. Returns whether
+/// it moved.
+pub fn switch_web_session(id: str, person: str, org: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) || !is_uuid_text(org) { return false }
+    let n = sql"UPDATE web_sessions SET organization_id = $org::uuid WHERE id = $id::uuid AND person_id = $person::uuid AND ended_at IS NULL AND EXISTS (SELECT 1 FROM memberships m WHERE m.person_id = $person::uuid AND m.organization_id = $org::uuid)".exec()?
+    n == 1
+}
+
+// Failed sign-ins.
+
+/// The first failures that cost nothing, and the longest wait after more.
+pub const FREE_FAILURES: i64 = 5
+pub const MAX_WAIT_SECS: i64 = 900
+/// A count with no failure for this long starts again.
+pub const FAILURE_WINDOW_SECS: i64 = 86_400
+
+/// How many seconds a sign-in counted under `key` must wait before it is tried: 0 when it may be
+/// tried now. Asking spends nothing.
+pub fn sign_in_wait(key: Vec<u8>) -> i64 needs { sql.Db } fails { sql.Error } {
+    let w = sql"SELECT greatest(0, ceil(extract(epoch FROM next_at - now())))::bigint FROM sign_in_failures WHERE key = $key AND first_at > now() - make_interval(secs => ${FAILURE_WINDOW_SECS})".scalar_opt<i64>()?
+    w ?? 0
+}
+
+/// Counts a failed sign-in under `key`: past the free ones, each waits twice as long as the last,
+/// up to `MAX_WAIT_SECS`.
+pub fn sign_in_failed(key: Vec<u8>) needs { sql.Db } fails { sql.Error } {
+    let free = FREE_FAILURES
+    let most = MAX_WAIT_SECS
+    let window = FAILURE_WINDOW_SECS
+    let _ = sql"INSERT INTO sign_in_failures AS f (key, failures, first_at, next_at) VALUES ($key, 1, now(), now()) ON CONFLICT (key) DO UPDATE SET failures = CASE WHEN f.first_at < now() - make_interval(secs => $window) THEN 1 ELSE f.failures + 1 END, first_at = CASE WHEN f.first_at < now() - make_interval(secs => $window) THEN now() ELSE f.first_at END, next_at = CASE WHEN f.first_at < now() - make_interval(secs => $window) OR f.failures + 1 <= $free THEN now() ELSE now() + make_interval(secs => least($most, power(2, least(20, f.failures + 1 - $free))::bigint)) END".exec()?
+}
+
+/// A sign-in under `key` succeeded: its count starts again.
+pub fn sign_in_succeeded(key: Vec<u8>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM sign_in_failures WHERE key = $key".exec()?
+}
+
+/// Forgets counts no failure has touched for a day, so strangers' guesses at logins that do not
+/// exist do not pile up. Returns how many.
+pub fn sweep_sign_in_failures() -> u64 needs { sql.Db } fails { sql.Error } {
+    let window = FAILURE_WINDOW_SECS
+    sql"DELETE FROM sign_in_failures WHERE first_at < now() - make_interval(secs => $window) AND next_at < now()".exec()?.to_u64()
+}
+
+/// The server's secret `name`, made the first time it is asked for from `fresh`. Two servers
+/// asking at once get the same one.
+pub fn server_secret(name: str, fresh: Vec<u8>) -> Vec<u8> needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO server_secrets (name, value) VALUES ($name, $fresh) ON CONFLICT (name) DO NOTHING".exec()?
+    sql"SELECT value FROM server_secrets WHERE name = $name".scalar<Vec<u8>>()?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct MembershipRow {
+    pub org: str
+    pub name: str
+    pub role: str
+}
+
+/// The organizations `person` belongs to, oldest membership first.
+pub fn memberships_of(person: str) -> Vec<MembershipRow> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(person) { return [] }
+    sql"SELECT m.organization_id::text AS org, o.name, m.role FROM memberships m JOIN organizations o ON o.id = m.organization_id WHERE m.person_id = $person::uuid ORDER BY m.created_at, m.organization_id".query_as<MembershipRow>()?
+}

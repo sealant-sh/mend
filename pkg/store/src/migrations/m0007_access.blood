@@ -104,6 +104,9 @@ CREATE TABLE approvals (
     poll_sha256 bytea NOT NULL CHECK (length(poll_sha256) = 32),
     key_sha256 bytea NOT NULL UNIQUE CHECK (length(key_sha256) = 32),
     machine text NOT NULL CHECK (length(machine) BETWEEN 1 AND 200),
+    -- `login`: a key for `mend login`. `machine`: pairing a machine that runs workspaces, which
+    -- 4.1b's migration fills in; whoever has that machine reads what runs there.
+    kind text NOT NULL DEFAULT 'login' CHECK (kind IN ('login', 'machine')),
     state text NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'approved', 'denied')),
     person_id uuid REFERENCES people (id),
     organization_id uuid REFERENCES organizations (id),
@@ -145,6 +148,14 @@ END $$;
 ALTER TABLE projects ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE access_keys ALTER COLUMN organization_id SET NOT NULL;
 CREATE INDEX projects_org ON projects (organization_id, created_at);
+
+-- The server's own secrets: `device` signs the cookie a browser keeps once it signed in as a login,
+-- so its sign-ins are counted apart from strangers'. Made once, the first time it is needed.
+CREATE TABLE server_secrets (
+    name text PRIMARY KEY CHECK (length(name) BETWEEN 1 AND 64),
+    value bytea NOT NULL CHECK (length(value) = 32),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
 
 -- Every change of access, for the organization's owners to read. `organization_id` is NULL for
 -- what is the operator's alone. `detail` holds names and ids, never a password, a cookie, a key or

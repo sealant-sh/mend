@@ -39,16 +39,86 @@ pub enum Route {
     Land
     /// The session's landings, newest first.
     Landings
+    /// Sign in with a login and a password: a browser sign-in in a cookie.
+    SignIn
+    /// End this browser's sign-in.
+    SignOut
+    /// Who the request is, in which organization, and which others they belong to.
+    Me
+    /// Move this browser's sign-in to another organization one belongs to.
+    SwitchOrg
+    /// Change one's password: every other sign-in ends.
+    ChangePassword
+    /// Set a password with a one-time reset link: every sign-in ends.
+    UseReset
+    /// What an invitation's link is for, before accepting it.
+    LookInvitation
+    /// Accept an invitation: as a new account, or as the one signed in.
+    AcceptInvitation
+    /// The organization, its members and their roles.
+    GetOrg
+    /// An owner invites someone: a link, shown once.
+    CreateInvitation
+    /// The organization's invitations.
+    ListInvitations
+    /// An owner revokes an open invitation.
+    RevokeInvitation
+    /// An owner makes a member an owner, or an owner a member.
+    ChangeRole
+    /// An owner removes a member: their sessions are saved and stopped.
+    RemoveMember
+    /// Leave the organization.
+    Leave
+    /// An owner's one-time password reset link for a member.
+    ResetLink
+    /// The organization's audit log, for its owners.
+    Audit
+    /// For owners: private projects and sessions of people who left, and whether those sessions are saved.
+    Departed
+    /// Share a project with the organization, or make it private.
+    ShareProject
+    /// An owner takes over a private project of someone who left.
+    TakeOver
+    /// One's access keys in this organization.
+    ListKeys
+    /// A new access key: shown once.
+    CreateKey
+    /// Revoke one of one's keys.
+    RevokeKey
+    /// A machine asks to be approved for `mend login`: a code to show.
+    StartApproval
+    /// The machine asks after its approval.
+    PollApproval
+    /// The page a person approves a machine on: plain HTML.
+    ApprovePage
+    /// The approval page's forms: sign in, approve, deny.
+    ApproveForm
+    /// The operator lists organizations, with counts and nothing they hold.
+    OperatorOrgs
+    /// The operator makes an organization and its first owner's invitation.
+    OperatorCreateOrg
+    /// The operator sets how many sessions an organization may have open.
+    OperatorLimit
+    /// The operator invites another owner of an organization.
+    OperatorInviteOwner
+    /// The operator lists accounts.
+    OperatorPeople
+    /// The operator's one-time reset link for any account.
+    OperatorReset
+    /// The operator disables an account.
+    OperatorDisable
 }
 
 pub fn Route.all() -> Vec<Route> {
-    [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings]
+    [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings,
+     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable]
 }
 
 /// `GET` or `POST`.
 pub fn Route.method(r: Route) -> str {
     match r {
         .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export | .Discard | .DeleteSession | .Recover | .Land => "POST",
+        .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable => "POST",
         _ => "GET",
     }
 }
@@ -74,6 +144,36 @@ pub fn Route.pattern(r: Route) -> str {
         .Checkpoints => "/sessions/{id}/checkpoints",
         .Land => "/sessions/{id}/land",
         .Landings => "/sessions/{id}/landings",
+        .SignIn => "/auth/sign-in",
+        .SignOut => "/auth/sign-out",
+        .Me => "/auth/me",
+        .SwitchOrg => "/auth/switch",
+        .ChangePassword => "/auth/password",
+        .UseReset => "/auth/reset",
+        .LookInvitation => "/invitations/look",
+        .AcceptInvitation => "/invitations/accept",
+        .GetOrg => "/org",
+        .CreateInvitation | .ListInvitations => "/org/invitations",
+        .RevokeInvitation => "/org/invitations/{id}/revoke",
+        .ChangeRole => "/org/members/{id}/role",
+        .RemoveMember => "/org/members/{id}/remove",
+        .Leave => "/org/leave",
+        .ResetLink => "/org/members/{id}/reset",
+        .Audit => "/org/audit",
+        .Departed => "/org/departed",
+        .ShareProject => "/projects/{id}/share",
+        .TakeOver => "/projects/{id}/take-over",
+        .ListKeys | .CreateKey => "/keys",
+        .RevokeKey => "/keys/{id}/revoke",
+        .StartApproval => "/auth/approvals",
+        .PollApproval => "/auth/approvals/{id}/poll",
+        .ApprovePage | .ApproveForm => "/approve",
+        .OperatorOrgs | .OperatorCreateOrg => "/operator/organizations",
+        .OperatorLimit => "/operator/organizations/{id}/limit",
+        .OperatorInviteOwner => "/operator/organizations/{id}/invite",
+        .OperatorPeople => "/operator/people",
+        .OperatorReset => "/operator/people/{id}/reset",
+        .OperatorDisable => "/operator/people/{id}/disable",
     }
 }
 
@@ -100,6 +200,40 @@ pub fn Route.id(r: Route) -> u32 {
         .Checkpoints => 18,
         .Land => 19,
         .Landings => 20,
+        .SignIn => 21,
+        .SignOut => 22,
+        .Me => 23,
+        .SwitchOrg => 24,
+        .ChangePassword => 25,
+        .UseReset => 26,
+        .LookInvitation => 27,
+        .AcceptInvitation => 28,
+        .GetOrg => 29,
+        .CreateInvitation => 30,
+        .ListInvitations => 31,
+        .RevokeInvitation => 32,
+        .ChangeRole => 33,
+        .RemoveMember => 34,
+        .Leave => 35,
+        .ResetLink => 36,
+        .Audit => 37,
+        .Departed => 38,
+        .ShareProject => 39,
+        .TakeOver => 40,
+        .ListKeys => 41,
+        .CreateKey => 42,
+        .RevokeKey => 43,
+        .StartApproval => 44,
+        .PollApproval => 45,
+        .ApprovePage => 46,
+        .ApproveForm => 47,
+        .OperatorOrgs => 48,
+        .OperatorCreateOrg => 49,
+        .OperatorLimit => 50,
+        .OperatorInviteOwner => 51,
+        .OperatorPeople => 52,
+        .OperatorReset => 53,
+        .OperatorDisable => 54,
     }
 }
 
@@ -110,8 +244,15 @@ pub fn Route.from_id(id: u32) -> Option<Route> {
     .None
 }
 
-/// Whether the route needs `Authorization: Bearer <key>`. Only health does not.
-pub fn Route.needs_key(r: Route) -> bool { r != Route.Health }
+/// Whether the route needs a person: an access key, or a browser's sign-in. Health does not, nor do
+/// the routes whose authority is a secret they carry: a password, an invitation's or a reset's
+/// link, a machine's approval.
+pub fn Route.needs_key(r: Route) -> bool {
+    match r {
+        .Health | .SignIn | .UseReset | .LookInvitation | .AcceptInvitation | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm => false,
+        _ => true,
+    }
+}
 
 /// The route's path for session `id`, for a client.
 pub fn Route.path_for(r: Route, id: str) -> str { r.pattern().replace("{id}", id) }

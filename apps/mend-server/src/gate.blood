@@ -10,6 +10,9 @@ namespace mend.server
 pub enum RouteAccess {
     /// Nobody: it answers anyone, and reads nothing an organization holds.
     Open
+    /// Its authority is a secret it carries, checked before anything else: a password, an
+    /// invitation's or a reset's link, a machine's approval.
+    Secret
     /// A person, asking `access` for this action. `subject` says where the thing's id is.
     Asks { action: access.Action, subject: Subject }
 }
@@ -43,13 +46,18 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         .Recover => .Asks { action: .Recover, subject: .Path },
         .ProjectStore => .Asks { action: .ReadProject, subject: .Path },
         .Land => .Asks { action: .Land, subject: .Path },
+        .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation
+        | .GetOrg | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
+        | .Audit | .Departed | .ShareProject | .TakeOver | .ListKeys | .CreateKey | .RevokeKey
+        | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm
+        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorPeople | .OperatorReset | .OperatorDisable => people_access(r),
     }
 }
 
 /// The action a route asks for, or `None` for an open route.
 pub fn route_action(r: api.Route) -> Option<access.Action> {
     match route_access(r) {
-        .Open => .None,
+        .Open | .Secret => .None,
         .Asks { action, .. } => .Some(action),
     }
 }
@@ -80,11 +88,14 @@ pub fn gate(a: access.Actor, act: access.Action, subject: str) -> Result<access.
     }
 }
 
-/// The person a request is, from its access key, or `None`.
-pub fn actor_of(req: http.Request) -> Option<access.Actor> needs { sql.Db } fails { sql.Error } {
-    let header = req.header("Authorization") ?? return .None
-    let key = api.bearer_key(header) ?? return .None
-    store.actor_for_key(key_hash(key))?
+/// The person a request is, or the reply that refuses it: none (401), or a request from another
+/// site with our sign-in (403).
+pub fn person_of(req: http.Request, method: str) -> Result<access.Actor, http.Outcome> needs { sql.Db, Hub } fails { sql.Error } {
+    match caller_of(req, method)? {
+        .Person(a) => .Ok(a),
+        .Nobody => .Err(unauthorized()),
+        .CrossSite => .Err(forbidden("a request from another site with this server's sign-in is refused")),
+    }
 }
 
-pub fn unauthorized() -> http.Outcome { error_reply(401, "unauthorized", "send Authorization: Bearer <access key>") }
+pub fn unauthorized() -> http.Outcome { error_reply(401, "unauthorized", "send Authorization: Bearer <access key>, or sign in") }
