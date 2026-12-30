@@ -179,8 +179,9 @@ turns, its saves and how much of the store they hold and free (what no other ses
 names), every workspace it has with what discarding each loses (`mend discard`'s words), and that
 branches already landed or exported to the project's repository are the person's and stay. On a
 terminal it asks the person to type `delete`; without one it prints the words and a code, and
-`--confirm CODE` deletes. The code is of the session's record, its saves and its workspaces' rows,
-so an old one deletes nothing. A session with a turn running is not deleted: stop it first.
+`--confirm CODE` deletes. The code is of the session's record and its workspaces' rows, so an
+old one deletes nothing. Its saves are not in it: a workspace that is written to saves every few
+seconds, and what a delete loses is the same. A session with a turn running is not deleted: stop it first.
 
 In one transaction: the session is marked deleted, with who, when and what they were told; its
 queued turns settle; every workspace that is not removed is discarded on the removal ledger, so its
