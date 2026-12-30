@@ -28,6 +28,10 @@ priv enum Who {
     OwnerOfOrphan
     /// The person whose it is.
     Oneself
+    /// A machine's own person, or, for the organization's machine, an owner.
+    MachineHolder
+    /// An owner, or the machine's own person.
+    OwnerOrMachineOwner
     Operator
 }
 
@@ -46,6 +50,9 @@ priv fn table() -> Vec<(Action, Who, Else, bool)> {
         (.ChangeRole, .Owner, .Hidden, false), (.RemoveMember, .OwnerOfOther, .OwnersRefused, true), (.Leave, .Themselves, .OwnersRefused, true), (.ResetLink, .OwnerOfPlainMember, .OwnersRefused, false),
         (.ListKeys, .Oneself, .Hidden, false), (.CreateKey, .Oneself, .Hidden, false), (.RevokeKey, .Oneself, .Hidden, false), (.ChangePassword, .Oneself, .Hidden, false), (.SignOut, .Oneself, .Hidden, false),
         (.SwitchOrg, .Oneself, .Hidden, false), (.ApproveMachine, .Oneself, .Hidden, false),
+        (.ConnectLogin, .Oneself, .Hidden, true), (.ListLogins, .Oneself, .Hidden, true), (.RemoveLogin, .Oneself, .Hidden, true),
+        (.AnswerRequest, .SessionOwner, .Refused, true), (.ListMachines, .Member, .Hidden, true),
+        (.PairMachine, .MachineHolder, .Hidden, false), (.ManageMachine, .MachineHolder, .Refused, true), (.EvictMachine, .OwnerOrMachineOwner, .Refused, true),
         (.OperatorRead, .Operator, .Hidden, false), (.OperatorWrite, .Operator, .Hidden, false),
     ]
 }
@@ -65,14 +72,16 @@ priv struct Case {
     target_owner: bool
     target_operator: bool
     key: bool
+    /// The machine is a person's own, not the organization's.
+    personal: bool
 }
 
 priv fn bit(bits: u64, i: u64) -> bool { (bits >> i) & 1 == 1 }
 
 priv fn cases() -> Vec<Case> {
     let out: Vec<Case> = []
-    for bits in 0u64..4_096 {
-        out.push(Case { same_org: bit(bits, 0), owner: bit(bits, 1), operator: bit(bits, 2), creator: bit(bits, 3), shared: bit(bits, 4), session_owner: bit(bits, 5), creator_member: bit(bits, 6), themselves: bit(bits, 7), elsewhere: bit(bits, 8), target_owner: bit(bits, 9), target_operator: bit(bits, 10), key: bit(bits, 11) })
+    for bits in 0u64..8_192 {
+        out.push(Case { same_org: bit(bits, 0), owner: bit(bits, 1), operator: bit(bits, 2), creator: bit(bits, 3), shared: bit(bits, 4), session_owner: bit(bits, 5), creator_member: bit(bits, 6), themselves: bit(bits, 7), elsewhere: bit(bits, 8), target_owner: bit(bits, 9), target_operator: bit(bits, 10), key: bit(bits, 11), personal: bit(bits, 12) })
     }
     out
 }
@@ -91,6 +100,7 @@ priv fn target_of(c: Case, k: Kind) -> Target {
         .Session => .Session { org, creator, shared: c.shared, owner: if c.session_owner { "me" } else { "bob" } },
         .Member => .Member { org, person: if c.themselves { "me" } else { "bob" }, role: if c.target_owner { Role.Owner } else { Role.Member }, elsewhere: c.elsewhere, operator: c.target_operator },
         .Own => .Own { person: if c.themselves { "me" } else { "bob" } },
+        .Machine => .Machine { org, owner: if !c.personal { "" } else if c.themselves { "me" } else { "bob" } },
         .Server => .Server,
     }
 }
@@ -114,6 +124,8 @@ priv fn expected_person(c: Case, act: Action, who: Who, others: Else) -> Verdict
     // What the person can see of the thing at all.
     let sees = match k {
         .Project => c.shared || c.creator,
+        // Another member's own machine is theirs alone.
+        .Machine => !c.personal || c.themselves || (act == Action.EvictMachine && c.owner),
         .Session => c.shared || c.creator || c.session_owner,
         _ => true,
     }
@@ -127,6 +139,8 @@ priv fn expected_person(c: Case, act: Action, who: Who, others: Else) -> Verdict
         .OwnerOfOther => c.owner && !c.themselves,
         .OwnerOfPlainMember => c.owner && !c.themselves && !c.target_owner && !c.target_operator && !c.elsewhere,
         .OwnerOfOrphan => c.owner && !c.shared && !c.creator && !c.creator_member,
+        .MachineHolder => if c.personal { c.themselves } else { c.owner },
+        .OwnerOrMachineOwner => c.owner || (c.personal && c.themselves),
         .Oneself | .Operator => false,
     }
     if may { return .Allow }
@@ -160,7 +174,7 @@ test "every action follows the table, for every combination of the facts" {
 }
 
 test "an action asked of a target of another kind is hidden, whoever asks" {
-    let kinds: Vec<Kind> = [.Org, .Project, .Session, .Member, .Own, .Server]
+    let kinds: Vec<Kind> = [.Org, .Project, .Session, .Member, .Own, .Machine, .Server]
     for act in Action.all() {
         for k in kinds {
             if k == act.kind() { continue }

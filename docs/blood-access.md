@@ -30,7 +30,7 @@ route's check and its write therefore wins.
 ### The table
 
 `pkg/access/src/access_tests.blood` writes this table a second time as data and checks `decide`
-against it for every combination of the facts (4,096 of them) and every action. A member is
+against it for every combination of the facts (8,192 of them) and every action. A member is
 someone in the same organization; anything in another organization is hidden from everyone.
 
 | Action | Who may | Others in the organization who see it | By key |
@@ -49,6 +49,12 @@ someone in the same organization; anything in another organization is hidden fro
 | Leave | the member themselves | | yes |
 | Issue a password reset link | an owner, for a plain member in no other organization who is not the operator | refused to owners, hidden to members | no |
 | List, make and revoke keys; change the password; sign out; switch organization; approve a machine | the person themselves | | no |
+| Connect, list and remove one's own agent logins | the person themselves | | yes |
+| Answer what a session's agent asked | the session's owner | refused | yes |
+| List machines | any member: the organization's, their own, and for an owner that a member's own exists | | yes |
+| Pair a machine | its person, for their own; an owner, for the organization's | hidden | no |
+| Rename, drain, limit, remove or forget a machine | its person, for their own; an owner, for the organization's | refused for the organization's, hidden for another's own | yes |
+| Remove a machine from the organization | an owner, whosever it is; its own person | refused for the organization's, hidden for another's own | yes |
 | The operator's actions | the operator | hidden | no |
 
 A project is seen by its creator, and by every member when it is shared. Projects are private when

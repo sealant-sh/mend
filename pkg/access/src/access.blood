@@ -46,6 +46,9 @@ pub enum Target {
     Member { org: str, person: str, role: Role, elsewhere: bool, operator: bool = false }
     /// What is the person's own: their keys, their password, their sign-ins. `person` is whose.
     Own { person: str }
+    /// A machine of `org` that runs workspaces: the organization's when `owner` is "", else that
+    /// person's own, which runs only their sessions. For `PairMachine`, the machine to be made.
+    Machine { org: str, owner: str }
     /// The server as a whole: the operator's.
     Server
 }
@@ -98,6 +101,24 @@ pub enum Action {
     SwitchOrg
     /// Approve a machine's `mend login`: a key for it.
     ApproveMachine
+    /// Connect, list and remove one's own agent logins (Codex, Claude). A key may: `mend connect`
+    /// must not ask for a password each time.
+    ConnectLogin
+    ListLogins
+    RemoveLogin
+    /// Answer what a session's agent asked of its person: an approval, a question.
+    AnswerRequest
+    // Machines.
+    /// The organization's machines, and one's own; an owner also sees that a member's own machine
+    /// exists (asked of the organization; what each shows is the store's).
+    ListMachines
+    /// Approve a machine's pairing code: one's own machine, or, for an owner, the organization's.
+    PairMachine
+    /// Rename, drain, limit, remove or forget a machine: one's own, or, for an owner, the
+    /// organization's.
+    ManageMachine
+    /// Remove a machine from the organization: an owner, whosever it is.
+    EvictMachine
     // The operator's.
     OperatorRead
     OperatorWrite
@@ -108,21 +129,23 @@ pub fn Action.all() -> Vec<Action> {
      .ReadProject, .CreateSession, .ShareProject, .TakeOver,
      .ReadSession, .Steer, .StopSession, .Land, .Export, .Discard, .DeleteSession, .Recover,
      .ChangeRole, .RemoveMember, .Leave, .ResetLink,
-     .ListKeys, .CreateKey, .RevokeKey, .ChangePassword, .SignOut, .SwitchOrg, .ApproveMachine,
+     .ListKeys, .CreateKey, .RevokeKey, .ChangePassword, .SignOut, .SwitchOrg, .ApproveMachine, .ConnectLogin, .ListLogins, .RemoveLogin,
+     .AnswerRequest, .ListMachines, .PairMachine, .ManageMachine, .EvictMachine,
      .OperatorRead, .OperatorWrite]
 }
 
 /// The kind of target an action is asked of.
 @derive(Copy, Eq, Hash, Show)
-pub enum Kind { Org, Project, Session, Member, Own, Server }
+pub enum Kind { Org, Project, Session, Member, Own, Machine, Server }
 
 pub fn Action.kind(a: Action) -> Kind {
     match a {
-        .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .Invite | .ListInvites | .RevokeInvite | .ReadAudit | .ListOrphans => .Org,
+        .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .Invite | .ListInvites | .RevokeInvite | .ReadAudit | .ListOrphans | .ListMachines => .Org,
         .ReadProject | .CreateSession | .ShareProject | .TakeOver => .Project,
-        .ReadSession | .Steer | .StopSession | .Land | .Export | .Discard | .DeleteSession | .Recover => .Session,
+        .ReadSession | .Steer | .StopSession | .Land | .Export | .Discard | .DeleteSession | .Recover | .AnswerRequest => .Session,
         .ChangeRole | .RemoveMember | .Leave | .ResetLink => .Member,
-        .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .SignOut | .SwitchOrg | .ApproveMachine => .Own,
+        .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .SignOut | .SwitchOrg | .ApproveMachine | .ConnectLogin | .ListLogins | .RemoveLogin => .Own,
+        .PairMachine | .ManageMachine | .EvictMachine => .Machine,
         .OperatorRead | .OperatorWrite => .Server,
     }
 }
@@ -134,6 +157,7 @@ pub fn Target.kind(t: Target) -> Kind {
         .Session { .. } => .Session,
         .Member { .. } => .Member,
         .Own { .. } => .Own,
+        .Machine { .. } => .Machine,
         .Server => .Server,
     }
 }
@@ -154,12 +178,12 @@ priv fn sees_project(a: Actor, org: str, creator: str, shared: bool) -> bool {
 }
 
 /// What an access key may never do, whoever's it is (ADR 0023): make, list or revoke keys, change
-/// a password, approve a machine, invite, issue a reset, switch organizations, sign out a browser,
+/// a password, approve a machine or its pairing (the machine outlives the key), invite, issue a reset, switch organizations, sign out a browser,
 /// act as the operator, or change who owns an organization. A stolen key cannot make itself a way
 /// in that outlives it. These need the person's own sign-in.
 pub fn Action.needs_sign_in(a: Action) -> bool {
     match a {
-        .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .ApproveMachine | .Invite | .ResetLink | .SwitchOrg | .SignOut | .ChangeRole | .OperatorRead | .OperatorWrite => true,
+        .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .ApproveMachine | .PairMachine | .Invite | .ResetLink | .SwitchOrg | .SignOut | .ChangeRole | .OperatorRead | .OperatorWrite => true,
         _ => false,
     }
 }
@@ -190,7 +214,7 @@ priv fn decide_person(a: Actor, act: Action, t: Target) -> Verdict {
         .Org { org } => {
             if org.is_empty() || org != a.org { return .Hidden }
             match act {
-                .ListProjects | .CreateProject | .ListSessions | .ReadOrg => .Allow,
+                .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .ListMachines => .Allow,
                 // An owner's action asked by a member answers as a missing one, as today.
                 _ => if owner { .Allow } else { .Hidden },
             }
@@ -223,6 +247,24 @@ priv fn decide_person(a: Actor, act: Action, t: Target) -> Verdict {
             match act {
                 .ReadSession => .Allow,
                 _ => if mine { .Allow } else { .Refused },
+            }
+        },
+        .Machine { org, owner: machine_owner } => {
+            if org.is_empty() || org != a.org { return .Hidden }
+            let mine = !machine_owner.is_empty() && machine_owner == a.person
+            let theirs = !machine_owner.is_empty() && !mine
+            match act {
+                // An owner may remove anyone's machine from the organization; another member's
+                // own machine is hidden from everyone else.
+                .EvictMachine => if owner || mine { .Allow } else if theirs { .Hidden } else { .Refused },
+                .PairMachine | .ManageMachine => {
+                    if mine { return .Allow }
+                    if theirs { return .Hidden }
+                    // The organization's machine: its owners'. To a member, managing one they see
+                    // is refused; pairing one is an owner's action, hidden as the others are.
+                    if owner { .Allow } else if act == Action.ManageMachine { .Refused } else { .Hidden }
+                },
+                _ => .Hidden,
             }
         },
         .Member { org, person, role, elsewhere, operator } => {
