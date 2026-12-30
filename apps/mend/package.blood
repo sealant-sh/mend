@@ -5,7 +5,7 @@ Package {
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio, .Tty]
     // The end-to-end tests make scratch databases and run the server and the CLI.
     test_caps: [.Db]
-    deps: [Dep { name: "api", caps: [] }]
+    deps: [Dep { name: "api", caps: [] }, Dep { name: "stdwrite", caps: [.Stdio], allow_ffi: true }]
     test_deps: [
         Dep { name: "verify", source: .Blood }
         Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }

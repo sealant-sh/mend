@@ -1,0 +1,12 @@
+Package {
+    name: "stdwrite"
+    version: "0.1.0"
+    // Two POSIX calls in C (write, poll), for Linux and macOS alike, and a layer of the host's
+    // std.sys.Stdio that writes through them.
+    caps: [.Stdio]
+    test_caps: [.Fs, .Env, .Stdio, .Scheduler, .Clock]
+    ffi: Ffi {
+        symbols: ["sw_*"]
+        common: Link { c_sources: ["src/stdwrite.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"] }
+    }
+}
