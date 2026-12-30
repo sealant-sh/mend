@@ -106,8 +106,8 @@ test "events appended at once from many tasks get every sequence number once" {
             let sid = provide { sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let ada = create_person("Ada", key_of(1), "")?
-                let project = create_project(ada.id, "web", [])?
-                let s = create_session(ada.id, project.id, "")? ?? fail sql.Error.NotFound
+                let project = p_create_project(ada.id, "web", [])?
+                let s = p_create_session(ada.id, project.id, "")? ?? fail sql.Error.NotFound
                 s.id
             }
             // sql.Db is not shareable: each task provides its own over the shared pool.
@@ -144,24 +144,24 @@ test "someone else's project, session and turns read as missing" {
                 let bob = create_person("Bob", key_of(2), "")?
                 assert person_for_key(key_of(1))? == .Some(ada.id.clone())
                 assert person_for_key(key_of(3))? is .None
-                let project = create_project(ada.id, "web", ["https://example.com/web.git", "https://example.com/api.git"])?
+                let project = p_create_project(ada.id, "web", ["https://example.com/web.git", "https://example.com/api.git"])?
                 assert project.repositories == r#"["https://example.com/web.git", "https://example.com/api.git"]"#
-                assert list_projects(bob.id)?.is_empty()
-                assert create_session(bob.id, project.id, "")? is .None
-                let s = create_session(ada.id, project.id, "first")? ?? fail sql.Error.NotFound
-                assert get_session(bob.id, s.id)? is .None
-                assert get_session(ada.id, s.id)? is .Some(_)
-                assert list_sessions(bob.id)?.is_empty()
-                assert list_sessions(ada.id)?.len() == 1
-                assert queue_prompt(bob.id, s.id, "hi")? is .None
-                assert project_repository_count(bob.id, project.id)? is .None
-                assert project_repository_count(ada.id, project.id)? == .Some(2)
+                assert p_list_projects(bob.id)?.is_empty()
+                assert p_create_session(bob.id, project.id, "")? is .None
+                let s = p_create_session(ada.id, project.id, "first")? ?? fail sql.Error.NotFound
+                assert p_get_session(bob.id, s.id)? is .None
+                assert p_get_session(ada.id, s.id)? is .Some(_)
+                assert p_list_sessions(bob.id)?.is_empty()
+                assert p_list_sessions(ada.id)?.len() == 1
+                assert p_queue_prompt(bob.id, s.id, "hi")? is .None
+                assert p_project_repository_count(bob.id, project.id)? is .None
+                assert p_project_repository_count(ada.id, project.id)? == .Some(2)
                 let made = create_node("laptop", key_of(9))?
                 assert made.name == "laptop" && node_token_hashes()? == [key_of(9)]
                 // A node's token is no person's key.
                 assert person_for_key(key_of(9))? is .None
-                assert request_stop(bob.id, s.id)? is .None
-                assert get_session(ada.id, s.id)?.map({ move r => r.last_seq }) == .Some(0)
+                assert p_request_stop(bob.id, s.id)? is .None
+                assert p_get_session(ada.id, s.id)?.map({ move r => r.last_seq }) == .Some(0)
             }
         }
         pool.close()
@@ -185,11 +185,11 @@ test "a turn steps through its lease and a restart keeps a turn that was being s
             provide { sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let ada = create_person("Ada", key_of(1), "")?
-                let project = create_project(ada.id, "web", ["/tmp/repo"])?
-                assert project_repository_count(ada.id, project.id)? == .Some(1)
-                let s = create_session(ada.id, project.id, "")? ?? fail sql.Error.NotFound
-                let first = queue_prompt(ada.id, s.id, "one")? ?? fail sql.Error.NotFound
-                let second = queue_prompt(ada.id, s.id, "two")? ?? fail sql.Error.NotFound
+                let project = p_create_project(ada.id, "web", ["/tmp/repo"])?
+                assert p_project_repository_count(ada.id, project.id)? == .Some(1)
+                let s = p_create_session(ada.id, project.id, "")? ?? fail sql.Error.NotFound
+                let first = p_queue_prompt(ada.id, s.id, "one")? ?? fail sql.Error.NotFound
+                let second = p_queue_prompt(ada.id, s.id, "two")? ?? fail sql.Error.NotFound
                 assert first.ordinal == 1 && second.ordinal == 2 && first.repo == "/tmp/repo"
                 // Only the oldest queued turn of a session is ready.
                 let ready = ready_turns(10)?
@@ -228,22 +228,22 @@ test "a turn steps through its lease and a restart keeps a turn that was being s
                 assert apply_entries(s.id, "", again)? == .Some(Applied { upto: 6, skipped: 1, gap: false, settled: [t1.clone()] })
                 let ahead: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 9, turn: t1.clone(), body: .Taken }]
                 assert apply_entries(s.id, "", ahead)? == .Some(Applied { upto: 6, skipped: 0, gap: true })
-                let change = change_of(ada.id, s.id)? ?? fail sql.Error.NotFound
+                let change = p_change_of(ada.id, s.id)? ?? fail sql.Error.NotFound
                 assert change.base_commit == "0123456789abcdef0123456789abcdef01234567"
                 let points = turn_points(s.id)?
                 assert points.len() >= 1 && points[0].checkpoint_n == 0 && points[0].checkpoint_why == "no save"
-                assert change_of(create_person("Bob", key_of(2), "")?.id, s.id)? is .None
+                assert p_change_of(create_person("Bob", key_of(2), "")?.id, s.id)? is .None
 
                 // The second turn runs, the node takes it and then forgets it.
                 let c2 = step_turn(second.id, 0, .Claim)? ?? fail sql.Error.NotFound
                 let _ = step_turn(second.id, c2.epoch, .Send)? ?? fail sql.Error.NotFound
                 let taken: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 7, turn: second.id.clone(), body: .Taken }]
                 assert apply_entries(s.id, "", taken)? == .Some(Applied { upto: 7, skipped: 0, gap: false, running: [second.id.clone()] })
-                assert request_stop(ada.id, s.id)? == .Some(StopResult.Stopping { turn_id: second.id.clone() })
+                assert p_request_stop(ada.id, s.id)? == .Some(StopResult.Stopping { turn_id: second.id.clone() })
                 assert stopping([second.id.clone()])? == [second.id.clone()]
                 let lost = step_turn(second.id, c2.epoch, .Unknown)? ?? fail sql.Error.NotFound
                 assert lost.phase == session.Phase.Settled { outcome: .Interrupted }
-                assert request_stop(ada.id, s.id)? == .Some(StopResult.Idle)
+                assert p_request_stop(ada.id, s.id)? == .Some(StopResult.Idle)
 
                 let events = events_after(s.id, 0, 100)?
                 let kinds: Vec<str> = []
@@ -255,12 +255,12 @@ test "a turn steps through its lease and a restart keeps a turn that was being s
                 assert_seqs_run(s.id, 9)?
 
                 // A queued turn stopped by its person settles without being sent.
-                let third = queue_prompt(ada.id, s.id, "three")? ?? fail sql.Error.NotFound
-                assert request_stop(ada.id, s.id)? == .Some(StopResult.Settled { turn_id: third.id.clone() })
+                let third = p_queue_prompt(ada.id, s.id, "three")? ?? fail sql.Error.NotFound
+                assert p_request_stop(ada.id, s.id)? == .Some(StopResult.Settled { turn_id: third.id.clone() })
                 assert step_turn(third.id, 0, .Claim)? is .None
 
                 // Waiting for a machine is said once until something is sent.
-                let fourth = queue_prompt(ada.id, s.id, "four")? ?? fail sql.Error.NotFound
+                let fourth = p_queue_prompt(ada.id, s.id, "four")? ?? fail sql.Error.NotFound
                 assert mark_waiting(s.id, fourth.id)?
                 assert !mark_waiting(s.id, fourth.id)?
                 clear_waiting(s.id)?

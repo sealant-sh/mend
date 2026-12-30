@@ -23,6 +23,8 @@ pub struct ProjectDraft {
     /// Git URLs, or paths on the node's machine. A session needs its project to have exactly one
     /// for now.
     pub repositories: Vec<str> = []
+    /// Shared with the organization; private to its creator when not.
+    pub shared: bool = false
 }
 
 @derive(std.Json, Eq, Show)
@@ -31,6 +33,7 @@ pub struct Project {
     pub name: str
     pub repositories: Vec<str>
     pub created_at: str
+    pub shared: bool = false
 }
 
 @derive(std.Json, Eq, Show)

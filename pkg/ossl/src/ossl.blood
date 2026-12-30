@@ -39,6 +39,8 @@ pub shareable extern service Sys {
     fn gcm_seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8], mut out: [u8]) -> i64 = "eo_gcm_seal"
     fn gcm_open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8], mut out: [u8]) -> i64 = "eo_gcm_open"
     fn cleanse(mut buf: [u8]) = "eo_cleanse"
+    fn scrypt(pass: [u8], salt: [u8], log_n: u32, r: u32, p: u32, max_mem: u64, mut out: [u8]) -> i32 = "eo_scrypt"
+    fn equal(a: [u8], b: [u8]) -> i32 = "eo_equal"
 }
 
 /// Why an OpenSSL call refused.

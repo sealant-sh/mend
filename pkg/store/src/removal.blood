@@ -438,9 +438,10 @@ priv fn lost_words(w: WsRow, unsaved: i64, since: i64) -> str {
 }
 
 /// The workspace `workspace` of session `id` on `node` ("" for the one there is) that is not
-/// removed, for `owner` alone, and what discarding it would lose.
-pub fn discard_preview(owner: str, id: str, workspace: str, node: str) -> Option<DiscardPreview> needs { sql.Db } fails { sql.Error } {
-    let .Some(_) = sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND owner_id = $owner::uuid".scalar_opt<str>()? else { return .None }
+/// removed, for `g` (`Discard`), and what discarding it would lose.
+pub fn discard_preview(g: access.Grant, id: str, workspace: str, node: str) -> Option<DiscardPreview> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.Discard || g.subject() != id { return .None }
+    let .Some(_) = sql"SELECT id::text FROM sessions WHERE id = $id::uuid".scalar_opt<str>()? else { return .None }
     let select = ws_select()
     let rows = sql"${sql.frag(select)} WHERE session_id = $id::uuid AND removal <> 'removed' AND (name = $workspace OR $workspace = '') AND (node_id = $node OR $node = '') ORDER BY created_at".query_as<WsRow>()?
     if rows.len() != 1 { return .None }
@@ -461,11 +462,14 @@ pub enum Discarded {
 
 /// The owner discards workspace row `ws` of session `id`, confirming `code`. Audited: who, when,
 /// and what they were told is lost. Nothing is asked of it afterwards.
-pub fn discard(owner: str, id: str, ws: str, code: str) -> Discarded needs { sql.Db } fails { sql.Error } {
+pub fn discard(g: access.Grant, id: str, ws: str, code: str) -> Discarded needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.Discard || g.subject() != id { return Discarded.NotFound }
+    let owner = g.person()
     let .Some(shown) = workspace_row(ws)? else { return Discarded.NotFound }
     let lost = lost_of(shown)?
     sql.tx({ mut tx =>
-        let .Some(placed) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $id::uuid AND owner_id = $owner::uuid FOR UPDATE")? else { return Discarded.NotFound }
+        let .Some(placed) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return Discarded.NotFound }
+        if !hold(tx, g)? { return Discarded.NotFound }
         let select = ws_select()
         let .Some(w) = tx.query_opt<WsRow>(sql"${sql.frag(select)} WHERE id = $ws::uuid AND session_id = $id::uuid FOR UPDATE")? else { return Discarded.NotFound }
         if w.removal == "removed" { return Discarded.NotFound }
@@ -559,10 +563,13 @@ pub fn dead_asks() -> Vec<DeadAsk> needs { sql.Db } fails { sql.Error } {
     sql"SELECT x.session_id::text AS session_id, x.node_id, x.inc, max(a.ask) AS ask FROM workspace_asks a JOIN workspaces x ON x.id = a.workspace_id JOIN sessions s ON s.id = x.session_id WHERE x.removal <> 'removed' AND NOT x.discarded AND a.opened_at < now() - interval '5 seconds' AND ((a.kind = 'turn' AND EXISTS (SELECT 1 FROM turns t WHERE t.id::text = a.ref AND t.phase = 'settled')) OR (a.kind = 'stop' AND (a.ref <> 'stop:' || s.save_ask OR s.save_state IN ('saved', 'live'))) OR (a.kind = 'export' AND NOT EXISTS (SELECT 1 FROM stale_workspaces st WHERE st.session_id = x.session_id AND st.node_id = x.node_id AND st.export_state = 'asked' AND 'export:' || st.export_ask = a.ref))) GROUP BY x.session_id, x.node_id, x.inc LIMIT 256".query_as<DeadAsk>()?
 }
 
-/// The newest workspace of each of `owner`'s sessions, by when it was made, with its session.
-pub fn session_labels(owner: str) -> Vec<WsRow> needs { sql.Db } fails { sql.Error } {
+/// The newest workspace of each session `g`'s person sees (`ListSessions`), by when it was made,
+/// with its session.
+pub fn session_labels(g: access.Grant) -> Vec<WsRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ListSessions { return [] }
     let select = ws_select()
-    sql"${sql.frag(select)} WHERE id IN (SELECT DISTINCT ON (x.session_id) x.id FROM workspaces x JOIN sessions s ON s.id = x.session_id WHERE s.owner_id = $owner::uuid ORDER BY x.session_id, (x.removal <> 'removed') DESC, x.created_at DESC)".query_as<WsRow>()?
+    let sees = sees_session_sql(g.person(), g.org())
+    sql"${sql.frag(select)} WHERE id IN (SELECT DISTINCT ON (x.session_id) x.id FROM workspaces x JOIN sessions s ON s.id = x.session_id JOIN projects p ON p.id = s.project_id WHERE ${sees} ORDER BY x.session_id, (x.removal <> 'removed') DESC, x.created_at DESC)".query_as<WsRow>()?
 }
 
 /// The select every workspace read goes through, for the other files of this package.

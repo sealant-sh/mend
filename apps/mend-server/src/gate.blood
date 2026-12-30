@@ -1,0 +1,90 @@
+namespace mend.server
+
+// Every API route asks `access` before it has any effect. `route_access` names what each asks,
+// with no default arm: a new route does not compile until it says. The store's functions that act
+// for a person take the grant the answer carries, so a handler that did not ask has nothing to
+// call them with.
+
+/// What a route needs of whoever calls it.
+@derive(Copy, Eq, Show)
+pub enum RouteAccess {
+    /// Nobody: it answers anyone, and reads nothing an organization holds.
+    Open
+    /// A person, asking `access` for this action. `subject` says where the thing's id is.
+    Asks { action: access.Action, subject: Subject }
+}
+
+/// Where a route's subject comes from.
+@derive(Copy, Eq, Show)
+pub enum Subject {
+    /// The path's `{id}`.
+    Path
+    /// The body names it (a project, for a new session).
+    Body
+    /// The caller's own organization, or the caller themselves.
+    Caller
+}
+
+/// What each route asks. Exhaustive on purpose: a route added to `api.Route` fails to compile here
+/// until someone decides.
+pub fn route_access(r: api.Route) -> RouteAccess {
+    match r {
+        .Health => .Open,
+        .ListProjects => .Asks { action: .ListProjects, subject: .Caller },
+        .CreateProject => .Asks { action: .CreateProject, subject: .Caller },
+        .ListSessions => .Asks { action: .ListSessions, subject: .Caller },
+        .CreateSession => .Asks { action: .CreateSession, subject: .Body },
+        .GetSession | .Events | .Diff | .Saves | .Checkpoints | .Landings => .Asks { action: .ReadSession, subject: .Path },
+        .SendPrompt | .Interrupt => .Asks { action: .Steer, subject: .Path },
+        .StopSession => .Asks { action: .StopSession, subject: .Path },
+        .Export => .Asks { action: .Export, subject: .Path },
+        .Discard => .Asks { action: .Discard, subject: .Path },
+        .DeleteSession => .Asks { action: .DeleteSession, subject: .Path },
+        .Recover => .Asks { action: .Recover, subject: .Path },
+        .ProjectStore => .Asks { action: .ReadProject, subject: .Path },
+        .Land => .Asks { action: .Land, subject: .Path },
+    }
+}
+
+/// The action a route asks for, or `None` for an open route.
+pub fn route_action(r: api.Route) -> Option<access.Action> {
+    match route_access(r) {
+        .Open => .None,
+        .Asks { action, .. } => .Some(action),
+    }
+}
+
+pub fn forbidden(message: str) -> http.Outcome {
+    .Reply(http.Response.json(403, api.ErrorBody { error: "forbidden", message: message.clone() }))
+}
+
+/// What a refusal answers. `Hidden` is exactly a missing thing's answer, so it says nothing more.
+pub fn refusal(v: access.Verdict, a: access.Actor, act: access.Action) -> http.Outcome {
+    match v {
+        .Refused => {
+            if a.via == access.Via.Key && act.needs_sign_in() {
+                forbidden("an access key cannot do this: sign in with your password")
+            } else {
+                forbidden("this is not yours to do")
+            }
+        },
+        _ => not_found(),
+    }
+}
+
+/// Asks `access` whether `a` may do `act` to `subject`: the grant, or the reply that refuses.
+pub fn gate(a: access.Actor, act: access.Action, subject: str) -> Result<access.Grant, http.Outcome> needs { sql.Db } fails { sql.Error } {
+    match store.ask(a, act, subject)? {
+        .Ok(g) => .Ok(g),
+        .Err(v) => .Err(refusal(v, a, act)),
+    }
+}
+
+/// The person a request is, from its access key, or `None`.
+pub fn actor_of(req: http.Request) -> Option<access.Actor> needs { sql.Db } fails { sql.Error } {
+    let header = req.header("Authorization") ?? return .None
+    let key = api.bearer_key(header) ?? return .None
+    store.actor_for_key(key_hash(key))?
+}
+
+pub fn unauthorized() -> http.Outcome { error_reply(401, "unauthorized", "send Authorization: Bearer <access key>") }

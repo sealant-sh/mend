@@ -37,10 +37,11 @@ pub fn node_for_token(hash: Vec<u8>) -> Option<str> needs { sql.Db } fails { sql
     sql"SELECT id::text FROM nodes WHERE token_sha256 = $hash AND revoked_at IS NULL".scalar_opt<str>()?
 }
 
-/// How many repositories project `project_id` of `owner` has, or `None` when there is no such
-/// project.
-pub fn project_repository_count(owner: str, project_id: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT (SELECT count(*) FROM repositories r WHERE r.project_id = p.id)::bigint FROM projects p WHERE p.id = $project_id::uuid AND p.owner_id = $owner::uuid".scalar_opt<i64>()?
+/// How many repositories project `project_id`, which `g` is for, has, or `None` when there is no
+/// such project.
+pub fn project_repository_count(g: access.Grant, project_id: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    if g.subject() != project_id || g.action().kind() != access.Kind.Project { return .None }
+    sql"SELECT (SELECT count(*) FROM repositories r WHERE r.project_id = p.id)::bigint FROM projects p WHERE p.id = $project_id::uuid".scalar_opt<i64>()?
 }
 
 @derive(sql.Row, Eq, Show)

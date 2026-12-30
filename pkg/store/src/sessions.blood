@@ -16,24 +16,48 @@ priv fn session_select() -> str {
     "SELECT s.id::text AS id, s.project_id::text AS project_id, s.title, s.last_seq, $created AS created_at, CASE WHEN o.id IS NULL THEN 'idle' WHEN o.stop THEN 'stopping' WHEN s.waiting AND o.phase = 'queued' THEN 'waiting' ELSE 'running' END AS state FROM sessions s LEFT JOIN LATERAL (SELECT t.id, t.stop, t.phase FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled' ORDER BY t.ordinal LIMIT 1) o ON true"
 }
 
-/// Starts a session in `project_id`. `None` when `owner` has no such project.
-pub fn create_session(owner: str, project_id: str, title: str) -> Option<SessionRow> needs { sql.Db } fails { sql.Error } {
+/// Starts a session of `g`'s person in project `project_id`, which `g` is for (`CreateSession`).
+/// `None` when the grant no longer stands.
+pub fn create_session(g: access.Grant, project_id: str, title: str) -> Option<SessionRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.CreateSession || g.subject() != project_id { return .None }
+    let owner = g.person()
     sql.tx({ mut tx =>
-        let made = tx.scalar_opt<str>(sql"INSERT INTO sessions (project_id, owner_id, title) SELECT p.id, p.owner_id, $title FROM projects p WHERE p.id = $project_id::uuid AND p.owner_id = $owner::uuid RETURNING id::text")?
+        if !hold(tx, g)? { return .None }
+        let made = tx.scalar_opt<str>(sql"INSERT INTO sessions (project_id, owner_id, title) SELECT p.id, $owner::uuid, $title FROM projects p WHERE p.id = $project_id::uuid RETURNING id::text")?
         let .Some(id) = made else { return .None }
         let select = session_select()
         .Some(tx.query_one<SessionRow>(sql"${sql.frag(select)} WHERE s.id = $id::uuid")?)
     })?
 }
 
-/// The sessions of `owner`, oldest first.
-pub fn list_sessions(owner: str) -> Vec<SessionRow> needs { sql.Db } fails { sql.Error } {
-    let select = session_select()
-    sql"${sql.frag(select)} WHERE s.owner_id = $owner::uuid AND s.deleted_at IS NULL ORDER BY s.created_at, s.id".query_as<SessionRow>()?
+/// What a person sees of a session, as SQL on `s` (sessions) and `p` (its project): in their
+/// organization, of a shared project, of a project they made, or their own. The same rule as
+/// `access.decide`'s `ReadSession`, for lists.
+pub fn sees_session_sql(person: str, org: str) -> sql.Query {
+    sql"(p.organization_id = $org::uuid AND (p.shared OR p.owner_id = $person::uuid OR s.owner_id = $person::uuid))"
 }
 
-/// Session `id` if `owner` has it. Someone else's session reads as missing.
-pub fn get_session(owner: str, id: str) -> Option<SessionRow> needs { sql.Db } fails { sql.Error } {
+/// The sessions `g`'s person sees in their organization (`ListSessions`), oldest first.
+pub fn list_sessions(g: access.Grant) -> Vec<SessionRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ListSessions { return [] }
     let select = session_select()
-    sql"${sql.frag(select)} WHERE s.id = $id::uuid AND s.owner_id = $owner::uuid AND s.deleted_at IS NULL".query_opt<SessionRow>()?
+    let sees = sees_session_sql(g.person(), g.org())
+    sql"${sql.frag(select)} JOIN projects p ON p.id = s.project_id WHERE ${sees} AND s.deleted_at IS NULL ORDER BY s.created_at, s.id".query_as<SessionRow>()?
 }
+
+/// Session `id`, which `g` is for. A deleted one reads as missing.
+pub fn get_session(g: access.Grant, id: str) -> Option<SessionRow> needs { sql.Db } fails { sql.Error } {
+    if g.subject() != id || g.action().kind() != access.Kind.Session { return .None }
+    let select = session_select()
+    sql"${sql.frag(select)} WHERE s.id = $id::uuid AND s.deleted_at IS NULL".query_opt<SessionRow>()?
+}
+
+/// Whose session `id` is: its owner, and the organization of its project.
+pub fn session_owner_of(id: str) -> Option<(str, str)> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return .None }
+    let row = sql"SELECT s.owner_id::text AS a, p.organization_id::text AS b FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $id::uuid".query_opt<PairRow>()?
+    row.map({ move r => (r.a, r.b) })
+}
+
+@derive(sql.Row)
+priv struct PairRow { a: str, b: str }

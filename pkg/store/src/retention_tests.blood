@@ -70,7 +70,7 @@ priv fn packs_of(w: str, chain: str, n: i64) -> Vec<Vec<u8>> needs { sql.Db } fa
 }
 
 priv fn another_session(owner: str, project: str) -> (str, str) needs { sql.Db } fails { sql.Error } {
-    let s = create_session(owner, project, "")? ?? fail sql.Error.NotFound
+    let s = p_create_session(owner, project, "")? ?? fail sql.Error.NotFound
     let w = worktree_of(s.id)? ?? fail sql.Error.NotFound
     (s.id, w.id)
 }
@@ -415,7 +415,7 @@ test "the idle stop: due after its time with nothing asked, stops as a person's 
                 let _ = sql"UPDATE sessions SET active_at = now() - interval '25 hours'".exec()?
                 assert idle_due(86_400, 10)? == [sid.clone()]
                 // A prompt that comes first: nothing stops, and the time starts again.
-                let t = queue_prompt(ada, sid, "go on")? ?? fail sql.Error.NotFound
+                let t = p_queue_prompt(ada, sid, "go on")? ?? fail sql.Error.NotFound
                 assert idle_stop(sid, 86_400)? is .None
                 assert idle_due(86_400, 10)?.is_empty()
                 let tid = t.id.clone()
@@ -427,7 +427,7 @@ test "the idle stop: due after its time with nothing asked, stops as a person's 
                 assert idle_stop(sid, 86_400)? is .None
                 // A prompt after it: the save goes back to live, and the turn is queued after the
                 // stop, so it goes on from the final save.
-                let _ = queue_prompt(ada, sid, "after")? ?? fail sql.Error.NotFound
+                let _ = p_queue_prompt(ada, sid, "after")? ?? fail sql.Error.NotFound
                 assert (save_of_session(sid)? ?? fail sql.Error.NotFound).state == "live"
                 // A final save that failed is not asked again at once, but after an hour.
                 let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed'".exec()?
@@ -468,41 +468,41 @@ test "deleting a session: its owner alone, on the code of what they were shown, 
                 let _ = take_lease(w2, "n2/b", false)?
                 assert register(named(w2, "repo", 1, 50, 1, 0, "auto", [2]), true, "")?.answer == .Taken
                 let bob = create_person("Bob", key_of(2), "")?
-                assert delete_preview(bob.id, sid)? is .None
-                let .Some(shown) = delete_preview(ada, sid)? else { fail sql.Error.NotFound }
+                assert p_delete_preview(bob.id, sid)? is .None
+                let .Some(shown) = p_delete_preview(ada, sid)? else { fail sql.Error.NotFound }
                 assert shown.lost.contains("1 saves") && shown.lost.contains("stay") && shown.lost.contains("checkpoints and diffs")
                 // A mark: a checkpoint, made, and a landing of it that pushed.
                 assert register(named(w, "repo", 1, 3, 2, 1, "mark", [1]), true, "")?.answer == .Taken
                 checkpoint_made(w, 2, Made { algo: "sha1", commit: "c".repeat(40), tree: "t".repeat(40), head: "", branch: "refs/heads/main", foreign_count: 0, foreign_paths: "", notes: "" })?
-                let .Started(pushed) = start_landing(sid, ada, "mend/x", false, 1_700_000_000, 2)? else { fail sql.Error.Decode }
+                let .Started(pushed) = p_start_landing(sid, ada, "mend/x", false, 1_700_000_000, 2)? else { fail sql.Error.Decode }
                 let _ = sql"UPDATE landings SET state = 'pushed', commit_id = ${"c".repeat(40)}, done_at = now() WHERE id = ${pushed.id}::uuid".exec()?
                 // Saves that land while the person reads leave the code as it is: a workspace that is
                 // written to saves every few seconds, and what a delete loses is the same.
-                let asked = delete_preview(ada, sid)? ?? fail sql.Error.NotFound
+                let asked = p_delete_preview(ada, sid)? ?? fail sql.Error.NotFound
                 assert register(named(w, "repo", 1, 4, 3, 3, "auto", [1]), true, "")?.answer == .Taken
-                assert (delete_preview(ada, sid)? ?? fail sql.Error.NotFound).code == asked.code
-                assert delete_session(bob.id, sid, shown.code)? == Deleted.NotFound
-                assert delete_session(ada, sid, "000000")? == Deleted.Changed
+                assert (p_delete_preview(ada, sid)? ?? fail sql.Error.NotFound).code == asked.code
+                assert p_delete_session(bob.id, sid, shown.code)? == Deleted.NotFound
+                assert p_delete_session(ada, sid, "000000")? == Deleted.Changed
                 // A turn running: not now.
-                let t = queue_prompt(ada, sid, "busy")? ?? fail sql.Error.NotFound
+                let t = p_queue_prompt(ada, sid, "busy")? ?? fail sql.Error.NotFound
                 let tid = t.id.clone()
                 let _ = sql"UPDATE turns SET phase = 'running' WHERE id = $tid::uuid".exec()?
-                let busy = delete_preview(ada, sid)? ?? fail sql.Error.NotFound
-                assert delete_session(ada, sid, busy.code)? == Deleted.Busy { why: DELETE_BUSY }
+                let busy = p_delete_preview(ada, sid)? ?? fail sql.Error.NotFound
+                assert p_delete_session(ada, sid, busy.code)? == Deleted.Busy { why: DELETE_BUSY }
                 let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed' WHERE id = $tid::uuid".exec()?
                 // A landing under way: not now either, and the words say why.
-                let .Started(l) = start_landing(sid, ada, "mend/y", true, 1_700_000_000, 0)? else { fail sql.Error.Decode }
-                let landing = delete_preview(ada, sid)? ?? fail sql.Error.NotFound
+                let .Started(l) = p_start_landing(sid, ada, "mend/y", true, 1_700_000_000, 0)? else { fail sql.Error.Decode }
+                let landing = p_delete_preview(ada, sid)? ?? fail sql.Error.NotFound
                 assert landing.busy == DELETE_LANDING
-                assert delete_session(ada, sid, landing.code)? == Deleted.Busy { why: DELETE_LANDING }
+                assert p_delete_session(ada, sid, landing.code)? == Deleted.Busy { why: DELETE_LANDING }
                 assert landing_step(l.id, "marking", "failed", "the test ends it", 0, 0, "", false)?
                 // The code changed with the turn: the old one deletes nothing.
-                assert delete_session(ada, sid, shown.code)? == Deleted.Changed
-                let now = delete_preview(ada, sid)? ?? fail sql.Error.NotFound
-                assert delete_session(ada, sid, now.code)? == Deleted.Done
-                assert get_session(ada, sid)? is .None && queue_prompt(ada, sid, "no")? is .None
+                assert p_delete_session(ada, sid, shown.code)? == Deleted.Changed
+                let now = p_delete_preview(ada, sid)? ?? fail sql.Error.NotFound
+                assert p_delete_session(ada, sid, now.code)? == Deleted.Done
+                assert p_get_session(ada, sid)? is .None && p_queue_prompt(ada, sid, "no")? is .None
                 // Nor is it landed any more.
-                assert start_landing(sid, ada, "mend/z", true, 1_700_000_000, 0)? is .Gone
+                assert p_start_landing(sid, ada, "mend/z", true, 1_700_000_000, 0)? is .Gone
                 // Its workspace, still there until its node removes it, registers nothing more.
                 assert register(named(w, "repo", 1, 2, 2, 1, "auto", [1]), true, "")?.answer == .LeaseLost
                 // Its workspace is discarded on the ledger, not removed around it.
@@ -525,7 +525,7 @@ test "deleting a session: its owner alone, on the code of what they were shown, 
                 assert sql"SELECT count(*)::bigint FROM landings WHERE session_id = $sid::uuid".scalar<i64>()? == 0
                 assert sql"SELECT count(*)::bigint FROM checkpoints WHERE worktree_id = $w::uuid".scalar<i64>()? == 0
                 assert sql"SELECT count(*)::bigint FROM capture_needs WHERE worktree_id = $w::uuid".scalar<i64>()? == 0
-                let d = deleting_of(ada, sid)? ?? fail sql.Error.NotFound
+                let d = p_deleting_of(ada, sid)? ?? fail sql.Error.NotFound
                 assert d.purged && d.lost == now.lost
                 // The other session goes on.
                 assert kept_ns(w2, "repo")? == [1]
@@ -640,8 +640,8 @@ test "another project's pack of the same key is never doomed, trashed or counted
             provide { sql.pg.Pooled(pool) } {
                 let (ada, _, w) = a_session()?
                 let p = project_of(w)?
-                let other = create_project(ada, "other", ["/tmp/other"])?
-                let s2 = create_session(ada, other.id, "")? ?? fail sql.Error.NotFound
+                let other = p_create_project(ada, "other", ["/tmp/other"])?
+                let s2 = p_create_session(ada, other.id, "")? ?? fail sql.Error.NotFound
                 let w2 = (worktree_of(s2.id)? ?? fail sql.Error.NotFound).id.clone()
                 let _ = take_lease(w, "n1/a", false)?
                 let _ = take_lease(w2, "n2/b", false)?

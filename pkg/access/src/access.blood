@@ -29,6 +29,10 @@ pub struct Actor {
     pub role: Role
     pub operator: bool = false
     pub via: Via = .Key
+    /// The sign-in or key the request carries, `key:<id>` or `web:<id>`, so a grant can be checked
+    /// again against it. "" for the server's own work on a person's behalf (a job), which still
+    /// needs the person's membership.
+    pub credential: str = ""
 }
 
 /// What is asked of, with the facts the decision needs, read from the database.

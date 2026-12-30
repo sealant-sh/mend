@@ -251,10 +251,13 @@ pub fn stale_of(id: str) -> Vec<StaleRow> needs { sql.Db } fails { sql.Error } {
 pub fn export_branch(session: str, ask: i64) -> str { "mend/export/${session[0..8].clone()}-$ask" }
 
 /// A person asks to export the stale workspace `workspace` of session `id` as a branch. Returns
-/// the ask's number and its branch, or `None` when `owner` has no such stale workspace.
-pub fn ask_export(owner: str, id: str, workspace: str) -> Option<(i64, str)> needs { sql.Db } fails { sql.Error } {
+/// the ask's number and its branch, or `None` when there is no such stale workspace, or `g`
+/// (`Export`) no longer stands.
+pub fn ask_export(g: access.Grant, id: str, workspace: str) -> Option<(i64, str)> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.Export || g.subject() != id { return .None }
     sql.tx({ mut tx =>
-        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND owner_id = $owner::uuid FOR UPDATE")? else { return .None }
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return .None }
+        if !hold(tx, g)? { return .None }
         let .Some(ask) = tx.scalar_opt<i64>(sql"UPDATE stale_workspaces SET export_ask = (SELECT coalesce(max(export_ask), 0) + 1 FROM stale_workspaces WHERE session_id = $id::uuid), export_state = 'asked', export_why = '' WHERE session_id = $id::uuid AND workspace = $workspace RETURNING export_ask")? else { return .None }
         let branch = export_branch(id, ask)
         let _ = tx.exec(sql"UPDATE stale_workspaces SET export_branch = $branch WHERE session_id = $id::uuid AND workspace = $workspace")?

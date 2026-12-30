@@ -467,10 +467,11 @@ priv fn save_select() -> str {
     "SELECT save_state AS state, save_why AS why, save_ask AS ask, save_heads::text AS heads, coalesce(extract(epoch FROM now() - save_asked_at)::bigint, -1) AS asked_secs, coalesce(extract(epoch FROM now() - save_reported_at)::bigint, -1) AS reported_secs FROM sessions"
 }
 
-/// The save of session `id`, when `owner` has it.
-pub fn save_of(owner: str, id: str) -> Option<SaveRow> needs { sql.Db } fails { sql.Error } {
+/// The save of session `id`, which `g` is for.
+pub fn save_of(g: access.Grant, id: str) -> Option<SaveRow> needs { sql.Db } fails { sql.Error } {
+    if g.subject() != id || g.action().kind() != access.Kind.Session { return .None }
     let select = save_select()
-    sql"${sql.frag(select)} WHERE id = $id::uuid AND owner_id = $owner::uuid".query_opt<SaveRow>()?
+    sql"${sql.frag(select)} WHERE id = $id::uuid".query_opt<SaveRow>()?
 }
 
 pub fn save_of_session(id: str) -> Option<SaveRow> needs { sql.Db } fails { sql.Error } {
@@ -482,8 +483,18 @@ pub fn save_of_session(id: str) -> Option<SaveRow> needs { sql.Db } fails { sql.
 /// again while one is under way, or after it failed, is a retry: a new number, the same save,
 /// which final captures of the first stop it retries settle (`save_first`). A stop after a prompt
 /// is a new save: final captures of a stop before the prompt never settle it.
-pub fn ask_save(owner: str, id: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
-    sql"UPDATE sessions SET save_state = CASE WHEN save_state = 'saved' THEN 'saved' ELSE 'stopping' END, save_why = CASE WHEN save_state = 'saved' THEN save_why ELSE '' END, save_heads = CASE WHEN save_state = 'saved' THEN save_heads ELSE '[]'::jsonb END, save_first = CASE WHEN save_state = 'live' OR save_first = 0 THEN save_ask + 1 ELSE save_first END, save_ask = save_ask + 1, save_asked_at = now() WHERE id = $id::uuid AND owner_id = $owner::uuid RETURNING save_ask".scalar_opt<i64>()?
+pub fn ask_save(g: access.Grant, id: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.StopSession || g.subject() != id { return .None }
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return .None }
+        if !hold(tx, g)? { return .None }
+        ask_save_in(tx, id)?
+    })?
+}
+
+/// `ask_save` for session `id`, whose row `tx` holds: a person's stop, or the server's own.
+pub fn ask_save_in(tx: sql.Tx, id: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    tx.scalar_opt<i64>(sql"UPDATE sessions SET save_state = CASE WHEN save_state = 'saved' THEN 'saved' ELSE 'stopping' END, save_why = CASE WHEN save_state = 'saved' THEN save_why ELSE '' END, save_heads = CASE WHEN save_state = 'saved' THEN save_heads ELSE '[]'::jsonb END, save_first = CASE WHEN save_state = 'live' OR save_first = 0 THEN save_ask + 1 ELSE save_first END, save_ask = save_ask + 1, save_asked_at = now() WHERE id = $id::uuid RETURNING save_ask")?
 }
 
 @derive(sql.Row, Eq, Show)

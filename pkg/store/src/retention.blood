@@ -612,9 +612,10 @@ priv fn busy_of(f: DeleteFacts) -> str {
     if f.open { DELETE_BUSY } else if f.landing { DELETE_LANDING } else { "" }
 }
 
-/// What deleting session `id` would lose, for `owner` alone.
-pub fn delete_preview(owner: str, id: str) -> Option<DeletePreview> needs { sql.Db } fails { sql.Error } {
-    let .Some(_) = sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND owner_id = $owner::uuid AND deleted_at IS NULL".scalar_opt<str>()? else { return .None }
+/// What deleting session `id` would lose, for `g` (`DeleteSession`).
+pub fn delete_preview(g: access.Grant, id: str) -> Option<DeletePreview> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.DeleteSession || g.subject() != id { return .None }
+    let .Some(_) = sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND deleted_at IS NULL".scalar_opt<str>()? else { return .None }
     let ws = workspaces_of(id)?
     let size = session_size(id)?
     let facts = sql.tx({ mut tx => delete_facts(tx, id)? })?
@@ -639,10 +640,12 @@ pub enum Deleted {
 /// workspace it has that is not removed is discarded on the ledger, so its node removes it as it
 /// removes any, never around it; and its worktree is due for retention, which keeps nothing of a
 /// deleted session. What is left goes once every workspace is removed (`purge_session`).
-pub fn delete_session(owner: str, id: str, code: str) -> Deleted needs { sql.Db } fails { sql.Error } {
-    let .Some(shown) = delete_preview(owner, id)? else { return Deleted.NotFound }
+pub fn delete_session(g: access.Grant, id: str, code: str) -> Deleted needs { sql.Db } fails { sql.Error } {
+    let owner = g.person()
+    let .Some(shown) = delete_preview(g, id)? else { return Deleted.NotFound }
     sql.tx({ mut tx =>
-        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND owner_id = $owner::uuid AND deleted_at IS NULL FOR UPDATE")? else { return Deleted.NotFound }
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND deleted_at IS NULL FOR UPDATE")? else { return Deleted.NotFound }
+        if !hold(tx, g)? { return Deleted.NotFound }
         let .Some(f) = delete_facts(tx, id)? else { return Deleted.NotFound }
         if !busy_of(f).is_empty() { return Deleted.Busy { why: busy_of(f) } }
         let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $id::uuid FOR UPDATE")?
@@ -718,8 +721,10 @@ pub struct Deleting {
     pub lost: str
 }
 
-pub fn deleting_of(owner: str, id: str) -> Option<Deleting> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT extract(epoch FROM now() - s.deleted_at)::bigint AS deleted_secs, s.purged_at IS NOT NULL AS purged, (SELECT count(*) FROM workspaces x WHERE x.session_id = s.id AND x.removal <> 'removed')::bigint AS workspaces, coalesce((SELECT count(*) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id), 0)::bigint AS captures, s.delete_lost AS lost FROM sessions s WHERE s.id = $id::uuid AND s.owner_id = $owner::uuid AND s.deleted_at IS NOT NULL".query_opt<Deleting>()?
+/// For `g` (`DeleteSession`): only the person who may delete it reads how far that has got.
+pub fn deleting_of(g: access.Grant, id: str) -> Option<Deleting> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.DeleteSession || g.subject() != id { return .None }
+    sql"SELECT extract(epoch FROM now() - s.deleted_at)::bigint AS deleted_secs, s.purged_at IS NOT NULL AS purged, (SELECT count(*) FROM workspaces x WHERE x.session_id = s.id AND x.removal <> 'removed')::bigint AS workspaces, coalesce((SELECT count(*) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id), 0)::bigint AS captures, s.delete_lost AS lost FROM sessions s WHERE s.id = $id::uuid AND s.deleted_at IS NOT NULL".query_opt<Deleting>()?
 }
 
 /// The size of capture `n` of `chain`'s manifest, as its seal says.
@@ -784,11 +789,15 @@ pub fn objects_in(project: str, packs: Vec<Vec<u8>>) -> Vec<Vec<u8>> needs { sql
 /// The owner chose how session `id` goes on after a lost pack: kept on the session's row with who
 /// and when, and on its record. Its restore is no longer failed: the next prompt restores the new
 /// head.
-pub fn record_choice(id: str, owner: str, chain: str, choice: str, from: i64, n: i64, words: str) needs { sql.Db } fails { sql.Error } {
+pub fn record_choice(g: access.Grant, id: str, chain: str, choice: str, from: i64, n: i64, words: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.Recover || g.subject() != id { return false }
+    let owner = g.person()
     sql.tx({ mut tx =>
-        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return }
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return false }
+        if !hold(tx, g)? { return false }
         let _ = tx.exec(sql"UPDATE sessions SET restore_choice = restore_choice || jsonb_build_array(jsonb_build_object('chain', $chain::text, 'choice', $choice::text, 'from', $from::bigint, 'n', $n::bigint, 'lost', $words::text, 'by', $owner::text, 'at', now())), restore_state = '', restore_why = '' WHERE id = $id::uuid")?
         let _ = append_event(tx, id, "", "restore.chosen", sql"jsonb_build_object('chain', $chain::text, 'choice', $choice::text, 'from', $from::bigint, 'n', $n::bigint, 'by', $owner::text, 'lost', $words::text)")?
+        true
     })?
 }
 

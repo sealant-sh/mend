@@ -37,12 +37,51 @@ priv fn feed_once() -> bool needs { sql.Db, Hub, std.sys.Clock } fails { sql.Err
     fed
 }
 
+/// How often every open stream's access is checked again: an expired key, a sign-in ended, a
+/// person removed or a project made private elsewhere ends its streams within this.
+pub const RECHECK_MS: u64 = 1_000
+
+/// Checks again that whoever opened each stream may still read its session, with the facts read
+/// now, and ends the streams of those who may not. One read for each credential and each session.
+pub fn recheck_streams() -> u64 needs { sql.Db, Hub } fails { sql.Error } {
+    let ws = Hub.watchers()
+    if ws.is_empty() { return 0 }
+    let actors: Map<str, Option<access.Actor>> = Map.new()
+    let targets: Map<str, access.Target> = Map.new()
+    let ended: u64 = 0
+    for (flight, session, who) in ws {
+        let key = if who.credential.is_empty() { "person:${who.person}:${who.org}" } else { who.credential.clone() }
+        if !actors.contains(key) { actors.insert(key.clone(), store.actor_for_credential(who)?) }
+        let now = actors.lookup(key) ?? .None
+        let .Some(a) = now else {
+            Hub.end_stream(flight)
+            ended += 1
+            continue
+        }
+        if !targets.contains(session) { targets.insert(session.clone(), store.target_of(a, access.Action.ReadSession, session)?) }
+        let t = targets.lookup(session) ?? access.Target.Server
+        if access.decide(a, access.Action.ReadSession, t) != access.Verdict.Allow {
+            Hub.end_stream(flight)
+            ended += 1
+        }
+    }
+    ended
+}
+
 /// Runs the feeder until the server stops, waking the reactor whenever a stream got frames.
 pub fn run_feeder(pool: sql.pg.Pool, handle: http.ServerHandle) needs { Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     let next_sweep = now_ms() + SWEEP_MS
+    let next_recheck = now_ms() + RECHECK_MS
     loop {
         if handle.is_done() { return }
         let now = now_ms()
+        if now >= next_recheck {
+            let checked = provide { sql.pg.Pooled(pool) } { try recheck_streams() }
+            if checked is .Err(err) { std.sys.Stdio.eprintln("mend-server: checking streams' access failed: database error ${std.text.show(err)}") }
+            next_recheck = now + RECHECK_MS
+        }
+        // A stream ended for access: its response ends when the reactor pulls it.
+        if Hub.ended() { handle.wake() }
         if now >= next_sweep {
             Hub.sweep(now)
             next_sweep = now + SWEEP_MS

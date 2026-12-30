@@ -83,7 +83,7 @@ test "an access key is 32 random bytes in hex and only its SHA-256 is kept" {
 
 test "a stream is fed from its cursor, once, and a fill that read before a change keeps it behind" {
     provide { Hub.Memory } {
-        let flight = Hub.open(7, 1, "s", 3, 0) ?? 0
+        let flight = Hub.open(7, 1, "s", 3, 0, access.Actor { person: "p", org: "o", role: access.Role.Member }) ?? 0
         assert flight != 0
         let wants = Hub.wants()
         assert wants == [Want { flight, session_id: "s", after: 3, gen: 1 }]
@@ -109,10 +109,10 @@ test "a stream is fed from its cursor, once, and a fill that read before a chang
 
 test "the hub holds at most MAX_STREAMS streams and keeps idle ones alive" {
     provide { Hub.Memory } {
-        for i in 0u64..MAX_STREAMS { assert Hub.open(i, 0, "s", 0, 0) is .Some(_) }
-        assert Hub.open(MAX_STREAMS, 0, "s", 0, 0) is .None
+        for i in 0u64..MAX_STREAMS { assert Hub.open(i, 0, "s", 0, 0, access.Actor { person: "p", org: "o", role: access.Role.Member }) is .Some(_) }
+        assert Hub.open(MAX_STREAMS, 0, "s", 0, 0, access.Actor { person: "p", org: "o", role: access.Role.Member }) is .None
         Hub.close(0, 0)
-        let flight = Hub.open(MAX_STREAMS, 0, "s", 0, 0) ?? 0
+        let flight = Hub.open(MAX_STREAMS, 0, "s", 0, 0, access.Actor { person: "p", org: "o", role: access.Role.Member }) ?? 0
         Hub.fill(flight, 1, "", 0, true, 0)
         Hub.sweep(KEEPALIVE_MS)
         let out = std.bytes.Bytes.new()
