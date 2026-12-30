@@ -14,6 +14,7 @@ priv fn every_to_server() -> Vec<ToServer> {
             Entry { pos: 7, turn: T, body: .Thread { id: "019b-thread" } },
         ] },
         .Know { session: S, turn: T, known: false },
+        .Beat,
     ]
 }
 
@@ -27,6 +28,7 @@ priv fn every_to_node() -> Vec<ToNode> {
         .Run { session: S, turn: T, prompt: "go on", repo: "/r", thread: "019b-thread" },
         .Moved { session: S },
         .Export { session: S, ask: 2, branch: "mend/export/0b9f2d6e-1" },
+        .Beat,
     ]
 }
 

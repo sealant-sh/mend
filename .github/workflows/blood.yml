@@ -311,7 +311,7 @@ jobs:
             if grep -q 'SKIPPED' "$f"; then echo "a resume test was skipped, which proves nothing" >&2; exit 1; fi
             grep -q ' skipped=0 refused=0' "$f" || { echo "a resume test was skipped or refused" >&2; exit 1; }
           done
-          grep -q 'executed=5 ' out/resume-tests.txt || { echo "not every resume test ran" >&2; exit 1; }
+          grep -q 'executed=7 ' out/resume-tests.txt || { echo "not every resume test ran" >&2; exit 1; }
       - name: Remove the S3 store
         if: always()
         run: docker rm -fv mend-ci-s3 || true

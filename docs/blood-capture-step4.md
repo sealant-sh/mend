@@ -56,9 +56,16 @@ not, how long it has been away, whether it said its workspace ended, and its loa
 | away 30 s or more | no | `Nowhere`: the turn waits for any node |
 
 "Away" counts only time this server was up to hear from the node: `away_ms(now, seen, started)`
-measures from the later of when the node was last connected and when this server started. A
+measures from the later of when the node was last heard and when this server started, or last
+stood still (its machine slept, its database held it) for more than 5 s. A
 server that was down for an hour gives every node the whole lease again when it starts, so it
 never moves a session off a node that was up all along and only waiting for the server.
+
+A machine that loses its power or its network closes no connection, and one behind a tunnel may
+look connected for as long as the tunnel lives, so only silence says it is gone. Each side of the
+channel sends a `Beat` when it has said nothing for 3 s, and closes a channel on which it has
+heard nothing for 15 s. The node then connects again; the server counts the node away from when
+it last heard it, so a silent machine loses the session after the same 30 s as one that died.
 
 A lapsed lease is not an ended holder. The node that had the session may still run the agent,
 cut off from the server, writing; nothing is taken from it until it has been away for the lease.
@@ -147,6 +154,12 @@ when a restore needs it.
 4. Only then does it take the lease: the epoch rises and the heads come back. A head that moved
    meanwhile (the old workspace, cut off from the channel and not from the store, may still
    register) is fetched in turn; four rounds at most.
+   A machine may die after its first save of the conversation landed and before its first save of
+   the code did: a large repository takes a while to go up. Then there is no `repo` head: the
+   guest restores the conversation and keeps nothing yet, the node brings the code in from the
+   repository as for a new session, and only then tells the guest what to keep, so the code's
+   chain starts from the code and never from an empty directory. The turn the machine took says
+   `nothing of its work had been saved yet`.
 5. The guest restores every chain, checking the manifest, each pack and the tree's bounds before
    it writes anything, before any process runs. Setup never runs over it.
 6. Codex starts and resumes the thread.
@@ -297,6 +310,12 @@ in microVMs (`MEND_NODE_TEST_RUNTIME=vm`), and from Docker to a microVM
   them, make its work a branch. git says what the branch holds: the uncommitted edit, the commit
   made while cut off as its first parent, both stashes as its others, no ignored file; the
   session's branch is as it was, and `git fsck` finds the repository whole.
+- **Silent, not cut** (`resume_quiet_tests.blood`): the network between node A and the server
+  passes nothing and closes nothing. An idle channel outlives the quiet that ends a dead one;
+  both sides notice the silence, the session goes on on node B after the lease, and node A, back,
+  stands down.
+- **Only the conversation saved** (`resume_quiet_tests.blood`): node B's workspace has the
+  project's code at its commit and the session's history, and registers all three chains.
 - **A restore the store cannot give**: the store out of reach half way, every pack damaged (a bit
   flipped after the seal), every pack lost. Each fails its turn saying why, takes nothing (the
   worktree stays node A's under its epoch), and runs no agent; once the store is whole the same

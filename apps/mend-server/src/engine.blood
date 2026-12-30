@@ -11,7 +11,9 @@ namespace mend.server
 // it is on while that node has it, another once that node said its workspace ended or has been
 // away for the lease's 30 s while this server was up. A move settles every turn the old node may
 // have as interrupted, since that node may still run it, cut off; the new node restores the
-// session's saves before its agent runs (`captures.blood`, `/node/restore`). Entries from a node
+// session's saves before its agent runs (`captures.blood`, `/node/restore`). A node is away from
+// when it was last heard: each side sends a beat when it has nothing else to say, and closes a
+// channel that says nothing for `nodeproto.QUIET_MS`. Entries from a node
 // the session is not on are acknowledged and never applied, and that node is told the session
 // moved: its workspace is a stale writer, which keeps its work for the person.
 
@@ -30,6 +32,8 @@ pub const MAX_UNSENT: u64 = 67_108_864
 pub const STOPS_MS: u64 = 500
 /// A channel that says no hello in this long is closed.
 pub const HELLO_MS: u64 = 10_000
+/// A tick that comes this long after the one before says this server stood still.
+pub const STILL_MS: u64 = 5_000
 /// The most node channels the engine holds at once.
 pub const MAX_LINKS: u64 = 256
 
@@ -62,6 +66,9 @@ priv struct Link {
     node: str
     name: str
     opened_ms: u64
+    /// When its node was last heard, and when anything was last queued for it.
+    heard_ms: u64
+    said_ms: u64
     /// A newer channel of the same node replaced it: it is closed after this tick.
     replaced: bool
     /// The stop of each session this channel was told, by its number, and the exports.
@@ -70,7 +77,7 @@ priv struct Link {
 }
 
 priv fn new_link(raw: i32, node: str, now: u64) -> Link {
-    Link { raw, dec: wire.Decoder.new(nodeproto.MAX_FRAME), out: std.bytes.Bytes.new(), sent: 0, hello: false, node: node.clone(), name: "", opened_ms: now, replaced: false, stops: Map.new(), exports: Map.new() }
+    Link { raw, dec: wire.Decoder.new(nodeproto.MAX_FRAME), out: std.bytes.Bytes.new(), sent: 0, hello: false, node: node.clone(), name: "", opened_ms: now, heard_ms: now, said_ms: now, replaced: false, stops: Map.new(), exports: Map.new() }
 }
 
 /// The engine's view of the turns it runs and of the nodes. Only the engine thread touches it.
@@ -78,7 +85,8 @@ priv struct Engine {
     active: Map<str, Active>
     links: Vec<Link>
     next_stops_ms: u64
-    /// When this server last held each node's channel, in its own life, and when it started.
+    /// When this server last heard each node, in its own life, and since when it has listened: it
+    /// started then, or stood still until then.
     seen: Map<str, u64>
     started_ms: u64
     /// Sessions whose wait for their node the record says, so it is said once.
@@ -123,7 +131,7 @@ priv fn drop_link(mut e: Engine, i: u64, why: str) needs { std.sys.Net, std.sys.
     let who = if gone.name.is_empty() { "a node" } else { "node ${gone.name}" }
     log("$who disconnected: $why")
     if gone.hello && !gone.replaced {
-        e.seen.insert(gone.node.clone(), now_ms())
+        e.seen.insert(gone.node.clone(), gone.heard_ms)
         untell(mut e, gone.node)
     }
 }
@@ -149,9 +157,10 @@ priv fn untell(mut e: Engine, node: str) {
 }
 
 /// Queues `m` for channel `i`.
-priv fn tell(mut e: Engine, i: u64, m: nodeproto.ToNode) needs { std.sys.Stdio } {
+priv fn tell(mut e: Engine, i: u64, m: nodeproto.ToNode) needs { std.sys.Stdio, std.sys.Clock } {
     if i >= e.links.len() { return }
     let body = nodeproto.encode_to_node(m)
+    e.links[i].said_ms = now_ms()
     wire.put(mut e.links[i].out, body.view_of(), nodeproto.MAX_FRAME) catch { wire.TooLarge { len, .. } => log("a message of $len bytes for a node is over the frame limit; not sent") }
 }
 
@@ -283,7 +292,7 @@ priv fn drop_turns_of(mut e: Engine, id: str) {
 }
 
 /// Stores entries of a node's log and acknowledges them.
-priv fn on_entries(mut e: Engine, i: u64, session_id: str, entries: Vec<nodeproto.Entry>) needs { sql.Db, Hub, std.sys.Stdio } fails { sql.Error, Broke } {
+priv fn on_entries(mut e: Engine, i: u64, session_id: str, entries: Vec<nodeproto.Entry>) needs { sql.Db, Hub, std.sys.Stdio, std.sys.Clock } fails { sql.Error, Broke } {
     let last: u64 = 0
     for x in entries { last = x.pos }
     let node = e.links[i].node.clone()
@@ -343,6 +352,7 @@ priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { sql.Db,
             if !e.links[i].hello { fail Broke { why: "an answer before its hello" } }
             on_know(mut e, i, turn, known)?
         },
+        .Beat => {},
     }
 }
 
@@ -577,6 +587,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
     let next_tokens = now_ms() + TOKEN_REFRESH_MS
     // Set by a failed tick: a turn may be held in the database and unknown here.
     let lost_track = false
+    let last_tick = now_ms()
     // The nodes `/health` says are connected.
     let shown: str = ""
     loop {
@@ -591,6 +602,10 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
             return 0
         }
         let now = now_ms()
+        // A server that stood still (its machine slept, its database held it) heard nobody
+        // meanwhile, so no node's time away counts from before now.
+        if now > last_tick + STILL_MS { e.started_ms = now }
+        last_tick = now
         if now >= next_check {
             let checked = try control.check()
             if checked is .Err(why) {
@@ -615,11 +630,13 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
                 drop_link(mut e, i, "it sent no hello")
                 continue
             }
-            if e.links[i].hello { e.seen.insert(e.links[i].node.clone(), now) }
             let read = try read_link(mut e.links[i])
             let gone: str = match read {
                 .Ok(n) => {
-                    if n > 0 { busy = true }
+                    if n > 0 {
+                        busy = true
+                        e.links[i].heard_ms = now
+                    }
                     ""
                 },
                 .Err(b) => b.why.clone(),
@@ -643,6 +660,13 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
                 drop_link(mut e, i, gone)
                 continue
             }
+            // Read first, so what came while this server was busy counts. A machine that lost its
+            // power or its network closes nothing: only its silence says so.
+            if now > e.links[i].heard_ms + nodeproto.QUIET_MS && now > e.started_ms + nodeproto.QUIET_MS {
+                drop_link(mut e, i, "nothing came from it for ${nodeproto.QUIET_MS / 1_000} s")
+                continue
+            }
+            if e.links[i].hello && now >= e.links[i].said_ms + nodeproto.BEAT_MS { tell(mut e, i, .Beat) }
             i += 1
         }
         // Channels a newer one of their node replaced.

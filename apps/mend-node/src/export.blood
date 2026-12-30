@@ -73,11 +73,16 @@ priv fn export_to_branch(ctx: Ctx, workspace: str, paused: str, ask: u64, branch
     let tmp = std.path.join(dir, "export-$ask.bundle")
     std.sys.Fs.write_atomic(tmp, bundle.view_of()) catch { e => fail io("write", e) }
     let cmd = std.sys.command("git")
-    cmd.args = ["-C", repo.clone(), "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "-c", "core.hooksPath=/dev/null", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", tmp.clone(), "refs/mend/export:refs/heads/$branch"]
+    cmd.args = ["-C", repo.clone(), "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "-c", "core.hooksPath=/dev/null", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", tmp.clone(), "refs/mend/export:refs/heads/$branch"]
     let out = try std.sys.Process.run_status(cmd)
     let _ = try std.sys.Fs.remove(tmp)
     let .Ok(o) = out else { fail broke("cannot run git in ${rec.repo}") }
     if o.status != (std.sys.Exit.Code { code: 0 }) { fail broke("git fetch of the export into ${rec.repo}: ${o.stderr.trim()}") }
+    // The commit as the project's repository has it, not as the workspace said it.
+    let tip = std.sys.command("git")
+    tip.args = ["-C", repo.clone(), "rev-parse", "--verify", "--quiet", "refs/heads/$branch"]
+    let at = (try std.sys.Process.run_status(tip)).ok() ?? fail broke("cannot run git in ${rec.repo}")
+    if at.stdout.trim() != commit { fail broke("the branch $branch is at '${at.stdout.trim()}', and the workspace said $commit") }
     commit
 }
 

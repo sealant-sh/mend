@@ -167,6 +167,9 @@ priv struct Chan {
     dec: wire.Decoder
     out: std.bytes.Bytes
     sent: u64
+    /// When the server was last heard, and when anything was last queued for it.
+    heard_ms: u64
+    said_ms: u64
 }
 
 priv fn with_fd_recv(raw: i32, mut into: std.bytes.Bytes, max: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
@@ -191,7 +194,7 @@ priv fn open_chan(srv: Server, token: str) -> Chan needs { std.sys.Net, std.sys.
     let opened = try handshake(raw, srv, token)
     match move opened {
         .Ok(rest) => {
-            let c = Chan { raw, dec: wire.Decoder.new(nodeproto.MAX_FRAME), out: std.bytes.Bytes.new(), sent: 0 }
+            let c = Chan { raw, dec: wire.Decoder.new(nodeproto.MAX_FRAME), out: std.bytes.Bytes.new(), sent: 0, heard_ms: now_ms(), said_ms: now_ms() }
             c.dec.push(rest.view_of())
             c
         },
@@ -352,7 +355,7 @@ priv fn on_server(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMs
         d.books.insert(sid.clone(), b)
     }
     match move m {
-        .Welcome { .. } => {},
+        .Welcome { .. } | .Beat => {},
         .Run { session, turn, prompt, repo, thread } => route(mut d, inboxes, session, .Run { turn, prompt, repo, thread }),
         .Moved { session } => route(mut d, inboxes, session, .Moved),
         .Export { session, ask, branch } => route(mut d, inboxes, session, .Export { ask, branch }),
@@ -504,6 +507,11 @@ priv fn talk(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, 
         for a in d.answers { put(mut c, a) }
         d.answers.clear()
         let got = read_chan(mut c)?
+        let now = now_ms()
+        if got { c.heard_ms = now }
+        // A server that lost its power or its network closes nothing: only its silence says so.
+        // What came while this thread was busy, or this machine slept, was read just now.
+        if now > c.heard_ms + nodeproto.QUIET_MS { fail broke("nothing came from the server for ${nodeproto.QUIET_MS / 1_000} s") }
         loop {
             let next = try c.dec.next()
             let body = match move next {
@@ -520,6 +528,8 @@ priv fn talk(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, 
         }
         seat_waiting(mut d, inboxes, now_ms())
         send_entries(mut c, mut d)
+        if c.out.is_empty() && now >= c.said_ms + nodeproto.BEAT_MS { put(mut c, .Beat) }
+        if !c.out.is_empty() { c.said_ms = now }
         flush_chan(mut c)?
         if !busy && !got { sleep_ms(5) }
     }

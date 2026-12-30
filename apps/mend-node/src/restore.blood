@@ -243,7 +243,8 @@ priv fn say_restore(reach: Reach, session: str, workspace: str, state: str, faul
 }
 
 /// Restores the session's registered saves into the new workspace of `c`, then takes the
-/// worktree's lease and keeps it in `dir`. Returns the lease and the commit the repository is at.
+/// worktree's lease. Returns the lease and the commit the repository is at: "HEAD" for a
+/// repository with no commit, and "" when none was registered, so its code must be brought in.
 pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, session: str, workspace: str, peek: nodeproto.LeaseGiven) -> (LeaseFile, str) needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Broke } {
     let reach = cfg.reach
     let t0 = now_ms()
@@ -288,7 +289,9 @@ pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, s
         fail guest_failed("restoring the saves", e)
     } }
     let head = exec(mut c, cfg.user, ["git", "-C", REPO, "rev-parse", "HEAD"], "/", [])?
-    let base = if head.ok() { (head.out.to_str() ?? "").trim() } else { "" }
+    let at = if head.ok() { (head.out.to_str() ?? "").trim() } else { "" }
+    let coded = wanted.any({ h => h.chain == "repo" })
+    let base = if !coded { "" } else if at.is_empty() { "HEAD" } else { at }
     let l = LeaseFile { session: session.clone(), workspace: workspace.clone(), worktree: g.worktree.clone(), project: g.project.clone(), epoch: g.epoch, recipient: g.recipient.clone() }
     say("session $session: restored ${wanted.len()} chains under epoch ${g.epoch}: ${done.objects} objects, ${done.bytes / 1_048_576} MiB fetched in $fetch_ms ms (${done.skipped} already here), ${now_ms() - t0} ms in all")
     say_restore(reach, session, workspace, "restored", .None)

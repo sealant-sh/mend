@@ -144,13 +144,14 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
             .None
         },
         .Know { session, turn, .. } => if is_uuid(session) && is_uuid(turn) { .None } else { .Some("id") },
+        .Beat => .None,
     }
 }
 
 /// What is wrong with a message from the server, if anything.
 pub fn ToNode.problem(m: ToNode) -> Option<str> {
     match m {
-        .Welcome { .. } => .None,
+        .Welcome { .. } | .Beat => .None,
         .Run { session, turn, prompt, repo, thread } => {
             if !is_uuid(session) || !is_uuid(turn) { return .Some("id") }
             if prompt.is_empty() || prompt.len() > MAX_PROMPT { return .Some("prompt") }
@@ -164,10 +165,10 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
     }
 }
 
-/// The session a message is about, or `""` for a hello or a welcome.
+/// The session a message is about, or `""` for a welcome or a beat.
 pub fn ToNode.session(m: ToNode) -> str {
     match m {
-        .Welcome { .. } => "",
+        .Welcome { .. } | .Beat => "",
         .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } => session.clone(),
     }
 }

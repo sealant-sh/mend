@@ -1,7 +1,7 @@
 namespace nodeproto
 
 /// The message version. Server and node refuse each other's messages when it differs.
-pub const VERSION: u8 = 3
+pub const VERSION: u8 = 4
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
 pub const PATH: str = "/node/channel"
@@ -30,6 +30,12 @@ pub const BATCH_BYTES: u64 = 1_048_576
 /// The most entries in one frame, and the most sessions in one hello.
 pub const MAX_ENTRIES: u64 = 4_096
 pub const MAX_ID: u64 = 64
+
+/// A side that sent nothing for this long sends a `Beat`, so silence means the other is gone: a
+/// machine that lost its power or its network closes no connection.
+pub const BEAT_MS: u64 = 3_000
+/// A side that read nothing for this long takes the channel for dead and closes it.
+pub const QUIET_MS: u64 = 15_000
 
 @derive(bind.Pack, Copy, Eq, Hash, Show)
 pub enum Outcome { Completed, Failed, Interrupted }
@@ -76,6 +82,8 @@ pub enum ToServer {
     Entries { session: str, entries: Vec<Entry> }
     /// The answer to `Ask`.
     Know { session: str, turn: str, known: bool }
+    /// Nothing but that this side is there: see `BEAT_MS`.
+    Beat
 }
 
 /// From the server to a node.
@@ -102,4 +110,6 @@ pub enum ToNode {
     /// Export what the stale workspace of the session holds as branch `branch` of the project's
     /// repository, and say how it went with `POST /node/export` under `ask`.
     Export { session: str, ask: u64, branch: str }
+    /// Nothing but that this side is there: see `BEAT_MS`.
+    Beat
 }

@@ -124,9 +124,10 @@ pub fn move_back(id: str, node: str) -> bool needs { sql.Db } fails { sql.Error 
     got.is_some()
 }
 
-/// How long ago session `id`'s newest capture was registered, on any chain: -1 for none.
+/// How long ago session `id`'s newest capture was registered, on any chain: -1 while none holds
+/// its code.
 pub fn last_saved_secs(id: str) -> i64 needs { sql.Db } fails { sql.Error } {
-    sql"SELECT coalesce(min(extract(epoch FROM now() - c.registered_at))::bigint, -1) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = $id::uuid".scalar<i64>()?
+    sql"SELECT CASE WHEN bool_or(c.chain = 'repo') THEN min(extract(epoch FROM now() - c.registered_at))::bigint ELSE -1 END FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = $id::uuid".scalar<i64>()?
 }
 
 /// The agent's id for session `id`'s conversation.

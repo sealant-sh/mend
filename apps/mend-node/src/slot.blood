@@ -507,8 +507,9 @@ priv fn prepare_once(cfg: Serve, session: str, workspace: str, move w: Want) -> 
     if !here {
         let peek = lease_peek(cfg.reach, session, workspace)?
         if !peek.heads.is_empty() {
-            w.no_code = true
-            let (made, c) = open_workspace(cfg.ctx, w)?
+            let bare = w.clone()
+            bare.no_code = true
+            let (made, c) = open_workspace(cfg.ctx, bare)?
             let conn = c
             let restored = try restore_from_server(cfg, mut conn, session, workspace, peek)
             let (l, base) = match move restored {
@@ -520,13 +521,17 @@ priv fn prepare_once(cfg: Serve, session: str, workspace: str, move w: Want) -> 
             }
             let saved = try save_lease(dir, l)
             let rec2 = made
-            rec2.base = if base.is_empty() { "HEAD" } else { base }
+            rec2.base = base
             let saved2 = try save_workspace(dir, rec2)
             if saved.is_err() || saved2.is_err() {
                 hang_up(conn)
                 fail broke("the restored workspace's records cannot be written")
             }
-            return (rec2, conn)
+            if !rec2.base.is_empty() { return (rec2, conn) }
+            // The machine before died before its first save of the code was registered. The
+            // conversation is back; the code comes from the repository, as for a new session.
+            hang_up(conn)
+            say("session $session: no save of its code was registered; bringing it in from its repository")
         }
     }
     let l = ensure_lease(cfg, session, workspace)?

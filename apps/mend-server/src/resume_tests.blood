@@ -364,8 +364,9 @@ test "a node cut off while its agent writes loses the session, ships nothing whe
             sleep_ms(8_000)
             let seen_w: Vec<Seen> = []
             let _ = try read_stream(port, r.key, s.sid, .None, mut seen_w, 3_000, { _ => false })
-            let told = seen_w.any({ e => e.kind == "session.waiting" && e.data.contains("not answering") && e.data.contains("waited for") })
-            check(mut failures, told, "the person reads that the session waits for its machine, and for how long")
+            // Asked after the channel was found dead, with no other machine there, it says that none is.
+            let told = seen_w.any({ e => e.kind == "session.waiting" && ((e.data.contains("not answering") && e.data.contains("waited for")) || e.data.contains("no machine is connected")) })
+            check(mut failures, told, "the person reads that the session waits for a machine: ${std.text.join(seen_w.map({ e => "${e.kind} ${e.data}" }), "\n")}")
             cut_back(cut)
             let (_, w_out) = settled_text(s, waiting)
             check(mut failures, w_out == "completed", "a turn asked while node A was briefly cut off runs on node A once it is back: $w_out")

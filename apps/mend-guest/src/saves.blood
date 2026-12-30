@@ -523,7 +523,12 @@ pub fn run_restore(state: str, run: str) -> u8 needs { capture.disk.Sys, czstd.S
         let e2 = put_file(dir, "shared", capture.disk.encode_peers(shared.view_of()).view_of())
         if e1 != 0 || e2 != 0 { say("cannot write the index of repo: errno ${std.num.max(e1, e2)}") }
     }
-    let ek = write_keep(state, r.keep)
+    // With no save of the repository, the host brings its code in next, and says what to keep once
+    // it is there: until then an empty directory would be saved as the session's code.
+    let ek: i64 = if r.heads.any({ h => h.chain == "repo" }) { write_keep(state, r.keep) } else {
+        remove_file("${capture_dir(state)}/keep")
+        0
+    }
     if ek != 0 {
         result.fault = "Disk"
         result.detail = "cannot write what is kept: errno $ek"
