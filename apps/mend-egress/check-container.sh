@@ -123,7 +123,7 @@ out=$(ws "python3 /rig/wsclient.py $proxy_ip 3128 web.test $http && python3 /rig
 echo "$out"
 
 echo "== the proxy's log"
-grep -E 'conn ingress=explicit host=(web|api|git).test' "$dir/proxy.log" | head -5
+grep -E '"ingress":"explicit","host":"(web|api|git)\.test"' "$dir/proxy.log" | head -5
 if grep -qE '/hello|/git/|meta-data' "$dir/proxy.log"; then fail "the log has a path"; fi
 
 if [ "${MEND_EGRESS_REAL:-}" = 1 ]; then
@@ -137,7 +137,7 @@ if [ "${MEND_EGRESS_REAL:-}" = 1 ]; then
   code=$(ws "curl -s -m 20 -o /dev/null -w '%{http_code} %{http_connect}' https://api.github.com/" || true)
   echo "restricted: $code"
   case "$code" in *" 403") ;; *) fail "restricted access to api.github.com was not refused: $code" ;; esac
-  grep -E 'host=api.github.com' "$dir/proxy.log" | tail -3
+  grep -E '"host":"api\.github\.com"' "$dir/proxy.log" | tail -3
 fi
 
 echo "OK"

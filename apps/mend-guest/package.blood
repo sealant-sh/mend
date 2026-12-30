@@ -2,7 +2,7 @@ Package {
     name: "mend-guest"
     version: "0.1.0"
     entry: "guest.main"
-    caps: [.Env, .Stdio, .Fs, .Scheduler]
+    caps: [.Env, .Stdio, .Fs, .Scheduler, .Clock]
     deps: [
         Dep { name: "wire", source: .Workspace }
         Dep { name: "guestproto", source: .Workspace }
@@ -10,6 +10,8 @@ Package {
         Dep { name: "capture.format", source: .Workspace, caps: [] }
         Dep { name: "capture.disk", source: .Workspace, caps: [], allow_ffi: true }
         Dep { name: "czstd", source: .Workspace, caps: [], allow_ffi: true }
+        Dep { name: "telemetry", source: .Workspace, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
     ]
     test_caps: [.Fs, .Process, .Env, .Clock, .Stdio, .Scheduler]
     test_deps: [Dep { name: "verify", source: .Blood }]

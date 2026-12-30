@@ -558,6 +558,40 @@ jobs:
           MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
           MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
         run: python3 -I tooling/gates/gates.py run access
+
+  # What leaves a program: telemetry.export against a collector and a Sentry of its own over TLS
+  # (testdata/standin.py), each dead, refusing, slow, silent and frozen while turns run; the
+  # OpenTelemetry Collector itself (contrib, file exporter) taking every signal; promtool reading
+  # the counts. A skipped test fails it.
+  telemetry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Blood, OpenSSL 3 headers, the OpenTelemetry Collector and promtool
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libssl-dev
+          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.155.0/otelcol-contrib_0.155.0_linux_amd64.tar.gz
+          echo "229cfddeb0621d2a011bfd1c8894335479e46349b93a0cfbccbe653443a3ec95  otelcol-contrib_0.155.0_linux_amd64.tar.gz" | sha256sum -c
+          mkdir otelcol && tar -xzf otelcol-contrib_0.155.0_linux_amd64.tar.gz -C otelcol otelcol-contrib
+          curl -fsSLO https://github.com/prometheus/prometheus/releases/download/v3.15.0/prometheus-3.15.0.linux-amd64.tar.gz
+          echo "2a542df32eac02ee17b9d844fb2aa1de00dafa5476579ba8a3ba862e9d572ea0  prometheus-3.15.0.linux-amd64.tar.gz" | sha256sum -c
+          tar -xzf prometheus-3.15.0.linux-amd64.tar.gz prometheus-3.15.0.linux-amd64/promtool
+      - run: blood pkg fetch
+      - name: Telemetry against stand-ins, the Collector and promtool
+        shell: bash
+        env:
+          MEND_OTELCOL_BIN: ${{ runner.temp }}/otelcol/otelcol-contrib
+          MEND_PROMTOOL_BIN: ${{ runner.temp }}/prometheus-3.15.0.linux-amd64/promtool
+        run: python3 -I tooling/gates/gates.py run telemetry
+
   # mend-egress: its OpenSSL binding, the pure policy core, and the built proxy end to end
   # against the stand-in internet in apps/mend-egress/testdata. A skipped test fails it.
   egress:
@@ -1014,7 +1048,7 @@ jobs:
   check:
     name: Check
     if: always()
-    needs: [gates, checks, docker-net, shipping, resume, removal, retention, recover, landing, access, egress, capture, saves, vm, resume-vm, removal-vm]
+    needs: [gates, checks, docker-net, shipping, resume, removal, retention, recover, landing, access, telemetry, egress, capture, saves, vm, resume-vm, removal-vm]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -1,0 +1,219 @@
+namespace telemetry
+
+// What may leave the machine. Everything sent to a collector or to Sentry passes through `admit`,
+// `admit_all`, `Vocabulary.admit` and `admit_version`, and nothing else decides it. A field
+// whose key is not in `allowed()` is dropped; so is a value that is not of its key's class. A
+// record's message never leaves: it is free text, and may hold a path, a prompt or a secret.
+//
+// Code, prompts, replies, file names, repository names, branch names, people's names and every
+// secret stay here. None of them is an id (a UUID, or 16 hex digits), a number or a version. A
+// code is not told apart from a name by its looks (`fix-login` is both), so a code leaves only
+// when it is one of the program's own: on the `Vocabulary` it declares, written in its source.
+// A target, a span's name, an error's kind and place, a reason and a state are codes.
+
+/// What a value must look like to leave.
+@derive(Copy, Eq, Show)
+pub enum Class {
+    /// A UUID, or 16 lowercase hex digits (a capture's id is shortened to these); or a number.
+    /// Longer hex is refused: 32 random bytes in hex is what a key or a token looks like.
+    Id
+    /// One of the program's own words, on its `Vocabulary`.
+    Code
+    /// A number or a flag. Text is refused.
+    Number
+    /// A version: `0.1.0`, perhaps with a lowercase `-` or `+` suffix (`is_version`).
+    Version
+}
+
+/// One key that may leave, and what its value must look like.
+pub struct Allowed {
+    pub key: str
+    pub class: Class
+}
+
+/// Every key that may leave, in one place. Adding one is a review of what its values can hold.
+pub fn allowed() -> Vec<Allowed> {
+    [
+        Allowed { key: SERVICE, class: .Code },
+        Allowed { key: VERSION, class: .Version },
+        Allowed { key: ORG_ID, class: .Id },
+        Allowed { key: PROJECT_ID, class: .Id },
+        Allowed { key: SESSION_ID, class: .Id },
+        Allowed { key: TURN_ID, class: .Id },
+        Allowed { key: NODE_ID, class: .Id },
+        Allowed { key: WORKSPACE_ID, class: .Id },
+        Allowed { key: CAPTURE_ID, class: .Id },
+        Allowed { key: REQUEST_ID, class: .Id },
+        Allowed { key: JOB_ID, class: .Id },
+        Allowed { key: ERROR_KIND, class: .Code },
+        Allowed { key: ERROR_PLACE, class: .Code },
+        Allowed { key: OUTCOME, class: .Code },
+        Allowed { key: DECISION, class: .Code },
+        Allowed { key: REASON, class: .Code },
+        Allowed { key: INGRESS, class: .Code },
+        Allowed { key: RUNTIME, class: .Code },
+        Allowed { key: STATE, class: .Code },
+        Allowed { key: SIGNAL, class: .Code },
+        Allowed { key: EXIT_CODE, class: .Number },
+        Allowed { key: STATUS, class: .Number },
+        Allowed { key: DURATION_MS, class: .Number },
+        Allowed { key: BYTES, class: .Number },
+        Allowed { key: UP_BYTES, class: .Number },
+        Allowed { key: DOWN_BYTES, class: .Number },
+        Allowed { key: COUNT, class: .Number },
+        Allowed { key: ATTEMPT, class: .Number },
+        Allowed { key: PORT, class: .Number },
+        Allowed { key: REVISION, class: .Number },
+        Allowed { key: CLOSED, class: .Number },
+        Allowed { key: PID, class: .Number },
+        Allowed { key: ERRNO, class: .Number },
+    ]
+}
+
+/// The class of `key`, or `.None` when it may not leave.
+pub fn class_of(key: [u8]) -> Option<Class> {
+    for a in allowed() {
+        let k: [u8] = a.key
+        if k.eq(key) { return .Some(a.class) }
+    }
+    .None
+}
+
+/// The words a program may send as codes: the targets, span names, error kinds and places,
+/// reasons and states written in its source. Read only once made, so threads share it.
+pub struct Vocabulary {
+    priv words: Set<str>
+}
+
+/// The words every program has: its fallbacks and the exporter's own.
+pub fn base_words() -> Vec<str> { ["log", "span", "error", "unknown", "mend"] }
+
+/// A vocabulary of `words` and `base_words()`. A word that is not code-shaped (`is_code`) is
+/// left out, so a mistake in the list cannot open it to a name.
+pub fn Vocabulary.of(words: [str]) -> Vocabulary {
+    let set: Set<str> = Set.new()
+    for w in base_words() { let _ = set.insert(w.clone()) }
+    for w in words { if is_code(w) { let _ = set.insert(w.clone()) } }
+    Vocabulary { words: set }
+}
+
+/// Whether `s` is one of the vocabulary's words.
+pub fn Vocabulary.has(v: Vocabulary, s: str) -> bool { v.words.contains(s) }
+
+/// `s` when it is one of the vocabulary's words, or `fallback`.
+pub fn Vocabulary.admit(v: Vocabulary, s: str, fallback: str) -> str { if v.words.contains(s) { s.clone() } else { fallback.clone() } }
+
+/// `f` as it may leave, or `.None` when its key is not allowed or its value is not of its class.
+pub fn admit(f: std.log.Field, v: Vocabulary) -> Option<log.OwnedField> {
+    let key: [u8] = f.key()
+    let .Some(class) = class_of(key) else { return .None }
+    let k = std.text.from_utf8_slice(key) ?? ""
+    match f {
+        .Str(_, x) => {
+            let val: str = x.to_owned()
+            let ok = match class {
+                .Id => is_id(val),
+                .Code => v.words.contains(val),
+                .Version => is_version(val),
+                .Number => false,
+            }
+            if ok { .Some(log.OwnedField { key: k, value: .Str(val) }) } else { .None }
+        },
+        .Int(_, x) => if class is .Version || class is .Code { .None } else { .Some(log.OwnedField.int(k, x)) },
+        .Uint(_, x) => if class is .Version || class is .Code { .None } else { .Some(log.OwnedField.uint(k, x)) },
+        .Float(_, x) => if class is .Number { .Some(log.OwnedField.float(k, x)) } else { .None },
+        .Bool(_, b) => if class is .Number { .Some(log.OwnedField.bool(k, b)) } else { .None },
+    }
+}
+
+/// The fields of `fields` that may leave, at most `max`, the first of a key kept.
+pub fn admit_all(fields: [std.log.Field], v: Vocabulary, max: u64 = MAX_FIELDS) -> Vec<log.OwnedField> {
+    let out: Vec<log.OwnedField> = []
+    for f in fields {
+        if out.len() >= max { break }
+        let .Some(o) = admit(f, v) else { continue }
+        let seen = for x in out { if x.key == o.key { break true } } else { false }
+        if !seen { out.push(move o) }
+    }
+    out
+}
+
+/// The most fields one record carries off the machine.
+pub const MAX_FIELDS: u64 = 32
+
+/// `s` when it is a version, or `fallback`.
+pub fn admit_version(s: str, fallback: str) -> str { if is_version(s) { s.clone() } else { fallback.clone() } }
+
+priv fn is_hex_lower(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') }
+
+/// A UUID (`8-4-4-4-12` lowercase hex), or 16 lowercase hex digits.
+pub fn is_id(s: str) -> bool {
+    let b: [u8] = s
+    let n = b.len()
+    if n == 36 {
+        for i in 0..n {
+            let dash = i == 8 || i == 13 || i == 18 || i == 23
+            if dash { if b[i] != '-' { return false } } else if !is_hex_lower(b[i]) { return false }
+        }
+        return true
+    }
+    if n != 16 { return false }
+    for c in b { if !is_hex_lower(c) { return false } }
+    true
+}
+
+/// A lowercase letter, then up to 63 lowercase letters, digits and `_ . : -`, with no run of more
+/// than 6 between separators that mixes letters and digits (which is what a token looks like):
+/// what a word of a `Vocabulary` must look like.
+pub fn is_code(s: str) -> bool {
+    let b: [u8] = s
+    let n = b.len()
+    if n == 0 || n > 64 { return false }
+    if !(b[0] >= 'a' && b[0] <= 'z') { return false }
+    let run: u64 = 0
+    let letters = false
+    let digits = false
+    for c in b {
+        let letter = c >= 'a' && c <= 'z'
+        let digit = c >= '0' && c <= '9'
+        if letter || digit {
+            run += 1
+            if letter { letters = true } else { digits = true }
+            if run > 6 && letters && digits { return false }
+        } else if c == '_' || c == '.' || c == ':' || c == '-' {
+            run = 0
+            letters = false
+            digits = false
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+/// A version: `1.2.3`, with up to four numbers, then perhaps `-` or `+` and up to 40 lowercase
+/// letters, digits and dots (`0.1.0+g1a2b3c`). 64 bytes at most.
+pub fn is_version(s: str) -> bool {
+    let b: [u8] = s
+    let n = b.len()
+    if n == 0 || n > 64 { return false }
+    if !(b[0] >= '0' && b[0] <= '9') { return false }
+    let dots: u64 = 0
+    let i: u64 = 0
+    while i < n && ((b[i] >= '0' && b[i] <= '9') || b[i] == '.') {
+        if b[i] == '.' {
+            dots += 1
+            if dots > 3 || i + 1 >= n || !(b[i + 1] >= '0' && b[i + 1] <= '9') { return false }
+        }
+        i += 1
+    }
+    if i == n { return true }
+    if b[i] != '-' && b[i] != '+' { return false }
+    let rest = n - i - 1
+    if rest == 0 || rest > 40 { return false }
+    for j in (i + 1)..n {
+        let c = b[j]
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.') { return false }
+    }
+    true
+}

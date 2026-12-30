@@ -1,7 +1,7 @@
 {
   "plain": {
     "why": "every test that needs nothing but Blood: what the tags below leave",
-    "args": ["--skip-tag", "db", "--skip-tag", "docker", "--skip-tag", "vm", "--skip-tag", "marrow", "--skip-tag", "git", "--skip-tag", "capture-bin", "--skip-tag", "guest-bin", "--skip-tag", "s3", "--skip-tag", "saves", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "bin", "--skip-tag", "egress"]
+    "args": ["--skip-tag", "db", "--skip-tag", "docker", "--skip-tag", "vm", "--skip-tag", "marrow", "--skip-tag", "git", "--skip-tag", "capture-bin", "--skip-tag", "guest-bin", "--skip-tag", "s3", "--skip-tag", "saves", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "bin", "--skip-tag", "egress", "--skip-tag", "telemetry"]
   },
   "cli-bin": {
     "why": "the built CLI against stand-in servers",
@@ -71,6 +71,10 @@
     "why": "people, organizations and access on the real server",
     "args": ["--tag", "access", "--timeout", "900"],
     "show": "^access"
+  },
+  "telemetry": {
+    "why": "what leaves a program, against stand-ins, the OpenTelemetry Collector and promtool",
+    "args": ["pkg/telemetry", "pkg/telemetry/export", "--tag", "telemetry"]
   },
   "tls": {
     "why": "TLS 1.1 refused, against OpenSSL's s_server",

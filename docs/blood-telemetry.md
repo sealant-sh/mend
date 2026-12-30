@@ -1,0 +1,281 @@
+# What an operator can see (Phase 4.1d)
+
+Status: the first of two PRs, 30 December 2026. Ticket SLNT-1792. This one builds `pkg/telemetry`,
+`telemetry.export`, and moves `mend-guest`, `mend-egress`, `mend-runner` and `mend-capture` to
+`std.Log`. The second moves the server and the node, carries one trace from the CLI to the guest,
+and adds their metrics, `/metrics`, `/healthz` and `/readyz` (see the end).
+
+## For an operator
+
+### What every program writes
+
+Every program writes one record a line to its standard error. On a terminal a line is text:
+
+```
+2026-12-30T19:22:40.259Z INFO  guest.daemon: serving on /run/mend/g.sock as pid 3288038 service=mend-guest version=0.1.0-blood
+```
+
+Anywhere else (a file, a journal, a pipe) it is one JSON object a line:
+
+```json
+{"ts":"2026-12-30T19:22:40.259117679Z","level":"info","kind":"event","target":"guest.daemon","msg":"serving on /run/mend/g.sock as pid 3288038","fields":{"service":"mend-guest","version":"0.1.0-blood"}}
+```
+
+| Variable | What it does | Unset |
+| :--- | :--- | :--- |
+| `MEND_LOG_FORMAT` | `text` or `json` | text on a terminal, JSON lines otherwise |
+| `BLOOD_LOG` | which records are kept: a least level, then `target=level` rules, longest prefix first: `info`, `warn,egress.conn=info`, `debug,guest.saver=trace` | `info` |
+
+Each record has `ts`, `level`, `target` (what part of which program: `egress.conn`, `guest.saver`,
+`runner.monitor`), `msg`, and `fields`. Every record carries `service` and `version`. Records about
+one thing carry its id under one key in every program: `org_id`, `project_id`, `session_id`,
+`turn_id`, `node_id`, `workspace_id`, `capture_id`, `request_id`. An error carries `error.kind` and
+`error.place`, and its own words in `msg`.
+
+The levels mean:
+
+- `error`: something failed that someone should look at. These go to Sentry when it is set.
+- `warn`: something went wrong and was handled, or will be: a retry, a refused peer, a fallback, a
+  loop that was held up.
+- `info`: what an operator reads to know what happened: started, listening, stopped, a policy
+  loaded, a connection's end. A few for each request or turn.
+- `debug` and `trace`: for following one request; off unless `BLOOD_LOG` asks.
+
+What a person reads from a command (`mend-guest probe`, `mend-capture snap`, usage) is not a record:
+it stays on standard output or standard error as the command prints it.
+
+A loop that something holds up says so, at most once a second: the proxy when its 100 ms tick is
+250 ms late or more (`egress.loop`), the guest when one turn of its loop takes 250 ms or more
+(`guest.loop`), each with `duration_ms`.
+
+### Sending it elsewhere
+
+Nothing leaves the machine unless you name where. Two destinations, each off until its variable is
+set:
+
+| Variable | What it does |
+| :--- | :--- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | An OpenTelemetry collector's base URL, `https://otel.example:4318`. Logs go to `/v1/logs`, spans to `/v1/traces`, metrics to `/v1/metrics`, as OTLP/HTTP protobuf. |
+| `OTEL_EXPORTER_OTLP_HEADERS` | `key=value,...` sent with each request (`authorization=Bearer%20...`) |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` | A PEM file of the CAs the collector's certificate must chain to, in place of the machine's roots |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | Milliseconds one request may take, 1 to 60000; 10000 when unset |
+| `SENTRY_DSN` | Errors to Sentry, as Sentry envelopes |
+| `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE` | The event's environment, and its release (the program's version when unset) |
+| `MEND_SENTRY_CA_FILE` | A PEM file of the CAs a Sentry of your own is signed by |
+
+Plain `http://` is spoken only to this machine or a private network; anything else is HTTPS,
+checked against the roots or the CA named, through OpenSSL (`pkg/ossl`). Blood's own TLS is not used.
+
+In this PR, only a program that provides `telemetry.export` exports; the server and the node do
+from PR 2. The guest never exports: it has no network but its proxy, and the node reads its log.
+
+### What leaves the machine
+
+Only what is on one list, `allowed()` in `pkg/telemetry/src/allow.blood`, and only when it looks
+like its class:
+
+| Class | Keys | What it must be |
+| :--- | :--- | :--- |
+| id | `org_id`, `project_id`, `session_id`, `turn_id`, `node_id`, `workspace_id`, `capture_id`, `request_id`, `job_id` | a UUID, or 16 lowercase hex digits; or a number |
+| code | `service`, `error.kind`, `error.place`, `outcome`, `decision`, `reason`, `ingress`, `runtime`, `state`, `signal` | one of the program's own words, on the `Vocabulary` it declares in its source |
+| number | `exit_code`, `status`, `duration_ms`, `bytes`, `up_bytes`, `down_bytes`, `count`, `attempt`, `port`, `revision`, `closed`, `pid`, `errno` | a number or a flag |
+| version | `version` | `0.1.0`, perhaps with a lowercase `-` or `+` suffix |
+
+Besides those fields: each record's level, time, trace and span ids, its target and each span's name
+(both codes, or `log` and `span` in their place), and a span's start, end and status. A record's
+message never leaves. Nor does any other field: a host, an address, a path, a name, an error's
+words.
+
+So code, prompts, replies, file and repository and branch names, people's names and secrets stay
+here. None is a UUID, 16 hex digits, a number or a version. A code is not told apart from a name by
+how it looks (`fix-login` is both), so a code leaves only if the program wrote it in its own list.
+32 random bytes in hex is what a key or a token looks like, so a 64-hex digest does not leave as an
+id; a capture's id is sent as its first 16 digits.
+
+To Sentry goes, for each error: its kind as the exception's type and value, its place as the
+module, a fingerprint of service, kind and place, its trace and span ids, and its allowed fields.
+Its words do not.
+
+Each program also exports its own counts, every 10 seconds:
+
+| Metric | What it counts, since the program started |
+| :--- | :--- |
+| `mend.telemetry.queued{signal}` | records (`logs`, `spans`, `errors`) taken into the export queue |
+| `mend.telemetry.dropped{signal}` | records dropped because the queue was full |
+| `mend.telemetry.sent{signal}` | records a collector or Sentry took (a 2xx answer to the request that held them) |
+| `mend.telemetry.failed{signal}` | records whose request failed, or that were not sent while their destination was backed off |
+
+`telemetry.export.prometheus_counts` gives the same as Prometheus text (`mend_telemetry_*_total`),
+for PR 2's `/metrics`.
+
+### When a collector or Sentry is down
+
+No request, turn or save waits for either. Records go into one queue of 2,048; a full queue drops
+the newest and counts them. One thread of its own sends: a batch when 256 are waiting or the oldest
+is a second old. A request that fails backs its destination off for a second, doubling to thirty,
+and what would have gone meanwhile is counted as failed. Nothing is sent twice. At exit the program
+spends at most 2 seconds, and one request's timeout, sending what is left.
+
+Measured: 2,000 turns, each a span and 20 records (one an error), on this machine, with the
+collector and Sentry each in one state, the queue 512 and the timeout 2 s
+(`pkg/telemetry/export/src/standin_tests.blood`):
+
+| State | p50 µs | p99 µs | max µs | RSS grew KiB | queued | dropped | sent | failed |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| export off | 21 | 37 | 54 | 16 | 0 | 0 | 0 | 0 |
+| answering | 25 | 44 | 67 | 2,156 | 15,400 | 28,600 | 15,400 | 0 |
+| dead (refused connect) | 30 | 60 | 107 | 2,064 | 42,650 | 1,350 | 0 | 42,650 |
+| refusing (503) | 32 | 68 | 99 | 4 | 37,070 | 6,930 | 0 | 37,070 |
+| slow (1 s) | 24 | 47 | 117 | 0 | 792 | 43,208 | 792 | 0 |
+| never answering | 24 | 40 | 59 | 0 | 792 | 43,208 | 0 | 792 |
+| frozen (SIGSTOP) | 24 | 45 | 137 | 0 | 792 | 43,208 | 0 | 792 |
+
+The counts are records, over the whole run of 44,000 (20 logs, one span and one error each turn).
+The turns come far faster than a program makes them, so even an answering collector sees the queue
+fill: what it shows is that a full queue costs a turn nothing. A turn's latency does not change with
+the state of either destination; memory grows by at most the queue.
+
+### What a crash leaves
+
+| How it ended | What the program writes | Who sees it |
+| :--- | :--- | :--- |
+| a trap (exit 101) | `blood trap: <kind> in <function> at <file>:<line>` and a backtrace of addresses. Numbers may be in it (an index and a length), never a string's value. | its parent: the egress's keeper writes `exit 101` to `egress.exit`; the runner writes how its monitor ended; the node reads both. A trap skips `defer`, so the program cannot report it itself. |
+| a signal | nothing | its parent, as `signal N` |
+| out of memory | nothing: the kernel's OOM killer sends SIGKILL, so it is `signal 9` (137 from a shell) | its parent; telling it from another SIGKILL needs the cgroup's `memory.events`, PR 2's node |
+
+`telemetry.ending_of(status, signal, stderr_tail)` reads which it was, and `trap_of` the trap's
+kind and function from that line (`pkg/telemetry/src/exit.blood`, tested on a real program's
+output). PR 2's node reports each to Sentry as an error of kind `exit.trap`, `exit.signal` or
+`exit.failed`.
+
+The proxy is the one program that stops when it cannot write its log: its standard error is a pipe
+to its keeper, so a dropped line means the keeper is gone, and it exits 3 for the node to start a
+proxy whose log is kept. Before this PR SIGPIPE ended it the same way; `log.Stderr` drops a line
+instead, which the node's test of killing the keeper caught.
+
+### The log's own disk
+
+The programs only write to standard error; whoever holds it bounds it. The egress's keeper keeps
+1 MiB and one older file; a microVM's console is kept the same way (`CONSOLE_MAX`). A write that
+fails (a full disk, a closed pipe) is dropped and counted by `log.Stderr` (`Stderr.dropped()`), and
+the program goes on. Not bounded yet, for PR 2: the runner's own `runner.log`, and a Docker
+workspace's guest log, which is Docker's.
+
+## How it is made
+
+### `pkg/telemetry`
+
+Pure but for `log`'s sinks: the guest uses it alone, and grew 90,112 bytes (2,356,872 to 2,446,984,
+static musl), its `--version` p50 0.12 to 0.16 ms and `serve` to listening p50 0.31 ms both, over
+200 and 30 runs.
+
+- `Setup.from_env(service, version)`: `MEND_LOG_FORMAT`, `BLOOD_LOG`. A `main` provides
+  `std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter())`: the last
+  layer meets a record first, so the filter drops before anything formats.
+- `fields.blood`: the keys.
+- `allow.blood`: `allowed()`, `Vocabulary`, `admit`, `admit_all`, `admit_version`, and the shapes
+  `is_id`, `is_code`, `is_version`. Nothing else decides what leaves.
+- `exit.blood`: `Ending`, `ending_of`, `trap_of`, `trap_kinds`.
+
+### `telemetry.export`
+
+- `Config.from_env`, `Otlp`, `Sentry` (`config.blood`). A DSN's key and the collector's header values
+  are `std.Redacted`; no error's words hold them.
+- `Queue` (`queue.blood`): a `std.sync.Channel` of `capacity`, `try_send` only, with counts. A record
+  is admitted before it is queued, so the queue never holds what may not leave. A queue of a
+  program that exports nothing takes nothing and counts nothing.
+- `Export` (`layer.blood`): a `std.Log` layer, passing everything on unchanged, with its own
+  `log.SpanTracker` (1,024 active spans; past that a span is passed on but not exported).
+- `encode.blood`: OTLP by `otel`'s encoders (`encode_export_logs_request`, `encode_spans_proto`,
+  `encode_export_metrics_request`), the envelope by hand.
+- `worker.blood`: `run` and `with_worker`; requests by `objstore.fetch` over `pkg/ossl`, each bounded
+  by its timeout; back-off by `schedule.exponential(1 s).capped(30 s)`. `run` has no `std.Log` in
+  its `needs`, so the worker cannot log, and so cannot feed its own queue: the compiler keeps it so.
+
+Why not `otel.http`: it can be given a transport, since it asks only for an `http.Client` service
+and one could be provided over `pkg/ossl`. But its queue carries logs and spans only, so Sentry
+would need a second queue, and the brief asks for one; its `LogSink` copies every field, so the
+allowlist would have to sit in a layer of its own in front of it; and it brings `http` and its TLS
+into every program that links it. The encoders are what is worth taking, and they are `otel`'s.
+
+Why Sentry's envelopes and not its OTLP ingest: OTLP logs arrive in Sentry as logs, not as issues,
+so errors would not be grouped, counted or alerted on. An envelope's event has an exception (kind),
+a module (place) and a fingerprint, which Sentry groups by. Traces and logs go to the collector,
+which may forward them to Sentry's OTLP endpoint if the operator wants them there too.
+
+Sampling: in this PR every span at or above the least level is exported. PR 2 samples traces at the
+server, parent-based, so a trace is kept or dropped whole.
+
+### Tests
+
+- `pkg/telemetry/src/allow_tests.blood`: every class, made-up secrets of every kind (API keys,
+  GitHub and AWS tokens, a Postgres URL, a DSN, a signed URL, Mend's own key and node token formats,
+  JWTs, PEM, 64 and 32 hex) refused under every allowed key; code-shaped names refused unless on
+  the vocabulary. It failed first on `mend_ak_...` and `AKIA...`, and then, with the planted
+  repository name `planted-private-repo`, on shape-only codes: what made codes a vocabulary.
+- `export_tests.blood`: what is queued and every encoding of it holds none of fourteen planted
+  values put in the message, the target, a span's name, every field; a flood of 200,000 records
+  keeps the queue at its capacity and counts 199,936 dropped, and that count is in the exported
+  metrics; spans keep their trace, parent, and a remote parent.
+- `standin_tests.blood`, tagged `telemetry`, CI's `telemetry` job:
+  - logs, spans, metrics and errors over TLS to a collector and a Sentry of `testdata/standin.py`;
+    nothing planted in any body; each trace export decoded; each envelope read by
+    `testdata/check_envelope.py` (three lines, its length, its id, its exception);
+  - the table above, with a planted blocking put (`send` in place of `try_send`) seen to fail it:
+    turns waited on the frozen collector until the test's limit;
+  - the OpenTelemetry Collector 0.155.0 (contrib, file exporter, TLS) takes every signal with no
+    request refused, and the last `mend.telemetry.dropped` it holds is the exporter's own count of
+    a flood;
+  - a failing export makes no new export and logs nothing, seen to fail with a planted worker that
+    logs;
+  - `promtool check metrics` reads `prometheus_counts`.
+- `exit_tests.blood`: a real trap's lines, read into its kind and function.
+- The egress, guest, capture and runner suites, and the node's Docker network suite, unchanged but
+  for three tests that read the egress's per-connection line, now in JSON, and two new ones: a
+  proxy frozen for a second says its tick was late and by how much (it fails on the proxy before
+  this PR), and a guest whose standard error is `/dev/full` serves and saves as before (it passes
+  before this PR too: it guards that a lost log never stops the guest).
+
+Not covered by this PR: Sentry's own Relay reading the envelopes (`check_envelope.py` is ours); a
+real OOM kill; the guest's late-loop record (a turn of 250 ms or more), which no test makes happen;
+the runner's `runner.log` and a Docker guest's log, which nothing bounds yet.
+
+## For PR 2
+
+- The server and the node on `std.Log`, records asserted from `log.Ring.Buffer` where tests grep
+  standard error; each provides `telemetry.export`, with its `Vocabulary` of targets, kinds, places
+  and reasons.
+- `traceparent` through the API, the turn and job rows, `nodeproto`, `guestproto`, and what starts a
+  runner or a proxy; sampling decided at the server.
+- Metrics of each stage, with a monotonic clock: for a request, a job and a turn, the time to be let
+  in, waiting and running, and an outcome of ok, failed or interrupted; how late the server's loop
+  is; `/metrics` on this machine only, `/healthz`, `/readyz`.
+- The node reports how a guest, a proxy or a runner ended (above), and bounds the logs it does not
+  yet bound.
+- `std.Redacted` for every token, password, key, DSN and signed URL in the server, the node and the
+  CLI; `Options` in `apps/mend-server/src/main.blood` derives `Show` over a plain `database_url`.
+- `run_front` in `apps/mend-server/src/run.blood` turns every socket and route failure into
+  `false`: log its kind and place there.
+- `lexicon: true` in `blood-lint.json`, once no other PR has the files open (below).
+
+### `blood-lint.json`
+
+0.0.26 reads four keys: `allow` (rules turned off), `affine` (types kept move-only on purpose),
+`lexicon` and `cache_keys`. The file turns nothing off, so every rule `blood lint` has is on.
+`lexicon: true` asks for names in the standard vocabulary; it is left off here because it would
+rename things in files other threads have open. Turned on today it adds 12 advice findings, all
+`banned_knob_name` but one: the four in the proxy and the guest (`Proxy.cfg`, `opts`) are renamed
+in this PR; these eight are PR 2's:
+
+| File | What |
+| :--- | :--- |
+| `apps/mend-node/src/export.blood:46` | parameter `cfg` of `node.export_stale` |
+| `apps/mend-node/src/ledger.blood:23` | `node.NodeLedger` repeats its namespace (`lex_stutter_type`) |
+| `apps/mend-node/src/restore.blood:249` | parameter `cfg` of `node.restore_from_server` |
+| `apps/mend-node/src/slot.blood:471` | parameter `cfg` of `node.run_slot` |
+| `apps/mend-server/src/landing.blood:26` | struct `mend.server.LandCfg` |
+| `apps/mend-server/src/landing.blood:118` | parameter `cfg` of `mend.server.step_landing` |
+| `apps/mend-server/src/landing.blood:279` | parameter `cfg` of `mend.server.lander_once` |
+| `apps/mend-server/src/landing.blood:283` | parameter `cfg` of `mend.server.run_lander` |
+
+Every finding of `blood lint` in 0.0.26 is advice, so it exits 0 with `lexicon` on or off.

@@ -1,0 +1,139 @@
+namespace telemetry.export
+
+// Where telemetry goes, from the environment. Both destinations are off until named:
+//
+// - `OTEL_EXPORTER_OTLP_ENDPOINT`: the collector's base URL (`https://otel.example:4318`); logs
+//   go to `/v1/logs`, spans to `/v1/traces`, metrics to `/v1/metrics`, as OTLP/HTTP protobuf.
+//   `OTEL_EXPORTER_OTLP_HEADERS` (`key=value,...`), `OTEL_EXPORTER_OTLP_CERTIFICATE` (a PEM file of
+//   the CAs its certificate must chain to) and `OTEL_EXPORTER_OTLP_TIMEOUT` (ms) as the
+//   specification says.
+// - `SENTRY_DSN`: errors, as Sentry envelopes. `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE`, and
+//   `MEND_SENTRY_CA_FILE` for a Sentry with a CA of its own.
+//
+// Neither a DSN nor a header value is ever in an error's words or a record: both are held in
+// `std.Redacted`.
+
+/// The collector.
+pub struct Otlp {
+    /// `https://host[:port]` and any path before `/v1/...`, with no trailing slash.
+    pub base: str
+    pub headers: Vec<otel.Header>
+    pub ca_file: str = ""
+    pub timeout_ms: u64 = 10_000
+}
+
+/// Sentry.
+pub struct Sentry {
+    /// Where envelopes go: `https://host[:port]/api/<project>/envelope/`.
+    pub url: str
+    /// The DSN's public key.
+    pub key: std.Redacted<str>
+    pub environment: str = ""
+    pub release: str = ""
+    pub ca_file: str = ""
+    pub timeout_ms: u64 = 5_000
+}
+
+/// What a program exports, and its bounds.
+pub struct Config {
+    pub service: str
+    pub version: str
+    pub otlp: Option<Otlp> = .None
+    pub sentry: Option<Sentry> = .None
+    /// Records the queue holds before it drops new ones.
+    pub capacity: u64 = 2_048
+    /// Records sent in one request.
+    pub batch: u64 = 256
+    /// The longest a record waits before its batch is sent.
+    pub flush_ms: u64 = 1_000
+    /// How often the metrics are sent.
+    pub metrics_ms: u64 = 10_000
+    /// The least level exported. Errors go to Sentry whatever this is.
+    pub min_level: std.log.Level = .Info
+    /// The program's own words: every target, span name, error kind and place, reason and state
+    /// it may send. Any other code is replaced by `log`, `span` or `error`, or dropped.
+    pub codes: Vec<str> = []
+}
+
+/// Why the environment names no usable destination. Its words never hold a DSN or a header.
+@derive(Eq, Show)
+pub struct ConfigError {
+    pub why: str
+}
+
+/// Whether anything is exported at all.
+pub fn Config.enabled(c: Config) -> bool { c.otlp.is_some() || c.sentry.is_some() }
+
+/// The configuration of `service` at `version`, from the environment.
+pub fn Config.from_env(service: str, version: str) -> Config needs { std.sys.Env } fails { ConfigError } {
+    let otlp: Option<Otlp> = match nonempty(std.sys.Env.var("OTEL_EXPORTER_OTLP_ENDPOINT")) {
+        .Some(endpoint) => .Some(otlp_of(endpoint, nonempty(std.sys.Env.var("OTEL_EXPORTER_OTLP_HEADERS")), nonempty(std.sys.Env.var("OTEL_EXPORTER_OTLP_CERTIFICATE")), nonempty(std.sys.Env.var("OTEL_EXPORTER_OTLP_TIMEOUT")))?),
+        .None => .None,
+    }
+    let sentry: Option<Sentry> = match nonempty(std.sys.Env.var("SENTRY_DSN")) {
+        .Some(dsn) => {
+            let s = sentry_of(std.Redacted.new(move dsn))?
+            .Some(Sentry {
+                environment: nonempty(std.sys.Env.var("SENTRY_ENVIRONMENT")) ?? "",
+                release: nonempty(std.sys.Env.var("SENTRY_RELEASE")) ?? version.clone(),
+                ca_file: nonempty(std.sys.Env.var("MEND_SENTRY_CA_FILE")) ?? "",
+                ..s
+            })
+        },
+        .None => .None,
+    }
+    Config { service: service.clone(), version: version.clone(), otlp, sentry }
+}
+
+priv fn nonempty(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => { let t = s.trim(); if t.is_empty() { .None } else { .Some(t) } },
+        .None => .None,
+    }
+}
+
+/// The collector at `endpoint`, with its headers, CA file and timeout as the environment wrote them.
+pub fn otlp_of(endpoint: str, headers: Option<str>, ca_file: Option<str>, timeout: Option<str>) -> Otlp fails { ConfigError } {
+    let base: str = endpoint.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let _ = objstore.parse_url("$base/v1/logs") catch { _ => fail ConfigError { why: "OTEL_EXPORTER_OTLP_ENDPOINT is not an http:// or https:// URL" } }
+    let hs: Vec<otel.Header> = match headers {
+        .Some(raw) => otel.parse_headers_env(raw) catch { _ => fail ConfigError { why: "OTEL_EXPORTER_OTLP_HEADERS is not a list of key=value" } },
+        .None => [],
+    }
+    let ms: u64 = match timeout {
+        .Some(t) => std.num.parse_u64(t) catch { _ => fail ConfigError { why: "OTEL_EXPORTER_OTLP_TIMEOUT is not a number of milliseconds" } },
+        .None => 10_000,
+    }
+    if ms == 0 || ms > 60_000 { fail ConfigError { why: "OTEL_EXPORTER_OTLP_TIMEOUT must be 1 to 60000 milliseconds" } }
+    Otlp { base, headers: hs, ca_file: match ca_file { .Some(f) => f.clone(), .None => "" }, timeout_ms: ms }
+}
+
+/// Sentry's envelope URL and key from a DSN, `https://KEY@HOST[:PORT]/[PATH/]PROJECT`.
+pub fn sentry_of(dsn: std.Redacted<str>) -> Sentry fails { ConfigError } {
+    let bad = ConfigError { why: "SENTRY_DSN is not https://KEY@HOST/PROJECT" }
+    let d: str = dsn.expose().to_owned()
+    let tls = d.starts_with("https://")
+    if !tls && !d.starts_with("http://") { fail bad }
+    let rest: str = if tls { d[8..].clone() } else { d[7..].clone() }
+    let at = rest.find("@") catch { _ => fail bad }
+    let user: str = rest[0..at].clone()
+    let key: str = user[0..(user.find(":") ?? user.len())].clone()
+    let after: str = rest[at + 1..].clone()
+    let slash = after.find("/") catch { _ => fail bad }
+    let host: str = after[0..slash].clone()
+    let path: str = after[slash + 1..].clone()
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    let cut: u64 = loop (i: u64 = path.len()) {
+        if i == 0 { break 0 }
+        if path.byte(i - 1) == '/' { break i }
+        continue(i - 1)
+    }
+    let project: str = path[cut..].clone()
+    let prefix: str = if cut == 0 { "" } else { "/${path[0..cut - 1]}" }
+    if key.is_empty() || host.is_empty() || project.is_empty() { fail bad }
+    for i in 0..project.len() { if project.byte(i) < '0' || project.byte(i) > '9' { fail bad } }
+    let url = "${if tls { "https" } else { "http" }}://$host$prefix/api/$project/envelope/"
+    let _ = objstore.parse_url(url) catch { _ => fail bad }
+    Sentry { url, key: std.Redacted.new(move key) }
+}

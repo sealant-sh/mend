@@ -1,0 +1,240 @@
+namespace telemetry.export
+
+// The worker: the only thread that waits on a collector or on Sentry. It takes from the queue,
+// sends a batch when it is full or a second old, and the counts every ten seconds. A request is
+// bounded by its destination's timeout. A destination that fails is backed off (one second, then
+// doubling to thirty, by `schedule`); what would have gone to it meanwhile is counted as failed
+// and dropped, so a dead, slow or frozen collector costs the program the queue's memory and
+// nothing else. Nothing is sent twice: OTLP and Sentry are told each record once, or not at all.
+
+/// The most of an answer read.
+priv const ANSWER_MAX: u64 = 65_536
+/// The longest a batch is held once the queue is shut down.
+pub const SHUTDOWN_MS: u64 = 2_000
+
+priv struct Dest {
+    /// Whether anything goes to it.
+    priv on: bool
+    priv url: str
+    priv headers: Vec<(str, std.Redacted<str>)>
+    priv ca_file: str
+    priv timeout_ms: u64
+    priv backoff: schedule.Driver
+    priv retry_at_ns: u64
+    priv what: str
+}
+
+priv fn dest(url: str, move headers: Vec<(str, std.Redacted<str>)>, ca_file: str, timeout_ms: u64, what: str) -> Dest {
+    let s = schedule.exponential(1_000_000_000).capped(30_000_000_000) ?? schedule.spaced(30_000_000_000)
+    Dest { on: true, url: url.clone(), headers, ca_file: ca_file.clone(), timeout_ms, backoff: schedule.Driver.new(move s), retry_at_ns: 0, what: what.clone() }
+}
+
+priv fn otlp_dest(o: Otlp, path: str, content: str, what: str) -> Dest {
+    let hs: Vec<(str, std.Redacted<str>)> = [("Content-Type", std.Redacted.new(content.clone()))]
+    for h in o.headers {
+        if h.name.eq_ignore_ascii_case("content-type") || h.name.eq_ignore_ascii_case("content-length") || h.name.eq_ignore_ascii_case("host") { continue }
+        hs.push((h.name.clone(), h.value.clone()))
+    }
+    dest("${o.base}$path", move hs, o.ca_file, o.timeout_ms, what)
+}
+
+priv fn sentry_dest(s: Sentry) -> Dest {
+    let client = "mend-telemetry/0.1"
+    let auth = "Sentry sentry_version=7, sentry_client=$client, sentry_key=${s.key.expose()}"
+    dest(s.url, [("Content-Type", std.Redacted.new("application/x-sentry-envelope")), ("X-Sentry-Auth", std.Redacted.new(auth))], s.ca_file, s.timeout_ms, "sentry")
+}
+
+priv fn http_code(e: objstore.HttpError) -> str {
+    match e {
+        .Connect { .. } => "connect",
+        .Broken { .. } => "broken",
+        .Garbled { .. } => "garbled",
+        .NoName { .. } => "no_name",
+        .NotAllowed { .. } => "not_allowed",
+        .Tls { .. } => "tls",
+        .Redirect { .. } => "redirect",
+    }
+}
+
+/// Sends `body` to `d`, no later than `deadline_ns`. Whether it was taken; a failure backs `d`
+/// off and is noted on `q`.
+priv fn send(q: Queue, mut d: Dest, body: [u8], deadline_ns: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
+    let now = std.sys.Clock.now()
+    if !d.on || now < d.retry_at_ns { return false }
+    let left_ms = deadline_ns.saturating_sub(now) / 1_000_000
+    let ms = std.num.min(d.timeout_ms, left_ms)
+    if ms == 0 { return false }
+    let u0 = try objstore.parse_url(d.url)
+    let .Ok(u) = u0 else { return fail_dest(q, mut d, "bad_url") }
+    let url = objstore.Url { dial: objstore.Dial { ca_file: d.ca_file.clone(), ..u.dial }, ..u }
+    let hs: Vec<(str, str)> = []
+    for (k, v) in d.headers { hs.push((k.clone(), v.expose().to_owned())) }
+    let got = try objstore.fetch("POST", url, hs, body, ANSWER_MAX, ms)
+    match got {
+        .Ok(r) => {
+            if r.status >= 200 && r.status < 300 {
+                d.backoff.reset_at(std.sys.Clock.now())
+                d.retry_at_ns = 0
+                true
+            } else {
+                fail_dest(q, mut d, "status_${r.status}")
+            }
+        },
+        .Err(e) => fail_dest(q, mut d, http_code(e)),
+    }
+}
+
+priv fn fail_dest(q: Queue, mut d: Dest, why: str) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    d.retry_at_ns = match d.backoff.step(now, now, .None) {
+        .Continue { next_at_ns, .. } => next_at_ns,
+        .Done => now + 30_000_000_000,
+    }
+    note_failure(q, "${d.what}:$why")
+    count(q) { mut c => c.failed_requests += 1 }
+    false
+}
+
+priv struct Batch {
+    priv logs: Vec<LogItem> = []
+    priv spans: Vec<SpanItem> = []
+    priv errors: Vec<ErrorItem> = []
+}
+
+priv fn add(mut b: Batch, move item: Item) {
+    match move item {
+        .Log(l) => b.logs.push(move l),
+        .Span(s) => b.spans.push(move s),
+        .Error(e) => b.errors.push(move e),
+    }
+}
+
+priv fn full(b: Batch, n: u64) -> bool { b.logs.len() >= n || b.spans.len() >= n || b.errors.len() >= n }
+
+priv fn event_id() -> str needs { std.sys.Random, std.sys.Clock } {
+    let r = std.sys.Random.bytes(16) ?? []
+    if r.len() == 16 { return std.text.to_hex(r) }
+    let a = std.sync.next_unique_id()
+    let b = std.sys.Clock.now()
+    let s = std.bytes.Bytes.new()
+    s.push_hex(a, 16, .Lower)
+    s.push_hex(b, 16, .Lower)
+    s.to_str() ?? "00000000000000000000000000000000"
+}
+
+priv struct Dests {
+    priv logs: Dest
+    priv traces: Dest
+    priv metrics: Dest
+    priv sentry: Dest
+}
+
+priv fn off(what: str) -> Dest { Dest { on: false, ..dest("", [], "", 0, what) } }
+
+priv fn flush(q: Queue, c: Config, resource: otel.Resource, mut ds: Dests, mut b: Batch, deadline_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, ossl.Sys } {
+    let nl = b.logs.len()
+    if nl > 0 {
+        let ok = ds.logs.on && send(q, mut ds.logs, encode_logs(resource, b.logs), deadline_ns)
+        count(q) { mut k => if ok { k.sent_logs += nl } else { k.failed_logs += nl } }
+        b.logs.clear()
+    }
+    let ns = b.spans.len()
+    if ns > 0 {
+        let ok = ds.traces.on && send(q, mut ds.traces, encode_spans(resource, b.spans), deadline_ns)
+        count(q) { mut k => if ok { k.sent_spans += ns } else { k.failed_spans += ns } }
+        b.spans.clear()
+    }
+    let from = match c.sentry {
+        .Some(x) => Origin { service: c.service.clone(), version: c.version.clone(), environment: x.environment.clone(), release: x.release.clone() },
+        .None => Origin { service: c.service.clone(), version: c.version.clone() },
+    }
+    for e in b.errors {
+        let ok = ds.sentry.on && send(q, mut ds.sentry, envelope(event_id(), from, e), deadline_ns)
+        count(q) { mut k => if ok { k.sent_errors += 1 } else { k.failed_errors += 1 } }
+    }
+    b.errors.clear()
+}
+
+priv fn send_counts(q: Queue, resource: otel.Resource, mut ds: Dests, start: u64, deadline_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
+    if !ds.metrics.on { return }
+    let wall = std.sys.Clock.wall().ns
+    let now: u64 = if wall < 0 { 0 } else { wall.to_u64() }
+    let body = try encode_counts(resource, q.counts(), start, now)
+    let .Ok(bytes) = body else { return }
+    let ok = send(q, mut ds.metrics, bytes, deadline_ns)
+    if ok { count(q) { mut k => k.sent_metrics += 1 } }
+}
+
+/// Sends what `q` holds to where `c` says, until `q` is shut down; then sends what is left, for at
+/// most `SHUTDOWN_MS`, and returns. Run it on a thread of its own (`with_worker`).
+pub fn run(q: Queue, c: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, ossl.Sys } {
+    let resource = resource_of(c.service, c.version)
+    let ds = Dests {
+        logs: match c.otlp { .Some(o) => otlp_dest(o, "/v1/logs", "application/x-protobuf", "otlp.logs"), .None => off("otlp.logs") },
+        traces: match c.otlp { .Some(o) => otlp_dest(o, "/v1/traces", "application/x-protobuf", "otlp.traces"), .None => off("otlp.traces") },
+        metrics: match c.otlp { .Some(o) => otlp_dest(o, "/v1/metrics", "application/x-protobuf", "otlp.metrics"), .None => off("otlp.metrics") },
+        sentry: match c.sentry { .Some(s) => sentry_dest(s), .None => off("sentry") },
+    }
+    let wall0 = std.sys.Clock.wall().ns
+    let start: u64 = if wall0 < 0 { 0 } else { wall0.to_u64() }
+    let flush_ns = std.num.max(c.flush_ms, 1) * 1_000_000
+    let metrics_ns = std.num.max(c.metrics_ms, 1) * 1_000_000
+    let batch_n = std.num.max(c.batch, 1)
+    let b = Batch {}
+    let flush_at = std.sys.Clock.now() + flush_ns
+    let metrics_at = std.sys.Clock.now() + metrics_ns
+    let shutdown_at: u64 = 0
+    loop {
+        let now = std.sys.Clock.now()
+        let wait = std.num.min(flush_at.saturating_sub(now), metrics_at.saturating_sub(now))
+        let closed = match take(q, std.num.max(wait, 1_000_000)) {
+            .Ok(item) => { add(mut b, move item); false },
+            .Err(e) => e is .Closed,
+        }
+        while !full(b, batch_n) {
+            let .Some(more) = take_now(q) else { break }
+            add(mut b, move more)
+        }
+        let now2 = std.sys.Clock.now()
+        if closed && shutdown_at == 0 { shutdown_at = now2 + SHUTDOWN_MS * 1_000_000 }
+        let deadline = if shutdown_at != 0 { shutdown_at } else { now2 + 60_000_000_000 }
+        if full(b, batch_n) || now2 >= flush_at || closed {
+            flush(q, c, resource, mut ds, mut b, deadline)
+            flush_at = std.sys.Clock.now() + flush_ns
+        }
+        if std.sys.Clock.now() >= metrics_at || (closed && q.len() == 0) {
+            send_counts(q, resource, mut ds, start, deadline)
+            metrics_at = std.sys.Clock.now() + metrics_ns
+        }
+        if closed && q.len() == 0 { break }
+        if shutdown_at != 0 && std.sys.Clock.now() >= shutdown_at {
+            // Past the deadline: what is left is counted as failed and dropped.
+            while take_now(q) is .Some(item) {
+                match item {
+                    .Log(_) => count(q) { mut k => k.failed_logs += 1 },
+                    .Span(_) => count(q) { mut k => k.failed_spans += 1 },
+                    .Error(_) => count(q) { mut k => k.failed_errors += 1 },
+                }
+            }
+            break
+        }
+    }
+}
+
+/// Runs `body` with the worker on a thread of its own, then shuts the queue and waits for the
+/// worker to send what is left (at most `SHUTDOWN_MS`, and one request's timeout). With nothing to
+/// export, `body` runs alone.
+pub fn with_worker<R: ?Discard>(q: Queue, c: Config, body: () -> R from { body } fails E) -> R needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, ossl.Sys, std.tasks.Tasks } fails E {
+    if !c.enabled() {
+        q.shutdown()
+        return body()?
+    }
+    scope {
+        let worker = fork { run(q, c) }
+        defer {
+            q.shutdown()
+            let _ = std.tasks.Task.join(move worker)
+        }
+        body()?
+    }
+}

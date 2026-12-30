@@ -1,0 +1,9 @@
+/// `telemetry`: how every Mend program starts `std.Log`, the fields its records carry, and the one
+/// list of what may leave the machine (`allow.blood`). The guest uses this package alone; the
+/// export of traces, metrics, logs and errors is `telemetry.export`.
+Package {
+    name: "telemetry"
+    version: "0.1.0"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    deps: [Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }]
+}

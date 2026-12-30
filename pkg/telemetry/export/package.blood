@@ -1,0 +1,18 @@
+/// `telemetry.export`: traces, metrics and logs to an OpenTelemetry collector over OTLP/HTTP,
+/// and errors to Sentry, each off until its variable is set. One bounded queue in front of both,
+/// which drops and counts what does not fit; one thread of its own sends it, over `pkg/ossl`.
+Package {
+    name: "telemetry.export"
+    version: "0.1.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "telemetry", caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Random] }
+        Dep { name: "schedule", source: .Blood, caps: [.Clock] }
+        Dep { name: "objstore", caps: [.Clock, .Fs, .Net, .Random], allow_ffi: true }
+        Dep { name: "ossl", caps: [.Random], allow_ffi: true }
+    ]
+    test_caps: [.Process]
+    test_deps: [Dep { name: "proto", source: .Blood, caps: [] }]
+}

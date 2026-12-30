@@ -1,0 +1,156 @@
+namespace telemetry
+
+priv fn words() -> Vocabulary { Vocabulary.of(["blocked:private", "io.not_found", "sha256", "transparent_https", "mend-runner", "turn", "mend_ak_0123456789abcdef", "Blocked"]) }
+
+priv fn kept(f: std.log.Field) -> bool { admit(f, words()).is_some() }
+
+test "a key not on the list never leaves, whatever its value" {
+    assert !kept(.Str("prompt", "abc12345"))
+    assert !kept(.Str(ERROR_TEXT, "cannot read /home/ann/secret.txt"))
+    assert !kept(.Str(HOST, "github.com"))
+    assert !kept(.Str(PATH, "/srv/repo"))
+    assert !kept(.Str(NAME, "main"))
+    assert !kept(.Uint("token", 7))
+    assert !kept(.Str("authorization", "Bearer abcdef0123456789"))
+}
+
+test "an id leaves only when it looks like one" {
+    assert kept(.Str(SESSION_ID, "0b0e6b4e-8d3c-4b52-9f6a-1c2d3e4f5a6b"))
+    assert kept(.Str(CAPTURE_ID, "deadbeef00112233"))
+    // 32 random bytes in hex is a key's shape, so a full digest does not leave.
+    assert !kept(.Str(CAPTURE_ID, "deadbeef00112233".repeat(4)))
+    assert kept(.Uint(TURN_ID, 42))
+    // A name, a path, upper case, a prompt and a too-short or too-long hex are refused.
+    assert !kept(.Str(NODE_ID, "ann-laptop"))
+    assert !kept(.Str(NODE_ID, "DEADBEEF00112233"))
+    assert !kept(.Str(SESSION_ID, "fix the login bug"))
+    assert !kept(.Str(WORKSPACE_ID, "/var/lib/mend/ws"))
+    assert !kept(.Str(REQUEST_ID, "abc1234"))
+    assert !kept(.Str(REQUEST_ID, "a".repeat(17)))
+    assert !kept(.Str(SESSION_ID, "0b0e6b4e-8d3c-4b52-9f6a-1c2d3e4f5a6"))
+    assert !kept(.Str(SESSION_ID, "0b0e6b4e_8d3c-4b52-9f6a-1c2d3e4f5a6b"))
+}
+
+test "a code leaves only when it is one of the program's own words" {
+    assert kept(.Str(REASON, "blocked:private"))
+    assert kept(.Str(ERROR_KIND, "io.not_found"))
+    assert kept(.Str(REASON, "sha256"))
+    assert kept(.Str(INGRESS, "transparent_https"))
+    // Shaped like a code, but no word of the program's: a repository, a branch, a person.
+    assert !kept(.Str(REASON, "planted-private-repo"))
+    assert !kept(.Str(REASON, "fix-login"))
+    assert !kept(.Str(STATE, "ann"))
+    assert !kept(.Str(REASON, "has space"))
+    assert !kept(.Str(REASON, ""))
+    assert !kept(.Uint(REASON, 3))
+}
+
+test "a word that is not code-shaped never joins a vocabulary" {
+    let v = words()
+    // Upper case, and a token's run of letters and digits, are left out of the list.
+    assert !v.has("Blocked")
+    assert !v.has("mend_ak_0123456789abcdef")
+    assert v.has("turn")
+    assert v.has("span")
+    assert v.admit("fix-login", "log") == "log"
+    assert !is_code("Blocked")
+    assert !is_code("src/main.rs")
+    assert !is_code("9lives")
+    assert !is_code("x".repeat(65))
+    assert !is_code("ann@example.com")
+    assert !is_code("tok_a1b2c3d4")
+    assert is_code("blocked:private")
+}
+
+test "a number field takes no text, and a version no number" {
+    assert kept(.Uint(DURATION_MS, 12))
+    assert kept(.Int(EXIT_CODE, -1))
+    assert kept(.Bool(CLOSED, true))
+    assert kept(.Float(DURATION_MS, 1.5))
+    assert !kept(.Str(DURATION_MS, "12"))
+    assert kept(.Str(VERSION, "0.1.0+abc"))
+    assert !kept(.Uint(VERSION, 1))
+    assert !kept(.Str(VERSION, "1 2"))
+    assert kept(.Str(VERSION, "1.2.3.4-rc.1"))
+    assert !kept(.Str(VERSION, "1.2.3.4.5"))
+    assert !kept(.Str(VERSION, "AKIAIOSFODNN7EXAMPLE"))
+    assert !kept(.Str(VERSION, "1.0+ABC"))
+    assert !kept(.Str(VERSION, "1..0"))
+    assert !kept(.Str(VERSION, "1.0-"))
+    assert !kept(.Float(SESSION_ID, 1.0))
+}
+
+test "made-up secrets of every kind are refused under every allowed key" {
+    let secrets: Vec<str> = [
+        "sk-ant-api03-AbCdEf0123456789",
+        "ghp_0123456789abcdefABCDEF0123456789abcd",
+        "AKIAIOSFODNN7EXAMPLE",
+        "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        "postgres://mend:hunter2@db:5432/mend",
+        "https://abc123@o1.ingest.sentry.io/42",
+        "https://store.test/b/k?X-Amz-Signature=0011aabb",
+        "-----BEGIN PRIVATE KEY-----",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig",
+        "mend_ak_0123456789abcdef",
+        "mend_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "mendnode_00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+        "00112233445566778899aabbccddeeff",
+        "fix the bug in src/login.ts on branch ann/fix",
+    ]
+    for a in allowed() {
+        for s in secrets { assert !kept(.Str(a.key, s)) }
+    }
+}
+
+test "admit_all keeps at most its bound, the first of each key" {
+    let fs: [std.log.Field; 6] = [.Uint(COUNT, 1), .Uint(COUNT, 2), .Str("secret", "x"), .Uint(PORT, 3), .Uint(PID, 4), .Uint(BYTES, 5)]
+    let got = admit_all(fs, words(), 3)
+    assert got.len() == 3
+    assert got[0].key == COUNT
+    assert got[0].value is .Uint(1)
+    assert got[1].key == PORT
+    assert got[2].key == PID
+    assert admit_all(fs, words()).len() == 4
+}
+
+test "versions fall back when they are not" {
+    assert admit_version("0.1.0", "unknown") == "0.1.0"
+    assert admit_version("", "unknown") == "unknown"
+}
+
+test "every key on the list is unique and is itself a code" {
+    let keys: Vec<str> = []
+    for a in allowed() {
+        assert is_code(a.key)
+        assert !keys.contains(a.key)
+        keys.push(a.key.clone())
+    }
+}
+
+test "the format is text on a terminal and JSON lines otherwise, unless named" {
+    assert format_of(.None, true) == .Text
+    assert format_of(.None, false) == .Json
+    assert format_of(.Some("json"), true) == .Json
+    assert format_of(.Some(" TEXT "), false) == .Text
+    assert format_of(.Some("yaml"), false) == .Json
+}
+
+test "a program's records carry service and version, filtered by BLOOD_LOG" {
+    let s = Setup { service: "mend-runner", version: "0.1.0", format: .Json, filter: log.Filter.Spec.parse("warn,runner.vm=debug") }
+    let buf = log.Ring.Buffer.new(16)
+    defer buf.close()
+    provide { std.sys.Clock.Fixed, std.Log.Null, log.Ring(buf), log.With(s.fields()), log.Filter.By(s.filter()) } {
+        std.Log.log(.Info, "runner", "dropped by the filter")
+        std.Log.log(.Debug, "runner.vm", "kept by its rule", [.Uint(PID, 7)])
+        std.Log.log(.Warn, "runner", "kept")
+    }
+    let got = buf.snapshot()
+    assert got.len() == 2
+    assert got[0].msg == "kept by its rule"
+    assert got[0].fields[0].key == SERVICE
+    assert got[0].fields[0].value is .Str(v) && v == "mend-runner"
+    assert got[0].fields[1].key == VERSION
+    assert got[0].fields[2].key == PID
+    assert got[1].target == "runner"
+}

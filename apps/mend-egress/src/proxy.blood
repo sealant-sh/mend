@@ -11,6 +11,8 @@ priv const T_RESOLVER: u64 = 8
 priv const T_SIGNAL: u64 = 9
 priv const T_CONN: u64 = 100
 priv const TICK_MS: u64 = 100
+/// A tick this late is said, at most once a second.
+priv const LATE_MS: u64 = 250
 priv const ADMIN_BODY_MAX: u64 = 1_048_576
 priv const DNS_WAIT_MAX: u64 = 1024
 priv const RECENT_MAX: u64 = 4096
@@ -41,7 +43,7 @@ pub struct DnsWait {
 }
 
 pub struct Proxy {
-    pub cfg: ConfigDoc
+    pub config: ConfigDoc
     pub addresses: egress.Addresses
     pub configured_host: Vec<egress.Cidr>
     pub host_read_at: u64 = 0
@@ -70,6 +72,8 @@ pub struct Proxy {
     /// The ports each listener bound, as `"name": port` pairs.
     pub bound: Vec<str> = []
     pub stop: bool = false
+    /// Its log could no longer be written: its keeper is gone.
+    pub log_lost: bool = false
     /// This process, as the admin socket reports it so the node knows which proxy answers.
     pub pid: u32 = 0
 }
@@ -78,7 +82,7 @@ pub struct Proxy {
 // Slots and the poller.
 
 priv fn alloc(mut p: Proxy, admin: bool) -> Option<u64> {
-    let most = if admin { p.cfg.max_connections + ADMIN_RESERVE } else { p.cfg.max_connections }
+    let most = if admin { p.config.max_connections + ADMIN_RESERVE } else { p.config.max_connections }
     if p.live >= most { return .None }
     p.live += 1
     if (try p.free.pop()) is .Ok(i) { return .Some(i) }
@@ -140,7 +144,7 @@ priv fn free_side(mut p: Proxy, mut s: Side) needs { std.sys.Poll, std.sys.Net, 
 }
 
 /// Closes both sockets, logs the connection, and frees its slot.
-priv fn finish(mut p: Proxy, mut c: Conn, i: u64, now: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Stdio, ossl.Sys } {
+priv fn finish(mut p: Proxy, mut c: Conn, i: u64, now: u64) needs { std.Log, std.sys.Poll, std.sys.Net, ossl.Sys } {
     free_side(mut p, mut c.client)
     free_side(mut p, mut c.up)
     if c.ingress != .Admin {
@@ -148,7 +152,7 @@ priv fn finish(mut p: Proxy, mut c: Conn, i: u64, now: u64) needs { std.sys.Poll
         let host = if c.host.is_empty() { "-" } else { c.host.clone() }
         let decision = if c.decision == "pending" { "closed" } else { c.decision.clone() }
         let why = if c.reason.is_empty() { "done" } else { c.reason.clone() }
-        log("conn ingress=${c.ingress.text()} host=$host port=${c.port} ip=$ip decision=$decision reason=$why up=${c.client.bytes} down=${c.up.bytes} ms=${now - c.opened}")
+        std.Log.log(.Info, "egress.conn", "conn", [.Str(telemetry.INGRESS, c.ingress.text()), .Str(telemetry.HOST, host), .Uint(telemetry.PORT, c.port.to_u64()), .Str(telemetry.IP, ip), .Str(telemetry.DECISION, decision), .Str(telemetry.REASON, why), .Uint(telemetry.UP_BYTES, c.client.bytes), .Uint(telemetry.DOWN_BYTES, c.up.bytes), .Uint(telemetry.DURATION_MS, now - c.opened)])
     }
     p.free.push(i)
     if p.live > 0 { p.live -= 1 }
@@ -211,13 +215,13 @@ priv fn dial_next(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.sys.N
                 c.up = Side { fd }
                 c.stage = .Connect
                 c.up.writable = true
-                c.deadline = now + p.cfg.connect_timeout_ms
+                c.deadline = now + p.config.connect_timeout_ms
                 return true
             },
             .Waiting(fd) => {
                 c.up = Side { fd, dialing: true }
                 c.stage = .Connect
-                c.deadline = now + p.cfg.connect_timeout_ms
+                c.deadline = now + p.config.connect_timeout_ms
                 return true
             },
             .Failed => continue,
@@ -515,7 +519,7 @@ priv fn leaf_for(mut p: Proxy, host: str) -> Option<ossl.Ctx> needs { ossl.Sys }
 
 /// What happens once the upstream answers the dial.
 priv fn on_connected(mut p: Proxy, mut c: Conn, now: u64) needs { ossl.Sys } {
-    c.deadline = now + p.cfg.idle_timeout_ms
+    c.deadline = now + p.config.idle_timeout_ms
     match c.next {
         .ConnectIntercept | .ConnectPass => {
             write_plain(mut c.client, std.bytes.of_str("HTTP/1.1 200 Connection Established\r\n\r\n"))
@@ -548,7 +552,7 @@ priv fn start_up_tls(mut p: Proxy, mut c: Conn, now: u64) needs { ossl.Sys } {
 }
 
 /// Runs the stage logic until nothing more happens. Returns whether anything did.
-priv fn step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+priv fn step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.Log, std.sys.Net, std.sys.Poll, ossl.Sys } {
     match c.stage {
         .Proxy => {
             if c.redirected {
@@ -727,7 +731,7 @@ priv fn step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.sys.Net, s
                 },
                 .Failed => {
                     deny(mut c, "upstream_certificate")
-                    log("upstream TLS to ${c.host} failed: verify result ${t.verify_result()}")
+                    std.Log.log(.Warn, "egress.tls", "upstream TLS to ${c.host} failed: verify result ${t.verify_result()}", [.Str(telemetry.HOST, c.host), .Int(telemetry.STATUS, t.verify_result())])
                     close(mut c, "upstream_certificate")
                     true
                 },
@@ -747,7 +751,7 @@ priv fn step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.sys.Net, s
                     c.stage = .Http
                     c.req = .Head
                     c.resp = .Done
-                    c.deadline = now + p.cfg.idle_timeout_ms
+                    c.deadline = now + p.config.idle_timeout_ms
                     tls_read(mut c.client)
                     tls_read(mut c.up)
                     true
@@ -777,7 +781,7 @@ priv fn step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.sys.Net, s
 }
 
 /// Drives a connection until it stops moving.
-priv fn drive(mut p: Proxy, mut c: Conn, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+priv fn drive(mut p: Proxy, mut c: Conn, now: u64) needs { std.Log, std.sys.Net, std.sys.Poll, ossl.Sys } {
     for _ in 0u64..64 {
         if c.done { break }
         let moved = false
@@ -793,7 +797,7 @@ priv fn drive(mut p: Proxy, mut c: Conn, now: u64) needs { std.sys.Net, std.sys.
         if c.done { break }
         if flush(mut c.client) { moved = true }
         if flush(mut c.up) { moved = true }
-        if moved && (c.stage == .Http || c.stage == .Relay) { c.deadline = now + p.cfg.idle_timeout_ms }
+        if moved && (c.stage == .Http || c.stage == .Relay) { c.deadline = now + p.config.idle_timeout_ms }
         if !moved { break }
     }
     if c.client.failed && !c.done && c.stage != .Relay { close(mut c, "client_reset") }
@@ -803,7 +807,7 @@ priv fn drive(mut p: Proxy, mut c: Conn, now: u64) needs { std.sys.Net, std.sys.
 // Sweeps: after any change to the policy or the lease, every live connection is judged again,
 // and those no longer allowed are closed before the change is answered.
 
-pub fn sweep(mut p: Proxy, now: u64) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+pub fn sweep(mut p: Proxy, now: u64) -> u64 needs { std.Log, std.sys.Net, std.sys.Poll, ossl.Sys } {
     let closed: u64 = 0
     for i in 0u64..p.conns.len() {
         if p.conns[i].stage == .Free || p.conns[i].stage == .Admin || p.conns[i].stage == .DnsTcp { continue }
@@ -874,7 +878,7 @@ priv fn send_udp(p: Proxy, peer: std.sys.SocketAddr, bytes: [u8]) needs { std.sy
     let _ = std.os.into_raw(move fd)
 }
 
-priv fn dns_udp_readable(mut p: Proxy, now: u64) needs { std.sys.Net, std.sys.Stdio, linux.Sys } {
+priv fn dns_udp_readable(mut p: Proxy, now: u64) needs { std.Log, std.sys.Net, linux.Sys } {
     for _ in 0u64..64 {
         if p.dns_marked {
             // From a workspace's namespace: only what its rules redirected, which they marked.
@@ -884,7 +888,7 @@ priv fn dns_udp_readable(mut p: Proxy, now: u64) needs { std.sys.Net, std.sys.St
             if n < 0 { return }
             if meta[3].to_u64() != egress.REDIRECT_MARK.to_u64() {
                 p.unmarked += 1
-                if p.unmarked == 1 || p.unmarked % 1000 == 0 { log("dns ingress=dns_udp decision=deny reason=not_redirected count=${p.unmarked}") }
+                if p.unmarked == 1 || p.unmarked % 1000 == 0 { std.Log.log(.Warn, "egress.dns", "dns", [.Str(telemetry.INGRESS, "dns_udp"), .Str(telemetry.DECISION, "deny"), .Str(telemetry.REASON, "not_redirected"), .Uint(telemetry.COUNT, p.unmarked)]) }
                 continue
             }
             let peer = std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: meta[1].to_u32() }, meta[2].to_u16())
@@ -962,7 +966,7 @@ priv fn tcp_reply(mut c: Conn, reply: [u8]) needs { ossl.Sys } {
 }
 
 /// Answers the DNS questions that were waiting, now that the resolver has more.
-priv fn wake_dns(mut p: Proxy, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+priv fn wake_dns(mut p: Proxy, now: u64) needs { std.Log, std.sys.Net, std.sys.Poll, ossl.Sys } {
     let waiting = std.mem.replace(mut p.waits, [])
     for w in waiting {
         match answer(mut p, w.query, w.limit, now) {
@@ -1014,7 +1018,7 @@ priv fn error_json(mut c: Conn, status: u64, code: str, message: str) needs { os
     json_reply(mut c, status, "{\"error\":${quote(code)},\"message\":${quote(message)}}")
 }
 
-priv fn load_policy(mut p: Proxy, mut c: Conn, body: str, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+priv fn load_policy(mut p: Proxy, mut c: Conn, body: str, now: u64) needs { std.Log, std.sys.Net, std.sys.Poll, ossl.Sys } {
     let parsed = try egress.Policy.from_json(body)
     let pol = match move parsed {
         .Ok(x) => x,
@@ -1058,11 +1062,11 @@ priv fn load_policy(mut p: Proxy, mut c: Conn, body: str, now: u64) needs { std.
     p.recent = Map.new()
     let closed = sweep(mut p, now)
     p.lease_was_ok = p.control.lease_ok(now)
-    log("policy loaded mode=$mode_text revision=$revision closed=$closed")
+    std.Log.log(.Info, "egress.policy", "policy loaded", [.Str(telemetry.STATE, mode_text), .Uint(telemetry.REVISION, revision), .Uint(telemetry.CLOSED, closed)])
     json_reply(mut c, 200, "{\"ok\":true,\"revision\":$revision,\"closed\":$closed}")
 }
 
-priv fn admin_route(mut p: Proxy, mut c: Conn, req: egress.Request, body: str, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+priv fn admin_route(mut p: Proxy, mut c: Conn, req: egress.Request, body: str, now: u64) needs { std.Log, std.sys.Net, std.sys.Poll, ossl.Sys } {
     let path = req.path()
     if path == "/v1/policy" && req.method == "PUT" { return load_policy(mut p, mut c, body, now) }
     if path == "/v1/revoke" && req.method == "POST" {
@@ -1074,7 +1078,7 @@ priv fn admin_route(mut p: Proxy, mut c: Conn, req: egress.Request, body: str, n
             egress.Invalid { message } => return error_json(mut c, 400, "invalid_revoke", message),
         }
         let closed = sweep(mut p, now)
-        log("revoked revision=$rev closed=$closed")
+        std.Log.log(.Info, "egress.policy", "revoked", [.Uint(telemetry.REVISION, rev), .Uint(telemetry.CLOSED, closed)])
         return json_reply(mut c, 200, "{\"ok\":true,\"revision\":$rev,\"closed\":$closed}")
     }
     if path == "/v1/heartbeat" && req.method == "POST" {
@@ -1098,7 +1102,7 @@ priv fn admin_route(mut p: Proxy, mut c: Conn, req: egress.Request, body: str, n
     error_json(mut c, 404, "not_found", "no such route")
 }
 
-priv fn admin_step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+priv fn admin_step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.Log, std.sys.Net, std.sys.Poll, ossl.Sys } {
     let Some(end) = egress.head_end_from(c.client.plain.view_of(), c.scan) else {
         c.scan = c.client.plain.len()
         if c.client.plain.len() > egress.MAX_HEAD { error_json(mut c, 413, "too_large", "head too large") }
@@ -1137,7 +1141,7 @@ priv fn admin_step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.sys.
 // The loop.
 
 /// Puts a connection back in its slot, or frees the slot when it is done.
-priv fn settle(mut p: Proxy, move c: Conn, i: u64, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+priv fn settle(mut p: Proxy, move c: Conn, i: u64, now: u64) needs { std.Log, std.sys.Net, std.sys.Poll, ossl.Sys } {
     if !c.done && c.stage == .Drain && c.client.pending() == 0 && (c.client.shut || c.client.failed || c.client.fd < 0) { c.done = true }
     if c.done {
         finish(mut p, mut c, i, now)
@@ -1151,7 +1155,7 @@ priv fn settle(mut p: Proxy, move c: Conn, i: u64, now: u64) needs { std.sys.Net
     p.conns[i] = move c
 }
 
-priv fn accept_on(mut p: Proxy, l: Listener, now: u64) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Stdio, ossl.Sys, linux.Sys } {
+priv fn accept_on(mut p: Proxy, l: Listener, now: u64) needs { std.Log, std.sys.Net, std.sys.Unix, std.sys.Poll, ossl.Sys, linux.Sys } {
     for _ in 0u64..64 {
         let fd = if l.token == T_ADMIN || l.unix { unix_accept(l.fd) } else { net_accept(l.fd) }
         if fd < 0 { return }
@@ -1177,7 +1181,8 @@ priv fn accept_on(mut p: Proxy, l: Listener, now: u64) needs { std.sys.Net, std.
         if l.redirected {
             let Some(dst) = original_destination(fd) else {
                 // Not redirected by the kernel: a dial that reached the listener some other way.
-                log("conn ingress=${if l.token == T_THTTP { "transparent_http" } else if l.token == T_THTTPS { "transparent_https" } else if l.token == T_DNS_TCP { "dns_tcp" } else { "transparent_tcp" }} host=- port=0 ip=- decision=deny reason=no_original_destination up=0 down=0 ms=0")
+                let ing = if l.token == T_THTTP { "transparent_http" } else if l.token == T_THTTPS { "transparent_https" } else if l.token == T_DNS_TCP { "dns_tcp" } else { "transparent_tcp" }
+                std.Log.log(.Info, "egress.conn", "conn", [.Str(telemetry.INGRESS, ing), .Str(telemetry.HOST, "-"), .Uint(telemetry.PORT, 0), .Str(telemetry.IP, "-"), .Str(telemetry.DECISION, "deny"), .Str(telemetry.REASON, "no_original_destination"), .Uint(telemetry.UP_BYTES, 0), .Uint(telemetry.DOWN_BYTES, 0), .Uint(telemetry.DURATION_MS, 0)])
                 net_close(fd)
                 p.free.push(i)
                 if p.live > 0 { p.live -= 1 }
@@ -1191,7 +1196,7 @@ priv fn accept_on(mut p: Proxy, l: Listener, now: u64) needs { std.sys.Net, std.
         if l.token == T_EXPLICIT {
             c.ingress = .Explicit
             c.stage = .Head
-            c.deadline = now + p.cfg.head_timeout_ms
+            c.deadline = now + p.config.head_timeout_ms
         } else if l.token == T_THTTP || l.token == T_THTTPS || l.token == T_TTCP {
             c.ingress = if l.token == T_THTTP { .THttp } else if l.token == T_THTTPS { .THttps } else { .TTcp }
             c.stage = .Proxy
@@ -1211,7 +1216,7 @@ priv fn accept_on(mut p: Proxy, l: Listener, now: u64) needs { std.sys.Net, std.
     }
 }
 
-priv fn on_conn_event(mut p: Proxy, ev: std.sys.PollEvent, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+priv fn on_conn_event(mut p: Proxy, ev: std.sys.PollEvent, now: u64) needs { std.Log, std.sys.Net, std.sys.Poll, ossl.Sys } {
     let raw = ev.token.raw - T_CONN
     let i = raw / 2
     if i >= p.conns.len() || p.conns[i].stage == .Free { return }
@@ -1224,7 +1229,7 @@ priv fn on_conn_event(mut p: Proxy, ev: std.sys.PollEvent, now: u64) needs { std
 /// Times out connections past their deadline, and sweeps when the lease runs out.
 /// Reads the host's addresses again: one it got since must be refused, also to a connection that
 /// is already open. What was refused stays so when they cannot be read.
-priv fn refresh_host(mut p: Proxy, now: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+priv fn refresh_host(mut p: Proxy, now: u64) needs { std.Log, std.sys.Fs, std.sys.Net, std.sys.Poll, ossl.Sys } {
     if now < p.host_read_at + HOST_NETWORKS_MS { return }
     p.host_read_at = now
     let Some(own) = host_networks() else { return }
@@ -1232,10 +1237,10 @@ priv fn refresh_host(mut p: Proxy, now: u64) needs { std.sys.Fs, std.sys.Net, st
     if host == p.addresses.host { return }
     p.addresses.host = host
     let closed = sweep(mut p, now)
-    log("the host's addresses changed closed=$closed")
+    std.Log.log(.Info, "egress.policy", "the host's addresses changed", [.Uint(telemetry.CLOSED, closed)])
 }
 
-priv fn tick(mut p: Proxy, now: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+priv fn tick(mut p: Proxy, now: u64) needs { std.Log, std.sys.Fs, std.sys.Net, std.sys.Poll, ossl.Sys } {
     refresh_host(mut p, now)
     p.resolver.tick(now)
     for i in 0u64..p.conns.len() {
@@ -1254,13 +1259,13 @@ priv fn tick(mut p: Proxy, now: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Po
     let ok = p.control.lease_ok(now)
     if p.lease_was_ok && !ok {
         let closed = sweep(mut p, now)
-        log("lease ran out closed=$closed")
+        std.Log.log(.Warn, "egress.policy", "lease ran out", [.Uint(telemetry.CLOSED, closed)])
     }
     p.lease_was_ok = ok
 }
 
 /// Gives connections waiting on the resolver another look.
-priv fn wake(mut p: Proxy, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, ossl.Sys } {
+priv fn wake(mut p: Proxy, now: u64) needs { std.Log, std.sys.Net, std.sys.Poll, ossl.Sys } {
     if !p.resolver.changed { return }
     p.resolver.changed = false
     for i in 0u64..p.conns.len() {
@@ -1272,13 +1277,20 @@ priv fn wake(mut p: Proxy, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.
     wake_dns(mut p, now)
 }
 
-pub fn run(mut p: Proxy, signals: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, ossl.Sys, linux.Sys } {
+pub fn run(mut p: Proxy, signals: std.sys.SignalWatcher) needs { log.Stderr.Control, std.Log, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Signals, ossl.Sys, linux.Sys } {
     let events: Vec<std.sys.PollEvent> = []
     let last_tick = now_ms()
+    let late_said: u64 = 0
     loop {
         if p.stop { break }
         let got = try std.sys.Poll.wait(mut p.poller, mut events, .Some(TICK_MS * 1_000_000))
         let now = now_ms()
+        // How late the loop's tick is: a loop that something held up shows here.
+        let late = now.saturating_sub(last_tick + TICK_MS)
+        if late >= LATE_MS && now >= late_said + 1_000 {
+            std.Log.log(.Warn, "egress.loop", "the loop's tick is late", [.Uint(telemetry.DURATION_MS, late)])
+            late_said = now
+        }
         if got.is_ok() {
             for ev in events {
                 let t = ev.token.raw
@@ -1301,6 +1313,13 @@ pub fn run(mut p: Proxy, signals: std.sys.SignalWatcher) needs { std.sys.Fs, std
         if now >= last_tick + TICK_MS {
             tick(mut p, now)
             last_tick = now
+            // Its log is a pipe to its keeper, so a line it could not write means the keeper is
+            // gone. It stops, and the node starts a proxy whose log is kept: as before, when
+            // SIGPIPE ended it.
+            if log.Stderr.dropped() > 0 {
+                p.log_lost = true
+                p.stop = true
+            }
         }
     }
 }

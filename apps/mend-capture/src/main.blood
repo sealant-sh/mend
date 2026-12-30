@@ -24,7 +24,15 @@ priv fn say(line: str) needs { std.sys.Stdio } {
     let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of())
 }
 
+pub const VERSION: str = "0.1.0-blood"
+
+/// What a person typed wrong: on standard error, as a command says it.
 priv fn complain(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-capture: $line") }
+
+/// Something that failed on the way: a record, its words local.
+priv fn failed(target: str, kind: str, words: str) needs { std.Log } {
+    std.Log.log(.Error, target, words, [.Str(telemetry.ERROR_KIND, kind), .Str(telemetry.ERROR_PLACE, target)])
+}
 
 priv fn slow_ms() -> u64 needs { std.sys.Env } {
     let v = std.sys.Env.var("MEND_CAPTURE_SLOW_MS") ?? ""
@@ -71,7 +79,7 @@ priv fn read_file(path: str) -> Option<Vec<u8>> needs { capture.disk.Sys } {
     .Some(buf)
 }
 
-priv fn snap(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys, std.tasks.Tasks } {
+priv fn snap(args: [str]) -> u8 needs { std.Log, std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys, std.tasks.Tasks } {
     if args.len() < 3 {
         complain(USAGE)
         return 2
@@ -98,7 +106,7 @@ priv fn snap(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Env, capture.disk
         return 2
     }
     capture.disk.make_store(store) catch { e => {
-        complain("cannot make the store $store: errno ${e.code}")
+        failed("capture.snap", "io.store", "cannot make the store $store: errno ${e.code}")
         return 1
     } }
     let prev = capture.disk.Index.empty()
@@ -121,12 +129,12 @@ priv fn snap(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Env, capture.disk
                             let decoded = try capture.disk.decode_index(ix.view_of())
                             match decoded {
                                 .Ok(x) => { prev = x }
-                                .Err(m) => complain("the index in $state is refused (${std.text.show(m)}); reading everything"),
+                                .Err(m) => std.Log.log(.Warn, "capture.snap", "the index in $state is refused (${std.text.show(m)}); reading everything"),
                             }
                         }
                     }
                     .Err(d) => {
-                        complain("the last capture in $state cannot be read: ${std.text.show(d)}")
+                        failed("capture.snap", "capture.state", "the last capture in $state cannot be read: ${std.text.show(d)}")
                         return 1
                     }
                 }
@@ -143,7 +151,7 @@ priv fn snap(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Env, capture.disk
             if !state.is_empty() {
                 let ok = write_atomic("$state/index", capture.disk.encode_index(s.index).view_of()) && write_atomic("$state/head", std.bytes.of_str(s.id.hex()).view_of())
                 if !ok {
-                    complain("cannot write the state in $state")
+                    failed("capture.snap", "io.state", "cannot write the state in $state")
                     return 1
                 }
             }
@@ -154,13 +162,13 @@ priv fn snap(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Env, capture.disk
         .Err(e) => {
             let paths: Vec<str> = []
             for p in e.paths { paths.push(capture.disk.show_path(p.view_of())) }
-            complain("capture failed: ${std.text.show(e.fault)} at '${capture.disk.show_path(e.path.view_of())}' errno ${e.errno} ${std.text.join(paths, " ")}")
+            failed("capture.snap", "capture.failed", "capture failed: ${std.text.show(e.fault)} at '${capture.disk.show_path(e.path.view_of())}' errno ${e.errno} ${std.text.join(paths, " ")}")
             1
         }
     }
 }
 
-priv fn restore(args: [str], check_only: bool) -> u8 needs { std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys } {
+priv fn restore(args: [str], check_only: bool) -> u8 needs { std.Log, std.sys.Stdio, std.sys.Env, capture.disk.Sys, czstd.Sys } {
     let need: u64 = if check_only { 3 } else { 4 }
     if args.len() < need {
         complain(USAGE)
@@ -183,7 +191,7 @@ priv fn restore(args: [str], check_only: bool) -> u8 needs { std.sys.Stdio, std.
                 return 0
             }
             .Err(e) => {
-                complain("check failed: ${std.text.show(e.fault)} at '${capture.disk.show_path(e.path.view_of())}'")
+                failed("capture.check", "capture.check_failed", "check failed: ${std.text.show(e.fault)} at '${capture.disk.show_path(e.path.view_of())}'")
                 return 1
             }
         }
@@ -200,7 +208,7 @@ priv fn restore(args: [str], check_only: bool) -> u8 needs { std.sys.Stdio, std.
             0
         }
         .Err(e) => {
-            complain("restore failed: ${std.text.show(e.fault)} at '${capture.disk.show_path(e.path.view_of())}' errno ${e.errno}")
+            failed("capture.restore", "capture.restore_failed", "restore failed: ${std.text.show(e.fault)} at '${capture.disk.show_path(e.path.view_of())}' errno ${e.errno}")
             1
         }
     }
@@ -208,6 +216,13 @@ priv fn restore(args: [str], check_only: bool) -> u8 needs { std.sys.Stdio, std.
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, capture.disk.Sys, czstd.Sys } {
+        let t = telemetry.Setup.from_env("mend-capture", VERSION)
+        provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()) } { run() }
+    }
+}
+
+priv fn run() -> u8 needs { std.Log, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, capture.disk.Sys, czstd.Sys } {
+    {
         let args = std.os.args()
         if args.is_empty() {
             complain(USAGE)

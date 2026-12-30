@@ -1,0 +1,55 @@
+namespace telemetry
+
+// The keys records carry. Every program names a thing by one of these, so that one search finds a
+// session's records in the server, the node and the guest alike. `allow.blood` says which of them
+// may leave the machine.
+
+/// The program: `mend-server`, `mend-node`, `mend-guest`, `mend-egress`, `mend-runner`.
+pub const SERVICE: str = "service"
+/// The program's version.
+pub const VERSION: str = "version"
+pub const ORG_ID: str = "org_id"
+pub const PROJECT_ID: str = "project_id"
+pub const SESSION_ID: str = "session_id"
+pub const TURN_ID: str = "turn_id"
+pub const NODE_ID: str = "node_id"
+pub const WORKSPACE_ID: str = "workspace_id"
+pub const CAPTURE_ID: str = "capture_id"
+pub const REQUEST_ID: str = "request_id"
+pub const JOB_ID: str = "job_id"
+/// What went wrong, as a code the program chose: `io.not_found`, `store.refused`.
+pub const ERROR_KIND: str = "error.kind"
+/// Where it went wrong, as a code: `guest.saver.write_evidence`.
+pub const ERROR_PLACE: str = "error.place"
+/// The error's own words. They stay on this machine.
+pub const ERROR_TEXT: str = "error.text"
+pub const OUTCOME: str = "outcome"
+pub const DECISION: str = "decision"
+pub const REASON: str = "reason"
+pub const INGRESS: str = "ingress"
+pub const RUNTIME: str = "runtime"
+pub const STATE: str = "state"
+pub const SIGNAL: str = "signal"
+pub const EXIT_CODE: str = "exit_code"
+/// An HTTP status.
+pub const STATUS: str = "status"
+pub const DURATION_MS: str = "duration_ms"
+pub const BYTES: str = "bytes"
+pub const UP_BYTES: str = "up_bytes"
+pub const DOWN_BYTES: str = "down_bytes"
+pub const COUNT: str = "count"
+pub const ATTEMPT: str = "attempt"
+pub const PORT: str = "port"
+pub const REVISION: str = "revision"
+pub const CLOSED: str = "closed"
+pub const PID: str = "pid"
+/// A C call's error number.
+pub const ERRNO: str = "errno"
+/// A host name a workspace asked for. It stays on this machine.
+pub const HOST: str = "host"
+/// An address. It stays on this machine.
+pub const IP: str = "ip"
+/// A path. It stays on this machine.
+pub const PATH: str = "path"
+/// A name a person or a repository chose (a worktree, a chain, a branch). It stays here.
+pub const NAME: str = "name"

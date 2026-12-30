@@ -18,7 +18,7 @@ adopt  takes over a running monitor whose runner is gone: binds the proxy's list
 
 """
 
-priv fn log(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-runner: $line") }
+pub const VERSION: str = "0.1.0-blood"
 
 @derive(Eq, Show)
 pub struct Refused { pub why: str }
@@ -82,7 +82,7 @@ priv fn close_all(fds: [i32]) needs { linux.Sys } {
 }
 
 /// Answers one connection to the control socket: only this runner's own user may ask.
-priv fn answer(mut k: Kept, c: i32) needs { linux.Sys, std.sys.Stdio, std.sys.Process } {
+priv fn answer(mut k: Kept, c: i32) needs { std.Log, linux.Sys, std.sys.Process } {
     let me = (std.os.current_euid() ?? 4294967295).to_i64()
     // A monitor has this runner's uid, in a user namespace of its own: it is refused.
     if linux.Sys.peer_uid(c) != me || linux.Sys.peer_same_userns(c) != 1 { return }
@@ -96,14 +96,14 @@ priv fn answer(mut k: Kept, c: i32) needs { linux.Sys, std.sys.Stdio, std.sys.Pr
             let fds: Vec<i32> = [-1, -1, -1, -1, -1]
             let b = linux.Sys.listen_in(k.pidfd, ports().view_of(), mut fds.items.slice_mut(0, 5))
             if b < 0 {
-                log("cannot bind the proxy's listeners in the namespaces of monitor ${k.pid}: errno ${-b}")
+                std.Log.log(.Error, "runner.listeners", "cannot bind the proxy's listeners in the namespaces of monitor ${k.pid}", [.Uint(telemetry.PID, k.pid), .Int(telemetry.ERRNO, (-b).to_i64()), .Str(telemetry.ERROR_KIND, "runner.bind"), .Str(telemetry.ERROR_PLACE, "runner.answer")])
                 return
             }
             k.listeners = fds
-            log("bound the proxy's listeners again in the namespaces of monitor ${k.pid}")
+            std.Log.log(.Info, "runner.listeners", "bound the proxy's listeners again in the namespaces of monitor ${k.pid}", [.Uint(telemetry.PID, k.pid)])
         }
         let r = linux.Sys.send_fds(c, k.listeners.view_of(), std.bytes.of_str(runnerproto.LISTENERS).view_of())
-        if r < 0 { log("cannot send the listeners: errno ${-r}") }
+        if r < 0 { std.Log.log(.Warn, "runner.listeners", "cannot send the listeners", [.Int(telemetry.ERRNO, (-r).to_i64())]) }
     } else if text == runnerproto.ASK_STATUS {
         let s = runnerproto.Status { runner: std.sys.Process.pid().to_u64(), pid: k.pid, started: k.started, adopted: k.adopted }
         let _ = linux.Sys.send_all(c, std.bytes.of_str(std.json.encode(s)).view_of(), 2_000)
@@ -111,7 +111,7 @@ priv fn answer(mut k: Kept, c: i32) needs { linux.Sys, std.sys.Stdio, std.sys.Pr
 }
 
 /// Serves until the monitor ends: its console, the control socket, its end.
-priv fn serve(mut k: Kept) needs { linux.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+priv fn serve(mut k: Kept) needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process } {
     let console_path = linux.cpath(k.plan.console)
     loop {
         let fds: Vec<i32> = [k.pidfd, k.control, k.console]
@@ -151,10 +151,10 @@ priv fn serve(mut k: Kept) needs { linux.Sys, std.sys.Fs, std.sys.Stdio, std.sys
         if st[0] == 1 {
             let line = if st[1] == 1 { "signal ${st[2]}" } else { "exit ${st[2]}" }
             write_exit(k.plan, line)
-            log("the monitor ${k.pid} ended: $line")
+            std.Log.log(.Info, "runner.monitor", "the monitor ${k.pid} ended: $line", [.Uint(telemetry.PID, k.pid), .Str(telemetry.OUTCOME, if st[1] == 1 { "signal" } else { "exit" }), .Int(telemetry.EXIT_CODE, st[2].to_i64())])
         }
     } else {
-        log("the monitor ${k.pid} ended")
+        std.Log.log(.Info, "runner.monitor", "the monitor ${k.pid} ended", [.Uint(telemetry.PID, k.pid)])
     }
 }
 
@@ -172,7 +172,7 @@ priv fn listen_control(p: runnerproto.Plan) -> i32 needs { linux.Sys } fails { R
 }
 
 /// Starts the monitor of `p`, jailed, and serves until it ends.
-priv fn keep(p: runnerproto.Plan) needs { linux.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Refused } {
+priv fn keep(p: runnerproto.Plan) needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Refused } {
     let lock = std.sys.Fs.try_lock_path(p.lock) catch { _ => fail refused("cannot open ${p.lock}") }
     let .Some(held) = lock else { fail refused("another runner keeps this workspace") }
     let r = try keep_locked(p)
@@ -180,7 +180,7 @@ priv fn keep(p: runnerproto.Plan) needs { linux.Sys, std.sys.Fs, std.sys.Stdio, 
     r?
 }
 
-priv fn keep_locked(p: runnerproto.Plan) needs { linux.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Refused } {
+priv fn keep_locked(p: runnerproto.Plan) needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Refused } {
     let _ = try std.sys.Fs.remove(p.exit_file)
     let control = listen_control(p)?
     let root = (std.os.current_euid() ?? 1) == 0
@@ -219,7 +219,7 @@ priv fn keep_locked(p: runnerproto.Plan) needs { linux.Sys, std.sys.Fs, std.sys.
 
 /// From M's "ready" to a jailed monitor that runs: its record, the word to go, its exec, and
 /// the check of its status.
-priv fn bring_up(p: runnerproto.Plan, pid: u64, ch: i32, console: i32, control: i32) -> Kept needs { linux.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Refused } {
+priv fn bring_up(p: runnerproto.Plan, pid: u64, ch: i32, console: i32, control: i32) -> Kept needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Refused } {
     let msg = linux.recv_message(ch, 60_000) catch { e => fail refused("the monitor's starter: errno ${e.code}") }
     let .Some(m) = msg else { fail refused("the monitor's starter said nothing within 60 s") }
     if m.text != "ready" || m.fds.len() != 5 {
@@ -257,7 +257,7 @@ priv fn bring_up(p: runnerproto.Plan, pid: u64, ch: i32, console: i32, control: 
 }
 
 /// Takes over the running monitor of `p` whose runner is gone.
-priv fn adopt(p: runnerproto.Plan) needs { linux.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Refused } {
+priv fn adopt(p: runnerproto.Plan) needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process } fails { Refused } {
     let lock = std.sys.Fs.try_lock_path(p.lock) catch { _ => fail refused("cannot open ${p.lock}") }
     let .Some(held) = lock else { fail refused("another runner keeps this workspace") }
     let r = try adopt_locked(p)
@@ -265,7 +265,7 @@ priv fn adopt(p: runnerproto.Plan) needs { linux.Sys, std.sys.Fs, std.sys.Stdio,
     r?
 }
 
-priv fn adopt_locked(p: runnerproto.Plan) needs { linux.Sys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Refused } {
+priv fn adopt_locked(p: runnerproto.Plan) needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process } fails { Refused } {
     let text = std.sys.Fs.read_text(p.handle_file) catch { _ => fail refused("no monitor is recorded at ${p.handle_file}") }
     let h = std.json.decode<runnerproto.Handle>(text) catch { _ => fail refused("${p.handle_file} is not a monitor's record") }
     let pidfd = linux.Sys.pidfd_open(h.pid.to_i64())
@@ -286,7 +286,7 @@ priv fn adopt_locked(p: runnerproto.Plan) needs { linux.Sys, std.sys.Fs, std.sys
             fail e
         },
     }
-    log("adopted monitor ${h.pid}")
+    std.Log.log(.Info, "runner.monitor", "adopted monitor ${h.pid}", [.Uint(telemetry.PID, h.pid)])
     let k = Kept { plan: p.clone(), pid: h.pid, started: h.started, pidfd, console: -1, control: control_fd, listeners: [], adopted: true, child: false }
     serve(mut k)
     shut(k)
@@ -294,6 +294,13 @@ priv fn adopt_locked(p: runnerproto.Plan) needs { linux.Sys, std.sys.Fs, std.sys
 
 pub fn main() -> u8 {
     provide { std.sys.Host, linux.Sys } {
+        let t = telemetry.Setup.from_env("mend-runner", VERSION)
+        provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()) } { run() }
+    }
+}
+
+priv fn run() -> u8 needs { std.Log, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Env, linux.Sys } {
+    {
         let args = std.os.args()
         if args.len() != 3 || args[1] != "--plan" || (args[0] != "keep" && args[0] != "adopt") {
             let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(USAGE).view_of())
@@ -314,7 +321,7 @@ pub fn main() -> u8 {
         match done {
             .Ok(_) => 0,
             .Err(e) => {
-                log(e.why)
+                std.Log.log(.Error, "runner", e.why, [.Str(telemetry.ERROR_KIND, "runner.refused"), .Str(telemetry.ERROR_PLACE, "runner.main")])
                 1
             },
         }
