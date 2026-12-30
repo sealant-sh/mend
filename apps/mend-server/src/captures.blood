@@ -260,12 +260,13 @@ priv fn register_capture(k: Keeping, w: store.WorktreeRow, chain: str, epoch: u3
     }
     let pre = store.precheck(r)?
     if pre != capture.Answer.Taken { return nodeproto.RegisterAnswer { answer: answer_name(pre) } }
+    // Before a slot is taken: a database that fails here must not keep one.
+    let reader = reader_again(k, w)?
     let bulk = chain.starts_with("bulk-")
     let free = if bulk { Hub.verify_begin(w.project_id, true, BULK_SLOTS, BULK_PER_PROJECT) } else { Hub.verify_begin(w.project_id, false, SMALL_SLOTS, SMALL_PER_PROJECT) }
     if !free { return nodeproto.RegisterAnswer { answer: "busy", why: "the server is checking other captures" } }
     // For tests, a build chain's check that takes its time.
     if bulk && k.slow_check_ms > 0 { sleep_ms(k.slow_check_ms) }
-    let reader = reader_again(k, w)?
     let verdict = provide { objstore.SealedStore(reader), DbFacts(w.project_id) } { capture.check.check(id, capture.check.Budget {}) }
     Hub.verify_end(w.project_id, bulk)
     match verdict {

@@ -294,38 +294,39 @@ priv fn learn_dirs(mut w: Walk, keys: [capture.format.Key]) needs { Facts } fail
         }
         at = end
     }
-    for k in ask { if !w.done.contains(k) && !w.capped.contains(k) { need.push(k) } }
+    // One kept by its frame too: the capture restores it only from a pack it names.
+    for k in ask { if !w.done.contains(k) { need.push(k) } }
     for (p, s) in find_objects(w, need.view_of())? {
         if !w.trees.contains(s.key) { w.trees.insert(s.key, Tree { pack: p, slot: s, frame: .None }) }
     }
 }
 
-/// The bytes of a directory object or chunk list, decompressed and checked, and the pack it was
-/// found in (0: a known directory's kept frame).
+/// The bytes of a directory object or chunk list, decompressed and checked, and the pack the
+/// manifest names that holds it. A known directory's kept frame saves reading the store, and says
+/// nothing of where the object is.
 priv fn fetch(mut w: Walk, key: capture.format.Key, kind: capture.format.ObjectKind, budget: Budget) -> (Vec<u8>, i64, Vec<u8>) needs { capture.format.Store, czstd.Sys } fails { Stop } {
     let what = if kind == capture.format.ObjectKind.Dir { "directory ${key.hex()}" } else { "chunk list ${key.hex()}" }
     let kept_frame: Option<Vec<u8>> = if kind == capture.format.ObjectKind.Dir { w.capped.get_cloned(key) } else { .None }
-    let (frame, pack, size): (Vec<u8>, i64, Option<u64>) = if kept_frame is .Some(f) {
-        (f, 0, .None)
-    } else {
-        let .Some(t) = w.trees.get_view(key) else {
-            if chunk_pack(w.chunks.view_of(), short(key)) >= 0 { fail Stop.No { why: "$what is another kind of object" } }
-            fail Stop.No { why: "$what is in no pack the manifest names" }
-        }
-        if t.slot.kind != kind { fail Stop.No { why: "$what is another kind of object" } }
-        // Bounded before anything is read or decompressed.
-        if t.slot.size > capture.format.TREE_OBJECT_MAX { fail Stop.No { why: "$what is past its bound" } }
-        let f = match t.frame {
+    let .Some(t) = w.trees.get_view(key) else {
+        if chunk_pack(w.chunks.view_of(), short(key)) >= 0 { fail Stop.No { why: "$what is another kind of object" } }
+        fail Stop.No { why: "$what is in no pack the manifest names" }
+    }
+    if t.slot.kind != kind { fail Stop.No { why: "$what is another kind of object" } }
+    // Bounded before anything is read or decompressed.
+    if t.slot.size > capture.format.TREE_OBJECT_MAX { fail Stop.No { why: "$what is past its bound" } }
+    let pack = t.pack
+    let size = t.slot.size
+    let frame: Vec<u8> = if kept_frame is .Some(f) { f } else {
+        match t.frame {
             .Some(f) => f.clone(),
             .None => {
                 let pk = w.keys.get_cloned(t.pack) ?? fail Stop.No { why: "$what is in no pack the manifest names" }
                 capture.format.Store.read(.Packs, pk, t.slot.offset, t.slot.len) catch { e => fail damaged(capture.format.Damaged { problem: .Store(e) }, what) }
             },
         }
-        (f, t.pack, .Some(t.slot.size))
     }
     let declared = czstd.declared(frame.view_of(), capture.format.TREE_OBJECT_MAX) catch { _ => fail Stop.No { why: "$what is not a frame" } }
-    if size is .Some(s) && declared != s { fail Stop.No { why: "$what declares another size" } }
+    if declared != size { fail Stop.No { why: "$what declares another size" } }
     if w.spent + declared > budget.bytes { fail Stop.No { why: "the capture's directories are past ${budget.bytes} bytes" } }
     w.spent += declared
     let bytes = czstd.decompress(frame.view_of(), declared) catch { _ => fail Stop.No { why: "$what does not decompress" } }

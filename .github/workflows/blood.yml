@@ -170,7 +170,7 @@ jobs:
           grep -q ' skipped=0 refused=0' out/docker-net-tests.txt || { echo "a Docker network test was skipped or refused" >&2; exit 1; }
           grep -q 'executed=5 ' out/docker-net-tests.txt || { echo "not every Docker network test ran" >&2; exit 1; }
 
-  # Saves leaving a workspace: the real server with a store on its disk and in S3 (a MinIO
+  # Saves leaving a workspace: the real server with a store on its disk and in S3 (a gateway
   # container of the job's own), the real node and Docker workspaces. A store that misbehaves,
   # URLs that expire, kills at random moments, the server away, another workspace taking the
   # worktree, and a stop whose node or server goes away; each restore compared by find and
@@ -204,9 +204,10 @@ jobs:
           ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood pkg fetch
-      - name: Build the server, the node, its proxy, the static guest and the base image
+      - name: Build the CLI, the server, the node, its proxy, the static guest and the base image
         run: |
           mkdir -p out
+          blood --frozen build mend.main -o out/mend
           blood --frozen build mend.server.main -o out/mend-server
           blood --frozen build node.main -o out/mend-node
           blood --frozen build proxy.main -o out/mend-egress
@@ -218,6 +219,7 @@ jobs:
         shell: bash
         env:
           MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
+          MEND_CLI_BIN: ${{ github.workspace }}/out/mend
           MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
           MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
@@ -237,7 +239,7 @@ jobs:
           grep -q 'executed=9 ' out/saves-tests.txt || { echo "not every saves test ran" >&2; exit 1; }
       - name: Remove the S3 store
         if: always()
-        run: docker rm -f mend-ci-s3 || true
+        run: docker rm -fv mend-ci-s3 || true
 
   # mend-egress: its OpenSSL binding, the pure policy core, and the built proxy end to end
   # against the stand-in internet in apps/mend-egress/testdata. A skipped test fails it.

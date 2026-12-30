@@ -374,3 +374,32 @@ test "a directory whose tree spans more packs than a record names is walked agai
         assert checked.is_some()
     }
 }
+
+@timeout(ms: 120_000)
+test "a directory kept by its frame is refused when no named pack holds the directory object itself" {
+    provide { std.sys.Host, capture.disk.Sys, czstd.Sys } {
+        let d = scratch()?
+        let checked: Option<()> = try {
+            capture.disk.make_store("$d/store")?
+            provide { capture.disk.DiskStore("$d/store"), capture.check.Facts.Memory } {
+                let k = Kit { b: capture.format.PackBuilder.new(), packs: [] }
+                let files: Vec<capture.format.Entry> = []
+                for i in 0u64..PACKS_CAP + 6 {
+                    let c = k.object(.Chunk, std.bytes.of_str("file $i").view_of())?
+                    k.flush()?
+                    files.push(file("f${1_000 + i}", c, std.bytes.of_str("file $i").len()))
+                }
+                let wide = k.dir(files)?
+                let id1 = k.manifest(k.dir([sub("w", wide)])?)?
+                assert check(id1, Budget {}) is .Good { .. }
+                // The next capture names every file's pack, and not the one the directory is in.
+                let _ = k.packs.pop()?
+                let id2 = k.manifest(k.dir([sub("w", wide), sub("x", wide)])?)?
+                assert (try capture.disk.restore("$d/out", id2, capture.disk.RestoreOptions {})).is_err()
+                assert is_refused(check(id2, Budget {}), "is in no pack the manifest names")
+            }
+        }
+        done(d)
+        assert checked.is_some()
+    }
+}

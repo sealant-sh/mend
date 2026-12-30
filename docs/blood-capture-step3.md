@@ -38,7 +38,7 @@ the code that covers them.
   `projects/<project>/<packs|manifests>/<key>`. On S3 a PUT URL signs `If-None-Match: *`, so a put
   that leaves the header out does not match the signature, and the store refuses one to a name that
   is taken; the disk store links into place, which fails on a taken name. The S3 store must refuse
-  such a put: AWS S3 and MinIO do, and the stand-in is MinIO. Garage, tried first, takes the put
+  such a put: AWS S3 and MinIO do, and so does the stand-in (Versity S3 Gateway). Garage, tried first, takes the put
   over the object, and cannot keep saves.
 - **Requests to the store**: a register reads its manifest and each pack no check found good, each
   in one GET; a pack found good costs no request again. A plan asks the store with a HEAD for each
@@ -100,7 +100,8 @@ server):
   it. When one is not named, it is walked again, never refused for it: what it needs is looked for in
   the packs that are named, and only what is in none of them refuses the capture. A record names at
   most 64 packs. Past that it keeps the directory object's frame instead, and the directory is walked
-  again each time from that frame, reading no store; those are the few near the root of a tree
+  again each time from that frame, reading no store (the object itself must still be in a pack
+  this manifest names, or the capture is refused: a restore reads it from there); those are the few near the root of a tree
   saved over many captures, since a directory past 64 makes every one above it so.
 - Each lookup asks for the keys one directory names, at most 4,096 at once: a directory of a new
   pack is walked without asking, its unchanged files' chunks are asked for once.
@@ -161,7 +162,7 @@ pipes in Docker and vsock in a microVM; it reads at 0.7 to 1.3 GB/s, as the desi
 is a small part of each ship. Those S3 columns are from step 3's first version, with Garage on this
 machine.
 
-A store far away, after the review: `tooling/tcp-delay.py` in front of the S3 stand-in (MinIO)
+A store far away, after the review: `tooling/tcp-delay.py` in front of an S3 stand-in (MinIO then)
 adds 40 ms to every round trip of the node's and the server's, and counts their connections, one
 for each request (`measured over a far store`, Docker):
 

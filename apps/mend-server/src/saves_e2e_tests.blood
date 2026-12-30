@@ -182,6 +182,32 @@ priv fn s3_env() -> objstore.S3 needs { std.sys.Env } {
     }
 }
 
+/// `mend saves` and `mend stop --save` against the server, by the built CLI (MEND_CLI_BIN). Without
+/// it they are said to be skipped, which CI fails on.
+priv fn cli_saves(r: Rig, port: u16, sid: str, mut failures: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+    if cli.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): `mend saves` and `mend stop --save` run the built CLI; set MEND_CLI_BIN")
+        return
+    }
+    let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+    let login = sh_run("printf '%s\n' '${r.key}' | $at login http://127.0.0.1:$port")?
+    check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "the CLI logs in: ${login.stderr}")
+    let live = sh_run("$at saves $sid")?
+    check(mut failures, live.status == (std.sys.Exit.Code { code: 0 }) && live.stdout.starts_with("saving as it goes\n") && live.stdout.contains("  repo: capture "), "`mend saves` while the session is live: ${live.stdout}${live.stderr}")
+    let stopped = sh_run("timeout 300 $at stop $sid --save")?
+    check(mut failures, stopped.status == (std.sys.Exit.Code { code: 0 }) && stopped.stdout.starts_with("saved\n"), "`mend stop --save` waits and says saved: ${stopped.stdout}${stopped.stderr}")
+    for chain in ["repo", "home", "bulk-"] {
+        let ended = stopped.stdout.lines().any { l => l.starts_with("  $chain") && l.contains("(final") }
+        check(mut failures, ended, "`mend stop --save` shows $chain ending in a final save: ${stopped.stdout}")
+    }
+    let after = sh_run("$at saves $sid")?
+    check(mut failures, after.stdout.starts_with("saved\n"), "`mend saves` after the stop: ${after.stdout}${after.stderr}")
+    let unknown = sh_run("$at saves 00000000-0000-0000-0000-000000000000")?
+    check(mut failures, unknown.status != (std.sys.Exit.Code { code: 0 }), "`mend saves` of no session fails: ${unknown.stdout}")
+    std.sys.Stdio.eprintln("the CLI said:\n${live.stdout}${stopped.stdout}")
+}
+
 /// The store the saves tests use: `MEND_TEST_SAVES_STORE=s3` for the S3 stand-in, else a
 /// directory of the rig.
 priv fn store_for(r: Rig) -> str needs { std.sys.Env } {
@@ -255,6 +281,8 @@ test "a session's work leaves its workspace, a stop says saved, and what the ser
             let (_, outcome2) = turn_text(s2.view_of(), t2)
             check(mut failures, outcome2 == "completed", "a turn after the stop completed: $outcome2")
             check(mut failures, json_field(saves_body(port, r.key, sid), "state") == "live", "the saves are live again")
+            // The same as a person types it: where the saves are, a stop that waits, and the word.
+            cli_saves(r, port, sid, mut failures)?
         }
         if node is .Ok(n) { kill_bg(n) }
         kill_bg(srv)
