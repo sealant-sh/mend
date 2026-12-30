@@ -263,6 +263,9 @@ pub fn remove_member(g: access.Grant) -> Removal needs { sql.Db } fails { sql.Er
         let elsewhere = tx.scalar<i64>(sql"SELECT count(*)::bigint FROM memberships WHERE person_id = $person::uuid AND organization_id <> $org::uuid")?
         if act == access.Action.Leave && elsewhere == 0 { return Removal.OnlyOrganization }
         let _ = tx.exec(sql"DELETE FROM memberships WHERE organization_id = $org::uuid AND person_id = $person::uuid")?
+        // Their own machines of this organization: drained from now, and cut off the leave time
+        // from now (`cut_off_left`), counted from this moment, whenever the engine next looks.
+        let _ = tx.exec(sql"UPDATE nodes SET owner_left_at = coalesce(owner_left_at, now()) WHERE owner_id = $person::uuid AND organization_id = $org::uuid AND revoked_at IS NULL")?
         let creds: Vec<str> = []
         for k in tx.query_as<IdRow>(sql"UPDATE access_keys SET revoked_at = now(), revoked_why = 'removed' WHERE person_id = $person::uuid AND organization_id = $org::uuid AND revoked_at IS NULL RETURNING id::text AS id")? { creds.push("key:${k.id}") }
         let last = elsewhere == 0

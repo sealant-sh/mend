@@ -243,6 +243,12 @@ pub struct ApprovalDraft {
     pub key_sha256: str
     /// The secret it asks after the approval with.
     pub poll: std.Redacted<str>
+    /// `login`, for `mend login`'s key, or `machine`, for pairing a machine that runs workspaces,
+    /// whose key is then its node token.
+    @std.Json(omit_empty) pub kind: str = ""
+    /// For a machine: its platform and its mend-node's version, as it says them.
+    @std.Json(omit_empty) pub platform: str = ""
+    @std.Json(omit_empty) pub version: str = ""
 }
 
 @derive(std.Json, Eq, Show)

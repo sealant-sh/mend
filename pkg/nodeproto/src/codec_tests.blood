@@ -5,7 +5,8 @@ priv const T: str = "1b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
 
 priv fn every_to_server() -> Vec<ToServer> {
     [
-        .Hello { version: VERSION, node: "n0a1b2c3d4e", sessions: [Mark { session: S, last: 9, login: 4 }] },
+        .Hello { version: VERSION, node: "n0a1b2c3d4e", sessions: [Mark { session: S, last: 9, login: 4 }], program: "0.1.0-blood", platform: "linux/x86_64", slots: 32 },
+        .Room { memory_mib: 4_096, disk_mib: 100_000 },
         .Entries { session: S, entries: [
             Entry { pos: 3, turn: T, body: .Taken },
             Entry { pos: 4, turn: T, body: .Text { text: "λ 👋" } },
@@ -26,7 +27,7 @@ priv fn every_to_server() -> Vec<ToServer> {
 
 priv fn every_to_node() -> Vec<ToNode> {
     [
-        .Welcome { version: VERSION },
+        .Welcome { version: VERSION, server: "0.1.0-blood", name: "laptop" },
         .Run { session: S, turn: T, prompt: "do it", repo: "https://example.com/r.git", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false },
         .Interrupt { session: S, turn: T },
         .Ack { session: S, upto: 12 },
@@ -66,7 +67,7 @@ test "a truncated, extended or other-version message is refused, never half read
         longer.push(0)
         assert (try decode_to_server(longer.view_of())).is_err()
     }
-    let other = encode_to_node(.Welcome { version: VERSION })
+    let other = encode_to_node(.Welcome { version: VERSION, server: "", name: "" })
     other[2] = VERSION + 1
     let refused = try decode_to_node(other.view_of())
     assert refused.err() == .Some(Bad { at: 2, version: .Some(VERSION + 1) })
@@ -96,7 +97,7 @@ test "ids, sizes and positions are checked" {
         assert Body.Base { commit: good.clone() }.problem() is .None
     }
     assert ToNode.Mark { session: "not-a-uuid", ask: 1 }.problem() == .Some("session")
-    assert ToServer.Hello { version: VERSION, node: "Bad Name", sessions: [] }.problem() == .Some("node")
+    assert ToServer.Hello { version: VERSION, node: "Bad Name", sessions: [], program: "", platform: "", slots: 0 }.problem() == .Some("node")
     assert Body.Thread { id: "" }.problem() == .Some("thread")
     for bad in ["main", "mend/export/", "mend/export/a..b", "mend/export/A", "mend/export/a/b", "mend/export/x.", "refs/heads/mend/export/a"] {
         assert ToNode.Export { session: S, ask: 1, branch: bad.clone(), inc: 1, wask: 1 }.problem() == .Some("export")

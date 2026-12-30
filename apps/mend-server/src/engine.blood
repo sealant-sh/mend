@@ -71,9 +71,14 @@ priv struct Link {
     out: std.bytes.Bytes
     sent: u64
     hello: bool
-    /// The node its token names, and the name it gave in its hello.
+    /// The node its token names, and its name on this server.
     node: str
     name: str
+    /// The id the node gave itself in its hello: random, and all `/health` shows of it, which
+    /// answers anyone. A machine's name is for the people who may see the machine.
+    said: str = ""
+    /// Where the channel came from, as this server could tell.
+    addr: str
     opened_ms: u64
     /// When its node was last heard, and when anything was last queued for it.
     heard_ms: u64
@@ -93,8 +98,8 @@ priv struct Link {
     answers: Set<str> = Set.new()
 }
 
-priv fn new_link(raw: i32, node: str, now: u64) -> Link {
-    Link { raw, dec: wire.Decoder.new(nodeproto.MAX_FRAME), out: std.bytes.Bytes.new(), sent: 0, hello: false, node: node.clone(), name: "", opened_ms: now, heard_ms: now, said_ms: now, replaced: false, stops: Map.new(), exports: Map.new(), noops: Map.new(), marks: Map.new() }
+priv fn new_link(raw: i32, node: str, addr: str, now: u64) -> Link {
+    Link { raw, dec: wire.Decoder.new(nodeproto.MAX_FRAME), out: std.bytes.Bytes.new(), sent: 0, hello: false, node: node.clone(), name: "", addr: addr.clone(), opened_ms: now, heard_ms: now, said_ms: now, replaced: false, stops: Map.new(), exports: Map.new(), noops: Map.new(), marks: Map.new() }
 }
 
 /// The engine's view of the turns it runs and of the nodes. Only the engine thread touches it.
@@ -119,7 +124,16 @@ priv struct Engine {
     request_wait_s: i64 = store.REQUEST_WAIT_S
     /// The node runs replay agents, which need no login.
     replay: bool = false
+    /// Every machine whose token is live, as placement weighs it, reloaded with the tokens.
+    machines: Map<str, store.EngineMachine> = Map.new()
+    /// When the nodes connected were last written as heard.
+    next_seen_ms: u64 = 0
+    /// How long a machine being removed has before it is cut off, in seconds.
+    leave_secs: i64 = store.OWNER_LEAVE_SECS
 }
+
+/// How often the server writes down that it heard the nodes connected.
+pub const SEEN_MS: u64 = 10_000
 
 priv fn log(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: $line") }
 
@@ -268,8 +282,18 @@ priv fn recover(mut e: Engine) -> u64 needs { sql.Db, Hub } fails { sql.Error } 
 
 /// A node said hello on channel `i`: welcome it, tell it what the server has of each of its logs,
 /// that a session it had runs elsewhere now, and give or ask about every turn of it again.
-priv fn on_hello(mut e: Engine, i: u64, name: str, marks: Vec<nodeproto.Mark>) needs { sql.Db, Hub, std.sys.Stdio, std.sys.Clock } fails { sql.Error } {
+priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, program: str, platform: str, slots: u64) needs { sql.Db, Hub, std.sys.Stdio, std.sys.Clock } fails { sql.Error } {
     let node = e.links[i].node.clone()
+    // The name this server knows it by, not the one it gave.
+    let name = match e.machines.get_view(node) { .Some(m) => m.name.clone(), .None => said.clone() }
+    store.note_hello(node, e.links[i].addr, program, platform, slots)?
+    // Placement weighs what the hello said from now, not from the next reload.
+    if e.machines.lookup(node) is .Some(m) {
+        let now = m
+        now.platform = platform.clone()
+        now.slots = slots.to_i64()
+        e.machines.insert(node.clone(), now)
+    }
     // A node that opens a new channel replaces its old one, which may be dead without either side
     // knowing yet.
     for j in 0..e.links.len() {
@@ -277,9 +301,10 @@ priv fn on_hello(mut e: Engine, i: u64, name: str, marks: Vec<nodeproto.Mark>) n
     }
     e.links[i].hello = true
     e.links[i].name = name.clone()
+    e.links[i].said = said.clone()
     e.seen.insert(node.clone(), now_ms())
     log("node $name ($node) connected")
-    tell(mut e, i, .Welcome { version: nodeproto.VERSION })
+    tell(mut e, i, .Welcome { version: nodeproto.VERSION, server: VERSION, name: name.clone() })
     let ids: Vec<str> = []
     for m in marks { ids.push(m.session.clone()) }
     // What the node's workspaces hold of logins, from before this channel: the sweep withdraws,
@@ -337,6 +362,14 @@ priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: 
     let .Some(k) = e.login_key.clone() else {
         return (false, "the prompt waits: this server keeps no logins; start it with --store-key-file")
     }
+    // A drained machine (drained by its person, being removed, or its owner left the
+    // organization) is lent no login, and gives back what it holds: its sessions are saved and
+    // stopped there, and go on elsewhere.
+    let node = e.links[i].node.clone()
+    if machine_drained(e, node) {
+        withdraw_login(mut e, i, session_id, agent, "the machine it ran on is drained: the session goes on on another machine")?
+        return (false, "the prompt waits: the machine it ran on is drained, and it goes on on another")
+    }
     // The owner's own login, while they are a member where the session is.
     let _ = owner
     let row = store.login_for_session(session_id)?
@@ -361,6 +394,22 @@ priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: 
         e.links[i].logins.insert(session_id.clone(), key)
     }
     (usable, words)
+}
+
+/// Whether machine `node` takes no new work: drained by its person, being removed, or its owner
+/// left its organization.
+priv fn machine_drained(e: Engine, node: str) -> bool {
+    match e.machines.get_view(node) { .Some(m) => m.drained, .None => false }
+}
+
+/// Takes back from the node on channel `i` the login it was lent for session `session_id`, at a
+/// version of its own above any its workspace holds: a copy is blanked, a brokered secret leaves
+/// the workspace's proxy. Nothing when it holds none.
+priv fn withdraw_login(mut e: Engine, i: u64, session_id: str, agent: str, why: str) needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    let held = e.links[i].logins.lookup(session_id) ?? "none"
+    if held == "none" || held == "replay" { return }
+    tell(mut e, i, .Login { session: session_id.clone(), agent: agent.clone(), version: store.next_login_version()?, files: [], env: [], args: [], brokered: [], refused: why.clone() })
+    e.links[i].logins.insert(session_id.clone(), "none")
 }
 
 /// Forgets the turns of session `id` this engine runs: they were settled elsewhere.
@@ -419,9 +468,13 @@ priv fn on_know(mut e: Engine, i: u64, turn: str, known: bool) needs { sql.Db, H
 priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { sql.Db, Hub, std.sys.Stdio, std.sys.Net, std.sys.Clock } fails { sql.Error, Broke } {
     if m.problem() is .Some(why) { fail Broke { why: "a message with a bad $why" } }
     match m {
-        .Hello { node, sessions, .. } => {
+        .Hello { node, sessions, program, platform, slots, .. } => {
             if e.links[i].hello { fail Broke { why: "a second hello" } }
-            on_hello(mut e, i, node, sessions)?
+            on_hello(mut e, i, node, sessions, program, platform, slots)?
+        },
+        .Room { memory_mib, disk_mib } => {
+            if !e.links[i].hello { fail Broke { why: "its room before its hello" } }
+            store.note_room(e.links[i].node, memory_mib, disk_mib)?
         },
         .Entries { session, entries } => {
             if !e.links[i].hello { fail Broke { why: "entries before its hello" } }
@@ -461,8 +514,9 @@ priv fn take_frames(mut e: Engine, i: u64) -> str needs { sql.Db, Hub, std.sys.S
 }
 
 /// What the server knows of every node a decision about session `s` can weigh: the connected
-/// ones, and the node the session is on, connected or not. Returns them and the session's index.
-priv fn seen_for(e: Engine, current: str, loads: Map<str, i64>, stale: Vec<str>, ended: Vec<str>) -> (Vec<str>, Vec<session.Seen>, u64) needs { std.sys.Clock } {
+/// ones, and the node the session is on, connected or not, each with whether it may run the
+/// session (`session.fit`). Returns them and the session's index.
+priv fn seen_for(e: Engine, current: str, loads: Map<str, i64>, stale: Vec<str>, there: store.NotThere, need: session.Need) -> (Vec<str>, Vec<session.Seen>, u64) needs { std.sys.Clock } {
     let ids: Vec<str> = []
     let seen: Vec<session.Seen> = []
     let now = now_ms()
@@ -470,8 +524,10 @@ priv fn seen_for(e: Engine, current: str, loads: Map<str, i64>, stale: Vec<str>,
         // A node that keeps a stale workspace of the session cannot take it: the workspace's name
         // is the session's, and that one is the person's to export or discard.
         if !l.hello || ids.contains(l.node) || (stale.contains(l.node) && l.node != current) { continue }
+        let load = (loads.lookup(l.node) ?? 0).to_u64()
+        let f = fit_of(e, l.node, load, need)
         ids.push(l.node.clone())
-        seen.push(session.Seen { connected: true, away_ms: 0, ended: l.node == current && ended.contains(l.node), load: (loads.lookup(l.node) ?? 0).to_u64() })
+        seen.push(session.Seen { connected: true, away_ms: 0, ended: l.node == current && ended_there(there, l.node, f), load, fit: f })
     }
     let at = ids.find_index { x => x == current }
     let idx = match at {
@@ -482,14 +538,32 @@ priv fn seen_for(e: Engine, current: str, loads: Map<str, i64>, stale: Vec<str>,
             } else {
                 ids.push(current.clone())
                 let last = e.seen.lookup(current) ?? 0
-                // Its workspace of the session there ended (removed, discarded or being removed):
-                // nothing there is waited for.
-                seen.push(session.Seen { connected: false, away_ms: session.away_ms(now, last, e.started_ms), ended: ended.contains(current) })
+                let load = (loads.lookup(current) ?? 0).to_u64()
+                let f = fit_of(e, current, load, need)
+                // Its workspace of the session there ended (removed, discarded or being removed),
+                // or the machine is gone (removed or forgotten): nothing there is waited for.
+                let gone = !e.machines.contains(current)
+                seen.push(session.Seen { connected: false, away_ms: session.away_ms(now, last, e.started_ms), ended: gone || ended_there(there, current, f), load, fit: f })
                 ids.len() - 1
             }
         },
     }
     (ids, seen, idx)
+}
+
+/// Whether machine `node` may run a session that needs `need`, as it is now. A machine this
+/// server has no live token for never fits.
+priv fn fit_of(e: Engine, node: str, load: u64, need: session.Need) -> session.Fit {
+    match e.machines.get_view(node) {
+        .Some(m) => session.fit(m.machine(load), need),
+        .None => .Drained,
+    }
+}
+
+/// Whether the session's workspace on `node` ended: removed or being removed, or, on a machine
+/// that may not run it any more, never made.
+priv fn ended_there(there: store.NotThere, node: str, f: session.Fit) -> bool {
+    there.ended.contains(node) || (!f.is_room() && !there.present.contains(node))
 }
 
 /// How many sessions each node runs, read once a tick when a decision needs it.
@@ -501,7 +575,11 @@ priv struct Loads {
 /// Where session `session_id`, on node `current`, runs now: the node to give its turns to, or ""
 /// while it waits. A move settles every turn its old node may have, and says so on the record.
 priv fn placed(mut e: Engine, session_id: str, current: str, mut loads: Loads) -> str needs { sql.Db, Hub, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
-    if link_of(e, current) is .Some(_) { return current.clone() }
+    // Connected, and the install's machine with nothing that stops it: it stays, with no query.
+    // Any other is weighed whole: drained, or one person's, or another organization's.
+    if link_of(e, current) is .Some(_) {
+        if e.machines.get_view(current) is .Some(m) && !m.drained && m.owner_id.is_empty() && m.organization_id.is_empty() { return current.clone() }
+    }
     if !loads.read {
         for l in move store.loads()? { loads.of.insert(l.node_id.clone(), l.sessions) }
         loads.read = true
@@ -511,7 +589,8 @@ priv fn placed(mut e: Engine, session_id: str, current: str, mut loads: Loads) -
     let stale = store.stale_nodes(session_id)?
     let there = store.not_there(session_id)?
     for b in there.blocked { if !stale.contains(b) { stale.push(b.clone()) } }
-    let (ids, seen, idx) = seen_for(e, current, loads.of, stale, there.ended)
+    let need = match (store.session_needs([session_id.clone()])?).get_cloned(0) { .Some(n) => n.need(), .None => return "" }
+    let (ids, seen, idx) = seen_for(e, current, loads.of, stale, there, need)
     match session.place(idx, seen) {
         .Stay => current.clone(),
         .To(j) => {
@@ -532,9 +611,19 @@ priv fn placed(mut e: Engine, session_id: str, current: str, mut loads: Loads) -
             }
             ""
         },
+        .Leaving => {
+            // Its machine is drained, or not the session's: its workspace there is saved, stopped
+            // and removed (`drain_stops`), and then it moves.
+            if e.waiting_said.insert(session_id.clone()) {
+                let why = "the machine this session ran on is drained: its work there is being saved, and the prompt goes on on another machine once it is"
+                if store.mark_waiting_why(session_id, why)? { Hub.changed(session_id) }
+            }
+            ""
+        },
         .Nowhere => {
             if !e.links.is_empty() && e.waiting_said.insert(session_id.clone()) {
-                let why = "no machine can take this session now: the ones connected keep a workspace of it that lost its work to another; export it (mend export), and the session waits for another machine"
+                let keeps = !stale.is_empty() && stale.any({ x => x != current })
+                let why = if keeps { "no machine can take this session now: the ones connected keep a workspace of it that lost its work to another; export it (mend export), and the session waits for another machine" } else { "the prompt waits: ${fits_said(session_fits(session_id)?, "")}" }
                 if store.mark_waiting_why(session_id, why)? { Hub.changed(session_id) }
             }
             ""
@@ -581,9 +670,16 @@ priv fn tend(mut e: Engine) needs { sql.Db, Hub, ossl.Sys, std.sys.Stdio, std.sy
                     _ => continue,
                 },
             }
+            // A drained machine gives back the session's login before it is told to stop: in
+            // the channel's order, so the workspace is emptied of it before it is saved and removed.
+            if machine_drained(e, target) {
+                let agent = store.session_agent(a.session_id)? ?? "codex"
+                withdraw_login(mut e, i, a.session_id, agent, "the machine it ran on is drained: the session goes on on another machine")?
+            }
             tell(mut e, i, .Stop { session: a.session_id.clone(), ask: a.ask.to_u64(), inc, wask })
             e.links[i].stops.insert(a.session_id.clone(), a.ask)
         }
+        drain_stops()?
         for x in move store.open_exports()? {
             let .Some(i) = link_of(e, x.node_id) else { continue }
             if e.links[i].exports.lookup(x.session_id) == .Some(x.ask) { continue }
@@ -652,8 +748,19 @@ priv fn tend(mut e: Engine) needs { sql.Db, Hub, ossl.Sys, std.sys.Stdio, std.sy
         for k in move store.session_login_keys(lent.clone())? { now.insert(k.id.clone(), "${k.version}/${k.state}") }
         for sid in lent {
             let .Some(i) = at.lookup(sid) else { continue }
-            if e.links[i].logins.lookup(sid) == now.lookup(sid) { continue }
             let agent = store.session_agent(sid)? ?? "codex"
+            // A machine the session no longer runs on gives back its login: the session moved
+            // while it was away, and its hello says what its workspace still holds.
+            let there = (store.placement(sid)? ?? store.Placement { id: "", node_id: "", holder: "" }).node_id
+            if there != e.links[i].node {
+                withdraw_login(mut e, i, sid, agent, "the session runs on another machine now")?
+                continue
+            }
+            if machine_drained(e, e.links[i].node) {
+                let _ = ensure_login(mut e, i, sid, "", agent)?
+                continue
+            }
+            if e.links[i].logins.lookup(sid) == now.lookup(sid) { continue }
             let _ = ensure_login(mut e, i, sid, "", agent)?
         }
     }
@@ -747,29 +854,48 @@ priv fn tend(mut e: Engine) needs { sql.Db, Hub, ossl.Sys, std.sys.Stdio, std.sy
     }
 }
 
+/// Each session still live on a drained machine is saved and stopped there: its turn with the
+/// agent stops too, while a prompt that waits for it is kept, to go on on another machine once
+/// the workspace is saved and removed. The stop goes as any person's stop does.
+priv fn drain_stops() needs { sql.Db, Hub } fails { sql.Error } {
+    for d in move store.drain_asks()? {
+        if store.drain_stop(d.id, d.running)? { Hub.changed(d.id) }
+    }
+}
+
 /// Takes the channels the reactor upgraded.
 priv fn accept(mut e: Engine) needs { Hub, std.sys.Net, std.sys.Clock } {
-    while Hub.take_node() is .Some((raw, node)) {
+    while Hub.take_node() is .Some((raw, node, addr)) {
         if !net_nonblocking(raw) || e.links.len() >= MAX_LINKS {
             std.sys.Net.close_quiet(std.os.from_raw(raw))
             continue
         }
-        e.links.push(new_link(raw, node, now_ms()))
+        e.links.push(new_link(raw, node, addr, now_ms()))
     }
 }
 
+/// The ids of the nodes connected that said hello.
+priv fn linked_ids(e: Engine) -> Vec<str> {
+    let ids: Vec<str> = []
+    for l in e.links { if l.hello && !l.replaced && !ids.contains(l.node) { ids.push(l.node.clone()) } }
+    ids.sort()
+    ids
+}
+
 /// The names of the nodes connected, for `/health`.
+/// The nodes connected, as `/health` shows them to anyone: by the random ids they gave
+/// themselves, never by the names people gave their machines.
 priv fn shown_nodes(e: Engine) -> str {
     let names: Vec<str> = []
-    for l in e.links { if l.hello && !names.contains(l.name) { names.push(l.name.clone()) } }
+    for l in e.links { if l.hello && !names.contains(l.said) { names.push(l.said.clone()) } }
     names.sort()
     std.text.join(names, ",")
 }
 
 /// Runs the engine until the server stops. Between ticks it checks the lease; a server that has
 /// lost it stops at once, so two engines never run.
-pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.ServerHandle, login_key: Option<LoginKey> = .None, request_wait_s: i64 = store.REQUEST_WAIT_S, replay: bool = false) -> u8 needs { Hub, ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
-    let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Set.new(), login_key: login_key.clone(), request_wait_s, replay }
+pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.ServerHandle, login_key: Option<LoginKey> = .None, request_wait_s: i64 = store.REQUEST_WAIT_S, replay: bool = false, leave_secs: i64 = store.OWNER_LEAVE_SECS) -> u8 needs { Hub, ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Set.new(), login_key: login_key.clone(), request_wait_s, replay, leave_secs }
     let recovered = provide { sql.pg.Pooled(pool) } {
         try {
             recover(mut e)?
@@ -789,11 +915,15 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
     let last_tick = now_ms()
     // The nodes `/health` says are connected.
     let shown: str = ""
+    let shown_ids: Vec<str> = []
     loop {
         let connected = shown_nodes(e)
-        if connected != shown {
+        let ids_now = linked_ids(e)
+        if connected != shown || ids_now != shown_ids {
             Hub.set_node(connected)
+            Hub.set_links(ids_now.clone())
             shown = connected
+            shown_ids = ids_now
         }
         if handle.is_stopping() || handle.is_done() {
             drop_all(mut e, "the server is stopping")
@@ -815,7 +945,26 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
             }
             next_check = now + LEASE_CHECK_MS
         }
-        if now >= next_tokens {
+        if now >= next_tokens || Hub.take_tokens_changed() {
+            let leave = e.leave_secs
+            let reloaded = provide { sql.pg.Pooled(pool) } {
+                try {
+                    for (node, hash) in Hub.take_tokens_shown() {
+                        if store.confirm_token(node, hash)? { log("node $node showed its new token: the one it replaced opens nothing now") }
+                    }
+                    for gone in store.finish_removals(leave)? { log("node ${gone.node_id} was removed (${gone.why()}): its token opens nothing now") }
+                    // A machine whose owner is no longer a member of its organization takes no new
+                    // work and saves what it runs; an hour later its token opens nothing.
+                    for left in store.note_owners_left()? { log("node $left: its owner is no longer a member of its organization; it is drained, and cut off in an hour") }
+                    for cut in store.cut_off_left(leave)? { log("node $cut: its owner left its organization over the leave time ago; its token opens nothing now") }
+                    store.engine_machines()?
+                }
+            }
+            if reloaded is .Ok(list) {
+                let m: Map<str, store.EngineMachine> = Map.new()
+                for x in list { m.insert(x.id.clone(), x.clone()) }
+                e.machines = m
+            }
             let tokens = provide { sql.pg.Pooled(pool) } { try store.node_tokens() }
             if tokens is .Ok(list) {
                 // A node revoked or forgotten while its channel is open: it is given nothing more.
@@ -832,6 +981,11 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
             next_tokens = now + TOKEN_REFRESH_MS
         }
         accept(mut e)
+        if now >= e.next_seen_ms {
+            e.next_seen_ms = now + SEEN_MS
+            let ids = linked_ids(e)
+            let _ = provide { sql.pg.Pooled(pool) } { try store.note_seen(ids) } // discard: it is written again 10 s later; a missed write only makes "last heard" older
+        }
         let busy = false
         // Every node's channel in turn; one that breaks is dropped and the rest go on.
         let i: u64 = 0

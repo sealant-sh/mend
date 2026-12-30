@@ -115,11 +115,19 @@ pub enum Route {
     ConnectLogin
     /// Removes the caller's login for an agent, named where the id goes (`codex`, `claude`).
     RemoveLogin
+    /// The machines the person may see.
+    ListMachines
+    /// Rename, drain, limit or forget a machine.
+    ChangeMachine
+    /// Remove a machine from the organization: its sessions saved and moved, then its token revoked.
+    EvictMachine
+    /// Which machines could take a session, and why the others cannot.
+    SessionMachines
 }
 
 pub fn Route.all() -> Vec<Route> {
     [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings,
-     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin]
+     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines]
 }
 
 /// `GET` or `POST`.
@@ -128,6 +136,7 @@ pub fn Route.method(r: Route) -> str {
         .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export | .Discard | .DeleteSession | .Recover | .Land => "POST",
         .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable => "POST",
         .AnswerRequest | .ConnectLogin | .RemoveLogin => "POST",
+        .ChangeMachine | .EvictMachine => "POST",
         _ => "GET",
     }
 }
@@ -186,6 +195,10 @@ pub fn Route.pattern(r: Route) -> str {
         .AnswerRequest => "/sessions/{id}/answer",
         .ListLogins | .ConnectLogin => "/logins",
         .RemoveLogin => "/logins/{id}/remove",
+        .ListMachines => "/machines",
+        .ChangeMachine => "/machines/{id}",
+        .EvictMachine => "/machines/{id}/remove",
+        .SessionMachines => "/sessions/{id}/machines",
     }
 }
 
@@ -250,6 +263,11 @@ pub fn Route.id(r: Route) -> u32 {
         .ListLogins => 56,
         .ConnectLogin => 57,
         .RemoveLogin => 58,
+        // Machines' from 80, clear of access's and of 4.1c's.
+        .ListMachines => 81,
+        .ChangeMachine => 82,
+        .SessionMachines => 83,
+        .EvictMachine => 84,
     }
 }
 

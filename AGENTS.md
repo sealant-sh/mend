@@ -15,8 +15,10 @@ rules describe `main` and do not apply here.
 ## Layout
 
 - `apps/mend`: the CLI. Its commands use the public API only, except `mend server`, which runs
-  Postgres, the server and a node on this machine. `mend checkpoints`, `mend diff [--turn N]` and
-  `mend land [--as NAME]` read the server's checkpoints and land them.
+  Postgres, the server and a node on this machine (`--boot`: as a user's systemd service), and
+  `mend node pair|install`, which hand over to mend-node. `mend nodes` lists and manages machines.
+  `mend checkpoints`, `mend diff [--turn N]` and `mend land [--as NAME]` read the server's
+  checkpoints and land them.
 - `apps/mend-server`: the API, the engine and the event streams, on Postgres. The engine holds a
   channel for each node and places each session on one (`engine.blood`), opening an ask on the
   workspace's removal ledger row before every `Run`, `Stop` and `Export`; `restore.blood` answers
@@ -31,7 +33,10 @@ rules describe `main` and do not apply here.
   (`<repos>/<project>.git`; a shallow session's is its own), on three threads, never two of one
   project at once, and answers diffs from those commits; `landing.blood` lands a session's change
   as `mend/<name>` of the project's repository, a row moved step by step on another thread.
-  `docs/blood-capture-step6-landing.md`.
+  `docs/blood-capture-step6-landing.md`. `machines.blood`: pairing (`/pair/start`, `/pair/claim`), a
+  machine's token replaced (`/node/token`), and what people do with machines (`/machines`,
+  `/sessions/{id}/machines`); the engine weighs each machine's fit, drains and removes machines,
+  and refuses a node of another protocol in words before any message. `docs/blood-machines.md`.
 - `apps/mend-node`: runs sessions on a machine and keeps their durable logs, and relays each
   workspace's saves to the store and the server (`ship.blood`), with its guest's statuses. A new
   workspace of a session that moved comes back from its registered saves (`restore.blood`); a stale
@@ -41,7 +46,10 @@ rules describe `main` and do not apply here.
   on a request the server issued, keeping its answer before it gives it (`remove.blood`).
   `mend-node rm` keeps a workspace whose work is not saved unless `--discard-unsaved`. At each
   turn's end, and when a landing asks, it has the guest save the repository as a mark and says
-  which capture that is: the server's checkpoint.
+  which capture that is: the server's checkpoint. It reaches its server over TLS (`serve.blood`,
+  through `objstore.Tunnel` for the channel), pairs with a code a signed-in person approves and
+  keeps a token of its own, replaces it, and installs itself as a user's systemd service
+  (`pair.blood`). `docs/blood-machines.md`.
 - `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output,
   and saves the workspace into a store on its own disk (`saver.blood`, `saves.blood`, `watch.blood`),
   queues each save to ship (`queue.blood`), gives the node the oldest and sweeps what nothing needs
@@ -49,11 +57,14 @@ rules describe `main` and do not apply here.
   It takes each ask before anything acts on it and says whether its work is saved, counting its
   statuses on its own disk (`Take`, `Status`, `Close`; step 5).
 - `pkg/session`: the turn rules on both sides, and where a session runs (`place.blood`), with
-  their models. `pkg/store`: SQL and migrations; `removal.blood` holds `pkg/removal`'s row to
+  their models; which machines may take a session, and why not (`machine.blood`: `fit`, whose
+  machine it is, drained, full, short of room, platform), with the table that one person's session
+  never goes to another's machine. `pkg/store`: SQL and migrations; `removal.blood` holds `pkg/removal`'s row to
   Postgres, every writer locking the session, then the worktree, then the workspace;
   `retention.blood` holds `capture.retain` and `capture.PackState` to it: the spans that say which
   packs each capture names, the project's guard a register and a doom meet on (taken after those
-  three), the trash, pins, the idle stop and a session's deletion.
+  three), the trash, pins, the idle stop and a session's deletion; `machines.blood`: pairings,
+  guesses, whose each machine is, its limits, drain and removal, and tokens replaced.
 - `pkg/capture`: the capture queue and the server's chain, pure, with their model; what is kept
   (`retain.blood`: `retain` and `PackState`, with the guard's model in `guard_tests.blood`).
   `pkg/removal`: when a workspace may be removed, the same way. `docs/blood-capture.md` is Phase 3's design, and
@@ -75,7 +86,8 @@ rules describe `main` and do not apply here.
 - `pkg/objstore`: the server's store, a directory or S3, written only through presigned URLs
   (SigV4, or the server's own tokens), each pack under a name that carries its generation, and a
   small HTTP client for it: TLS through `pkg/ossl`,
-  names resolved with a deadline, kept connections (`docs/blood-store-tls.md`).
+  names resolved with a deadline, kept connections (`docs/blood-store-tls.md`), and a connection
+  switched by an HTTP upgrade, read and written without blocking (`tunnel.blood`): a node's channel.
 - `pkg/gitdata`: a git repository read as bytes, pure, each parser bounded and fuzzed: refs,
   `packed-refs`, the config, the index, `.gitignore`, `.gitattributes`, line endings, loose objects
   and packs (`PackCheck`), the names git's fsck refuses, and the server's own trees, commits and packs.
@@ -151,8 +163,8 @@ why with `// discard:`, and a sleep of a second or more in a test says why with 
   an app provides `std.sys.Host`.
 - A test that needs Postgres is tagged `db`, one that needs Docker `docker`, and one that needs the
   private `marrow` program `marrow`, which no CI job runs. The end-to-end suites are tagged by their
-  step too (`saves`, `resume`, `removal`, `retention`, `recover`), each run by a CI job of its own. A skipped test has
-  proved nothing: say so, and make CI fail on it. `gates.py run` does, for every suite in CI.
+  step too (`saves`, `resume`, `removal`, `retention`, `recover`, `machines`, `systemd`), each run by a CI job of its
+  own. A skipped test has proved nothing: say so, and make CI fail on it. `gates.py run` does, for every suite in CI.
 - Tests wait for a condition with a generous deadline (`pkg/wait`), never for a fixed short time.
 - Output from an agent, a repository or a diff may be any bytes. Never turn a decoding failure into
   an empty result.

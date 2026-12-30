@@ -1,0 +1,499 @@
+namespace mend.server
+
+// Machines of one's own, for real: the server behind a real Caddy (MEND_TEST_CADDY) that ends
+// TLS with a certificate of a CA made for the test, machines that pair with `mend-node pair` and
+// are approved with the built CLI (MEND_CLI_BIN), and that reach the server by the name
+// `mend.test` only. A machine runs either on this machine, finding `mend.test` in a hosts file of
+// the test's own, or in a user, network and mount namespace of its own (`tooling/netns-run.sh`,
+// MEND_TEST_SLIRP4NETNS), whose only way out is slirp4netns's NAT. Without them every test here
+// says SKIPPED and proves nothing.
+
+/// What a machines test needs beyond a node test's.
+priv struct LabKit {
+    cli: str
+    caddy: str
+    slirp: str
+}
+
+priv fn needs_lab(name: str, netns: bool) -> Option<(Kit, LabKit)> needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    let .Some(kit) = needs_node(name) else { return .None }
+    let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+    let caddy = std.sys.Env.var("MEND_TEST_CADDY") ?? ""
+    let slirp = std.sys.Env.var("MEND_TEST_SLIRP4NETNS") ?? ""
+    if cli.is_empty() || caddy.is_empty() || (netns && slirp.is_empty()) {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" needs MEND_CLI_BIN and MEND_TEST_CADDY${if netns { ", and MEND_TEST_SLIRP4NETNS" } else { "" }}")
+        return .None
+    }
+    .Some((kit, LabKit { cli, caddy, slirp }))
+}
+
+priv fn lab_unset(netns: bool) -> bool needs { std.sys.Env } {
+    node_unset() || (std.sys.Env.var("MEND_CLI_BIN") ?? "").is_empty() || (std.sys.Env.var("MEND_TEST_CADDY") ?? "").is_empty() || (netns && (std.sys.Env.var("MEND_TEST_SLIRP4NETNS") ?? "").is_empty())
+}
+
+/// The server behind Caddy, and a person signed in with the CLI.
+priv struct Lab {
+    r: Rig
+    lk: LabKit
+    port: u16
+    /// Caddy's port on 127.0.0.1, which `mend.test` names.
+    tls_port: u16
+    srv: Bg
+    caddy: Bg
+    /// The CA machines trust, and the one Caddy's certificate is from now.
+    ca: str
+    /// The CLI's config, logged in with Ada's key.
+    cfg: str
+    /// Where browsers reach the server (Caddy's), and Ada's sign-in there: what approves a pairing.
+    origin: str
+    cookie: str
+    /// `mend.test` as this machine's machines find it.
+    hosts: str
+    server_log: str
+    caddy_log: str
+    access_log: str
+}
+
+priv fn lab_path(l: Lab, name: str) -> str { rig_path(l.r, name) }
+
+/// What `script` printed, trimmed; "" when it could not run.
+priv fn sh_out(script: str) -> str needs { std.sys.Process } {
+    match try sh_run(script) { .Ok(o) => o.stdout.trim(), .Err(_) => "" }
+}
+
+priv fn tooling(name: str) -> str needs { std.sys.Process } {
+    std.path.join(sh_out("git rev-parse --show-toplevel"), "tooling/$name")
+}
+
+/// A port nothing listens on now, from a range of the test's own.
+priv fn spare_port() -> u16 needs { std.sys.Net, std.sys.Clock } {
+    loop {
+        let p = (21_000 + (now_ns() / 7_919) % 20_000).to_u16()
+        let taken = try std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), p), .Some(std.os.Timespec { sec: 0, nsec: 200_000_000 }))
+        match move taken {
+            .Ok(fd) => std.sys.Net.close_quiet(move fd),
+            .Err(_) => return p,
+        }
+    }
+}
+
+/// A CA of the test's own, in `dir/NAME-ca.pem`, and a certificate from it for `host`, good for
+/// `days` (negative: expired), in `dir/NAME.pem` and `dir/NAME.key`.
+priv fn make_cert(dir: str, name: str, host: str, days: i32) needs { ossl.Sys, std.sys.Fs } fails { std.sys.IoError } {
+    let (ca_pem, ca_key) = ossl.make_ca("mend-$name-ca") catch { _ => fail std.sys.IoError { kind: .Other { code: 0 }, path: "make a CA" } }
+    std.sys.Fs.write(std.path.join(dir, "$name-ca.pem"), std.bytes.of_str(ca_pem))?
+    std.sys.Fs.write(std.path.join(dir, "$name-ca.key"), std.bytes.of_str(ca_key))?
+    issue_cert(dir, name, name, host, days)?
+}
+
+/// A certificate for `host` from the CA `ca` already made, in `dir/NAME.pem` and `.key`.
+priv fn issue_cert(dir: str, ca: str, name: str, host: str, days: i32) needs { ossl.Sys, std.sys.Fs } fails { std.sys.IoError } {
+    let ca_pem = std.sys.Fs.read_text(std.path.join(dir, "$ca-ca.pem")) ?? ""
+    let ca_key = std.sys.Fs.read_text(std.path.join(dir, "$ca-ca.key")) ?? ""
+    let c = ossl.Ca.load(std.bytes.of_str(ca_pem).view_of(), std.bytes.of_str(ca_key).view_of()) catch { _ => fail std.sys.IoError { kind: .Other { code: 0 }, path: "load the CA" } }
+    let made = try c.issue(host, days)
+    c.free()
+    let .Ok((cert, key)) = made else { fail std.sys.IoError { kind: .Other { code: 0 }, path: "issue a certificate" } }
+    std.sys.Fs.write(std.path.join(dir, "$name.pem"), std.bytes.of_str(cert))?
+    std.sys.Fs.write(std.path.join(dir, "$name.key"), std.bytes.of_str(key))?
+}
+
+/// Caddy in front of the server, ending TLS for `mend.test` with certificate `cert`, as the
+/// operator's own Caddyfile in `docs/blood-machines.md` does.
+priv fn caddyfile(l: Lab, cert: str) -> str {
+    let dir = l.r.dir
+    """
+{
+	admin off
+	auto_https off
+	storage file_system $dir/caddy-data
+}
+https://mend.test:${l.tls_port} {
+	bind 127.0.0.1
+	tls $dir/$cert.pem $dir/$cert.key
+	log {
+		output file ${l.access_log}
+	}
+	reverse_proxy 127.0.0.1:${l.port} {
+		flush_interval -1
+	}
+}
+"""
+}
+
+/// (Re)starts Caddy with certificate `cert`, once it answers.
+priv fn start_caddy(l: Lab, cert: str) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+    let file = lab_path(l, "Caddyfile")
+    std.sys.Fs.write(file, std.bytes.of_str(caddyfile(l, cert)))?
+    let b = start_bg([l.lk.caddy.clone(), "run", "--config", file, "--adapter", "caddyfile"], ["HOME=${l.r.dir}", "XDG_DATA_HOME=${l.r.dir}/caddy-data", "XDG_CONFIG_HOME=${l.r.dir}/caddy-config"], l.caddy_log)?
+    let deadline = now_ns() + 30_000_000_000
+    loop {
+        let up = try std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), l.tls_port), .Some(std.os.Timespec { sec: 1, nsec: 0 }))
+        match move up {
+            .Ok(fd) => {
+                std.sys.Net.close_quiet(move fd)
+                return b
+            },
+            .Err(_) => {},
+        }
+        if now_ns() > deadline {
+            let said = std.sys.Fs.read_text(l.caddy_log) ?? ""
+            let tail = if said.len() > 1_500 { said[said.len() - 1_500..].clone() } else { said }
+            fail std.sys.IoError { kind: .TimedOut, path: "caddy on port ${l.tls_port}, which said: $tail" }
+        }
+        sleep_ms(100)
+    }
+}
+
+/// The CLI as Ada, with `args`: its exit code, standard output and standard error.
+priv fn cli_as(l: Lab, cfg: str, args: Vec<str>) -> (u8, str, str) needs { std.sys.Process, std.sys.Env } {
+    let c = std.sys.command(l.lk.cli)
+    c.args = args.clone()
+    c.env = .Some(["MEND_CONFIG_DIR=$cfg", "PATH=${std.sys.Env.var("PATH") ?? ""}", "HOME=${l.r.dir}"])
+    c.timeout_ns = 300_000_000_000
+    match try std.sys.Process.run_status(c) {
+        .Ok(o) => (match o.status { .Code { code } => code, _ => 255 }, o.stdout.clone(), o.stderr.clone()),
+        .Err(e) => (255, "", std.text.show(e.kind)),
+    }
+}
+
+priv fn cli(l: Lab, args: Vec<str>) -> (u8, str, str) needs { std.sys.Process, std.sys.Env } { cli_as(l, l.cfg, args) }
+
+/// Signs `who`'s key in with the CLI in config dir `cfg`.
+priv fn lab_sign_in(l: Lab, cfg: str, key: str) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    let out = try sh_run("mkdir -p '$cfg' && chmod 700 '$cfg' && printf '%s\\n' '$key' | env MEND_CONFIG_DIR='$cfg' HOME='${l.r.dir}' '${l.lk.cli}' login http://127.0.0.1:${l.port}")
+    match out {
+        .Ok(o) => {
+            if o.status != (std.sys.Exit.Code { code: 0 }) { std.sys.Stdio.eprintln("mend login said: ${o.stdout} ${o.stderr}") }
+            o.status == (std.sys.Exit.Code { code: 0 })
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn new_lab(kit: Kit, lk: LabKit, leave_secs: u64) -> Lab needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } fails { store.ControlError, std.sys.IoError, std.sys.Nonzero } {
+    let r = new_rig(kit)?
+    let port = free_port(r)?
+    let tls_port = spare_port()
+    let l = Lab { r: r.clone(), lk: lk.clone(), port, tls_port, origin: "https://mend.test:$tls_port", cookie: "", srv: Bg { pid: 0 }, caddy: Bg { pid: 0 }, ca: rig_path(r, "good-ca.pem"), cfg: rig_path(r, "cfg"), hosts: rig_path(r, "hosts"), server_log: rig_path(r, "server.log"), caddy_log: rig_path(r, "caddy.log"), access_log: rig_path(r, "access.log") }
+    make_cert(r.dir, "good", "mend.test", 3)?
+    std.sys.Fs.write(l.hosts, std.bytes.of_str("127.0.0.1 localhost\n127.0.0.1 mend.test\n"))?
+    let s = Saving { r: r.clone(), port, store: std.path.join(r.dir, "store"), server_log: l.server_log.clone(), node_log: "", server_env: ["MEND_SERVER_TEST_LEAVE_SECS=$leave_secs", "PATH=${std.sys.Env.var("PATH") ?? ""}", "MEND_ORIGIN=https://mend.test:$tls_port"], node_env: [], sid: "", starts: 0 }
+    l.srv = bg_server_env(s)?
+    // Whatever fails from here, the server, Caddy and the rig go with it: nothing is left running.
+    let rest: Result<(), std.sys.IoError> = try {
+        l.caddy = start_caddy(l, "good")?
+        std.sys.Fs.make_dir_all(l.cfg)?
+        if !lab_sign_in(l, l.cfg, r.key) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "mend login" } }
+        // Ada's password, for the approval page: pairing a machine needs her sign-in, not her key.
+        l.cookie = password_cookie(l, r.key, "ada", "ada long password 2026")?
+        if l.cookie.is_empty() { fail std.sys.IoError { kind: .Other { code: 0 }, path: "Ada's sign-in" } }
+    }
+    if rest is .Err(e) {
+        kill_bg(l.caddy)
+        kill_bg(l.srv)
+        end_rig(r)
+        fail e
+    }
+    l
+}
+
+/// Ends Caddy, the server, every machine's containers and proxies, and the rig.
+priv fn end_lab(l: Lab, machines: Vec<Machine>, failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    for m in machines { end_machine(l, m) }
+    kill_bg(l.caddy)
+    kill_bg(l.srv)
+    if !failures.is_empty() {
+        std.sys.Stdio.eprintln("server said:\n${tail_of(std.sys.Fs.read_text(l.server_log) ?? "", 120)}")
+        for m in machines { std.sys.Stdio.eprintln("machine ${m.name} said:\n${tail_of(std.sys.Fs.read_text(m.log) ?? "", 80)}") }
+    }
+    end_rig(l.r)
+}
+
+priv fn tail_of(text: str, n: u64) -> str {
+    let lines = text.lines()
+    let from = lines.len().saturating_sub(n)
+    std.text.join(lines.slice(from, lines.len()), "\n")
+}
+
+/// A machine of the test's: its state, where it says what it does, how it runs.
+@derive(Eq, Show)
+priv struct Machine {
+    name: str
+    state: str
+    log: str
+    /// In a namespace of its own: `dir` holds ns.pid and slirp.pid.
+    netns: bool
+    dir: str
+    proc: Bg
+    /// More of its environment, before the lab's: what it says wins.
+    env: Vec<str> = []
+    /// The server's URL it is given, when not Caddy's own.
+    url: str = ""
+}
+
+priv fn machine(l: Lab, name: str, netns: bool) -> Machine needs { std.sys.Fs } {
+    let dir = lab_path(l, "m-$name")
+    let _ = try std.sys.Fs.make_dir_all(std.path.join(dir, "state"))
+    Machine { name: name.clone(), state: std.path.join(dir, "state"), log: std.path.join(dir, "node.log"), netns, dir, proc: Bg { pid: 0 } }
+}
+
+/// The machine's environment: the rig's node's, with its own state, the CA, and `mend.test`.
+priv fn machine_env(l: Lab, m: Machine) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    let named: Vec<str> = []
+    let all: Vec<str> = []
+    for e in m.env { all.push(e.clone()) }
+    for e in node_env(l.r) { if !e.starts_with("MEND_NODE_STATE=") { all.push(e.clone()) } }
+    all.push("MEND_NODE_STATE=${m.state}")
+    all.push("MEND_NODE_SERVER_CA_FILE=${l.ca}")
+    if !m.netns { all.push("MEND_NODE_TEST_HOSTS_FILE=${l.hosts}") }
+    // The first of each name wins, as env(1) would not: what the machine says comes first.
+    for e in all {
+        let key = e[0..(e.find("=") ?? e.len())].clone()
+        if named.contains(key) { continue }
+        named.push(key)
+        env.push(e.clone())
+    }
+    env
+}
+
+/// `argv`, run as machine `m`: in its namespace when it has one.
+priv fn as_machine(l: Lab, m: Machine, argv: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    if !m.netns { return argv.clone() }
+    let hosts = std.path.join(m.dir, "hosts")
+    let _ = try std.sys.Fs.write(hosts, std.bytes.of_str("127.0.0.1 localhost\n10.0.2.2 mend.test\n"))
+    let out: Vec<str> = [tooling("netns-run.sh"), m.dir.clone(), hosts, l.lk.slirp.clone(), "--"]
+    for a in argv { out.push(a.clone()) }
+    out
+}
+
+/// The URL machines are given.
+priv fn lab_url(l: Lab) -> str { "https://mend.test:${l.tls_port}" }
+
+priv fn url_of(l: Lab, m: Machine) -> str { if m.url.is_empty() { lab_url(l) } else { m.url.clone() } }
+
+/// The code `mend-node pair` showed in `log`, once it did.
+priv fn pair_code_in(log: str, ms: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let text = std.sys.Fs.read_text(log) ?? ""
+        for line in text.lines() {
+            let t = line.trim()
+            if line.starts_with("    ") && t.len() == 9 && t.byte(4) == '-' && api.normal_code(t) == .Some(t.clone()) { return t }
+        }
+        if now_ns() > deadline { return "" }
+        sleep_ms(100)
+    }
+}
+
+/// Starts `mend-node pair` as machine `m`: returns it running and the code it shows.
+priv fn start_pair(l: Lab, m: Machine, extra: Vec<str>) -> (Bg, str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let argv: Vec<str> = [l.r.kit.node.clone(), "pair", url_of(l, m), "--name", m.name.clone()]
+    for a in extra { argv.push(a.clone()) }
+    let log = std.path.join(m.dir, "pair.log")
+    // Its words go to its standard output: kept with the rest.
+    let p = start_bg_both(as_machine(l, m, argv), machine_env(l, m), log)?
+    (p, pair_code_in(log, 30_000))
+}
+
+/// Sets the password of the person whose key is `key` (`mend-server set-password`), and signs them
+/// in: their sign-in cookie, or "" when it was refused.
+priv fn password_cookie(l: Lab, key: str, login: str, password: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let file = lab_path(l, "key-$login")
+    std.sys.Fs.write(file, std.bytes.of_str("$key\n"))?
+    let _ = sh_run("chmod 600 '$file'; printf '%s\\n' '$password' | '${l.r.kit.server}' set-password --key-file '$file' --login $login --database-url '${l.r.db_url}'")?
+    sign_in_as(l.port, l.origin, login, password)?
+}
+
+/// Pairs machine `m` as `as` (`mine` or `organization`), approved on the approval page by the
+/// person signed in with `cookie`. Returns whether it said it was paired.
+priv fn pair_as(l: Lab, m: Machine, cookie: str, as: str, mut failures: Vec<str>) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net } {
+    let started = try start_pair(l, m, [])
+    let .Ok((p, code)) = started else {
+        failures.push("mend-node pair did not start")
+        return false
+    }
+    if code.is_empty() {
+        failures.push("mend-node pair showed no code: ${std.sys.Fs.read_text(std.path.join(m.dir, "pair.log")) ?? ""}")
+        kill_bg(p)
+        return false
+    }
+    let page = approve_page(l, cookie, code, as)
+    check(mut failures, page.contains("<h1>Paired</h1>"), "${m.name} was paired on the approval page: ${page.len()} bytes: ${page[0..std.num.min(page.len(), 400)].clone()}")
+    let paired = wait_said(std.path.join(m.dir, "pair.log"), "Paired: this machine is", 1, 30_000)
+    check(mut failures, paired, "${m.name} said it is paired: ${std.sys.Fs.read_text(std.path.join(m.dir, "pair.log")) ?? ""}")
+    kill_bg(p)
+    paired
+}
+
+/// The approval page's answer to approving (or with `do`, `deny`ing) `code`, as the person
+/// signed in with `cookie`, the form posted from the server's own origin.
+priv fn approve_page_do(l: Lab, cookie: str, code: str, as: str, act: str) -> str needs { std.sys.Net, std.sys.Clock } {
+    let r = try raw_call(l.port, "POST", "/approve", "", "do=$act&code=$code&as=$as&name=", "Cookie: $cookie\r\nOrigin: ${l.origin}\r\nContent-Type: application/x-www-form-urlencoded\r\n")
+    match r { .Ok(x) => "${x.status} ${x.body}", .Err(e) => std.text.show(e.kind) }
+}
+
+priv fn approve_page(l: Lab, cookie: str, code: str, as: str) -> str needs { std.sys.Net, std.sys.Clock } { approve_page_do(l, cookie, code, as, "approve") }
+
+/// Starts machine `m` serving, with `extra` arguments; it is up once it said it is connected.
+priv fn serve_machine(l: Lab, m: Machine, extra: Vec<str>) -> Machine needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let argv: Vec<str> = [l.r.kit.node.clone(), "serve", "--image", l.r.kit.image.clone()]
+    for a in extra { argv.push(a.clone()) }
+    let before = count_of(std.sys.Fs.read_text(m.log) ?? "", "connected to ")
+    let p = start_bg(as_machine(l, m, argv), machine_env(l, m), m.log)?
+    let up = m.clone()
+    up.proc = p
+    let _ = wait_said(m.log, "connected to ", before + 1, 60_000)
+    up
+}
+
+/// Ends machine `m`: its program (and with it its namespace), its containers and proxies.
+priv fn end_machine(l: Lab, m: Machine) needs { std.sys.Process, std.sys.Fs } {
+    if m.proc.pid != 0 { kill_bg(m.proc) }
+    if m.netns {
+        // The namespace's process and slirp4netns, by the pids it wrote.
+        for f in ["ns.pid", "slirp.pid"] {
+            let pid = std.num.parse_u64((std.sys.Fs.read_text(std.path.join(m.dir, f)) ?? "").trim()) ?? 0
+            if pid > 0 { let _ = try std.sys.Process.kill(pid, 9) }
+        }
+    }
+    let owner = (std.sys.Fs.read_text(std.path.join(m.state, "node-id")) ?? "").trim()
+    if !owner.is_empty() {
+        let _ = try sh_run("ids=$$('${l.r.kit.docker}' ps --all --quiet --filter label=sh.mend.owner=$owner); [ -z \"$$ids\" ] || '${l.r.kit.docker}' rm --force --volumes $$ids >/dev/null")
+    }
+    let _ = try sh_run(end_proxies(m.state))
+}
+
+/// The machine `name` as the CLI lists it, as JSON, or "".
+priv fn machine_json(l: Lab, name: str) -> str needs { std.sys.Process, std.sys.Env } {
+    let (_, out, _) = cli(l, ["nodes", "--json"])
+    let .Ok(list) = try std.json.decode<api.MachineList>(out) else { return "" }
+    for m in list.machines { if m.name == name { return std.json.encode(m) } }
+    ""
+}
+
+/// The id of machine `name`, as the server knows it.
+priv fn machine_id(l: Lab, name: str) -> str needs { std.sys.Process, std.sys.Env } {
+    let j = machine_json(l, name)
+    if j.is_empty() { "" } else { json_field(j, "id") }
+}
+
+/// Waits until the server says machine `name` is in `state`.
+priv fn wait_machine(l: Lab, name: str, state: str, ms: u64) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if json_field(machine_json(l, name), "state") == state { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(250)
+    }
+}
+
+/// Runs `script` in a shell as machine `m` sees the world: in its namespace when it has one.
+priv fn in_machine_ns(m: Machine, script: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let pid = (std.sys.Fs.read_text(std.path.join(m.dir, "ns.pid")) ?? "").trim()
+    let out = try sh_run("nsenter --preserve-credentials -U -n -t $pid sh -c '${script.replace("'", "'\\''")}' 2>&1")
+    match out { .Ok(o) => o.stdout.clone(), .Err(e) => std.text.show(e.kind) }
+}
+
+/// The lab, or `None` after saying why it did not start.
+priv fn start_lab(kit: Kit, lk: LabKit) -> Option<Lab> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } { start_lab_leaving(kit, lk, 3_600) }
+
+/// The lab, with machines being removed cut off after `leave_secs`.
+priv fn start_lab_leaving(kit: Kit, lk: LabKit, leave_secs: u64) -> Option<Lab> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let l = new_lab(kit, lk, leave_secs) catch {
+        std.sys.IoError { kind, path } => {
+            lab_said("${std.text.show(kind)} ${path}")
+            return .None
+        },
+        std.sys.Nonzero { .. } => {
+            lab_said("a command it ran failed")
+            return .None
+        },
+        store.ControlError.Db { why } => {
+            lab_said(why)
+            return .None
+        },
+        store.ControlError.Held => return .None,
+        store.ControlError.NeedsTls => return .None,
+    }
+    .Some(l)
+}
+
+priv fn lab_said(why: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("the lab did not start: $why") }
+
+/// As `start_bg`, with standard output kept in `log` too.
+priv fn start_bg_both(argv: Vec<str>, env: Vec<str>, log: str) -> Bg needs { std.sys.Process } fails { std.sys.IoError } {
+    let line = "exec env -i"
+    for e in env { line.push(" ${quote(e)}") }
+    for a in argv { line.push(" ${quote(a)}") }
+    let out = sh_run("($line </dev/null >>${quote(log)} 2>&1 & echo $$!)")?
+    let pid = std.num.parse_u64(out.stdout.trim()) ?? 0
+    if pid == 0 { fail std.sys.IoError { kind: .Other { code: 0 }, path: "start ${argv.get_cloned(0) ?? ""}" } }
+    Bg { pid }
+}
+
+/// A fault proxy (`tooling/fault-proxy.py`) on `host:port` to `target`, played by its control file.
+@derive(Eq, Show)
+priv struct Fault {
+    proc: Bg
+    control: str
+    stats: str
+}
+
+priv fn fault_proxy(l: Lab, name: str, host: str, port: u16, target: str) -> Fault needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let control = lab_path(l, "$name.faults")
+    let stats = lab_path(l, "$name.conns")
+    std.sys.Fs.write(control, [])?
+    let p = start_bg(["python3", "-I", tooling("fault-proxy.py"), "$host:$port", target.clone(), control.clone(), stats.clone()], ["PATH=${std.sys.Env.var("PATH") ?? ""}"], lab_path(l, "$name.log"))?
+    let deadline = now_ns() + 20_000_000_000
+    loop {
+        if sh_out("bash -c 'exec 3<>/dev/tcp/$host/$port && echo up'") == "up" { return Fault { proc: p, control, stats } }
+        if now_ns() > deadline { fail std.sys.IoError { kind: .TimedOut, path: "the fault proxy" } }
+        sleep_ms(100)
+    }
+}
+
+/// Plays `lines`, one fault each, from now: "" for none.
+priv fn play(f: Fault, lines: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.write(f.control, std.bytes.of_str(lines)) }
+
+/// Connections made through it so far.
+priv fn conns(f: Fault) -> u64 needs { std.sys.Fs } { std.num.parse_u64((std.sys.Fs.read_text(f.stats) ?? "").trim()) ?? 0 }
+
+/// The lines machine `m`'s stand-in Codex of session `sid` was sent.
+priv fn codex_lines(l: Lab, m: Machine, sid: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } {
+    let c = std.sys.command(l.r.kit.node)
+    c.args = ["exec", "s-${sid.replace("-", "")}", "--user", "agent", "--", "sh", "-c", "cat /tmp/fake-codex.in"]
+    c.env = .Some(machine_env(l, m))
+    c.timeout_ns = 60_000_000_000
+    match try std.sys.Process.run_status(c) { .Ok(o) => o.stdout.lines(), .Err(_) => [] }
+}
+
+/// How many times machine `m` said it connected.
+priv fn connects(m: Machine) -> u64 needs { std.sys.Fs } { count_of(std.sys.Fs.read_text(m.log) ?? "", "connected to ") }
+
+/// Waits until turn `turn` of session `sid` runs.
+priv fn wait_running(l: Lab, sid: str, turn: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Clock } { wait_running_as(l, l.r.key, sid, turn, ms) }
+
+/// The same, read with `key`, for a session that is not Ada's.
+priv fn wait_running_as(l: Lab, key: str, sid: str, turn: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let seen: Vec<Seen> = []
+        let _ = try read_stream(l.port, key, sid, .None, mut seen, 3_000, { s => s.any({ e => e.kind == "turn.text" && e.data.contains(turn) }) })
+        if seen.any({ e => e.kind == "turn.text" && e.data.contains(turn) }) { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(200)
+    }
+}
+
+/// Whether machine `m` said it took session `sid`'s login back out of its workspace, before it
+/// said its token opens nothing (when it did).
+priv fn gave_login_back(m: Machine, sid: str, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let marker = "session $sid: the login was withdrawn"
+    if !wait_said(m.log, marker, 1, ms) { return false }
+    let said = std.sys.Fs.read_text(m.log) ?? ""
+    let at = said.find(marker) ?? said.len()
+    let cut = said.find("the server does not know this machine's token") ?? said.len()
+    at < cut
+}

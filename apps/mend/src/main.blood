@@ -12,7 +12,7 @@ pub struct Done { pub code: u8 }
 
 pub fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend: $line") }
 
-priv fn out_text(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) ?? () }
+pub fn out_text(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) ?? () }
 
 priv fn done(code: u8) -> Done { Done { code } }
 
@@ -83,8 +83,9 @@ priv fn run(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.
         .Login { server, key_stdin, browser } => if browser || (!key_stdin && std.sys.Stdio.is_tty(0)) { login_browser(server) } else { login(server) },
         .Access { words } => access_command(words, saved_endpoint()),
         .ServerPassword { words } => server_password(words),
-        .ServerStart { runtime, image, port, replay_agents } => server_start(StartOptions { runtime: runtime.clone(), image: image.clone(), port: port.to_u64(), replay_agents }),
+        .ServerStart { runtime, image, port, replay_agents, boot } => if boot { server_boot(StartOptions { runtime: runtime.clone(), image: image.clone(), port: port.to_u64(), replay_agents }) } else { server_start(StartOptions { runtime: runtime.clone(), image: image.clone(), port: port.to_u64(), replay_agents }) },
         .Connect { agent, api_key, endpoint, from_file } => connect(agent, api_key, endpoint, from_file),
+        .Node { args } => node_passthrough(args),
         .ServerStop => server_stop(),
         .ServerStatus => server_status(),
         .ServerLogs { part, follow } => server_logs(part, follow),
@@ -95,7 +96,7 @@ priv fn run(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.
 
 /// Runs a command that needs the saved login.
 /// `secret` is a login `mend connect` read, for `ConnectReady`; empty otherwise.
-priv fn with_login(cmd: Cmd, secret: std.Redacted<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } {
+priv fn with_login(cmd: Cmd, secret: std.Redacted<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Process } {
     let saved = try {
         let dir = config_dir()?
         load_login(dir)?
@@ -155,6 +156,10 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>) -> u8 needs { std.sys.En
             .Diff { session, turn } => diff(mut io, at, session, turn)?,
             .Checkpoints { session, json } => checkpoints(mut io, at, session, json)?,
             .Land { session, name, json, wait } => land(mut io, at, session, name, json, wait)?,
+            .Nodes { json } => nodes_list(mut io, at, json)?,
+            .NodesApprove { code } => nodes_approve(at, code),
+            .NodesChange { machine, change, json } => nodes_change(mut io, at, machine, change, json)?,
+            .SessionMachines { session, json } => session_machines(mut io, at, session, json)?,
             _ => 2u8,
         }
     } catch {
@@ -347,7 +352,7 @@ priv fn project_list(mut io: Io, at: Endpoint, json: bool) -> u8 needs { std.sys
 }
 
 /// The session `wanted` names, with its short id. Says why and fails when it names none or several.
-priv fn find_session(mut io: Io, at: Endpoint, wanted: str) -> (api.Session, str) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+pub fn find_session(mut io: Io, at: Endpoint, wanted: str) -> (api.Session, str) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     let list = list_sessions(mut io, at)?
     let ids: Vec<str> = []
     for x in list { ids.push(x.id.clone()) }
@@ -989,7 +994,7 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
 }
 
 /// A line typed on the terminal, at most 64 bytes, without its newline.
-priv fn typed_line() -> str needs { std.sys.Stdio } {
+pub fn typed_line() -> str needs { std.sys.Stdio } {
     let got = std.bytes.Bytes.new()
     let buf = std.bytes.Bytes.new()
     loop {
@@ -1202,7 +1207,7 @@ priv fn login_browser(raw: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sy
 
 /// Opens `url` in the browser, if this machine has one to open. Nothing is waited for, and a
 /// failure is only a page the person opens themselves.
-priv fn open_browser(url: str) needs { std.sys.Process, std.sys.Env } {
+pub fn open_browser(url: str) needs { std.sys.Process, std.sys.Env } {
     if (std.sys.Env.var("MEND_NO_BROWSER") ?? "") != "" { return }
     for program in ["xdg-open", "open"] {
         let c = std.sys.command(program)

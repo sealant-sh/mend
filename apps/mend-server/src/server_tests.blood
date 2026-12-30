@@ -320,7 +320,7 @@ priv fn channel_status(port: u16, auth: str) -> u64 needs { std.sys.Net, std.sys
     let raw = std.bytes.Bytes.new()
     let head = if auth.is_empty() { "" } else { "Authorization: Bearer $auth\r\n" }
     let done = try {
-        std.sys.Net.send(fd, std.bytes.of_str("GET ${nodeproto.PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: ${nodeproto.PROTOCOL}\r\n$head\r\n").view_of())?
+        std.sys.Net.send(fd, std.bytes.of_str("GET ${nodeproto.PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: ${nodeproto.PROTOCOL}\r\n${nodeproto.VERSION_HEADER}: ${nodeproto.VERSION}\r\n$head\r\n").view_of())?
         let deadline = now_ns() + 15_000_000_000
         while !(std.bytes.to_str(raw.view_of()) ?? "").contains("\r\n") {
             if recv_some(fd, mut raw, deadline)? == 0 { break }

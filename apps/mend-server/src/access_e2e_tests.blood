@@ -320,6 +320,10 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .RemoveLogin => .Some(.RemoveLogin),
         .OperatorOrgs | .OperatorPeople => .Some(.OperatorRead),
         .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable => .Some(.OperatorWrite),
+        .ListMachines => .Some(.ListMachines),
+        .ChangeMachine => .Some(.ManageMachine),
+        .EvictMachine => .Some(.EvictMachine),
+        .SessionMachines => .Some(.ReadSession),
     }
 }
 

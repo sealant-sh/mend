@@ -1,0 +1,128 @@
+namespace api
+
+// Machines of a person's or an organization's own, as people see them.
+
+/// What a person approving a pairing reads, every time, before the machine gets anything.
+pub const PAIRING_WORDS: str = "Approving lets this machine run sessions. Whoever has the machine, and anyone who can sign in to it as the user that runs mend-node, can read everything that runs there: the code of each session, its conversation, and, while it runs there, the login of the person whose session it is (a Codex subscription as a copy in the workspace, any other login in the workspace's proxy on this machine). The server takes a login back when its session leaves the machine, but what was read before stays read. Approve only a machine you trust, and only if it shows the same code."
+
+/// Said again once a machine is paired.
+pub const PAIRING_WORDS_SHORT: str = "Whoever has it can read what runs there."
+
+/// The words for a machine of one's own, and for an organization's.
+pub const PAIRING_MINE: str = "As your own machine, it runs only your sessions."
+pub const PAIRING_SHARED: str = "As the organization's machine, it runs the sessions of everyone in the organization."
+
+/// A code as the machine shows it, `XXXX-XXXX`, from access's letters (`approve.blood`'s
+/// `CODE_LETTERS`: no vowels, nothing that reads as another). Case and a missing dash are
+/// forgiven. `None` for anything else.
+pub fn normal_code(s: str) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '-' || b == ' ' { continue }
+        let c = if b >= 'a' && b <= 'z' { b - 32 } else { b }
+        let known = false
+        for j in 0..PAIR_ALPHABET.len() { if PAIR_ALPHABET.byte(j) == c { known = true } }
+        if !known { return .None }
+        out.push_byte(c)
+        if out.len() == 4 { out.push_byte('-') }
+    }
+    if out.len() != 9 { return .None }
+    let .Ok(t) = try out.to_str() else { return .None }
+    .Some(t)
+}
+
+/// The 28 letters and digits a code is made of.
+pub const PAIR_ALPHABET: str = "BCDFGHJKLMNPQRSTVWXZ23456789"
+
+/// One machine, for `mend nodes`.
+@derive(std.Json, Eq, Show)
+pub struct Machine {
+    pub id: str
+    pub name: str
+    /// `organization`, or `person` with `owner` its owner's name.
+    pub whose: str
+    @std.Json(omit_empty) pub owner: str = ""
+    /// `connected`, `away`, `drained`, `removing` or `never` (paired, never heard).
+    pub state: str
+    /// Seconds since this server last heard it, -1 for never; where it heard it from.
+    pub seen_secs: i64 = -1
+    @std.Json(omit_empty) pub addr: str = ""
+    /// What the machine said of itself.
+    @std.Json(omit_empty) pub version: str = ""
+    @std.Json(omit_empty) pub platform: str = ""
+    /// Its own slots, and the person's limit (0 for none).
+    pub slots: i64 = 0
+    pub max_sessions: i64 = 0
+    pub min_memory_mib: i64 = 0
+    pub min_disk_mib: i64 = 0
+    /// Free memory and disk it last said it has, and how many seconds ago; -1 for never.
+    pub free_memory_mib: i64 = -1
+    pub free_disk_mib: i64 = -1
+    pub reported_secs: i64 = -1
+    /// Sessions placed on it, and of those, with a turn open.
+    pub sessions: i64 = 0
+    pub running: i64 = 0
+    /// The server's version and the machine's differ in a way that stops it: what to do.
+    @std.Json(omit_empty) pub version_problem: str = ""
+    /// Another member's own machine, as an owner sees it: only what it is, whose, and when it was
+    /// last heard. Its person's alone to manage; an owner may remove it.
+    pub limited: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MachineList {
+    pub machines: Vec<Machine>
+    /// This server's version, for comparing.
+    pub server_version: str = ""
+}
+
+/// `POST /machines/{id}`: `rename` (with `name`), `drain`, `undrain`, `limit` (with any of
+/// `sessions`, `memory_mib`, `disk_mib`; -1 keeps one), or `forget` (with the `confirm` code its
+/// preview gave). Removing is `POST /machines/{id}/remove`.
+@derive(std.Json, Eq, Show)
+pub struct MachineChange {
+    pub action: str
+    @std.Json(omit_empty) pub name: str = ""
+    pub sessions: i64 = -1
+    pub memory_mib: i64 = -1
+    pub disk_mib: i64 = -1
+    @std.Json(omit_empty) pub confirm: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MachineChanged {
+    pub machine: Machine
+    /// What happens now, in a person's words.
+    pub said: str
+    /// For `forget` without its code: what is lost, and the code.
+    @std.Json(omit_empty) pub lost: Vec<str> = []
+    @std.Json(omit_empty) pub code: str = ""
+}
+
+/// `GET /sessions/{id}/machines`: which of the machines the person may see could take the
+/// session, and why each other cannot. Another person's machine is never named.
+@derive(std.Json, Eq, Show)
+pub struct MachineFit {
+    pub id: str
+    pub name: str
+    pub connected: bool
+    /// "" when it can take it.
+    pub why_not: str = ""
+    /// The session runs there now.
+    pub here: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SessionMachines {
+    pub machines: Vec<MachineFit>
+    /// In one line: where it runs or would, or why it waits.
+    pub said: str
+}
+
+test "pairing codes: as shown, forgiving case and the dash, refusing look-alikes" {
+    assert normal_code("bcdf-ghjk") == .Some("BCDF-GHJK")
+    assert normal_code("BC2DFGHJ") == .Some("BC2D-FGHJ")
+    assert normal_code("BC2D FGHJ") == .Some("BC2D-FGHJ")
+    for bad in ["BCDF-GHJA", "BCDF-GHJO", "BCDF-GHJ1", "BCDF-GHJ0", "BCDF-GH/K", "BCDF-GHJ", "BCDF-GHJKL", ""] { assert normal_code(bad) is .None }
+}

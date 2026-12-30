@@ -4,9 +4,14 @@ namespace node
 @derive(Eq, Show)
 pub struct Broke {
     pub why: str
+    /// How long to wait before trying again, when it is longer than the usual backoff: a refusal
+    /// that will not change by itself in a few seconds.
+    pub wait_ms: u64 = 0
 }
 
 pub fn broke(why: str) -> Broke { Broke { why: why.clone() } }
+
+pub fn broke_with(why: str, wait_ms: u64) -> Broke { Broke { why: why.clone(), wait_ms } }
 
 /// Where this node keeps what must outlive it: `$MEND_NODE_STATE`, else
 /// `$XDG_STATE_HOME/mend-node`, else `~/.local/state/mend-node`.

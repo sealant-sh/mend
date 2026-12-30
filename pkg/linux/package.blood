@@ -5,6 +5,6 @@ Package {
     test_caps: [.Fs, .Process, .Env, .Clock, .Net, .Random, .Scheduler, .Stdio]
     ffi: Ffi {
         symbols: ["lx_*"]
-        linux: Link { c_sources: ["src/linux.c", "src/netns.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"] }
+        linux: Link { c_sources: ["src/linux.c", "src/netns.c", "src/machine.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"] }
     }
 }

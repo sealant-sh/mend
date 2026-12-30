@@ -11,9 +11,17 @@ priv struct HashRow { token_sha256: Vec<u8> }
 
 /// Records a node whose token hashes to `token_sha256`. The token itself is shown once and never
 /// kept.
+/// The node the server's own install records: the install's first organization's.
 pub fn create_node(name: str, token_sha256: Vec<u8>) -> NodeRow needs { sql.Db } fails { sql.Error } {
-    sql"INSERT INTO nodes (name, token_sha256) VALUES ($name, $token_sha256) RETURNING id::text AS id, name".query_one<NodeRow>()?
+    sql"INSERT INTO nodes (name, token_sha256, organization_id) VALUES ($name, $token_sha256, (SELECT id FROM organizations ORDER BY created_at, id LIMIT 1)) RETURNING id::text AS id, name".query_one<NodeRow>()?
 }
+
+/// What makes a node's token open anything: not revoked, and, for one person's machine, its
+/// owner still a member of its organization, or gone less than `leave_secs` ago (the time it has
+/// to finish what it was asked to save).
+/// A machine whose owner left is cut off by one clock: `cut_off_left`, at the engine's leave time
+/// from when the membership ended, revokes it, and the engine closes its channel then.
+pub fn live_node_sql() -> str { "n.revoked_at IS NULL" }
 
 /// The hashes of every node token that is not revoked.
 pub fn node_token_hashes() -> Vec<Vec<u8>> needs { sql.Db } fails { sql.Error } {
@@ -22,19 +30,30 @@ pub fn node_token_hashes() -> Vec<Vec<u8>> needs { sql.Db } fails { sql.Error } 
     out
 }
 
+/// How long a machine whose owner left its organization keeps its token: an hour to finish its
+/// final saves and removals.
+pub const OWNER_LEAVE_SECS: i64 = 3_600
+
 @derive(sql.Row)
 priv struct TokenRow { token_sha256: Vec<u8>, id: str }
 
 /// Every node token that is not revoked: its hash and the node it names.
 pub fn node_tokens() -> Vec<(Vec<u8>, str)> needs { sql.Db } fails { sql.Error } {
     let out: Vec<(Vec<u8>, str)> = []
-    for r in move sql"SELECT token_sha256, id::text AS id FROM nodes WHERE revoked_at IS NULL ORDER BY created_at".query_as<TokenRow>()? { out.push((r.token_sha256, r.id)) }
+    // A replaced token opens the channel until its machine shows the new one.
+    let live = live_node_sql()
+    for r in move sql"SELECT n.token_sha256, n.id::text AS id FROM nodes n WHERE ${sql.frag(live)} UNION ALL SELECT n.prev_token_sha256 AS token_sha256, n.id::text AS id FROM nodes n WHERE ${sql.frag(live)} AND n.prev_token_sha256 IS NOT NULL".query_as<TokenRow>()? { out.push((r.token_sha256, r.id)) }
     out
 }
 
 /// The node whose token hashes to `hash`, while it is not revoked.
+/// A replaced token ends here once its successor is shown, whatever became of the command that
+/// replaced it.
 pub fn node_for_token(hash: Vec<u8>) -> Option<str> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id::text FROM nodes WHERE token_sha256 = $hash AND revoked_at IS NULL".scalar_opt<str>()?
+    let live = live_node_sql()
+    let .Some(node) = sql"SELECT n.id::text FROM nodes n WHERE (n.token_sha256 = $hash OR n.prev_token_sha256 = $hash) AND ${sql.frag(live)}".scalar_opt<str>()? else { return .None }
+    let _ = confirm_token(node, hash)?
+    .Some(node)
 }
 
 /// How many repositories project `project_id`, which `g` is for, has, or `None` when there is no

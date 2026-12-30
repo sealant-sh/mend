@@ -9,15 +9,15 @@
   },
   "db": {
     "why": "the server on Postgres, with a node and Docker workspaces",
-    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access", "--skip-tag", "agents"]
+    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access", "--skip-tag", "agents", "--skip-tag", "machines"]
   },
   "docker": {
     "why": "mend-node alone, and mend server, in Docker",
-    "args": ["--tag", "docker", "--skip-tag", "net"]
+    "args": ["--tag", "docker", "--skip-tag", "net", "--skip-tag", "systemd"]
   },
   "docker-net": {
     "why": "a Docker workspace's network",
-    "args": ["--tag", "docker", "--tag", "net"]
+    "args": ["--tag", "docker", "--tag", "net", "--skip-tag", "systemd"]
   },
   "s3": {
     "why": "the object store's client against a real S3 gateway",
@@ -66,6 +66,14 @@
   "removal-vm": {
     "why": "a workspace going once its work is saved, in microVMs",
     "args": ["--tag", "removal", "-k", "a stopped session", "-k", "frozen, killed", "-k", "save cannot reach"]
+  },
+  "machines": {
+    "why": "machines of one's own: behind Caddy, faults, pairing, whose machine runs what, versions",
+    "args": ["--tag", "machines", "--skip-tag", "measure"]
+  },
+  "systemd": {
+    "why": "mend node install and mend server start --boot under systemd in a container, through a reboot",
+    "args": ["--tag", "systemd"]
   },
   "retention": {
     "why": "what is kept, and for how long",

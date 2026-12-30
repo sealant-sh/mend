@@ -1,0 +1,162 @@
+namespace objstore
+
+// A connection switched to another protocol by an HTTP upgrade, over TLS or plain HTTP: the
+// node's channel to its server. It is opened like any request here (the name resolved with a
+// deadline, each address tried, the certificate and the name checked before a byte of the
+// request goes out), and then read and written without blocking: `recv` hands out what came,
+// `send` takes plain bytes and `flush` writes what the socket takes. Nothing here waits.
+
+pub linear struct Tunnel {
+    priv raw: i32
+    priv tls: Option<ossl.Conn>
+    /// Bytes for the far end the socket has not taken: TLS records, or plain bytes.
+    priv wire: std.bytes.Bytes
+    priv sent: u64
+    /// What came with the switch, not yet handed out.
+    priv early: std.bytes.Bytes
+}
+
+/// The far end answered, and did not switch: its status and body.
+@derive(Eq, Show)
+pub struct NotSwitched {
+    pub status: u16
+    pub body: str
+    pub headers: Vec<(str, str)> = []
+}
+
+/// The tunnel ended: the far end closed it, or it broke.
+@derive(Eq, Show)
+pub struct TunnelBroke { pub why: str }
+
+/// Asks `url` to switch to `protocol`, with `headers`, within `ms`. The answer's head, when it
+/// switched, is given back with the tunnel.
+pub fn Tunnel.open(url: Url, headers: Vec<(str, str)>, protocol: str, ms: u64) -> (Tunnel, Vec<(str, str)>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } fails { HttpError, NotSwitched } {
+    let all = headers.clone()
+    all.push(("Connection", "Upgrade"))
+    all.push(("Upgrade", protocol.clone()))
+    let u = url.clone()
+    // Not `Connection: close`: the connection is the tunnel. Never one kept from before, either.
+    u.dial.reuse = true
+    let x = open_at("GET", u, all, 0, false, now_ms() + ms, false)?
+    let got = try read_answer(mut x, 65_536, true)
+    match move got {
+        .Err(e) => {
+            x.abort()
+            fail e
+        },
+        .Ok((r, _)) => {
+            if r.status != 101 {
+                x.abort()
+                fail NotSwitched { status: r.status, body: std.text.from_utf8(r.body) ?? "", headers: r.headers.clone() }
+            }
+            let Exchange { raw, tls, poller, .. } = x
+            let p = poller
+            let _ = try std.sys.Poll.close(mut p) // discard: the exchange's poller is done with; the tunnel polls on its own, and a close that fails leaks no socket
+            let early = std.bytes.Bytes.new()
+            early.push_bytes(r.body.view_of())
+            (Tunnel { raw, tls, wire: std.bytes.Bytes.new(), sent: 0, early }, r.headers.clone())
+        },
+    }
+}
+
+priv fn tunnel_recv_raw(raw: i32, mut into: std.bytes.Bytes, max: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(raw)
+    let got = try std.sys.Net.recv_upto(fd, mut into, max)
+    let _ = std.os.into_raw(move fd)
+    got?
+}
+
+/// What came, onto `into`, at most about `max` bytes: 0 when nothing has yet. Fails once the
+/// tunnel ended.
+pub fn Tunnel.recv(mut t: Tunnel, mut into: std.bytes.Bytes, max: u64) -> u64 needs { std.sys.Net, ossl.Sys } fails { TunnelBroke } {
+    if t.early.len() > 0 {
+        let n = t.early.len()
+        into.push_bytes(t.early.view_of())
+        t.early.clear()
+        return n
+    }
+    let .Some(c) = t.tls else {
+        let got = try tunnel_recv_raw(t.raw, mut into, max)
+        return match got {
+            .Ok(0) => fail TunnelBroke { why: "it closed the connection" },
+            .Ok(n) => n,
+            .Err(e) => if e.kind is .WouldBlock { 0 } else { fail TunnelBroke { why: "reading: ${std.text.show(e.kind)}" } },
+        }
+    }
+    loop {
+        match c.read(mut into, max) {
+            .Bytes(n) => {
+                c.take(mut t.wire)
+                return n
+            },
+            .Closed => fail TunnelBroke { why: "it ended TLS" },
+            .Failed => fail TunnelBroke { why: "TLS failed: ${c.failure().1}" },
+            .More => {},
+        }
+        let wire = std.bytes.Bytes.new()
+        let got = try tunnel_recv_raw(t.raw, mut wire, 262_144)
+        match got {
+            .Ok(0) => fail TunnelBroke { why: "it closed the connection without ending TLS" },
+            .Ok(_) => if !c.feed(wire.view_of()) { fail TunnelBroke { why: "TLS failed" } },
+            .Err(e) => {
+                if e.kind is .WouldBlock {
+                    // What reading made OpenSSL say back, a key update, goes out with the rest.
+                    c.take(mut t.wire)
+                    return 0
+                }
+                fail TunnelBroke { why: "reading: ${std.text.show(e.kind)}" }
+            },
+        }
+    }
+}
+
+/// Queues `plain` for the far end: sealed now, when over TLS, and written by `flush`.
+pub fn Tunnel.send(mut t: Tunnel, plain: [u8]) needs { ossl.Sys } fails { TunnelBroke } {
+    match t.tls {
+        .Some(c) => {
+            if !c.write(plain) { fail TunnelBroke { why: "TLS failed" } }
+            c.take(mut t.wire)
+        },
+        .None => t.wire.push_bytes(plain),
+    }
+}
+
+/// Writes what the socket takes now.
+pub fn Tunnel.flush(mut t: Tunnel) needs { std.sys.Net } fails { TunnelBroke } {
+    while t.sent < t.wire.len() {
+        let fd = std.os.from_raw(t.raw)
+        let n = try std.sys.Net.send_from(fd, t.wire, t.sent)
+        let _ = std.os.into_raw(move fd)
+        match n {
+            .Ok(0) => break,
+            .Ok(k) => t.sent += k,
+            .Err(e) => {
+                if e.kind is .WouldBlock { break }
+                fail TunnelBroke { why: "writing: ${std.text.show(e.kind)}" }
+            },
+        }
+    }
+    if t.sent == t.wire.len() {
+        t.wire.clear()
+        t.sent = 0
+    } else if t.sent >= 1_048_576 {
+        let rest = t.wire.len() - t.sent
+        t.wire.copy_within(0, t.sent, rest)
+        t.wire.truncate(rest)
+        t.sent = 0
+    }
+}
+
+/// Bytes queued that the socket has not taken.
+pub fn Tunnel.pending(t: Tunnel) -> u64 { t.wire.len() - t.sent }
+
+/// Whether it runs over TLS.
+pub fn Tunnel.secure(t: Tunnel) -> bool { t.tls.is_some() }
+
+pub fn Tunnel.close(move t: Tunnel) needs { std.sys.Net, ossl.Sys } {
+    let Tunnel { raw, tls, wire, sent: _, early } = t
+    let _ = std.bytes.Bytes.into_vec(move wire)
+    let _ = std.bytes.Bytes.into_vec(move early)
+    if tls is .Some(c) { c.free() }
+    std.sys.Net.close_quiet(std.os.from_raw(raw))
+}

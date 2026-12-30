@@ -1,0 +1,95 @@
+namespace session
+
+// Which machines may run a session, before `place` picks one. A machine belongs to an
+// organization, and then runs that organization's sessions, or to one person in it, and then
+// runs only that person's: whoever has a machine can read what runs on it. A machine may be
+// drained (it takes nothing new, and what it runs leaves), full by its own limits or the
+// person's, short of memory or disk, or of another platform. Each refusal is a reason a person
+// can read, and `fit` says the first that holds, in the order of the variants: who it is for
+// first, so a machine that is not the person's never shows how full it is.
+//
+// What a machine said of itself (its free memory and disk) is the machine's word, from when it
+// said it. A machine that has not said, while a limit asks, does not fit: not knowing is not
+// room.
+
+/// What the server knows of a machine, for any session.
+@derive(Eq, Hash, Show)
+pub struct Machine {
+    /// The organization it belongs to; "" on an install that has none yet.
+    pub organization: str = ""
+    /// The one person it runs sessions for; "" for an organization's machine.
+    pub owner: str = ""
+    pub drained: bool = false
+    /// `os/arch`, as the machine said: `linux/x86_64`.
+    pub platform: str = ""
+    /// How many sessions it runs at most: the fewer of its own slots and the person's limit, 0
+    /// for no limit.
+    pub max_sessions: u64 = 0
+    /// Sessions it runs now.
+    pub load: u64 = 0
+    /// The least free memory and disk a new session needs there, in MiB, 0 for none.
+    pub min_memory_mib: u64 = 0
+    pub min_disk_mib: u64 = 0
+    /// What it last said it has free, when `reported`.
+    pub reported: bool = false
+    pub free_memory_mib: u64 = 0
+    pub free_disk_mib: u64 = 0
+}
+
+/// What a session needs of a machine.
+@derive(Eq, Hash, Show)
+pub struct Need {
+    pub organization: str = ""
+    /// The session's owner.
+    pub owner: str = ""
+    /// The platform's start, `linux/`: a machine whose platform starts otherwise cannot run it.
+    pub platform: str = "linux/"
+}
+
+/// Whether a machine may take a session, and if not, the first reason.
+@derive(Copy, Eq, Hash, Show)
+pub enum Fit {
+    Fits
+    /// Another organization's machine.
+    OtherOrganization
+    /// One person's machine, and not the session owner's.
+    NotYours
+    Platform
+    Drained
+    Full
+    LowMemory
+    LowDisk
+    /// A limit on memory or disk is set and the machine has not said what it has.
+    Unreported
+}
+
+/// Whether the refusal is about room: a session already there stays despite it.
+pub fn Fit.is_room(f: Fit) -> bool { f == Fit.Fits || f == Fit.Full || f == Fit.LowMemory || f == Fit.LowDisk || f == Fit.Unreported }
+
+/// Whether machine `m` may run a session that needs `n`.
+pub fn fit(m: Machine, n: Need) -> Fit {
+    if m.organization != n.organization { return .OtherOrganization }
+    if !m.owner.is_empty() && m.owner != n.owner { return .NotYours }
+    if !m.platform.starts_with(n.platform) { return .Platform }
+    if m.drained { return .Drained }
+    if m.max_sessions > 0 && m.load >= m.max_sessions { return .Full }
+    if (m.min_memory_mib > 0 || m.min_disk_mib > 0) && !m.reported { return .Unreported }
+    if m.min_memory_mib > 0 && m.free_memory_mib < m.min_memory_mib { return .LowMemory }
+    if m.min_disk_mib > 0 && m.free_disk_mib < m.min_disk_mib { return .LowDisk }
+    .Fits
+}
+
+/// Why machine `m` cannot take the session, in a person's words; "" when it can.
+pub fn Fit.words(f: Fit, m: Machine) -> str {
+    match f {
+        .Fits => "",
+        .OtherOrganization => "it belongs to another organization",
+        .NotYours => "it is another person's machine",
+        .Platform => "it is ${if m.platform.is_empty() { "of a platform it has not said" } else { m.platform }}, and sessions run on Linux",
+        .Drained => "it is drained",
+        .Full => "it runs ${m.load} sessions, its limit",
+        .LowMemory => "it said it has ${m.free_memory_mib} MiB of memory free, under its limit of ${m.min_memory_mib} MiB",
+        .LowDisk => "it said it has ${m.free_disk_mib} MiB of disk free, under its limit of ${m.min_disk_mib} MiB",
+        .Unreported => "it has not said how much memory and disk it has free",
+    }
+}

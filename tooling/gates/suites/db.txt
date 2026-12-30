@@ -49,9 +49,14 @@ store.asks open before they are sent, a status closes what it covers, and a save
 store.checked packs, walked directories and project keys are kept by project
 store.deleting a session: its owner alone, on the code of what they were shown, its workspaces discarded on the ledger, and nothing of it left once they are removed
 store.events appended at once from many tasks get every sequence number once
+store.machines: a token is replaced without losing the machine, and one whose owner left is drained and cut off after the hour
+store.machines: who sees which, and who manages which: the organization's, one's own, another member's as an owner sees it, and as a member does not
 store.never removed: unsaved, an ask open, a refused removal, and a workspace that lost its worktree goes at once once saved
 store.one landing of a session at a time, its mark heard only from the session's node, and each step taken once
 store.one server holds the engine lease and a closed connection frees it
+store.pairing: a code approved once makes one machine with the machine's own token, and nothing of it works again
+store.pairing: a person's guesses at full speed stop at the limit, and everyone's together
+store.pairing: two approvals of one code at once make one machine, the approver's
 store.random histories of sessions sharing packs: every kept capture still names only live packs after each pass
 store.registers of two sessions and two retention passes at once never leave a kept capture naming a pack that is not live
 store.registers, takeovers, moves, reports, asks, statuses and removals of one session never wait on each other for good

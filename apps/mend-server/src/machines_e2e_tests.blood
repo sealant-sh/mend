@@ -1,0 +1,89 @@
+namespace mend.server
+
+// Machines of one's own, end to end, through a real Caddy (`machines_rig_tests.blood`).
+
+priv fn containers_of(l: Lab, m: Machine) -> str needs { std.sys.Process, std.sys.Fs } {
+    let owner = (std.sys.Fs.read_text(std.path.join(m.state, "node-id")) ?? "").trim()
+    if owner.is_empty() { return "" }
+    sh_out("'${l.r.kit.docker}' ps --all --quiet --filter label=sh.mend.owner=$owner")
+}
+
+priv fn whole_session(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let .Some((kit, lk)) = needs_lab(name, true) else { return lab_unset(true) }
+    let failures: Vec<str> = []
+    let .Some(l) = start_lab(kit, lk) else { return false }
+    let machines: Vec<Machine> = []
+    let ran = try {
+        // A laptop with a network of its own: it reaches the server through Caddy alone.
+        let laptop = machine(l, "laptop", true)
+        if !pair_as(l, laptop, l.cookie, "mine", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair" } }
+        let token_mode = linux_mode(std.path.join(laptop.state, "token"))
+        check(mut failures, token_mode == "600", "the token is the user's alone: $token_mode")
+        laptop = serve_machine(l, laptop, [])?
+        machines.push(laptop.clone())
+        check(mut failures, wait_machine(l, "laptop", "connected", 30_000), "the laptop is connected: ${machine_json(l, "laptop")}")
+        let j = machine_json(l, "laptop")
+        check(mut failures, json_field(j, "whose") == "person" && json_field(j, "owner") == "Ada" && json_field(j, "platform").starts_with("linux/"), "mend nodes says it is Ada's, and its platform: $j")
+        check(mut failures, (std.sys.Fs.read_text(laptop.log) ?? "").contains("over TLS"), "the laptop's channel runs over TLS")
+        // Nothing but Caddy: the server's own port is not reachable from it.
+        let direct = in_machine_ns(laptop, "curl -s -m 3 http://127.0.0.1:${l.port}/health || echo unreachable")
+        check(mut failures, direct.contains("unreachable"), "the laptop cannot reach the server's own port: $direct")
+        let repo = rig_path(l.r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 10)?
+        let sid = session_on(l.port, l.r.key, repo, mut failures)?
+        let (_, before, _) = cli(l, ["session", "machines", sid[0..8].clone()])
+        check(mut failures, before.contains("it can run on laptop"), "before it starts, the session says where it can run: $before")
+        let t1 = prompt(l.port, l.r.key, sid, "one", mut failures)?
+        let seen = read_until_settled(l.port, l.r.key, sid, t1, 180_000)?
+        let (text, outcome) = turn_text(seen.view_of(), t1)
+        check(mut failures, text == reply_to("one", 10) && outcome == "completed", "the turn ran on the laptop: $outcome, $text")
+        // Saves: each chain registered through Caddy into the server's store.
+        check(mut failures, wait_chains(l.port, l.r.key, sid, 3, 120_000), "the session's saves are registered: ${saves_body(l.port, l.r.key, sid)}")
+        // A landing, from the checkpoint the laptop's mark made.
+        let (land_code, land_out, land_err) = cli(l, ["land", sid[0..8].clone(), "--as", "from-laptop"])
+        check(mut failures, land_code == 0, "mend land: $land_code $land_out $land_err")
+        let branch = sh_out("git -C '$repo' log -1 --format=%s mend/from-laptop")
+        check(mut failures, !branch.is_empty(), "the landing is a branch of the project's repository")
+        // A second machine, the organization's; the laptop drained: the session is saved, its
+        // workspace there removed, and its next prompt restores on the other.
+        let box = machine(l, "box", false)
+        if !pair_as(l, box, l.cookie, "organization", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair box" } }
+        box = serve_machine(l, box, [])?
+        machines.push(box.clone())
+        // `/health` answers anyone: it says the machines connected by the random ids they gave
+        // themselves, and never by the names people gave them.
+        let ids = "${(std.sys.Fs.read_text(std.path.join(laptop.state, "node-id")) ?? "").trim()},${(std.sys.Fs.read_text(std.path.join(box.state, "node-id")) ?? "").trim()}"
+        let health = call(l.port, "GET", "/health", "", "")?
+        check(mut failures, health.status == 200 && !health.body.contains("laptop") && !health.body.contains("\"box") && health.body.contains((std.sys.Fs.read_text(std.path.join(laptop.state, "node-id")) ?? "").trim()), "/health names no machine, only the ids they gave ($ids): ${health.body}")
+        let (dc, dout, derr) = cli(l, ["nodes", "drain", "laptop"])
+        check(mut failures, dc == 0 && dout.contains("takes no new session"), "drain: $dc $dout $derr")
+        let gone_deadline = now_ns() + 180_000_000_000
+        while !containers_of(l, laptop).is_empty() && now_ns() < gone_deadline { sleep_ms(500) }
+        check(mut failures, containers_of(l, laptop).is_empty(), "the drained laptop's workspace is removed")
+        check(mut failures, gave_login_back(laptop, sid, 60_000), "and it gave back the session's login first, told over its channel")
+        let t2 = prompt(l.port, l.r.key, sid, "recall", mut failures)?
+        let seen2 = read_until_settled(l.port, l.r.key, sid, t2, 240_000)?
+        let (text2, outcome2) = turn_text(seen2.view_of(), t2)
+        check(mut failures, text2.contains("history: one") && outcome2 == "completed", "the session went on on the other machine with its conversation: $outcome2, $text2")
+        check(mut failures, (std.sys.Fs.read_text(box.log) ?? "").contains("restored"), "the other machine restored it from its saves")
+        let (_, after, _) = cli(l, ["session", "machines", sid[0..8].clone()])
+        check(mut failures, after.contains("it runs on box") && after.contains("laptop: it is drained"), "the session says where it runs and why not the laptop: $after")
+    }
+    if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    end_lab(l, machines, failures)
+    report(failures)
+}
+
+priv fn linux_mode(path: str) -> str needs { std.sys.Process } {
+    sh_out("stat -c %a '$path'")
+}
+
+@tag("db")
+@tag("machines")
+@timeout(ms: 1_200_000)
+test "a laptop with a network of its own pairs through Caddy, runs a session with its saves, lands it, and when drained its session restores on another machine and its workspace goes" {
+    provide { std.sys.Host, ossl.Sys } {
+        assert whole_session("a laptop with a network of its own pairs through Caddy, runs a session with its saves, lands it, and when drained its session restores on another machine and its workspace goes")
+    }
+}

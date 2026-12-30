@@ -246,6 +246,8 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             // Only the holder's word can make a save `saved`. A word that it is not saved changes
             // nothing a register could, so a workspace that lost the worktree may still say why.
             let holds = w.holder.starts_with("$node/")
+            // A machine says nothing of a session it never ran: another's is not its to speak for.
+            if !holds && !store.ran_on(word.session, node)? { return refuse(404, "not_found", "no such session") }
             if word.state == "saving" && !holds { return refuse(409, "lease_lost", "this workspace no longer holds the worktree") }
             if word.state == "empty" && !w.holder.is_empty() && !holds { return refuse(409, "lease_lost", "this workspace no longer holds the worktree") }
             let heads: Vec<store.HeadJson> = []
@@ -276,6 +278,9 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             // A pack the node found missing is lost only once the store says so too: a node's
             // word alone marks nothing. Then nothing takes it as stored, and the owner may choose
             // how to go on (`recover.blood`).
+            // Only the node the session is placed on speaks of its restore, and of lost packs.
+            let placed_here = (store.placement(word.session)? ?? store.Placement { id: "", node_id: "", holder: "" }).node_id == node
+            if !placed_here { return node_reply(200, nodeproto.SaveState { state: "elsewhere" }) }
             if word.state == "failed" && keep is .Some(k) {
                 if store.worktree_of_session(word.session)? is .Some(wt) {
                     let checked: u64 = 0

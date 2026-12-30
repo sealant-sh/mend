@@ -163,16 +163,16 @@ priv fn recv_plain(mut x: Exchange, mut into: std.bytes.Bytes) -> u64 needs { st
     }
 }
 
-priv fn verify_words(v: i64, host: str, roots: str) -> str {
-    let trust = "name its CA in MEND_S3_CA_FILE if it has one of its own"
+priv fn verify_words(v: i64, host: str, roots: str, d: Dial) -> str {
+    let trust = "name its CA in ${d.ca_hint} if it has one of its own"
     match v {
         9 => "the certificate of $host is not valid yet: is this machine's clock right?",
-        10 => "the certificate of $host has expired: the store must renew it",
+        10 => "the certificate of $host has expired: the ${d.what} must renew it (or is this machine's clock wrong?)",
         18 => "$host shows a self-signed certificate: $trust",
         19 => "the certificate of $host chains to a CA that is not among the roots in $roots: $trust",
         2 | 20 | 21 => "the certificate of $host is not signed by a CA among the roots in $roots: $trust",
-        62 => "the certificate $host shows is for another name: the URL must name the store as its certificate does",
-        64 => "the certificate $host shows is for another address: the URL must name the store as its certificate does",
+        62 => "the certificate $host shows is for another name: the URL must name the ${d.what} as its certificate does",
+        64 => "the certificate $host shows is for another address: the URL must name the ${d.what} as its certificate does",
         _ => "the certificate of $host did not verify (X.509 error $v)",
     }
 }
@@ -189,11 +189,11 @@ priv fn handshake(mut x: Exchange, c: ossl.Conn, u: Url, roots: str) needs { std
             let (f, text) = c.failure()
             let said = if text.is_empty() { "" } else { " (OpenSSL: $text)" }
             let why: str = if v != 0 && (f == .Certificate || f == .Other) {
-                verify_words(v, u.host, roots)
+                verify_words(v, u.host, roots, u.dial)
             } else {
                 match f {
                     .OldVersion => "${u.host} does not speak TLS 1.2 or newer$said",
-                    .NotTls => "${u.authority} does not answer in TLS: is it an http:// store?$said",
+                    .NotTls => "${u.authority} does not answer in TLS: is it an http:// ${u.dial.what}?$said",
                     .Cut => "${u.host} closed the connection during the TLS handshake",
                     _ => "the TLS handshake with ${u.host} failed$said",
                 }
@@ -206,7 +206,7 @@ priv fn handshake(mut x: Exchange, c: ossl.Conn, u: Url, roots: str) needs { std
         if !c.feed(wire.view_of()) { fail HttpError.Tls { why: "the TLS handshake with ${u.host} failed" } }
     }
     // The handshake verifies the chain and the name; both are asked again, and HTTP/1.1.
-    if c.verify_result() != 0 { fail HttpError.Tls { why: verify_words(c.verify_result(), u.host, roots) } }
+    if c.verify_result() != 0 { fail HttpError.Tls { why: verify_words(c.verify_result(), u.host, roots, u.dial) } }
     if !c.http1() { fail HttpError.Tls { why: "${u.host} chose a protocol other than HTTP/1.1" } }
 }
 
@@ -226,7 +226,7 @@ priv fn trust_of(u: Url) -> (Vec<u8>, str) needs { std.sys.Fs } fails { HttpErro
             return (pem, path.clone())
         }
     }
-    fail HttpError.Tls { why: "no roots on this machine (looked in ${std.text.join(candidates, ", ")}): install its CA certificates, or name the store's CA in MEND_S3_CA_FILE" }
+    fail HttpError.Tls { why: "no roots on this machine (looked in ${std.text.join(candidates, ", ")}): install its CA certificates, or name the ${u.dial.what}'s CA in ${u.dial.ca_hint}" }
 }
 
 priv fn socket_addr(ip: egress.Ip, port: u16) -> std.sys.SocketAddr {
@@ -241,10 +241,11 @@ priv fn connect(u: Url, deadline_ms: u64) -> i32 needs { std.sys.Net, std.sys.Po
     let found = resolve(u.host, u.dial, std.num.min(deadline_ms, now_ms() + RESOLVE_MS))?
     let ips: Vec<egress.Ip> = []
     for ip in found {
-        if u.tls || plain_ok(ip) { ips.push(ip) }
+        if u.tls || (if u.dial.plain_loopback { egress.classify(ip) == .Some(egress.Block.Loopback) } else { plain_ok(ip) }) { ips.push(ip) }
     }
     if ips.is_empty() {
-        fail HttpError.NotAllowed { why: "http://${u.authority} is ${std.text.join(found.map { ip => ip.text() }, ", ")}, not on this machine or a private network: use https://" }
+        let place = if u.dial.plain_loopback { "not on this machine" } else { "not on this machine or a private network" }
+        fail HttpError.NotAllowed { why: "http://${u.authority} is ${std.text.join(found.map { ip => ip.text() }, ", ")}, $place: use https://" }
     }
     let whys: Vec<str> = []
     for i in 0..ips.len() {
@@ -438,7 +439,7 @@ pub fn Exchange.finish(move x: Exchange, max: u64) -> Response needs { std.sys.N
         x.abort()
         fail HttpError.Garbled { why: "the body was not all written" }
     }
-    let got = try read_answer(mut x, max)
+    let got = try read_answer(mut x, max, false)
     match move got {
         .Ok((r, keep)) => {
             release(x, keep)
@@ -460,7 +461,7 @@ const EARLY_MS: u64 = 2_000
 /// `None` when it left none, or one that refuses nothing: half a body is never taken as kept.
 pub fn Exchange.refusal(move x: Exchange) -> Option<Response> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } {
     x.deadline_ms = now_ms() + EARLY_MS
-    let got = try read_answer(mut x, 65_536)
+    let got = try read_answer(mut x, 65_536, false)
     let kept = x.reused
     x.abort()
     let .Ok((r, _)) = got else { return .None }
@@ -472,13 +473,17 @@ pub fn Exchange.refusal(move x: Exchange) -> Option<Response> needs { std.sys.Ne
 priv fn is_redirect(status: u16) -> bool { status == 301 || status == 302 || status == 303 || status == 307 || status == 308 }
 
 /// The answer, and whether the connection may carry another request.
-priv fn read_answer(mut x: Exchange, max: u64) -> (Response, bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { HttpError } {
+priv fn read_answer(mut x: Exchange, max: u64, upgrade: bool) -> (Response, bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, ossl.Sys } fails { HttpError } {
     let buf = std.bytes.Bytes.new()
     // The head, after any interim 1xx answers.
     let (head, h) = loop {
         if find_crlf2(buf.view_of()) is .Some(at) {
             let hd = parse_head(buf.view_of()[0..at], x.head_only)?
-            if hd.status == 101 { fail HttpError.Garbled { why: "${x.place} switched protocols" } }
+            if hd.status == 101 {
+                if !upgrade { fail HttpError.Garbled { why: "${x.place} switched protocols" } }
+                // What came after the head is the new protocol's: handed over as it is.
+                return (Response { status: 101, headers: hd.headers.clone(), body: buf.view_of()[at + 4..].to_vec() }, false)
+            }
             if hd.status >= 200 { break (hd, at + 4) }
             let rest = buf.view_of()[at + 4..].to_vec()
             buf = std.bytes.Bytes.new()
@@ -554,7 +559,7 @@ priv fn fetch_at(method: str, url: Url, headers: Vec<(str, str)>, body: [u8], ma
         if x.refusal() is .Some(r) { return .Got(r) }
         return .Failed(e, again)
     }
-    let got = try read_answer(mut x, max)
+    let got = try read_answer(mut x, max, false)
     match move got {
         .Ok((r, keep)) => {
             release(x, keep)

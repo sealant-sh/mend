@@ -37,9 +37,19 @@ priv struct HubState {
     tokens: Vec<(Vec<u8>, str)>
     /// Node channels the reactor upgraded and the engine has not taken yet: the raw descriptor
     /// and the node its token names.
-    nodes: Vec<(i32, str)>
-    /// Upgrades answered and not yet handed over: the connection, the request and the node.
-    upgrades: Vec<(u64, u64, str)>
+    nodes: Vec<(i32, str, str)>
+    /// Upgrades answered and not yet handed over: the connection, the request, the node and
+    /// where it came from.
+    upgrades: Vec<(u64, u64, str, str)>
+    /// The tokens channels were opened with, by node, for the engine to end a replaced one once
+    /// its successor is shown.
+    shown: Vec<(str, Vec<u8>)> = []
+    /// The ids of the nodes whose channels the engine holds and that said hello.
+    links: Vec<str> = []
+    /// Why a node was last refused its channel for its version, by node, in a person's words.
+    version_problems: Map<str, str> = Map.new()
+    /// Machines asking to pair, by the address they ask from: bounded before Postgres is asked.
+    pairing: Option<ratelimit.KeyedLimiter<str>> = .None
     /// The nodes whose channels the engine holds and that said hello, by the names they gave,
     /// comma-separated, or "".
     node: str
@@ -73,6 +83,12 @@ pub struct Web {
     pub secure: bool = false
     pub device_secret: Vec<u8> = []
 }
+
+/// Requests to `/pair/*` from one address: two a second, thirty at once, which a few machines
+/// behind one NAT polling every 2 s stay within. At most 4,096 addresses are kept.
+pub const PAIR_PER_SECOND: u64 = 2
+pub const PAIR_BURST: u64 = 30
+pub const PAIR_ADDRESSES: u64 = 4_096
 
 /// The most upgraded node channels waiting for the engine. More are refused and closed.
 pub const MAX_WAITING_NODES: u64 = 16
@@ -137,14 +153,30 @@ pub shareable service Hub {
     fn node_for_token(hash: Vec<u8>) -> Option<str>
     /// Hands an upgraded channel of node `node` to the engine. `false` when too many wait: close
     /// it.
-    fn offer_node(fd: i32, node: str) -> bool
-    /// The upgrade of request `request` on connection `conn` is node `node`'s, until it is handed
-    /// over.
-    fn note_upgrade(conn: u64, request: u64, node: str)
-    /// The node of an upgrade noted, taken out.
-    fn take_upgrade(conn: u64, request: u64) -> Option<str>
-    /// The oldest node channel waiting for the engine, with its node.
-    fn take_node() -> Option<(i32, str)>
+    fn offer_node(fd: i32, node: str, addr: str) -> bool
+    /// The upgrade of request `request` on connection `conn` is node `node`'s, from `addr`, until
+    /// it is handed over.
+    fn note_upgrade(conn: u64, request: u64, node: str, addr: str)
+    /// The node of an upgrade noted, and where it came from, taken out.
+    fn take_upgrade(conn: u64, request: u64) -> Option<(str, str)>
+    /// The oldest node channel waiting for the engine, with its node and where it came from.
+    fn take_node() -> Option<(i32, str, str)>
+    /// The engine says which nodes' channels it holds, by id.
+    /// Whether a machine asking to pair from `addr` may be answered now: `PAIR_PER_SECOND`
+    /// requests a second from one address, `PAIR_BURST` at once.
+    fn pair_allowed(addr: str, now_ns: u64) -> bool
+    /// Node `node` opened its channel with the token hashing to `hash`.
+    fn note_token_shown(node: str, hash: Vec<u8>)
+    /// The tokens noted since the last call.
+    fn take_tokens_shown() -> Vec<(str, Vec<u8>)>
+    /// A token was made or replaced: the engine reloads them at once.
+    fn tokens_changed()
+    fn take_tokens_changed() -> bool
+    fn set_links(ids: Vec<str>)
+    fn links() -> Vec<str>
+    /// Node `node` was refused its channel for its version, with `why`; "" when it was let in.
+    fn note_version(node: str, why: str)
+    fn version_problem(node: str) -> str
     /// The engine says which nodes are connected, comma-separated names, "" for none.
     fn set_node(id: str)
     /// How long a saved workspace stays before it is removed, in seconds.
@@ -191,6 +223,7 @@ pub layer mend.server.Hub.Memory: Hub {
     let engine_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let feeder_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let ended_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let tokens_bell: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
     fn open(conn: u64, request: u64, session_id: str, after: i64, now_ms: u64, who: access.Actor) -> Option<u64> {
         let opened = std.sync.Shared.with_mutex(st, { mut s =>
@@ -485,44 +518,104 @@ pub layer mend.server.Hub.Memory: Hub {
         })
     }
 
-    fn offer_node(fd: i32, node: str) -> bool {
+    fn offer_node(fd: i32, node: str, addr: str) -> bool {
         let taken = std.sync.Shared.with_mutex(st, { mut s =>
             if s.nodes.len() >= MAX_WAITING_NODES { return false }
-            s.nodes.push((fd, node.clone()))
+            s.nodes.push((fd, node.clone(), addr.clone()))
             true
         })
         if taken { engine_bell.store(1, .Release) }
         taken
     }
 
-    fn note_upgrade(conn: u64, request: u64, node: str) {
+    fn note_upgrade(conn: u64, request: u64, node: str, addr: str) {
         std.sync.Shared.with_mutex(st, { mut s =>
             // An upgrade whose connection closed before it was handed over is forgotten in time.
-            if s.upgrades.len() >= 64 { let _: Option<(u64, u64, str)> = try s.upgrades.remove(0) }
-            s.upgrades.push((conn, request, node.clone()))
+            if s.upgrades.len() >= 64 { let _: Option<(u64, u64, str, str)> = try s.upgrades.remove(0) }
+            s.upgrades.push((conn, request, node.clone(), addr.clone()))
         })
     }
 
-    fn take_upgrade(conn: u64, request: u64) -> Option<str> {
+    fn take_upgrade(conn: u64, request: u64) -> Option<(str, str)> {
         std.sync.Shared.with_mutex(st, { mut s =>
             for i in 0..s.upgrades.len() {
-                let (c, r, n) = s.upgrades[i].clone()
+                let (c, r, n, a) = s.upgrades[i].clone()
                 if c == conn && r == request {
-                    let _: Option<(u64, u64, str)> = try s.upgrades.remove(i)
-                    return .Some(n)
+                    let _: Option<(u64, u64, str, str)> = try s.upgrades.remove(i)
+                    return .Some((n, a))
                 }
             }
             .None
         })
     }
 
-    fn take_node() -> Option<(i32, str)> {
+    fn take_node() -> Option<(i32, str, str)> {
         std.sync.Shared.with_mutex(st, { mut s =>
             if s.nodes.is_empty() { return .None }
             let got = s.nodes.remove(0) catch { std.NotFound { .. } => return .None }
             .Some(got)
         })
     }
+
+    fn pair_allowed(addr: str, now_ns: u64) -> bool {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.pairing.is_none() {
+                let cfg = ratelimit.KeyedConfig { rate: ratelimit.Rate.per_second(PAIR_PER_SECOND), burst: PAIR_BURST, max_keys: PAIR_ADDRESSES }
+                s.pairing = (try ratelimit.KeyedLimiter.new<str>(cfg)).ok()
+            }
+            // Past the addresses it keeps, a new one is refused until the old ones go idle.
+            let held: Option<ratelimit.KeyedLimiter<str>> = std.mem.replace(mut s.pairing, .None)
+            match move held {
+                .Some(lim) => {
+                    let mine = lim
+                    let ok = (try mine.allow(addr.clone(), now_ns)).ok() ?? false
+                    s.pairing = .Some(mine)
+                    ok
+                },
+                .None => false,
+            }
+        })
+    }
+
+    fn note_token_shown(node: str, hash: Vec<u8>) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.shown.len() >= 256 { let _: Option<(str, Vec<u8>)> = try s.shown.remove(0) } // discard: it cannot fail on a list this long; a token dropped here still ends at the machine's next request
+            s.shown.push((node.clone(), hash.clone()))
+        })
+        tokens_bell.store(1, .Release)
+        engine_bell.store(1, .Release)
+    }
+
+    fn take_tokens_shown() -> Vec<(str, Vec<u8>)> {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let out = s.shown.clone()
+            s.shown = []
+            out
+        })
+    }
+
+    fn tokens_changed() {
+        tokens_bell.store(1, .Release)
+        engine_bell.store(1, .Release)
+    }
+
+    fn take_tokens_changed() -> bool { tokens_bell.swap(0, .AcqRel) != 0 }
+
+    fn set_links(ids: Vec<str>) { std.sync.Shared.with_mutex(st, { mut s => s.links = ids.clone() }) }
+
+    fn links() -> Vec<str> { std.sync.Shared.with_mutex(st, { mut s => s.links.clone() }) }
+
+    fn note_version(node: str, why: str) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if why.is_empty() {
+                let _ = s.version_problems.remove(node)
+            } else if s.version_problems.len() < 4_096 || s.version_problems.contains(node) {
+                s.version_problems.insert(node.clone(), why.clone())
+            }
+        })
+    }
+
+    fn version_problem(node: str) -> str { std.sync.Shared.with_mutex(st, { mut s => s.version_problems.lookup(node) ?? "" }) }
 }
 
 /// Sleeps `ms` milliseconds without a task layer.

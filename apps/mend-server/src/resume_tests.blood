@@ -23,6 +23,10 @@ priv fn node_b(r: Rig) -> NodeB needs { std.sys.Process, std.sys.Fs, std.sys.Env
     let token = std.sys.Process.run(cmd)?.stdout.trim()
     let file = rig_path(r, "token-b")
     std.sys.Fs.write(file, std.bytes.of_str("$token\n"))?
+    // A node refuses a token file others can read.
+    let ch = std.sys.command("chmod")
+    ch.args = ["600", file.clone()]
+    let _ = std.sys.Process.run(ch)?
     let rt = std.sys.Env.var("MEND_NODE_TEST_RUNTIME_B") ?? ""
     NodeB { state, token: file, log: rig_path(r, "node-b.log"), runtime: if rt.is_empty() { r.kit.runtime.clone() } else { rt } }
 }

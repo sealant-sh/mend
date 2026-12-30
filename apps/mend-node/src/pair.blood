@@ -1,0 +1,285 @@
+namespace node
+
+// A machine of one's own: `mend-node pair URL` asks the server for a code, shows it, and waits
+// while a person signed in to the server approves it; the machine makes its own token and keeps
+// it in a file only its user can read, and sends the server only its hash. `rotate-token`
+// replaces the token without losing the machine. `install` runs `serve` as the user's own
+// systemd service, without root.
+
+/// Where a paired machine keeps its server and its token, under its state.
+pub fn paired_file(root: str) -> str { std.path.join(root, "server.json") }
+pub fn token_path(root: str) -> str { std.path.join(root, "token") }
+
+/// The server a machine was paired with.
+@derive(std.Json, Eq, Show)
+pub struct Paired {
+    pub server: str
+    @std.Json(omit_empty) pub ca_file: str = ""
+    @std.Json(omit_empty) pub node: str = ""
+    @std.Json(omit_empty) pub name: str = ""
+}
+
+pub fn load_paired(root: str) -> Option<Paired> needs { std.sys.Fs } {
+    let text = (try std.sys.Fs.read_text(paired_file(root))).ok() ?? return .None
+    (try std.json.decode<Paired>(text)).ok()
+}
+
+priv fn write_secret(path: str, text: str) needs { linux.Sys } fails { Broke } {
+    let r = linux.write_private(path, std.bytes.of_str(text).view_of())
+    if r != 0 { fail broke("cannot write $path (errno ${-r})") }
+}
+
+priv fn host_name() -> str needs { std.sys.Fs } {
+    let t = ((try std.sys.Fs.read_text("/etc/hostname")).ok() ?? "").trim()
+    if t.is_empty() { "this machine" } else { t }
+}
+
+priv fn post_open<T: std.Json, R: std.Json>(srv: Server, path: str, body: T, token: std.Redacted<str>, want: u16) -> R needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } fails { Broke } {
+    let u = server_url(srv.origin, srv.ca_file, srv.hosts_file, path)?
+    let headers: Vec<(str, str)> = [("Content-Type", "application/json")]
+    if !token.expose().is_empty() { headers.push(("Authorization", "Bearer ${token.expose()}")) }
+    let r = objstore.fetch("POST", u, headers, std.bytes.of_str(std.json.encode(body)).view_of(), 65_536, 30_000) catch {
+        objstore.HttpError.Tls { why } => fail broke("cannot reach ${srv.origin} over TLS: $why"),
+        e => fail broke("cannot reach ${srv.origin}: ${std.text.show(e)}"),
+    }
+    let text = std.text.from_utf8(r.body) ?? ""
+    if r.status != want {
+        let said = match (try std.json.decode<NotSwitchedBody2>(text)) { .Ok(b) => b.message.clone(), .Err(_) => "" }
+        if r.status == 404 { fail broke("${srv.origin} answered 404 to $path: is it a Mend server of this version, and does its proxy pass $path on?") }
+        fail broke("${srv.origin} answered ${r.status}${if said.is_empty() { "" } else { ": $said" }}")
+    }
+    std.json.decode<R>(text) catch { _ => fail broke("${srv.origin} answered something that is not the expected JSON") }
+}
+
+@derive(std.Json, Eq, Show)
+priv struct NotSwitchedBody2 { message: str = "" }
+
+priv fn new_token() -> std.Redacted<str> needs { std.sys.Random } fails { Broke } {
+    let bytes = std.sys.Random.bytes(32) catch { _ => fail broke("no random bytes") }
+    std.Redacted.new("${nodeproto.TOKEN_PREFIX}${std.enc.hex_str(bytes.view_of())}")
+}
+
+priv fn no_token() -> std.Redacted<str> { std.Redacted.new("") }
+
+priv fn token_hash_hex(token: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(token).view_of()).to_vec().view_of()) }
+
+priv fn out(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of()) } // discard: with its output closed no one reads the words; the exit code still says how it went
+
+/// How often a machine waiting to be paired asks whether it is.
+pub const PAIR_POLL_MS: u64 = 2_000
+
+/// `mend-node pair URL [--name NAME] [--again]`.
+pub fn cmd_pair(root: str, url: str, name: str, again: bool) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, ossl.Sys, linux.Sys } fails { Broke } {
+    let ca = std.sys.Env.var("MEND_NODE_SERVER_CA_FILE") ?? ""
+    let srv = parse_server(url, ca)?
+    srv.hosts_file = std.sys.Env.var("MEND_NODE_TEST_HOSTS_FILE") ?? ""
+    if !ca.is_empty() {
+        let problem = objstore.ca_file_problem(ca)
+        if !problem.is_empty() { fail broke(problem.replace("MEND_S3_CA_FILE", "MEND_NODE_SERVER_CA_FILE")) }
+    }
+    std.sys.Fs.make_dir_all(root) catch { e => fail io("make", e) }
+    if load_paired(root) is .Some(p) && !again {
+        fail broke("this machine is already paired with ${p.server}${if p.name.is_empty() { "" } else { " as ${p.name}" }}; to pair it again, run mend-node pair --again ${srv.origin}")
+    }
+    let me = if name.is_empty() { host_name() } else { name.trim() }
+    // The token is this machine's, made here, and kept before the server is asked: a machine
+    // stopped once it asked still has the token the server will know.
+    let token = new_token()?
+    let pending = "${token_path(root)}.pending"
+    write_secret(pending, "${token.expose()}\n")?
+    let secret = std.sys.Random.bytes(32) catch { _ => fail broke("no random bytes") }
+    let poll = std.Redacted.new(std.enc.hex_str(secret.view_of()))
+    let ask = nodeproto.ApprovalAsk { machine: me.clone(), key_sha256: token_hash_hex(token.expose()), poll: poll.expose().to_owned(), platform: platform_now(), version: VERSION }
+    let given = post_open<nodeproto.ApprovalAsk, nodeproto.ApprovalGiven>(srv, nodeproto.APPROVALS_PATH, ask, no_token(), 201)?
+    out("To pair $me with ${srv.origin}, a person signed in there approves this code:")
+    out("")
+    out("    ${given.code}")
+    out("")
+    out("at ${given.url}")
+    out("(or with `mend nodes approve ${given.code}`, which opens that page). It works once, for ${given.expires_in_secs / 60} minutes.")
+    out(api_words())
+    out("Waiting for the approval...")
+    let deadline = now_ms() + (given.expires_in_secs + 60) * 1_000
+    loop {
+        if now_ms() > deadline {
+            let _ = try std.sys.Fs.remove(pending) // discard: a token never approved opens nothing, and the next pair replaces the file
+            fail broke("nobody approved the code in time; run mend-node pair again for a new one")
+        }
+        let path = "${nodeproto.APPROVALS_PATH}/${given.id}/poll"
+        let polled = try post_open<nodeproto.ApprovalPoll, nodeproto.ApprovalNow>(srv, path, nodeproto.ApprovalPoll { poll: poll.expose().to_owned() }, no_token(), 200)
+        match polled {
+            .Ok(n) => match n.state {
+                "approved" => {
+                    std.sys.Fs.rename(pending, token_path(root)) catch { e => fail io("keep the token in", e) }
+                    write_secret(paired_file(root), std.json.encode(Paired { server: srv.origin.clone(), ca_file: srv.ca_file.clone(), name: me.clone() }))?
+                    out("Paired: this machine is paired with ${srv.origin}. Its token is in ${token_path(root)}, which only you can read.")
+                    out("Run it with `mend node install` (a service of your own that starts again after a reboot), or `mend-node serve`.")
+                    return 0
+                },
+                "denied" => {
+                    let _ = try std.sys.Fs.remove(pending) // discard: a token never approved opens nothing, and the next pair replaces the file
+                    fail broke("the code was refused; nothing was paired")
+                },
+                "expired" => {
+                    let _ = try std.sys.Fs.remove(pending) // discard: a token never approved opens nothing, and the next pair replaces the file
+                    fail broke("the code expired; run mend-node pair again for a new one")
+                },
+                _ => {},
+            },
+            // A server out of reach for a moment: the code waits on it, so the machine asks again.
+            .Err(b) => say("${b.why}; asking again"),
+        }
+        sleep_ms(PAIR_POLL_MS)
+    }
+}
+
+/// What approving means, as the person approving reads it too.
+pub fn api_words() -> str { "Whoever approves it lets this machine run their sessions, or the organization's. Whoever has this machine can read what runs on it: each session's code, its conversation and its logins." }
+
+/// `mend-node rotate-token`: a new token for this machine, the old one good until the server has
+/// seen the new. The machine's sessions stay where they are.
+pub fn cmd_rotate_token(root: str) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, ossl.Sys, linux.Sys } fails { Broke } {
+    let .Some(p) = load_paired(root) else { fail broke("this machine is not paired: run mend-node pair URL first") }
+    let srv = parse_server(p.server, p.ca_file)?
+    srv.hosts_file = std.sys.Env.var("MEND_NODE_TEST_HOSTS_FILE") ?? ""
+    let old = read_token(token_path(root))?
+    let next = new_token()?
+    let staged = "${token_path(root)}.next"
+    write_secret(staged, "${next.expose()}\n")?
+    let said = post_open<nodeproto.TokenNew, nodeproto.TokenDone>(srv, nodeproto.TOKEN_PATH, nodeproto.TokenNew { token_sha256: token_hash_hex(next.expose()) }, old, 200)?
+    if said.state != "replaced" { fail broke("the server did not replace the token (${said.state})") }
+    std.sys.Fs.rename(staged, token_path(root)) catch { e => fail io("keep the new token in", e) }
+    let done = post_open<nodeproto.TokenDone, nodeproto.TokenDone>(srv, nodeproto.TOKEN_CONFIRM_PATH, nodeproto.TokenDone { state: "" }, next, 200)?
+    out("the token is replaced (${done.state}): the old one opens nothing now")
+    0
+}
+
+/// The user's own systemd unit for `serve`.
+pub fn unit_text(program: str, args: Vec<str>, env: Vec<str>) -> str {
+    let quoted: Vec<str> = []
+    for a in args { quoted.push(systemd_quote(a)) }
+    let lines: Vec<str> = ["[Unit]", "Description=Mend node: runs this machine's sessions for its server", "Wants=network-online.target", "After=network-online.target", "", "[Service]", "Type=simple"]
+    for e in env { lines.push("Environment=${systemd_quote(e)}") }
+    lines.push("ExecStart=${systemd_quote(program)} ${std.text.join(quoted, " ")}")
+    // Stopped, its workspaces keep running and keep their work; it comes back and takes them up.
+    lines.push("KillMode=process")
+    lines.push("Restart=always")
+    lines.push("RestartSec=5")
+    lines.push("")
+    lines.push("[Install]")
+    lines.push("WantedBy=default.target")
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// `s` in double quotes, as systemd reads a word: `\`, `"`, `$` and `%` escaped.
+pub fn systemd_quote(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte('"')
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '\\' || c == '"' { b.push_byte('\\') }
+        if c == '$' { b.push_byte('$') }
+        if c == '%' { b.push_byte('%') }
+        if c == '\n' { b.push_str("\\n") } else { b.push_byte(c) }
+    }
+    b.push_byte('"')
+    b.to_str() ?? "\"\""
+}
+
+priv fn systemctl() -> str needs { std.sys.Env } { std.sys.Env.var("MEND_SYSTEMCTL") ?? "systemctl" }
+
+priv fn run_tool(program: str, args: Vec<str>) -> (bool, str) needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.timeout_ns = 60_000_000_000
+    match try std.sys.Process.run_status(c) {
+        .Ok(o) => (o.status == (std.sys.Exit.Code { code: 0 }), "${o.stdout}${o.stderr}".trim()),
+        .Err(e) => (false, std.text.show(e.kind)),
+    }
+}
+
+/// Whether this user's services start at boot without a login: `yes`, `no`, or `unknown`.
+pub fn lingering() -> str needs { std.sys.Env, std.sys.Process } {
+    let user = std.sys.Env.var("USER") ?? ""
+    let (ok, said) = run_tool(std.sys.Env.var("MEND_LOGINCTL") ?? "loginctl", ["show-user", user, "--property=Linger", "--value"])
+    // logind knows only users logged in or lingering: one it does not know is not lingering.
+    if !ok && said.contains("not logged in or lingering") { return "no" }
+    if !ok { return "unknown" }
+    if said == "yes" || said == "no" { said } else { "unknown" }
+}
+
+/// The words for what lingering means here.
+pub fn linger_words(state: str) -> str {
+    match state {
+        "yes" => "this user lingers, so the service starts at boot, before anyone logs in",
+        "no" => "this user does not linger: the service starts when you log in and stops at your last logout, so after a reboot it waits for a login. To run it from boot, run `loginctl enable-linger` (it may ask for your password)",
+        _ => "cannot tell whether this user lingers (loginctl did not say): without it, the service starts only when you log in",
+    }
+}
+
+/// `mend-node install [--unit NAME] -- SERVE-ARGS`: the user's own service, enabled and started.
+pub fn cmd_install(unit: str, serve_args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, linux.Sys } fails { Broke } {
+    if !unit_name_ok(unit) { fail broke("--unit takes a-z, 0-9 and -, as $unit is not") }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { fail broke("HOME is not set") }
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let dir = std.path.join(if config.is_empty() { std.path.join(home, ".config") } else { config }, "systemd/user")
+    std.sys.Fs.make_dir_all(dir) catch { e => fail io("make", e) }
+    let program = std.sys.Process.self_path() ?? ""
+    if program.is_empty() { fail broke("cannot tell where this mend-node is") }
+    let env: Vec<str> = []
+    for name in ["MEND_NODE_STATE", "MEND_GUEST", "MEND_NODE_DOCKER", "MEND_NODE_EGRESS", "MEND_NODE_IMAGE", "MEND_NODE_RUNTIME", "MEND_NODE_SERVER_CA_FILE", "MEND_NODE_KERNEL", "MEND_NODE_CLOUD_HYPERVISOR", "MEND_NODE_MKE2FS", "MEND_NODE_NFT", "MEND_NODE_RUNNER", "MEND_NODE_CODEX", "MEND_NODE_CLAUDE", "DOCKER_HOST", "PATH"] {
+        if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
+    }
+    let args: Vec<str> = ["serve"]
+    for a in serve_args { args.push(a.clone()) }
+    let path = std.path.join(dir, "$unit.service")
+    let r = linux.write_private(path, std.bytes.of_str(unit_text(program, args, env)).view_of())
+    if r != 0 { fail broke("cannot write $path (errno ${-r})") }
+    let ctl = systemctl()
+    let (reloaded, why) = run_tool(ctl, ["--user", "daemon-reload"])
+    if !reloaded { fail broke("systemctl --user daemon-reload failed: $why. Is there a user systemd here (a login session, or lingering)?") }
+    let (enabled, why2) = run_tool(ctl, ["--user", "enable", "--now", "$unit.service"])
+    if !enabled { fail broke("systemctl --user enable --now $unit.service failed: $why2") }
+    out("installed $path and started it: see it with `systemctl --user status $unit` and `journalctl --user -u $unit`")
+    out(linger_words(lingering()))
+    0
+}
+
+/// `mend-node uninstall [--unit NAME]`: stops the service and removes its unit. The machine's
+/// workspaces and their work stay.
+pub fn cmd_uninstall(unit: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+    if !unit_name_ok(unit) { fail broke("--unit takes a-z, 0-9 and -, as $unit is not") }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let path = std.path.join(std.path.join(if config.is_empty() { std.path.join(home, ".config") } else { config }, "systemd/user"), "$unit.service")
+    let ctl = systemctl()
+    let _ = run_tool(ctl, ["--user", "disable", "--now", "$unit.service"])
+    std.sys.Fs.remove(path) catch { e => if (std.sys.Fs.read_text(path) ?? "") != "" { fail io("remove the unit", e) } }
+    let _ = run_tool(ctl, ["--user", "daemon-reload"])
+    out("removed $path; the machine's workspaces and their work are kept")
+    0
+}
+
+priv fn unit_name_ok(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { return false }
+    }
+    true
+}
+
+test "a unit runs serve with each word quoted as systemd reads it" {
+    let t = unit_text("/opt/mend/mend-node", ["serve", "--user", "a b", "--image", "x$$y%z\"q"], ["PATH=/usr/bin:/bin"])
+    assert t.contains("ExecStart=\"/opt/mend/mend-node\" \"serve\" \"--user\" \"a b\" \"--image\" \"x$$$$y%%z\\\"q\"")
+    assert t.contains("Environment=\"PATH=/usr/bin:/bin\"")
+    assert t.contains("Restart=always") && t.contains("WantedBy=default.target") && t.contains("KillMode=process")
+    assert unit_name_ok("mend-node") && !unit_name_ok("../x") && !unit_name_ok("")
+}
+
+test "lingering is said as it is, and not knowing is not a no" {
+    assert linger_words("yes").contains("at boot")
+    assert linger_words("no").contains("loginctl enable-linger")
+    assert linger_words("unknown").contains("cannot tell")
+}

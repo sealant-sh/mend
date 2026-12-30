@@ -35,6 +35,10 @@ pub shareable extern service Sys {
     fn set_nonblocking(fd: i32) -> i32 = "lx_set_nonblocking"
     fn kill(pid: i64, sig: i32) -> i32 = "lx_kill"
     fn spawn_detached(argv: [u8], env: [u8], log: [u8]) -> i64 = "lx_spawn_detached"
+    fn disk_free(path: [u8]) -> i64 = "lx_disk_free"
+    fn machine(mut out: [u8]) -> i32 = "lx_machine"
+    fn write_private(path: [u8], data: [u8]) -> i32 = "lx_write_private"
+    fn file_mode(path: [u8]) -> i32 = "lx_file_mode"
 }
 
 /// One message and the descriptors that came with it.
@@ -96,3 +100,24 @@ pub fn recv_some(fd: i32, mut into: std.bytes.Bytes, max: u64, ms: u64) -> Optio
     into.push_bytes(buf.view_range(0, n.to_u64()))
     .Some(n.to_u64())
 }
+
+/// The bytes free to this user where `path` is, `None` when it cannot be read.
+pub fn disk_free(path: str) -> Option<u64> needs { Sys } {
+    let n = Sys.disk_free(cpath(path).view_of())
+    if n < 0 { .None } else { .Some(n.to_u64()) }
+}
+
+/// The machine's architecture as uname says it: `x86_64`, `aarch64`; "" when it cannot.
+pub fn machine_arch() -> str needs { Sys } {
+    let out = Vec.filled<u8>(65, 0)
+    let n = Sys.machine(mut out.items.slice_mut(0, 65))
+    if n <= 0 { return "" }
+    std.text.from_utf8(out.slice(0, n.to_u64())) ?? ""
+}
+
+/// Writes `data` to `path` readable by this user alone, whatever the umask, replacing what was
+/// there in one rename. Returns 0, or -errno.
+pub fn write_private(path: str, data: [u8]) -> i32 needs { Sys } { Sys.write_private(cpath(path).view_of(), data) }
+
+/// The mode bits of the file at `path`, or -errno.
+pub fn file_mode(path: str) -> i32 needs { Sys } { Sys.file_mode(cpath(path).view_of()) }

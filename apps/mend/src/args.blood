@@ -49,7 +49,17 @@ pub enum Cmd {
     /// `mend land <session> [--as NAME] [--json] [--no-wait]`.
     Land { session: str, name: str, json: bool, wait: bool = true }
     /// `mend server start`. Empty fields were not given, so what the install remembers is used.
-    ServerStart { runtime: str, image: str, port: u16, replay_agents: bool = false }
+    /// `boot`: as a service of the user's own, that starts again after a reboot.
+    ServerStart { runtime: str, image: str, port: u16, replay_agents: bool = false, boot: bool = false }
+    /// `mend node ...`: mend-node's own commands, on this machine.
+    Node { args: Vec<str> }
+    /// `mend nodes [--json]`.
+    Nodes { json: bool }
+    /// `mend nodes approve CODE`: the approval page, opened.
+    NodesApprove { code: str }
+    NodesChange { machine: str, change: api.MachineChange, json: bool }
+    /// `mend session machines <session>`.
+    SessionMachines { session: str, json: bool }
     ServerStop
     ServerStatus
     /// `part` is `server`, `node` or `postgres`.
@@ -122,7 +132,7 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
-        if flag == "--save" || flag == "--no-wait" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" {
+        if flag == "--save" || flag == "--no-wait" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" {
             if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
             w.switches.push(flag)
             continue
@@ -162,7 +172,7 @@ priv fn parse_server_cmd(args: Vec<str>) -> Cmd fails { Usage } {
     let topic = "server $sub"
     match sub {
         "start" => {
-            let w = words(args, 2, topic, ["--runtime", "--image", "--port", "--replay-agents"])?
+            let w = words(args, 2, topic, ["--runtime", "--image", "--port", "--replay-agents", "--boot"])?
             if w.help { return .Help { topic } }
             none(w, topic)?
             let runtime = w.values.lookup("--runtime") ?? ""
@@ -174,7 +184,7 @@ priv fn parse_server_cmd(args: Vec<str>) -> Cmd fails { Usage } {
             if !port_text.is_empty() && (port == 0 || port > 65_535) {
                 fail usage("--port is a port number from 1 to 65535, not $port_text.", topic)
             }
-            .ServerStart { runtime, image: w.values.lookup("--image") ?? "", port: port.to_u16(), replay_agents: w.switches.contains("--replay-agents") }
+            .ServerStart { runtime, image: w.values.lookup("--image") ?? "", port: port.to_u16(), replay_agents: w.switches.contains("--replay-agents"), boot: w.switches.contains("--boot") }
         },
         "stop" | "status" => {
             let w = words(args, 2, topic, [])?
@@ -199,6 +209,41 @@ priv fn parse_server_cmd(args: Vec<str>) -> Cmd fails { Usage } {
             .ServerKeep { state }
         },
         _ => fail usage("server has no command called $sub.", "server"),
+    }
+}
+
+/// `mend nodes ...`, from `args[1]` on.
+priv fn parse_nodes_cmd(args: Vec<str>) -> Cmd fails { Usage } {
+    let sub = args.get_cloned(1) ?? ""
+    if sub == "--help" || sub == "-h" { return .Help { topic: "nodes" } }
+    if sub == "" || sub == "--json" {
+        let w = words(args, 1, "nodes", ["--json"])?
+        none(w, "nodes")?
+        return .Nodes { json: w.json }
+    }
+    let topic = "nodes $sub"
+    match sub {
+        "approve" => {
+            let w = words(args, 2, topic, [])?
+            if w.help { return .Help { topic: "nodes" } }
+            .NodesApprove { code: one(w, topic, "the code the machine shows")? }
+        },
+        "rename" | "drain" | "undrain" | "limit" | "remove" | "forget" => {
+            let w = words(args, 2, topic, ["--json", "--sessions", "--memory", "--disk", "--confirm"])?
+            if w.help { return .Help { topic: "nodes" } }
+            let want = if sub == "rename" { 2 } else { 1 }
+            if w.operands.len() != want { fail usage(if sub == "rename" { "nodes rename needs the machine and its new name." } else { "$topic needs the machine, as mend nodes names it." }, "nodes") }
+            let change = api.MachineChange { action: sub.clone(), name: w.operands.get_cloned(1) ?? "", confirm: w.values.lookup("--confirm") ?? "" }
+            if sub == "limit" {
+                let s = w.values.lookup("--sessions") ?? ""
+                change.sessions = if s.is_empty() { -1 } else { (std.num.parse_u64(s) catch { _ => fail usage("--sessions takes a number, 0 for the machine's own.", "nodes") }).to_i64() }
+                change.memory_mib = mib_of(w.values.lookup("--memory") ?? "") ?? fail usage("--memory takes a size such as 4G or 512M, 0 for none.", "nodes")
+                change.disk_mib = mib_of(w.values.lookup("--disk") ?? "") ?? fail usage("--disk takes a size such as 20G, 0 for none.", "nodes")
+                if change.sessions < 0 && change.memory_mib < 0 && change.disk_mib < 0 { fail usage("nodes limit takes --sessions, --memory or --disk.", "nodes") }
+            }
+            .NodesChange { machine: w.operands[0].clone(), change, json: w.json }
+        },
+        _ => fail usage("nodes has no command called $sub.", "nodes"),
     }
 }
 
@@ -265,6 +310,12 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
     if first == "session" {
         let sub = args.get_cloned(1) ?? ""
         if sub == "" || sub == "--help" || sub == "-h" { return .Help { topic: "session delete" } }
+        if sub == "machines" {
+            let topic = "session machines"
+            let w = words(args, 2, topic, ["--json"])?
+            if w.help { return .Help { topic } }
+            return .SessionMachines { session: one(w, topic, "a session")?, json: w.json }
+        }
         if sub == "delete" {
             let topic = "session delete"
             let w = words(args, 2, topic, ["--json", "--confirm"])?
@@ -276,6 +327,15 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
     if is_access_command(first, args.get_cloned(1) ?? "") { return .Access { words: args.clone() } }
     if first == "server" && (args.get_cloned(1) ?? "") == "password" { return .ServerPassword { words: args.clone() } }
     if first == "server" { return parse_server_cmd(args)? }
+    if first == "node" {
+        let sub = args.get_cloned(1) ?? ""
+        if sub == "" || sub == "--help" || sub == "-h" { return .Help { topic: "node" } }
+        if sub != "pair" && sub != "install" && sub != "uninstall" && sub != "rotate-token" { fail usage("node has no command called $sub.", "node") }
+        let rest: Vec<str> = []
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        return .Node { args: rest }
+    }
+    if first == "nodes" { return parse_nodes_cmd(args)? }
     if first.starts_with("-") { fail usage("$first is not a command.", "") }
     let topic = first
     match topic {
@@ -439,7 +499,10 @@ pub const MAIN_HELP: str = """
       mend diff <session> [--turn <n>]
       mend checkpoints <session> [--json]
       mend land <session> [--as <name>] [--json] [--no-wait]
-      mend server start | stop | status | logs
+      mend server start [--boot] | stop | status | logs
+      mend node pair <server url> | install | uninstall | rotate-token
+      mend nodes [approve <code> | rename | drain | undrain | limit | remove | forget]
+      mend session machines <session> [--json]
       mend --help, mend <command> --help, mend --version
 
     A session is named by its id, or by the start of it when no other session starts the same
@@ -459,6 +522,50 @@ pub const MAIN_HELP: str = """
 pub fn help_for(topic: str) -> Option<str> {
     let body = match topic {
         "" => MAIN_HELP,
+        "node" => """
+            Usage: mend node pair <https://server> [--name NAME] [--again]
+                   mend node install [--unit NAME] [-- serve flags]
+                   mend node uninstall [--unit NAME]
+                   mend node rotate-token
+
+            Run on a machine of your own, such as a laptop, to run sessions for a server elsewhere.
+            pair asks the server for a code and shows it; a person signed in to the server
+            approves it with mend nodes approve CODE, and the machine then keeps a token of its
+            own, readable by you alone. The machine dials out, over TLS, and needs no open port.
+            Whoever has the machine can read what runs on it: each session's code, its
+            conversation and its logins. A server whose certificate comes from a CA of its own
+            needs MEND_NODE_SERVER_CA_FILE naming that CA.
+
+            install runs the machine as a systemd service of your own, without root: it starts
+            now, and again after a reboot, at boot if your user lingers (loginctl enable-linger)
+            and at your login if not. rotate-token replaces the machine's token; its sessions stay.
+
+            """,
+        "nodes" => """
+            Usage: mend nodes [--json]
+                   mend nodes approve <code>
+                   mend nodes rename <machine> <name>
+                   mend nodes drain | undrain | remove <machine>
+                   mend nodes limit <machine> [--sessions N] [--memory 4G] [--disk 20G]
+                   mend nodes forget <machine> [--confirm CODE]
+
+            Lists the machines you can see: the organization's and your own, with whose each is,
+            when and from where the server last heard it, what it runs, and what it last said it
+            has free and when. approve opens the page where you pair a machine that shows the code,
+            signed in with your password (an access key cannot): it says what approving means,
+            and lets an owner make it the organization's; otherwise it runs your sessions alone. drain takes no new session there, and saves,
+            stops and moves each it runs at its next prompt. limit sets how many sessions it runs
+            and the free memory and disk a new one needs there. remove drains it, removes its
+            workspaces and then revokes its token, within an hour whatever is left. forget is for a
+            machine that will not come back: what only it held is lost.
+
+            """,
+        "session machines" => """
+            Usage: mend session machines <session> [--json]
+
+            Says which machines could take the session, and why each other cannot.
+
+            """,
         "login" => """
             Usage: mend login <server url> [--key-stdin | --browser]
 
@@ -701,7 +808,7 @@ pub fn help_for(topic: str) -> Option<str> {
 
 pub const SERVER_HELP: str = """
     Usage:
-      mend server start [--runtime docker|vm] [--image <image>] [--port <port>] [--replay-agents]
+      mend server start [--runtime docker|vm] [--image <image>] [--port <port>] [--replay-agents] [--boot]
       mend server status
       mend server stop
       mend server logs [server|node|postgres] [-f]
@@ -720,6 +827,9 @@ pub const SERVER_HELP: str = """
               --replay-agents  runs replay agents in place of Codex and Claude Code: scripts
                             that play a conversation, with no login and no provider. They are not
                             real agents; they are for building a client against Mend.
+              --boot        as a systemd service of your own (mend-server.service), without root,
+                            that starts again after a reboot: at boot if your user lingers
+                            (loginctl enable-linger), else at your first login
     status  shows each part, whether it answers, its version, and where logs and data are.
     stop    stops the node, the server and Postgres. Workspaces and data stay, and agents that
             are working keep working: the next start picks them up.

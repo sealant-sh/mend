@@ -57,6 +57,10 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         | .Audit | .Departed | .ShareProject | .TakeOver | .ListKeys | .CreateKey | .RevokeKey
         | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm
         | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorPeople | .OperatorReset | .OperatorDisable => people_access(r),
+        .ListMachines => .Asks { action: .ListMachines, subject: .Caller },
+        .ChangeMachine => .Asks { action: .ManageMachine, subject: .Path },
+        .EvictMachine => .Asks { action: .EvictMachine, subject: .Path },
+        .SessionMachines => .Asks { action: .ReadSession, subject: .Path },
     }
 }
 
