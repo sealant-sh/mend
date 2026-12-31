@@ -706,6 +706,9 @@ priv fn stand_down(mut s: Slot, up: std.sync.Channel<Up>) needs { std.Log, runti
 /// it, or, for a session that never saved anything, gets its code brought in.
 priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
     let ended: u64 = 0
+    // Whether anything of this workspace was here before this start: one that was is never made
+    // again by it, whatever its record says, since it may hold work not saved yet.
+    let before = here_before(cfg, workspace)
     loop {
         let got = try prepare_once(cfg, session, workspace, w.clone())
         match move got {
@@ -722,7 +725,11 @@ priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want) -> (Work
                 // A workspace that ended while it started, before the session's code or saves were
                 // in it, holds nothing of the session's: a new one is made, and the turn goes on,
                 // rather than failing for the person.
-                if !ended_in_start(cfg, workspace) { fail b }
+                let record = record_now(cfg, workspace)
+                if record is .Unreadable {
+                    fail broke("${b.why}; its record cannot be read, so it is left as it is: ${workspace_dir(cfg.ctx.root, workspace)}/workspace.json")
+                }
+                if !may_make_again(record, before, running(workspace)) { fail b }
                 let how = (try runtime.Runtime.ended(workspace)).ok() ?? ""
                 // One that ends each time says how the last one ended, not that it is not running.
                 if ended >= STARTED_AGAIN {
@@ -741,15 +748,72 @@ priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want) -> (Work
 /// How many times a workspace that ended while it started is started again.
 pub const STARTED_AGAIN: u64 = 2
 
-/// Whether workspace `workspace` ended while it started: none of the session's code or saves is in
-/// it yet (its record has no base), and its runtime says it is not running.
-priv fn ended_in_start(cfg: Serve, workspace: str) -> bool needs { runtime.Runtime, std.sys.Fs } {
-    let rec: Option<WorkspaceRecord> = (try load_workspace(workspace_dir(cfg.ctx.root, workspace))).ok() ?? .None
-    if rec is .Some(r) && !r.base.is_empty() { return false }
+/// A workspace's record as one start finds it.
+@derive(Eq, Show)
+pub enum RecordNow {
+    /// No file at all.
+    Missing
+    /// A file that cannot be read or is not a record: damaged, a full disk, a permission.
+    Unreadable
+    /// Read: whether the session's code or saves are in it (its base).
+    Read { based: bool }
+}
+
+/// What a workspace that is not running answers `Runtime.inspect`.
+@derive(Eq, Show)
+pub enum Running {
+    Yes
+    No
+    /// The runtime could not say.
+    Unknown
+}
+
+/// Whether a start that failed may remove its workspace whole and make a new one: only one this
+/// very start made (`before` false), that is not running, whose record was read with no base or
+/// is not there. A workspace that was here before, may still run, or whose record cannot be read
+/// may hold work not saved: it is left as it is, and the turn fails.
+pub fn may_make_again(record: RecordNow, before: bool, run: Running) -> bool {
+    if before || !(run is .No) { return false }
+    match record {
+        .Missing => true,
+        .Read { based } => !based,
+        .Unreadable => false,
+    }
+}
+
+/// Whether anything of workspace `workspace` was here: its record's file, or the runtime's own.
+/// When either cannot be told, it was.
+priv fn here_before(cfg: Serve, workspace: str) -> bool needs { runtime.Runtime, std.sys.Fs } {
+    let file = std.path.join(workspace_dir(cfg.ctx.root, workspace), "workspace.json")
+    if std.sys.Fs.exists(file) ?? true { return true }
     match try runtime.Runtime.inspect(workspace) {
-        .Ok(.Some(ws)) => !(ws.state is .Running),
-        .Ok(.None) => true,
-        .Err(_) => false,
+        .Ok(.None) => false,
+        _ => true,
+    }
+}
+
+/// The record of workspace `workspace` now. A file that is there but does not read as a record,
+/// or cannot be told there or not, is unreadable, never missing.
+priv fn record_now(cfg: Serve, workspace: str) -> RecordNow needs { std.sys.Fs } {
+    let dir = workspace_dir(cfg.ctx.root, workspace)
+    let there = try std.sys.Fs.exists(std.path.join(dir, "workspace.json"))
+    match there {
+        .Ok(false) => return .Missing,
+        .Err(_) => return .Unreadable,
+        .Ok(true) => {},
+    }
+    match try load_workspace(dir) {
+        .Ok(.Some(r)) => .Read { based: !r.base.is_empty() },
+        _ => .Unreadable,
+    }
+}
+
+/// Whether workspace `workspace` runs, as its runtime says: one that is gone does not.
+priv fn running(workspace: str) -> Running needs { runtime.Runtime } {
+    match try runtime.Runtime.inspect(workspace) {
+        .Ok(.Some(ws)) => if ws.state is .Running { .Yes } else { .No },
+        .Ok(.None) => .No,
+        .Err(_) => .Unknown,
     }
 }
 

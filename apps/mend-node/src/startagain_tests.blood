@@ -1,0 +1,29 @@
+namespace node
+
+// Which failed starts may remove their workspace whole and make a new one (`may_make_again`):
+// only one this very start made, not running, whose record was read with no base or is not there.
+
+test "only a workspace this start made, not running, with no base or no record, is made again" {
+    // Made by this start, not running.
+    assert may_make_again(.Read { based: false }, false, .No)
+    assert may_make_again(.Missing, false, .No)
+    // The session's code or saves are in it: never.
+    assert !may_make_again(.Read { based: true }, false, .No)
+    // A record that cannot be read may be one with work in it: never.
+    assert !may_make_again(.Unreadable, false, .No)
+}
+
+test "a workspace that was here before this start is never made again, whatever its record says" {
+    for r in [RecordNow.Missing, RecordNow.Unreadable, RecordNow.Read { based: false }, RecordNow.Read { based: true }] {
+        for run in [Running.No, Running.Yes, Running.Unknown] {
+            assert !may_make_again(r, true, run)
+        }
+    }
+}
+
+test "one that may still run, or whose runtime cannot say, is never made again" {
+    for r in [RecordNow.Missing, RecordNow.Read { based: false }] {
+        assert !may_make_again(r, false, .Yes)
+        assert !may_make_again(r, false, .Unknown)
+    }
+}

@@ -7,6 +7,7 @@ node.a node's own fetch the store did not give is asked for again within the sam
 node.a prompt sent as its session gives its slot back is never lost, whatever the timing
 node.a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while
 node.a unit runs serve with each word quoted as systemd reads it
+node.a workspace that was here before this start is never made again, whatever its record says
 node.a workspace with no lease is left as it is, and a lease's writers each change their own part
 node.after a restart the proxy is left as it is until both the login and the Git logins came again, in either order
 node.an acknowledgement of a session's forgotten log counts nothing of its new one as delivered
@@ -21,6 +22,8 @@ node.contract: a turn is started, streamed and ended the same way by both agents
 node.contract: an answer that cannot be read, or the end of the output, is unknown and never a refusal
 node.every code the node's sources send is one of its words
 node.lingering is said as it is, and not knowing is not a no
+node.one that may still run, or whose runtime cannot say, is never made again
+node.only a workspace this start made, not running, with no base or no record, is made again
 node.records survive encoding, and a torn last record is left out
 node.request keys name the process that asked and the agent's own id, and nothing else
 node.the agents a session remembers survive a node restart, and records from before them still read

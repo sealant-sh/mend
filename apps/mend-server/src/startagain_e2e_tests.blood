@@ -93,3 +93,68 @@ test "a workspace that ends each time it starts fails the turn with how the last
         assert report(failures)
     }
 }
+
+@tag("db")
+@timeout(ms: 900_000)
+test "a stopped workspace with unsaved work whose record cannot be read is left as it is, and its work is still there" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "a stopped workspace with unsaved work whose record cannot be read is left as it is, and its work is still there"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], [])
+        let again: Option<Bg> = .None
+        let first_ended = false
+        let ran = try {
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let t1 = prompt(port, r.key, sid, "start", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
+            check(mut failures, o1 == "completed", "the first turn completed: $o1")
+            let ws = "s-${sid.replace("-", "")}"
+            // Work the guest has not saved yet, as the machine stops: the node, then its workspace.
+            let wrote: Option<std.sys.Output> = try std.sys.Process.run(node_tool(r, ["exec", ws.clone(), "--user", "agent", "--", "sh", "-c", "echo unsaved-work > /workspace/repo/unsaved.txt"]))
+            check(mut failures, wrote.is_some(), "the work was written in the workspace")
+            if node is .Ok(n) {
+                kill_bg(n)
+                first_ended = true
+            }
+            let stopped: Option<std.sys.Output> = try std.sys.Process.run(node_tool(r, ["stop", ws.clone()]))
+            check(mut failures, stopped.is_some(), "the workspace was stopped")
+            // Its record, damaged.
+            let record = sh_out("find '${rig_path(r, "state")}' -path '*/workspaces/$ws/workspace.json' | head -1")
+            check(mut failures, !record.is_empty(), "the workspace's record was found")
+            let kept = std.sys.Fs.read_text(record) ?? ""
+            std.sys.Fs.write(record, std.bytes.of_str("{ not a record"))?
+            again = .Some(bg_node_with(r, port, rig_path(r, "node2.log"), [], [])?)
+            let t2 = prompt(port, r.key, sid, "again", mut failures)?
+            let seen = read_until_settled(port, r.key, sid, t2, 300_000)?
+            let (text2, o2) = turn_text(seen.view_of(), t2)
+            let all = std.text.join(seen.map { e => e.data.clone() }, "\n")
+            check(mut failures, o2 != "completed", "the turn did not run on a workspace it cannot read: $o2")
+            check(mut failures, all.contains("its record cannot be read, so it is left as it is"), "the turn says its record cannot be read: $o2 $text2")
+            // The record put back, the work is still on the machine.
+            std.sys.Fs.write(record, std.bytes.of_str(kept))?
+            let read: Option<std.sys.Output> = try std.sys.Process.run(node_tool(r, ["exec", ws.clone(), "--user", "agent", "--", "cat", "/workspace/repo/unsaved.txt"]))
+            let out = match read { .Some(o) => o.stdout, .None => "<exec failed>" }
+            check(mut failures, out.contains("unsaved-work"), "the unsaved work is still in the workspace: $out")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if !first_ended && node is .Ok(n) { kill_bg(n) }
+        if again is .Some(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("the node started again said:\n${std.sys.Fs.read_text(rig_path(r, "node2.log")) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}
