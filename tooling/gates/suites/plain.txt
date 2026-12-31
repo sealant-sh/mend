@@ -382,6 +382,7 @@ mend.server.a path that is not UTF-8 is shown, its bytes kept in hex, never drop
 mend.server.a push goes only to an address the guard allows, pinned to it, with the login in git's environment alone
 mend.server.a push to a URL is refused in words by a git older than 2.37, which would look the name up again
 mend.server.a pusher goes on past each landing it does nothing with, and stops at the first it pushes
+mend.server.a request's status is counted by its class, and a tally keeps one row for each key
 mend.server.a route's code is its name in lower case, and every one is a word
 mend.server.a sequence or turn number past i64's maximum is refused, never wrapped
 mend.server.a server with no console says how to give it one, at 404
@@ -401,18 +402,22 @@ mend.server.an unborn HEAD commits the tree on nothing
 mend.server.df's answer gives the bytes free, and anything else gives none
 mend.server.events render as SSE frames with the sequence number as their id
 mend.server.every code the server's sources send is one of its words
+mend.server.every kind of slot the hub counts has its bound, in the same order, and nothing else
 mend.server.every route asks what the walk's own table says it asks
 mend.server.every route the front serves has an id of its own: the API's, the node's, the captures' and the machines'
 mend.server.git cut short at the bound is a cut list; output git does not write is refused
 mend.server.git's list of a real change past a small bound comes back as 413, not as no files
 mend.server.health says the server's version and the node that is connected
 mend.server.one person has at most DIFF_EACH diffs made at once, and everyone together DIFF_SLOTS
+mend.server.readyz is ready only when the database answers and the lease is held
+mend.server.seconds are written with the digits they hold
 mend.server.the agent's own commit is pushed as it is when it holds the whole change
 mend.server.the command line is read strictly
 mend.server.the commits a bundle lacks are read from what git says of it
 mend.server.the first line of a file, trimmed, is what a file flag gives
 mend.server.the hub holds at most MAX_STREAMS streams and keeps idle ones alive
 mend.server.the listen address is an IPv4 literal and a port, and nothing else
+mend.server.the metrics page counts by route code, status class and outcome, never an id, and says the lease, the work at risk and how long requests took
 mend.server.what git and the forge said of a failed push keeps no part of the login, and a refusal the forge explains has its own words
 mend.server.what the agent left uncommitted is committed on its commits
 mend.short ids are eight characters unless another id shares them

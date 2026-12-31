@@ -20,6 +20,10 @@ pub struct Scrape {
     pub pool_max: u64 = 0
     pub streams: u64 = 0
     pub nodes: u64 = 0
+    /// Each kind of slot: how many are held now, and how many there are.
+    pub slots: Vec<(str, u64, u64)> = []
+    /// The API's workers.
+    pub workers: u64 = 0
     /// The system clock now, in milliseconds.
     pub now_ms: u64 = 0
 }
@@ -67,6 +71,28 @@ pub fn metrics_page(s: Scrape) -> str fails { metrics.Error } {
         gauge(r, "lease_held", "1 when this server holds the engine lease and has recovered its turns.", if s.tallies.lease { 1 } else { 0 })?
         gauge(r, "event_streams", "Event streams open.", s.streams.to_i64())?
         gauge(r, "api_workers_busy", "API requests a worker is answering now.", s.tallies.busy)?
+        gauge(r, "api_workers_max", "The API's workers: busy at this many, a request waits.", s.workers.to_i64())?
+        let held = r.gauge_vec("slots_held", "Slots of slow work held now, by kind.", ["kind"])?
+        let made = try r.gauge_vec("slots_max", "Slots of slow work there are, by kind: held at this many, more of it waits or is refused.", ["kind"])
+        let most = match move made {
+            .Ok(g) => g,
+            .Err(e) => {
+                held.close()
+                fail e
+            },
+        }
+        for (kind, n, max) in s.slots {
+            let a = try held.set([kind.clone()], n.to_i64())
+            let b = try most.set([kind.clone()], max.to_i64())
+            let failed: Option<metrics.Error> = match a { .Err(e) => .Some(e), .Ok(_) => match b { .Err(e) => .Some(e), .Ok(_) => .None } }
+            if failed is .Some(e) {
+                held.close()
+                most.close()
+                fail e
+            }
+        }
+        held.close()
+        most.close()
         gauge(r, "nodes_connected", "Machines whose channel is open and said hello.", s.nodes.to_i64())?
         let ago: i64 = if s.tallies.retention_ms == 0 || s.now_ms < s.tallies.retention_ms { -1 } else { ((s.now_ms - s.tallies.retention_ms) / 1_000).to_i64() }
         gauge(r, "retention_last_look_seconds", "Seconds since retention last looked; -1 before it has.", ago)?
@@ -152,7 +178,7 @@ pub layer mend.server.Scraped(pool: sql.pg.Pool): http.Exchange needs { std.Log,
             return .Reply(text_reply(503, "the database does not answer\n"))
         }
         let ps = sql.pg.Pool.stats(pool)
-        let page = try metrics_page(Scrape { tallies: t, facts: f, pool_in_use: ps.in_use, pool_idle: ps.idle, pool_max: ps.max_size, streams: Hub.stream_count(), nodes: Hub.links().len(), now_ms: now_ms() })
+        let page = try metrics_page(Scrape { tallies: t, facts: f, pool_in_use: ps.in_use, pool_idle: ps.idle, pool_max: ps.max_size, streams: Hub.stream_count(), nodes: Hub.links().len(), slots: slot_rows(Hub.slots_held()), workers: API_WORKERS, now_ms: now_ms() })
         match page {
             .Ok(text) => .Reply(http.Response { status: 200, content_type: metrics.CONTENT_TYPE_PROMETHEUS, headers: "", body: .Text(text) }),
             .Err(e) => {
@@ -194,4 +220,34 @@ pub fn run_scraper(pool: sql.pg.Pool, main: http.ServerHandle, port: i64) needs 
         std.tasks.Task.join_ok(move watcher)
     }
     own.release()
+}
+
+/// Each kind of slot of slow work and how many there are, in the order `Hub.slots_held` says how
+/// many each holds. A new kind is one row here and one there (a test holds them to the same kinds).
+pub fn slot_bounds() -> Vec<(str, u64)> {
+    [
+        ("verify_bulk", BULK_SLOTS),
+        ("verify_small", SMALL_SLOTS),
+        ("derive", CHECKPOINT_WORKERS),
+        ("diff", DIFF_SLOTS),
+        ("hash", HASH_SLOTS),
+        ("forge", FORGE_SLOTS),
+        ("push", PUSHERS),
+    ]
+}
+
+/// The rows of `slots_held` and `slots_max`: each kind `held` names, with its bound, 0 for a kind
+/// `slot_bounds` does not know.
+pub fn slot_rows(held: Vec<(str, u64)>) -> Vec<(str, u64, u64)> {
+    let bounds = slot_bounds()
+    let out: Vec<(str, u64, u64)> = []
+    for (kind, n) in held {
+        let max = loop (i: u64 = 0) {
+            if i >= bounds.len() { break 0 }
+            if bounds[i].0 == kind { break bounds[i].1 }
+            continue(i + 1)
+        }
+        out.push((kind.clone(), n, max))
+    }
+    out
 }

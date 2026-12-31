@@ -202,6 +202,8 @@ pub shareable service Hub {
     fn set_lease(held: bool)
     /// A worker began (`1`) or finished (`-1`) answering an API request.
     fn note_busy(delta: i64)
+    /// How many of each kind of slot are held now, by the kind `slot_bounds()` names it.
+    fn slots_held() -> Vec<(str, u64)>
     /// What the server counted so far.
     fn tallies() -> Tallies
     /// Rings the engine's doorbell.
@@ -496,6 +498,22 @@ pub layer mend.server.Hub.Memory: Hub {
     fn set_lease(held: bool) { std.sync.Shared.with_mutex(st, { mut s => s.tallies.lease = held }) }
 
     fn note_busy(delta: i64) { std.sync.Shared.with_mutex(st, { mut s => s.tallies.busy = std.num.max(0, s.tallies.busy + delta) }) }
+
+    fn slots_held() -> Vec<(str, u64)> {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let bulk: u64 = 0
+            for (_, b) in s.checking { if b { bulk += 1 } }
+            [
+                ("verify_bulk", bulk),
+                ("verify_small", s.checking.len() - bulk),
+                ("derive", s.deriving.len()),
+                ("diff", s.diffing.len()),
+                ("hash", s.hashes),
+                ("forge", s.forging.len()),
+                ("push", s.pushing.len()),
+            ]
+        })
+    }
 
     fn tallies() -> Tallies { std.sync.Shared.with_mutex(st, { mut s => s.tallies.clone() }) }
 

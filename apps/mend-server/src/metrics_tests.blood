@@ -12,7 +12,7 @@ test "the metrics page counts by route code, status class and outcome, never an 
         busy: 3,
     }
     let f = store.MetricFacts { queued: 2, oldest_queued_s: 41, not_saved: 1, oldest_not_saved_s: 600 }
-    let page = metrics_page(Scrape { tallies: t, facts: f, pool_in_use: 2, pool_idle: 3, pool_max: 16, streams: 4, nodes: 1, now_ms: 1_090_000 })?
+    let page = metrics_page(Scrape { tallies: t, facts: f, pool_in_use: 2, pool_idle: 3, pool_max: 16, streams: 4, nodes: 1, slots: slot_rows([("diff", 2), ("hash", 0)]), workers: 18, now_ms: 1_090_000 })?
     let missing: Vec<str> = []
     for want in [
         "mend_server_requests_total{route=\"send_prompt\",status=\"2xx\"} 2",
@@ -30,6 +30,11 @@ test "the metrics page counts by route code, status class and outcome, never an 
         "mend_server_lease_held 1",
         "mend_server_event_streams 4",
         "mend_server_api_workers_busy 3",
+        "mend_server_api_workers_max 18",
+        "mend_server_slots_held{kind=\"diff\"} 2",
+        "mend_server_slots_max{kind=\"diff\"} ${DIFF_SLOTS}",
+        "mend_server_slots_held{kind=\"hash\"} 0",
+        "mend_server_slots_max{kind=\"hash\"} ${HASH_SLOTS}",
         "mend_server_nodes_connected 1",
         "mend_server_retention_last_look_seconds 90",
         "mend_server_retention_dropped_total 7",
@@ -69,4 +74,22 @@ test "readyz is ready only when the database answers and the lease is held" {
     assert not_ready(true, true) == ""
     assert not_ready(false, true) == "the database does not answer"
     assert not_ready(true, false) == "this server does not hold the engine lease"
+}
+
+test "every kind of slot the hub counts has its bound, in the same order, and nothing else" {
+    provide { Hub.Memory } {
+        let held = Hub.slots_held()
+        let bounds = slot_bounds()
+        assert held.len() == bounds.len()
+        for i in 0..held.len() {
+            assert held[i].0 == bounds[i].0
+            assert held[i].1 == 0 && bounds[i].1 > 0
+        }
+        // One held is counted as held, against its own bound.
+        assert Hub.diff_begin("a-made-up-person", DIFF_SLOTS, DIFF_EACH)
+        let rows = slot_rows(Hub.slots_held())
+        assert rows.any { r => r.0 == "diff" && r.1 == 1 && r.2 == DIFF_SLOTS }
+        // A kind with no bound reads 0 for it, never another's.
+        assert slot_rows([("made_up", 3)]) == [("made_up", 3, 0)]
+    }
 }
