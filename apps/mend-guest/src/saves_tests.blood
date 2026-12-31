@@ -444,17 +444,25 @@ test "a restore killed at every moment goes on when the guest starts again, and 
             let _ = Sys.sleep_ms((150 * k).to_i32())
             b.kill()
             c.close()
-            b.up(0)?
+            // Slowed too, so a restore that goes on is still going when a start is tried.
+            b.up(20)?
             // A restore cut short goes on by itself, and until it is done nothing may run.
+            let ended = false
             if saves(b)?.2 {
                 let st = call(b, .Start { start: guestproto.Start { name: "early", argv: ["true"], env: ["PATH=/usr/bin:/bin"], cwd: "/", user: .Current, io: .Pipes } }, 10_000)?
-                if st != (guestproto.Reply.Failed { error: .Restoring }) { refused_start = false }
+                if st != (guestproto.Reply.Failed { error: .Restoring }) {
+                    // It ended between the two calls: the start was then right to go. A start let
+                    // through while it still went on shows here as still restoring.
+                    if st is .Started { .. } && !saves(b)?.2 { ended = true } else { refused_start = false }
+                }
             }
             // Killed before it took the request, it has none: the host asks again, as a node
             // does until it hears the answer.
             let again = call(b, .Restore { heads: heads.clone(), keep: b.keep() }, 120_000)?
-            if again != (guestproto.Reply.Restored { heads: heads.clone() }) {
-                let _ = dbg("restore asked again: ${std.text.show(again)}")
+            // Once something ran, a restore is refused: the workspace is no longer only its saves.
+            let want: guestproto.Reply = if ended { .Failed { error: .TooLate } } else { .Restored { heads: heads.clone() } }
+            if again != want {
+                let _ = dbg("restore asked again (round $k, ended first: $ended): ${std.text.show(again)}")
                 all_exact = false
             }
             if !same_workspace(a, b) { all_exact = false }
