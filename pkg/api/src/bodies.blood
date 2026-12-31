@@ -696,6 +696,9 @@ pub struct PullRequest {
     @std.Json(omit_empty) pub head_sha: str = ""
     pub methods: Vec<str> = []
     @std.Json(omit_empty) pub merged_sha: str = ""
+    /// Why the last merge asked was not done ("" when none was refused): kept until another is
+    /// asked, or it is merged or closed; a read of GitHub never clears it.
+    @std.Json(omit_empty) pub merge_why: str = ""
 }
 
 /// What asking for a pull request would send from landing `landing` (`head`) into `base` ("" for

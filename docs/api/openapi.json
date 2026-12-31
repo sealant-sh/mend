@@ -11968,6 +11968,11 @@
           "merged_sha": {
             "type": "string",
             "default": ""
+          },
+          "merge_why": {
+            "type": "string",
+            "default": "",
+            "description": "Why the last merge asked was not done (\"\" when none was refused): kept until another is\nasked, or it is merged or closed; a read of GitHub never clears it."
           }
         },
         "required": [
@@ -12052,6 +12057,11 @@
                 "merged_sha": {
                   "type": "string",
                   "default": ""
+                },
+                "merge_why": {
+                  "type": "string",
+                  "default": "",
+                  "description": "Why the last merge asked was not done (\"\" when none was refused): kept until another is\nasked, or it is merged or closed; a read of GitHub never clears it."
                 }
               },
               "required": [

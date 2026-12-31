@@ -14,6 +14,9 @@ ALTER TABLE pull_requests ADD COLUMN merge_head text NOT NULL DEFAULT '' CHECK (
 ALTER TABLE pull_requests ADD COLUMN merge_by uuid REFERENCES people (id) ON DELETE SET NULL;
 ALTER TABLE pull_requests ADD COLUMN merge_asked_at timestamptz;
 ALTER TABLE pull_requests ADD COLUMN merged_sha text NOT NULL DEFAULT '' CHECK (length(merged_sha) <= 64);
+-- Why the last merge asked was not done, kept until another is asked: a read of GitHub that went
+-- well says nothing of it.
+ALTER TABLE pull_requests ADD COLUMN merge_why text NOT NULL DEFAULT '' CHECK (length(merge_why) <= 2000);
 ALTER TABLE pull_requests DROP CONSTRAINT pull_requests_state_check;
 ALTER TABLE pull_requests ADD CONSTRAINT pull_requests_state_check CHECK (state IN ('asked', 'open', 'merging', 'merged', 'closed', 'refused', 'failed'));
 -- One being merged is still the one there.

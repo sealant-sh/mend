@@ -190,7 +190,12 @@ columns, and `merging`, which is live as asked and open are).
     again".
 
   Each is read again at the next look, for a merge whose answer was lost may have happened.
-- **The console** (4.2a's PR 7) shows the preview, offers only `methods`, and sends `head_sha`.
+- **Why a merge was not done** is the view's `merge_why`, apart from `why` (a read's trouble,
+  which a read that goes well clears): written by every way back from `merging` to `open` (405,
+  a moved head or base, a give-up), kept through every refresh, and cleared only by a new ask to
+  merge, or by its being merged or closed.
+- **The console** (4.2a's PR 7) shows the preview, offers only `methods`, sends `head_sha`, and
+  shows `merge_why` beside the state.
 
 ### Answers the stand-in gives, and where they come from
 

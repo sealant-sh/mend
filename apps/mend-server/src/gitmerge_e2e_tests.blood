@@ -146,8 +146,12 @@ test "a pull request is merged by the session's owner alone, with the words show
             let _ = sh_run("printf '%s' 'Required status check \"ci\" is expected.' > '${f.dir}/merge-blocked'")?
             let held = merge_now(port, r.key, sid, o.id, "squash", o.head_sha, "merge-op-held")?
             check(mut failures, held.status == 202 && held.body.contains("\"merging\""), "the merge is asked: ${held.status} ${held.body}")
-            let back = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "open" && !p.why.is_empty() })
-            check(mut failures, back is .Some(p) && p.why.contains("GitHub won't merge it yet: Required status check \"ci\" is expected."), "GitHub's 405 is said in its words: ${std.text.show(back)}")
+            let back = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "open" && !p.merge_why.is_empty() })
+            check(mut failures, back is .Some(p) && p.merge_why.contains("GitHub won't merge it yet: Required status check \"ci\" is expected."), "GitHub's 405 is said in its words: ${std.text.show(back)}")
+            // A refresh of it from GitHub, which went well, keeps those words.
+            let read_at = match back { .Some(p) => p.read_at.clone(), .None => "" }
+            let refreshed = pull_until(port, r.key, sid, o.id, 60_000, { p => p.read_at != read_at })
+            check(mut failures, refreshed is .Some(p) && p.read_at != read_at && p.merge_why.contains("GitHub won't merge it yet"), "after a refresh the words stay: ${std.text.show(refreshed)}")
             let _ = sh_run("rm -f -- '${f.dir}/merge-blocked'")?
             // Asked while GitHub is away, it waits; read again past its ten minutes (as after a
             // server stopped for hours), GitHub would merge it, and is not asked to.
@@ -160,8 +164,8 @@ test "a pull request is merged by the session's owner alone, with the words show
             let _ = sh_run("rm -f -- '${f.dir}/pull-read-down'")?
             let aged = db_text(r, "UPDATE pull_requests SET merge_asked_at = now() - interval '11 minutes', not_before = NULL WHERE id = '${o.id}'::uuid AND state = 'merging' RETURNING id::text")
             check(mut failures, aged == o.id, "its asking is eleven minutes ago: $aged")
-            let late = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "open" && p.why.contains("ten minutes") })
-            check(mut failures, late is .Some(p) && p.why == MERGE_LATE_WORDS, "past its ten minutes it ends open, in words: ${std.text.show(late)}")
+            let late = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "open" && p.merge_why.contains("ten minutes") })
+            check(mut failures, late is .Some(p) && p.merge_why == MERGE_LATE_WORDS, "past its ten minutes it ends open, in words: ${std.text.show(late)}")
             check(mut failures, forge_lines(f, "PUT /api/v3/repos/private/app/pulls/").len() == puts0 && !gh_pulls(f).contains("\"merge_commit_sha\": \""), "and GitHub was not asked to merge it")
             // Someone pushes on GitHub after the person looked: not merged, and they look again.
             let moved_to = forge_moves(f, "mend/fix")
@@ -169,7 +173,7 @@ test "a pull request is merged by the session's owner alone, with the words show
             let racing = merge_now(port, r.key, sid, o.id, "squash", o.head_sha, "merge-op-race")?
             check(mut failures, racing.status == 202 || (racing.status == 409 && racing.body.contains("\"moved\"")), "asked with the head seen before: ${racing.status} ${racing.body}")
             let raced = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "open" && p.head_sha == moved_to })
-            check(mut failures, raced is .Some(p) && p.head_sha == moved_to && (racing.status == 409 || p.why.contains("the branch moved since you looked")), "the moved head is not merged, and is read: ${std.text.show(raced)}")
+            check(mut failures, raced is .Some(p) && p.head_sha == moved_to && (racing.status == 409 || p.merge_why.contains("the branch moved since you looked")), "the moved head is not merged, and is read: ${std.text.show(raced)}")
             check(mut failures, !gh_pulls(f).contains("\"merge_commit_sha\": \""), "GitHub merged nothing yet: ${gh_pulls(f)}")
             // Looked again: merged by squash, as asked.
             let done_ask = merge_now(port, r.key, sid, o.id, "squash", moved_to, "merge-op-done")?

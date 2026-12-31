@@ -156,9 +156,17 @@ test "a merge is asked by the session's owner alone, of the head they saw, once,
                 let .Asked(m) = p_ask_merge(ada, sid, p.id, "squash", "h".repeat(40))? else { fail sql.Error.Decode }
                 assert m.state == "merging" && m.merge_method == "squash" && m.merge_head == "h".repeat(40) && m.merge_by == ada
                 assert p_ask_merge(ada, sid, p.id, "squash", "h".repeat(40))? is .There(_)
+                // Not merged, back to open: its words outlast a read of GitHub that went well, until
+                // another merge is asked.
+                assert merge_gave_up(p.id, "not merged: ask again")?
+                pull_read(p.id, "")?
+                let after = pull_of(sid, p.id)? ?? fail sql.Error.NotFound
+                assert after.state == "open" && after.why == "" && after.merge_why == "not merged: ask again"
+                let .Asked(_) = p_ask_merge(ada, sid, p.id, "squash", "h".repeat(40))? else { fail sql.Error.Decode }
+                assert (pull_of(sid, p.id)? ?? fail sql.Error.NotFound).merge_why == ""
                 assert due_pulls(60)?.any({ x => x.id == p.id })
                 assert m.merge_secs >= 0 && m.merge_secs < 60
-                assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'pull_request.changed' AND data->>'state' = 'merging'".scalar<i64>()? == 1
+                assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'pull_request.changed' AND data->>'state' = 'merging'".scalar<i64>()? == 2
                 // Told to wait (a rate limit, GitHub away): not tried before its time, saying why;
                 // and the limit is the merger's login's.
                 pull_waits(p.id, "GitHub is limiting your requests: tried again in 2 minutes", 120, true)?
@@ -169,11 +177,12 @@ test "a merge is asked by the session's owner alone, of the head they saw, once,
                 // Being merged is the one there for a new ask of that branch.
                 assert p_ask_pull(ada, sid, l.id, "mend/x", "main")? is .There(_)
                 // Merged on GitHub: its commit kept, then its step, once.
+                let _ = sql"UPDATE pull_requests SET merge_why = 'left from before' WHERE id = ${p.id}::uuid".exec()?
                 pull_merged_as(p.id, "d".repeat(40))?
                 assert pull_step(p.id, "merging", "merged", 7, "https://github.com/octo-org/app/pull/7", "main", "", "merged on GitHub")?
                 assert !pull_step(p.id, "merging", "merged", 7, "https://github.com/octo-org/app/pull/7", "main", "", "merged on GitHub")?
                 let done = pull_of(sid, p.id)? ?? fail sql.Error.NotFound
-                assert done.state == "merged" && done.merged_sha == "d".repeat(40)
+                assert done.state == "merged" && done.merged_sha == "d".repeat(40) && done.merge_why == ""
                 assert p_ask_merge(ada, sid, p.id, "squash", "h".repeat(40))? is .NotOpen(_)
             }
         }

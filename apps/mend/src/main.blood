@@ -800,7 +800,8 @@ priv fn merge_pr(mut io: Io, at: Endpoint, wanted: str, method: str, pull: str, 
         let now = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session.id), "", 200)?
         let .Some(x) = now.pull_requests.find { y => y.id == asked.id } else { fail Trouble.Status { status: 404, code: "not_found", message: "the pull request is no longer there" } }
         if x.state != "merging" {
-            if json { out_text("${std.json.encode(x)}\n") } else { say(clean_text(if x.why.is_empty() { x.words } else { "${x.words} · ${x.why}" })) }
+            let why = if !x.merge_why.is_empty() { "not merged: ${x.merge_why}" } else { x.why.clone() }
+            if json { out_text("${std.json.encode(x)}\n") } else { say(clean_text(if why.is_empty() { x.words } else { "${x.words} · $why" })) }
             return if x.state == "merged" { 0 } else { 1 }
         }
         if now_ms() >= deadline {

@@ -34,6 +34,8 @@ pub struct PullRow {
     pub merge_head: str
     pub merge_by: str
     pub merged_sha: str
+    /// Why the last merge asked was not done: kept until another is asked.
+    pub merge_why: str
     /// How long ago its merge was asked, in seconds: 0 when none is.
     pub merge_secs: i64
 }
@@ -41,7 +43,7 @@ pub struct PullRow {
 priv fn pull_select() -> str {
     let asked = iso("p.asked_at")
     let read = iso("p.read_at")
-    "SELECT p.id::text AS id, p.session_id::text AS session_id, coalesce(p.landing_id::text, '') AS landing_id, p.repository, p.head, p.base, p.title, p.body, coalesce(p.by_id::text, '') AS by_id, p.number, p.url, p.state, p.why, $asked AS asked_at, coalesce($read, '') AS read_at, extract(epoch FROM now() - p.asked_at)::bigint AS asked_secs, p.head_sha, p.methods, p.merge_method, p.merge_head, coalesce(p.merge_by::text, '') AS merge_by, p.merged_sha, coalesce(extract(epoch FROM now() - p.merge_asked_at)::bigint, 0) AS merge_secs FROM pull_requests p"
+    "SELECT p.id::text AS id, p.session_id::text AS session_id, coalesce(p.landing_id::text, '') AS landing_id, p.repository, p.head, p.base, p.title, p.body, coalesce(p.by_id::text, '') AS by_id, p.number, p.url, p.state, p.why, $asked AS asked_at, coalesce($read, '') AS read_at, extract(epoch FROM now() - p.asked_at)::bigint AS asked_secs, p.head_sha, p.methods, p.merge_method, p.merge_head, coalesce(p.merge_by::text, '') AS merge_by, p.merged_sha, p.merge_why, coalesce(extract(epoch FROM now() - p.merge_asked_at)::bigint, 0) AS merge_secs FROM pull_requests p"
 }
 
 /// What asking for a pull request came to.
@@ -120,7 +122,7 @@ pub fn pull_step(id: str, from: str, to: str, number: i64, url: str, base: str, 
             },
             .None => (to.clone(), number, url.clone(), w.clone(), reason.clone()),
         }
-        let _ = tx.exec(sql"UPDATE pull_requests SET state = $to2, number = $n2, url = $url2, base = $base, why = $w2, read_at = now(), not_before = NULL, updated_at = now() WHERE id = $id::uuid")?
+        let _ = tx.exec(sql"UPDATE pull_requests SET state = $to2, number = $n2, url = $url2, base = $base, why = $w2, merge_why = CASE WHEN $from = 'merging' AND $to2 = 'open' THEN $w2 WHEN $to2 IN ('merged', 'closed') THEN '' ELSE merge_why END, read_at = now(), not_before = NULL, updated_at = now() WHERE id = $id::uuid")?
         if to2 != from {
             let _ = append_event(tx, sid, "", "pull_request.changed", sql"jsonb_build_object('pull_request', $id::text, 'state', $to2::text, 'head', $head::text, 'base', $base::text, 'number', $n2::bigint, 'url', $url2::text, 'reason', $r2::text)")?
         }
@@ -173,7 +175,7 @@ pub fn ask_merge(g: access.Grant, pull: str, method: str, head: str, op: Option<
         if row.state != "open" { return .NotOpen(row) }
         if !row.head_sha.is_empty() && row.head_sha != head { return .Moved(row) }
         if !claim_op(tx, by, op, sid)? { return .Gone }
-        let _ = tx.exec(sql"UPDATE pull_requests SET state = 'merging', merge_method = $method, merge_head = $head, merge_by = $by::uuid, merge_asked_at = now(), merged_sha = '', why = '', not_before = NULL, updated_at = now() WHERE id = $pull::uuid")?
+        let _ = tx.exec(sql"UPDATE pull_requests SET state = 'merging', merge_method = $method, merge_head = $head, merge_by = $by::uuid, merge_asked_at = now(), merged_sha = '', merge_why = '', why = '', not_before = NULL, updated_at = now() WHERE id = $pull::uuid")?
         let n = row.number
         let _ = append_event(tx, sid, "", "pull_request.changed", sql"jsonb_build_object('pull_request', $pull::text, 'state', 'merging', 'head', ${row.head}::text, 'base', ${row.base}::text, 'number', $n::bigint, 'url', ${row.url}::text, 'reason', 'asked to merge')")?
         keep_op(tx, by, op, sid, sql"jsonb_build_object('pull', $pull::text)")?
@@ -221,7 +223,7 @@ pub fn merge_gave_up(id: str, why: str) -> bool needs { sql.Db } fails { sql.Err
         let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
         let ps = pull_select()
         let .Some(row) = tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.id = $id::uuid AND p.state = 'merging' FOR UPDATE")? else { return false }
-        let _ = tx.exec(sql"UPDATE pull_requests SET state = 'open', why = $why, read_at = NULL, looked_at = now(), updated_at = now() WHERE id = $id::uuid")?
+        let _ = tx.exec(sql"UPDATE pull_requests SET state = 'open', why = $why, merge_why = $why, read_at = NULL, looked_at = now(), updated_at = now() WHERE id = $id::uuid")?
         let n = row.number
         let _ = append_event(tx, sid, "", "pull_request.changed", sql"jsonb_build_object('pull_request', $id::text, 'state', 'open', 'head', ${row.head}::text, 'base', ${row.base}::text, 'number', $n::bigint, 'url', ${row.url}::text, 'reason', $why::text)")?
         true

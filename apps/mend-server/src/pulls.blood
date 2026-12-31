@@ -59,7 +59,7 @@ pub fn pull_words(p: store.PullRow) -> str {
 pub fn pull_view(p: store.PullRow) -> api.PullRequest {
     api.PullRequest {
         id: p.id.clone(), landing: p.landing_id.clone(), repository: p.repository.clone(), head: p.head.clone(), base: p.base.clone(),
-        title: p.title.clone(), body: p.body.clone(), state: p.state.clone(), words: pull_words(p), why: p.why.clone(),
+        title: p.title.clone(), body: p.body.clone(), state: p.state.clone(), words: pull_words(p), why: p.why.clone(), merge_why: p.merge_why.clone(),
         number: if p.number > 0 { p.number.to_u64() } else { 0 }, url: p.url.clone(), asked_at: p.asked_at.clone(), read_at: p.read_at.clone(),
         head_sha: p.head_sha.clone(), methods: methods_of_row(p.methods), merged_sha: p.merged_sha.clone(),
     }
