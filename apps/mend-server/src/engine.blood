@@ -349,17 +349,19 @@ priv fn no_login_words(agent: str) -> str {
 /// channel was not given that version. Returns whether the session has a login it can run on, and
 /// the words it waits with when not. A session runs only on its owner's own login, and only the
 /// node it runs on is given it.
-priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: str) -> (bool, str) needs { std.Log, sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
+/// Whether session `session_id` may run on channel `i` now, with the words its person sees when
+/// not, and why as a code (`login_reasons`), decided where the words are made.
+priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: str) -> (bool, str, str) needs { std.Log, sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
     // Replay agents reach no provider: an empty login, and nothing of anyone's.
     if e.replay {
         if e.links[i].logins.lookup(session_id) != .Some("replay") {
             tell(mut e, i, .Login { session: session_id.clone(), agent: agent.clone(), version: 0, files: [], env: [], args: [], brokered: [], refused: "" })
             e.links[i].logins.insert(session_id.clone(), "replay")
         }
-        return (true, "")
+        return (true, "", "")
     }
     let .Some(k) = e.login_key.clone() else {
-        return (false, "the prompt waits: this server keeps no logins; start it with --store-key-file")
+        return (false, "the prompt waits: this server keeps no logins; start it with --store-key-file", "no_logins_kept")
     }
     // A drained machine (drained by its person, being removed, or its owner left the
     // organization) is lent no login, and gives back what it holds: its sessions are saved and
@@ -367,7 +369,7 @@ priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: 
     let node = e.links[i].node.clone()
     if machine_drained(e, node) {
         withdraw_login(mut e, i, session_id, agent, "the machine it ran on is drained: the session goes on on another machine")?
-        return (false, "the prompt waits: the machine it ran on is drained, and it goes on on another")
+        return (false, "the prompt waits: the machine it ran on is drained, and it goes on on another", "node_drained")
     }
     // The owner's own login, while they are a member where the session is.
     let _ = owner
@@ -379,7 +381,7 @@ priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: 
             tell(mut e, i, .Login { session: session_id.clone(), agent: agent.clone(), version: store.next_login_version()?, files: [], env: [], args: [], brokered: [], refused: words.clone() })
             e.links[i].logins.insert(session_id.clone(), "none")
         }
-        return (false, words)
+        return (false, words, "no_login")
     }
     let key = "${r.version}/${r.state}"
     let placed = placement(k, r, session_id, wall_s(), wall_text())
@@ -392,7 +394,7 @@ priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: 
         tell(mut e, i, m)
         e.links[i].logins.insert(session_id.clone(), key)
     }
-    (usable, words)
+    (usable, words, if usable { "" } else { "login_refused" })
 }
 
 /// Whether machine `node` takes no new work: drained by its person, being removed, or its owner
@@ -823,11 +825,11 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         let node = placed(mut e, row.session_id, row.node, mut loads)?
         let .Some(i) = link_of(e, node) else { continue }
         // No turn is sent without its owner's own login: it waits, with words.
-        let (usable, words) = ensure_login(mut e, i, row.session_id, row.owner, row.agent)?
+        let (usable, words, reason) = ensure_login(mut e, i, row.session_id, row.owner, row.agent)?
         if !usable {
             if e.waiting_said.insert(row.session_id.clone()) {
                 if store.mark_waiting_why(row.session_id, words)? { Hub.changed(row.session_id) }
-                std.Log.log(.Info, "server.engine", "session ${row.session_id} waits: ${words}", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.REASON, "no_login")])
+                std.Log.log(.Info, "server.engine", "session ${row.session_id} waits: ${words}", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.REASON, reason)])
             }
             continue
         }

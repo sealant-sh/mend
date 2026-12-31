@@ -12,6 +12,7 @@ mend.server.a request sent again under its operation id is answered as the first
 mend.server.a second server on the same database refuses to start while the first holds the lease
 mend.server.a server started while a dead one's lease is still being freed waits for it
 mend.server.a server whose lease connection dies stops at once
+mend.server.a session that waits for its login says why as a code: no logins kept, a drained machine, no login
 mend.server.a stream that reconnects while events commit gets each one once, in order
 mend.server.another person's key gets 404 on every session route, the same as a missing session
 mend.server.health answers at once while API requests wait on a locked table

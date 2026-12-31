@@ -14,7 +14,6 @@ pub fn words() -> Vec<str> {
         "io.failed",
         "landing",
         "lease.lost",
-        "no_login",
         "no_machine",
         "node_drained",
         "node_silent",
@@ -81,3 +80,6 @@ pub fn route_codes() -> Vec<str> {
     for r in api.Route.all() { out.push(route_code(r.id())) }
     out
 }
+
+/// Why `ensure_login` lets a session wait, as the codes it returns.
+pub fn login_reasons() -> Vec<str> { ["no_logins_kept", "node_drained", "no_login", "login_refused"] }

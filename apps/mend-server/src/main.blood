@@ -265,6 +265,7 @@ pub fn main() -> u8 {
         }
         c.codes = words()
         c.codes.append_move(route_codes())
+        c.codes.append_move(login_reasons())
         let q = telemetry.export.Queue.of(c)
         let code = provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()), telemetry.export.Export(q, c.min_level) } {
             // The worker sends what the queue holds; it never logs, so nothing it does comes back.

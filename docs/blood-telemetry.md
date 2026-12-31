@@ -262,7 +262,9 @@ Done in `blood-p4-telemetry-2`:
   when it issued a removal.
 - Why a session waits: each time the engine marks one waiting, a record says so, with its
   `session_id`, the words the person sees, and a `reason`: `node_silent`, `node_drained`,
-  `no_machine`, `no_login` or `removal_holds`.
+  `no_machine`, `removal_holds`, or what `ensure_login` says where it makes its words:
+  `no_logins_kept` (the server keeps none), `node_drained`, `no_login` (the person has none for the
+  agent) or `login_refused`.
 - Why a machine dropped off: `node … connected` and `node … disconnected: <why>`, each with its
   `node_id`.
 - `telemetry.export` in the server's `main`, off until `OTEL_EXPORTER_OTLP_ENDPOINT` or
