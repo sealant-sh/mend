@@ -1,4 +1,6 @@
 # The tests of pkg/runtime that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+runtime.a binding with no login goes only under Restricted, for the repositories no rule of the policy covers; one with a login always
+runtime.a rule with paths names the host without opening every repository: those it does not cover keep their binding
 runtime.the base image's Dockerfile is the one in images/base, byte for byte
 runtime.the base tag names its Dockerfile, and only such tags are a base this code names

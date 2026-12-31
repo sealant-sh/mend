@@ -5,8 +5,10 @@ egress.a ClientHello cut into small records reads the same, and every prefix wan
 egress.a ClientHello gives its server name, normalized
 egress.a PROXY v2 header round-trips for IPv4 and IPv6 and leaves the rest
 egress.a bad signature, version, command or family is refused
-egress.a binding needs the CA, a host name, one header line and canonical repository paths
+egress.a binding needs the CA, a host name, one header line or none, and canonical repository paths
 egress.a binding taken away closes what it opened, by revocation or by the next policy
+egress.a binding with no login is taken, has nothing to redact, and its fetches are its own
+egress.a binding with no login refuses a push to its own repositories alone, and leaves the rest of the host to the rules
 egress.a chunked body split at every byte relays the same
 egress.a fetch of a bound repository gets the login, and nothing else does
 egress.a head is found by a scan that resumes where it stopped
@@ -69,6 +71,7 @@ egress.the model catches a revision that goes back
 egress.the property catches a judge that does not normalize first
 egress.the written forms of an IPv4 address parse to an address
 egress.tombstones in the document win over its grants
+egress.two bindings share a host when no repository is in both, and a fetch takes the one that names it
 egress.two names, two name extensions, an address or a bad name is refused
 egress.under Restricted access the host is open for fetches alone, unless a rule opens it
 egress.websocket upgrades and keep-alive are read from the tokens

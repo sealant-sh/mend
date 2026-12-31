@@ -245,7 +245,8 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
             if !is_uuid(session) || git.len() > MAX_GIT_LENDS { return .Some("git") }
             for g in git {
                 if g.host.is_empty() || g.host.len() > 253 || g.port == 0 || g.port > 65_535 || g.repos.is_empty() || g.repos.len() > MAX_GIT_REPOS { return .Some("git") }
-                if g.authorization.is_empty() || g.authorization.len() > 8_192 { return .Some("git") }
+                // "" is a binding with no login: the project's repositories cloned with none.
+                if g.authorization.len() > 8_192 { return .Some("git") }
                 for r in g.repos { if !r.starts_with("/") || r.len() > 1_024 { return .Some("git") } }
             }
             .None

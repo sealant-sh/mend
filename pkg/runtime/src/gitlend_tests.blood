@@ -1,0 +1,55 @@
+namespace runtime
+
+// What of the Git bindings a proxy is given under a policy (`proxy_git`): one with no login only
+// for the repositories the policy would refuse without it (docs/blood-git-logins.md, 6c).
+
+priv fn lent(host: str, port: u64) -> GitLend { GitLend { host: host.clone(), port, repos: ["/acme/private.git"], authorization: "Basic bG9naW4=" } }
+priv fn none(host: str, port: u64) -> GitLend { GitLend { host: host.clone(), port, repos: ["/acme/public.git"], authorization: "" } }
+
+/// Each binding as `none|lent@host:port` with its repositories.
+priv fn kinds(gs: Vec<GitLend>) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in gs { out.push("${if g.authorization.is_empty() { "none" } else { "lent" }}@${g.host}:${g.port} ${std.text.join(g.repos, ",")}") }
+    out
+}
+
+priv const LENT: str = "lent@github.com:443 /acme/private.git"
+priv const NONE: str = "none@github.com:443 /acme/public.git"
+
+test "a binding with no login goes only under Restricted, for the repositories no rule of the policy covers; one with a login always" {
+    let both: Vec<GitLend> = [lent("github.com", 443), none("github.com", 443)]
+    // Standard: what a person does there now (their own token, a push) is never narrowed.
+    assert kinds(proxy_git(Access {}, both)) == [LENT]
+    // Restricted with nothing listed: the project's repositories are fetched with none.
+    assert kinds(proxy_git(Access { restricted: true }, both)) == [LENT, NONE]
+    // Restricted with the host listed by the owner, on that port: the host is open already.
+    let listed = Access { restricted: true, rules: [NetRule { host: "github.com", ports: [443] }] }
+    assert kinds(proxy_git(listed, both)) == [LENT]
+    // Listed on another port only: this port still needs the binding.
+    let other_port = Access { restricted: true, rules: [NetRule { host: "github.com", ports: [8443] }] }
+    assert kinds(proxy_git(other_port, both)) == [LENT, NONE]
+    // A rule whose paths hold the repository covers it.
+    let under = Access { restricted: true, rules: [NetRule { host: "github.com", ports: [443], paths: ["/acme/"] }] }
+    assert kinds(proxy_git(under, both)) == [LENT]
+    // A node's own hosts (`mend-node run --allow`), on 80 and 443, with or without a path.
+    assert kinds(proxy_git(Access { restricted: true, hosts: ["github.com"] }, both)) == [LENT]
+    assert kinds(proxy_git(Access { restricted: true, hosts: ["github.com/acme"] }, both)) == [LENT]
+    assert kinds(proxy_git(Access { restricted: true, hosts: ["github.com"] }, [none("github.com", 8443)])) == ["none@github.com:8443 /acme/public.git"]
+    assert kinds(proxy_git(Access { restricted: true, hosts: ["gitlab.com"] }, both)) == [LENT, NONE]
+    assert !access_covers(Access { restricted: true, hosts: ["github.com.evil"] }, "github.com", 443, "/acme/public.git")
+}
+
+test "a rule with paths names the host without opening every repository: those it does not cover keep their binding" {
+    let two: Vec<GitLend> = [GitLend { host: "github.com", port: 443, repos: ["/acme/docs.git", "/acme/app.git"], authorization: "" }]
+    // The owner lists one of the project's two repositories by path: the other is still fetched.
+    let docs = Access { restricted: true, rules: [NetRule { host: "github.com", ports: [443], paths: ["/acme/docs"] }] }
+    assert kinds(proxy_git(docs, two)) == ["none@github.com:443 /acme/app.git"]
+    // A node that allows a path of the host, the same.
+    assert kinds(proxy_git(Access { restricted: true, hosts: ["github.com/acme/docs"] }, two)) == ["none@github.com:443 /acme/app.git"]
+    // A path that holds only one of a fetch's two requests covers neither.
+    let refs_only = Access { restricted: true, rules: [NetRule { host: "github.com", ports: [443], paths: ["/acme/app.git/info/"] }] }
+    assert kinds(proxy_git(refs_only, two)) == ["none@github.com:443 /acme/docs.git,/acme/app.git"]
+    // Both covered: no binding at all.
+    let all = Access { restricted: true, rules: [NetRule { host: "github.com", ports: [443], paths: ["/acme/docs", "/acme/app"] }] }
+    assert proxy_git(all, two).is_empty()
+}

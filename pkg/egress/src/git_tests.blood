@@ -28,6 +28,65 @@ priv fn verdict(p: Policy, method: str, target: str) -> GitVerdict {
     p.git_request("github.test", 443, method, target)
 }
 
+/// A binding of `host` with id `id`, `repos` (JSON strings) and `auth` ("" for none).
+priv fn bind_as(id: str, host: str, repos: str, auth: str) -> str {
+    std.text.join([r#"{"id": ""#, id.clone(), r#"", "host": ""#, host.clone(), r#"", "repos": ["#, repos.clone(), r#"], "authorization": ""#, auth.clone(), r#""}"#], "")
+}
+
+test "a binding with no login is taken, has nothing to redact, and its fetches are its own" {
+    let p = Policy.from_json(git_doc("restricted", "", bind_as("none", "github.test", r#""/acme/pub.git""#, "")))?
+    assert p.git.len() == 1 && p.git[0].authorization.is_empty()
+    assert p.git[0].redactions().is_empty()
+    assert verdict(p, "GET", "/acme/pub.git/info/refs?service=git-upload-pack") == ADD
+    assert verdict(p, "POST", "/acme/pub.git/git-upload-pack") == ADD
+    // Under Restricted with no rule for the host, it opens those fetches and nothing more.
+    assert verdict(p, "GET", "/acme/other.git/info/refs?service=git-upload-pack") == GitVerdict.Refuse { code: .NotAFetch }
+    assert verdict(p, "GET", "/") == GitVerdict.Refuse { code: .NotAFetch }
+    assert verdict(p, "POST", "/acme/pub.git/git-receive-pack") == PUSH
+}
+
+test "a binding with no login refuses a push to its own repositories alone, and leaves the rest of the host to the rules" {
+    // The owner lists one repository by path; the project's other is fetched through a binding
+    // with no login.
+    let rule = r#", "allow": [{"host": "github.test", "ports": [443], "paths": ["/acme/docs"]}]"#
+    let p = Policy.from_json(git_doc("restricted", rule, bind_as("none", "github.test", r#""/acme/app.git""#, "")))?
+    // Both are fetched: the listed one by its rule, the other through the binding.
+    assert verdict(p, "GET", "/acme/docs.git/info/refs?service=git-upload-pack") == GitVerdict.Pass
+    assert p.request_allowed("github.test", 443, "GET", "/acme/docs.git/info/refs")
+    assert verdict(p, "POST", "/acme/app.git/git-upload-pack") == ADD
+    // A person's own push to the listed one goes as the rule says, as it would with no binding.
+    for target in ["/acme/docs.git/git-receive-pack", "/acme/docs.git/info/refs?service=git-receive-pack"] {
+        assert verdict(p, "POST", target) == GitVerdict.Pass
+        assert p.request_allowed("github.test", 443, "POST", "/acme/docs.git/git-receive-pack")
+    }
+    // A push to the binding's own repository is refused, however it is spelled or escaped.
+    for target in ["/acme/app.git/git-receive-pack", "/acme/app.git/info/refs?service=git-receive-pack", "/ACME/App.git/git-receive-pack", "/acme/app/git-receive-pack", "/acme/%61pp.git/git-receive-pack", "/acme/app.git%2fgit-receive-pack"] {
+        assert verdict(p, "POST", target) == PUSH
+    }
+    // A binding with a login still refuses every push to its host.
+    let lent = Policy.from_json(git_doc("restricted", rule, bind_as("lent", "github.test", r#""/acme/app.git""#, GIT_AUTH)))?
+    assert verdict(lent, "POST", "/acme/docs.git/git-receive-pack") == PUSH
+}
+
+test "two bindings share a host when no repository is in both, and a fetch takes the one that names it" {
+    let both = std.text.join([bind_as("lent", "github.test", r#""/acme/private.git""#, GIT_AUTH), ", ", bind_as("none", "github.test", r#""/acme/public.git""#, "")], "")
+    let p = Policy.from_json(git_doc("restricted", "", both))?
+    assert p.git.len() == 2
+    assert verdict(p, "POST", "/acme/private.git/git-upload-pack") == GitVerdict.Add { index: 0 }
+    assert verdict(p, "POST", "/acme/public.git/git-upload-pack") == GitVerdict.Add { index: 1 }
+    assert verdict(p, "POST", "/acme/third.git/git-upload-pack") == GitVerdict.Refuse { code: .NotAFetch }
+    assert p.secret_ids("github.test", 443) == ["lent", "none"]
+    // One repository in two, however it is spelled, would pick a login by its spelling: refused.
+    for other in [r#""/acme/private.git""#, r#""/ACME/Private.git""#, r#""/acme/private""#] {
+        let overlap = std.text.join([bind_as("lent", "github.test", r#""/acme/private.git""#, GIT_AUTH), ", ", bind_as("none", "github.test", other, "")], "")
+        assert git_refusal(git_doc("restricted", "", overlap)).contains("binds")
+    }
+    // Another port is another place.
+    let ported = std.text.join([bind_as("lent", "github.test", r#""/acme/private.git""#, GIT_AUTH), r#", {"id": "none", "host": "github.test", "port": 8443, "repos": ["/acme/private.git"], "authorization": ""}"#], "")
+    assert git_refusal(git_doc("restricted", "", ported)) == ""
+    assert git_repo_key("/Acme/App.GIT") == "/acme/app" && git_repo_key("/acme/app") == "/acme/app"
+}
+
 priv const ADD: GitVerdict = GitVerdict.Add { index: 0 }
 priv const PUSH: GitVerdict = GitVerdict.Refuse { code: .Push }
 
@@ -110,7 +169,7 @@ test "under Restricted access the host is open for fetches alone, unless a rule 
     assert ruled.git_request("github.test", 443, "POST", "/acme/app.git/git-receive-pack") == PUSH
 }
 
-test "a binding needs the CA, a host name, one header line and canonical repository paths" {
+test "a binding needs the CA, a host name, one header line or none, and canonical repository paths" {
     let good = binding("github.test", r#""/acme/app.git""#)
     assert git_refusal(std.text.join([r#"{"mode": "standard", "revision": 1, "git": ["#, good.clone(), "]}"], "")).contains("CA")
     assert git_refusal(git_doc("standard", "", good)) == ""
@@ -131,13 +190,15 @@ test "a binding needs the CA, a host name, one header line and canonical reposit
     assert git_refusal(git_doc("standard", "", binding("*.github.test", r#""/a""#))).contains("wildcard")
     let crlf = binding("github.test", r#""/a""#).replace(GIT_AUTH, "Basic x\\r\\nX-Injected: 1")
     assert git_refusal(git_doc("standard", "", crlf)).contains("one header line")
+    // No login at all is a binding of its own kind: fetches with none (6c).
     let empty = binding("github.test", r#""/a""#).replace(GIT_AUTH, "")
-    assert git_refusal(git_doc("standard", "", empty)).contains("one header line")
-    // Ids are unique across secrets and bindings, and one binding holds a host and port.
+    assert git_refusal(git_doc("standard", "", empty)) == ""
+    // Ids are unique across secrets and bindings, and a repository is in one binding of a host
+    // and port.
     let secret = r#", "secrets": [{"id": "git1", "placeholder": "mend_sec_abcdefgh", "value": "v", "headers": ["x-key"], "hosts": ["api.test"]}]"#
     assert git_refusal(git_doc("standard", secret, good)).contains("already a secret's id")
     let two = std.text.join([good.clone(), ", ", good.replace("git1", "git2")], "")
-    assert git_refusal(git_doc("standard", "", two)).contains("already binds")
+    assert git_refusal(git_doc("standard", "", two)).contains("binds /acme/app.git on github.test:443 already")
     let again = std.text.join([good.clone(), ", ", good.clone()], "")
     assert git_refusal(git_doc("standard", "", again)).contains("twice")
     let other_port = std.text.join([good.clone(), ", ", good.replace("git1", "git2").replace(r#""host""#, r#""port": 8443, "host""#)], "")

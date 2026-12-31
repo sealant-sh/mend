@@ -446,8 +446,6 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
         if w.open_network { fail runtime.Error.Failed { why: "the container has Docker's own network, not a proxy of Mend's, so a login cannot be kept out of it; remove the workspace so it is made again" } }
         let mine: Vec<egress.node.Secret> = []
         for s in secrets { mine.push(egress.node.Secret { placeholder: s.placeholder.clone(), value: s.value.clone(), headers: s.headers.clone(), hosts: s.hosts.clone(), ports: s.ports.clone() }) }
-        let gits: Vec<egress.node.Git> = []
-        for g in git { gits.push(egress.node.Git { host: g.host.clone(), port: g.port, repos: g.repos.clone(), authorization: g.authorization.clone() }) }
         // A proxy is started again only for a workspace that runs, by `tend`'s own check: one
         // started for a stopped or half-removed workspace would be one nothing stops.
         let running = w.state == runtime.State.Running
@@ -462,6 +460,9 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
         }
         let a = match net { .Some(n) => n, .None => held }
         a.given = next
+        // The Git bindings under this policy: one with no login only where the policy needs it.
+        let gits: Vec<egress.node.Git> = []
+        for g in runtime.proxy_git(a, git) { gits.push(egress.node.Git { host: g.host.clone(), port: g.port, repos: g.repos.clone(), authorization: g.authorization.clone() }) }
         // Kept before it is given, so the count never goes back after a crash.
         std.sys.Fs.write_atomic(network_path(config, id), std.bytes.of_str(std.json.encode(a)).view_of()) catch { _ => fail runtime.Error.Failed { why: "cannot write ${network_path(config, id)}" } }
         egress.node.broker_ensured(config.egress, place, egress_access(a, false, next), mine, gits, next, running) catch { e => fail egress_failed(e) }

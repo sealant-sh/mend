@@ -37,3 +37,32 @@ test "a policy's hosts are checked as the proxy checks them, and kept normalized
     // The Standard every project starts with is serial 1 to a node: given, never none.
     assert network_serial(0) == 1 && network_serial(4) == 5
 }
+
+test "a refused host is said in a person's words: what they typed, and never the proxy's own list" {
+    let .Err(wild) = hosts_of("restricted", [api.NetworkHost { host: "*.example.com" }]) else { assert false; return }
+    assert wild == "*.example.com is a wildcard: name each host instead"
+    for bad in ["host with space", "user@host", "a;b", "$(id)", "127.1"] {
+        let .Err(why) = hosts_of("restricted", [api.NetworkHost { host: bad.clone() }]) else { assert false; return }
+        assert !why.starts_with("allow") && why.contains(bad)
+    }
+    let .Err(port) = hosts_of("restricted", [api.NetworkHost { host: "pypi.org", ports: [0] }]) else { assert false; return }
+    assert !port.starts_with("allow") && port.contains("pypi.org") && port.contains("1-65535")
+    let .Err(path) = hosts_of("restricted", [api.NetworkHost { host: "pypi.org", paths: ["/a/../b"] }]) else { assert false; return }
+    assert !path.starts_with("allow") && path.contains("pypi.org")
+    assert host_refusal("Example.COM", "allow example.com: ports are 1-65535") == "Example.COM: ports are 1-65535"
+}
+
+test "the repositories cloned with no login are one binding for each host and port, each repository once" {
+    let now = GitNow {
+        lends: [], key: "",
+        anon: [
+            forge.RepoUrl { host: "github.com", path: "/acme/a.git" }, forge.RepoUrl { host: "github.com", path: "/Acme/A" },
+            forge.RepoUrl { host: "github.com", path: "/acme/b.git" }, forge.RepoUrl { host: "git.example", port: 8443, path: "/x/y.git" },
+        ],
+    }
+    let got = anon_lends(now)
+    assert got.len() == 2
+    assert got[0].host == "github.com" && got[0].port == 443 && got[0].repos == ["/acme/a.git", "/acme/b.git"] && got[0].authorization.is_empty()
+    assert got[1].host == "git.example" && got[1].port == 8443 && got[1].repos == ["/x/y.git"]
+    assert anon_lends(GitNow { lends: [], key: "" }).is_empty()
+}

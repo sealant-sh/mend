@@ -23,6 +23,17 @@ pub const NETWORK_REVISION_MAX: u64 = 9_223_372_036_854_775_806
 /// The most hosts a policy lists.
 pub const NETWORK_HOSTS_MAX: u64 = 256
 
+/// The proxy's refusal of `host` (`egress.allow_rules`) in a person's words: without the name of
+/// the proxy's own list (`allow: `, `allow <host>: `), and naming what they typed.
+pub fn host_refusal(host: str, message: str) -> str {
+    if host.contains("*") { return "$host is a wildcard: name each host instead" }
+    let words = message.clone()
+    for prefix in ["allow: ", "allow ${egress.ascii_lower(host)}: ", "allow $host: "] {
+        if words.starts_with(prefix) { words = words[prefix.len()..words.len()].clone() }
+    }
+    if words.contains(host) { words.clone() } else { "$host: $words" }
+}
+
 /// The hosts of `d` as the store keeps them, each checked and normalized as the proxy compares it
 /// (`egress.allow_rules`), with how many there are; or why the change is refused. Standard lists
 /// none.
@@ -33,7 +44,13 @@ pub fn network_hosts(d: api.NetworkDraft) -> std.Result<(str, i64), str> {
     if d.mode == "standard" && !d.hosts.is_empty() { return .Err("a Standard policy lists no hosts: it reaches the public internet") }
     if d.hosts.len() > NETWORK_HOSTS_MAX { return .Err("at most $NETWORK_HOSTS_MAX hosts") }
     let docs: Vec<egress.RuleDoc> = []
-    for h in d.hosts { docs.push(egress.RuleDoc { host: h.host.clone(), ports: if h.ports.is_empty() { [443] } else { h.ports.clone() }, paths: h.paths.clone() }) }
+    for h in d.hosts {
+        let doc = egress.RuleDoc { host: h.host.clone(), ports: if h.ports.is_empty() { [443] } else { h.ports.clone() }, paths: h.paths.clone() }
+        // Each host on its own, so a refusal names the one the person gave.
+        let one = try egress.allow_rules([doc.clone()])
+        if one is .Err(e) { return .Err(host_refusal(h.host, e.message)) }
+        docs.push(doc)
+    }
     let checked = try egress.allow_rules(docs)
     let rules = match move checked { .Ok(r) => r, .Err(e) => return .Err(e.message) }
     let out: Vec<api.NetworkHost> = []
