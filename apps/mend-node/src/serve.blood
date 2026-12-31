@@ -373,10 +373,7 @@ priv fn on_server(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMs
         .Ack { session, upto } => {
             let b = book_of(mut d, session)
             let mine = b
-            if upto > mine.acked || !mine.synced { mine.acked = upto }
-            if !mine.synced || upto > mine.sent { mine.sent = upto }
-            mine.synced = true
-            mine.pending.retain { e => e.pos > mine.acked }
+            take_ack(mut mine, upto)
             let first: u64 = if mine.pending.get_view(0) is .Some(e) { e.pos } else { mine.last + 1 }
             if first > mine.acked + 1 && mine.last > mine.acked {
                 mine.pending = entries_after(std.path.join(session_dir(d.root, session), "log"), mine.acked) catch { e => fail io("read the session log", e) }
@@ -384,6 +381,19 @@ priv fn on_server(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMs
             d.books.insert(session.clone(), mine)
         },
     }
+}
+
+/// The server acknowledged the session's log up to `upto`. One past the last entry here is about
+/// another log: the session was forgotten (its workspace removed) after this node named it in its
+/// hello or sent its entries, and the answer came after. Taken for the new log, it would count
+/// entries not yet written as delivered: the next turn's words would never leave this machine,
+/// and the turn would never end for anyone. So it moves nothing.
+priv fn take_ack(mut b: Book, upto: u64) {
+    let known = upto <= b.last
+    if known && (upto > b.acked || !b.synced) { b.acked = upto }
+    if known && (!b.synced || upto > b.sent) { b.sent = upto }
+    b.synced = true
+    b.pending.retain { e => e.pos > b.acked }
 }
 
 /// Puts each synced session's entries after what was sent on the channel, a batch at a time.

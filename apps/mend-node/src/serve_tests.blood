@@ -147,3 +147,44 @@ test "with every slot taken a session waits in line with its messages, and a fai
         inboxes.drain_with { move c => std.sync.Channel.release(move c) }
     }
 }
+
+/// The entries of `b` the channel would send next: those after `sent`.
+priv fn unsent(b: Book) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !b.synced { return out }
+    for e in b.pending { if e.pos > b.sent { out.push(e.pos) } }
+    out
+}
+
+priv fn write_entry(mut b: Book) {
+    b.last += 1
+    b.pending.push(nodeproto.Entry { pos: b.last, turn: SID, body: .Taken })
+}
+
+test "an acknowledgement of a session's forgotten log counts nothing of its new one as delivered" {
+    // The node said in its hello that the session's log ends at 7; then its workspace was removed
+    // and the session forgotten; then the server's answer to the hello came.
+    let b = new_book()
+    b.synced = true
+    take_ack(mut b, 7)
+    // Its next turn runs in a new workspace: a new log, from the start, and all of it goes.
+    for _ in 0u64..3 { write_entry(mut b) }
+    assert unsent(b) == [1, 2, 3]
+    b.sent = 3
+    take_ack(mut b, 3)
+    assert unsent(b).is_empty() && b.pending.is_empty() && b.acked == 3
+}
+
+test "an acknowledgement of the log a node has drops what it covers, and says where to go on from" {
+    let b = new_book()
+    for _ in 0u64..5 { write_entry(mut b) }
+    assert unsent(b).is_empty()
+    // On a new channel the server says it has 2: 3 to 5 go.
+    take_ack(mut b, 2)
+    assert unsent(b) == [3, 4, 5]
+    b.sent = 5
+    // One that comes late moves nothing back.
+    take_ack(mut b, 4)
+    take_ack(mut b, 3)
+    assert b.acked == 4 && b.sent == 5 && b.pending.len() == 1
+}
