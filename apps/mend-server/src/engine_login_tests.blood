@@ -1,0 +1,47 @@
+namespace mend.server
+
+priv fn machine_row(id: str, drained: bool) -> store.EngineMachine {
+    store.EngineMachine { id: id.clone(), name: "box", organization_id: "", owner_id: "", drained, max_sessions: 4, min_memory_mib: 0, min_disk_mib: 0, platform: "linux/x86_64", slots: 4, free_memory_mib: .None, free_disk_mib: .None }
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a session that waits for its login says why as a code: no logins kept, a drained machine, no login" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+        let .Some(url) = store.test_database_url("login reasons") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let session = "00000000-0000-4000-8000-000000000001"
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Set.new() }
+                let l = new_link(-1, "m1", "", now_ms())
+                l.hello = true
+                e.links.push(l)
+                let (a_ok, _, kept) = ensure_login(mut e, 0, session, "", "codex")?
+                e.login_key = .Some(LoginKey { key: Vec.filled(32, 7u8) })
+                e.machines.insert("m1", machine_row("m1", true))
+                let (b_ok, drained_words, drained) = ensure_login(mut e, 0, session, "", "codex")?
+                e.machines.insert("m1", machine_row("m1", false))
+                let (c_ok, _, none) = ensure_login(mut e, 0, session, "", "codex")?
+                (a_ok || b_ok || c_ok, kept, drained, drained_words, none)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let (any_ok, kept, drained, drained_words, none) = got?
+        assert !any_ok
+        assert kept == "no_logins_kept"
+        // The machine's drain is said as that, not as a login the person lacks.
+        assert drained == "node_drained"
+        assert drained_words.contains("drained")
+        assert none == "no_login"
+        for r in [kept, drained, none] { assert login_reasons().contains(r) }
+    }
+}

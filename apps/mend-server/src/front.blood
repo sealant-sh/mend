@@ -159,14 +159,17 @@ pub layer mend.server.Front(store_secret: Vec<u8>): http.Exchange needs { Hub, s
 
 /// The API routes that need the database, run on the worker pool. Each request provides its own
 /// `sql.Db` over the shared pool, because `sql.Db` itself cannot cross threads.
-pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Option<LoginKey>): http.WorkerHandler needs { Hub, ossl.Sys, czstd.Sys, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Option<LoginKey>): http.WorkerHandler needs { std.Log, Hub, ossl.Sys, czstd.Sys, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let sp = std.Log.span_at(.Debug, "server.request", .None, "request", [.Str(telemetry.ROUTE, route_code(meta.route_id)), .Uint(telemetry.REQUEST_ID, meta.request_id)])
+        defer sp.end()
         provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             let answered = if is_machine_node_route(meta.route_id) { try answer_machine_node(meta, req) } else if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else if meta.route_id == api.Route.Recover.id() { try answer_recover(req, keep.clone()) } else if is_change_route(meta.route_id) { try answer_change_route(meta, req, keep.clone()) } else if is_login_route(meta.route_id) { try answer_logins(meta, req, logins.clone()) } else { try answer(meta, req) }
             match answered {
                 .Ok(o) => o,
                 .Err(e) => {
-                    std.sys.Stdio.eprintln("mend-server: request failed: database error ${std.text.show(e)}")
+                    sp.mark_error()
+                    std.Log.log(.Error, "server.request", "request failed: database error ${std.text.show(e)}", [.Str(telemetry.ROUTE, route_code(meta.route_id)), .Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.request.handle")])
                     if e is .Busy || e is .Timeout || e is .Connection {
                         error_reply(503, "unavailable", "the database is busy; try again")
                     } else {
@@ -565,7 +568,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
 }
 
 /// `POST /sessions/{id}/recover`: how the owner goes on after a lost pack.
-priv fn answer_recover(req: http.Request, keep: Option<Keeping>) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+priv fn answer_recover(req: http.Request, keep: Option<Keeping>) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let actor = match move person_of(req, "POST")? { .Ok(a) => a, .Err(r) => return r }
     let id = req.param(0) ?? ""
     if !api.is_uuid(id) { return not_found() }

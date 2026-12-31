@@ -177,3 +177,34 @@ test "a disabled config sends nothing and lets the body run" {
     q.close()
 }
 
+
+test "a trace is kept or dropped whole, by its id, and an unsampled parent keeps nothing" {
+    let c = Config { service: "mend-test", version: "0.1.0", otlp: .Some(Otlp { base: "https://localhost:1", headers: [] }), sample_ratio: 0.5, capacity: 4_096, codes: ["turn", "save"] }
+    let q = Queue.of(c)
+    provide { std.sys.Clock.Test, std.Log.Null, Export(q, .Info) } {
+        for _ in 0u64..1_000 {
+            let outer = std.Log.span_at(.Info, "turn", .None, "turn")
+            let inner = std.Log.span_at(.Info, "save", outer.context(), "save")
+            inner.end()
+            outer.end()
+        }
+        let unsampled = std.log.SpanContext.parse_traceparent("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00")
+        let child = std.Log.span_at(.Info, "turn", unsampled, "turn")
+        child.end()
+    }
+    let b = drain(q)
+    let traces: Map<str, u64> = Map.new()
+    for s in b.spans {
+        let t = s.ctx.trace_id.to_hex()
+        let n = traces.get(t) ?? 0
+        traces.insert(t, n + 1)
+    }
+    let halves: u64 = 0
+    traces.for_each { _, n => if n != 2 { halves += 1 } }
+    assert halves == 0
+    assert traces.len() > 400 && traces.len() < 600
+    assert !traces.contains("0af7651916cd43dd8448eb211c80319c")
+    let k = q.counts()
+    assert k.unsampled_spans + b.spans.len() == 2_001
+    q.close()
+}

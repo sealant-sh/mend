@@ -325,6 +325,7 @@ mend.random bytes in random pieces come out safe and the same as in one piece
 mend.reconnecting waits longer each time and gives up after the deadline
 mend.server.a database URL gets another database name
 mend.server.a landing's name is a short lowercase one
+mend.server.a route's code is its name in lower case, and every one is a word
 mend.server.a session whose work is the commit it started from has nothing to land
 mend.server.a session's own machines are named to its owner alone; a colleague and the record get no name and no numbers
 mend.server.a stream is fed from its cursor, once, and a fill that read before a change keeps it behind
@@ -335,6 +336,7 @@ mend.server.an access key is 32 random bytes in hex and only its SHA-256 is kept
 mend.server.an agent that committed beside the last landing is joined with it, never rewritten
 mend.server.an unborn HEAD commits the tree on nothing
 mend.server.events render as SSE frames with the sequence number as their id
+mend.server.every code the server's sources send is one of its words
 mend.server.every route asks what the walk's own table says it asks
 mend.server.health says the server's version and the node that is connected
 mend.server.the agent's own commit is pushed as it is when it holds the whole change
@@ -499,6 +501,7 @@ telemetry.export.a disabled config sends nothing and lets the body run
 telemetry.export.a flood of records holds the queue's capacity, and every one dropped is counted
 telemetry.export.a planted secret held in std.Redacted does not show in a record, a config or its error
 telemetry.export.a span's parent and trace are kept, and a remote parent is marked
+telemetry.export.a trace is kept or dropped whole, by its id, and an unsampled parent keeps nothing
 telemetry.export.an envelope is three lines: its header, the item's header with the event's length, the event
 telemetry.export.below the least level nothing is queued, but an error always is
 telemetry.export.what is queued holds no planted secret, prompt, path or name, in any encoding

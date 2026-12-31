@@ -33,7 +33,8 @@ rules describe `main` and do not apply here.
   (`<repos>/<project>.git`; a shallow session's is its own), on three threads, never two of one
   project at once, and answers diffs from those commits; `landing.blood` lands a session's change
   as `mend/<name>` of the project's repository, a row moved step by step on another thread.
-  `docs/blood-capture-step6-landing.md`. `machines.blood`: pairing (`/pair/start`, `/pair/claim`), a
+  `docs/blood-capture-step6-landing.md`. `words.blood`: the server's vocabulary of codes that may
+  leave, which `words_tests.blood` checks against its sources. `machines.blood`: pairing (`/pair/start`, `/pair/claim`), a
   machine's token replaced (`/node/token`), and what people do with machines (`/machines`,
   `/sessions/{id}/machines`); the engine weighs each machine's fit, drains and removes machines,
   and refuses a node of another protocol in words before any message. `docs/blood-machines.md`.

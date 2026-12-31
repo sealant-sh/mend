@@ -118,13 +118,5 @@ unused_needs	apps/mend-node/src/vm_net_tests.blood	node.killed_round	priv fn kil
 unused_needs	apps/mend-node/src/vm_net_tests.blood	node.reaches_only_its_proxy	priv fn reaches_only_its_proxy
 unused_needs	apps/mend-node/src/vm_net_tests.blood	node.restricted_trusts_ca	priv fn restricted_trusts_ca
 unused_needs	apps/mend-node/src/vm_net_tests.blood	node.twenty	priv fn twenty
-unused_needs	apps/mend-server/src/engine.blood	mend.server.drop_link	priv fn drop_link
-unused_needs	apps/mend-server/src/engine.blood	mend.server.on_message	priv fn on_message
-unused_needs	apps/mend-server/src/join_tests.blood	mend.server.kill_codex	priv fn kill_codex
-unused_needs	apps/mend-server/src/landing.blood	mend.server.step_landing	pub fn step_landing
-unused_needs	apps/mend-server/src/retention_e2e_tests.blood	mend.server.cli_at	priv fn cli_at
-unused_needs	apps/mend-server/src/retention_e2e_tests.blood	mend.server.store_holes	priv fn store_holes
-unused_needs	apps/mend-server/src/rig_tests.blood	mend.server.sent_to_codex	priv fn sent_to_codex
-unused_needs	apps/mend-server/src/saves_e2e_tests.blood	mend.server.cli_saves	priv fn cli_saves
 unused_needs	pkg/capture/git/src/derive.blood	capture.git.walk_dir	priv fn walk_dir
 unused_needs	pkg/runtime/vm/src/vm.blood	runtime.vm.keep_network	priv fn keep_network

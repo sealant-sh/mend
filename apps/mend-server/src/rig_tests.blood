@@ -329,7 +329,7 @@ priv fn read_until_settled(port: u16, key: str, sid: str, turn: str, ms: u64) ->
 }
 
 /// The lines the stand-in Codex of session `sid` was sent.
-priv fn sent_to_codex(r: Rig, sid: str) -> Vec<str> needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+priv fn sent_to_codex(r: Rig, sid: str) -> Vec<str> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     let out = try in_workspace(r, sid, "agent", "cat /tmp/fake-codex.in")
     match out {
         .Ok(o) => o.stdout.lines(),
@@ -348,7 +348,7 @@ priv fn starts_of(lines: Vec<str>, text: str) -> u64 {
 
 /// How many agent processes the session's workspace started: each one is asked to `initialize`
 /// first, Codex as a method, Claude as a control request.
-priv fn codex_starts(r: Rig, sid: str) -> u64 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+priv fn codex_starts(r: Rig, sid: str) -> u64 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     let n: u64 = 0
     for l in sent_to_codex(r, sid) { if l.contains("\"method\":\"initialize\"") || l.contains("\"subtype\":\"initialize\"") { n += 1 } }
     n

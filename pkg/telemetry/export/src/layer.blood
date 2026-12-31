@@ -1,10 +1,11 @@
 namespace telemetry.export
 
 // `Export`: a `std.Log` layer that queues what may leave of each record and each ended span, and
-// passes every record on unchanged to the layer beneath it. Put it beneath `log.With`, so its
-// records carry `service` and `version`, and above the local sink:
+// passes every record on unchanged to the layer beneath it. Put it last, closest to the body, so
+// it sees a Debug span that `BLOOD_LOG` keeps off standard error (the export's resource names the
+// service and version, so it needs no `log.With`):
 //
-//     provide { std.Log.Null, log.Stderr(t.stderr()), telemetry.export.Export(q, cfg.min_level), log.With(t.fields()), log.Filter.By(t.filter()) } {
+//     provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()), telemetry.export.Export(q, cfg.min_level) } {
 //         telemetry.export.with_worker(q, cfg, { => ... })
 //     }
 //
@@ -59,6 +60,12 @@ priv fn tracker_begin(q: Queue, state: std.sync.Mutex<log.SpanTracker>, now_ns: 
 }
 
 priv fn queue_span(q: Queue, move act: log.SpanTracker.Active, status: std.log.SpanStatus, end_fields: [std.log.Field], now_ns: u64) {
+    // Kept or dropped whole: by the trace's id and the sampled flag it came with.
+    if !act.ctx.is_sampled() || !q.sample.decide(act.ctx.trace_id).is_sampled() {
+        if q.on { count(q) { mut c => c.unsampled_spans += 1 } }
+        let _ = move act
+        return
+    }
     let duration = now_ns.saturating_sub(act.start_ns)
     let start: u64 = if act.start_wall_ns < 0 { 0 } else { act.start_wall_ns.to_u64() }
     let fields: Vec<log.OwnedField> = move act.fields
@@ -80,14 +87,19 @@ priv fn queue_span(q: Queue, move act: log.SpanTracker.Active, status: std.log.S
     }))
 }
 
-/// Queues what may leave of each record at or above `min_level` and of each ended span, and
-/// passes everything on.
+/// The least level of a span that is exported. A span is the operator's to sample, not the
+/// terminal's to filter: `BLOOD_LOG` keeps Debug spans off standard error, and `Export` beneath
+/// the filter's place in `provide` (closest to the body) still sees them.
+pub const SPAN_LEVEL: std.log.Level = .Debug
+
+/// Queues what may leave of each record at or above `min_level` and of each ended span at or
+/// above `SPAN_LEVEL`, and passes everything on.
 pub layer Export(q: Queue, min_level: std.log.Level): std.Log needs { std.Log, std.sys.Clock } {
     let state: std.sync.Mutex<log.SpanTracker> = std.sync.Mutex.new<log.SpanTracker>(log.SpanTracker.new())
     defer tracker_close(move state)
     @inline
     fn enabled(level: std.log.Level, target: str) -> bool {
-        log.level_at_least(level, min_level) || (level is .Error) || std.Log.enabled(level, target)
+        log.level_at_least(level, min_level) || log.level_at_least(level, SPAN_LEVEL) || std.Log.enabled(level, target)
     }
     fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
         let eff_ctx = if ctx is .Some { ctx } else { std.sync.Mutex.with(state) { mut st => st.current() } }
@@ -97,7 +109,7 @@ pub layer Export(q: Queue, min_level: std.log.Level): std.Log needs { std.Log, s
         std.Log.emit(level, target, eff_ctx, msg, fields)
     }
     fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
-        let pre = std.sync.Mutex.with<log.SpanTracker, log.SpanTracker.Preflight>(state) { mut st => st.preflight(log.level_at_least(level, min_level), parent) }
+        let pre = std.sync.Mutex.with<log.SpanTracker, log.SpanTracker.Preflight>(state) { mut st => st.preflight(log.level_at_least(level, SPAN_LEVEL), parent) }
         match pre {
             .Full => std.Log.begin_span(level, target, parent, name, fields),
             .Shadow(eff_parent) => {

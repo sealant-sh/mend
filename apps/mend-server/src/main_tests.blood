@@ -11,7 +11,7 @@ test "the listen address is an IPv4 literal and a port, and nothing else" {
 
 test "the command line is read strictly" {
     let o = parse_args(["--listen", "127.0.0.1:9000", "--database-url", "postgres://x"])?
-    assert o.command == Command.Serve && o.listen_port == 9000 && o.database_url == "postgres://x"
+    assert o.command == Command.Serve && o.listen_port == 9000 && o.database_url.eq_str("postgres://x")
     let c = parse_args(["create-person", "--name", "Ada"])?
     assert c.command == Command.CreatePerson { name: "Ada" }
     assert parse_args(["--version"])?.command == Command.Version
@@ -25,7 +25,7 @@ test "the command line is read strictly" {
     assert parse_args([])?.listen_addr == http.LOOPBACK
     // Secrets come from files, so they are in no argument.
     let f = parse_args(["--database-url-file", "/s/url"])?
-    assert f.database_url_file == "/s/url" && f.database_url.is_empty()
+    assert f.database_url_file == "/s/url" && f.database_url.expose().is_empty()
     assert (try parse_args(["--database-url", "postgres://x", "--database-url-file", "/s/url"])).is_err()
     let p = parse_args(["create-person", "--name", "Ada", "--key-file", "/s/key", "--database-url-file", "/s/url"])?
     assert p.command == Command.CreatePerson { name: "Ada" } && p.secret_file == "/s/key"

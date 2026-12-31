@@ -1,0 +1,85 @@
+namespace mend.server
+
+/// The server's own words: every target, span name, error kind and place, and coded field it may
+/// send (`telemetry.Vocabulary`). Any other code is replaced before it leaves. `words_tests.blood`
+/// reads the sources and fails on one that is missing here.
+pub fn words() -> Vec<str> {
+    [
+        "config.missing",
+        "config.store",
+        "data.lost",
+        "db.error",
+        "failed",
+        "git.failed",
+        "io.failed",
+        "landing",
+        "lease.lost",
+        "no_machine",
+        "node_drained",
+        "node_silent",
+        "refresh",
+        "removal_holds",
+        "request",
+        "routes.conflict",
+        "save",
+        "server",
+        "server.captures",
+        "server.captures.answer_capture",
+        "server.checkpoints",
+        "server.checkpoints.run_checkpointer",
+        "server.control",
+        "server.engine",
+        "server.engine.on_hello",
+        "server.engine.run_engine",
+        "server.engine.tell",
+        "server.feeder",
+        "server.feeder.run_feeder",
+        "server.landing",
+        "server.landing.run_lander",
+        "server.refresher",
+        "server.refresher.clear",
+        "server.refresher.run_refresher",
+        "server.remover",
+        "server.remover.run_remover",
+        "server.request",
+        "server.request.handle",
+        "server.retention",
+        "server.retention.deleter",
+        "server.retention.run_retention",
+        "server.run_front",
+        "server.serve",
+        "wire.too_large",
+    ]
+}
+
+/// A route as a code: `GetSession` is `get_session`, a capture or node route `node`.
+pub fn route_code(id: u32) -> str {
+    let .Some(r) = api.Route.from_id(id) else { return "node" }
+    let shown = std.text.show(r)
+    let parts = shown.split(".")
+    snake(parts[parts.len() - 1])
+}
+
+priv fn snake(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            if i > 0 { out.push_byte('_') }
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? "route"
+}
+
+/// Every route's code, for the vocabulary.
+pub fn route_codes() -> Vec<str> {
+    let out: Vec<str> = ["node"]
+    for r in api.Route.all() { out.push(route_code(r.id())) }
+    out
+}
+
+/// Why `ensure_login` lets a session wait, as the codes it returns.
+pub fn login_reasons() -> Vec<str> { ["no_logins_kept", "node_drained", "no_login", "login_refused"] }

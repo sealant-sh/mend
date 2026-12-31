@@ -48,6 +48,12 @@ pub struct Config {
     pub flush_ms: u64 = 1_000
     /// How often the metrics are sent.
     pub metrics_ms: u64 = 10_000
+    /// The share of traces kept, 0 to 1, decided from the trace's id (`otel.SampleRule.ratio`):
+    /// every program with the same share keeps the same traces, so a trace is kept or dropped whole.
+    /// A span whose context says it is not sampled is never kept. `MEND_TRACE_SAMPLE`.
+    pub sample_ratio: f64 = 1.0
+    /// How long errors of one kind and place are counted rather than sent, after the first.
+    pub repeat_window_ms: u64 = 60_000
     /// The least level exported. Errors go to Sentry whatever this is.
     pub min_level: std.log.Level = .Info
     /// The program's own words: every target, span name, error kind and place, reason and state
@@ -82,7 +88,15 @@ pub fn Config.from_env(service: str, version: str) -> Config needs { std.sys.Env
         },
         .None => .None,
     }
-    Config { service: service.clone(), version: version.clone(), otlp, sentry }
+    let ratio: f64 = match nonempty(std.sys.Env.var("MEND_TRACE_SAMPLE")) {
+        .Some(r) => {
+            let v = std.num.parse_f64(r) catch { _ => fail ConfigError { why: "MEND_TRACE_SAMPLE is not a number from 0 to 1" } }
+            if !(v >= 0.0 && v <= 1.0) { fail ConfigError { why: "MEND_TRACE_SAMPLE is not a number from 0 to 1" } }
+            v
+        },
+        .None => 1.0,
+    }
+    Config { service: service.clone(), version: version.clone(), otlp, sentry, sample_ratio: ratio }
 }
 
 priv fn nonempty(v: Option<str>) -> Option<str> {
