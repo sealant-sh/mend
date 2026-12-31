@@ -133,12 +133,15 @@ An operator's `--image` is theirs. One that is not here is asked of its registry
   new `image` field of `preparing` (and what it is doing, with bytes so far), `ready` (the image's
   digest) or `failed` (why, and when it tries again). `GET /machines` and `mend status` show it,
   and 4.2a does the page.
-- **A session started early waits, saying so.** The engine places a new session only on a
-  machine whose image is ready. When the only machines that could take it are preparing, the
-  session waits with a new `api.Waiting.ImagePreparing` ("waiting for a machine to get the
-  workspace image ready", `waiting_on` `server`). It goes on by itself when one is ready. When
-  every such machine failed, it says why (`ImageFailed`, the machine's words). A session with
-  another machine to go to goes there, and never waits on a failed one.
+- **A session started early waits, saying so, and the server holds it back** (1b, #2365). Each
+  node says how its image stands (`nodeproto.Image`: `ready`, `preparing`, `failed` with why), and
+  the server keeps it on the machine's row (migration 22). The engine places a new session only on
+  a machine whose image is ready, or that has not said yet (its node then waits for the image
+  itself, 1a). When the only machines that could take it are preparing, the session waits with
+  `api.Waiting.ImagePreparing`; when they failed, with `ImageFailed` and the machine's words
+  (`waiting_on` `machine` for both). It goes on by itself, at once, when one says ready. A
+  session with another machine to go to goes there, and never waits on a failed one. A session
+  already on a machine stays there whatever its image does: only a new workspace needs one.
 - **A failed preparation tries again,** further and further apart, and `mend status` says how to
   start it now.
 - **The install ends without waiting:** "Mend is ready at …. The workspace image is being

@@ -1,0 +1,34 @@
+namespace mend.server
+
+
+priv fn seen(name: str, fit: session.Fit, why: str) -> SeenFit { SeenFit { id: "id-$name", name: name.clone(), connected: true, why: why.clone(), here: false, shown: true, fit } }
+
+test "a session waiting on its machines' workspace image reads what is happening, by name, and that it goes on by itself" {
+    let p = seen("test", session.Fit.ImagePreparing, "it is getting the workspace image ready")
+    assert image_wait_said([p.clone()], api.Waiting.ImagePreparing) == "the prompt waits while test gets the workspace image ready; it goes on by itself"
+    let p2 = seen("laptop", session.Fit.ImagePreparing, "it is getting the workspace image ready")
+    assert image_wait_said([p.clone(), p2], api.Waiting.ImagePreparing) == "the prompt waits while test and laptop get the workspace image ready; it goes on by itself"
+    let f = seen("test", session.Fit.ImageFailed, "its workspace image could not be prepared: short of disk: 900 MiB free; it tries again by itself")
+    assert image_wait_said([f.clone()], api.Waiting.ImageFailed) == "the prompt waits: test could not prepare the workspace image. It tries again by itself; mend nodes says why"
+    // Steady: another reason on the next try gives the same sentence.
+    let f_again = seen("test", session.Fit.ImageFailed, "its workspace image could not be prepared: pull 3 of 4 timed out at 10:42:17; it tries again by itself")
+    assert image_wait_said([f_again], api.Waiting.ImageFailed) == image_wait_said([f.clone()], api.Waiting.ImageFailed)
+    let f2 = seen("box", session.Fit.ImageFailed, "its workspace image could not be prepared: no such image; it tries again by itself")
+    assert image_wait_said([f.clone(), f2], api.Waiting.ImageFailed) == "the prompt waits: test and box could not prepare the workspace image. They try again by themselves; mend nodes says why"
+    // Another member's own machine: unnamed, and its reason, which names a private registry, is not in the record.
+    let private = seen("bobs-box", session.Fit.ImageFailed, "its workspace image could not be prepared: registry.private-corp.example/team/img: denied; it tries again by itself")
+    private.owner = "bob"
+    let said = image_wait_said([private.clone()], api.Waiting.ImageFailed)
+    assert said == "the prompt waits: one of its owner's own machines could not prepare the workspace image. It tries again by itself; mend nodes says why"
+    assert !said.contains("private-corp") && !said.contains("bobs-box")
+    // One the owner may not see at all is left out.
+    let hidden = private.clone()
+    hidden.shown = false
+    assert image_wait_said([hidden], api.Waiting.ImageFailed) == ""
+    // Another member's own machine is not named.
+    let theirs = p.clone()
+    theirs.owner = "bob"
+    assert image_wait_said([theirs], api.Waiting.ImagePreparing).contains("one of its owner's own machines")
+    // Any other code is `fits_said`'s.
+    assert image_wait_said([p], api.Waiting.NoMachine) == ""
+}

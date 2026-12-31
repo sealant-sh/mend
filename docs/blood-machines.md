@@ -207,6 +207,14 @@ connected, and a laptop woken within the hour after its owner left.
 
 ### Living with machines
 
+- **A machine's workspace image** (`docs/blood-starts.md`): each node says how its image stands,
+  `ready`, `preparing` or `failed` (with why), and the server keeps it on the machine's row. A
+  machine whose image is being prepared or failed takes no new session (`session.Fit.ImagePreparing`,
+  `ImageFailed`, after whose machine it is and drained), and a session with nowhere else to go says
+  why it waits (`image_preparing`, `image_failed`). A session already there stays. `mend nodes`
+  says it for each machine, with how to try a failed one now (restart its node); `mend server
+  status` has an `image` row for this machine's own.
+
 - `mend nodes [--json]`: each machine the person may see, with what it is, whose (the
   organization's or a person's, by name), its state (`connected`, `away`, `drained`, `removing`,
   `never`), when and from where the server last heard it, its version and platform, how many

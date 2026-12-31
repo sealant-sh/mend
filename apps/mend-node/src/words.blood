@@ -43,6 +43,7 @@ pub fn words() -> Vec<str> {
         "node.start",
         "node.take_up",
         "ready",
+        "remade",
         "removal",
         "restore",
         "server",

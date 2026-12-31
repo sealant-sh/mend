@@ -144,6 +144,9 @@ priv struct Slot {
     delivered: u64 = 0
     /// When a workspace that was not here was asked for, until its agent is ready: 0 otherwise.
     asked_ms: u64 = 0
+    /// The user the node makes new workspaces for (`--user`), kept apart from `cfg.user`, which is
+    /// the open workspace's own once it is open: its agent runs as whoever owns its files.
+    node_user: str = ""
     /// When the agent's process was started, until it is ready (`start.agent`): 0 otherwise.
     agent_ms: u64 = 0
     /// When a prompt was given to the agent, until its first word (`turn.first_word`): 0 otherwise.
@@ -644,7 +647,11 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // (`start.image` and the rest), and the agent's start comes after (`start.agent`).
         let start = std.Log.span_at(.Info, "node.start", telemetry.passed_parent(trace), "start", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.RUNTIME, s.cfg.ctx.runtime), .Str(telemetry.STATE, if fresh is .None { "new" } else { "again" })])
         let under = match start.context() { .Some(c) => telemetry.pass_on(.Some(c), c.is_sampled()), .None => trace }
-        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true }
+        // A workspace to be made (or restored) is the node's user's: `cfg.user` is the last open
+        // workspace's own, and `prepare` is given the node's.
+        if s.node_user.is_empty() { s.node_user = s.cfg.user.clone() }
+        s.cfg.user = s.node_user.clone()
+        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.node_user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true }
         let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
         start.end_with(if opened.is_ok() { .Ok } else { .Error }, [])
         match move opened {
@@ -653,6 +660,9 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
                 fail_waiting(mut s, up, "the workspace could not be opened: ${b.why}")?
             },
             .Ok((rec, c)) => {
+                // Its agent runs as the user its record names: a node whose `--user` changed since
+                // never runs one as someone who does not own the workspace's files.
+                s.cfg.user = if rec.user.is_empty() { s.node_user.clone() } else { rec.user.clone() }
                 let conn = c
                 // A workspace launched now holds the policy it was launched with.
                 if fresh is .None && net_serial > 0 { launched_with(mut s, up, net_serial) }

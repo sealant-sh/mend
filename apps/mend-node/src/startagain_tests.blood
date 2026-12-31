@@ -27,3 +27,10 @@ test "one that may still run, or whose runtime cannot say, is never made again" 
         assert !may_make_again(r, false, .Unknown)
     }
 }
+
+test "a served workspace of another runtime is told how to keep its work, never to remove it" {
+    let w = runtime_changed_words("s-1", "docker", "vm")
+    assert w.contains("runs in Docker") && w.contains("now runs microVMs")
+    assert w.contains("start the node as it was (--runtime docker)") && w.contains("stop the session so its work is saved")
+    assert !w.contains("mend-node rm")
+}

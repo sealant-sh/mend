@@ -28,13 +28,18 @@ pub enum Waiting {
     StoreSlow
     /// Its machine waits for its project's network policy, which the server sends again.
     NetworkPolicy
+    /// The machines that could take it are getting the workspace image ready.
+    ImagePreparing
+    /// The machines that could take it could not prepare the workspace image; they try again.
+    ImageFailed
 }
 
 pub fn Waiting.all() -> Vec<Waiting> {
-    [.NoLogin, .LoginRefused, .NoLoginsKept, .GitConsent, .NoMachine, .NodeSilent, .NodeDrained, .GitProbe, .RemovalHolds, .StoreSlow, .NetworkPolicy]
+    [.NoLogin, .LoginRefused, .NoLoginsKept, .GitConsent, .NoMachine, .NodeSilent, .NodeDrained, .GitProbe, .RemovalHolds, .StoreSlow, .NetworkPolicy, .ImagePreparing, .ImageFailed]
 }
 
-/// The code `session.waiting` carries and the summary's `waiting_reason` says.
+/// The code a session's summary says in `waiting_reason`. `session.waiting` carries only the words
+/// (`reason`), never the code.
 pub fn Waiting.code(w: Waiting) -> str {
     match w {
         .NoLogin => "no_login",
@@ -48,6 +53,8 @@ pub fn Waiting.code(w: Waiting) -> str {
         .RemovalHolds => "removal_holds",
         .StoreSlow => "store_slow",
         .NetworkPolicy => "network_policy",
+        .ImagePreparing => "image_preparing",
+        .ImageFailed => "image_failed",
     }
 }
 
@@ -57,7 +64,7 @@ pub fn Waiting.on(w: Waiting) -> str {
         .NoLogin | .LoginRefused => "login",
         .NoLoginsKept => "operator",
         .GitConsent => "git_consent",
-        .NoMachine | .NodeSilent | .NodeDrained => "machine",
+        .NoMachine | .NodeSilent | .NodeDrained | .ImagePreparing | .ImageFailed => "machine",
         .GitProbe | .RemovalHolds | .StoreSlow | .NetworkPolicy => "server",
     }
 }

@@ -1,5 +1,6 @@
 # The tests of pkg/session that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+session.a machine whose image is being prepared or failed takes no new session, and says why; one that said nothing yet holds nothing up
 session.a node gives a turn to the agent at most once and ends what it cannot be sure of
 session.a policy given again or late changes nothing, and a proxy's answer for a replaced one neither
 session.a policy is shown in effect only once the proxy is on it, and the node's never goes back

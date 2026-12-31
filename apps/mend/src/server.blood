@@ -874,6 +874,16 @@ pub fn server_status() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, s
                 row("node", if node_running { "running, not connected" } else { "not running" }, words)
             }
         }
+        // The node's word on its workspace image, as it keeps it.
+        let img: Option<NodeImage> = (try std.json.decode<NodeImage>(std.sys.Fs.read_text(std.path.join(node_state(root), "image.json")) ?? "")).ok()
+        if img is .Some(x) && !x.state.is_empty() {
+            let detail = match x.state {
+                "ready" => clean_text(x.image),
+                "preparing" => "${clean_text(x.image)}${if x.why.is_empty() { "" } else { ": ${clean_text(x.why)}" }}; a session started now waits for it",
+                _ => "${clean_text(x.image)}: ${clean_text(x.why)}. It tries again by itself; to try now: mend server stop, then mend server start",
+            }
+            row("image", x.state, detail)
+        }
         row("logs", "", "${std.path.join(root, "logs")}; mend server logs server|node|postgres")
         if !all { std.sys.Stdio.eprintln("Not everything runs. mend server start starts what is stopped; mend server logs shows what a part said.") }
         if all { 0u8 } else { 1u8 }

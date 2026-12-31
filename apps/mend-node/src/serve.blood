@@ -203,6 +203,9 @@ priv linear struct Chan {
     said_ms: u64
     /// When the machine last said what it has free.
     room_ms: u64
+    /// What this channel last said of the image (`image|state|why`), and when it looked last.
+    image_said: str = ""
+    image_ms: u64 = 0
     slots: u64
 }
 
@@ -617,6 +620,19 @@ priv fn talk(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, 
         if now >= c.room_ms + nodeproto.ROOM_MS {
             c.room_ms = now
             if room_now(d.root) is .Some((memory_mib, disk_mib)) { put(mut c, .Room { memory_mib, disk_mib }) }
+            c.image_said = ""
+        }
+        // The image's state, on each change, looked at every second: the server weighs a machine
+        // whose image is ready for a new workspace at once.
+        if now >= c.image_ms + 1_000 {
+            c.image_ms = now
+            if load_image_state(d.root) is .Some(st) && (st.state == "ready" || st.state == "preparing" || st.state == "failed") {
+                let said = "${st.image}|${st.state}|${st.why}"
+                if said != c.image_said {
+                    put(mut c, .Image { image: st.image.clone(), state: st.state.clone(), why: st.why.clone() })
+                    c.image_said = said
+                }
+            }
         }
         loop {
             let next = try c.dec.next()
@@ -830,7 +846,9 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str, q: telemetry.export
     // This start's word on its image, before any slot reads it: the file of an earlier start, an
     // old `failed` or a `ready` of an image since removed, is never taken for this one's.
     let _ = try std.sys.Fs.remove(image_cancel_path(cfg.ctx.root)) // discard: a cancel left by the last stop; none is the usual case
-    save_image_state(cfg.ctx.root, ImageState { image: cfg.image.clone(), state: "preparing", start: cfg.start.clone(), why: "looking for the workspace image", since_ms: now_ms() })
+    // An image that is here is ready from the first word: the server never reads it as being prepared.
+    let here = (try runtime.Runtime.ready(cfg.image)).ok() ?? false
+    save_image_state(cfg.ctx.root, ImageState { image: cfg.image.clone(), state: if here { "ready" } else { "preparing" }, start: cfg.start.clone(), why: if here { "" } else { "looking for the workspace image" }, since_ms: now_ms() })
     let up: std.sync.Channel<Up> = std.sync.Channel.new(0)
     let inboxes: Vec<std.sync.Channel<SlotMsg>> = Vec.new_linear<std.sync.Channel<SlotMsg>>()
     let slots = std.num.clamp(cfg.max_sessions, 1, MAX_SLOTS)
