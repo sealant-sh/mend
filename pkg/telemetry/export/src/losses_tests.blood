@@ -32,8 +32,36 @@ test "a queue that drops is said on standard error's way, once in its window, an
     assert l.said == 2
     assert said.len() == 2
     assert said[0].contains("lost 6 records: 6 dropped")
-    // The second counts the first word too, which found the queue full.
-    assert said[1].contains("lost 11 records: 11 dropped")
+    // The second counts the ten records after the first, and not the first word: it was never
+    // queued, so a full queue never lost it.
+    assert said[1].contains("lost 10 records: 10 dropped")
+}
+
+test "an idle program whose export lost records says so once, and then stays quiet until more are lost" {
+    let q = Queue.new(4, false, lt_words())
+    let buf = log.Ring.Buffer.new(64)
+    let l = Losses.new()
+    let before = Counts {}
+    let after = Counts {}
+    provide { std.sys.Clock.Fixed, std.Log.Null, log.Ring(buf), Export(q, .Info) } {
+        for i in 0u64..10 { std.Log.log(.Info, "flood", "record", [.Uint(telemetry.COUNT, i)]) }
+        l.check(q, 1_000)
+        before = q.counts()
+        // An hour of beats with nothing else said: as a dead collector's server, idle.
+        for w in 1u64..361 { l.check(q, 1_000 + w * LOSSES_EVERY_MS) }
+        after = q.counts()
+        // Something else is lost: said again, once.
+        std.Log.log(.Info, "flood", "record", [.Uint(telemetry.COUNT, 99)])
+        l.check(q, 1_000 + 362 * LOSSES_EVERY_MS)
+        l.check(q, 1_000 + 363 * LOSSES_EVERY_MS)
+    }
+    let words = 0u64
+    for r in buf.snapshot() { if r.target == LOSSES_TARGET { words += 1 } }
+    buf.close()
+    q.close()
+    // Its own word never reached the queue: the counts did not move while it was idle.
+    assert before == after
+    assert l.said == 2 && words == 2
 }
 
 test "a queue that loses nothing says nothing" {

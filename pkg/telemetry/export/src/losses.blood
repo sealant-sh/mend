@@ -4,8 +4,13 @@ namespace telemetry.export
 // it said would come back to the queue it is sending), so a collector that is dead, refusing or
 // too slow would lose records with no word of it but a count that could not reach it. A program
 // calls `Losses.check` on a beat of its own: while records are lost, a Warn record says how many,
-// at most once in `LOSSES_EVERY_MS`, on standard error and in the queue (where it may be lost too,
-// and counted).
+// at most once in `LOSSES_EVERY_MS`, on standard error and the program's other local sinks. It is
+// never queued (`Export` leaves `LOSSES_TARGET` out): with the collector dead it would be lost
+// too, and an idle program would say so every window, each word about the last. The counts reach
+// the collector as metrics whenever it answers, and the server's `/metrics` always.
+
+/// The target the export's word of its losses is said under: kept out of the queue.
+pub const LOSSES_TARGET: str = "telemetry.export"
 
 /// The least time between two words of losses.
 pub const LOSSES_EVERY_MS: u64 = 10_000
@@ -42,7 +47,7 @@ pub fn Losses.check(mut l: Losses, q: Queue, now_ms: u64) needs { std.Log } {
     if l.said > 0 && now_ms < l.said_ms + LOSSES_EVERY_MS { return }
     let c = q.counts()
     let .Some(words) = losses_word(l.last, c, q.last_error()) else { return }
-    std.Log.log(.Warn, "telemetry.export", words, [.Uint(telemetry.COUNT, lost_dropped(c) + lost_failed(c))])
+    std.Log.log(.Warn, LOSSES_TARGET, words, [.Uint(telemetry.COUNT, lost_dropped(c) + lost_failed(c))])
     l.last = c
     l.said_ms = now_ms
     l.said += 1
