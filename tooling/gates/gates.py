@@ -404,6 +404,100 @@ marks the moment, say why at the place:
     say(f"waits: no new long sleep without a reason; {sum(base.values())} left in the baseline, {marked} with `{WAIT}`.")
 
 
+# --- kills -----------------------------------------------------------------------------------
+
+KILL = "kill:"
+# Where tests and the scripts they run live: apps, packages, the tooling and the browser suite.
+KILL_TOPS = ("apps", "pkg", "tooling", "web/e2e")
+KILL_SCRIPTS = (".sh", ".py", ".ts", ".mjs")
+# The one way to kill in tests; and the gates and their tests, whose strings name what this
+# refuses, and whose own kill is of the run they hold (`os.killpg(p.pid, ...)`).
+KILL_SKIP = ("pkg/testkill/", "tooling/gates/gates.py", "tooling/gates/test_gates.py")
+# Every way a test can send a signal: Blood's calls, a shell's `kill` of anything but `-0`,
+# Python's and Node's.
+KILL_SIGNAL = re.compile(
+    r"Process\.kill\(|Sys\.kill\(|pidfd_kill\(|\bkill_pid\(|"
+    r"\bp?kill(all)?\s+(?!-0\b)(-[A-Za-z0-9]+\s+|--\s+)*[-\"'$\d{]|\bpkill\b|\bkillall\b|"
+    r"\bos\.kill(pg)?\(|\bprocess\.kill\("
+)
+# What a test may signal without a reason: through testkill, or a child it holds, named in the
+# call itself.
+KILL_OWN = re.compile(r"testkill\.|(Process\.kill|Sys\.kill)\(\s*[A-Za-z_][A-Za-z_0-9.]*\.pid\(\)")
+# Where a parent's pid comes from: a process's stat (its field 4), or a shell's PPID.
+KILL_PARENT = re.compile(r"/proc/[^\s\"']*/stat\b|\bPPID\b|\bppid\b|\bgetppid\b")
+
+
+def kill_files():
+    for top in KILL_TOPS:
+        base = ROOT / top
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            rel = path.relative_to(ROOT).as_posix()
+            if not path.is_file() or "node_modules" in rel or "/.blood/" in rel or "/vendor/" in rel or rel.startswith(KILL_SKIP):
+                continue
+            # A Blood file is a test's when it is a test file; every script here is run by one.
+            if rel.endswith("_tests.blood") or rel.endswith(KILL_SCRIPTS):
+                yield rel
+
+
+def kill_reason(rel, line):
+    """The reason a `kill:` comment gives for line `line` of `rel` (in `//` or `#` comments), at
+    the end of the line or in the comment lines right above it; None when there is none."""
+    lines = source_lines(rel)
+    i = line - 1
+    if KILL in lines[i]:
+        return lines[i].split(KILL, 1)[1].strip()
+    i -= 1
+    while i >= 0 and lines[i].lstrip().startswith(("//", "#")):
+        if KILL in lines[i]:
+            return lines[i].split(KILL, 1)[1].strip()
+        i -= 1
+    return None
+
+
+def kills():
+    """In a test, every signal goes through `pkg/testkill`, or to a child the test holds, named in
+    the call (`Process.kill(child.pid().to_u64(), 9)`), or is `kill -0`. Every other one, and
+    every read of where a parent's pid comes from, says why with `kill:`."""
+    found = []
+    marked = 0
+    for rel in kill_files():
+        for i, text in enumerate(source_lines(rel), 1):
+            if text.lstrip().startswith(("//", "#")):
+                continue
+            what = None
+            if KILL_SIGNAL.search(text) and not KILL_OWN.search(text):
+                what = "a signal not through testkill, nor to a child the test holds"
+            elif KILL_PARENT.search(text):
+                what = "where a parent's pid comes from (/proc/<pid>/stat, PPID)"
+            if what is None:
+                continue
+            why = kill_reason(rel, i)
+            if why:
+                marked += 1
+            elif why == "":
+                found.append(f"  {rel}:{i}: `{KILL}` says nothing: say why it may stay")
+            else:
+                found.append(f"  {rel}:{i}: {what}\n      {norm(text)}")
+    if found:
+        raise Gate(
+            f"kills: {len(found)} signals or parent pids that are not a test's own:\n" + "\n".join(found) + f"""
+
+A pid a test read and did not check may be another test's process or anyone's, and a parent's
+pid is init or `systemd --user` once the child is an orphan: killing that ends a person's whole
+desktop session. Kill through `pkg/testkill`, which reads what the process is and signals it
+through a pidfd only when it is the program named, in the test's own directory, or the one that
+started then:
+    testkill.kill(pid, testkill.Its {{ programs: [bin], dir: rig_dir }}, 9)
+    testkill.pids_of(testkill.Its {{ programs: ["mend-egress"], dir: state }})
+or a child the test holds, by its handle: `std.sys.Process.kill(child.pid().to_u64(), 9)`.
+A keeper writes its own pid beside its exit file (`<exit>.keeper`); read it there. A line that
+must stay (inside a container or a microVM, whose pids are its own; a script's own `$!`) says why:
+    {KILL} inside the workspace, whose pids are its own""")
+    say(f"kills: every signal in tests is through testkill, to a held child, or says why; {marked} with `{KILL}`.")
+
+
 # --- workflow ---------------------------------------------------------------------------------
 
 
@@ -787,7 +881,7 @@ def indent(text):
 
 def static():
     failed = []
-    for step in (lint, purity, waits, workflow, lists):
+    for step in (lint, purity, waits, kills, workflow, lists):
         try:
             step()
         except Gate as g:
@@ -807,6 +901,7 @@ def main(argv):
     p = sub.add_parser("waits")
     p.add_argument("--update", action="store_true")
     sub.add_parser("workflow")
+    sub.add_parser("kills")
     p = sub.add_parser("needs")
     p.add_argument("needs_json", nargs="?")
     p = sub.add_parser("lists")
@@ -835,6 +930,8 @@ def main(argv):
             waits(a.update)
         elif a.cmd == "workflow":
             workflow()
+        elif a.cmd == "kills":
+            kills()
         elif a.cmd == "needs":
             needs_ok(a.needs_json if a.needs_json is not None else os.environ.get("NEEDS", ""))
         elif a.cmd == "lists":

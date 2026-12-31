@@ -79,7 +79,7 @@ priv fn server_repos_fsck(s: Saving) -> str needs { std.sys.Process, std.sys.Env
 /// agent's commit and the work it left uncommitted as the owner's commit on `mend/<name>`, which
 /// real git clones, while the session's branch never moves; and once the session is stopped and
 /// its workspace gone, the diff is the same, and landing again finds nothing new.
-priv fn checkpoints_and_landing(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+priv fn checkpoints_and_landing(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
     if cli.is_empty() {
@@ -172,7 +172,7 @@ priv fn checkpoints_and_landing(name: str) -> bool needs { std.sys.Net, std.sys.
 @tag("landing")
 @timeout(ms: 1_500_000)
 test "a checkpoint is git's tree at each turn's end, its diffs outlive the workspace, and mend land lands it as the owner" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert checkpoints_and_landing("checkpoints and landing")
     }
 }
@@ -197,7 +197,7 @@ priv fn landed_refs(s: Saving) -> u64 needs { std.sys.Process, std.sys.Env } {
 /// Landings asked twice at once, killed at each step and asked again, onto a branch that moved,
 /// while a turn runs, just after the work changed, and while the machine is frozen: each lands
 /// once, says why when it does not, never forces, and the session's branch never moves.
-priv fn landing_faults(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+priv fn landing_faults(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let env = landing_env(600)
     env.push("MEND_SERVER_TEST_MARK_WAIT_SECS=20")
@@ -273,13 +273,13 @@ priv fn landing_faults(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.
         }
         // The machine frozen: its channel goes quiet, the mark never comes, and the person reads
         // why; thawed, a landing goes through.
-        let _ = try std.sys.Process.kill(node.pid, 19)
+        let _ = signal_bg(node, 19)
         let frozen = land_now(s, "frozen")?
         if landing_of(frozen) is .Some(l) {
             let done = wait_landing(s, l.id, 240_000)
             check(mut failures, done is .Some(d) && d.state == "failed" && (d.why.contains("not connected") || d.why.contains("did not say what it saved")), "a frozen machine fails the landing, saying why: ${std.text.show(done)}")
         }
-        let _ = try std.sys.Process.kill(node.pid, 18)
+        let _ = signal_bg(node, 18)
         let thawed = land_now(s, "frozen")?
         if landing_of(thawed) is .Some(l) {
             let done = wait_landing(s, l.id, 240_000)
@@ -291,7 +291,7 @@ priv fn landing_faults(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.
         check(mut failures, fsck == "1", "git fsck --strict finds the server's repository whole: $fsck")
     }
     check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
-    let _ = try std.sys.Process.kill(node.pid, 18)
+    let _ = signal_bg(node, 18)
     end_saving(s, srv, node, failures)
     report(failures)
 }
@@ -300,7 +300,7 @@ priv fn landing_faults(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.
 @tag("landing")
 @timeout(ms: 1_800_000)
 test "a landing asked twice at once, killed at each step, onto a branch that moved, while a turn runs and while the machine is frozen lands once or says why" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert landing_faults("landing faults")
     }
 }

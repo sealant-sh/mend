@@ -67,6 +67,7 @@ while IFS= read -r l; do
       stream "$$thread" "$$u" "$$text" &
       pid=$$! ;;
     *'"method":"turn/interrupt"'*)
+      # kill: the fake agent's own background stream, its $$!
       [ -n "$$pid" ] && kill "$$pid" 2>/dev/null
       echo '{"id":'"$$id"',"result":{}}'
       echo '{"method":"turn/completed","params":{"threadId":"'"$$thread"'","turn":{"id":"u'"$$$$-$$n"'","status":"interrupted"}}}' ;;
@@ -153,25 +154,39 @@ priv fn start_node_bg(k: NodeKit, root: str, port: u16) -> u64 needs { std.sys.E
     pid
 }
 
-priv fn kill_pid(pid: u64) needs { std.sys.Process } {
+/// Kills the node `pid`, checked first to be `k.node` serving with `root`'s token (`testkill`),
+/// and waits for it to be gone.
+priv fn kill_node(k: NodeKit, root: str, pid: u64) needs { std.sys.Stdio, linux.Sys, std.sys.Process, std.sys.Fs } {
     if pid == 0 { return }
-    let _ = try std.sys.Process.kill(pid, 9)
+    let refused = testkill.kill(pid, testkill.Its { programs: [k.node.clone()], dir: root.clone() }, 9)
+    if !refused.is_empty() && refused != "gone" {
+        std.sys.Stdio.eprintln("the node $pid was not killed: $refused")
+        return
+    }
     let _ = try sh_out("while kill -0 $pid 2>/dev/null; do sleep 0.05; done")
 }
 
 /// Kills the node and removes every container it made, and the proxies, which outlive it.
-priv fn end_node(k: NodeKit, root: str, pid: u64) needs { std.sys.Process, std.sys.Fs } {
-    kill_pid(pid)
+priv fn end_node(k: NodeKit, root: str, pid: u64) needs { std.sys.Stdio, std.sys.Clock, linux.Sys, std.sys.Process, std.sys.Fs } {
+    kill_node(k, root, pid)
     let owner = (std.sys.Fs.read_text(std.path.join(std.path.join(root, "state"), "node-id")) ?? "").trim()
     if !owner.is_empty() {
         let _ = try sh_out("ids=$$('${k.docker}' ps --all --quiet --filter label=sh.mend.owner=$owner); [ -z \"$$ids\" ] || '${k.docker}' rm --force --volumes $$ids >/dev/null")
     }
-    let _ = try sh_out(end_proxies(std.path.join(root, "state")))
+    end_proxies(std.path.join(root, "state"))
 }
 
-/// A shell line that ends the proxies of the node whose state is at `state`, which outlive it,
-/// found by that path alone, and removes the socket directories it kept in `$XDG_RUNTIME_DIR`
-/// when its state was too deep for them (named as `node.socket_root` names them).
-pub fn end_proxies(state: str) -> str {
-    "p=$$(pgrep -f -- 'mend-egress serve --config $state/' | grep -vx $$$$); [ -z \"$$p\" ] || { kill $$p; sleep 0.5; kill -9 $$p 2>/dev/null; }; for b in '$state/docker' '$state/vm'; do h=$$(printf %s \"$$b\" | sha256sum | cut -c1-12); [ -n \"$$XDG_RUNTIME_DIR\" ] && rm -rf \"$$XDG_RUNTIME_DIR/mend-node-$$h\"; done; true"
+/// Ends the proxies of the node whose state is at `state`, which outlive it: each a
+/// `mend-egress` with its config under `state`, checked and signalled by `testkill`. Then removes
+/// the socket directories it kept in `$XDG_RUNTIME_DIR` when its state was too deep for them
+/// (named as `node.socket_root` names them).
+pub fn end_proxies(state: str) needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let it = testkill.Its { programs: ["mend-egress"], dir: state.clone() }
+    let pids = testkill.pids_of(it)
+    if !pids.is_empty() {
+        let _ = testkill.kill_each(pids.clone(), it, 15)
+        std.sys.Clock.sleep(std.time.millis(500))
+        let _ = testkill.kill_each(pids, it, 9)
+    }
+    let _ = try sh_out("for b in '$state/docker' '$state/vm'; do h=$$(printf %s \"$$b\" | sha256sum | cut -c1-12); [ -n \"$$XDG_RUNTIME_DIR\" ] && rm -rf \"$$XDG_RUNTIME_DIR/mend-node-$$h\"; done; true")
 }

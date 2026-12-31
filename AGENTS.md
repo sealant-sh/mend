@@ -181,6 +181,16 @@ why with `// discard:`, and a sleep of a second or more in a test says why with 
   step too (`saves`, `resume`, `removal`, `retention`, `recover`, `machines`, `systemd`), each run by a CI job of its
   own. A skipped test has proved nothing: say so, and make CI fail on it. `gates.py run` does, for every suite in CI.
 - Tests wait for a condition with a generous deadline (`pkg/wait`), never for a fixed short time.
+- A test kills only a process it started and holds as its child, or one it has checked is its own
+  program in its own temp directory, or the one that started then: through `pkg/testkill`, which
+  reads `/proc/<pid>/cmdline` and signals through a pidfd. Never a parent's pid, which for an
+  orphan is init or `systemd --user` (killing that ends a person's desktop session), and never by
+  a pattern (`pkill`, `pgrep … kill`). A process the test must kill and did not start writes its
+  own pid in the test's directory, as a keeper writes `<exit>.keeper`. In tests `gates.py kills`
+  refuses every other signal, and every read of a parent's pid (`/proc/<pid>/stat`, `PPID`),
+  unless the line says why with `kill:` (inside a container, whose pids are its own; a script's
+  own `$!`). Suites that kill nodes, proxies, keepers or servers run in CI, never on someone's
+  desktop unless they ask for it.
 - Output from an agent, a repository or a diff may be any bytes. Never turn a decoding failure into
   an empty result.
 - C and raw pointers stay inside the package that needs them. Everything else calls a `service`.

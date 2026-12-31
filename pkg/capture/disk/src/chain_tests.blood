@@ -264,13 +264,14 @@ test "a final save refuses a file that changes each time it is read, and names i
         let root = "$d/src"
         let _ = sh("mkdir -p '$root' && head -c 100000000 /dev/zero > '$root/grows' && printf x > '$root/still'")?
         let pid = sh("(while :; do printf x >> '$root/grows'; done) >/dev/null 2>&1 & echo $$!")?.trim()
+        let writer = testkill.its_now(std.num.parse_u64(pid) ?? 0, ["sh", "bash"])
         let _ = Sys.sleep_ms(200)
         let auto = provide { DiskStore("$d/store") } {
             let _ = try make_store("$d/store")
             try capture(root, Index.empty(), .None, Options { attempts: 3 })
         }
         let fin = provide { DiskStore("$d/store") } { try capture(root, Index.empty(), .None, Options { kind: .Final, attempts: 3 }) }
-        let _ = sh_ok("kill $pid")
+        let _ = testkill.kill_unpinned(std.num.parse_u64(pid) ?? 0, writer, 15)
         done(d)
         let .Ok(a) = auto else {
             assert false

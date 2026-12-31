@@ -14,5 +14,6 @@ Package {
         Dep { name: "capture.format", caps: [] }
         Dep { name: "capture.disk", caps: [], allow_ffi: true }
         Dep { name: "czstd", caps: [], allow_ffi: true }
+        Dep { name: "testkill", caps: [.Fs, .Process] }
     ]
 }

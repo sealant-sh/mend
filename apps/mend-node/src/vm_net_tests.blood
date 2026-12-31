@@ -87,14 +87,18 @@ priv fn open_net(k: Kit, image: str, nft: str) -> Net needs { std.sys.Process, s
 
 /// Ends every process of the rig and removes its directory: first the workspaces a failed test
 /// left, through the node, then whatever of them still runs, by the pids that hold their files.
-priv fn close_net(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+priv fn close_net(r: Net) needs { std.sys.Clock, linux.Sys, std.sys.Env, std.sys.Process, std.sys.Fs } {
     for e in std.sys.Fs.list("${r.state}/vm/workspaces") ?? [] { let _ = try node_run(r, ["rm", "--discard-unsaved", e.name.clone()]) }
     for e in std.sys.Fs.list("${r.state}/docker/workspaces") ?? [] { let _ = try node_run(r, ["rm", "--discard-unsaved", e.name.clone()]) }
     // Containers of this rig's own owner that no node got to remove.
     let _ = try sh("o=$$(cat '${r.state}/node-id' 2>/dev/null) && [ -n \"$$o\" ] && '${r.k.docker}' ps -aq --filter label=sh.mend.owner=$$o | xargs -r '${r.k.docker}' rm --force > /dev/null; true")
-    let _ = try sh("p=$$(pgrep -f '${r.state}/' | grep -v $$$$); [ -z \"$$p\" ] || kill -9 $$p; true")
-    let pids = std.text.join([std.text.join(r.servers, " "), r.host.clone(), r.inet.clone()], " ")
-    let _ = try sh("kill $pids 2>/dev/null; sleep 0.2; kill -9 $pids 2>/dev/null; rm -rf '${r.dir}'")
+    // Whatever of the rig still runs: each a program of its own, naming the rig's directory, and
+    // checked and signalled by `testkill`; never by a pattern that an empty path would widen.
+    let rig = testkill.Its { programs: ["mend-egress", "mend-runner", "cloud-hypervisor", "marrow", "mend-node", "nsenter", "unshare", "python3", "sh", "sleep"], dir: r.dir.clone() }
+    let _ = testkill.kill_each(testkill.pids_of(rig), rig, 15)
+    std.sys.Clock.sleep(std.time.millis(200))
+    let _ = testkill.kill_each(testkill.pids_of(rig), rig, 9)
+    let _ = try sh("rm -rf '${r.dir}'")
 }
 
 /// mend-node in the rig's host namespace, with its proxies told about the stand-in internet.
@@ -373,7 +377,7 @@ priv fn reaches_only_its_proxy(r: Net) needs { std.sys.Env, std.sys.Process, std
 @tag("vm")
 @timeout(ms: 600_000)
 test "vm: a microVM reaches the internet through its proxy alone, and nothing of the host, its LAN or another workspace" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let .Some((k, image, nft)) = net_kit() else {
             std.test.skip(SKIP_NET)
             return
@@ -420,7 +424,7 @@ priv fn restricted_trusts_ca(r: Net) needs { std.sys.Env, std.sys.Process, std.s
 @tag("vm")
 @timeout(ms: 600_000)
 test "vm: Restricted access lets only its hosts through, and curl, git, Python and Node trust the workspace CA" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let .Some((k, image, nft)) = net_kit() else {
             std.test.skip(SKIP_NET)
             return
@@ -446,7 +450,7 @@ priv fn keepers(r: Net, id: str) -> (str, str) needs { std.sys.Process } fails {
 
 /// Kills, with SIGKILL, each of `which` of workspace `id`, the node being `node`, and checks
 /// they are gone.
-priv fn kill_some(r: Net, id: str, which: Vec<str>, node: u64) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Broke } {
+priv fn kill_some(r: Net, id: str, which: Vec<str>, node: u64) needs { std.sys.Fs, linux.Sys, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Broke } {
     let ws = "${r.state}/vm/workspaces/$id/"
     let pids: Vec<str> = []
     for w in which {
@@ -458,7 +462,18 @@ priv fn kill_some(r: Net, id: str, which: Vec<str>, node: u64) needs { std.sys.P
         want(!p.is_empty(), "the $w of $id runs")?
         pids.push(p)
     }
-    let _ = sh("kill -9 ${std.text.join(pids, " ")}") catch { e => fail io("kill", e) }
+    for i in 0u64..pids.len() {
+        let pid = std.num.parse_u64(pids[i]) ?? 0
+        let refused = if pids[i] == "$node" {
+            // The node is this test's child, held: its pid is its own until it is reaped.
+            // kill: the node is this test's child, held by its caller and passed by pid: its own until reaped
+            let sent = try std.sys.Process.kill(pid, 9)
+            if sent is .Err(e) { "errno ${e.code}" } else { "" }
+        } else {
+            testkill.kill(pid, testkill.Its { programs: ["mend-egress", "mend-runner"], dir: ws.clone() }, 9)
+        }
+        want(refused.is_empty() || refused == "gone", "the ${which[i]} $pid is killed: $refused")?
+    }
     std.sys.Clock.sleep(std.time.millis(100))
     // The node is this test's child: it stays a zombie until it is reaped.
     for p in pids {
@@ -471,7 +486,7 @@ priv fn kill_some(r: Net, id: str, which: Vec<str>, node: u64) needs { std.sys.P
 /// Kills, with SIGKILL, each of `which` (`node`, `proxy`, `runner`) of workspace `id` while a
 /// run downloads and writes lines, and checks: every line once, in order, with every
 /// download either the stand-in's answer or a failure; the network back once the node tends it.
-priv fn killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) needs { linux.Sys, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let lines: u64 = 50
     let script = "curl -s -o /tmp/dl$round http://web.test/slow?n=60 & for i in $$(seq 1 $lines); do r=$$(curl -s -m 2 http://web.test/hello || echo fail); echo \"line $$i $$r\"; sleep 0.1; done; wait"
     let args: Vec<str> = ["run", "--image", r.image.clone(), "--repo", repo.clone(), "--name", id.clone(), "--", "bash", "-c", script.clone()]
@@ -537,7 +552,7 @@ priv fn killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) ne
     std.sys.Stdio.eprintln("killed ${std.text.join(which, "+")}: proxy $proxy_before -> $proxy_after, runner $runner_before -> $runner_after; $fails of $lines requests failed while the network was down")
 }
 
-priv fn killed_anywhere(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn killed_anywhere(r: Net) needs { linux.Sys, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let repo = std.r#test.TempDir.with_prefix("mend-net-repo")?
     defer std.r#test.TempDir.close(move repo)?
     make_repo(repo.path())?
@@ -559,7 +574,7 @@ priv fn killed_anywhere(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs
 @tag("vm")
 @timeout(ms: 900_000)
 test "vm: the node, the proxy and the runner killed in any combination mid-download lose no line, never fall open, and leave nothing after rm" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let .Some((k, image, nft)) = net_kit() else {
             std.test.skip(SKIP_NET)
             return
@@ -621,7 +636,7 @@ priv fn twenty(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys
 @tag("vm")
 @timeout(ms: 900_000)
 test "vm: twenty microVMs started at once each have their network, and leave nothing once removed" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let .Some((k, image, nft)) = net_kit() else {
             std.test.skip(SKIP_NET)
             return

@@ -20,7 +20,7 @@ priv struct Saving {
     starts: u64
 }
 
-priv fn bg_server_env(s: Saving) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+priv fn bg_server_env(s: Saving) -> Bg needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let deadline = now_ns() + 60_000_000_000
     loop {
         let argv: Vec<str> = [s.r.kit.server.clone(), "--listen", "127.0.0.1:${s.port}", "--database-url", s.r.db_url.clone(), "--store-key-file", rig_path(s.r, "master.key"), "--store"]
@@ -55,7 +55,7 @@ priv fn count_of(text: str, marker: str) -> u64 {
 
 /// The rig, its server with a store and its node running, and a session on them. A step that fails
 /// says which it was and why, with what the server and the node said, and what it had started ends.
-priv fn saving(name: str, server_env: Vec<str>, node_env: Vec<str>, mut failures: Vec<str>) -> Option<(Saving, Bg, Bg)> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } {
+priv fn saving(name: str, server_env: Vec<str>, node_env: Vec<str>, mut failures: Vec<str>) -> Option<(Saving, Bg, Bg)> needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } {
     let .Some(kit) = needs_node(name) else { return .None }
     let .Some(r) = rig_said(kit, mut failures) else { return .None }
     let repo = rig_path(r, "repo")
@@ -76,7 +76,7 @@ priv fn saving(name: str, server_env: Vec<str>, node_env: Vec<str>, mut failures
 
 /// `saving` stopped at `step`: says so, with the server's and the node's logs when they are there,
 /// and ends what it had started, the rig last.
-priv fn saving_failed(r: Rig, srv: Option<Bg>, node: Option<Bg>, step: str, e: std.sys.IoError, mut failures: Vec<str>) -> Option<(Saving, Bg, Bg)> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.test.Asserts } {
+priv fn saving_failed(r: Rig, srv: Option<Bg>, node: Option<Bg>, step: str, e: std.sys.IoError, mut failures: Vec<str>) -> Option<(Saving, Bg, Bg)> needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.test.Asserts } {
     if node is .Some(b) { kill_bg(b) }
     if srv is .Some(b) { kill_bg(b) }
     let why = "the rig did not start: $step: ${std.text.show(e.kind)} ${e.path}"
@@ -91,7 +91,7 @@ priv fn saving_failed(r: Rig, srv: Option<Bg>, node: Option<Bg>, step: str, e: s
 }
 
 /// Ends it all: the processes, then the rig.
-priv fn end_saving(s: Saving, srv: Bg, node: Bg, failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.test.Asserts } {
+priv fn end_saving(s: Saving, srv: Bg, node: Bg, failures: Vec<str>) needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.test.Asserts } {
     kill_bg(node)
     kill_bg(srv)
     if !failures.is_empty() {
@@ -177,7 +177,7 @@ priv fn refusals(r: Rig) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, 
 @tag("saves")
 @timeout(ms: 1_800_000)
 test "a store that refuses, fills, fails half way, loses what it kept, keeps what is not its key's or is slow, and URLs that expire: the work still ships and restores" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "a store that refuses, fills, fails half way, loses what it kept or is slow"
         let failures: Vec<str> = []
         let delay_file = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/mend-put-delay-${now_ns()}"
@@ -221,7 +221,7 @@ priv fn mix(seed: u64) -> u64 {
 @tag("saves")
 @timeout(ms: 3_600_000)
 test "the server, the node, the guest and the database killed at random moments while saves ship: what is registered restores, and nothing written is lost" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "killed at random moments while saves ship"
         let failures: Vec<str> = []
         let rounds = std.num.parse_u64(std.sys.Env.var("MEND_SAVES_KILL_ROUNDS") ?? "4") ?? 4
@@ -262,6 +262,7 @@ test "the server, the node, the guest and the database killed at random moments 
                     // The guest is the first process of the workspace: the workspace goes with it,
                     // and its disk stays. The next turn starts it again.
                     let ws = "s-${s.sid.replace("-", "")}"
+                    // kill: a container, by its name: docker signals its own
                     let _ = sh_run("'${s.r.kit.docker}' kill --signal KILL '$ws' >/dev/null 2>&1 || true")?
                 }
                 if kind == "database" { let _ = sh_run("docker restart --time 1 '$pg_container' >/dev/null")? }
@@ -308,7 +309,7 @@ priv fn queued_of(r: Rig, sid: str, chain: str) -> i64 needs { std.sys.Env, std.
 @tag("saves")
 @timeout(ms: 1_800_000)
 test "the server away while the work goes on: the guest keeps saving, its queue stays small, and everything ships when it is back" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "the server away while the work goes on"
         let failures: Vec<str> = []
         let away_ms = std.num.parse_u64(std.sys.Env.var("MEND_SAVES_OUTAGE_MS") ?? "90000") ?? 90_000
@@ -388,7 +389,7 @@ priv fn captures_count(r: Rig, wid: str) -> Option<u64> needs { std.sys.Net, std
 @tag("saves")
 @timeout(ms: 1_200_000)
 test "two workspaces on one worktree: only the one with the lease registers, and the other's work stays on its disk" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "two workspaces on one worktree"
         let failures: Vec<str> = []
         let .Some((s, srv, node)) = saving(name, [], [], mut failures) else {
@@ -427,7 +428,7 @@ test "two workspaces on one worktree: only the one with the lease registers, and
 @tag("saves")
 @timeout(ms: 1_800_000)
 test "a stop whose node or server goes away before its answer still ends saved, and the next turn lets the workspace go on" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "a stop whose node or server goes away before its answer"
         let failures: Vec<str> = []
         let .Some((s, srv0, node0)) = saving(name, [], [], mut failures) else {
@@ -442,7 +443,7 @@ test "a stop whose node or server goes away before its answer still ends saved, 
             // The node goes away before its answer: frozen as the stop is sent, then killed, so it
             // never answers whichever comes first. (A sleep of 300 ms let a fast machine save
             // before the kill.)
-            let _ = try std.sys.Process.kill(node.pid, 19)
+            let _ = signal_bg(node, 19)
             let _ = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
             sleep_ms(300)
             kill_bg(node)
@@ -497,7 +498,7 @@ priv fn edit_lands(s: Saving, sid: str, line: str, ms: u64) -> u64 needs { std.s
 @tag("saves")
 @timeout(ms: 1_200_000)
 test "a build chain's slow check holds up no edit, of its workspace or of another of its project" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "a build chain's slow check holds up no edit"
         let failures: Vec<str> = []
         // Every check of a build chain takes 60 s more than it would.

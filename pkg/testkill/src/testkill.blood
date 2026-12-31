@@ -1,0 +1,277 @@
+namespace testkill
+
+// The one way a test signals a process it does not hold as its own child. A test may kill only
+// a process it started, or one it has checked is its own program, in its own directory: never
+// by a pid it read and did not check, and never a parent's pid. On a desktop an orphan's parent
+// is `systemd --user`, whose death ends the person's whole session (AGENTS.md, "Working here").
+//
+// `kill` reads the process's command line after pinning it with a pidfd, and signals through
+// that pidfd, so the process it checked is the one it signals, whatever its pid becomes.
+
+/// What a process must be before a test may signal it.
+@derive(Eq, Show)
+pub struct Its {
+    /// Its program: its argv[0], or argv[1] when an interpreter runs it as a script; exactly
+    /// when it holds a `/`, else by the name after the last one.
+    pub programs: Vec<str>
+    /// The test's own directory: one of its arguments, or a variable of its environment (such as
+    /// `MEND_NODE_STATE` for a node and the keepers it forks), must be it or a path under it.
+    pub dir: str = ""
+    /// When it started, from `started`: one process for good, whatever its pid names after it
+    /// ends. With no `dir`, this is how a process the test started is known.
+    pub started: u64 = 0
+}
+
+/// A process's command line and its stat fields from the state on (field 3 first).
+priv struct Seen {
+    argv: Vec<str>
+    env: Vec<str>
+    comm: str
+    rest: Vec<str>
+}
+
+/// The NUL-ended strings of `bytes`.
+priv fn strings(bytes: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0u64..bytes.len() {
+        if bytes[i] == 0 {
+            out.push(std.text.from_utf8_lossy(bytes[start..i]))
+            start = i + 1
+        }
+    }
+    if start < bytes.len() { out.push(std.text.from_utf8_lossy(bytes[start..bytes.len()])) }
+    out
+}
+
+priv fn seen(pid: u64) -> Option<Seen> needs { std.sys.Fs } {
+    let cmd: Option<Vec<u8>> = try std.sys.Fs.read("/proc/$pid/cmdline")
+    let stat: Option<Vec<u8>> = try std.sys.Fs.read("/proc/$pid/stat")
+    let .Some(c) = cmd else { return .None }
+    let .Some(st) = stat else { return .None }
+    let argv = strings(c.view_of())
+    // Readable for this user's own processes only, which are the only ones a test may signal.
+    let environ: Option<Vec<u8>> = try std.sys.Fs.read("/proc/$pid/environ")
+    let env = strings((environ ?? []).view_of())
+    // The name is in parentheses and may hold anything, spaces and parentheses too.
+    let text = std.text.from_utf8_lossy(st.view_of())
+    let open_at: Option<u64> = try text.find("(")
+    let close_at: Option<u64> = try text.rfind(")")
+    let .Some(open) = open_at else { return .None }
+    let .Some(close) = close_at else { return .None }
+    if close <= open || close + 2 > text.len() { return .None }
+    let comm = text[open + 1..close].clone()
+    let rest = text[close + 2..text.len()].trim().split(" ")
+    .Some(Seen { argv, env, comm, rest })
+}
+
+/// Field `n` of `/proc/<pid>/stat`, from 3 (the state) on.
+priv fn field(s: Seen, n: u64) -> u64 {
+    if n < 3 || n - 3 >= s.rest.len() { return 0 }
+    std.num.parse_u64(s.rest[n - 3]) ?? 0
+}
+
+/// When process `pid` started (clock ticks after boot), to know it again by: 0 when it is not
+/// there.
+pub fn started(pid: u64) -> u64 needs { std.sys.Fs } {
+    let .Some(s) = seen(pid) else { return 0 }
+    field(s, 22)
+}
+
+/// `pid` as it is now, as `programs`: for a process the test has just started.
+pub fn its_now(pid: u64, programs: Vec<str>) -> Its needs { std.sys.Fs } {
+    Its { programs: programs.clone(), started: started(pid) }
+}
+
+/// Why `dir` is not a test's own directory, or "" when it may be: a path an empty variable or a
+/// home directory would make would name everyone's processes.
+pub fn dir_refusal(dir: str) -> str {
+    if dir.is_empty() { return "no directory was given" }
+    if !dir.starts_with("/") || dir.contains("/../") || dir.ends_with("/..") { return "the directory $dir is not an absolute path" }
+    let parts: Vec<str> = []
+    for p in dir.split("/") { if !p.is_empty() { parts.push(p.clone()) } }
+    let scratch = dir.starts_with("/tmp/") || dir.starts_with("/var/tmp/") || dir.starts_with("/dev/shm/")
+    let enough: u64 = if scratch { 2 } else { 4 }
+    if parts.len() < enough || dir.len() < 8 { return "the directory $dir is too wide to be one test's own" }
+    ""
+}
+
+priv fn is_program(p: str, arg: str) -> bool {
+    if p.is_empty() || arg.is_empty() { return false }
+    if p.contains("/") { arg == p } else { base(arg) == p }
+}
+
+/// The command line of process `pid` as it is now, or [] when it is gone: to find where a
+/// process keeps its files, never to decide what to kill.
+pub fn args_of(pid: u64) -> Vec<str> needs { std.sys.Fs } {
+    match seen(pid) {
+        .Some(s) => s.argv.clone(),
+        .None => [],
+    }
+}
+
+priv fn base(path: str) -> str {
+    let at: Option<u64> = try path.rfind("/")
+    match at {
+        .Some(i) => path[i + 1..path.len()].clone(),
+        .None => path.clone(),
+    }
+}
+
+/// Why `s` (process `pid`) is not `it`, or "".
+priv fn mismatch(pid: u64, s: Seen, it: Its) -> str {
+    let argv0 = s.argv.get_cloned(0) ?? ""
+    if s.comm.starts_with("systemd") || base(argv0).starts_with("systemd") || s.comm == "init" { return "process $pid is ${s.comm}, which a test never signals" }
+    let a0 = s.argv.get_cloned(0) ?? ""
+    let a1 = s.argv.get_cloned(1) ?? ""
+    let program_ok = it.programs.any { p => is_program(p, a0) || is_program(p, a1) }
+    if !program_ok { return "process $pid runs ${argv0}, not ${std.text.join(it.programs, " or ")}" }
+    if !it.dir.is_empty() {
+        let under = if it.dir.ends_with("/") { it.dir.clone() } else { "${it.dir}/" }
+        let in_dir = s.argv.any { a => a == it.dir || a.contains(under) } || s.env.any { e => e.ends_with("=${it.dir}") || e.contains("=$under") }
+        if !in_dir { return "process $pid names nothing in ${it.dir}" }
+    }
+    if it.started != 0 && field(s, 22) != it.started { return "process $pid is not the one that started at ${it.started}: its pid was used again" }
+    ""
+}
+
+/// Why process `pid` may not be signalled as `it`, or "" when it may: what `kill` checks, for a
+/// test to say before it acts.
+pub fn refusal(pid: u64, it: Its) -> str needs { std.sys.Fs, std.sys.Process } {
+    if pid <= 1 { return "pid $pid is never a test's to signal" }
+    let me = std.sys.Process.pid().to_u64()
+    if pid == me { return "pid $pid is this test itself" }
+    if seen(me) is .Some(own) && pid == field(own, 5) { return "pid $pid is this test's own process group" }
+    if it.programs.is_empty() { return "no program was named for pid $pid" }
+    if it.dir.is_empty() && it.started == 0 { return "pid $pid has no directory and no start time to be known by" }
+    if !it.dir.is_empty() {
+        let why = dir_refusal(it.dir)
+        if !why.is_empty() { return why }
+    }
+    let .Some(s) = seen(pid) else { return "gone" }
+    mismatch(pid, s, it)
+}
+
+/// Sends `sig` to process `pid` if it is `it`: "" when sent, "gone" when there is no such
+/// process, or why not, in words. Never by the bare pid: a pidfd pins the process first, so the
+/// one checked is the one signalled.
+pub fn kill(pid: u64, it: Its, sig: i32) -> str needs { linux.Sys, std.sys.Fs, std.sys.Process } {
+    // Asked before the pidfd too, so a pid that is never a test's is not even opened.
+    let before = refusal(pid, it)
+    if !before.is_empty() { return before }
+    let fd = linux.Sys.pidfd_open(pid.to_i64())
+    if fd < 0 { return if fd == -3 { "gone" } else { "process $pid cannot be pinned: errno ${-fd}" } }
+    // Checked again now that it is pinned: the pid may have been used again in between.
+    let why = refusal(pid, it)
+    if !why.is_empty() {
+        let _ = linux.Sys.close(fd)
+        return why
+    }
+    let sent = linux.Sys.pidfd_kill(fd, sig)
+    let _ = linux.Sys.close(fd)
+    if sent == 0 { "" } else if sent == -3 { "gone" } else { "signal $sig to process $pid failed: errno ${-sent}" }
+}
+
+/// `kill` for each of `pids`: the words for each one refused, as "pid: why".
+pub fn kill_each(pids: Vec<u64>, it: Its, sig: i32) -> Vec<str> needs { linux.Sys, std.sys.Fs, std.sys.Process } {
+    let out: Vec<str> = []
+    for p in pids {
+        let why = kill(p, it, sig)
+        if !why.is_empty() && why != "gone" { out.push("$p: $why") }
+    }
+    out
+}
+
+/// Every process on this machine that is `it`, which must name the test's own directory: in
+/// place of `pgrep -f '<dir>/'`, which an empty or short directory would make match everyone's.
+pub fn pids_of(it: Its) -> Vec<u64> needs { std.sys.Fs, std.sys.Process } {
+    if !dir_refusal(it.dir).is_empty() || it.programs.is_empty() { return [] }
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list("/proc") ?? []
+    let out: Vec<u64> = []
+    for e in entries {
+        let got: Option<u64> = try std.num.parse_u64(e.name)
+        let .Some(pid) = got else { continue }
+        if refusal(pid, it).is_empty() { out.push(pid) }
+    }
+    out
+}
+
+/// The pid a process wrote of itself in `path` (a keeper's `.keeper`, `ns.pid`), or 0: a pid
+/// file is only where to look, never what to kill: `kill` still checks what is there now.
+pub fn pid_in(path: str) -> u64 needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let got: Option<u64> = try std.num.parse_u64((text ?? "").trim())
+    got ?? 0
+}
+
+/// Sends `sig` to process `pid`, if it is `it`, and to each of its children as they are while it
+/// is pinned: a child is signalled only while its parent is still `pid`. Words for each refused,
+/// as `kill_each` gives them.
+pub fn kill_tree(pid: u64, it: Its, sig: i32) -> Vec<str> needs { linux.Sys, std.sys.Fs, std.sys.Process } {
+    let before = refusal(pid, it)
+    if before == "gone" { return [] }
+    if !before.is_empty() { return ["$pid: $before"] }
+    let fd = linux.Sys.pidfd_open(pid.to_i64())
+    if fd < 0 { return if fd == -3 { [] } else { ["$pid: cannot be pinned: errno ${-fd}"] } }
+    let why = refusal(pid, it)
+    if !why.is_empty() {
+        let _ = linux.Sys.close(fd)
+        return if why == "gone" { [] } else { ["$pid: $why"] }
+    }
+    let out: Vec<str> = []
+    // Its children, each pinned and seen to be its child still before it is signalled.
+    let kids: Vec<u64> = []
+    for t in std.sys.Fs.list("/proc/$pid/task") ?? [] {
+        let text: Option<str> = try std.sys.Fs.read_text("/proc/$pid/task/${t.name}/children")
+        for w in (text ?? "").trim().split(" ") {
+            let got: Option<u64> = try std.num.parse_u64(w)
+            if got is .Some(k) && k > 1 { kids.push(k) }
+        }
+    }
+    for k in kids {
+        let kfd = linux.Sys.pidfd_open(k.to_i64())
+        if kfd < 0 { continue }
+        let still = seen(k) is .Some(s) && field(s, 4) == pid
+        let named = seen(k) is .Some(s) && !(s.comm.starts_with("systemd") || s.comm == "init")
+        if still && named {
+            let sent = linux.Sys.pidfd_kill(kfd, sig)
+            if sent != 0 && sent != -3 { out.push("$k: signal $sig failed: errno ${-sent}") }
+        }
+        let _ = linux.Sys.close(kfd)
+    }
+    let sent = linux.Sys.pidfd_kill(fd, sig)
+    let _ = linux.Sys.close(fd)
+    if sent != 0 && sent != -3 { out.push("$pid: signal $sig failed: errno ${-sent}") }
+    out
+}
+
+/// `kill` for a package whose tests cannot hold `linux.Sys`: the same checks, then the signal by
+/// pid, microseconds after them, so only with `it.started` set, which names one process for good:
+/// a pid used again in between is another start time, and refused. Prefer `kill`.
+pub fn kill_unpinned(pid: u64, it: Its, sig: i32) -> str needs { std.sys.Fs, std.sys.Process } {
+    if it.started == 0 { return "pid $pid has no start time: kill_unpinned names a process only by when it started" }
+    let why = refusal(pid, it)
+    if !why.is_empty() { return why }
+    let sent: Option<()> = try std.sys.Process.kill(pid, sig)
+    if sent is .Some(_) { "" } else if refusal(pid, it) == "gone" { "gone" } else { "signal $sig to process $pid failed" }
+}
+
+/// Whether process group `pgid` may be signalled as this test's own: one of its members, none
+/// called systemd, names `dir`, the test's own directory. A group has no pidfd: this is asked
+/// just before `kill -- -pgid`, and a group nothing of the test is in is never signalled.
+pub fn group_holds(pgid: u64, dir: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if pgid <= 1 || !dir_refusal(dir).is_empty() { return false }
+    let me = std.sys.Process.pid().to_u64()
+    if seen(me) is .Some(own) && pgid == field(own, 5) { return false }
+    let under = if dir.ends_with("/") { dir.clone() } else { "$dir/" }
+    let found = false
+    for e in std.sys.Fs.list("/proc") ?? [] {
+        let got: Option<u64> = try std.num.parse_u64(e.name)
+        let .Some(pid) = got else { continue }
+        let .Some(s) = seen(pid) else { continue }
+        if field(s, 5) != pgid { continue }
+        if s.comm.starts_with("systemd") || s.comm == "init" { return false }
+        if (s.argv.any { a => a == dir || a.contains(under) }) { found = true }
+    }
+    found
+}

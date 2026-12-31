@@ -1,0 +1,7 @@
+Package {
+    name: "testkill"
+    version: "0.1.0"
+    caps: [.Fs, .Process]
+    deps: [Dep { name: "linux", caps: [], allow_ffi: true }]
+    test_caps: [.Env, .Stdio, .Clock]
+}

@@ -8,7 +8,7 @@ priv fn containers_of(l: Lab, m: Machine) -> str needs { std.sys.Process, std.sy
     sh_out("'${l.r.kit.docker}' ps --all --quiet --filter label=sh.mend.owner=$owner")
 }
 
-priv fn whole_session(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
+priv fn whole_session(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let .Some((kit, lk)) = needs_lab(name, true) else { return lab_unset(true) }
     let failures: Vec<str> = []
     let .Some(l) = start_lab(kit, lk) else { return false }
@@ -83,7 +83,7 @@ priv fn linux_mode(path: str) -> str needs { std.sys.Process } {
 @tag("machines")
 @timeout(ms: 1_200_000)
 test "a laptop with a network of its own pairs through Caddy, runs a session with its saves, lands it, and when drained its session restores on another machine and its workspace goes" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         assert whole_session("a laptop with a network of its own pairs through Caddy, runs a session with its saves, lands it, and when drained its session restores on another machine and its workspace goes")
     }
 }

@@ -9,7 +9,7 @@ namespace mend.server
 pub const PLAIN_MARKER: str = "MEND-PLAINTEXT-MARKER-4f1c9e"
 
 /// The server on `port` with a store, once it listens.
-priv fn bg_server_store(r: Rig, port: u16, log: str, starts: u64, store: str) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+priv fn bg_server_store(r: Rig, port: u16, log: str, starts: u64, store: str) -> Bg needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let deadline = now_ns() + 60_000_000_000
     loop {
         let argv: Vec<str> = [r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--store-key-file", rig_path(r, "master.key")]
@@ -220,7 +220,7 @@ priv fn store_for(r: Rig) -> str needs { std.sys.Env } {
 @tag("saves")
 @timeout(ms: 1_200_000)
 test "a session's work leaves its workspace, a stop says saved, and what the server registered restores whole" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "a session's work leaves its workspace, a stop says saved, and what the server registered restores whole"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()

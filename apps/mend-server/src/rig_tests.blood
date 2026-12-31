@@ -63,6 +63,7 @@ priv fn sh_run(script: str) -> std.sys.Output needs { std.sys.Process } fails { 
 /// with what each waits in. Read with a limit of its own, never through `sh_run`.
 priv fn rig_processes() -> str needs { std.sys.Process } {
     let c = std.sys.command("sh")
+    // kill: a listing of the rig's processes for a failure's words; it signals nothing
     c.args = ["-c", "d=$${TMPDIR:-/tmp}; ps -eo pid,ppid,etimes,stat,wchan:28,args | grep -F \"$$d/\" | grep -v grep | cut -c1-260"]
     c.timeout_ns = 10_000_000_000
     let got = try std.sys.Process.run_status(c)
@@ -79,6 +80,7 @@ priv fn run_limited(r: Rig, cmd: std.sys.Command, what: str) -> std.sys.Output n
     c.timeout_ns = TOOL_MS * 1_000_000
     let got = try std.sys.Process.run_status(c)
     if got is .Err(e) {
+        // kill: a listing of the rig's processes for a failure's words; it signals nothing
         let ps = try sh_run("ps -eo pid,ppid,etimes,stat,wchan:28,args | grep -F '${r.dir}' | grep -v grep | cut -c1-260")
         let seen: str = match ps { .Ok(o) => o.stdout.clone(), .Err(_) => "" }
         std.sys.Stdio.eprintln("$what did not end well (${std.text.show(e.kind)}). The rig's processes:\n$seen")
@@ -183,15 +185,23 @@ priv fn node_owner(r: Rig) -> str needs { std.sys.Fs } {
     (std.sys.Fs.read_text(std.path.join(rig_path(r, "state"), "node-id")) ?? "").trim()
 }
 
-/// A shell line that ends the proxies of the node whose state is at `state`, which outlive it,
-/// found by that path alone, and removes the socket directories it kept in `$XDG_RUNTIME_DIR`
-/// when its state was too deep for them (named as `node.socket_root` names them).
-pub fn end_proxies(state: str) -> str {
-    "p=$$(pgrep -f -- 'mend-egress serve --config $state/' | grep -vx $$$$); [ -z \"$$p\" ] || { kill $$p; sleep 0.5; kill -9 $$p 2>/dev/null; }; for b in '$state/docker' '$state/vm'; do h=$$(printf %s \"$$b\" | sha256sum | cut -c1-12); [ -n \"$$XDG_RUNTIME_DIR\" ] && rm -rf \"$$XDG_RUNTIME_DIR/mend-node-$$h\"; done; true"
+/// Ends the proxies of the node whose state is at `state`, which outlive it: each a
+/// `mend-egress` with its config under `state`, checked and signalled by `testkill`. Then removes
+/// the socket directories it kept in `$XDG_RUNTIME_DIR` when its state was too deep for them
+/// (named as `node.socket_root` names them).
+pub fn end_proxies(state: str) needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let it = testkill.Its { programs: ["mend-egress"], dir: state.clone() }
+    let pids = testkill.pids_of(it)
+    if !pids.is_empty() {
+        let _ = testkill.kill_each(pids.clone(), it, 15)
+        std.sys.Clock.sleep(std.time.millis(500))
+        let _ = testkill.kill_each(pids, it, 9)
+    }
+    let _ = try sh_run("for b in '$state/docker' '$state/vm'; do h=$$(printf %s \"$$b\" | sha256sum | cut -c1-12); [ -n \"$$XDG_RUNTIME_DIR\" ] && rm -rf \"$$XDG_RUNTIME_DIR/mend-node-$$h\"; done; true")
 }
 
 /// Removes the node's containers, the scratch database and the rig's directory.
-priv fn end_rig(r: Rig) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.test.Asserts } {
+priv fn end_rig(r: Rig) needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.test.Asserts } {
     let owner = node_owner(r)
     if r.kit.runtime == "vm" {
         // Each microVM, through the node, which kills its monitor and removes its disks.
@@ -206,7 +216,7 @@ priv fn end_rig(r: Rig) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.
         if gone is .Err(e) { std.sys.Stdio.eprintln("could not remove the containers of node $owner: ${std.text.show(e.kind)}") }
     }
     // The workspaces' proxies outlive the node, as they should: this rig's own, by its own path.
-    let _ = try sh_run(end_proxies(rig_path(r, "state")))
+    end_proxies(rig_path(r, "state"))
     // The node's state holds files the workspace's user made, so it goes with sh.
     let _ = try sh_run("rm -rf '${r.dir}'")
     let base = try store.pg_config(r.kit.url)

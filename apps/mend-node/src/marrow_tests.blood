@@ -69,7 +69,7 @@ priv fn one_life(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.s
 @tag("marrow")
 @timeout(ms: 600_000)
 test "marrow: a workspace starts, reaches the internet through its proxy alone, stops, starts again with its files, and is removed" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let kit: Option<(Kit, str, str)> = if (std.sys.Env.var("MEND_NODE_MARROW") ?? "").is_empty() { .None } else { net_kit() }
         let .Some((k, image, nft)) = kit else {
             std.test.skip(SKIP_MARROW)

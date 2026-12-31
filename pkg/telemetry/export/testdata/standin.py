@@ -100,6 +100,7 @@ class Server(http.server.ThreadingHTTPServer):
 def watch_owner():
     while True:
         try:
+            # kill: signal 0 to its owner, the test, to know when it has ended: it sends nothing
             os.kill(OWNER, 0)
         except OSError:
             os._exit(0)

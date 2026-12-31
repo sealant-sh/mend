@@ -26,14 +26,14 @@ test "a tree changed all the time while it is captured always restores, and is e
         let t = testdata()?
         // The writers run in a process group of their own, so ending it ends them and nothing else.
         let pgid = sh("setsid sh '$t/churn-writers.sh' '$root' '$s' >/dev/null 2>&1 & echo $$!")?.trim()
-        defer stop_group(pgid)
+        defer stop_group(pgid, root)
         let _ = Sys.sleep_ms(500)
         make_store("$d/store")?
         let first = provide { DiskStore("$d/store") } { try capture(root, Index {}, .None, Options {}) }
         let snap = match first {
             .Ok(s1) => s1,
             .Err(e) => {
-                stop_group(pgid)
+                stop_group(pgid, root)
                 done(d)
                 let _ = dbg("first capture failed: ${std.text.show(e.fault)} at ${show_path(e.path.view_of())} errno ${e.errno}")
                 assert false
@@ -75,7 +75,7 @@ test "a tree changed all the time while it is captured always restores, and is e
             }
             if snap.stats.git_torn == 0 { settled_once = true }
         }
-        stop_group(pgid)
+        stop_group(pgid, root)
         let _ = Sys.sleep_ms(300)
         let outside = sh("ls -A '$s/outside' | wc -l")?
         // Still: the last capture after the writers stopped is exact.
@@ -101,7 +101,12 @@ test "a tree changed all the time while it is captured always restores, and is e
     }
 }
 
-/// Ends the writers' process group, and only it.
-priv fn stop_group(pgid: str) needs { std.sys.Process } {
-    let _ = sh_ok("kill -TERM -- -$pgid 2>/dev/null; sleep 0.3; kill -KILL -- -$pgid 2>/dev/null; true")
+/// Ends the writers' process group, and only it: while one of it still names the test's
+/// directory `root` (`testkill.group_holds`), since a group has no pidfd.
+priv fn stop_group(pgid: str, root: str) needs { std.sys.Fs, std.sys.Process } {
+    let g = std.num.parse_u64(pgid) ?? 0
+    // kill: the group is checked first, each time.
+    if testkill.group_holds(g, root) { let _ = sh_ok("kill -TERM -- -$pgid 2>/dev/null; true") }
+    let _ = sh_ok("sleep 0.3")
+    if testkill.group_holds(g, root) { let _ = sh_ok("kill -KILL -- -$pgid 2>/dev/null; true") }
 }

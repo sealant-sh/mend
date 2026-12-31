@@ -28,7 +28,7 @@ priv fn turn_times(l: Lab, sid: str, turn: str, from_ns: u64) -> (u64, u64) need
     }
 }
 
-priv fn measure_link(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
+priv fn measure_link(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let .Some((kit, lk)) = needs_lab(name, true) else { return lab_unset(true) }
     let .Some(l) = start_lab(kit, lk) else { return false }
     let failures: Vec<str> = []
@@ -105,7 +105,7 @@ priv fn measure_link(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sy
 @tag("measure")
 @timeout(ms: 14_400_000)
 test "measured: a laptop's session start, turn and a large save, with and without 80 ms and 1% loss to its server" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         assert measure_link("measured: a laptop's session start, turn and a large save, with and without 80 ms and 1% loss to its server")
     }
 }

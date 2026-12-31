@@ -137,6 +137,60 @@ class Waits(Tree):
         gates.waits()
 
 
+class Kills(Tree):
+    def test_the_keeper_kill_that_ended_a_desktop_session_fails(self):
+        # What `bk_keeper` did, over several lines and with no shell word: the proxy's parent from
+        # its stat, then SIGKILL.
+        self.put("apps/a/src/a_tests.blood", """namespace a
+priv fn bk_keeper(proxy: u64) needs { linux.Sys, std.sys.Fs } {
+    let stat = std.sys.Fs.read_text("/proc/$proxy/stat") ?? ""
+    let after = stat.split(") ")
+    let victim = std.num.parse_u64((after.get_cloned(1) ?? "").split(" ").get_cloned(1) ?? "") ?? 0
+    if victim > 1 { let _ = linux.Sys.kill(victim.to_i64(), 9) }
+}
+""")
+        self.fails(gates.kills, says=("apps/a/src/a_tests.blood:3", "apps/a/src/a_tests.blood:6", "pkg/testkill"))
+
+    def test_each_way_to_signal_fails_unless_it_is_testkill_a_held_child_or_kill_0(self):
+        for line in (
+            "    let _ = try std.sys.Process.kill(pid, 9)",
+            "    let _ = linux.Sys.pidfd_kill(fd, 9)",
+            '    let _ = sh("kill -9 $pid")',
+            '    let _ = sh("kill -STOP ${r.pid}")',
+            '    let _ = sh("pkill -9 -f token")',
+            '    let _ = sh("killall mend-node")',
+            '    let _ = sh("kill -9 $$PPID")',
+        ):
+            self.put("apps/a/src/a_tests.blood", f"namespace a\nfn f() {{\n{line}\n}}\n")
+            self.fails(gates.kills, says=("apps/a/src/a_tests.blood:3",))
+        for line in (
+            "    let _ = testkill.kill(pid, it, 9)",
+            "    let _ = try std.sys.Process.kill(child.pid().to_u64(), 9)",
+            '    let alive = sh("kill -0 $pid 2>/dev/null")',
+            "    // kill: inside the workspace, whose pids are its own\n    let _ = sh(\"pkill -f flood.py\")",
+        ):
+            self.put("apps/a/src/a_tests.blood", f"namespace a\nfn f() {{\n{line}\n}}\n")
+            gates.kills()
+        self.put("apps/a/src/a_tests.blood", 'namespace a\nfn f() {\n    let _ = sh("pkill -f x") // kill:\n}\n')
+        self.fails(gates.kills, says=("says nothing",))
+
+    def test_product_code_is_not_a_tests_but_every_script_is(self):
+        self.put("apps/a/src/keeper.blood", "namespace a\nfn f() { let _ = std.sys.Process.kill(pid, 15) }\n")
+        gates.kills()
+        self.put("tooling/x.sh", "#!/bin/sh\nkill \"$child\"\n")
+        self.fails(gates.kills, says=("tooling/x.sh:2",))
+        self.put("tooling/x.sh", "#!/bin/sh\n# kill: its own child, started above\nkill \"$child\"\n")
+        gates.kills()
+        self.put("tooling/x.py", "import os\nos.kill(pid, 9)\n")
+        self.fails(gates.kills, says=("tooling/x.py:2",))
+        self.put("tooling/x.py", "import os\n")
+        self.put("web/e2e/rig.ts", "process.kill(pid, 'SIGKILL');\n")
+        self.fails(gates.kills, says=("web/e2e/rig.ts:1",))
+        self.put("web/e2e/rig.ts", "child.kill('SIGTERM');\n")
+        self.put("pkg/testkill/src/testkill.blood", "fn f() { let _ = linux.Sys.pidfd_kill(fd, 9); let s = \"/proc/$p/stat\" }\n")
+        gates.kills()
+
+
 class Purity(Tree):
     def pkg(self, rel, manifest, files):
         self.put(f"{rel}/package.blood", manifest)

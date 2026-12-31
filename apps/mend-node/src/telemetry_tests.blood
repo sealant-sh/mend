@@ -26,7 +26,7 @@ priv fn ex_standin() -> str needs { std.sys.Fs } {
 @tag("telemetry")
 @timeout(ms: 180_000)
 test "mend-node serve sends its records to a collector over TLS, and what may not leave stays here" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let bin = std.sys.Env.var("MEND_NODE_TEST_BIN") ?? ""
         // A missing node fails the test: a skip would prove nothing.
         assert !bin.is_empty()
@@ -46,6 +46,7 @@ test "mend-node serve sends its records to a collector over TLS, and what may no
             std.sys.write_text("$dir/token", "mendnode_${"0".repeat(64)}")?
         }
         if made.is_none() { fails.push("the CA or files could not be made") }
+        // kill: the collector is told this shell's parent, the test, so it ends with it; it signals nothing
         let sp = ex_sh("(python3 ${ex_standin()} $dir/collector $$PPID > $dir/collector.out 2>&1 & echo $$!)")
         let port = loop (i: u64 = 0) {
             let p = std.num.parse_u64((std.sys.Fs.read_text("$dir/collector/port") ?? "").trim()) ?? 0
@@ -64,7 +65,17 @@ test "mend-node serve sends its records to a collector over TLS, and what may no
             ex_pause(50)
             continue(i + 1)
         }
-        let _ = ex_sh("kill $np 2>/dev/null; sleep 0.5; kill -9 $np 2>/dev/null; kill $sp 2>/dev/null; true")
+        // The node (`setsid` became it), with its state in this test's directory, and the
+        // collector, run with it: each checked and signalled by `testkill`.
+        let node_it = testkill.Its { programs: [bin.clone(), "setsid"], dir: dir.clone() }
+        let node_pid = std.num.parse_u64(np) ?? 0
+        if node_pid > 0 {
+            let _ = testkill.kill(node_pid, node_it, 15)
+            ex_pause(500)
+            let _ = testkill.kill(node_pid, node_it, 9)
+        }
+        let collector = std.num.parse_u64(sp) ?? 0
+        if collector > 0 { let _ = testkill.kill(collector, testkill.Its { programs: ["python3"], dir: dir.clone() }, 15) }
         let bodies = ex_sh("cat $dir/collector/got/*.body 2>/dev/null | strings")
         if !got { fails.push("no logs reached the collector: ${std.sys.Fs.read_text("$dir/node.log") ?? ""}") }
         if got && !bodies.contains("mend-node") { fails.push("the logs do not name the node's service") }

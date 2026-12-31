@@ -129,7 +129,7 @@ https://mend.test:${l.tls_port} {
 }
 
 /// (Re)starts Caddy with certificate `cert`, once it answers.
-priv fn start_caddy(l: Lab, cert: str) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+priv fn start_caddy(l: Lab, cert: str) -> Bg needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
     let file = lab_path(l, "Caddyfile")
     std.sys.Fs.write(file, std.bytes.of_str(caddyfile(l, cert)))?
     // The log goes on across restarts: only what this Caddy writes counts.
@@ -200,7 +200,7 @@ priv fn lab_sign_in(l: Lab, cfg: str, key: str) -> bool needs { std.sys.Process,
     }
 }
 
-priv fn new_lab(kit: Kit, lk: LabKit, leave_secs: u64) -> Lab needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } fails { store.ControlError, std.sys.IoError, std.sys.Nonzero } {
+priv fn new_lab(kit: Kit, lk: LabKit, leave_secs: u64) -> Lab needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } fails { store.ControlError, std.sys.IoError, std.sys.Nonzero } {
     let r = new_rig(kit)?
     // Whatever fails from here, what was started goes with it, the rig last: nothing is left
     // running, and nothing that never started is waited for.
@@ -214,10 +214,10 @@ priv fn new_lab(kit: Kit, lk: LabKit, leave_secs: u64) -> Lab needs { std.sys.Ne
         std.sys.Fs.write(hosts, std.bytes.of_str("127.0.0.1 localhost\n127.0.0.1 mend.test\n"))?
         let s = Saving { r: r.clone(), port, store: std.path.join(r.dir, "store"), server_log: rig_path(r, "server.log"), node_log: "", server_env: ["MEND_SERVER_TEST_LEAVE_SECS=$leave_secs", "PATH=${std.sys.Env.var("PATH") ?? ""}", "MEND_ORIGIN=https://mend.test:$tls_port"], node_env: [], sid: "", starts: 0 }
         let b = bg_server_env(s)?
-        srv = .Some(b)
+        srv = .Some(b.clone())
         let l = Lab { r: r.clone(), lk: lk.clone(), port, tls_port, origin: "https://mend.test:$tls_port", cookie: "", srv: b, caddy: .None, ca: rig_path(r, "good-ca.pem"), cfg: rig_path(r, "cfg"), hosts, server_log: rig_path(r, "server.log"), caddy_log: rig_path(r, "caddy.log"), access_log: rig_path(r, "access.log") }
         let c = start_caddy(l, "good")?
-        caddy = .Some(c)
+        caddy = .Some(c.clone())
         l.caddy = .Some(c)
         std.sys.Fs.make_dir_all(l.cfg)?
         if !lab_sign_in(l, l.cfg, r.key) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "mend login" } }
@@ -238,7 +238,7 @@ priv fn new_lab(kit: Kit, lk: LabKit, leave_secs: u64) -> Lab needs { std.sys.Ne
 }
 
 /// Ends Caddy, the server, every machine's containers and proxies, and the rig.
-priv fn end_lab(l: Lab, machines: Vec<Machine>, failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.test.Asserts } {
+priv fn end_lab(l: Lab, machines: Vec<Machine>, failures: Vec<str>) needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.test.Asserts } {
     for m in machines { end_machine(l, m) }
     if l.caddy is .Some(c) { kill_bg(c) }
     kill_bg(l.srv)
@@ -353,7 +353,7 @@ priv fn password_cookie(l: Lab, key: str, login: str, password: str) -> str need
 
 /// Pairs machine `m` as `as` (`mine` or `organization`), approved on the approval page by the
 /// person signed in with `cookie`. Returns whether it said it was paired.
-priv fn pair_as(l: Lab, m: Machine, cookie: str, as: str, mut failures: Vec<str>) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net } {
+priv fn pair_as(l: Lab, m: Machine, cookie: str, as: str, mut failures: Vec<str>) -> bool needs { linux.Sys, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net } {
     let started = try start_pair(l, m, [])
     let .Ok((p, code)) = started else {
         failures.push("mend-node pair did not start")
@@ -394,20 +394,26 @@ priv fn serve_machine(l: Lab, m: Machine, extra: Vec<str>) -> Machine needs { st
 }
 
 /// Ends machine `m`: its program (and with it its namespace), its containers and proxies.
-priv fn end_machine(l: Lab, m: Machine) needs { std.sys.Process, std.sys.Fs } {
+priv fn end_machine(l: Lab, m: Machine) needs { std.sys.Clock, linux.Sys, std.sys.Process, std.sys.Fs } {
     if m.proc.pid != 0 { kill_bg(m.proc) }
     if m.netns {
-        // The namespace's process and slirp4netns, by the pids it wrote.
-        for f in ["ns.pid", "slirp.pid"] {
-            let pid = std.num.parse_u64((std.sys.Fs.read_text(std.path.join(m.dir, f)) ?? "").trim()) ?? 0
-            if pid > 0 { let _ = try std.sys.Process.kill(pid, 9) }
+        // The namespace's process and slirp4netns, by the pids `netns-run.sh` wrote of them in the
+        // machine's directory, each checked to be what it says before it is killed: the
+        // namespace's process, run with this machine's directory (its `sh`, which then `exec`s the
+        // machine's node, so by now the node itself), and slirp4netns, run for that process.
+        let ns = testkill.pid_in(std.path.join(m.dir, "ns.pid"))
+        if ns > 0 {
+            let slirp = testkill.pid_in(std.path.join(m.dir, "slirp.pid"))
+            let args = testkill.args_of(slirp)
+            if slirp > 0 && (args.any { a => a == "$ns" }) { let _ = testkill.kill(slirp, testkill.its_now(slirp, ["slirp4netns"]), 9) }
+            let _ = testkill.kill(ns, testkill.Its { programs: ["sh", l.r.kit.node.clone()], dir: m.dir.clone() }, 9)
         }
     }
     let owner = (std.sys.Fs.read_text(std.path.join(m.state, "node-id")) ?? "").trim()
     if !owner.is_empty() {
         let _ = try sh_run("ids=$$('${l.r.kit.docker}' ps --all --quiet --filter label=sh.mend.owner=$owner); [ -z \"$$ids\" ] || '${l.r.kit.docker}' rm --force --volumes $$ids >/dev/null")
     }
-    let _ = try sh_run(end_proxies(m.state))
+    end_proxies(m.state)
 }
 
 /// The machine `name` as the CLI lists it, as JSON, or "".
@@ -442,10 +448,10 @@ priv fn in_machine_ns(m: Machine, script: str) -> str needs { std.sys.Process, s
 }
 
 /// The lab, or `None` after saying why it did not start.
-priv fn start_lab(kit: Kit, lk: LabKit) -> Option<Lab> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } { start_lab_leaving(kit, lk, 3_600) }
+priv fn start_lab(kit: Kit, lk: LabKit) -> Option<Lab> needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } { start_lab_leaving(kit, lk, 3_600) }
 
 /// The lab, with machines being removed cut off after `leave_secs`.
-priv fn start_lab_leaving(kit: Kit, lk: LabKit, leave_secs: u64) -> Option<Lab> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
+priv fn start_lab_leaving(kit: Kit, lk: LabKit, leave_secs: u64) -> Option<Lab> needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let tries: u64 = 1
     loop {
         let taken = try lab_or_taken(kit, lk, leave_secs)
@@ -469,7 +475,7 @@ priv struct PortTaken { why: str }
 
 /// `new_lab`, or `None` once it has said why there is none; fails only when Caddy's port was taken,
 /// which another port may cure.
-priv fn lab_or_taken(kit: Kit, lk: LabKit, leave_secs: u64) -> Option<Lab> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } fails { PortTaken } {
+priv fn lab_or_taken(kit: Kit, lk: LabKit, leave_secs: u64) -> Option<Lab> needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } fails { PortTaken } {
     let l = new_lab(kit, lk, leave_secs) catch {
         std.sys.IoError { kind, path } => {
             if path.contains(PORT_TAKEN) { fail PortTaken { why: path } }
@@ -493,14 +499,14 @@ priv fn lab_or_taken(kit: Kit, lk: LabKit, leave_secs: u64) -> Option<Lab> needs
 priv fn lab_said(why: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("the lab did not start: $why") }
 
 /// As `start_bg`, with standard output kept in `log` too.
-priv fn start_bg_both(argv: Vec<str>, env: Vec<str>, log: str) -> Bg needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn start_bg_both(argv: Vec<str>, env: Vec<str>, log: str) -> Bg needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let line = "exec env -i"
     for e in env { line.push(" ${quote(e)}") }
     for a in argv { line.push(" ${quote(a)}") }
     let out = sh_run("($line </dev/null >>${quote(log)} 2>&1 & echo $$!)")?
     let pid = std.num.parse_u64(out.stdout.trim()) ?? 0
     if pid == 0 { fail std.sys.IoError { kind: .Other { code: 0 }, path: "start ${argv.get_cloned(0) ?? ""}" } }
-    Bg { pid }
+    Bg { pid, it: testkill.its_now(pid, [argv.get_cloned(0) ?? "", "env", "sh"]) }
 }
 
 /// A fault proxy (`tooling/fault-proxy.py`) on `host:port` to `target`, played by its control file.

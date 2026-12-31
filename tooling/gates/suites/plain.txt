@@ -557,6 +557,9 @@ telemetry.export.what is queued holds no planted secret, prompt, path or name, i
 telemetry.made-up secrets of every kind are refused under every allowed key
 telemetry.the format is text on a terminal and JSON lines otherwise, unless named
 telemetry.versions fall back when they are not
+testkill.a directory a test may name is its own: never empty, relative, a home or a scratch root
+testkill.a process is signalled only when it is the program named, in the test's directory, or the one that started then; never one called systemd
+testkill.pid 0, pid 1, the test itself, its process group, and a process named for nothing are refused
 vmm.a complete machine is accepted
 vmm.a machine without a disk or with a reserved CID is refused
 vmm.a vsock socket path leaves room for the guest's port; the API socket may use all of sun_path

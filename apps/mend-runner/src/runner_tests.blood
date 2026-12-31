@@ -184,8 +184,11 @@ test "a monitor that floods its console keeps neither the control socket from an
             if ask("${d.path()}/r", "status\n").contains("\"pid\":") { answers += 1 }
         }
         let sizes = try sh("stat -c %s '${d.path()}/console' '${d.path()}/console.1'")
-        let mon = try sh("python3 -c \"import json;print(json.load(open('${d.path()}/monitor.json'))['pid'])\"")
-        if mon is .Ok(m) { let _ = try sh("kill -9 ${m.stdout.trim()}") }
+        // The monitor its handle names, known by when it started (`testkill`).
+        let handle: Option<str> = try std.sys.Fs.read_text("${d.path()}/monitor.json")
+        let decoded: Option<runnerproto.Handle> = try std.json.decode<runnerproto.Handle>(handle ?? "")
+        let sh_path = (try shell()).ok() ?? "/bin/sh"
+        if decoded is .Some(h) { let _ = testkill.kill(h.pid, testkill.Its { programs: [sh_path, "sh"], started: h.started }, 9) }
         let _ = try child.close()
         assert up is .Ok(u) && u.status == (std.sys.Exit.Code { code: 0 })
         assert answers == 5

@@ -75,9 +75,13 @@ priv fn Rig.up_with(mut r: Rig, slow_ms: u64, setup: str) needs { std.sys.Proces
 }
 
 /// Kills the guest, and with it its namespace, as a machine that dies would.
-priv fn Rig.kill(mut r: Rig) needs { std.sys.Process, Sys } {
+priv fn Rig.kill(mut r: Rig) needs { linux.Sys, std.sys.Fs, std.sys.Process, Sys } {
     if r.pid.is_empty() { return }
-    let _ = bash_ok("kill -KILL ${r.pid} $$(cat /proc/${r.pid}/task/${r.pid}/children 2>/dev/null) 2>/dev/null; true")
+    // The rig's own `unshare` (which `setsid` became), running this rig's `up.sh`, and its
+    // children while it is pinned: never by a pid alone (`testkill`).
+    let pid = std.num.parse_u64(r.pid) ?? 0
+    let refused = testkill.kill_tree(pid, testkill.Its { programs: ["unshare", "setsid"], dir: r.dir.clone() }, 9)
+    if !refused.is_empty() { let _ = dbg("the guest ${r.pid} was not killed: ${std.text.join(refused, "; ")}") }
     for _ in 0..500 {
         if !bash_ok("kill -0 ${r.pid} 2>/dev/null") { break }
         let _ = Sys.sleep_ms(10)
@@ -86,7 +90,7 @@ priv fn Rig.kill(mut r: Rig) needs { std.sys.Process, Sys } {
 }
 
 /// Stops the guest the way a node does, and waits for it.
-priv fn Rig.down(mut r: Rig) needs { std.sys.Process, Sys } {
+priv fn Rig.down(mut r: Rig) needs { std.sys.Fs, linux.Sys, std.sys.Process, Sys } {
     if r.pid.is_empty() { return }
     let opened = try Conn.open(r.socket)
     if opened is .Ok(c) {
@@ -103,7 +107,7 @@ priv fn Rig.down(mut r: Rig) needs { std.sys.Process, Sys } {
     r.kill()
 }
 
-priv fn Rig.done(mut r: Rig) needs { std.sys.Process, Sys } {
+priv fn Rig.done(mut r: Rig) needs { std.sys.Fs, linux.Sys, std.sys.Process, Sys } {
     r.kill()
     let _ = bash_ok("chmod -R u+rwx '${r.dir}' 2>/dev/null; rm -rf '${r.dir}'")
 }
@@ -275,7 +279,7 @@ priv fn same_workspace(a: Rig, b: Rig) -> bool needs { std.sys.Process } {
 @tag("guest-bin")
 @timeout(ms: 300_000)
 test "files, a commit, a stash and a session come back in a new workspace, with and without a final save" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -339,7 +343,7 @@ priv fn outcome(rep: guestproto.Reply) -> str {
 }
 
 /// Restores `heads` of `from` into a new rig and says whether it is `from`'s workspace as it is.
-priv fn restores_to(from: Rig, heads: Vec<guestproto.Head>, name: str) -> bool needs { std.sys.Process, Sys } fails { std.sys.IoError, std.sys.Nonzero, Broke } {
+priv fn restores_to(from: Rig, heads: Vec<guestproto.Head>, name: str) -> bool needs { std.sys.Fs, linux.Sys, std.sys.Process, Sys } fails { std.sys.IoError, std.sys.Nonzero, Broke } {
     let b = rig(from.bin, name)?
     b.up(0)?
     copy(from, b, heads.view_of())?
@@ -353,7 +357,7 @@ priv fn restores_to(from: Rig, heads: Vec<guestproto.Head>, name: str) -> bool n
 @tag("guest-bin")
 @timeout(ms: 600_000)
 test "the guest killed at every moment of a save loses nothing saved, and its next save is right" {
-    provide { std.sys.Host, Sys, capture.disk.Sys, czstd.Sys } {
+    provide { linux.Sys, std.sys.Host, Sys, capture.disk.Sys, czstd.Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -392,7 +396,7 @@ test "the guest killed at every moment of a save loses nothing saved, and its ne
             for h in heads {
                 let id = capture.format.Key.from_bytes(h.id.view_of()) ?? capture.format.Key { b: [0; 32] }
                 let whole = provide { capture.disk.DiskStore("${a.state}/capture/store") } { try capture.disk.check(id) }
-                if whole.is_err() { let _ = dbg("head ${h.chain} ${h.n} does not restore after kill $k") }
+                if whole.is_err() { let _ = dbg("head ${h.chain} ${h.n} does not restore after the kill of $k") }
                 assert whole.is_ok()
             }
             ns.push(heads[0].n)
@@ -419,7 +423,7 @@ priv fn saves_unhex(s: str) -> Vec<u8> { unhex(s) }
 @tag("guest-bin")
 @timeout(ms: 600_000)
 test "a restore killed at every moment goes on when the guest starts again, and nothing runs before it ends" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -477,7 +481,7 @@ test "a restore killed at every moment goes on when the guest starts again, and 
 @tag("guest-bin")
 @timeout(ms: 600_000)
 test "writers that never stop are saved within the cadence, each save restores, and the final one is exact" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -546,7 +550,7 @@ test "writers that never stop are saved within the cadence, each save restores, 
 @tag("guest-bin")
 @timeout(ms: 300_000)
 test "a full disk and a read-only one are said, and the saves before stay whole" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -605,7 +609,7 @@ priv fn drop_unreadable(dir: str) needs { std.sys.Process } {
 @tag("guest-bin")
 @timeout(ms: 300_000)
 test "a directory the guest cannot read is carried by an automatic save and named by a final one" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -648,7 +652,7 @@ test "a directory the guest cannot read is carried by an automatic save and name
 @tag("guest-bin")
 @timeout(ms: 600_000)
 test "directories swapped for links while a save reads as root bring nothing from outside into it, and a restore writes nothing outside" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -706,7 +710,7 @@ test "directories swapped for links while a save reads as root bring nothing fro
 }
 
 /// Whether `heads` restore whole into a new rig, whatever tree they are of.
-priv fn restores_to_tree(from: Rig, heads: Vec<guestproto.Head>, name: str) -> bool needs { std.sys.Process, Sys } fails { std.sys.IoError, std.sys.Nonzero, Broke } {
+priv fn restores_to_tree(from: Rig, heads: Vec<guestproto.Head>, name: str) -> bool needs { std.sys.Fs, linux.Sys, std.sys.Process, Sys } fails { std.sys.IoError, std.sys.Nonzero, Broke } {
     let b = rig(from.bin, name)?
     b.up(0)?
     copy(from, b, heads.view_of())?
@@ -719,7 +723,7 @@ priv fn restores_to_tree(from: Rig, heads: Vec<guestproto.Head>, name: str) -> b
 @tag("guest-bin")
 @timeout(ms: 300_000)
 test "a tree deeper than a save may hold is said, earlier saves stay whole, and saving goes on once it is gone" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -754,7 +758,7 @@ test "a tree deeper than a save may hold is said, earlier saves stay whole, and 
 @tag("guest-bin")
 @timeout(ms: 1_200_000)
 test "a million small files are saved and come back" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -802,7 +806,7 @@ priv fn chain_n(r: Rig, chain: str) -> u64 needs { Sys } fails { Broke } {
 @tag("guest-bin")
 @timeout(ms: 300_000)
 test "a chain whose watches run out is walked, and its changes are saved within its longest wait" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -833,7 +837,7 @@ test "a chain whose watches run out is walked, and its changes are saved within 
 @tag("guest-bin")
 @timeout(ms: 300_000)
 test "a write through a name outside the chain, which no watch sees, is saved by the walk" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -867,7 +871,7 @@ test "a write through a name outside the chain, which no watch sees, is saved by
 @tag("guest-bin")
 @timeout(ms: 300_000)
 test "a repository moved away and made again is watched again" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -903,7 +907,7 @@ test "a repository moved away and made again is watched again" {
 @tag("guest-bin")
 @timeout(ms: 300_000)
 test "a directory of thousands of directories is watched with few descriptors, made before the guest or after" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -949,6 +953,7 @@ priv fn quiet_for(r: Rig, chain: str, quiet: u64, ms: u64) -> bool needs { Sys }
 /// The CPU time of the guest's own process, not its workers', in clock ticks.
 priv fn guest_ticks(r: Rig) -> u64 needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let g = bash("cat /proc/${r.pid}/task/${r.pid}/children")?.trim()
+    // kill: reads the guest's CPU ticks (fields 14 and 15), never a parent; it signals nothing
     let t = bash("awk '{print $$14 + $$15}' /proc/$g/stat")?.trim()
     std.num.parse_u64(t) ?? 0
 }
@@ -956,7 +961,7 @@ priv fn guest_ticks(r: Rig) -> u64 needs { std.sys.Process } fails { std.sys.IoE
 @tag("guest-bin")
 @timeout(ms: 300_000)
 test "the guest sleeps while its saves wait for a worker, and a Restore answers the saves it overtook" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -998,7 +1003,7 @@ test "the guest sleeps while its saves wait for a worker, and a Restore answers 
 @tag("guest-bin")
 @timeout(ms: 300_000)
 test "a process named to look stopped is stopped by a final save, and nothing starts while it holds" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -1033,7 +1038,7 @@ test "a process named to look stopped is stopped by a final save, and nothing st
 @tag("guest-bin")
 @timeout(ms: 300_000)
 test "a restore that failed is asked again with other heads and restores those, and a chain without a head starts again" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -1095,7 +1100,7 @@ priv fn queued(r: Rig, chain: str) -> u32 needs { Sys } fails { Broke } {
 @tag("guest-bin")
 @timeout(ms: 600_000)
 test "the guest ships through its node: the oldest goes first, answers take it off, a refusal and a damaged pack are rebuilt, and the store keeps only what is queued" {
-    provide { std.sys.Host, Sys, capture.disk.Sys, czstd.Sys } {
+    provide { linux.Sys, std.sys.Host, Sys, capture.disk.Sys, czstd.Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -1186,7 +1191,7 @@ test "the guest ships through its node: the oldest goes first, answers take it o
 @tag("guest-bin")
 @timeout(ms: 600_000)
 test "a queue file that cannot be read keeps every capture it named: nothing is swept while it is so" {
-    provide { std.sys.Host, Sys, capture.disk.Sys, czstd.Sys } {
+    provide { linux.Sys, std.sys.Host, Sys, capture.disk.Sys, czstd.Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -1222,7 +1227,7 @@ test "a queue file that cannot be read keeps every capture it named: nothing is 
 @tag("guest-bin")
 @timeout(ms: 300_000)
 test "a guest whose log cannot be written, as on a full disk, serves and saves as before" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
@@ -1272,7 +1277,7 @@ priv fn exited(r: Rig, name: str, ms: u64) -> bool needs { Sys } fails { Broke }
 @tag("guest-bin")
 @timeout(ms: 600_000)
 test "300 processes that exit and are never removed all start, the oldest go first, and one still running is kept" {
-    provide { std.sys.Host, Sys } {
+    provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return

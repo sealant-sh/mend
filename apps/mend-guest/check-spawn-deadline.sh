@@ -12,6 +12,7 @@ command -v strace >/dev/null || { echo "check-spawn-deadline: strace is not inst
 w=$(mktemp -d)
 spid=
 cleanup() {
+  # kill: this script's own guest under strace, its $!
   if [ -n "$spid" ]; then kill "$spid" 2>/dev/null || true; sleep 0.5; kill -9 "$spid" 2>/dev/null || true; fi
   rm -rf "$w"
 }

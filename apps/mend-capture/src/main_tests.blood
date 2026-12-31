@@ -68,6 +68,7 @@ test "a restore killed at any moment, then run again, ends right" {
                 MEND_CAPTURE_SLOW_MS=3 '$b' restore '$d/store' '$id' '$d/out' >/dev/null 2>&1 &
                 pid=$$!
                 sleep $$(printf '0.%03d' $ms)
+                # kill: this script's own restore, its $$!
                 kill -9 $$pid 2>/dev/null && echo killed || echo finished
                 wait $$pid 2>/dev/null || true
                 '$b' restore '$d/store' '$id' '$d/out' --resume
