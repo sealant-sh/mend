@@ -280,6 +280,12 @@ pub fn forget_waiting(tx: sql.Tx, session_id: str) needs { sql.Db } fails { sql.
     let _ = tx.exec(sql"UPDATE sessions SET waiting = false, waiting_why = '', waiting_code = '' WHERE id = $session_id::uuid AND (waiting OR waiting_why <> '')")?
 }
 
+/// The session no longer waits for what `code` names: its words go when they are that code's, and
+/// any other wait stays as it is.
+pub fn clear_waiting_of(session_id: str, code: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE sessions SET waiting = false, waiting_why = '', waiting_code = '' WHERE id = $session_id::uuid AND waiting_code = $code".exec()?
+}
+
 /// The session's next turn no longer waits: the words are forgotten, so a wait after it is said.
 pub fn clear_waiting(session_id: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE sessions SET waiting = false, waiting_why = '', waiting_code = '' WHERE id = $session_id::uuid AND (waiting OR waiting_why <> '')".exec()?

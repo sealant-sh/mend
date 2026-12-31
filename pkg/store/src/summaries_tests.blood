@@ -734,7 +734,7 @@ test "a waiting summary says who must act and why: an owner, the operator, a mac
                 let (_, carol, _, sid) = two_people()?
                 let t = p_queue_prompt(carol, sid, "go")? ?? fail sql.Error.NotFound
                 let seen: Vec<str> = []
-                for code in ["no_login", "login_refused", "no_logins_kept", "git_consent", "no_machine", "node_silent", "node_drained", "git_probe", "removal_holds", "something_newer"] {
+                for code in ["no_login", "login_refused", "no_logins_kept", "git_consent", "no_machine", "node_silent", "node_drained", "git_probe", "removal_holds", "store_slow", "something_newer"] {
                     let _ = mark_waiting_for(sid, t.id, "the prompt waits: $code", code)?
                     let r = listed(carol, "", 10)?.rows.find { x => x.id == sid } ?? fail sql.Error.NotFound
                     seen.push("$code=${r.waiting_on}/${r.waiting_reason}/${r.state}")
@@ -743,7 +743,7 @@ test "a waiting summary says who must act and why: an owner, the operator, a mac
                     "no_login=login/no_login/waiting", "login_refused=login/login_refused/waiting", "no_logins_kept=operator/no_logins_kept/waiting",
                     "git_consent=git_consent/git_consent/waiting", "no_machine=machine/no_machine/waiting", "node_silent=machine/node_silent/waiting",
                     "node_drained=machine/node_drained/waiting", "git_probe=server/git_probe/waiting", "removal_holds=server/removal_holds/waiting",
-                    "something_newer=other/something_newer/waiting",
+                    "store_slow=server/store_slow/waiting", "something_newer=other/something_newer/waiting",
                 ]
                 // The reason alone moving is a change the feed sends: both are a machine's.
                 let at = listed(carol, "", 10)?.cursor
@@ -754,6 +754,23 @@ test "a waiting summary says who must act and why: an owner, the operator, a mac
                 clear_waiting(sid)?
                 let idle = listed(carol, "", 10)?.rows.find { x => x.id == sid } ?? fail sql.Error.NotFound
                 assert idle.waiting_on == "" && idle.waiting_reason == ""
+                // A turn sent to its node whose restore waits for the store reads as waiting on the
+                // server, not as running; once that wait ends it runs, and another wait is not
+                // ended by it.
+                let c = step_turn(t.id, 0, .Claim)? ?? fail sql.Error.NotFound
+                let _ = step_turn(t.id, c.epoch, .Send)? ?? fail sql.Error.NotFound
+                let sent = listed(carol, "", 10)?.rows.find { x => x.id == sid } ?? fail sql.Error.NotFound
+                assert sent.state == "running"
+                let _ = mark_waiting_for(sid, "", "waiting for the store to give back its files", "store_slow")?
+                let restoring = listed(carol, "", 10)?.rows.find { x => x.id == sid } ?? fail sql.Error.NotFound
+                assert restoring.state == "waiting" && restoring.waiting_on == "server" && restoring.waiting_reason == "store_slow"
+                clear_waiting_of(sid, "store_slow")?
+                let going = listed(carol, "", 10)?.rows.find { x => x.id == sid } ?? fail sql.Error.NotFound
+                assert going.state == "running" && going.waiting_on == ""
+                let _ = mark_waiting_for(sid, t.id, "the prompt waits: no_machine", "no_machine")?
+                clear_waiting_of(sid, "store_slow")?
+                let other = listed(carol, "", 10)?.rows.find { x => x.id == sid } ?? fail sql.Error.NotFound
+                assert other.waiting_reason == "no_machine"
             }
         }
         provide { tls.Disabled } { pool.close() }

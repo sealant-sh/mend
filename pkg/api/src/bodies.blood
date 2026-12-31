@@ -565,8 +565,9 @@ pub struct SessionSummary {
     pub waiting_on: str
     /// Why it waits, as the server's code, the one `session.waiting` carries: `no_machine`,
     /// `node_silent`, `node_drained`, `removal_holds`, `no_login`, `no_logins_kept`,
-    /// `login_refused`, `git_consent`, `git_probe`, or a newer one. "" for a request, or when it
-    /// does not wait.
+    /// `login_refused`, `git_consent`, `git_probe`, `store_slow` (its restore waits for the store to
+    /// give back its files; the session reads `waiting` then, though its turn was sent), or a
+    /// newer one. "" for a request, or when it does not wait.
     pub waiting_reason: str
     /// When it was last active, at most `ACTIVITY_SECS` late while a reply streams (UTC).
     pub active_at: str

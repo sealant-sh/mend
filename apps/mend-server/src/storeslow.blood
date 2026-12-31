@@ -35,6 +35,9 @@ pub const WALKED_TTL_NS: u64 = 3_600_000_000_000
 
 /// The code of an answer whose budget ran out.
 pub const STORE_SLOW: str = "store_slow"
+/// What a session says while its restore waits for the store, as `waiting_code` `store_slow`.
+pub const STORE_WAIT_WORDS: str = "waiting for the store to give back its files"
+
 /// The code of an answer the store did not give now, within its budget: asked again too.
 pub const STORE_UNAVAILABLE: str = "store_unavailable"
 
