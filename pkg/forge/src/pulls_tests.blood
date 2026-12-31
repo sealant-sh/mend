@@ -46,8 +46,11 @@ test "only open pull requests are found: a closed or merged one is never the one
     let merged = ONE_PULL.replace("\"state\":\"open\"", "\"state\":\"closed\"").replace("\"merged_at\":null", "\"merged_at\":\"2026-12-01T10:00:00Z\"").replace("\"number\":1347", "\"number\":9").replace("pull/1347", "pull/9")
     let list = "[$closed,$merged,$ONE_PULL]"
     let got = read_open_pulls(200, [], std.bytes.of_str(list))
-    assert got == .Ok([Pull { number: 1347, url: "https://github.com/octo-org/app/pull/1347", state: "open", head_sha: "6dcb09b5b57875f334f61aebed695e2e4193db5e" }])
+    assert got == .Ok([Pull { number: 1347, url: "https://github.com/octo-org/app/pull/1347", state: "open", head_sha: "6dcb09b5b57875f334f61aebed695e2e4193db5e", base: "main" }])
     assert read_open_pulls(200, [], std.bytes.of_str("[]")) == .Ok([])
+    // Retargeted on GitHub: the base it is into now.
+    let moved = ONE_PULL.replace("\"ref\":\"main\"", "\"ref\":\"release\"")
+    assert read_pull(200, [], std.bytes.of_str(moved)) is .Ok(p) && p.base == "release"
     assert read_open_pulls(200, [], std.bytes.of_str("{}")) is .Err(_)
     // A merged one reads merged, by its own answer.
     let one: Result<Pull, Said> = read_pull(200, [], std.bytes.of_str(merged))

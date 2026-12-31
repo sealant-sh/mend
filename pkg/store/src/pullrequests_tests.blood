@@ -138,6 +138,15 @@ test "a merge is asked by the session's owner alone, of the head they saw, once,
                 assert pull_step(p.id, "asked", "open", 7, "https://github.com/octo-org/app/pull/7", "main", "", "open")?
                 pull_facts(p.id, "h".repeat(40), "merge,squash")?
                 pull_facts(p.id, "", "")?
+                // Retargeted on GitHub: the new base kept.
+                pull_rebased(p.id, "release")?
+                assert (pull_of(sid, p.id)? ?? fail sql.Error.NotFound).base == "release"
+                pull_rebased(p.id, "main")?
+                // Read again at the next look, whoever looks.
+                let _ = sql"UPDATE pull_requests SET read_at = now(), looked_at = NULL WHERE id = ${p.id}::uuid".exec()?
+                assert !due_pulls(60)?.any({ x => x.id == p.id })
+                pull_read_again(p.id)?
+                assert due_pulls(60)?.any({ x => x.id == p.id })
                 let seen = pull_of(sid, p.id)? ?? fail sql.Error.NotFound
                 assert seen.head_sha == "h".repeat(40) && seen.methods == "merge,squash"
                 // Someone else may not; a head that moved is refused at once.
@@ -148,7 +157,15 @@ test "a merge is asked by the session's owner alone, of the head they saw, once,
                 assert m.state == "merging" && m.merge_method == "squash" && m.merge_head == "h".repeat(40) && m.merge_by == ada
                 assert p_ask_merge(ada, sid, p.id, "squash", "h".repeat(40))? is .There(_)
                 assert due_pulls(60)?.any({ x => x.id == p.id })
+                assert m.merge_secs >= 0 && m.merge_secs < 60
                 assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'pull_request.changed' AND data->>'state' = 'merging'".scalar<i64>()? == 1
+                // Told to wait (a rate limit, GitHub away): not tried before its time, saying why;
+                // and the limit is the merger's login's.
+                pull_waits(p.id, "GitHub is limiting your requests: tried again in 2 minutes", 120, true)?
+                assert !due_pulls(60)?.any({ x => x.id == p.id })
+                assert (pull_of(sid, p.id)? ?? fail sql.Error.NotFound).why.contains("limiting")
+                assert sql"SELECT not_before > now() + interval '100 seconds' FROM pull_requests WHERE id = ${p.id}::uuid".scalar<bool>()?
+                let _ = sql"UPDATE pull_requests SET not_before = NULL WHERE id = ${p.id}::uuid".exec()?
                 // Being merged is the one there for a new ask of that branch.
                 assert p_ask_pull(ada, sid, l.id, "mend/x", "main")? is .There(_)
                 // Merged on GitHub: its commit kept, then its step, once.

@@ -149,7 +149,9 @@ columns, and `merging`, which is live as asked and open are).
 
 - **The words are the agent's own.** One function (`pull_words_for`) gives both the preview and
   an ask with no title or body. It reads the agent's own commits from the commit the session
-  started from to the landing's, in the server's repository, at most 100 (and "and N more"), on
+  started from to the landing's, along its first parents with merges left out (what came in with
+  a branch it merged or pulled in is someone else's), in the server's repository, at most 100
+  (and "and N more"), on
   an API worker with a diff slot as `/change` takes. Mend's own landing commits (the owner's, with
   the `Mend-Session:` trailer) are left out. One commit gives its subject and message; several,
   the newest's subject and a list of them all, oldest first; none, Mend's own words, with `from:
@@ -173,7 +175,14 @@ columns, and `merging`, which is live as asked and open are).
   .../pulls/{n}/merge`. 200 is `merged`, with its commit (`merged_sha`); 405 is back to `open`
   with "GitHub won't merge it yet: " and GitHub's message, printable and at most 200 characters;
   409 is the moved head; 422 "GitHub refused to merge it that way"; a rate limit or GitHub out of
-  reach waits as PR 5's do.
+  reach waits as PR 5's do, the limit the merger's login's, and holds every live pull request
+  that login acts for.
+- **The base the person saw.** GitHub's answer says the branch a pull request is into
+  (`base.ref`), and a refresh keeps it on the row. Retargeted since the person looked, a merge is
+  refused, back to open: "its base is now main: look again".
+- **A merge ends.** Waiting on GitHub, it gives up ten minutes after it was asked, never later:
+  back to open, "GitHub couldn't be reached to merge it: ask again", and read again at the next
+  look, for a merge whose answer was lost may have happened.
 - **The console** (4.2a's PR 7) shows the preview, offers only `methods`, and sends `head_sha`.
 
 ### Answers the stand-in gives, and where they come from
@@ -194,7 +203,13 @@ The stand-in does not move the base branch when it merges: nothing here reads it
   the trailer; the method chosen, never guessed, in words; the merge request and every answer.
 - `pkg/access`: `MergePullRequest` in the table, the session's owner alone.
 - `pkg/store` `pullrequests_tests` (`db`): asked by the owner alone, of the head they saw, once,
-  while open, being merged the one there, merged once with its commit.
+  while open, being merged the one there, merged once with its commit; one being merged that
+  must wait is not due and says why; the new base kept; read again.
+- `apps/mend-server` `pulls_tests`: (`git`) the words along the first parents, never a merged
+  branch's; (`db`) a merge GitHub cannot be reached for waits, then ends at ten minutes, read
+  again. Each was seen failing without its fix. The base check has no test of its own beyond the
+  forge's reading of `base.ref` and the store's keeping it: in the e2e a refresh may take the new
+  base before the merge is asked, which is right, and makes the step a race.
 - `gitmerge_e2e_tests` (`db`) against the stand-in: the preview is the agent's commit's words and
   is what an ask sends, with no trailer on GitHub; open with its head and methods; Bob refused;
   no method named refused, naming them; a head not seen refused at once; GitHub's 405 in its

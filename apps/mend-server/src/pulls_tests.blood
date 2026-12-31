@@ -49,3 +49,71 @@ test "a pull request's step the server's store cannot keep waits, saying so, and
         assert recs.any({ r => r.target == "server.pulls" && r.fields.any({ f => f.key == telemetry.ERROR_KIND && f.value is .Str(v) && v == "db.error" }) })
     }
 }
+
+@tag("git")
+test "a pull request's words are the session's own commits along its first parents: never what came in with a branch it merged" {
+    provide { std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("mend-pull-words")?
+        defer std.r#test.TempDir.close(move d)?
+        let dir = d.path()
+        let g = gitrepo.Git { path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", scratch: dir.clone() }
+        let git = "git -c user.name=t -c user.email=t@example.com"
+        // The session starts at `base`; someone else lands two commits on main; the agent commits,
+        // merges main in, and commits again.
+        let base = export_sh("cd '$dir' && git init -q -b main repo && cd repo && $git commit -q --allow-empty -m base && git rev-parse HEAD")?
+        let _ = export_sh("cd '$dir/repo' && git checkout -q -b other && $git commit -q --allow-empty -m 'Someone else: rename the API' && $git commit -q --allow-empty -m 'Someone else: newest of theirs' && git checkout -q main && git checkout -q -b mend/fix")?
+        let head = export_sh("cd '$dir/repo' && $git commit -q --allow-empty -m 'Fix the login loop' && $git merge -q --no-ff --no-edit other && $git commit -q --allow-empty -m 'Add a test for the loop' && git rev-parse HEAD")?
+        let .Some((commits, more)) = commits_in(g, std.path.join(dir, "repo"), "$base..$head") else {
+            assert false
+            return
+        }
+        let subjects: Vec<str> = []
+        for c in commits { subjects.push(c.message.lines()[0].clone()) }
+        assert subjects == ["Add a test for the loop", "Fix the login loop"]
+        assert more == 0
+        let (title, body, from) = forge.preview_words(commits, more, "")
+        assert title == "Add a test for the loop" && from == "commits" && !body.contains("Someone else")
+    }
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a merge GitHub cannot be reached for ends after ten minutes, back to open in words, and is read again at once" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+        let .Some(url) = store.test_database_url("a merge that ends") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?
+                let p = store.create_project(store.grant_as(ada.id, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["https://github.com/octo-org/app.git"], false)? ?? fail sql.Error.NotFound
+                let sid = (store.create_session(store.grant_as(ada.id, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "")? ?? fail sql.Error.NotFound).id
+                let .Some(pid) = sql"INSERT INTO pull_requests (session_id, repository, head, base, by_id, state, number, merge_by, merge_method, merge_head, merge_asked_at) VALUES ($sid::uuid, 'https://github.com/octo-org/app.git', 'mend/x', 'main', ${ada.id}::uuid, 'merging', 3, ${ada.id}::uuid, 'squash', ${"h".repeat(40)}, now() - interval '5 minutes') RETURNING id::text".scalar_opt<str>()? else { fail sql.Error.NotFound }
+                let away = forge.Said { words: "the server could not reach GitHub", again: true, detail: "test" }
+                // Five minutes in: it waits, no longer than the ten allow, saying why.
+                let row = store.pull_of(sid, pid)? ?? fail sql.Error.NotFound
+                let _ = merge_said(row, away)?
+                let waiting = store.pull_of(sid, pid)? ?? fail sql.Error.NotFound
+                let waits = sql"SELECT not_before > now() FROM pull_requests WHERE id = $pid::uuid".scalar<bool>()?
+                // Eleven minutes in: given up, back to open, read again at the pushers' next look.
+                let _ = sql"UPDATE pull_requests SET merge_asked_at = now() - interval '11 minutes', not_before = NULL WHERE id = $pid::uuid".exec()?
+                let late = store.pull_of(sid, pid)? ?? fail sql.Error.NotFound
+                let _ = merge_said(late, away)?
+                let ended = store.pull_of(sid, pid)? ?? fail sql.Error.NotFound
+                (waiting.state.clone(), waiting.why.clone(), waits, ended.state.clone(), ended.why.clone(), store.due_pulls(60)?.any({ x => x.id == pid }))
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let (w_state, w_why, waits, e_state, e_why, due) = got?
+        assert w_state == "merging" && w_why.contains("could not reach GitHub") && waits
+        assert e_state == "open" && e_why == "GitHub couldn't be reached to merge it: ask again"
+        assert due
+    }
+}

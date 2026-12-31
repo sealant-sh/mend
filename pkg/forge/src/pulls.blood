@@ -90,6 +90,8 @@ pub struct Pull {
     pub url: str
     pub state: str
     pub head_sha: str
+    /// The branch it is into, as GitHub says it now: someone may retarget it.
+    pub base: str
 }
 
 /// What a GitHub repository says of itself: its default branch and the merge methods it allows.
@@ -144,7 +146,10 @@ priv fn secs_of(v: str) -> i64 {
 }
 
 @derive(std.Json)
-priv struct GhRef { sha: str = "" }
+priv struct GhRef {
+    sha: str = ""
+    @std.Json(rename: "ref") name: str = ""
+}
 
 @derive(std.Json)
 priv struct GhPullJson {
@@ -154,6 +159,7 @@ priv struct GhPullJson {
     merged: Option<bool> = .None
     merged_at: Option<str> = .None
     head: GhRef = GhRef {}
+    base: GhRef = GhRef {}
 }
 
 @derive(std.Json)
@@ -205,7 +211,7 @@ priv fn pull_of(j: GhPullJson) -> Option<Pull> {
     if j.number == 0 || !j.html_url.starts_with("https://") { return .None }
     let merged = (j.merged ?? false) || j.merged_at.is_some()
     let state = if merged { "merged" } else if j.state == "open" || j.state == "closed" { j.state.clone() } else { return .None }
-    .Some(Pull { number: j.number, url: j.html_url.clone(), state, head_sha: j.head.sha.clone() })
+    .Some(Pull { number: j.number, url: j.html_url.clone(), state, head_sha: j.head.sha.clone(), base: j.base.name.clone() })
 }
 
 /// The repository's answer.

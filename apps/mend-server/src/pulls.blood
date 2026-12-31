@@ -15,6 +15,10 @@ pub const PULL_READ_SECS: i64 = 60
 /// never before a rate limit's own time, for a row is not tried before that.
 pub const PULL_ASK_GIVE_UP_SECS: i64 = 3_600
 
+/// How long a merge is tried while GitHub cannot be reached or asks to wait, from its asking: ten
+/// minutes, so it never happens long after the click, when nobody expects it.
+pub const MERGE_GIVE_UP_SECS: i64 = 600
+
 /// "2 minutes", "45 seconds": a wait in a person's words.
 pub fn wait_words(secs: i64) -> str {
     if secs < 120 { return "$secs seconds" }
@@ -57,9 +61,15 @@ priv fn methods_of_row(text: str) -> Vec<str> {
 priv fn commits_of(r: Repos, c: store.ChangeOf, commit: str) -> Option<(Vec<forge.Commit>, u64)> needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     let .Some(cp) = store.newest_checkpoint(c.id, true)? else { return .None }
     let dir = repo_of_checkpoint(r, c.project_id, cp)
-    let range = if c.base_commit.is_empty() { commit.clone() } else { "${c.base_commit}..$commit" }
+    commits_in(r.git, dir, if c.base_commit.is_empty() { commit.clone() } else { "${c.base_commit}..$commit" })
+}
+
+/// The commits of `range` in repository `dir` along its first parents, merges left out, newest
+/// first: the session's own line, never what came in with a branch it merged or pulled in (whose
+/// newest might be someone else's). At most `forge.PREVIEW_COMMITS`, and how many more.
+pub fn commits_in(g: gitrepo.Git, dir: str, range: str) -> Option<(Vec<forge.Commit>, u64)> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
     let n = forge.PREVIEW_COMMITS + 1
-    let out = gitrepo.run(r.git, dir, ["log", "-n", "$n", "--format=%H%x1f%ae%x1f%B%x1e", "--end-of-options", range.clone()], "", 4_194_304, [])
+    let out = gitrepo.run(g, dir, ["log", "--first-parent", "--no-merges", "-n", "$n", "--format=%H%x1f%ae%x1f%B%x1e", "--end-of-options", range.clone()], "", 4_194_304, [])
     if !out.ok() { return .None }
     let commits: Vec<forge.Commit> = []
     for rec in std.text.from_utf8_lossy(out.out.view_of()).split("\u{1e}") {
@@ -70,7 +80,7 @@ priv fn commits_of(r: Repos, c: store.ChangeOf, commit: str) -> Option<(Vec<forg
         commits.push(forge.Commit { sha: parts[0].trim(), message, mend })
     }
     if commits.len() <= forge.PREVIEW_COMMITS { return .Some((commits, 0)) }
-    let counted = gitrepo.run(r.git, dir, ["rev-list", "--count", "--end-of-options", range.clone()], "", 4_096, [])
+    let counted = gitrepo.run(g, dir, ["rev-list", "--count", "--first-parent", "--no-merges", "--end-of-options", range.clone()], "", 4_096, [])
     let total = std.num.parse_u64(std.text.from_utf8_lossy(counted.out.view_of()).trim()) ?? n
     .Some((commits[0..forge.PREVIEW_COMMITS].to_vec(), total - forge.PREVIEW_COMMITS))
 }
@@ -260,6 +270,7 @@ pub fn push_pull(logins: Option<LoginKey>, p: store.PullRow) -> bool needs { std
         match read {
             .Ok(now) => {
                 store.pull_facts(p.id, now.head_sha, "")?
+                store.pull_rebased(p.id, now.base)?
                 // The ways its repository allows to merge, while they are not known.
                 if p.methods.is_empty() {
                     let facts = gh_send(k, forge.repo_ask(place, r, tk), "")
@@ -348,6 +359,13 @@ priv fn merge_pull(k: LoginKey, p: store.PullRow) -> bool needs { std.Log, sql.D
     let now = match read { .Ok(x) => x, .Err(s) => return merge_said(p, s)? }
     store.pull_facts(p.id, now.head_sha, "")?
     if now.state == "merged" { return step(p, "merging", "merged", p.number, p.url, p.base, "", "merged on GitHub")? }
+    // Retargeted on GitHub since the person looked: it would go into another branch than the one
+    // they saw. Kept, and they look again.
+    if !now.base.is_empty() && !p.base.is_empty() && now.base != p.base {
+        let moved = step(p, "merging", "open", p.number, p.url, p.base, "its base is now ${now.base}: look again", "not merged: its base moved")?
+        store.pull_rebased(p.id, now.base)?
+        return moved
+    }
     if now.state == "closed" { return step(p, "merging", "closed", p.number, p.url, p.base, "", "closed on GitHub without merging")? }
     if now.head_sha != p.merge_head { return step(p, "merging", "open", p.number, p.url, p.base, "the branch moved since you looked: look again", "not merged: the branch moved")? }
     // The method: the one asked, or the only one the repository allows, never a guess.
@@ -374,8 +392,15 @@ priv fn merge_pull(k: LoginKey, p: store.PullRow) -> bool needs { std.Log, sql.D
 /// something, back to open in its words when not.
 priv fn merge_said(p: store.PullRow, s: forge.Said) -> bool needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
     std.Log.log(.Warn, "server.pulls", "pull request ${p.id} not merged: ${s.detail}", [.Str(telemetry.SESSION_ID, p.session_id), .Str(telemetry.ERROR_KIND, if s.again { "forge.again" } else { "forge.refused" }), .Str(telemetry.ERROR_PLACE, "server.pulls.merge_pull")])
+    if s.again && p.merge_secs >= MERGE_GIVE_UP_SECS {
+        // Given up: back to open, and read again at once, for a merge whose answer was lost may
+        // have happened after all.
+        let ended = step(p, "merging", "open", p.number, p.url, p.base, "GitHub couldn't be reached to merge it: ask again", "not merged: GitHub couldn't be reached")?
+        store.pull_read_again(p.id)?
+        return ended
+    }
     if s.again {
-        let secs = forge.wait_secs(s, std.sys.Clock.wall().ns / 1_000_000_000)
+        let secs = std.num.min(forge.wait_secs(s, std.sys.Clock.wall().ns / 1_000_000_000), std.num.max(forge.WAIT_FLOOR_SECS, MERGE_GIVE_UP_SECS - p.merge_secs))
         store.pull_waits(p.id, "${s.words}: tried again in ${wait_words(secs)}", secs, s.limited)?
         return true
     }
