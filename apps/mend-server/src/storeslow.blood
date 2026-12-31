@@ -35,6 +35,8 @@ pub const WALKED_TTL_NS: u64 = 3_600_000_000_000
 
 /// The code of an answer whose budget ran out.
 pub const STORE_SLOW: str = "store_slow"
+/// The code of an answer the store did not give now, within its budget: asked again too.
+pub const STORE_UNAVAILABLE: str = "store_unavailable"
 
 /// Whether one more of the store's slow calls may start, with `running` of them now, `recovering`
 /// of those recovers' walks, and `recover` whether this one is.

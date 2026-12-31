@@ -41,6 +41,27 @@ priv fn proxied_endpoint(p: StoreProxy) -> str needs { std.sys.Env } {
     "$scheme://$host:${p.port}"
 }
 
+/// `/node/plan` with `body`, as node A, in a process of its own: its status and body go to `out`.
+priv fn plan_bg(port: u16, token_file: str, body: str, out: str) -> Bg needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let token = (std.sys.Fs.read_text(token_file) ?? "").trim()
+    std.sys.Fs.write(out, [])?
+    start_bg(["curl", "-s", "-m", "120", "-o", "$out.body", "-w", "%{stderr}%{http_code}", "-H", "Authorization: Bearer $token", "-H", "Content-Type: application/json", "--data-binary", body.clone(), "http://127.0.0.1:$port/node/plan"], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], out)?
+}
+
+/// What a `plan_bg` was answered, once it is: (0, "") when it was not within `ms`.
+priv fn plan_answer(out: str, ms: u64) -> (u16, str) needs { std.sys.Fs, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let code = (std.sys.Fs.read_text(out) ?? "").trim()
+        if code.len() == 3 {
+            let status = (std.num.parse_u64(code) ?? 0).to_u16()
+            return (status, std.sys.Fs.read_text("$out.body") ?? "")
+        }
+        if now_ns() > deadline { return (0, "") }
+        sleep_ms(100)
+    }
+}
+
 /// A plan of one new pack, as node A would ask: the server looks at the store for it.
 priv fn plan_body(sid: str, epoch: i64, i: u64) -> str {
     let key = capture.format.Key.of(std.bytes.of_str("a pack the store never had $sid $i").view_of()).hex()
@@ -90,20 +111,23 @@ test "a store that answers nothing holds at most the store's slots: sign-in stil
             let token = rig_path(s.r, "token")
             let sid = s.sid.clone()
             let t0 = now_ms()
-            let (plans, probe, signed, listed) = scope {
-                let tasks: Vec<std.tasks.Task<(u16, str), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(u16, str), std.tasks.NoError>>()
-                for i in 0u64..STORE_SLOTS {
-                    tasks.push_linear(fork { as_node(port, token, "/node/plan", plan_body(sid, epoch, i)) })
-                }
-                // wait: the plans reach their looks at the store, which say nothing outside the server.
-                sleep_ms(3_000)
-                // Every slot held: another plan is told busy at once, and the API answers.
-                let probe = as_node(port, token, "/node/plan", plan_body(sid, epoch, 99))
-                let signed = (try raw_call(port, "POST", "/auth/sign-in", "", "{\"login\":\"nobody\",\"password\":\"not a password of anyone\"}", "Origin: http://127.0.0.1:$port\r\n")).ok().map({ move r => r.status }) ?? 0
-                let listed = (try call(port, "GET", "/sessions", s.r.key, "")).ok().map({ move r => r.status }) ?? 0
-                let out: Vec<(u16, str)> = []
-                Vec.drain_with(move tasks) { move task => out.push(std.tasks.Task.join_ok(move task)) }
-                (out, probe, signed, listed)
+            // Each plan its own process, so all of them hold their slots at once, whatever this
+            // test's own task pool runs at a time (it ran three of four once: the probe got the fourth).
+            let held: Vec<(Bg, str)> = []
+            for i in 0u64..STORE_SLOTS {
+                let out = std.path.join(tmp.path(), "plan-$i")
+                held.push((plan_bg(port, token, plan_body(sid, epoch, i), out)?, out))
+            }
+            // wait: the plans reach their looks at the store, which say nothing outside the server.
+            sleep_ms(3_000)
+            // Every slot held: another plan is told busy at once, and the API answers.
+            let probe = as_node(port, token, "/node/plan", plan_body(sid, epoch, 99))
+            let signed = (try raw_call(port, "POST", "/auth/sign-in", "", "{\"login\":\"nobody\",\"password\":\"not a password of anyone\"}", "Origin: http://127.0.0.1:$port\r\n")).ok().map({ move r => r.status }) ?? 0
+            let listed = (try call(port, "GET", "/sessions", s.r.key, "")).ok().map({ move r => r.status }) ?? 0
+            let plans: Vec<(u16, str)> = []
+            for (b, out) in held {
+                plans.push(plan_answer(out, 90_000))
+                kill_bg(b)
             }
             let spent_ms = now_ms() - t0
             check(mut failures, probe.0 == 503 && probe.1.contains("\"error\":\"busy\""), "with every store slot held another plan is busy at once: ${probe.0} ${probe.1}")
@@ -122,13 +146,18 @@ test "a store that answers nothing holds at most the store's slots: sign-in stil
             }
             check(mut failures, offered >= 1, "the plans that held the slots each came back with the pack to put: $offered")
             check(mut failures, spent_ms < 60_000, "every plan answered before the node's 60 s: $spent_ms ms")
-            // Node A's machine dies; node B restores while the store still answers nothing. The
-            // restore's page runs past its budget, the node asks again, and once the store answers
-            // the restore goes on and the turn runs.
+            // Node A's machine dies; node B restores while the store refuses every connection, then
+            // while it takes them and answers nothing. The server says the store did not answer, or
+            // is slow; node B asks again each time, and once the store answers the restore goes on
+            // and the turn runs.
+            let _ = try std.sys.Fs.write(px.control, std.bytes.of_str("cut\n"))
             kill_machine_a(s.r, node, s.sid)
             nb = .Some(bg_node_b(s.r, b, s.port)?)
             let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
-            check(mut failures, wait_said(b.log, "the server's store is slow", 1, 600_000), "node B was told the store is slow, and asks again")
+            check(mut failures, wait_said(b.log, "the server's store did not answer it", 2, 600_000), "with the store refusing, node B was told it did not answer, and asked again")
+            let _ = try std.sys.Fs.write(px.control, std.bytes.of_str("freeze-down\n"))
+            let asked = count_of(std.sys.Fs.read_text(b.log) ?? "", "asking again in")
+            check(mut failures, wait_said(b.log, "asking again in", asked + 1, 600_000), "with the store silent, node B was told so, and asked again")
             let _ = try std.sys.Fs.write(px.control, [])
             let (text, outcome) = settled_text(s, t)
             check(mut failures, outcome == "completed" && text.contains("history: first"), "once the store answers the restore goes on and the turn runs with its history: $outcome $text")

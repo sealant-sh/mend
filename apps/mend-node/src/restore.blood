@@ -204,8 +204,8 @@ priv fn fetch_all(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, chain: s
 }
 
 /// How long a restore asks again for a page the server cannot give yet, in all: its store is slow
-/// (`store_slow`) or it waits on the store for others (`busy`). Past it the restore stops as
-/// `Later`, saying so.
+/// (`store_slow`), did not answer now (`store_unavailable`), or it waits on the store for others
+/// (`busy`). Past it the restore stops as `Later`, saying so.
 pub const RESTORE_WAIT_MS: u64 = 600_000
 
 /// How long to wait before asking again for a page the server answered `status` and `why` to,
@@ -213,7 +213,10 @@ pub const RESTORE_WAIT_MS: u64 = 600_000
 /// server keeps what it read of the store, so each try goes further than the last.
 pub fn restore_again(status: u16, why: str, waited_ms: u64) -> Option<u64> {
     if status != 503 { return .None }
-    if !why.contains("\"error\":\"store_slow\"") && !why.contains("\"error\":\"busy\"") { return .None }
+    // The store did not give it now: slow past the budget, not answering, or the server busy with
+    // the store for others. Anything else (lost, a refusal, the server's own fault) stops it.
+    let now_only = ["store_slow", "store_unavailable", "busy"]
+    if !(now_only.any { c => why.contains("\"error\":\"$c\"") }) { return .None }
     if waited_ms >= RESTORE_WAIT_MS { return .None }
     // 2 s, doubling, at most 30 s: a store that stalls for a minute is asked a few times.
     let wait: u64 = 2_000
@@ -242,7 +245,8 @@ priv fn fetch_chain(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, sessio
                 // what the server read the last time.
                 if slow_since == 0 { slow_since = now_ms() }
                 if restore_again(a.status, a.why, now_ms() - slow_since) is .Some(ms) {
-                    std.Log.log(.Info, "node.restore", "session $session: the server's store is slow for ${h.chain}; asking again in ${ms / 1_000} s", [.Str(telemetry.SESSION_ID, session), .Int(telemetry.DURATION_MS, ms.to_i64())])
+                    let said = if a.why.contains("\"store_unavailable\"") { "did not answer it" } else if a.why.contains("\"busy\"") { "is busy with others" } else { "is slow" }
+                    std.Log.log(.Info, "node.restore", "session $session: the server's store $said for ${h.chain}; asking again in ${ms / 1_000} s", [.Str(telemetry.SESSION_ID, session), .Int(telemetry.DURATION_MS, ms.to_i64())])
                     restore_sleep(ms)
                     continue
                 }

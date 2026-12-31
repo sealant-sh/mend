@@ -1,10 +1,17 @@
 namespace node
 
-test "a restore page the server cannot give yet because its store is slow is asked for again, with a wait, and only for a while" {
+test "a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while" {
     let slow = "{\"error\":\"store_slow\",\"message\":\"the store is slow to answer\"}"
     let busy = "{\"error\":\"busy\",\"message\":\"the server is waiting on the store for others\"}"
     assert restore_again(503, slow, 0) == .Some(2_000)
     assert restore_again(503, busy, 0) == .Some(2_000)
+    // A store that is silent, refuses connections or answers 500 for a while: asked again too.
+    let not_now = "{\"error\":\"store_unavailable\",\"message\":\"the store did not answer the server just now\"}"
+    assert restore_again(503, not_now, 0) == .Some(2_000)
+    assert restore_again(503, not_now, RESTORE_WAIT_MS) is .None
+    // The server's own fault, or a store that says the object is gone, stops it at once.
+    assert restore_again(500, "{\"error\":\"internal\",\"message\":\"the project's key cannot be opened\"}", 0) is .None
+    assert restore_again(410, "{\"error\":\"lost\",\"message\":\"the store no longer has the manifest\"}", 0) is .None
     // Doubling, at most 30 s.
     assert restore_again(503, slow, 2_000) == .Some(4_000)
     assert restore_again(503, slow, 6_000) == .Some(8_000)
