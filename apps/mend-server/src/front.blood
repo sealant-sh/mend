@@ -137,7 +137,7 @@ pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Excha
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
-        if meta.route_id == api.Route.Health.id() { return json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }) }
+        if meta.route_id == api.Route.Health.id() { return json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node(), console: console_word(console) }) }
         if meta.route_id == NODE_ROUTE_ID { return node_upgrade(meta, req) }
         if is_console_page(meta.route_id) { return .Reply(console_page(console, req)) }
         if meta.route_id == CONSOLE_ASSETS_ROUTE { return .Reply(console_asset(console, req)) }

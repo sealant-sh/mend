@@ -56,6 +56,8 @@ export default defineConfig({
     sourcemap: false,
     target: "es2022",
     modulePreload: { polyfill: false },
+    // The first load's budget is scripts/budget.mjs's, gzipped; Vite's own warning counts raw bytes.
+    chunkSizeWarningLimit: 1024,
   },
   server: {
     // `pnpm dev` against a server on this machine: the API and the console from one origin, as

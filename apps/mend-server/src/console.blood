@@ -96,7 +96,13 @@ pub fn console_path_ok(p: str) -> bool {
 }
 
 /// What to do about a console that is not this server's, as its pages say it.
-pub const REBUILD_FIX: str = "build the console from the same commit as the server (pnpm -C web install, then pnpm -C web build), start the server with --web naming the directory that made (web/dist), and restart it. Or use the mend-web archive released with this server"
+pub const REBUILD_FIX: str = "unpack the mend-web archive built with this server next to mend and run mend server start again, or build it (pnpm -C web install, then pnpm -C web build) and start mend-server with --web web/dist"
+
+/// The likely fix, first on the console's own page: what most people did to get Mend.
+pub const PAGE_FIX: str = "To fix it, unpack the mend-web archive for this version of Mend (mend-server $VERSION) next to mend, and run mend server start again."
+
+/// The other ways, second and shorter.
+pub const PAGE_FIX_OTHER: str = "If you build Mend from source, run pnpm -C web install and pnpm -C web build, then start mend-server with --web web/dist."
 
 /// A console that cannot be served: `log` for the server's log, with its paths; `shown` for the
 /// pages, with the build's own names only.
@@ -235,11 +241,12 @@ priv fn file_reply(f: ConsoleFile, accept: str, if_none: str, cache: str) -> htt
 }
 
 /// The plain page shown where the console would be when it cannot be served.
-priv fn unavailable_page(status: u16, why: str, fix: str) -> http.Response {
+priv fn unavailable_page(status: u16, why: str) -> http.Response {
     let body = """
         <h1>The web console isn't available</h1>
         <p class="warn">${esc(why)}.</p>
-        <p>To fix it, ${esc(fix)}.</p>
+        <p>${esc(PAGE_FIX)}</p>
+        <p>${esc(PAGE_FIX_OTHER)}</p>
         <p>Sessions and the <code>mend</code> command work as usual meanwhile: only the console's pages are missing.</p>
         """
     match page(status, "Web console unavailable", body) {
@@ -256,10 +263,10 @@ pub fn console_page(c: Console, req: http.Request) -> http.Response {
 /// `console_page` for a request with these `Accept-Encoding` and `If-None-Match` values.
 pub fn console_page_for(c: Console, accept: str, if_none: str) -> http.Response {
     match c {
-        .Off => unavailable_page(404, "This server was started without its web console", "start it with --web DIR (or $WEB_ENV) naming a build of web/"),
-        .Broken { shown, fix, .. } => unavailable_page(503, shown, fix),
+        .Off => unavailable_page(404, "This server was started without its web console"),
+        .Broken { shown, .. } => unavailable_page(503, shown),
         .Ready { files, .. } => {
-            let .Some(index) = files.get_view("index.html") else { return unavailable_page(503, "The console has no index.html", REBUILD_FIX) }
+            let .Some(index) = files.get_view("index.html") else { return unavailable_page(503, "The console has no index.html") }
             page_headers(file_reply(index, accept, if_none, "no-cache"))
         },
     }
@@ -279,6 +286,15 @@ pub fn console_asset_for(c: Console, name: str, accept: str, if_none: str) -> ht
     if !console_path_ok(path) { return missing }
     let .Some(f) = files.get_view(path) else { return missing }
     console_headers(file_reply(f, accept, if_none, "public, max-age=31536000, immutable"))
+}
+
+/// What `/health` says of the console: `served`, `unavailable` or `off`.
+pub fn console_word(c: Console) -> str {
+    match c {
+        .Off => "off",
+        .Broken { .. } => "unavailable",
+        .Ready { .. } => "served",
+    }
 }
 
 /// The router's ids for the console: one for each of its pages (`api.console_pages`), in order,

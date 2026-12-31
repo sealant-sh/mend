@@ -17,6 +17,11 @@ The build's `manifest.json` names each file's SHA-256 and the API revision it wa
 build it cannot serve (missing, half copied, or for another API) stops nothing: the server says why
 in its log at Error, and the console's pages say how to fix it.
 
+`mend server start` gives the server the console it finds as `mend-web` next to `mend`, or the one
+`MEND_WEB_DIR` names. `pnpm -C web archive` packs the build as `out/mend-web-<build>.tar.gz`, which
+unpacks to `mend-web/`; CI keeps it as the `mend-web` artifact of the `web` job. The same build
+makes the same archive, byte for byte.
+
 `pnpm -C web dev` runs Vite against a server on this machine (`MEND_DEV_SERVER`, by default
 `http://127.0.0.1:8470`), from one origin, as in production.
 

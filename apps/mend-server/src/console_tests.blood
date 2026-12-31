@@ -91,6 +91,11 @@ test "a console that cannot be served says why, and its pages say how to fix it,
         assert !console_body(p).contains("/nowhere") && console_why(gone).contains("/nowhere")
         assert console_shown(gone) == "The console's manifest.json is missing, or cannot be read"
         assert console_body(p).contains("pnpm -C web build") && console_has(p, "X-Content-Type-Options: nosniff")
+        // The likely fix first: the archive next to mend and mend server start; building from
+        // source after it.
+        let first = console_body(p).find("unpack the mend-web archive") ?? 999_999
+        let other = console_body(p).find("If you build Mend from source") ?? 0
+        assert first < other && console_body(p).contains("run mend server start again")
         // Half copied: a file shorter than its manifest says.
         whole_build("/half", api.API_REVISION)
         console_put("/half/assets/app-1a2b.js", "console.lo")
