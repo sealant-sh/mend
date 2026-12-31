@@ -496,7 +496,10 @@ test "a node cut off while its agent writes loses the session, ships nothing whe
                 let vols = volumes_of(r, s.sid)
                 let asked = sh_run("$at discard ${s.sid} $ws --node ${w.node} </dev/null")?
                 let code = ((asked.stdout.split("--confirm ").get_cloned(1) ?? "").split(" ").get_cloned(0) ?? "").trim()
-                check(mut failures, asked.status == (std.sys.Exit.Code { code: 5 }) && asked.stdout.contains("captures of its work that no chain has"), "`mend discard` says what is lost with the stale workspace: ${asked.stdout}${asked.stderr}")
+                // Exported: what it loses names the branch that has its work, never the captures
+                // the branch holds as lost.
+                let says = if exported.is_empty() { asked.stdout.contains("captures of its work that no chain has") } else { asked.stdout.contains("on branch $exported ") && !asked.stdout.contains("captures of its work that no chain has") }
+                check(mut failures, asked.status == (std.sys.Exit.Code { code: 5 }) && says, "`mend discard` says what is lost with the stale workspace: ${asked.stdout}${asked.stderr}")
                 let done = sh_run("$at discard ${s.sid} $ws --node ${w.node} --confirm $code </dev/null")?
                 check(mut failures, done.status == (std.sys.Exit.Code { code: 0 }), "the owner discards it: ${done.stdout}${done.stderr}")
                 let deadline2 = now_ns() + 180_000_000_000

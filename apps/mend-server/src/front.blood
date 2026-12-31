@@ -581,8 +581,10 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
                 if store.exports_uploading()? >= EXPORTS_UPLOADING { return error_reply(503, "busy", "the server is sending $EXPORTS_UPLOADING exports already: ask again in a few minutes") }
             }
             let to_url = (store.change_by_id(id)?.map({ move c => gitrepo.is_url(c.repo) })) ?? false
-            let .Some((_, branch)) = store.ask_export(g, id, draft.workspace, to_url)? else {
-                return error_reply(404, "not_found", "the session has no stale workspace ${draft.workspace}")
+            let branch = match store.export_asked(g, id, draft.workspace, to_url)? {
+                .Asked { branch, .. } => branch,
+                .Discarded => return error_reply(409, "discarded", "workspace ${draft.workspace} was discarded, so there is nothing of it to export"),
+                .NotFound => return error_reply(404, "not_found", "the session has no stale workspace ${draft.workspace}"),
             }
             Hub.changed(id)
             Hub.kick()
@@ -616,6 +618,8 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
                 },
                 .Changed => error_reply(409, "changed", "the workspace changed since you were told what a discard loses; look again"),
                 .Busy => error_reply(409, "busy", "a turn of the session runs in that workspace; stop the session first (mend stop)"),
+                // The person asked to keep the work: a discard never loses it on its way.
+                .Exporting { branch } => error_reply(409, "export_pending", "an export of this work to $branch is on its way: discard it once that's done (mend saves says how it went)"),
                 .NotFound => not_found(),
             }
         },

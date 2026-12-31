@@ -425,9 +425,10 @@ pub fn ws_state(w: WsRow) -> str {
     "${w.id}:${w.saved}:${w.row().asked()}:${w.removal}:${w.discarded}"
 }
 
-/// The code a discard of `w` is confirmed with: it changes when what discarding it loses does.
-pub fn discard_code(w: WsRow) -> str {
-    let sum = std.crypto.sha256(std.bytes.of_str(ws_state(w)).view_of())
+/// The code a discard of `w` is confirmed with: it changes when what discarding it loses does,
+/// an export of it (`export`, from `export_mark`) among it.
+pub fn discard_code(w: WsRow, export: str) -> str {
+    let sum = std.crypto.sha256(std.bytes.of_str("${ws_state(w)}:$export").view_of())
     let head: Vec<u8> = []
     for i in 0u64..3 { head.push(sum[i]) }
     std.text.to_hex(head)
@@ -442,16 +443,42 @@ priv fn saved_before(w: WsRow) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"SELECT CASE WHEN bool_or(c.chain = 'repo') THEN min(extract(epoch FROM now() - c.registered_at))::bigint ELSE -1 END FROM captures c JOIN worktrees t ON t.id = c.worktree_id WHERE t.session_id = $sid::uuid AND c.epoch <= $epoch".scalar<i64>()?
 }
 
+/// The last export asked of workspace `w`, while it is stale: its state, branch and commit.
+@derive(sql.Row, Eq, Show)
+priv struct ExportOf {
+    export_state: str
+    export_branch: str
+    export_commit: str
+}
+
+priv fn export_of(w: WsRow) -> Option<ExportOf> needs { sql.Db } fails { sql.Error } {
+    let sid = w.session_id.clone()
+    let n = w.node_id.clone()
+    let name = w.name.clone()
+    sql"SELECT export_state, export_branch, export_commit FROM stale_workspaces WHERE session_id = $sid::uuid AND node_id = $n AND workspace = $name".query_opt<ExportOf>()?
+}
+
+/// What of an export of a workspace changes what discarding it loses: "" when none was asked.
+priv fn export_mark(e: Option<ExportOf>) -> str {
+    match e { .Some(x) => if x.export_state.is_empty() { "" } else { "${x.export_state}:${x.export_branch}:${x.export_commit}" }, .None => "" }
+}
+
 /// What discarding `w` would lose, as its owner reads it.
 priv fn lost_of(w: WsRow) -> str needs { sql.Db } fails { sql.Error } {
     let sid = w.session_id.clone()
     let n = w.node_id.clone()
     let unsaved = sql"SELECT coalesce(max(unsaved), 0)::bigint FROM stale_workspaces WHERE session_id = $sid::uuid AND node_id = $n".scalar<i64>()?
-    lost_words(w, unsaved, saved_before(w)?)
+    let exported: Option<(str, str)> = match export_of(w)? { .Some(e) => if e.export_state == "exported" { .Some((e.export_branch.clone(), e.export_commit.clone())) } else { .None }, .None => .None }
+    lost_words(w, unsaved, saved_before(w)?, exported)
 }
 
-priv fn lost_words(w: WsRow, unsaved: i64, since: i64) -> str {
+priv fn lost_words(w: WsRow, unsaved: i64, since: i64, exported: Option<(str, str)> = .None) -> str {
     if w.saved && !w.row().asked() { return "nothing: its work is saved, and its saves stay" }
+    // Exported: the branch has what a branch holds of it (apps/mend-node/src/export.blood).
+    if exported is .Some((branch, commit)) {
+        let short = commit[0..std.num.min(commit.len(), 7)].clone()
+        return "only what a branch cannot hold: ignored files (such as node_modules and .env), other branches and tags, an operation in progress and the agent's conversation in it. Its commits, its work tree and its stashes are on branch $branch of the project's repository (commit $short), as the export took them; the session's saves and its branch stay."
+    }
     let stale = if unsaved > 0 { "; $unsaved captures of its work that no chain has" } else { "" }
     let when = if since < 0 { "every change in it: nothing of its work was registered" } else if since < 120 { "every change in it after its last registered save, $since s ago" } else { "every change in it after its last registered save, ${since / 60} min ago" }
     "$when$stale. Commits, branches and stashes made in it since then are lost too; the session's saves and its branch stay."
@@ -466,17 +493,20 @@ pub fn discard_preview(g: access.Grant, id: str, workspace: str, node: str) -> O
     let rows = sql"${sql.frag(select)} WHERE session_id = $id::uuid AND removal <> 'removed' AND (name = $workspace OR $workspace = '') AND (node_id = $node OR $node = '') ORDER BY created_at".query_as<WsRow>()?
     if rows.len() != 1 { return .None }
     let w = rows[0].clone()
-    .Some(DiscardPreview { id: w.id.clone(), node: w.node_id.clone(), workspace: w.name.clone(), label: removal.label(w.row()), lost: lost_of(w)?, code: discard_code(w) })
+    let mark = export_mark(export_of(w)?)
+    .Some(DiscardPreview { id: w.id.clone(), node: w.node_id.clone(), workspace: w.name.clone(), label: removal.label(w.row()), lost: lost_of(w)?, code: discard_code(w, mark) })
 }
 
 /// What a discard came to.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub enum Discarded {
     Done { label: removal.Label }
     /// The workspace changed since the person was shown what it would lose: show it again.
     Changed
     /// A turn of the session runs in it: stop the session first.
     Busy
+    /// An export of its work to `branch` is on its way: discarded once that has ended.
+    Exporting { branch: str }
     NotFound
 }
 
@@ -495,7 +525,13 @@ pub fn discard(g: access.Grant, id: str, ws: str, code: str) -> Discarded needs 
         let select = ws_select()
         let .Some(w) = tx.query_opt<WsRow>(sql"${sql.frag(select)} WHERE id = $ws::uuid AND session_id = $id::uuid FOR UPDATE")? else { return Discarded.NotFound }
         if w.removal == "removed" { return Discarded.NotFound }
-        if discard_code(w) != code { return Discarded.Changed }
+        // An export of its work is on its way: the person asked to keep it, and a discard
+        // never loses it. Under the session's lock, which an export's ask takes too.
+        let wnode = w.node_id.clone()
+        let wname = w.name.clone()
+        let ex = tx.query_opt<ExportOf>(sql"SELECT export_state, export_branch, export_commit FROM stale_workspaces WHERE session_id = $id::uuid AND node_id = $wnode AND workspace = $wname")?
+        if ex is .Some(e) && (e.export_state == "asked" || e.export_state == "uploaded") { return Discarded.Exporting { branch: e.export_branch.clone() } }
+        if discard_code(w, export_mark(ex)) != code { return Discarded.Changed }
         let busy = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM turns WHERE session_id = $id::uuid AND phase IN ('sending', 'running'))")?
         if busy && placed == w.node_id { return Discarded.Busy }
         let r = w.row()

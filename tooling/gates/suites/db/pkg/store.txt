@@ -9,6 +9,7 @@ store.a delete's code holds once a turn's ask closes after the preview, and a di
 store.a delete's code holds through the record's own events and a status that says what the last one did, and changes with a prompt or a settled turn
 store.a discard is the owner's alone, on what was shown, audited, its asks fenced, and nothing asked after
 store.a discard says what this workspace loses, not what the session's other one saved since
+store.a discard waits for an export of its work on its way, and once it is exported says which branch has the work
 store.a doom that comes between a register's check and its commit sends the register back to its plan, and the pack comes back as its next generation
 store.a feed never misses a change whose transaction commits after a later one's
 store.a grant taken before its person was removed does nothing after
@@ -51,6 +52,7 @@ store.a turn the server settles closes its requests, open and answered, and no a
 store.a waiting summary says who must act and why: an owner, the operator, a machine, the server, or a reason it does not know
 store.after a restore with touches from the future, old cursors are stale and a new one does not send those rows at every look
 store.an empty install's first person is the operator and owns an organization of their own, and the next is neither
+store.an export that ended without the work holds no discard, and a discarded workspace has nothing to export
 store.an install from before organizations gets one, with every person an owner and the first the operator
 store.an organization's limit holds when sessions are started at once
 store.an upload whose register never came goes after a day, as a doomed pack, and a register after it puts it anew
