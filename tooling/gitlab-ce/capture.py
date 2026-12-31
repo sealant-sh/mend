@@ -91,6 +91,7 @@ project = must(ask("POST", "/projects", {"name": "app", "path": "app", "namespac
 P = enc("mend-ce/team/app")
 commit(P, "mend/fix", "fix.txt")
 commit(P, "mend/two", "two.txt")
+commit(P, "feature/x", "slash.txt")
 
 # Someone who may fork it, and their fork's own mend/fix, with a merge request into the project.
 user = must(ask("POST", "/users", {"email": "forker@example.com", "username": "forker", "name": "Forker", "password": "a long made-up password for CE", "skip_confirmation": True}), 201)
@@ -119,6 +120,9 @@ with open(os.path.join(DIR, "statuses.json"), "w") as f:
 print("statuses after it was made:", seen)
 keep("settled", ask("GET", f"/projects/{P}/merge_requests/{iid}"))
 keep("dup", ask("POST", f"/projects/{P}/merge_requests", {"source_branch": "mend/fix", "target_branch": "main", "title": "Fix the login loop", "description": "", "remove_source_branch": False}))
+keep("branch_main", ask("GET", f"/projects/{P}/repository/branches/main"))
+keep("branch_slash", ask("GET", f"/projects/{P}/repository/branches/feature%2Fx"))
+keep("branch_missing", ask("GET", f"/projects/{P}/repository/branches/trunk"))
 keep("nobase", ask("POST", f"/projects/{P}/merge_requests", {"source_branch": "mend/fix", "target_branch": "trunk", "title": "Fix the login loop", "description": "", "remove_source_branch": False}))
 keep("open_both", ask("GET", f"/projects/{P}/merge_requests?state=opened&source_branch=mend%2Ffix&target_branch=main&per_page=30"))
 keep("moved", ask("PUT", f"/projects/{P}/merge_requests/{iid}/merge", {"sha": "0" * 40, "squash": True, "should_remove_source_branch": False}))

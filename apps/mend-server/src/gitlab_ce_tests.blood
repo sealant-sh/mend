@@ -43,7 +43,7 @@ test "what GitLab CE answers is read as Mend means it: forks, still checking, th
             return
         }
         let failures: Vec<str> = []
-        for name in ["version", "user", "project", "open_fork_only", "fork_one", "made", "just_made", "settled", "dup", "nobase", "open_both", "moved", "project_never", "squash_never", "merged", "merged_read", "unauth", "scope", "notfound"] {
+        for name in ["version", "user", "project", "open_fork_only", "fork_one", "made", "just_made", "settled", "dup", "branch_main", "branch_slash", "branch_missing", "nobase", "open_both", "moved", "project_never", "squash_never", "merged", "merged_read", "unauth", "scope", "notfound"] {
             std.sys.Stdio.eprintln("gitlab ce: ${ce_said(name, ce_answer(dir, name))}")
         }
         let kept: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "statuses.json"))
@@ -51,7 +51,10 @@ test "what GitLab CE answers is read as Mend means it: forks, still checking, th
         let unchecked: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "unchecked.json"))
         // What the orchestrator asked: does `unchecked` clear by itself, or once it is read alone?
         std.sys.Stdio.eprintln("gitlab ce: after a push, its statuses read by the list alone, then alone: ${unchecked ?? "none kept"}")
-        let place = (try forge.place(.GitLab, "gitlab.example.com")).ok() ?? return
+        let .Some(place) = (try forge.place(.GitLab, "gitlab.example.com")).ok() else {
+            assert false
+            return
+        }
         // The login check.
         let user = ce_answer(dir, "user")
         check(mut failures, user is .Some((s, h, b)) && forge.read_user(place, s, h, b.view_of()) is .Good { account, .. } && account == "root", "the login check reads whose the token is")
@@ -80,8 +83,16 @@ test "what GitLab CE answers is read as Mend means it: forks, still checking, th
         // Asked again for the branch, and into a branch that is not there.
         let dup = ce_answer(dir, "dup")
         check(mut failures, dup is .Some((s, h, b)) && forge.gl_read_made(s, h, b.view_of(), "main") == forge.Made.Exists, "a second for the branch reads as the one there")
+        // A merge request into a branch that is not there is made (CE answers 201), so the branch
+        // is asked first: there, there with a slash in its name, and not there.
         let nobase = ce_answer(dir, "nobase")
-        check(mut failures, nobase is .Some((s, h, b)) && forge.gl_read_made(s, h, b.view_of(), "trunk") is .Refused(r) && r.words.contains("no branch trunk"), "into a branch that is not there: said so")
+        check(mut failures, nobase is .Some((s, _, _)) && s == 201, "GitLab makes a merge request into a branch that is not there: ${ce_said("nobase", nobase)}")
+        let bm = ce_answer(dir, "branch_main")
+        check(mut failures, bm is .Some((s, _, _)) && forge.gl_read_branch(s) == forge.BranchSeen.There, "the branch it goes into reads as there: ${ce_said("branch_main", bm)}")
+        let bs = ce_answer(dir, "branch_slash")
+        check(mut failures, bs is .Some((s, _, _)) && forge.gl_read_branch(s) == forge.BranchSeen.There, "a branch with a slash, named as one segment, reads as there: ${ce_said("branch_slash", bs)}")
+        let bx = ce_answer(dir, "branch_missing")
+        check(mut failures, bx is .Some((s, _, _)) && forge.gl_read_branch(s) == forge.BranchSeen.Missing, "a branch that is not there reads as missing: ${ce_said("branch_missing", bx)}")
         // Merging: a head that moved, a squash not allowed, then merged.
         let moved = ce_answer(dir, "moved")
         check(mut failures, moved is .Some((s, h, b)) && forge.gl_read_merge(s, h, b.view_of()) == forge.Merged.Moved, "a sha that is not its head reads as the branch moved")

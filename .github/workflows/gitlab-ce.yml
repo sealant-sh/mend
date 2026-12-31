@@ -24,7 +24,7 @@ jobs:
       - name: Start GitLab CE
         run: |
           docker run -d --name gitlab --hostname gitlab.test -p 127.0.0.1:8080:80 --shm-size 256m \
-            -e GITLAB_OMNIBUS_CONFIG="external_url 'http://127.0.0.1:8080'; nginx['listen_port'] = 80; prometheus_monitoring['enable'] = false; gitlab_rails['usage_ping_enabled'] = false; puma['worker_processes'] = 0; sidekiq['concurrency'] = 5" \
+            -e GITLAB_OMNIBUS_CONFIG="external_url 'https://gitlab.test'; nginx['listen_https'] = false; nginx['listen_port'] = 80; letsencrypt['enable'] = false; prometheus_monitoring['enable'] = false; gitlab_rails['usage_ping_enabled'] = false; puma['worker_processes'] = 0; sidekiq['concurrency'] = 5" \
             gitlab/gitlab-ce:18.0.1-ce.0
       - name: Install Blood and OpenSSL 3 headers, while it starts
         run: |
