@@ -93,8 +93,9 @@ second, once a, b and c are merged, takes each fault below and shows it failing 
   transaction that did it. The same id and request gives the first answer again, "nothing to do"
   included, so a repeated interrupt never ends the next turn. The same id with another request is
   refused. The CLI makes one for each command and keeps it for its own retries. With a model.
-- A stop is one transaction: `ask_save` and `request_stop` are two today, and a prompt fits between
-  them.
+- A stop is one transaction (`store.stop_in`, done): the final save asked and the open turn stopped
+  together, for a person (`stop_session`), a drain and an owner without access alike, each with
+  its reason. As two, a prompt sent between them was the turn the stop ended.
 - `GetSession` reads the session, its turns and the cursor to follow from in one snapshot.
 - Events have types: each kind its own shape in `pkg/api`. A client that meets a kind it does not
   know goes on; one it knows and cannot read stops, without moving its cursor first. Saves,

@@ -105,3 +105,8 @@ priv fn grant_signed(person: str, act: access.Action, subject: str) -> Option<ac
     a.via = access.Via.Browser
     ask(a, act, subject)?.ok()
 }
+
+priv fn p_stop_session(person: str, id: str) -> Option<Stopped> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .StopSession, id)? else { return .None }
+    stop_session(g, id)?
+}

@@ -293,10 +293,7 @@ pub fn drain_asks() -> Vec<DrainAsk> needs { sql.Db } fails { sql.Error } {
 pub fn drain_stop(id: str, running: bool) -> bool needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
         let .Some(_) = tx.scalar_opt<str>(sql"SELECT s.id::text FROM sessions s JOIN nodes n ON n.id::text = s.node_id WHERE s.id = $id::uuid AND s.save_state = 'live' AND (n.drained_at IS NOT NULL OR n.owner_left_at IS NOT NULL) FOR UPDATE OF s")? else { return false }
-        let _ = ask_save_in(tx, id)?
-        if running { let _ = stop_open_turn(tx, id)? }
-        let _ = append_event(tx, id, "", "session.drained", sql"jsonb_build_object('why', 'the machine it runs on is drained: its work is saved and it stops, and its next prompt goes on on another machine')")?
-        true
+        stop_in(tx, id, .Drained { running })? is .Some(_)
     })?
 }
 

@@ -34,7 +34,9 @@ store.a register that fails half way changes nothing, and its retry lands
 store.a register writes only the spans that changed, and commits only on live packs read under the guard
 store.a reset link stops working once its maker could no longer give it, or the password changed
 store.a session goes back to the node that still holds its worktree when the node it moved to never took it
+store.a stop and a prompt at the same time: the prompt is stopped only when it came first, and then the session stops
 store.a stop asked again while its first final save ships is saved once every chain lands
+store.a stop asks the final save and stops the open turn at once, so a prompt sent just after it is not stopped by it
 store.a stop is saved by its own final captures, wherever a rebuild puts them, and never by an earlier stop's
 store.a stop's save is saved only once every head the final save named is on its chain
 store.a takeover racing registers and their copies: nothing lands under the old epoch after the heads it read
