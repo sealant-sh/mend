@@ -1088,7 +1088,9 @@ priv fn say_waiting(mut e: Engine, sid: str, turn: str, reason: str, why: str) n
     let before = e.waiting_said.lookup(sid)
     if before is .Some(b) && b == now { return }
     let same_reason = before is .Some(b) && b.turn == turn && b.reason == reason
+    // Remembered only once the record has it: a write that fails is tried again at the next look.
+    let said = store.mark_waiting_for(sid, turn, why)?
     e.waiting_said.insert(sid.clone(), now)
-    if store.mark_waiting_for(sid, turn, why)? { Hub.changed(sid) }
+    if said { Hub.changed(sid) }
     if !same_reason { std.Log.log(.Info, "server.engine", "session $sid waits: $why", [.Str(telemetry.SESSION_ID, sid), .Str(telemetry.REASON, reason)]) }
 }

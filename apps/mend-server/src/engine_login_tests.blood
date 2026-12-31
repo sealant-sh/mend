@@ -151,3 +151,65 @@ test "a session's wait follows its reason through every machine leaving and comi
         assert records == 4
     }
 }
+
+/// Makes the first write of a session's waiting words fail, as a database away for a moment would.
+priv const FAIL_FIRST_WAIT: str = r#"
+CREATE SEQUENCE test_wait_writes;
+CREATE FUNCTION test_fail_first_wait() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF nextval('test_wait_writes') = 1 THEN
+        RAISE EXCEPTION 'planted failure' USING ERRCODE = '53100';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER test_fail_first_wait BEFORE UPDATE OF waiting_why ON sessions FOR EACH ROW
+    WHEN (NEW.waiting_why IS DISTINCT FROM OLD.waiting_why) EXECUTE FUNCTION test_fail_first_wait();
+"#
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a wait whose write fails is said at the next look, not taken for said" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+        let .Some(url) = store.test_database_url("waiting write fails") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let made = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?
+                let p = store.create_project(store.grant_as(ada.id, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["/tmp/none"], false)? ?? fail sql.Error.NotFound
+                (store.create_session(store.grant_as(ada.id, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "")? ?? fail sql.Error.NotFound).id
+            }
+        }
+        let opened = provide { tls.Disabled, crypto.Unaudited } { try pg.connect(config) }
+        let planted = match move opened {
+            .Ok(admin) => {
+                let ran = provide { tls.Disabled } { try admin.simple_query(FAIL_FIRST_WAIT) }
+                provide { tls.Disabled } { admin.close() }
+                ran.is_ok()
+            },
+            .Err(_) => false,
+        }
+        let got = try {
+            let sid = made?
+            if !planted { fail sql.Error.Internal }
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new() }
+                let first = try say_waiting(mut e, sid, "", "no_machine", store.NO_MACHINE_WORDS)
+                say_waiting(mut e, sid, "", "no_machine", store.NO_MACHINE_WORDS)?
+                (first.is_err(), waits_of(sid)?, words_of(sid)?)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let (failed, waits, words) = got?
+        assert failed
+        assert waits == 1
+        assert words == store.NO_MACHINE_WORDS
+    }
+}
