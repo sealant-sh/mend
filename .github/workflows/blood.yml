@@ -139,6 +139,15 @@ jobs:
           MEND_NODE_NET_TEST_IMAGE: mend-nettest:ci
           MEND_CRASH_ROUNDS: "20"
         run: python3 -I tooling/gates/gates.py run db
+      # A registry of the job's own, over plain HTTP on 127.0.0.1, for the start's ask of a named
+      # image: one it has, one it has not, and never Docker Hub's limits on shared addresses.
+      - name: A registry of the job's own
+        run: |
+          docker run -d --name mend-ci-registry -p 127.0.0.1:5005:5000 registry:2
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:5005/v2/ >/dev/null && break; sleep 1; done
+          docker tag mend-base:ci 127.0.0.1:5005/mend-base:present
+          docker push -q 127.0.0.1:5005/mend-base:present
+          docker image rm 127.0.0.1:5005/mend-base:present
       # mend-node alone, and `mend server` starting Postgres, the server and a node itself, killed
       # at random moments of a start among other things.
       - name: Docker tests of mend-node and mend server
@@ -150,6 +159,7 @@ jobs:
           MEND_CLI_BIN: ${{ github.workspace }}/out/mend
           MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
           MEND_START_KILL_ROUNDS: "12"
+          MEND_TEST_REGISTRY: 127.0.0.1:5005
         run: python3 -I tooling/gates/gates.py run docker
 
   # A Docker workspace's network: the container's only way out is its proxy, against the stand-in

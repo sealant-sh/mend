@@ -1,0 +1,26 @@
+namespace node
+
+test "a failed preparation tries again further and further apart, at most ten minutes" {
+    assert image_backoff_ms(0) == 10_000
+    assert image_backoff_ms(1) == 20_000
+    assert image_backoff_ms(5) == 320_000
+    assert image_backoff_ms(6) == 600_000
+    assert image_backoff_ms(60) == 600_000
+}
+
+test "a slot waits only for this start's word on its own image, through a few failed tries" {
+    let img = "mend-base:ctx-0123456789abcdef"
+    let me = "aaaa"
+    // None at all holds nothing up.
+    assert image_gate(.None, img, me) == (false, .None)
+    assert image_gate(.Some(ImageState { image: img.clone(), state: "ready", start: me.clone() }), img, me) == (false, .None)
+    assert image_gate(.Some(ImageState { image: img.clone(), state: "preparing", start: me.clone() }), img, me) == (true, .None)
+    // A failure seconds from its next try is waited through; after a few, the turn hears why.
+    assert image_gate(.Some(ImageState { image: img.clone(), state: "failed", start: me.clone(), why: "short of disk", tries: 1 }), img, me) == (true, .None)
+    assert image_gate(.Some(ImageState { image: img.clone(), state: "failed", start: me.clone(), why: "short of disk", tries: 3 }), img, me) == (false, .Some("short of disk"))
+    // Another start's word, an old `failed` or a `ready` of an image since removed, is never taken.
+    assert image_gate(.Some(ImageState { image: img.clone(), state: "failed", start: "bbbb", why: "old", tries: 9 }), img, me) == (true, .None)
+    assert image_gate(.Some(ImageState { image: img.clone(), state: "ready", start: "bbbb" }), img, me) == (true, .None)
+    // Another image's preparation is not this one's.
+    assert image_gate(.Some(ImageState { image: "other:1", state: "ready", start: me.clone() }), img, me) == (true, .None)
+}

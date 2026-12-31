@@ -145,6 +145,15 @@ priv fn docker(cfg: Config, args: Vec<str>) -> std.sys.Output needs { std.sys.Pr
 
 priv fn ok(o: std.sys.Output) -> bool { o.status == std.sys.Exit.Code { code: 0 } }
 
+/// An empty directory under `root` to build `tag` in, made again from nothing.
+priv fn build_dir(root: str, tag: str) -> str needs { std.sys.Fs } fails { runtime.Error } {
+    if root.is_empty() { fail runtime.Error.Invalid { why: "no directory of the runtime's own to build $tag in" } }
+    let dir = std.path.join(std.path.join(root, "build"), tag.replace(":", "-").replace("/", "-"))
+    let _ = try std.sys.Fs.remove_tree(dir) // discard: a build left part way is started again from nothing
+    std.sys.Fs.make_dir_all(dir) catch { _ => fail runtime.Error.Failed { why: "cannot make $dir" } }
+    dir
+}
+
 /// The container named for `id`, whoever made it: `None` when there is none, `NotOurs` when it
 /// is someone else's.
 priv fn find(cfg: Config, id: str) -> Option<runtime.Workspace> needs { std.sys.Process } fails { runtime.Error } {
@@ -313,6 +322,29 @@ priv fn remove_network(cfg: Config, id: str) needs { std.sys.Fs, std.sys.Clock, 
 /// Docker's runtime, through the `docker` program. See the package README for why the program
 /// and not the Engine API.
 pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.sys.Process, std.sys.Fs, std.sys.Clock, linux.Sys } {
+    fn ready(image: str) -> bool fails { runtime.Error } {
+        if image.is_empty() || image.starts_with("-") { fail runtime.Error.Invalid { why: "image $image" } }
+        ok(docker(config, ["image", "inspect", "--format", "{{.Id}}", image.clone()])?)
+    }
+
+    fn fetch(image: str, cancel: str) fails { runtime.Error } {
+        if image.is_empty() || image.starts_with("-") { fail runtime.Error.Invalid { why: "image $image" } }
+        if ok(docker(config, ["image", "inspect", "--format", "{{.Id}}", image.clone()])?) { return }
+        let (pulled, said) = runtime.run_build(config.program, ["pull", "--quiet", image.clone()], cancel)
+        if !pulled { fail runtime.Error.Failed { why: "docker pull $image: $said" } }
+    }
+
+    fn build(tag: str, dockerfile: str, cancel: str) fails { runtime.Error } {
+        if tag.is_empty() || tag.starts_with("-") { fail runtime.Error.Invalid { why: "image $tag" } }
+        let have = docker(config, ["image", "inspect", "--format", "{{.Id}}", tag.clone()])?
+        if ok(have) { return }
+        let dir = build_dir(config.root, tag)?
+        std.sys.Fs.write_atomic(std.path.join(dir, "Dockerfile"), std.bytes.of_str(dockerfile).view_of()) catch { _ => fail runtime.Error.Failed { why: "cannot write the Dockerfile in $dir" } }
+        let (built, said) = runtime.run_build(config.program, runtime.build_args(tag, dir), cancel)
+        let _ = try std.sys.Fs.remove_tree(dir) // discard: a directory left is made again by the next build
+        if !built { fail runtime.Error.Failed { why: "docker build $tag: $said" } }
+    }
+
     fn prepare(image: str) -> runtime.Image fails { runtime.Error } {
         if image.is_empty() || image.starts_with("-") { fail runtime.Error.Invalid { why: "image $image" } }
         let have = docker(config, ["image", "inspect", "--format", "{{.Id}}", image.clone()])?

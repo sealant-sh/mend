@@ -1,0 +1,204 @@
+namespace mend.server
+
+// The node prepares its workspace image itself, in the background from its start
+// (docs/blood-starts.md, "Nobody waits for the workspace image"): a node whose image is the base
+// tag builds it from the Dockerfile it carries, and a prompt sent at once waits for it, then
+// completes by itself. CI's job builds the same Dockerfile first, so BuildKit's cache makes the
+// build quick: the node holds its preparation (MEND_NODE_TEST_PREPARE_HOLD_MS) so the wait is
+// certain. What a real build does to a process already running on the machine is measured beside.
+
+/// The base tag of `images/base/Dockerfile`, as `runtime.base_tag` makes it from the same text.
+priv fn base_tag_here() -> str needs { std.sys.Process } {
+    "mend-base:ctx-${sh_out("sha256sum \"$$(git rev-parse --show-toplevel)/images/base/Dockerfile\" | cut -c1-16")}"
+}
+
+/// What the node's `image.json` says now: its state.
+priv fn image_state_of(r: Rig) -> str needs { std.sys.Process } {
+    sh_out("cat \"$$(find '${rig_path(r, "state")}' -maxdepth 3 -name image.json | head -1)\" 2>/dev/null")
+}
+
+/// How long a fixed piece of work of the shell's takes now, in ms: a process on the machine, as a
+/// session's agent is one.
+priv fn work_ms() -> u64 needs { std.sys.Process, std.sys.Clock } {
+    let t0 = now_ns()
+    let _ = sh_out("i=0; while [ $$i -lt 300000 ]; do i=$$((i+1)); done")
+    (now_ns() - t0) / 1_000_000
+}
+
+@tag("db")
+@timeout(ms: 1_800_000)
+test "a node without its image prepares it in the background, and a prompt sent at once waits for it and completes" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "a node without its image prepares it in the background, and a prompt sent at once waits for it and completes"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let tag = base_tag_here()
+        let k = kit.clone()
+        k.image = tag.clone()
+        // Not here before: this test's own tag, made by the node.
+        let _ = sh_out("docker image rm '$tag' >/dev/null 2>&1; true")
+        let r = new_rig(k)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_PREPARE_HOLD_MS=20000"])
+        let ran = try {
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let turn = prompt(port, r.key, sid, "start", mut failures)?
+            let seen = read_until_settled(port, r.key, sid, turn, 1_500_000)?
+            let (text, outcome) = turn_text(seen.view_of(), turn)
+            check(mut failures, wait_said(node_log, "waits for the workspace image", 1, 5_000), "the session waited for the image")
+            check(mut failures, outcome == "completed", "the turn completed once the image was ready: $outcome $text")
+            let st = image_state_of(r)
+            check(mut failures, st.contains("\"state\":\"ready\"") && st.contains(tag), "the node says the image is ready: $st")
+            let have = sh_out("docker image inspect --format '{{.Id}}' '$tag' 2>/dev/null")
+            check(mut failures, have.starts_with("sha256:"), "the base image is here under its tag: $have")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@timeout(ms: 1_800_000)
+test "a node stopped while it prepares its image prepares it again when it starts, and the session completes" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "a node stopped while it prepares its image prepares it again when it starts, and the session completes"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let tag = base_tag_here()
+        let k = kit.clone()
+        k.image = tag.clone()
+        let _ = sh_out("docker image rm '$tag' >/dev/null 2>&1; true")
+        let r = new_rig(k)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let first = try bg_node_with(r, port, rig_path(r, "node1.log"), [], ["MEND_NODE_TEST_PREPARE_HOLD_MS=600000"])
+        let second: Option<Bg> = .None
+        let ran = try {
+            // Stopped while it prepares: its state says so.
+            let deadline = now_ns() + 300_000_000_000
+            while !image_state_of(r).contains("\"state\":\"preparing\"") && now_ns() < deadline { sleep_ms(200) }
+            check(mut failures, image_state_of(r).contains("\"state\":\"preparing\""), "the first node was preparing")
+            if first is .Ok(n) { kill_bg(n) }
+            second = .Some(bg_node_with(r, port, rig_path(r, "node2.log"), [], [])?)
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let turn = prompt(port, r.key, sid, "start", mut failures)?
+            let seen = read_until_settled(port, r.key, sid, turn, 1_500_000)?
+            let (text, outcome) = turn_text(seen.view_of(), turn)
+            check(mut failures, outcome == "completed", "the turn completed on the node started again: $outcome $text")
+            check(mut failures, image_state_of(r).contains("\"state\":\"ready\""), "the node started again prepared the image: ${image_state_of(r)}")
+        }
+        check(mut failures, ran.is_ok() && first.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if second is .Some(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("the node started again said:\n${std.sys.Fs.read_text(rig_path(r, "node2.log")) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@timeout(ms: 1_800_000)
+test "what a build of the workspace image does to a process already running on the machine, measured" {
+    provide { std.sys.Host } {
+        let name = "what a build of the workspace image does to a process already running on the machine, measured"
+        let .Some(_) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let before: Vec<u64> = []
+        for _ in 0u64..5 { before.push(work_ms()) }
+        // A real build, with no cache: the Docker daemon's work, which nothing of ours bounds.
+        let tag = "mend-base:measure-${sh_out("echo $$$$")}"
+        let dir = sh_out("d=$$(mktemp -d /tmp/mend-build.XXXXXX); cp \"$$(git rev-parse --show-toplevel)/images/base/Dockerfile\" $$d/; echo $$d")
+        let cmd = std.sys.command("docker")
+        cmd.args = ["build", "--quiet", "--no-cache", "--tag", tag.clone(), dir.clone()]
+        let build = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        let during: Vec<u64> = []
+        for _ in 0u64..5 { during.push(work_ms()) }
+        let out = build.close() ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
+        let _ = sh_out("docker image rm '$tag' >/dev/null 2>&1; rm -r '$dir'")
+        std.sys.Stdio.eprintln("measured: a fixed piece of a process's work, ms: before a build ${std.text.show(before)}, during a no-cache build of the workspace image ${std.text.show(during)} (the build ended ${std.text.show(out.status)})")
+        assert before.len() == 5 && during.len() == 5
+    }
+}
+
+@tag("db")
+@timeout(ms: 1_800_000)
+test "an upgrade to a new image: a session whose workspace is here goes on at once, and a new session waits for the new image" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "an upgrade to a new image: a session whose workspace is here goes on at once, and a new session waits for the new image"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        // Made on the job's own image; the node started again on this version's base tag, which
+        // is not here yet, as on a machine's first upgrade.
+        let tag = base_tag_here()
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let first = try bg_node_with(r, port, rig_path(r, "node1.log"), [], [])
+        let second: Option<Bg> = .None
+        let ran = try {
+            let old = session_on(port, r.key, repo, mut failures)?
+            let t1 = prompt(port, r.key, old, "start", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, old, t1, 600_000)?.view_of(), t1)
+            check(mut failures, o1 == "completed", "the first turn completed on the old image: $o1")
+            if first is .Ok(n) { kill_bg(n) }
+            let _ = sh_out("docker image rm -f '$tag' >/dev/null 2>&1; true")
+            // The new image's preparation is held 60 s: the old session must not wait for it.
+            let k2 = r.kit.clone()
+            k2.image = tag.clone()
+            let upgraded = Rig { kit: k2, db: r.db.clone(), db_url: r.db_url.clone(), key: r.key.clone(), dir: r.dir.clone() }
+            second = .Some(bg_node_with(upgraded, port, rig_path(r, "node2.log"), [], ["MEND_NODE_TEST_PREPARE_HOLD_MS=60000"])?)
+            let t0 = now_ns()
+            let t2 = prompt(port, r.key, old, "again", mut failures)?
+            let (_, o2) = turn_text(read_until_settled(port, r.key, old, t2, 300_000)?.view_of(), t2)
+            let secs = (now_ns() - t0) / 1_000_000_000
+            check(mut failures, o2 == "completed", "the old session's turn completed on its own container: $o2")
+            check(mut failures, secs < 45, "it did not wait for the new image: $secs s")
+            let n2 = std.sys.Fs.read_text(rig_path(r, "node2.log")) ?? ""
+            check(mut failures, !n2.contains("waits for the workspace image"), "the old session did not wait for the image")
+            // A new session waits for the new image, then completes on it.
+            let fresh = session_on(port, r.key, repo, mut failures)?
+            let t3 = prompt(port, r.key, fresh, "new", mut failures)?
+            let (_, o3) = turn_text(read_until_settled(port, r.key, fresh, t3, 900_000)?.view_of(), t3)
+            check(mut failures, o3 == "completed", "the new session's turn completed on the new image: $o3")
+            check(mut failures, wait_said(rig_path(r, "node2.log"), "waits for the workspace image", 1, 5_000), "the new session waited for the new image")
+        }
+        check(mut failures, ran.is_ok() && first.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if second is .Some(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("the node started again said:\n${std.sys.Fs.read_text(rig_path(r, "node2.log")) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}

@@ -209,3 +209,21 @@ test "a process whose parent is the same part is a child it forked, never a seco
     // The keeper's name fits the kernel's 15 bytes, and the C gives the same one.
     assert KEEPER_NAME.len() <= 15
 }
+
+test "a registry's answer to the start's ask is read plainly, and what it cannot tell never refuses the start" {
+    // What Docker 29 said, against a registry:2 over plain HTTP on 127.0.0.1 and against Docker Hub.
+    assert registry_said(true, "") is .Has
+    // An image the registry has, asked without --insecure: the words of a missing one. The start
+    // asks again with --insecure (exit 0 then), so only the same answer twice is believed.
+    assert registry_said(false, "no such manifest: 127.0.0.1:22326/probe:present") is .NoSuch
+    // An image it has not, either way.
+    assert registry_said(false, "no such manifest: 127.0.0.1:22326/probe:never") is .NoSuch
+    // Docker Hub, for a name with no repository behind it.
+    assert registry_said(false, "errors:\ndenied: requested access to the resource is denied") is .NoSuch
+    // The registry stopped, either way.
+    assert registry_said(false, "failed to configure transport: error pinging v2 registry: Get \"https://127.0.0.1:22326/v2/\": dial tcp 127.0.0.1:22326: connect: connection refused") is .Unreachable
+    // What the ask cannot tell: the node's pull says.
+    assert registry_said(false, "toomanyrequests: You have reached your unauthenticated pull rate limit") is .CannotTell
+    assert registry_said(false, "x509: certificate signed by unknown authority") is .CannotTell
+    assert registry_said(false, "Get \"https://localhost:5000/v2/\": http: server gave HTTP response to HTTPS client") is .PlainHttp
+}

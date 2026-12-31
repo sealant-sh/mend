@@ -459,10 +459,75 @@ priv fn merged(inst: Install, o: StartOptions) -> Install {
     let m = inst.clone()
     if !o.runtime.is_empty() { m.runtime = o.runtime.clone() }
     if m.runtime.is_empty() { m.runtime = "docker" }
+    // No `--image` is kept as none, so each version runs its own base (`default_image`), never an
+    // older version's tag with this version's recipe.
     if !o.image.is_empty() { m.image = o.image.clone() }
-    if m.image.is_empty() { m.image = DEFAULT_IMAGE }
     m
 }
+
+/// How long the start's ask of a registry may take.
+pub const MANIFEST_ASK_MS: u64 = 15_000
+
+/// What a registry's answer to `docker manifest inspect` says of an image (`said`, its output).
+pub enum RegistrySaid {
+    /// It has it.
+    Has
+    /// It says plainly that it has no such image, or gives no access to it: a name to fix.
+    NoSuch
+    /// No network reaches it: no pull could either.
+    Unreachable
+    /// It speaks plain HTTP: ask again with `--insecure`, as the daemon pulls from it.
+    PlainHttp
+    /// Anything else the ask cannot tell (too many requests, a certificate, a login only the
+    /// daemon has): the node's pull says.
+    CannotTell
+}
+
+/// How `said` reads, the output of a `docker manifest inspect` that exited `ok`. Pure.
+pub fn registry_said(ok: bool, said: str) -> RegistrySaid {
+    if ok { return .Has }
+    if ["HTTP response to HTTPS client"].any({ w => said.contains(w) }) { return .PlainHttp }
+    if ["toomanyrequests", "Too Many Requests", "429"].any({ w => said.contains(w) }) { return .CannotTell }
+    if ["no such manifest", "manifest unknown", "not found", "Not Found", "denied", "unauthorized", "Unauthorized"].any({ w => said.contains(w) }) { return .NoSuch }
+    if ["no such host", "connection refused", "i/o timeout", "network is unreachable", "dial tcp"].any({ w => said.contains(w) }) { return .Unreachable }
+    .CannotTell
+}
+
+/// Fails, in one message, when the registry of `image` (named by `--image`, not here) says it has
+/// no such image, or cannot be reached by any network. When it cannot tell, the start goes on and
+/// the node's pull says. Nothing is pulled here.
+priv fn named_image_exists(image: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stuck } {
+    // A slow registry never holds the install up: an ask that takes longer cannot tell.
+    let .Some(asked) = docker_within(["manifest", "inspect", image.clone()], MANIFEST_ASK_MS) else {
+        note("The registry of $image did not answer within ${MANIFEST_ASK_MS / 1_000} s; the node's pull will say whether it has it.")
+        return
+    }
+    let said = "${asked.stdout} ${asked.stderr}"
+    let answer = registry_said(succeeded(asked), said)
+    let last = asked
+    // Asked without `--insecure`, a registry over plain HTTP may answer "no such manifest" for an
+    // image it has, not an HTTP error: a plain no is asked again as the daemon would pull.
+    if answer is .PlainHttp || answer is .NoSuch {
+        let .Some(again) = docker_within(["manifest", "inspect", "--insecure", image.clone()], MANIFEST_ASK_MS) else {
+            note("The registry of $image did not answer within ${MANIFEST_ASK_MS / 1_000} s; the node's pull will say whether it has it.")
+            return
+        }
+        last = again
+        answer = registry_said(succeeded(last), "${last.stdout} ${last.stderr}")
+    }
+    // Its last line says why: the first is often only "errors:".
+    let why = first_words(last)
+    for l in last.stderr.lines() { if !l.trim().is_empty() { why = clean_text(l.trim()) } }
+    match answer {
+        .Has => {},
+        .NoSuch => fail stuck("the workspace image $image is not here, and its registry has no such image, or gives no access to it: $why. Check its name, or docker login, then run mend server start again."),
+        .Unreachable => fail stuck("the workspace image $image is not here, and its registry cannot be reached to get it: $why. Check the network, then run mend server start again."),
+        _ => note("The registry of $image could not say whether it has it ($why); the node's pull will."),
+    }
+}
+
+/// The image an install's sessions run in: its `--image`, or this version's base.
+priv fn image_of(inst: Install) -> str { if inst.image.is_empty() { default_image() } else { inst.image.clone() } }
 
 priv fn runtime_words(runtime: str) -> str { if runtime == "vm" { "microVMs" } else { "Docker" } }
 
@@ -474,6 +539,35 @@ pub struct StartOptions {
     pub image: str
     pub port: u64
     pub replay_agents: bool = false
+    /// Waits until the node says the workspace image is ready or could not be prepared.
+    pub wait: bool = false
+}
+
+/// What the node's `image.json` says of the image (`node.ImageState`), as far as `--wait` reads it.
+@derive(std.Json)
+priv struct NodeImage {
+    image: str = ""
+    state: str = ""
+    why: str = ""
+}
+
+/// For `--wait`: polls the node's word on `image` until it is ready, for up to an hour. Fails with
+/// the node's words when it could not be prepared.
+priv fn wait_for_image(root: str, image: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Stuck } {
+    let path = std.path.join(node_state(root), "image.json")
+    let deadline = std.sys.Clock.now() / 1_000_000 + 3_600_000
+    loop {
+        let st: Option<NodeImage> = (try std.json.decode<NodeImage>(std.sys.Fs.read_text(path) ?? "")).ok()
+        if st is .Some(x) && x.image == image {
+            if x.state == "ready" {
+                note("The workspace image $image is ready.")
+                return
+            }
+            if x.state == "failed" { fail stuck("the workspace image $image could not be prepared: ${x.why}. The node tries again by itself; mend server status says how it stands.") }
+        }
+        if std.sys.Clock.now() / 1_000_000 > deadline { fail stuck("the workspace image $image was not ready within an hour. mend server status says how it stands.") }
+        std.sys.Clock.sleep(std.time.millis(1_000))
+    }
 }
 
 pub fn server_start(o: StartOptions) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
@@ -521,7 +615,7 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
     let port = o.port
     if port != 0 { inst.server_port = port }
     let url_now = "http://127.0.0.1:${inst.server_port}"
-    let plan = Plan { server_bin: progs.server.clone(), node_bin: progs.node.clone(), guest: progs.guest.clone(), server_port: inst.server_port, runtime: inst.runtime.clone(), image: inst.image.clone(), replay_agents: o.replay_agents, web: progs.web.clone() }
+    let plan = Plan { server_bin: progs.server.clone(), node_bin: progs.node.clone(), guest: progs.guest.clone(), server_port: inst.server_port, runtime: inst.runtime.clone(), image: image_of(inst), replay_agents: o.replay_agents, web: progs.web.clone() }
     let keeper = running_keeper(root)
     if !fresh && all_up(root, inst, plan) {
         // A start killed once everything ran, and before it saved the login, left this to do.
@@ -551,12 +645,12 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
         let pulled = docker(["pull", "--quiet", POSTGRES_IMAGE])?
         if !succeeded(pulled) { fail stuck("could not fetch $POSTGRES_IMAGE: ${first_words(pulled)}. Check the network, or docker pull it yourself, then run mend server start again.") }
     }
-    if !image_present(inst.image) {
-        if inst.image == DEFAULT_IMAGE {
-            fail stuck("the workspace image $DEFAULT_IMAGE is not here. Build it from the Mend source with: docker build -t $DEFAULT_IMAGE images/base, then run mend server start again.")
-        }
-        fail stuck("the workspace image ${inst.image} is not here. Build or pull it, or pass another --image, then run mend server start again.")
-    }
+    // The workspace image is the node's to prepare, in the background, once it starts: the base is
+    // built from the Dockerfile it carries, any other image pulled. Nothing waits for it here. An
+    // image a person named that is not here is asked of its registry first, before anything starts:
+    // a name with no image behind it is a typo, and every session on it would fail.
+    let image_here = image_present(image_of(inst))
+    if !image_here && !inst.image.is_empty() { named_image_exists(inst.image)? }
     // The install's id is saved before anything is made with it.
     save_install(root, inst)?
     let pw_path = secret_path(root, "postgres-password")
@@ -629,6 +723,10 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
     let url = "http://127.0.0.1:${inst.server_port}"
     let login = login_here(root, inst.server_port, key)?
     note("Mend is running at $url, and its node runs workspaces in ${runtime_words(inst.runtime)}. This machine's $login")
+    if !image_here {
+        note("The workspace image ${image_of(inst)} is being prepared (about a minute); a session started before then waits for it. mend server status says when it is ready.")
+        if o.wait { wait_for_image(root, image_of(inst))? }
+    }
     let word = match health_of(inst.server_port) { .Some(h) => h.console.clone(), .None => "" }
     note(console_note(plan.web, word, url))
     std.sys.Stdio.eprintln("")

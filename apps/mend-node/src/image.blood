@@ -1,0 +1,148 @@
+namespace node
+
+// The workspace image, prepared in the background from the node's start (docs/blood-starts.md,
+// "Nobody waits for the workspace image"). First it looks: an image that is here, with all a
+// workspace of it needs, is ready, and nothing is checked, fetched or built. Otherwise this
+// version's base (`runtime.base_tag`) is built from the Dockerfile it carries, any other image
+// pulled, and for microVMs the root disk made. One task, once per machine, however many sessions
+// ask: a slot whose workspace must be made waits for it (`wait_for_image`), taking its messages, so
+// a stop or an interrupt ends the wait at once. What it says is kept in `<root>/image.json`, under
+// this start's id, written before any slot starts: a file of another start is never trusted.
+
+/// How the node's preparation of its image stands.
+@derive(std.Json, Eq, Show)
+pub struct ImageState {
+    /// The image it is for: `Serve.image`.
+    pub image: str
+    /// `preparing`, `ready` or `failed`.
+    pub state: str
+    /// The `serve` start that wrote it (`Serve.start`).
+    pub start: str = ""
+    /// What it does now, or why it failed, in a person's words.
+    pub why: str = ""
+    /// When it began this try, and, when failed, when it tries again (ms since the epoch).
+    pub since_ms: u64 = 0
+    pub next_ms: u64 = 0
+    /// How many tries failed so far.
+    pub tries: u64 = 0
+}
+
+pub fn image_state_path(root: str) -> str { std.path.join(root, "image.json") }
+
+/// What `<root>/image.json` says, or `.None` when there is none or it does not read.
+pub fn load_image_state(root: str) -> Option<ImageState> needs { std.sys.Fs } {
+    let text = (try std.sys.Fs.read_text(image_state_path(root))).ok() ?? return .None
+    (try std.json.decode<ImageState>(text)).ok()
+}
+
+pub fn save_image_state(root: str, st: ImageState) needs { std.Log, std.sys.Fs } {
+    let wrote = try std.sys.Fs.write_atomic(image_state_path(root), std.bytes.of_str(std.json.encode(st)).view_of())
+    if wrote is .Err(e) { std.Log.log(.Warn, "node.image", "cannot keep what the image's preparation says in ${image_state_path(root)}: ${std.text.show(e.kind)}") }
+}
+
+/// The file that, once there, ends a build under way: `serve` makes it as it stops.
+pub fn image_cancel_path(root: str) -> str { std.path.join(root, "image.cancel") }
+
+/// The free disk a preparation needs before it makes anything: twice the image unpacked and its
+/// root disk. An image that is here needs none.
+pub const IMAGE_FREE_MIB: u64 = 4_096
+
+/// How many failed tries a waiting session sits through before its turn ends.
+pub const IMAGE_TRIES_WAITED: u64 = 3
+
+/// How long after a failed preparation the next begins: 10 s, doubling, at most 10 minutes.
+pub fn image_backoff_ms(tries: u64) -> u64 {
+    let n = std.num.min(tries, 6)
+    std.num.min(10_000 * (1u64 << n), 600_000)
+}
+
+/// Prepares `cfg.image` until it is ready, trying again further and further apart, or until
+/// `stop` closes; a build under way ends then too (`image_cancel_path`).
+pub fn prepare_image_loop(cfg: Serve, stop: std.sync.Channel<u8>) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs, linux.Sys } {
+    let root = cfg.ctx.root
+    let tries: u64 = 0
+    loop {
+        let since = now_ms()
+        let done = try prepare_image(cfg, tries)
+        if done is .Ok(true) && cfg.prepare_hold_ms > 0 {
+            std.Log.log(.Warn, "node.image", "MEND_NODE_TEST_PREPARE_HOLD_MS: the preparation holds ${cfg.prepare_hold_ms} ms")
+            match move stop.recv_timeout(cfg.prepare_hold_ms * 1_000_000) {
+                .Err(.Timeout) => {},
+                _ => return,
+            }
+        }
+        match done {
+            .Ok(made) => {
+                save_image_state(root, ImageState { image: cfg.image.clone(), state: "ready", start: cfg.start.clone(), since_ms: since, tries })
+                if made { std.Log.log(.Info, "node.image", "the workspace image ${cfg.image} is ready, ${now_ms() - since} ms after its preparation began", [.Str(telemetry.STATE, "ready"), .Uint(telemetry.DURATION_MS, now_ms() - since), .Uint(telemetry.ATTEMPT, tries + 1)]) }
+                return
+            },
+            .Err(b) => {
+                let wait = image_backoff_ms(tries)
+                tries += 1
+                save_image_state(root, ImageState { image: cfg.image.clone(), state: "failed", start: cfg.start.clone(), why: b.why.clone(), since_ms: since, next_ms: now_ms() + wait, tries })
+                std.Log.log(.Error, "node.image", "the workspace image ${cfg.image} could not be prepared: ${b.why}; it is tried again in ${wait / 1_000} s", [.Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "node.image.prepare_image_loop"), .Uint(telemetry.ATTEMPT, tries)])
+                match move stop.recv_timeout(wait * 1_000_000) {
+                    .Err(.Timeout) => {},
+                    _ => return,
+                }
+            },
+        }
+    }
+}
+
+/// One try: a look first, and if the image is not ready, a disk check, then this version's base
+/// built when the image is it, then the runtime's own `prepare` (a pull of any other image, and for
+/// microVMs the root disk). Whether it made anything.
+priv fn prepare_image(cfg: Serve, tries: u64) -> bool needs { std.Log, runtime.Runtime, std.sys.Fs, std.sys.Clock, linux.Sys } fails { Broke } {
+    let here = runtime.Runtime.ready(cfg.image) catch { e => fail broke("looking for ${cfg.image}: ${show_runtime(e)}") }
+    if here { return false }
+    let root = cfg.ctx.root
+    let base = cfg.image == runtime.base_tag()
+    save_image_state(root, ImageState { image: cfg.image.clone(), state: "preparing", start: cfg.start.clone(), why: if base { "building the workspace image" } else { "getting the workspace image" }, since_ms: now_ms(), tries })
+    let sp = std.Log.span_at(.Info, "node.image", .None, "image.prepare", [.Str(telemetry.RUNTIME, cfg.ctx.runtime)])
+    defer sp.end()
+    errdefer sp.mark_error()
+    let free = match linux.disk_free(root) { .Some(d) => d / 1_048_576, .None => IMAGE_FREE_MIB }
+    if free < IMAGE_FREE_MIB { fail broke("short of disk: $free MiB free under $root, $IMAGE_FREE_MIB MiB needed to make it") }
+    if !base {
+        // A pull a stop ends, before the runtime's `prepare` finds the image here.
+        let f = std.Log.span_at(.Info, "node.image", sp.context(), "image.fetch", [.Str(telemetry.RUNTIME, cfg.ctx.runtime)])
+        let fetched = try runtime.Runtime.fetch(cfg.image, image_cancel_path(root))
+        f.end_with(if fetched.is_ok() { .Ok } else { .Error }, [])
+        if fetched is .Err(e) { fail broke("getting ${cfg.image}: ${show_runtime(e)}") }
+    }
+    if base {
+        let b = std.Log.span_at(.Info, "node.image", sp.context(), "image.build", [.Str(telemetry.RUNTIME, cfg.ctx.runtime)])
+        let built = try runtime.Runtime.build(cfg.image, runtime.BASE_DOCKERFILE, image_cancel_path(root))
+        b.end_with(if built.is_ok() { .Ok } else { .Error }, [])
+        if built is .Err(e) { fail broke("building ${cfg.image}: ${show_runtime(e)}") }
+    }
+    let m = std.Log.span_at(.Info, "node.image", sp.context(), "image.make", [.Str(telemetry.RUNTIME, cfg.ctx.runtime)])
+    let made = try runtime.Runtime.prepare(cfg.image)
+    m.end_with(if made.is_ok() { .Ok } else { .Error }, [])
+    if made is .Err(e) { fail broke("image ${cfg.image}: ${show_runtime(e)}") }
+    true
+}
+
+/// What a slot does about the node's image before it makes a workspace.
+pub enum ImageWait {
+    /// Ready: make the workspace.
+    Go
+    /// The session's work ended, it left, or a stop came, while it waited.
+    Gone
+    /// The preparation failed `IMAGE_TRIES_WAITED` times: why, in a person's words.
+    Failed { why: str }
+}
+
+/// Whether `st` lets a workspace of `image` be made now under `start`: `(wait, failed)`. A state of
+/// another start, or of another image, is waited past: this start writes its own before any slot
+/// starts. None at all (this start could not write one) holds nothing up. A failed one is waited
+/// through until `IMAGE_TRIES_WAITED` tries failed. Pure.
+pub fn image_gate(st: Option<ImageState>, image: str, start: str) -> (bool, Option<str>) {
+    let .Some(x) = st else { return (false, .None) }
+    if x.start != start || x.image != image { return (true, .None) }
+    if x.state == "ready" { return (false, .None) }
+    if x.state == "failed" && x.tries >= IMAGE_TRIES_WAITED { return (false, .Some(x.why.clone())) }
+    (true, .None)
+}

@@ -104,6 +104,11 @@ pub struct Serve {
     /// For tests (`MEND_NODE_TEST_END_IN_START`): a file the first start to bring code in makes,
     /// stopping its own workspace then, as a workspace that ends during its start. '' for none.
     pub end_in_start: str = ""
+    /// For tests (`MEND_NODE_TEST_PREPARE_HOLD_MS`): how long the image's preparation holds before
+    /// it says ready, so a test sees a session wait for it whatever Docker's cache has. 0 elsewhere.
+    pub prepare_hold_ms: u64 = 0
+    /// This `serve` start's id: what the node's word on its image (`image.json`) is written under.
+    pub start: str = ""
     /// How long a session with nothing to do keeps its slot.
     pub idle_ms: u64 = IDLE_MS
     /// How many sessions run at once: the number of slots.
@@ -589,6 +594,20 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             fail_waiting(mut s, up, "its workspace on this machine is being removed; the next prompt comes back from the saves")?
             continue
         }
+        // A workspace to be made waits for the node's image; one that is here needs none, whatever
+        // the image's preparation says (a node started again, a turn in progress).
+        let here = std.sys.Fs.exists(std.path.join(workspace_dir(s.cfg.ctx.root, s.st.workspace), "workspace.json")) ?? true
+        match if here { ImageWait.Go } else { wait_for_image(mut s, inbox, up)? } {
+            .Go => {},
+            .Gone => {
+                if s.left { return true }
+                continue
+            },
+            .Failed { why } => {
+                fail_waiting(mut s, up, "the workspace image could not be prepared on this machine: $why")?
+                continue
+            },
+        }
         // Made for the newest turn: its runner and its proxy start under that turn's trace.
         let trace = if s.st.turns.is_empty() { "" } else { s.st.turns[s.st.turns.len() - 1].trace.clone() }
         let (secrets, git, lend_version) = lend_of(s)
@@ -625,7 +644,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // (`start.image` and the rest), and the agent's start comes after (`start.agent`).
         let start = std.Log.span_at(.Info, "node.start", telemetry.passed_parent(trace), "start", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.RUNTIME, s.cfg.ctx.runtime), .Str(telemetry.STATE, if fresh is .None { "new" } else { "again" })])
         let under = match start.context() { .Some(c) => telemetry.pass_on(.Some(c), c.is_sampled()), .None => trace }
-        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone() }
+        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true }
         let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
         start.end_with(if opened.is_ok() { .Ok } else { .Error }, [])
         match move opened {
@@ -667,6 +686,29 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
                     },
                 }
             },
+        }
+    }
+}
+
+/// Waits while the node prepares the session's image (`image.blood`), taking the slot's messages
+/// meanwhile: an interrupt or a stop ends the wait at once, as does the session leaving.
+priv fn wait_for_image(mut s: Slot, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> ImageWait needs { std.Log, std.sys.Fs } fails { Broke } {
+    let said = false
+    loop {
+        let (wait, failed) = image_gate(load_image_state(s.cfg.ctx.root), s.cfg.image, s.cfg.start)
+        if failed is .Some(why) { return .Failed { why } }
+        if !wait { return .Go }
+        if !said {
+            std.Log.log(.Info, "node.slot", "session ${s.st.session}: waits for the workspace image ${s.cfg.image}, being prepared", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.STATE, "image_preparing")])
+            said = true
+        }
+        match move inbox.recv_timeout(500_000_000) {
+            .Ok(m) => {
+                take(mut s, up, m)?
+                if s.left || s.stop_ask > 0 || !has_work(s) { return .Gone }
+            },
+            .Err(.Timeout) => {},
+            .Err(_) => return .Gone,
         }
     }
 }

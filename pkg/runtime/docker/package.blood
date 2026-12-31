@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     caps: [.Process, .Fs, .Clock]
     deps: [
-        Dep { name: "runtime", caps: [.Process] }
+        Dep { name: "runtime", caps: [.Process, .Fs, .Clock] }
         Dep { name: "guesthost", caps: [] }
         Dep { name: "linux", caps: [], allow_ffi: true }
         Dep { name: "egress.node", caps: [.Fs, .Process, .Clock], allow_ffi: true }

@@ -628,6 +628,34 @@ priv fn gone_within(h: vmm.Handle, m: vmm.Machine, ms: u64) -> bool needs { vmm.
 /// node's guest as PID 1. A monitor outlives the node that started it; a node that starts again
 /// finds it by its record and the pid and start time it keeps.
 pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    fn ready(image: str) -> bool fails { runtime.Error } {
+        if image.is_empty() || image.starts_with("-") { fail runtime.Error.Invalid { why: "image $image" } }
+        let have = run(config.docker, ["image", "inspect", "--format", "{{.Id}}", image.clone()], 60_000)?
+        if !ok(have) { return false }
+        let .Some(key) = image_key(have.stdout.trim()) else { return false }
+        std.sys.Fs.exists(std.path.join(std.path.join(config.root, "images"), "$key.ext4")) ?? false
+    }
+
+    fn fetch(image: str, cancel: str) fails { runtime.Error } {
+        if image.is_empty() || image.starts_with("-") { fail runtime.Error.Invalid { why: "image $image" } }
+        if ok(run(config.docker, ["image", "inspect", "--format", "{{.Id}}", image.clone()], 60_000)?) { return }
+        let (pulled, said) = runtime.run_build(config.docker, ["pull", "--quiet", image.clone()], cancel)
+        if !pulled { fail failed("docker pull $image: $said") }
+    }
+
+    fn build(tag: str, dockerfile: str, cancel: str) fails { runtime.Error } {
+        if tag.is_empty() || tag.starts_with("-") { fail runtime.Error.Invalid { why: "image $tag" } }
+        let have = run(config.docker, ["image", "inspect", "--format", "{{.Id}}", tag.clone()], 60_000)?
+        if ok(have) { return }
+        let dir = std.path.join(std.path.join(config.root, "build"), tag.replace(":", "-").replace("/", "-"))
+        let _ = try std.sys.Fs.remove_tree(dir) // discard: a build left part way is started again from nothing
+        std.sys.Fs.make_dir_all(dir) catch { e => fail io("make", e) }
+        std.sys.Fs.write_atomic(std.path.join(dir, "Dockerfile"), std.bytes.of_str(dockerfile).view_of()) catch { e => fail io("write", e) }
+        let (built, said) = runtime.run_build(config.docker, runtime.build_args(tag, dir), cancel)
+        let _ = try std.sys.Fs.remove_tree(dir) // discard: a directory left is made again by the next build
+        if !built { fail failed("docker build $tag: $said") }
+    }
+
     fn prepare(image: str) -> runtime.Image fails { runtime.Error } {
         if image.is_empty() || image.starts_with("-") { fail runtime.Error.Invalid { why: "image $image" } }
         let have = run(config.docker, ["image", "inspect", "--format", "{{.Id}}", image.clone()], 60_000)?
