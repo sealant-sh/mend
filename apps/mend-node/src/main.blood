@@ -189,7 +189,7 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str], q: telemetry.export.Queu
                 if max == 0 || max > MAX_SLOTS { fail broke("--max-sessions takes a number from 1 to $MAX_SLOTS") }
                 let hold = std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_HOLD_TURN_WRITE_MS") ?? "0") ?? 0
                 let idle = std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_IDLE_MS") ?? "") ?? IDLE_MS
-                let cfg = Serve { ctx: ctx.clone(), image, user: flag(p, "--user", "agent"), codex: app_server(), claude: claude_program(), replay: p.switches.contains("--replay-agents"), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max, access: access_flags(p)?, restore_wait_ms: restore_wait_ms() }
+                let cfg = Serve { ctx: ctx.clone(), image, user: flag(p, "--user", "agent"), codex: app_server(), claude: claude_program(), replay: p.switches.contains("--replay-agents"), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max, access: access_flags(p)?, restore_wait_ms: restore_wait_ms(), end_in_start: std.sys.Env.var("MEND_NODE_TEST_END_IN_START") ?? "" }
                 cmd_serve(cfg, server, token, q, level)?
             },
             "diff" => if rest.len() == 1 { cmd_diff(ctx, rest[0])? } else { usage() },

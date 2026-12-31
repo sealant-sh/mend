@@ -96,6 +96,9 @@ pub struct Serve {
     /// For tests: how long to wait after writing a turn's start to Codex and before saving that it
     /// was taken, so a test can stop the node in that window. 0 everywhere else.
     pub hold_turn_write_ms: u64 = 0
+    /// For tests (`MEND_NODE_TEST_END_IN_START`): a file the first start to bring code in makes,
+    /// stopping its own workspace then, as a workspace that ends during its start. '' for none.
+    pub end_in_start: str = ""
     /// How long a session with nothing to do keeps its slot.
     pub idle_ms: u64 = IDLE_MS
     /// How many sessions run at once: the number of slots.
@@ -565,7 +568,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // (`start.image` and the rest), and the agent's start comes after (`start.agent`).
         let start = std.Log.span_at(.Info, "node.start", telemetry.passed_parent(trace), "start", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.RUNTIME, s.cfg.ctx.runtime), .Str(telemetry.STATE, if fresh is .None { "new" } else { "again" })])
         let under = match start.context() { .Some(c) => telemetry.pass_on(.Some(c), c.is_sampled()), .None => trace }
-        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: s.cfg.access.clone(), secrets, git, lend_version, trace: under, session: s.st.session.clone() }
+        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: s.cfg.access.clone(), secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone() }
         let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
         start.end_with(if opened.is_ok() { .Ok } else { .Error }, [])
         match move opened {

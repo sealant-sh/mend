@@ -24,6 +24,7 @@ mend.server.a session's wait is one record for each change of reason and one eve
 mend.server.a stream of large events, cut by bytes into batches, gets each one once, in order, and one larger than a batch whole
 mend.server.a stream that reconnects while events commit gets each one once, in order
 mend.server.a wait whose write fails is said at the next look, not taken for said
+mend.server.a workspace that ends while it starts is started again, and the first turn completes
 mend.server.another person's key gets 404 on every session route, the same as a missing session
 mend.server.health answers at once while API requests wait on a locked table
 mend.server.mend-server forget-node says what is lost, changes nothing without --yes, and with it the node's token opens nothing
