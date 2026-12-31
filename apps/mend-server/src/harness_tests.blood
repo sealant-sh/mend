@@ -98,7 +98,23 @@ priv fn said_within(mut child: std.sys.IoChild, mut log: std.bytes.Bytes, marker
 
 /// Starts the server and waits for it to say where it listens.
 priv fn start_server(bin: str, url: str, extra: Vec<str>) -> Server needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
-    let child = std.sys.spawn_io(server_command(bin, url, extra), std.sys.SpawnOptions {
+    start_server_env(bin, url, extra, [])?
+}
+
+/// This test's own environment, with `more` (`NAME=value`) after it.
+priv fn env_with(more: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let all: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() { all.push("$k=$v") }
+    for e in more { all.push(e.clone()) }
+    all
+}
+
+/// `start_server`, with the whole environment `env` (`NAME=value`) when it is not empty: see
+/// `env_with`.
+priv fn start_server_env(bin: str, url: str, extra: Vec<str>, env: Vec<str>) -> Server needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = server_command(bin, url, extra)
+    if !env.is_empty() { cmd.env = .Some(env.clone()) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true,
     })?
     let log = std.bytes.Bytes.new()

@@ -73,6 +73,9 @@ priv struct HubState {
     diffing: Vec<str> = []
     /// Password hashes being worked out now.
     hashes: u64 = 0
+    /// For tests: how many hashes still fail as a machine short of memory makes them
+    /// (`MEND_SERVER_TEST_HASH_FAILS`).
+    hash_fails: u64 = 0
     /// The store's slow calls on API workers now, and how many of them are recovers' walks.
     storing: u64 = 0
     recovering: u64 = 0
@@ -305,6 +308,10 @@ pub shareable service Hub {
     /// A password hash may start: fewer than `slots` run. Give it back with `hash_end`.
     fn hash_begin(slots: u64) -> bool
     fn hash_end()
+    /// For tests: the next `n` hashes fail.
+    fn set_hash_fails(n: u64)
+    /// Whether this hash fails, for a test: one of those `set_hash_fails` left.
+    fn hash_fault() -> bool
     /// `person`'s Git login may be checked with its forge: they have no check running, and fewer
     /// than `slots` run in all. Pair with `forge_end`.
     fn forge_begin(person: str, slots: u64) -> bool
@@ -665,6 +672,18 @@ pub layer mend.server.Hub.Memory: Hub {
 
     fn hash_end() {
         std.sync.Shared.with_mutex(st, { mut s => if s.hashes > 0 { s.hashes -= 1 } })
+    }
+
+    fn set_hash_fails(n: u64) {
+        std.sync.Shared.with_mutex(st, { mut s => s.hash_fails = n })
+    }
+
+    fn hash_fault() -> bool {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.hash_fails == 0 { return false }
+            s.hash_fails -= 1
+            true
+        })
     }
 
     fn forge_begin(person: str, slots: u64) -> bool {

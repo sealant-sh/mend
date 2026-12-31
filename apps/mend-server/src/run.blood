@@ -536,6 +536,12 @@ pub fn serve(o: Options, q: telemetry.export.Queue) -> u8 needs { std.Log, std.s
             std.Log.log(.Warn, "server", "the store plays ${faults.len()} faults for a test")
             Hub.set_faults(faults)
         }
+        // For tests: the next N password hashes fail, as a machine short of memory makes them.
+        let hash_fails = std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_HASH_FAILS") ?? "") ?? 0
+        if hash_fails > 0 {
+            std.Log.log(.Warn, "server", "the next $hash_fails password hashes fail for a test")
+            Hub.set_hash_fails(hash_fails)
+        }
         // And its reads, for restores: `lose`, `flip`, `cut`, `down`, `slowMS` or `ok`, each `name*count`.
         let get_faults: Vec<str> = []
         for item in (std.sys.Env.var("MEND_SERVER_TEST_STORE_GET_FAULTS") ?? "").split(",") {
@@ -781,7 +787,7 @@ pub fn set_password_command(url: str, person: str, key_file: str, login: str) ->
         return 2
     }
     let .Some(hash) = hash_password(password) else {
-        say("the password could not be hashed")
+        say("the password could not be hashed: this machine is short of memory for it (about 128 MiB); try again when it has more")
         return 1
     }
     let pool = open_once(url) catch { e => {

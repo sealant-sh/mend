@@ -119,7 +119,19 @@ What differs from today, and why:
   run on them (`storeslow.blood`), 18 of its 22 workers at most are slow, and 4 are always free for
   everyone else, however long a store that stalls takes. The disk store's own puts and gets are
   bounded by the node's upload and the machine's disk, not by slots. A sign-in that finds both slots busy is answered 503 with
-  `Retry-After: 1` at once, and holds no worker while it waits. The CLI tries again.
+  `Retry-After: 1` at once, and holds no worker while it waits. The CLI tries again. Measured
+  again for the next point (OpenSSL, through Python's `hashlib`, on a 32-thread desktop): one hash
+  is 176 ms and peaks at 127 MiB; with 2, 4 and 8 at once each takes 179 to 222 ms. More slots would
+  buy little speed for much more memory, so two stay: about 11 sign-ins a second, 256 MiB.
+- **A hash that cannot be worked out is never a wrong password.** Each needs its 128 MiB; on a
+  small machine, or a busy one, OpenSSL's allocation can fail. `check_password` says `Unable`, and
+  a sign-in answers 503 `short_of_memory` ("the server is short of memory to check your password:
+  try again in a moment") with `Retry-After: 5`, never counted as a failed try, and the same for a
+  login that does not exist, so it tells no one which logins are there. An error record says so
+  (`error.kind` `short_of_memory`, `error.place` `server.auth.*`) and names no login. A password
+  changed, an invitation accepted or a reset used whose new hash cannot be made answers the same;
+  `mend-server set-password` says the machine is short of memory for it. For tests,
+  `MEND_SERVER_TEST_HASH_FAILS=N` has the next N hashes fail so.
 - **A browser's sign-in** is 32 random bytes in a cookie; only their SHA-256 is kept. The cookie is
   `HttpOnly`, `SameSite=Lax`, `Path=/` and host-only; over https it is `Secure` and named
   `__Host-mend_session`, over http `mend_session` (a browser refuses a `__Host-` cookie that is not
