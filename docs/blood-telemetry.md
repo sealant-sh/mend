@@ -354,6 +354,11 @@ Done in `blood-p4-telemetry-3`:
   - A microVM's monitor and its runner (`node.runner`), from what the runner wrote to `exit` and the
     end of `runner.log`, and a guest's trap from its console since the run began, when it boots
     again (`monitor.stopped`).
+  - A microVM whose CPU the host refused at its first run, before its guest came up (`FailEntry`
+    on the console, which nested virtualization gives now and then), is booted again, twice at
+    most (`runtime.vm.boot_again`): nothing ran in the guest, so nothing is lost. Each try is a
+    Warn under `node.runner` with `error.kind` `boot.cpu_refused`; any other early end fails the
+    launch, as before.
   - The server and the node (`mend server`'s keeper): its log says `mend-node ended with signal 9
     (out of memory) [exit.oom]`, and `mend server status` the last of it, by the same rule, with the
     `oom_kill` count of its own cgroup.

@@ -68,3 +68,23 @@ test "a machine that keeps the node from user namespaces is refused with what to
     assert userns_refusal("", "0", "65536", false) is .Some(_)
     assert userns_refusal("", "", "0", true) is .Some(_)
 }
+
+/// The words a launch failed with on CI's nested virtualization (job 164033832808, many-18): the
+/// host refused the microVM's second vCPU at its first entry, and the monitor ended.
+priv fn refused_cpu_words() -> str {
+    "the monitor of many-18 ended (Exit.Clean) before its guest came up. Its console ends:\n-- mend: starting many-18\ncloud-hypervisor:   0.017302s: <vmm> WARN:virtio-devices/src/block.rs:838 -- sparse=on requested but backend does not support sparse operations\ncloud-hypervisor:   0.017341s: <vmm> WARN:virtio-devices/src/block.rs:838 -- sparse=on requested but backend does not support sparse operations\ncloud-hypervisor:   0.272942s: <vcpu1> ERROR:vmm/src/cpu.rs:1509 -- VCPU generated error: VcpuRun(Failed to run vcpu\n\nCaused by:\n    Unexpected exit reason on vcpu run: FailEntry(7, 1))\n"
+}
+
+test "a microVM whose CPU the host refused before its guest came up is booted again, twice at most, and no other early end is" {
+    let w = refused_cpu_words()
+    assert boot_again(w, 0) && boot_again(w, 1)
+    assert !boot_again(w, 2) && !boot_again(w, 3)
+    // An early end with any other words stays a failure.
+    assert !boot_again("the monitor of many-18 ended (Exit.Failed { code: 1 }) before its guest came up. Its console ends:\n-- mend: starting many-18\nKernel panic - not syncing: VFS: Unable to mount root fs\n", 0)
+    // A refusal only a run before this one saw is not this run's.
+    assert !boot_again("the monitor of many-18 ended (Exit.Clean) before its guest came up. Its console ends:\n-- mend: starting many-18\nUnexpected exit reason on vcpu run: FailEntry(7, 1))\n-- mend: starting many-18\nKernel panic\n", 0)
+    // A guest that came up and then failed, or a failure of anything else, is not this.
+    assert !boot_again("the guest of many-18 did not come up within 60000 ms. Its console ends:\nFailEntry", 0)
+    assert !boot_again("cannot start the monitor: FailEntry", 0)
+    assert !boot_again("", 0)
+}
