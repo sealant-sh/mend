@@ -178,16 +178,40 @@ priv fn settled_text(s: Saving, turn: str) -> (str, str) needs { std.sys.Net, st
     turn_text(v.view_of(), turn)
 }
 
-/// The worktree's holder and epoch, as the database has them.
-priv fn holder_of(r: Rig, sid: str) -> (str, i64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    let got: Option<(str, i64)> = try {
-        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
-        let w = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.worktree_of_session(sid) }
-        provide { tls.Disabled } { pool.close() }
-        let row = w? ?? fail sql.Error.NotFound
-        (row.holder.clone(), row.epoch)
+/// The worktree's holder and epoch, as the database has them, or why they could not be read: a
+/// look that failed (its connection refused, Postgres out of connections, no worktree) is never
+/// taken for a worktree that moved. Each look opens a pool of its own.
+priv fn holder_look(r: Rig, sid: str) -> Result<(str, i64), str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let .Ok(cfg) = try store.pg_config(r.db_url) else { return .Err("the rig's database URL is not one Postgres takes") }
+    let opened = try sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg))
+    let pool = match move opened { .Ok(p) => p, .Err(e) => return .Err("the database could not be reached: ${std.text.show(e)}") }
+    let w = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.worktree_of_session(sid) }
+    provide { tls.Disabled } { pool.close() }
+    match move w {
+        .Ok(.Some(row)) => .Ok((row.holder.clone(), row.epoch)),
+        .Ok(.None) => .Err("the session has no worktree row"),
+        .Err(e) => .Err("the worktree could not be read: ${std.text.show(e)}"),
     }
-    got ?? ("", -1)
+}
+
+/// `holder_look`, as the holder and epoch alone: ("", -1) when it could not look, saying why.
+priv fn holder_of(r: Rig, sid: str) -> (str, i64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    match holder_look(r, sid) {
+        .Ok(h) => h,
+        .Err(why) => {
+            let _ = dbg("holder_of: $why")
+            ("", -1)
+        },
+    }
+}
+
+/// "" when the worktree is `holder`'s under `epoch`; else what it is, or why it could not be read,
+/// beside what was wanted.
+priv fn holder_words(r: Rig, sid: str, holder: str, epoch: i64) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    match holder_look(r, sid) {
+        .Ok((h, e)) => if h == holder && e == epoch { "" } else { "it is held by '$h' under epoch $e, not by '$holder' under epoch $epoch" },
+        .Err(why) => "could not look, so this says nothing of who holds it: $why (wanted '$holder' under epoch $epoch)",
+    }
 }
 
 /// The session on node A, its work made and shipped, then node A's machine dead, with or without
@@ -499,9 +523,9 @@ test "a node cut off while its agent writes loses the session, ships nothing whe
                 let vols = volumes_of(r, s.sid)
                 let asked = sh_run("$at discard ${s.sid} $ws --node ${w.node} </dev/null")?
                 let code = ((asked.stdout.split("--confirm ").get_cloned(1) ?? "").split(" ").get_cloned(0) ?? "").trim()
-                // Exported: what it loses names the branch that has its work, never the captures
-                // the branch holds as lost.
-                let says = if exported.is_empty() { asked.stdout.contains("captures of its work that no chain has") } else { asked.stdout.contains("on branch $exported ") && !asked.stdout.contains("captures of its work that no chain has") }
+                // Exported: what it loses names the branch that has its work, never the saves the
+                // branch holds as lost.
+                let says = if exported.is_empty() { asked.stdout.contains("never reached Mend's store") } else { asked.stdout.contains("on the branch $exported of the project's repository") && !asked.stdout.contains("never reached Mend's store") }
                 check(mut failures, asked.status == (std.sys.Exit.Code { code: 5 }) && says, "`mend discard` says what is lost with the stale workspace: ${asked.stdout}${asked.stderr}")
                 let done = sh_run("$at discard ${s.sid} $ws --node ${w.node} --confirm $code </dev/null")?
                 check(mut failures, done.status == (std.sys.Exit.Code { code: 0 }), "the owner discards it: ${done.stdout}${done.stderr}")
@@ -600,7 +624,9 @@ test "a restore the store cannot give says why, takes nothing and runs no agent,
             check(mut failures, o1.starts_with("failed") && o1.contains("the store answered 503"), "a store out of reach half way fails the turn, saying so: $o1")
             let sv1 = saves_body(s.port, s.r.key, s.sid)
             check(mut failures, json_field(sv1, "restore") == "failed" && sv1.contains("503"), "the person reads that the restore failed and why: $sv1")
-            check(mut failures, holder_of(s.r, s.sid) == (holder_a.clone(), epoch_a), "the worktree is still node A's, under its epoch")
+            let held1 = holder_words(s.r, s.sid, holder_a.clone(), epoch_a)
+
+            check(mut failures, held1.is_empty(), "the worktree is still node A's, under its epoch: $held1")
             let ran1 = in_workspace_b(s.r, b, s.sid, "root", "test -e /tmp/fake-codex.in && echo ran || echo none")?
             check(mut failures, ran1.stdout.trim() == "none", "no agent ran on half a tree: ${ran1.stdout}")
             // 2. Every pack damaged in the store: a byte changed after the seal, and each longer than
@@ -616,7 +642,9 @@ test "a restore the store cannot give says why, takes nothing and runs no agent,
             check(mut failures, o3.starts_with("failed") && o3.contains("no longer has"), "lost packs fail the turn, saying so: $o3")
             let sv3 = saves_body(s.port, s.r.key, s.sid)
             check(mut failures, sv3.contains("the store no longer has"), "the person reads which packs are lost: $sv3")
-            check(mut failures, holder_of(s.r, s.sid) == (holder_a.clone(), epoch_a), "still nothing taken from node A")
+            let held2 = holder_words(s.r, s.sid, holder_a.clone(), epoch_a)
+
+            check(mut failures, held2.is_empty(), "still nothing taken from node A: $held2")
             let ran3 = in_workspace_b(s.r, b, s.sid, "root", "test -e /tmp/fake-codex.in && echo ran || echo none")?
             check(mut failures, ran3.stdout.trim() == "none", "still no agent ran: ${ran3.stdout}")
             // The store whole again: the same restore goes on, with what it fetched before.
@@ -824,7 +852,9 @@ test "a takeover killed on the new node and on the server, and the old node back
             let (r1, _) = wait_saves(s.port, s.r.key, s.sid, "restore", "restoring", 120_000)
             check(mut failures, r1, "the restore began")
             kill_bg(srv)
-            check(mut failures, holder_of(s.r, s.sid) == (holder_a.clone(), epoch_a), "a restore cut short by the server took nothing")
+            let held3 = holder_words(s.r, s.sid, holder_a.clone(), epoch_a)
+
+            check(mut failures, held3.is_empty(), "a restore cut short by the server took nothing: $held3")
             srv = bg_server_env(Saving { server_env: [slow], ..s.clone() })?
             let (_, o1) = settled_text(s, t1)
             // The turn either went on once the server was back, or failed saying the restore stopped.
@@ -835,7 +865,9 @@ test "a takeover killed on the new node and on the server, and the old node back
                 let (r2, _) = wait_saves(s.port, s.r.key, s.sid, "restore", "restoring", 120_000)
                 check(mut failures, r2, "the second restore began")
                 if nb is .Some(x) { kill_bg(x) }
-                check(mut failures, holder_of(s.r, s.sid) == (holder_a.clone(), epoch_a), "a restore cut short by the node's death took nothing")
+                let held4 = holder_words(s.r, s.sid, holder_a.clone(), epoch_a)
+
+                check(mut failures, held4.is_empty(), "a restore cut short by the node's death took nothing: $held4")
                 nb = .Some(bg_node_b(s.r, b, s.port)?)
                 let (text2, o2) = settled_text(s, t2)
                 check(mut failures, o2 == "completed" && text2.contains("history: first second"), "after the node's death the restore goes on and the agent answers with its history: $o2 $text2")
@@ -851,7 +883,9 @@ test "a takeover killed on the new node and on the server, and the old node back
             check(mut failures, o3 == "completed", "a turn after the old node is back runs on node B: $o3")
             sleep_ms(10_000)
             check(mut failures, captures_under(s.r, s.sid, epoch_a) == landed_a, "nothing of the old node landed")
-            check(mut failures, holder_of(s.r, s.sid) == (holder_b, epoch_b), "the worktree stays node B's")
+            let held5 = holder_words(s.r, s.sid, holder_b, epoch_b)
+
+            check(mut failures, held5.is_empty(), "the worktree stays node B's: $held5")
         }
         check(mut failures, ran.is_some() || !failures.is_empty(), "ran without errors")
         if nb is .Some(x) { kill_bg(x) }

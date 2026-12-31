@@ -185,6 +185,21 @@ pub struct LandingEnded {
     pub reason: str = ""
 }
 
+/// `export.changed`: an export of stale workspace `workspace` on machine `node` (named `machine`) moved to `state`
+/// (`asked`, `uploaded`, then `exported`, `refused` or `failed`), to `branch`, with `commit` once it
+/// is made; `reason` is written for the person, "" when there is nothing to say.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct ExportChanged {
+    pub workspace: str
+    pub node: str = ""
+    /// The machine's name, as a person knows it: "" when it has none. Never show `node` in its place.
+    pub machine: str = ""
+    pub state: str
+    pub branch: str = ""
+    @std.Json(omit_empty) pub commit: str = ""
+    @std.Json(omit_empty) pub reason: str = ""
+}
+
 /// `pull_request.changed`: pull request `pull_request` of the session moved to `state` (`open`,
 /// `merging`, `merged`, `closed`, `refused` or `failed`); `number` and `url` are the forge's once it is
 /// made; `reason` is written for the person.
@@ -206,6 +221,9 @@ pub struct PullRequestChanged {
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct WorkspacePlaced {
     pub node: str
+    /// The machine's name, as a person knows it: "" when it has none, or in an event written
+    /// before this field. Never show `node`, an id, in its place.
+    pub machine: str = ""
     pub workspace: str
     pub inc: i64 = 0
 }
@@ -239,6 +257,7 @@ pub enum Event {
     LandingOver(LandingEnded)
     PullChanged(PullRequestChanged)
     Placed(WorkspacePlaced)
+    ExportMoved(ExportChanged)
 }
 
 /// Every kind this version knows, in the order of `Event`.
@@ -278,10 +297,11 @@ pub enum EventKind {
     LandingOver
     PullChanged
     Placed
+    ExportMoved
 }
 
 pub fn EventKind.all() -> Vec<EventKind> {
-    [.Queued, .Running, .Text, .Stopping, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed]
+    [.Queued, .Running, .Text, .Stopping, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed, .ExportMoved]
 }
 
 /// The kind as the record names it.
@@ -312,6 +332,7 @@ pub fn EventKind.name(k: EventKind) -> str {
         .LandingBegan => "landing.started",
         .LandingOver => "landing.ended",
         .PullChanged => "pull_request.changed",
+        .ExportMoved => "export.changed",
         .Placed => "workspace.placed",
     }
 }
@@ -344,6 +365,7 @@ pub fn EventKind.schema(k: EventKind) -> std.json.Value {
         .LandingBegan => std.JsonSchema.json_schema<LandingStarted>(),
         .LandingOver => std.JsonSchema.json_schema<LandingEnded>(),
         .PullChanged => std.JsonSchema.json_schema<PullRequestChanged>(),
+        .ExportMoved => std.JsonSchema.json_schema<ExportChanged>(),
         .Placed => std.JsonSchema.json_schema<WorkspacePlaced>(),
     }
 }
@@ -376,6 +398,7 @@ pub fn EventKind.type_name(k: EventKind) -> str {
         .LandingBegan => "LandingStarted",
         .LandingOver => "LandingEnded",
         .PullChanged => "PullRequestChanged",
+        .ExportMoved => "ExportChanged",
         .Placed => "WorkspacePlaced",
     }
 }
@@ -409,6 +432,7 @@ pub fn EventKind.read(k: EventKind, data: str) -> EventRead {
         .LandingBegan => match try std.json.decode<LandingStarted>(data) { .Ok(v) => .Known(.LandingBegan(v)), .Err(e) => broken(kind, e) },
         .LandingOver => match try std.json.decode<LandingEnded>(data) { .Ok(v) => .Known(.LandingOver(v)), .Err(e) => broken(kind, e) },
         .PullChanged => match try std.json.decode<PullRequestChanged>(data) { .Ok(v) => .Known(.PullChanged(v)), .Err(e) => broken(kind, e) },
+        .ExportMoved => match try std.json.decode<ExportChanged>(data) { .Ok(v) => .Known(.ExportMoved(v)), .Err(e) => broken(kind, e) },
         .Placed => match try std.json.decode<WorkspacePlaced>(data) { .Ok(v) => .Known(.Placed(v)), .Err(e) => broken(kind, e) },
     }
 }

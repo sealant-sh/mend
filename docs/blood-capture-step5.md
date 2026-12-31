@@ -154,9 +154,12 @@ workspace is removed (`store.not_there`).
 
 `POST /sessions/{id}/discard` and `mend discard <session> [<workspace>]`. Only the session's owner:
 anyone else reads the session as missing. Without a code nothing changes, and the answer says what
-is lost (`every change in it after its last registered save, 3 min ago; 3 captures of its work that
-no chain has. Commits, branches and stashes made in it since then are lost too; the session's saves
-and its branch stay.`) and a code: six hex digits of the row and its version. On a terminal `mend
+is lost, in a person's words (`pkg/store/src/lostwords.blood`: each part as a person knows it, the
+code, the agent's home, the dependencies and build files, each last save as its day and clock time in UTC,
+the saves that never reached the store, and an export's branch once it has the work: "What this
+workspace on second did after its last save, at 31 Dec 14:05 UTC, is nowhere else: discarding it loses
+that for good. It saved 3 more times on second, but those saves never reached Mend's store, and
+they go too. …"), and a code: six hex digits of the row and its version. On a terminal `mend
 discard` asks the person to type `discard`; without one it prints the lost words and the code and
 changes nothing, and `--confirm CODE` discards. What is lost is counted from the last save registered under this workspace's lease or an earlier
 one, never from what another workspace saved after it took the session over. A session with a
