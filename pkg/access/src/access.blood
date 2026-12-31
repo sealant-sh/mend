@@ -88,6 +88,8 @@ pub enum Action {
     Steer
     StopSession
     Land
+    /// Merge a pull request on GitHub from one of its landings.
+    MergePullRequest
     Export
     Discard
     DeleteSession
@@ -134,7 +136,7 @@ pub enum Action {
 pub fn Action.all() -> Vec<Action> {
     [.ListProjects, .CreateProject, .ListSessions, .ReadOrg, .Invite, .ListInvites, .RevokeInvite, .ReadAudit, .ListOrphans,
      .ReadProject, .AnswerGit, .CreateSession, .ShareProject, .TakeOver,
-     .ReadSession, .Steer, .StopSession, .Land, .Export, .Discard, .DeleteSession, .Recover,
+     .ReadSession, .Steer, .StopSession, .Land, .MergePullRequest, .Export, .Discard, .DeleteSession, .Recover,
      .ChangeRole, .RemoveMember, .Leave, .ResetLink,
      .ListKeys, .CreateKey, .RevokeKey, .ChangePassword, .SignOut, .SwitchOrg, .ApproveMachine, .ConnectLogin, .ListLogins, .RemoveLogin,
      .AnswerRequest, .ListMachines, .PairMachine, .ManageMachine, .EvictMachine,
@@ -149,7 +151,7 @@ pub fn Action.kind(a: Action) -> Kind {
     match a {
         .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .Invite | .ListInvites | .RevokeInvite | .ReadAudit | .ListOrphans | .ListMachines => .Org,
         .ReadProject | .AnswerGit | .CreateSession | .ShareProject | .TakeOver => .Project,
-        .ReadSession | .Steer | .StopSession | .Land | .Export | .Discard | .DeleteSession | .Recover | .AnswerRequest => .Session,
+        .ReadSession | .Steer | .StopSession | .Land | .MergePullRequest | .Export | .Discard | .DeleteSession | .Recover | .AnswerRequest => .Session,
         .ChangeRole | .RemoveMember | .Leave | .ResetLink => .Member,
         .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .SignOut | .SwitchOrg | .ApproveMachine | .ConnectLogin | .ListLogins | .RemoveLogin => .Own,
         .PairMachine | .ManageMachine | .EvictMachine => .Machine,

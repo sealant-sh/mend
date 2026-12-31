@@ -43,7 +43,8 @@ login), `packages/domain/src/workbench/access-policy.ts` and the project secrets
    to a URL is 3b, its own PR: export runs on the node, which holds no token, so its bundle must
    reach the server first. Migration 17 (16 is #2321's).
 5. **Pull requests on GitHub: ask, make, list, refresh.** This PR, below. Migration 18.
-5b. **Merging a pull request**, the session's owner alone.
+5b. **Merging a pull request**, the session's owner alone, and its words before it is asked.
+   This PR, below. Migration 19.
 5c. **The piece's end**: a session on a private repository lands as a pull request, and a search
    of the workspace and the server finds no token. GitLab's merge requests after it.
 6. **Network policy from the server.**
@@ -136,6 +137,98 @@ knowledge of GitHub rather than its documentation:
   the session's words or the server; asked again, the open one found; closed on GitHub, read so,
   and a new ask makes #2 with the title and body given; merged on GitHub, read so; the session's
   events; no part of the login in the server's log.
+
+## PR 6: what a pull request says, and merging it
+
+`GET /sessions/{id}/pull-requests/preview?landing=&base=` (ReadSession) says what an ask would
+send, before anything is asked (`PullRequestPreview`: `landing`, `head`, `base`, `title`, `body`,
+`from`); `mend pr <session> --show` prints it. `POST /sessions/{id}/pull-requests/merge`
+(`MergePullRequest`, with an operation id) merges an open one, `{pull, method, head}`; `mend pr
+<session> --merge [--method M] [--pull N]`. Migration 19 (`head_sha`, `methods`, the merge's
+columns, and `merging`, which is live as asked and open are).
+
+- **The words are the agent's own.** One function (`pull_words_for`) gives both the preview and
+  an ask with no title or body. It reads the agent's own commits from the commit the session
+  started from to the landing's, along its first parents with merges left out (what came in with
+  a branch it merged or pulled in is someone else's), in the server's repository, at most 100
+  (and "and N more"), on
+  an API worker with a diff slot as `/change` takes. Mend's own landing commits (the owner's, with
+  the `Mend-Session:` trailer) are left out. One commit gives its subject and message; several,
+  the newest's subject and a list of them all, oldest first; none, Mend's own words, with `from:
+  "mend"` so the page can say they are Mend's and the person can write better ones. No
+  `Mend-Session:` line is ever sent.
+- **The session's owner alone** merges: a new action, `MergePullRequest`, with Land's rule
+  (`pkg/access`'s table), checked again under the write's lock and again on the pusher, with the
+  merger's own Git login.
+- **The head the person saw.** The ask names it (`head`, the view's `head_sha`). The server
+  refuses at once when its last read of GitHub's head is another (409 `moved`: "the branch moved
+  since you looked: look again"), and sends that same head to GitHub as `sha`, so nothing newer
+  than what they saw is merged: a push on GitHub since then is a 409 there, and back to open in
+  the same words.
+- **A method never guessed.** A pull request keeps the methods its repository allows, read with
+  the repository when it is made and on a refresh while unknown (`methods` in the view). The ask
+  names one it allows, or none when exactly one is allowed; otherwise 409 `merge_method` naming
+  them ("this repository allows merge and squash: name one"). When they were never read, the
+  pusher reads them and refuses in the same words.
+- **On the pushers, each step once** from its state, with `pull_request.changed`: the pull
+  request read first (merged or closed meanwhile is that), its head checked, then `PUT
+  .../pulls/{n}/merge`. 200 is `merged`, with its commit (`merged_sha`); 405 is back to `open`
+  with "GitHub won't merge it yet: " and GitHub's message, printable and at most 200 characters;
+  409 is the moved head; 422 "GitHub refused to merge it that way"; a rate limit or GitHub out of
+  reach waits as PR 5's do, the limit the merger's login's, and holds every live pull request
+  that login acts for.
+- **The base the person saw.** GitHub's answer says the branch a pull request is into
+  (`base.ref`), and a refresh keeps it on the row. Retargeted since the person looked, a merge is
+  refused, back to open: "its base is now main: look again".
+- **A merge ends, and never happens late.** Ten minutes after it was asked it is never merged:
+  - read past them (the server stopped for hours, say), it is read first, so a merge that did
+    happen is found, and otherwise goes back to open with no merge asked of GitHub: "it was not
+    merged in the ten minutes after you asked, so it is not merged now: ask again";
+  - held past them by a wait (a limit, perhaps another pull request's of the same login), the
+    pushers give it up without asking GitHub, keeping the limit's wait for the read that follows;
+  - waiting on GitHub at them, it goes back to open: "GitHub couldn't be reached to merge it: ask
+    again".
+
+  Each is read again at the next look, for a merge whose answer was lost may have happened.
+- **Why a merge was not done** is the view's `merge_why`, apart from `why` (a read's trouble,
+  which a read that goes well clears): written by every way back from `merging` to `open` (405,
+  a moved head or base, a give-up), kept through every refresh, and cleared only by a new ask to
+  merge, or by its being merged or closed.
+- **The console** (4.2a's PR 7) shows the preview, offers only `methods`, sends `head_sha`, and
+  shows `merge_why` beside the state.
+
+### Answers the stand-in gives, and where they come from
+
+`PUT /repos/{owner}/{repo}/pulls/{number}/merge` follows the REST documentation (2022-11-28):
+`merge_method` and `sha` in, `{sha, merged, message}` back with 200, 405 when it may not be
+merged, 409 when `sha` is not the head, 422 for what it refuses. Not confirmed there:
+
+- the exact messages, which Mend tells apart by status, not words: "Head branch was modified. Review and try the merge
+  again." (409) and "Merge commits are not allowed on this repository." (422);
+- that a method the repository does not allow is a 422 rather than a 405.
+
+The stand-in does not move the base branch when it merges: nothing here reads it.
+
+### Tests
+
+- `pkg/forge` `pulls_tests`: the words from one commit, several, more than read, and none, never
+  the trailer; the method chosen, never guessed, in words; the merge request and every answer.
+- `pkg/access`: `MergePullRequest` in the table, the session's owner alone.
+- `pkg/store` `pullrequests_tests` (`db`): asked by the owner alone, of the head they saw, once,
+  while open, being merged the one there, merged once with its commit; one being merged that
+  must wait is not due and says why; the new base kept; read again.
+- `apps/mend-server` `pulls_tests`: (`git`) the words along the first parents, never a merged
+  branch's; (`db`) a merge GitHub cannot be reached for waits, then ends at ten minutes, read
+  again; one another's limit holds past its ten minutes ends open with GitHub not asked, the
+  limit's wait kept, and one within them still waits. Each was seen failing without its fix. The base check has no test of its own beyond the
+  forge's reading of `base.ref` and the store's keeping it: in the e2e a refresh may take the new
+  base before the merge is asked, which is right, and makes the step a race.
+- `gitmerge_e2e_tests` (`db`) against the stand-in: the preview is the agent's commit's words and
+  is what an ask sends, with no trailer on GitHub; open with its head and methods; Bob refused;
+  no method named refused, naming them; a head not seen refused at once; GitHub's 405 in its
+  words; asked while GitHub is away and read again past its ten minutes, ended open with no
+  merge asked of GitHub; a push on GitHub after the person looked caught; then merged by squash under an
+  operation id, asked again the same; each step in the record, in order; no login in the log.
 
 ## 3b: an export to a URL
 

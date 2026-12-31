@@ -109,6 +109,7 @@ describe("a conversation folded from its record", () => {
     const pr = { pull_request: "p", head: "mend/first", base: "main" };
     const c = all([
       ev("pull_request.changed", { ...pr, state: "open", number: 12, url: "https://github.com/o/r/pull/12" }),
+      ev("pull_request.changed", { ...pr, state: "merging", number: 12 }),
       ev("pull_request.changed", { ...pr, state: "merged", number: 12 }),
       ev("pull_request.changed", { ...pr, state: "closed", number: 13 }),
       ev("pull_request.changed", { ...pr, state: "refused", number: 0, reason: "the branch has no commits that main does not have" }),
@@ -116,6 +117,7 @@ describe("a conversation folded from its record", () => {
     ]);
     expect(c.entries.map((e) => (e.kind === "note" ? `${e.note.tone}: ${e.note.words}` : e.id))).toEqual([
       "plain: Pull request #12 is open: mend/first into main.",
+      "plain: Merging pull request #12.",
       "plain: Pull request #12 was merged.",
       "plain: Pull request #13 was closed without merging.",
       "warning: The branch has no commits that main does not have.",

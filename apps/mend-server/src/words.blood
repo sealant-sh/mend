@@ -57,6 +57,7 @@ pub fn words() -> Vec<str> {
         "server.pulls",
         "server.pulls.push_pull",
         "server.pulls.step",
+        "server.pulls.merge_pull",
         "pull_request",
         "forge.unread",
         "forge.again",

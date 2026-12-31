@@ -1,0 +1,203 @@
+namespace mend.server
+
+// Merging a pull request on GitHub from a landing (docs/blood-git-logins.md, PR 6), on the real
+// server, node and store against the stand-in GitHub of `gitpull_e2e_tests`, whose merge follows
+// GitHub's REST documentation (2022-11-28): its words before it is asked, the owner alone, the
+// head the person saw, and a method never guessed.
+
+/// Session `sid`'s pull request `id` once `ok` holds of it, within `ms`, reading the list (which
+/// marks it looked at, so a pusher reads GitHub again).
+priv fn pull_until(port: u16, key: str, sid: str, id: str, ms: u64, ok: api.PullRequest -> bool) -> Option<api.PullRequest> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    let last: Option<api.PullRequest> = .None
+    loop {
+        let body = (try call(port, "GET", "/sessions/$sid/pull-requests", key, "")).ok().map { move r => r.body } ?? ""
+        let v: Option<api.PullRequestList> = try std.json.decode<api.PullRequestList>(body)
+        if v is .Some(l) && (l.pull_requests.find { p => p.id == id }) is .Some(p) {
+            if ok(p) { return .Some(p) }
+            last = .Some(p.clone())
+        }
+        if now_ns() > deadline { return last }
+        sleep_ms(500)
+    }
+}
+
+/// The last `n` lines of `text`: a failure's logs, short enough to stay whole in the output.
+priv fn merge_log_tail(text: str, n: u64) -> str {
+    let ls = text.lines()
+    let from = if ls.len() > n { ls.len() - n } else { 0 }
+    let out = ""
+    for i in from..ls.len() { out.push("${ls[i]}\n") }
+    out
+}
+
+priv fn merge_now(port: u16, key: str, sid: str, pull: str, method: str, head: str, op: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let body = std.json.encode(api.MergeDraft { pull: pull.clone(), method: method.clone(), head: head.clone() })
+    call_with(port, "POST", "/sessions/$sid/pull-requests/merge", key, body, "${api.OPERATION_HEADER}: $op\r\n")?
+}
+
+/// Moves the stand-in's branch `branch` of private/app on by one commit, as someone pushing to it
+/// on GitHub would. Returns its new head.
+priv fn forge_moves(f: LendForge, branch: str) -> str needs { std.sys.Process } {
+    let git = "GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=o GIT_AUTHOR_EMAIL=o@example.com GIT_COMMITTER_NAME=o GIT_COMMITTER_EMAIL=o@example.com git -C '${f.dir}/smart/private/app.git'"
+    let got = try sh_run("set -e; c=$$($git commit-tree 'refs/heads/$branch^{tree}' -p 'refs/heads/$branch' -m 'pushed on GitHub'); $git update-ref 'refs/heads/$branch' \"$$c\"; echo \"$$c\"")
+    match got { .Ok(o) => o.stdout.trim(), .Err(_) => "" }
+}
+
+@tag("db")
+@timeout(ms: 1_800_000)
+test "a pull request is merged by the session's owner alone, with the words shown before it was asked, the head they saw, a method never guessed, and never past its ten minutes" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a pull request is merged by the session's owner alone"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r0) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let f = match try start_lend_forge(r0, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r0)
+                fail e
+            },
+        }
+        let image = match try image_trusting(r0, f.ca) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the forge's image: ${std.text.show(e)}")
+                end_lend_forge(f)
+                end_rig(r0)
+                fail e
+            },
+        }
+        let rk = r0.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r0.db.clone(), db_url: r0.db_url.clone(), key: r0.key.clone(), dir: r0.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let started: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg(
+                [r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--store", rig_path(r, "store"), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()],
+                ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_PULL_READ_SECS=2"],
+                server_log,
+            )?
+            let node = bg_node_with(r, port, rig_path(r, "node.log"), [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = started else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_said(server_log, "listening on http://127.0.0.1:$port", 1, 60_000), "the server started")
+        let b64 = lend_basic().replace("Basic ", "")
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}"
+            connect_test_login(port, r.key, "codex")?
+            let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, g.status == 201, "Ada connects her Git login: ${g.status} ${g.body}")
+            let own = project_on(port, r.key, "own", "$base/private/app.git", mut failures)?
+            let sid = worked(r, port, r.key, own, "her own project", mut failures)?
+            // The agent commits its work itself.
+            let committed = in_workspace(r, sid, "agent", "cd /workspace/repo && git add -A && git -c user.name=agent -c user.email=agent@example.com commit -qm 'Fix the login loop' -m 'The token was read twice.'")?
+            check(mut failures, committed.status == (std.sys.Exit.Code { code: 0 }), "the agent commits its work: ${committed.stderr}")
+            let landed = land_and_wait(port, r.key, sid, "fix", mut failures)?
+            check(mut failures, landed is .Some(l) && l.state == "pushed", "it lands: ${std.text.show(landed)}")
+            // Before anything is asked: the words an ask would send, the agent's own.
+            let shown = call(port, "GET", "/sessions/$sid/pull-requests/preview", r.key, "")?
+            let preview: Option<api.PullRequestPreview> = try std.json.decode<api.PullRequestPreview>(shown.body)
+            check(mut failures, shown.status == 200 && preview is .Some(pv) && pv.from == "commits" && pv.title == "Fix the login loop" && pv.body == "The token was read twice." && pv.head == "mend/fix", "the preview is the agent's own commit's words: ${shown.status} ${shown.body}")
+            let asked = ask_pull_now(port, r.key, sid, "{}", "merge-op-ask")?
+            let .Some(a) = asked else { fail std.sys.IoError { kind: .Other { code: 0 }, path: "no pull request was asked" } }
+            check(mut failures, preview is .Some(pv) && a.title == pv.title && a.body == pv.body, "an ask with no words sends the preview's: ${std.text.show(asked)}")
+            let open = pull_until(port, r.key, sid, a.id, 180_000, { p => p.state == "open" && p.head_sha.len() == 40 && p.methods == ["merge", "squash"] })
+            check(mut failures, open is .Some(p) && p.state == "open" && p.head_sha.len() == 40 && p.methods == ["merge", "squash"], "open, with the head GitHub shows and the methods its repository allows: ${std.text.show(open)}")
+            check(mut failures, gh_pulls(f).contains("\"title\": \"Fix the login loop\"") && gh_pulls(f).contains("The token was read twice.") && !gh_pulls(f).contains("Mend-Session"), "GitHub got the preview's words, and no trailer: ${gh_pulls(f)}")
+            let .Some(o) = open else { fail std.sys.IoError { kind: .Other { code: 0 }, path: "it never opened" } }
+            // Bob, a member who sees the session, may not merge it.
+            let me = call(port, "GET", "/auth/me", r.key, "")?
+            check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set, to invite Bob")
+            let origin = "http://127.0.0.1:$port"
+            let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            let inv = send(port, "POST", "/org/invitations", "", cookie, origin, r#"{"role":"member"}"#)?
+            check(mut failures, inv.status == 201 || inv.status == 200, "Ada invites Bob: ${inv.status} ${inv.body}")
+            let (_, _, bob_key) = accept_new(port, json_field(inv.body, "token"), "Bob", "bob", "bob's long password for git")?
+            check(mut failures, !bob_key.is_empty(), "Bob has a key")
+            let bobs = merge_now(port, bob_key, sid, o.id, "squash", o.head_sha, "merge-op-bob")?
+            check(mut failures, bobs.status == 403 || bobs.status == 404, "Bob may not merge Ada's: ${bobs.status} ${bobs.body}")
+            // Never a guess: two methods allowed, none named.
+            let guess = merge_now(port, r.key, sid, o.id, "", o.head_sha, "merge-op-guess")?
+            check(mut failures, guess.status == 409 && guess.body.contains("merge_method") && guess.body.contains("merge and squash"), "no method named is refused, naming them: ${guess.status} ${guess.body}")
+            // A head the person did not see is refused at once.
+            let stale = merge_now(port, r.key, sid, o.id, "squash", "0".repeat(40), "merge-op-stale")?
+            check(mut failures, stale.status == 409 && stale.body.contains("\"moved\""), "a head that is not the one seen is refused: ${stale.status} ${stale.body}")
+            // GitHub will not merge it yet: back to open, in its words.
+            let _ = sh_run("printf '%s' 'Required status check \"ci\" is expected.' > '${f.dir}/merge-blocked'")?
+            let held = merge_now(port, r.key, sid, o.id, "squash", o.head_sha, "merge-op-held")?
+            check(mut failures, held.status == 202 && held.body.contains("\"merging\""), "the merge is asked: ${held.status} ${held.body}")
+            let back = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "open" && !p.merge_why.is_empty() })
+            check(mut failures, back is .Some(p) && p.merge_why.contains("GitHub won't merge it yet: Required status check \"ci\" is expected."), "GitHub's 405 is said in its words: ${std.text.show(back)}")
+            // A refresh of it from GitHub, which went well, keeps those words.
+            let read_at = match back { .Some(p) => p.read_at.clone(), .None => "" }
+            let refreshed = pull_until(port, r.key, sid, o.id, 60_000, { p => p.read_at != read_at })
+            check(mut failures, refreshed is .Some(p) && p.read_at != read_at && p.merge_why.contains("GitHub won't merge it yet"), "after a refresh the words stay: ${std.text.show(refreshed)}")
+            let _ = sh_run("rm -f -- '${f.dir}/merge-blocked'")?
+            // Asked while GitHub is away, it waits; read again past its ten minutes (as after a
+            // server stopped for hours), GitHub would merge it, and is not asked to.
+            let _ = sh_run("touch '${f.dir}/pull-read-down'")?
+            let away = merge_now(port, r.key, sid, o.id, "squash", o.head_sha, "merge-op-late")?
+            check(mut failures, away.status == 202, "the merge is asked while GitHub is away: ${away.status} ${away.body}")
+            let waiting = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "merging" && p.why.contains("tried again in") })
+            check(mut failures, waiting is .Some(p) && p.state == "merging" && p.why.contains("tried again in"), "it waits, saying why: ${std.text.show(waiting)}")
+            let puts0 = forge_lines(f, "PUT /api/v3/repos/private/app/pulls/").len()
+            let _ = sh_run("rm -f -- '${f.dir}/pull-read-down'")?
+            let aged = db_text(r, "UPDATE pull_requests SET merge_asked_at = now() - interval '11 minutes', not_before = NULL WHERE id = '${o.id}'::uuid AND state = 'merging' RETURNING id::text")
+            check(mut failures, aged == o.id, "its asking is eleven minutes ago: $aged")
+            let late = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "open" && p.merge_why.contains("ten minutes") })
+            check(mut failures, late is .Some(p) && p.merge_why == MERGE_LATE_WORDS, "past its ten minutes it ends open, in words: ${std.text.show(late)}")
+            check(mut failures, forge_lines(f, "PUT /api/v3/repos/private/app/pulls/").len() == puts0 && !gh_pulls(f).contains("\"merge_commit_sha\": \""), "and GitHub was not asked to merge it")
+            // Someone pushes on GitHub after the person looked: not merged, and they look again.
+            let moved_to = forge_moves(f, "mend/fix")
+            check(mut failures, moved_to.len() == 40, "the branch moves on GitHub: $moved_to")
+            let racing = merge_now(port, r.key, sid, o.id, "squash", o.head_sha, "merge-op-race")?
+            check(mut failures, racing.status == 202 || (racing.status == 409 && racing.body.contains("\"moved\"")), "asked with the head seen before: ${racing.status} ${racing.body}")
+            let raced = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "open" && p.head_sha == moved_to })
+            check(mut failures, raced is .Some(p) && p.head_sha == moved_to && (racing.status == 409 || p.merge_why.contains("the branch moved since you looked")), "the moved head is not merged, and is read: ${std.text.show(raced)}")
+            check(mut failures, !gh_pulls(f).contains("\"merge_commit_sha\": \""), "GitHub merged nothing yet: ${gh_pulls(f)}")
+            // Looked again: merged by squash, as asked.
+            let done_ask = merge_now(port, r.key, sid, o.id, "squash", moved_to, "merge-op-done")?
+            check(mut failures, done_ask.status == 202, "the merge is asked with the head seen now: ${done_ask.status} ${done_ask.body}")
+            let again = merge_now(port, r.key, sid, o.id, "squash", moved_to, "merge-op-done")?
+            check(mut failures, again.status == 202, "asked again under the same operation id, the same answer: ${again.status}")
+            let merged = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "merged" })
+            check(mut failures, merged is .Some(p) && p.state == "merged" && p.merged_sha.len() == 40, "merged on GitHub, with its commit: ${std.text.show(merged)}")
+            check(mut failures, gh_pulls(f).contains("\"merge_method\": \"squash\""), "by squash, as asked: ${gh_pulls(f)}")
+            let states = pull_states(port, r.key, sid)?
+            let want_raced: Vec<str> = if racing.status == 202 { ["open", "merging", "open", "merging", "open", "merging", "open", "merging", "merged"] } else { ["open", "merging", "open", "merging", "open", "merging", "merged"] }
+            check(mut failures, states == want_raced, "the record says each step, in order: ${std.text.show(states)}")
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        kill_bg(node)
+        kill_bg(srv)
+        end_lend_forge(f)
+        let log = std.sys.Fs.read_text(server_log) ?? ""
+        check(mut failures, !log.contains(LEND_TOKEN) && !log.contains(b64), "the server's log holds no part of the login")
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("--- server\n${merge_log_tail(log, 60)}--- forge\n${merge_log_tail(std.sys.Fs.read_text(std.path.join(f.dir, "seen.log")) ?? "", 40)}--- pulls\n${gh_pulls(f)}---")
+        }
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        assert report(failures)
+    }
+}

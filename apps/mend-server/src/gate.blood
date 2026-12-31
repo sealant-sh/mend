@@ -48,6 +48,8 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         .Land => .Asks { action: .Land, subject: .Path },
         .AskPullRequest => .Asks { action: .Land, subject: .Path },
         .PullRequests => .Asks { action: .ReadSession, subject: .Path },
+        .PullRequestPreview => .Asks { action: .ReadSession, subject: .Path },
+        .MergePullRequest => .Asks { action: .MergePullRequest, subject: .Path },
         // A request of the session's agent: `decide` allows its owner alone.
         .AnswerRequest => .Asks { action: .AnswerRequest, subject: .Path },
         // A person's own logins, by key too (docs/blood-agents.md).

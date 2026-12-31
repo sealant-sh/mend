@@ -205,7 +205,9 @@ pub fn pusher_once(r: Repos, cfg: LandCfg, logins: Option<LoginKey>) -> bool nee
         pushed?
     }
     if sent? { return true }
-    // Pull requests on GitHub (`pulls.blood`): made when asked, read again when someone looked.
+    // Pull requests on GitHub (`pulls.blood`): made when asked, read again when someone looked,
+    // merged when asked; a merge a wait holds past its ten minutes given up without GitHub.
+    if give_up_held_merges()? > 0 { return true }
     let pulls = store.due_pulls(cfg.pull_read_secs)?
     let done = try first_taken(pulls) { p =>
         let slot = "pull:${p.id}"

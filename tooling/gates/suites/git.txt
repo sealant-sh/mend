@@ -27,4 +27,5 @@ gitrepo.packs that lie or inflate without end are refused before git sees them, 
 gitrepo.random repositories derive the tree git add -A stages, with the seed to make each again
 gitrepo.the checkpoint after a one-file change reads only that file's directories, and is git's
 mend.server.a bundle whose base the server lacks, and no forge gives, fails in plain words; with its base, it is taken in whole
+mend.server.a pull request's words are the session's own commits along its first parents: never what came in with a branch it merged
 node.exports leave the person's repository as git left it: nothing repacks it, nothing is left running

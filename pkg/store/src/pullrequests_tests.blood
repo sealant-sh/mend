@@ -112,3 +112,82 @@ test "two asks of one branch moments apart, into the default branch and into it 
         checked?
     }
 }
+
+priv fn p_ask_merge(person: str, id: str, pull: str, method: str, head: str) -> MergeAsked needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_signed(person, access.Action.MergePullRequest, id)? else { return .Gone }
+    ask_merge(g, pull, method, head)?
+}
+
+@tag("db")
+test "a merge is asked by the session's owner alone, of the head they saw, once, while it is open" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("pull request merges") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let .Started(l) = p_start_landing(sid, ada, "mend/x", false, 1_700_000_000, 0)? else { fail sql.Error.Decode }
+                assert landing_step(l.id, "marking", "pushing", "", 0, 0, "c".repeat(40), true)?
+                assert landing_step(l.id, "pushing", "pushed", "", 0, 0, "c".repeat(40), true)?
+                let .Asked(p) = p_ask_pull(ada, sid, l.id, "mend/x", "")? else { fail sql.Error.Decode }
+                // Not open yet: nothing to merge.
+                assert p_ask_merge(ada, sid, p.id, "squash", "h".repeat(40))? is .NotOpen(_)
+                assert pull_step(p.id, "asked", "open", 7, "https://github.com/octo-org/app/pull/7", "main", "", "open")?
+                pull_facts(p.id, "h".repeat(40), "merge,squash")?
+                pull_facts(p.id, "", "")?
+                // Retargeted on GitHub: the new base kept.
+                pull_rebased(p.id, "release")?
+                assert (pull_of(sid, p.id)? ?? fail sql.Error.NotFound).base == "release"
+                pull_rebased(p.id, "main")?
+                // Read again at the next look, whoever looks.
+                let _ = sql"UPDATE pull_requests SET read_at = now(), looked_at = NULL WHERE id = ${p.id}::uuid".exec()?
+                assert !due_pulls(60)?.any({ x => x.id == p.id })
+                pull_read_again(p.id)?
+                assert due_pulls(60)?.any({ x => x.id == p.id })
+                let seen = pull_of(sid, p.id)? ?? fail sql.Error.NotFound
+                assert seen.head_sha == "h".repeat(40) && seen.methods == "merge,squash"
+                // Someone else may not; a head that moved is refused at once.
+                assert p_ask_merge(create_person("Bob", key_of(2), "")?.id, sid, p.id, "squash", "h".repeat(40))? is .Gone
+                assert p_ask_merge(ada, sid, p.id, "squash", "g".repeat(40))? is .Moved(_)
+                // Asked: being merged, with its event, due on the pushers; asked again, the one there.
+                let .Asked(m) = p_ask_merge(ada, sid, p.id, "squash", "h".repeat(40))? else { fail sql.Error.Decode }
+                assert m.state == "merging" && m.merge_method == "squash" && m.merge_head == "h".repeat(40) && m.merge_by == ada
+                assert p_ask_merge(ada, sid, p.id, "squash", "h".repeat(40))? is .There(_)
+                // Not merged, back to open: its words outlast a read of GitHub that went well, until
+                // another merge is asked.
+                assert merge_gave_up(p.id, "not merged: ask again")?
+                pull_read(p.id, "")?
+                let after = pull_of(sid, p.id)? ?? fail sql.Error.NotFound
+                assert after.state == "open" && after.why == "" && after.merge_why == "not merged: ask again"
+                let .Asked(_) = p_ask_merge(ada, sid, p.id, "squash", "h".repeat(40))? else { fail sql.Error.Decode }
+                assert (pull_of(sid, p.id)? ?? fail sql.Error.NotFound).merge_why == ""
+                assert due_pulls(60)?.any({ x => x.id == p.id })
+                assert m.merge_secs >= 0 && m.merge_secs < 60
+                assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'pull_request.changed' AND data->>'state' = 'merging'".scalar<i64>()? == 2
+                // Told to wait (a rate limit, GitHub away): not tried before its time, saying why;
+                // and the limit is the merger's login's.
+                pull_waits(p.id, "GitHub is limiting your requests: tried again in 2 minutes", 120, true)?
+                assert !due_pulls(60)?.any({ x => x.id == p.id })
+                assert (pull_of(sid, p.id)? ?? fail sql.Error.NotFound).why.contains("limiting")
+                assert sql"SELECT not_before > now() + interval '100 seconds' FROM pull_requests WHERE id = ${p.id}::uuid".scalar<bool>()?
+                let _ = sql"UPDATE pull_requests SET not_before = NULL WHERE id = ${p.id}::uuid".exec()?
+                // Being merged is the one there for a new ask of that branch.
+                assert p_ask_pull(ada, sid, l.id, "mend/x", "main")? is .There(_)
+                // Merged on GitHub: its commit kept, then its step, once.
+                let _ = sql"UPDATE pull_requests SET merge_why = 'left from before' WHERE id = ${p.id}::uuid".exec()?
+                pull_merged_as(p.id, "d".repeat(40))?
+                assert pull_step(p.id, "merging", "merged", 7, "https://github.com/octo-org/app/pull/7", "main", "", "merged on GitHub")?
+                assert !pull_step(p.id, "merging", "merged", 7, "https://github.com/octo-org/app/pull/7", "main", "", "merged on GitHub")?
+                let done = pull_of(sid, p.id)? ?? fail sql.Error.NotFound
+                assert done.state == "merged" && done.merged_sha == "d".repeat(40) && done.merge_why == ""
+                assert p_ask_merge(ada, sid, p.id, "squash", "h".repeat(40))? is .NotOpen(_)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
