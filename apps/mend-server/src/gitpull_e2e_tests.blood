@@ -32,6 +32,30 @@ priv fn pull_becomes(port: u16, key: str, sid: str, id: str, want: str, ms: u64)
     }
 }
 
+@derive(std.Json)
+priv struct PullChangedData { state: str = "" }
+
+/// The states session `sid`'s record says its pull requests moved to, in order, read a span at a
+/// time (`/record`; `/events` is a stream that does not end).
+priv fn pull_states(port: u16, key: str, sid: str) -> Vec<str> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    let after: u64 = 0
+    for _ in 0..64 {
+        let r = call(port, "GET", "/sessions/$sid/record?after=$after", key, "")?
+        let page: Option<api.RecordPage> = try std.json.decode<api.RecordPage>(r.body)
+        let .Some(pg) = page else { return out }
+        for e in pg.events {
+            if e.event == "pull_request.changed" {
+                let d: Option<PullChangedData> = try std.json.decode<PullChangedData>(std.json.encode(e.data))
+                out.push(d.map { move x => x.state.clone() } ?? "?")
+            }
+            after = e.seq
+        }
+        if !pg.more || pg.events.is_empty() { return out }
+    }
+    out
+}
+
 priv fn ask_pull_now(port: u16, key: str, sid: str, body: str, op: str) -> Option<api.PullRequest> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let r = if op.is_empty() { call(port, "POST", "/sessions/$sid/pull-requests", key, body)? } else { call_with(port, "POST", "/sessions/$sid/pull-requests", key, body, "${api.OPERATION_HEADER}: $op\r\n")? }
     let v: Option<api.PullRequest> = try std.json.decode<api.PullRequest>(r.body)
@@ -144,9 +168,9 @@ test "a pull request on GitHub from a landing: made once with the commit's words
                 let merged = pull_becomes(port, r.key, sid, n.id, "merged", 120_000)
                 check(mut failures, merged is .Some(p) && p.words.contains("merged"), "it reads merged once someone looks: ${std.text.show(merged)}")
             }
-            // Its events.
-            let ev = call(port, "GET", "/sessions/$sid/events", r.key, "")?
-            check(mut failures, ev.body.contains("pull_request.changed"), "the session's events say each change")
+            // Its record says each change, in order: #1 open then closed, #2 open then merged.
+            let states = pull_states(port, r.key, sid)?
+            check(mut failures, states == ["open", "closed", "open", "merged"], "the session's record says each change in order: ${std.text.show(states)}")
         }
         check(mut failures, ran.is_some(), "ran without errors")
         kill_bg(node)

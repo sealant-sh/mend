@@ -23,6 +23,7 @@ mend.server.a server with no console says how to give it one, at 404
 mend.server.a session whose work is the commit it started from has nothing to land
 mend.server.a session's own machines are named to its owner alone; a colleague and the record get no name and no numbers
 mend.server.a stream is fed from its cursor, once, and a fill that read before a change keeps it behind
+mend.server.a wait is said in seconds, then in minutes
 mend.server.a whole build is read, and its page and files are served with their headers
 mend.server.after a landing, an agent that committed on it goes on from its head
 mend.server.after a landing, with the agent's head in it and the tree the same, nothing is new

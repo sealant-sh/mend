@@ -25,6 +25,7 @@ store.a node's word on a mark that comes while another connection ends the landi
 store.a page back from a closed laptop is told only of sessions it could have seen; a project made private twice moves nothing the second time
 store.a person's stop settles the prompts queued before it, so the session does not start again by itself, and one sent after it runs
 store.a prompt, an interrupt, a stop and a new session under an operation id act once, and the id answers as they did
+store.a pull request is asked once for a branch while one is asked or open, steps once, and is read again only when someone looked
 store.a refusal keeps no operation id, an answer sent again is the first, and a deleted session's ids go with it
 store.a register is the chain's compare-and-set: taken, held on a repeat, wrong parent, and a refusal is final
 store.a register that fails half way changes nothing, and its retry lands
@@ -81,5 +82,6 @@ store.the lease: the first holder takes it, keeps its epoch, and another takes i
 store.the migrations make every table, apply once and stay recorded
 store.the store's ledger writers take the model's every step, from every state of the small space
 store.the store's ledger writers take the model's steps along seeded walks at the full bounds
+store.two asks of one branch moments apart, into the default branch and into it by name, are one pull request, and a row that would be a second is settled as the one there
 store.what metrics read of the database: the queue and its oldest, and only sessions whose save failed as work at risk, aged from the first failure
 store.while a long transaction runs, a change is sent once, not at every look
