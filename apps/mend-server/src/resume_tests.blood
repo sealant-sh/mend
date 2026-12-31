@@ -178,6 +178,36 @@ priv fn settled_text(s: Saving, turn: str) -> (str, str) needs { std.sys.Net, st
     turn_text(v.view_of(), turn)
 }
 
+/// Every line of log `path` that says one of `parts`, with its time and its message only: what a
+/// failure's words can hold whole.
+priv fn said_lines(path: str, parts: Vec<str>) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let out = ""
+    for line in (text ?? "").lines() {
+        if !parts.any({ p => line.contains(p) }) { continue }
+        let at = (try line.find("\"ts\":\"")).ok().map({ move k => line[k + 6..std.num.min(line.len(), k + 6 + 23)].clone() }) ?? ""
+        let msg = (try line.find("\"msg\":\"")).ok().map({ move k => line[k + 7..line.len()].clone() }) ?? line.clone()
+        let end = (try msg.find("\",\"")).ok() ?? msg.len()
+        out.push("  $at ${msg[0..end]}\n")
+    }
+    out
+}
+
+/// The rig's logs kept whole in MEND_TEST_KEEP_LOGS, when it names a directory, for a CI run to
+/// upload: each under `name`. The logins in a rig are made up.
+priv fn keep_logs(name: str, logs: Vec<(str, str)>) needs { std.sys.Fs, std.sys.Env } {
+    let dir = std.sys.Env.var("MEND_TEST_KEEP_LOGS") ?? ""
+    if dir.is_empty() { return }
+    let to = std.path.join(dir, name)
+    // A log that is not kept costs the run nothing.
+    let _ = try std.sys.Fs.make_dir_all(to)
+    for (file, from) in logs {
+        let text: Option<str> = try std.sys.Fs.read_text(from)
+        let .Some(t) = text else { continue }
+        let _ = try std.sys.Fs.write(std.path.join(to, file), std.bytes.of_str(t))
+    }
+}
+
 /// The worktree's holder and epoch, as the database has them, or why they could not be read: a
 /// look that failed (its connection refused, Postgres out of connections, no worktree) is never
 /// taken for a worktree that moved. Each look opens a pool of its own.
@@ -621,7 +651,6 @@ test "a restore the store cannot give says why, takes nothing and runs no agent,
             let sv1 = saves_body(s.port, s.r.key, s.sid)
             check(mut failures, json_field(sv1, "restore") == "failed" && sv1.contains("503"), "the person reads that the restore failed and why: $sv1")
             let held1 = holder_words(s.r, s.sid, holder_a.clone(), epoch_a)
-
             check(mut failures, held1.is_empty(), "the worktree is still node A's, under its epoch: $held1")
             let ran1 = in_workspace_b(s.r, b, s.sid, "root", "test -e /tmp/fake-codex.in && echo ran || echo none")?
             check(mut failures, ran1.stdout.trim() == "none", "no agent ran on half a tree: ${ran1.stdout}")
@@ -632,6 +661,8 @@ test "a restore the store cannot give says why, takes nothing and runs no agent,
             check(mut failures, o2.starts_with("failed") && o2.contains("damaged in the store"), "damaged packs fail the turn, saying so: $o2")
             let sv2 = saves_body(s.port, s.r.key, s.sid)
             check(mut failures, json_field(sv2, "restore") == "failed" && sv2.contains("damaged in the store"), "the person reads which packs are damaged: $sv2")
+            let held2 = holder_words(s.r, s.sid, holder_a.clone(), epoch_a)
+            check(mut failures, held2.is_empty(), "nothing taken from node A after the damaged packs: $held2")
             // 3. Packs lost from the store.
             let _ = sh_run("rm -f ${std.text.join(packs.map({ p => "'$p'" }), " ")}")?
             let o3 = turn_outcome(s, "recall", mut failures)?
@@ -680,6 +711,12 @@ test "a restore the store cannot give says why, takes nothing and runs no agent,
         }
         check(mut failures, ran.is_some() || !failures.is_empty(), "ran without errors")
         if nb is .Some(x) { kill_bg(x) }
+        // Every restore and every lease, where a failure's words keep them: which try took the
+        // worktree, from which heads, and what it did after.
+        if !failures.is_empty() {
+            failures.push("restores and leases:\n${said_lines(b.log.clone(), ["node.restore", "node.slot"])}${said_lines(s.server_log.clone(), ["under epoch", "sent to node", "settled", "is lost"])}")
+        }
+        keep_logs("restore-cannot-give", [("server.log", s.server_log.clone()), ("node-a.log", s.node_log.clone()), ("node-b.log", b.log.clone())])
         if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
         end_b(s.r, b)
         end_saving(s, srv, node, failures)
