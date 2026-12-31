@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, DiscardAnswer, DiscardDraft, Done, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, LandDraft, Landing, LandingList, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, Org, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, RoleDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, Turn } from "./generated.ts";
+import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, AuditPage, DiscardAnswer, DiscardDraft, Done, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, Org, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, RoleDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, Turn } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -137,3 +137,15 @@ export const leaveOrg = (): Promise<Result<Done>> => request("Leave");
 
 /** `POST /org/members/{id}/reset`: a one-time link that sets a member's password again, for 24 hours. */
 export const resetLink = (id: string): Promise<Result<Link>> => request("ResetLink", { id });
+
+/** `GET /keys`: the person's access keys, in every organization. */
+export const listKeys = (): Promise<Result<KeyList>> => request("ListKeys");
+
+/** `POST /keys`: a key for the organization the person acts in, shown once. */
+export const createKey = (draft: KeyDraft): Promise<Result<Key>> => request("CreateKey", { body: draft });
+
+/** `POST /keys/{id}/revoke`: the key opens nothing any more; its open streams end within a second. */
+export const revokeKey = (id: string): Promise<Result<Done>> => request("RevokeKey", { id });
+
+/** `GET /org/audit?before=`: the organization's log, for its owners, newest first, 200 at a time before row `before` (0: from the newest). */
+export const readAudit = (before: number): Promise<Result<AuditPage>> => request("Audit", { query: { before: String(before) } });

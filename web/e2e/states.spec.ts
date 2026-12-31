@@ -851,6 +851,38 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "settings-keys",
+    says: "Access keys: one just made and shown once, one live, one revoked",
+    reach: async ({ page, server, ada }) => {
+      const op = await signInAs(server, ada);
+      expect((await op.post("/keys", { name: "Build server", days: 0 })).status).toBe(201);
+      const old = await op.post<{ id: string }>("/keys", { name: "Old laptop", days: 90 });
+      expect((await op.post(`/keys/${old.body.id}/revoke`, {})).status).toBe(200);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/keys`);
+      await page.getByRole("button", { name: "Make a key" }).click();
+      await page.getByLabel("Name").fill("Laptop");
+      await page.getByRole("button", { name: "Make the key" }).click();
+      await expect(page.getByRole("group", { name: "A key shown once" })).toBeVisible();
+    },
+  },
+  {
+    name: "settings-activity",
+    says: "The organization's activity: invitations, joining, a role, sharing, a network policy and a key, newest first",
+    reach: async ({ page, server, ada }) => {
+      const op = await signInAs(server, ada);
+      const link = await invite(op);
+      expect((await fetch(`${server.url}/invitations/accept`, { method: "POST", headers: { "Content-Type": "application/json", Origin: server.url }, body: JSON.stringify({ token: link.token, name: "Bea Example", login: "bea", password: madeUpPassword() }) })).status).toBe(201);
+      const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
+      expect((await op.post(`/projects/${project}/share`, { shared: true })).status).toBe(200);
+      expect((await op.post(`/projects/${project}/network`, { mode: "restricted", hosts: [{ host: "pypi.org" }, { host: "files.example" }], revision: 0 })).status).toBe(200);
+      expect((await op.post("/keys", { name: "Laptop", days: 30 })).status).toBe(201);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/activity`);
+      await expect(page.getByRole("list", { name: "Activity" })).toContainText("made the access key");
+    },
+  },
+  {
     name: "projects-empty",
     says: "Projects, before any",
     reach: async ({ page, server, ada }) => {
@@ -1097,6 +1129,8 @@ const normalize = (aria: string): string =>
     // A password field's value is in the snapshot, though the page shows dots: the rig's made-up
     // ones differ each run.
     .replace(/rig-[0-9a-f]+/g, "PASSWORD")
+    // An access key just made, shown once: new each run, and never committed.
+    .replace(/mend_[0-9a-f]{64}/g, "mend_KEY")
     // A session's short id, in the commands that follow it.
     .replace(/(mend (?:attach|diff)) [0-9a-f]{8}/g, "$1 ID")
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "UUID")

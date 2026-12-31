@@ -1,0 +1,59 @@
+- list:
+  - listitem:
+    - link "Back to app":
+      - /url: /
+- text: Account
+- list:
+  - listitem:
+    - link "Account":
+      - /url: /settings/account
+  - listitem:
+    - link "Logins":
+      - /url: /settings/logins
+  - listitem:
+    - link "Access keys":
+      - /url: /settings/keys
+- text: Organization
+- list:
+  - listitem:
+    - link "People":
+      - /url: /settings/people
+  - listitem:
+    - link "Activity":
+      - /url: /settings/activity
+- button "Ada Lovelace ada , account menu"
+- main:
+  - navigation "Breadcrumb":
+    - list:
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem: Account
+      - listitem: Access keys
+  - heading "Access keys" [level=1]
+  - paragraph: Only you
+  - paragraph: A key lets a program, or mend on another computer, act as you in Ada Lovelace without your password. Make one for each place you use it, and revoke it when that place is gone.
+  - region "A new key":
+    - heading "A new key" [level=2]
+    - group "A key shown once":
+      - paragraph: "This key acts as you in Ada Lovelace, until DAY. It's shown once: copy it now."
+      - paragraph: mend_KEY
+      - button "Copy key"
+      - paragraph:
+        - text: "For mend on another computer: run"
+        - code: mend login http://HOST --key-stdin
+        - text: there, and paste it.
+      - button "Done"
+  - region "Your keys":
+    - heading "Your keys" [level=2]
+    - paragraph: Laptop
+    - text: Made DAY · expires DAY
+    - button "Revoke Laptop…": Revoke…
+    - paragraph: Build server
+    - text: Made DAY · never expires
+    - button "Revoke Build server…": Revoke…
+    - paragraph: first key
+    - text: Made DAY · never expires
+    - button "Revoke first key…": Revoke…
+    - paragraph: Old laptop
+    - text: Made DAY · revoked
