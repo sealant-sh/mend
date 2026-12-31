@@ -4,7 +4,10 @@ namespace node
 /// send (`telemetry.Vocabulary`). `words_tests.blood` reads the sources and fails on one missing.
 pub fn words() -> Vec<str> {
     [
+        "ended",
         "failed",
+        "first",
+        "lost",
         "node",
         "node.drive",
         "node.drive.lose_run",

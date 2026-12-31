@@ -103,7 +103,10 @@ priv fn scripted(gives: Vec<Gave>, may_start: bool) -> (u64, u64, str) {
 
 test "a proxy down for the first give and up for the next is started again and given the login; one that refuses, or stays down, fails in the give's own words" {
     let down = Gave.Down { why: "the proxy does not answer on /run/e" }
-    // Down at the first give, up once started again: taken, by the second give.
+    // Down at the first give, up once started again: taken, by the second give. This is also the
+    // node's give every 15 s while a turn's agent runs (`pump_run`) and a refreshed login's
+    // (`place_login`), with the proxy just killed and not yet started again by `tend`: one give
+    // that fails there stops the agent, and the next prompt starts another.
     assert scripted([down.clone(), Gave.Taken], true) == (2, 1, "")
     // A live proxy that refuses is not started again.
     assert scripted([Gave.Refused { why: "the proxy refused its policy: HTTP 400" }], true) == (1, 0, "the proxy refused its policy: HTTP 400")

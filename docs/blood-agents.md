@@ -237,7 +237,11 @@ each login version (`Runtime.broker`, a policy revision above the first) and aga
 proxy that started again has them back. A proxy that does not answer when it is given them is
 started again and given them again, up to three gives (`egress.node.broker_ensured`, whose rule is
 `after_give`): before, a proxy killed a moment before a turn's prompt failed the turn ("Codex did
-not start"), though nothing had reached the agent. Giving a proxy secrets sends nothing to the
+not start"), though nothing had reached the agent, and one killed a moment before the give every
+15 s, or a refreshed login's, stopped the running agent, so the next prompt started another (it
+resumes the conversation: a slower turn, or an interrupted one if it ran). Each start of an agent
+process says why at Info (`reason`: `first`, `lost` with the words of what stopped the last one, or
+`ended`). Giving a proxy secrets sends nothing to the
 agent, so a prompt is never given twice. Whether it was down is the give's own outcome, never a
 later look: no HTTP answer is down, a status is a refusal (not tried again), and a missing CA fails
 at once. A proxy is started again only for a workspace that runs, by `tend`'s own check; any other

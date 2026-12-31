@@ -578,7 +578,7 @@ priv fn stop_strays<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, st
 /// owner's login is in place first: an agent reads it when it starts. An earlier process whose
 /// stop did not go through is stopped first, and while one still runs nothing starts: two agents
 /// would take one conversation.
-priv fn start_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { runtime.Runtime, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke, Lost } {
+priv fn start_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke, Lost } {
     let left = stop_strays(mut c, s.st.strays)
     // A stray stopped now is ended too, and its record goes with the others' once it has exited.
     for n in s.st.strays { if !left.contains(n) { s.st.ended.push(n.clone()) } }
@@ -621,6 +621,23 @@ priv fn start_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { r
     c.start(start) catch { e => fail Lost { why: "starting ${agent_name(which)}: ${show_error(e)}" } }
     s.st.started = true
     save(s)?
+    say_started(s, which)
+    s.lost = ""
+}
+
+/// Records why a new agent process started: the session's first, one this slot stopped (and
+/// why), or one that ended before (an idle stop, a final save, or a node that started again).
+priv fn say_started(s: Slot, which: str) needs { std.Log } {
+    let who = agent_name(which)
+    let sid = s.st.session
+    let n = s.st.run_no.to_i64()
+    if s.st.run_no == 1 {
+        std.Log.log(.Info, "node.drive", "session $sid: $who process ${s.st.run} started, the session's first", [.Str(telemetry.SESSION_ID, sid), .Int(telemetry.ATTEMPT, n), .Str(telemetry.REASON, "first")])
+    } else if !s.lost.is_empty() {
+        std.Log.log(.Info, "node.drive", "session $sid: $who process ${s.st.run} started, resuming the conversation, because the last one was stopped: ${s.lost}", [.Str(telemetry.SESSION_ID, sid), .Int(telemetry.ATTEMPT, n), .Str(telemetry.REASON, "lost")])
+    } else {
+        std.Log.log(.Info, "node.drive", "session $sid: $who process ${s.st.run} started, resuming the conversation; the last one had ended (idle, saved, or the node started again)", [.Str(telemetry.SESSION_ID, sid), .Int(telemetry.ATTEMPT, n), .Str(telemetry.REASON, "ended")])
+    }
 }
 
 /// Attaches to the process and feeds the adapter everything it already said, with the inputs at
@@ -786,6 +803,7 @@ priv fn lose_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sy
     s.st.started = false
     s.st.writing = false
     s.st.doomed = false
+    s.lost = why.clone()
     save(s)?
 }
 
