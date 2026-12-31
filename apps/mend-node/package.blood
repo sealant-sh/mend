@@ -6,6 +6,7 @@ Package {
     caps: [.Env, .Stdio, .Fs, .Net, .Process, .Clock, .Random, .Scheduler]
     deps: [
         Dep { name: "telemetry", caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "telemetry.export", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "guestproto", caps: [] }
         Dep { name: "guesthost", caps: [] }

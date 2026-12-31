@@ -693,7 +693,7 @@ pub fn read_token(path: str) -> std.Redacted<str> needs { std.sys.Fs, linux.Sys 
 priv const LOCK_WAIT_MS: u64 = 5_000
 priv const LOCK_TRY_MS: u64 = 100
 
-pub fn cmd_serve(given: Serve, server: str, token_file: str) -> u8 needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks, linux.Sys } fails { Broke } {
+pub fn cmd_serve(given: Serve, server: str, token_file: str, q: telemetry.export.Queue, level: std.log.Level) -> u8 needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks, linux.Sys } fails { Broke } {
     let server_ca = std.sys.Env.var("MEND_NODE_SERVER_CA_FILE") ?? ""
     let srv = parse_server(server, server_ca)?
     srv.hosts_file = std.sys.Env.var("MEND_NODE_TEST_HOSTS_FILE") ?? ""
@@ -746,26 +746,12 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str) -> u8 needs { std.L
     scope {
         let lanes: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..lane_count {
-            let t = fork { run_lane(cfg.reach, cfg.ctx.root, i, lane_inboxes[i], lane_up) }
+            let t = fork { exported_lane(q, level, cfg.reach, cfg.ctx.root, i, lane_inboxes[i], lane_up) }
             lanes.push_linear(move t)
         }
-        let manager = fork { run_ship_manager(cfg.reach, cfg.ctx.root, lane_inboxes, lane_up, ship_stop) }
-        let remover = fork { run_remover(cfg.reach, cfg.ctx.root, up, forgot, remover_stop) }
-        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 0..slots {
-            let t = fork { run_slot(cfg, i, inboxes[i], up) }
-            tasks.push_linear(move t)
-        }
-        let every = cfg.ctx.tend_ms
-        let tender = fork { tend_loop(stop, every) }
-        run_link(cfg, srv, token_file, inboxes, up, forgot)
-        for i in 0..slots { std.sync.Channel.close(inboxes[i]) }
-        std.sync.Channel.close(stop)
-        std.sync.Channel.close(ship_stop)
-        std.sync.Channel.close(remover_stop)
-        for i in 0..lane_count { std.sync.Channel.close(lane_inboxes[i]) }
-        tasks.drain_with { move t => std.tasks.Task.join_ok(move t) }
-        std.tasks.Task.join_ok(move tender)
+        let manager = fork { exported_ship_manager(q, level, cfg.reach, cfg.ctx.root, lane_inboxes, lane_up, ship_stop) }
+        let remover = fork { exported_remover(q, level, cfg.reach, cfg.ctx.root, up, forgot, remover_stop) }
+        serve_slots(q, level, cfg, srv, token_file, slots, lane_count, inboxes, up, forgot, stop, ship_stop, remover_stop, lane_inboxes)
         std.tasks.Task.join_ok(move manager)
         std.tasks.Task.join_ok(move remover)
         lanes.drain_with { move t => std.tasks.Task.join_ok(move t) }
@@ -784,4 +770,56 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str) -> u8 needs { std.L
 
 pub fn addr_text(addr: u32) -> str {
     "${(addr >> 24) & 255}.${(addr >> 16) & 255}.${(addr >> 8) & 255}.${addr & 255}"
+}
+
+/// The slots, the tender and the channel to the server, until the server's channel ends; then
+/// every channel closes in order and the slots and the tender are joined. A function of its own:
+/// with the export layer in each task, Blood 0.0.28's lowering refuses `cmd_serve` ("BIR
+/// ownership rule UseUninit: reading from an uninitialized or already-moved slot") at the fork
+/// after its second loop of forks, in one scope or two. Undo once the compiler takes it.
+priv fn serve_slots(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve, srv: Server, token_file: str, slots: u64, lane_count: u64, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>, ship_stop: std.sync.Channel<u8>, remover_stop: std.sync.Channel<u8>, lane_inboxes: Vec<std.sync.Channel<LaneMsg>>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, linux.Sys } {
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..slots {
+            let t = fork { exported_slot(q, level, cfg, i, inboxes[i], up) }
+            tasks.push_linear(move t)
+        }
+        let every = cfg.ctx.tend_ms
+        let tender = fork { exported_tend(q, level, stop, every) }
+        provide { telemetry.export.Export(q, level) } { run_link(cfg, srv, token_file, inboxes, up, forgot) }
+        for i in 0..slots { std.sync.Channel.close(inboxes[i]) }
+        std.sync.Channel.close(stop)
+        std.sync.Channel.close(ship_stop)
+        std.sync.Channel.close(remover_stop)
+        for i in 0..lane_count { std.sync.Channel.close(lane_inboxes[i]) }
+        tasks.drain_with { move t => std.tasks.Task.join_ok(move t) }
+        std.tasks.Task.join_ok(move tender)
+    }
+}
+
+// Each task of `cmd_serve` provides `telemetry.export.Export` around what it runs, over the one
+// queue `main` made, rather than `main` providing it once around everything: with it provided
+// there, Blood 0.0.28's lowering refuses `cmd_serve` ("BIR ownership rule UseUninit: reading from
+// an uninitialized or already-moved slot", at its forks) though `blood check` accepts it, while
+// the same layer builds around the server's forks. Each task has its own span tracker, so a span
+// that crosses tasks passes its context. Undo once the compiler takes the layer around `cmd_serve`.
+
+priv fn exported_lane(q: telemetry.export.Queue, level: std.log.Level, reach: Reach, root: str, lane: u64, inbox: std.sync.Channel<LaneMsg>, up: std.sync.Channel<LaneUp>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    provide { telemetry.export.Export(q, level) } { run_lane(reach, root, lane, inbox, up) }
+}
+
+priv fn exported_ship_manager(q: telemetry.export.Queue, level: std.log.Level, reach: Reach, root: str, lanes: Vec<std.sync.Channel<LaneMsg>>, up: std.sync.Channel<LaneUp>, stop: std.sync.Channel<u8>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    provide { telemetry.export.Export(q, level) } { run_ship_manager(reach, root, lanes, up, stop) }
+}
+
+priv fn exported_remover(q: telemetry.export.Queue, level: std.log.Level, reach: Reach, root: str, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    provide { telemetry.export.Export(q, level) } { run_remover(reach, root, up, forgot, stop) }
+}
+
+priv fn exported_slot(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    provide { telemetry.export.Export(q, level) } { run_slot(cfg, slot, inbox, up) }
+}
+
+priv fn exported_tend(q: telemetry.export.Queue, level: std.log.Level, stop: std.sync.Channel<u8>, every: u64) needs { std.Log, runtime.Runtime, std.sys.Clock } {
+    provide { telemetry.export.Export(q, level) } { tend_loop(stop, every) }
 }

@@ -114,6 +114,8 @@ priv fn present(root: str, ws: str) -> bool needs { runtime.Runtime, std.sys.Fs 
 
 /// Acts on one removal the server issued.
 priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let sp = std.Log.span_at(.Info, "node.remove", .None, "removal")
+    defer sp.end()
     let ws = a.workspace.clone()
     if !nodeproto.is_uuid(a.session) || ws != workspace_of(a.session) || a.inc == 0 { return }
     let .Some(l) = load_ledger(root, ws) else {

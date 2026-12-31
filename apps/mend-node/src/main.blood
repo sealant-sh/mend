@@ -162,7 +162,7 @@ priv fn setup(name: str, rest: Vec<str>) -> Setup needs { std.sys.Env, std.sys.P
     Setup { ctx, rest: rest.clone(), docker: d, vm }
 }
 
-priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { std.Log, runtime.Runtime, ossl.Sys, linux.Sys, std.tasks.Tasks, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+priv fn on_runtime(ctx: Ctx, command: str, rest: [str], q: telemetry.export.Queue, level: std.log.Level) -> u8 needs { std.Log, runtime.Runtime, ossl.Sys, linux.Sys, std.tasks.Tasks, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
     {
         match command {
             "run" => {
@@ -190,7 +190,7 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { std.Log, r
                 let hold = std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_HOLD_TURN_WRITE_MS") ?? "0") ?? 0
                 let idle = std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_IDLE_MS") ?? "") ?? IDLE_MS
                 let cfg = Serve { ctx: ctx.clone(), image, user: flag(p, "--user", "agent"), codex: app_server(), claude: claude_program(), replay: p.switches.contains("--replay-agents"), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max, access: access_flags(p)? }
-                cmd_serve(cfg, server, token)?
+                cmd_serve(cfg, server, token, q, level)?
             },
             "diff" => if rest.len() == 1 { cmd_diff(ctx, rest[0])? } else { usage() },
             "ls" => if rest.is_empty() { cmd_ls(ctx)? } else { usage() },
@@ -257,22 +257,42 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Proc
     let rest: Vec<str> = []
     for i in 1..all.len() { rest.push(all[i].clone()) }
     let t = telemetry.Setup.from_env("mend-node", VERSION)
-    // The node writes its records to standard error only, for now: with `telemetry.export.Export`
-    // in this chain, Blood 0.0.28's lowering refuses `cmd_serve` (a use of a moved slot at its
-    // forks) though `check` accepts it, and the same layer builds in the server. Its words are
-    // ready (`words.blood`) for when it can.
+    // Only `serve` exports: the other commands are run by a person, who reads them. The export
+    // layer itself is provided by each of serve's tasks (`exported_*` in serve.blood says why).
+    let c: telemetry.export.Config = if command == "serve" {
+        match try telemetry.export.Config.from_env("mend-node", VERSION) {
+            .Ok(c) => c,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("mend-node: ${e.why}")
+                return 2
+            },
+        }
+    } else {
+        telemetry.export.Config { service: "mend-node", version: VERSION }
+    }
+    c.codes = words()
+    let q = telemetry.export.Queue.of(c)
     // A layer that calls C is provided here, in `main`, and nowhere else. Standard output and
     // error wait for room when a parent left them non-blocking (`stdwrite.Waiting`).
     let code = provide { std.tasks.PoolTasks, linux.Sys, ossl.Sys, stdwrite.Sys, stdwrite.Waiting } {
         provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()) } {
-            node_main(name, command, rest)
+            // The worker sends what the queue holds; it never logs, so nothing it does comes back.
+            scope {
+                let worker = fork { telemetry.export.run(q, c) }
+                defer {
+                    q.shutdown()
+                    let _ = std.tasks.Task.join(move worker)
+                }
+                node_main(name, command, rest, q, c.min_level)
+            }
         }
     }
+    q.close()
     code
 }
 
 /// Runs `command`: `serve`, or one a person runs.
-priv fn node_main(name: str, command: str, rest: Vec<str>) -> u8 needs { std.Log, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, linux.Sys, ossl.Sys, stdwrite.Sys } {
+priv fn node_main(name: str, command: str, rest: Vec<str>, q: telemetry.export.Queue, level: std.log.Level) -> u8 needs { std.Log, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, linux.Sys, ossl.Sys, stdwrite.Sys } {
     {
         // A machine's own commands: no runtime is needed.
         if command == "pair" || command == "rotate-token" || command == "install" || command == "uninstall" {
@@ -291,9 +311,9 @@ priv fn node_main(name: str, command: str, rest: Vec<str>) -> u8 needs { std.Log
             return 1
         }
         let ran = match su.vm {
-            .Some((.CloudHypervisor(m), v)) => provide { vmm.ch.Vmm.CloudHypervisor(m), runtime.vm.Runtime.Vm(v) } { try on_runtime(su.ctx, command, su.rest) },
-            .Some((.Marrow(m), v)) => provide { vmm.marrow.Vmm.Marrow(m), runtime.vm.Runtime.Vm(v) } { try on_runtime(su.ctx, command, su.rest) },
-            .None => provide { runtime.docker.Runtime.Docker(su.docker) } { try on_runtime(su.ctx, command, su.rest) },
+            .Some((.CloudHypervisor(m), v)) => provide { vmm.ch.Vmm.CloudHypervisor(m), runtime.vm.Runtime.Vm(v) } { try on_runtime(su.ctx, command, su.rest, q, level) },
+            .Some((.Marrow(m), v)) => provide { vmm.marrow.Vmm.Marrow(m), runtime.vm.Runtime.Vm(v) } { try on_runtime(su.ctx, command, su.rest, q, level) },
+            .None => provide { runtime.docker.Runtime.Docker(su.docker) } { try on_runtime(su.ctx, command, su.rest, q, level) },
         }
         match ran {
             .Ok(code) => code,

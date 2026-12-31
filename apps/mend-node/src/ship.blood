@@ -319,6 +319,8 @@ priv fn tell(mut c: guesthost.Conn<runtime.Channel>, chain: str, id: capture.for
 /// Ships capture `id` of `chain`, which the guest said is next: its objects the store lacks, then
 /// its register.
 pub fn ship_one(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, lease: LeaseFile, chain: str, id: capture.format.Key, n: u64, parent: Vec<u8>) -> Shipped needs { std.Log, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let sp = std.Log.span_at(.Debug, "node.ship", .None, "ship", [.Uint(telemetry.COUNT, n)])
+    defer sp.end()
     let damaged_manifest: guestproto.ShipAnswer = .Damaged { space: .Manifests, key: id.b.to_vec() }
     let t0 = std.sys.Clock.now()
     let timing = Timing {}

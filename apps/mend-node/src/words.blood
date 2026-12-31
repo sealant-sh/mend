@@ -2,7 +2,7 @@ namespace node
 
 /// The node's own words: every target, span name, error kind and place, and coded field it may
 /// send (`telemetry.Vocabulary`). `words_tests.blood` reads the sources and fails on one missing.
-priv fn words() -> Vec<str> {
+pub fn words() -> Vec<str> {
     [
         "failed",
         "node",
@@ -22,5 +22,8 @@ priv fn words() -> Vec<str> {
         "node.slot.run_slot",
         "node.slot.thaw_if_frozen",
         "node.take_up",
+        "removal",
+        "restore",
+        "ship",
     ]
 }
