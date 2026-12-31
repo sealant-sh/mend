@@ -676,6 +676,10 @@ pub fn read_token(path: str) -> std.Redacted<str> needs { std.sys.Fs, linux.Sys 
     token
 }
 
+/// How long a node waits for its state's lock before it says another one runs, and between tries.
+priv const LOCK_WAIT_MS: u64 = 5_000
+priv const LOCK_TRY_MS: u64 = 100
+
 pub fn cmd_serve(given: Serve, server: str, token_file: str) -> u8 needs { runtime.Runtime, ossl.Sys, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, linux.Sys } fails { Broke } {
     let server_ca = std.sys.Env.var("MEND_NODE_SERVER_CA_FILE") ?? ""
     let srv = parse_server(server, server_ca)?
@@ -698,8 +702,16 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str) -> u8 needs { runti
     if !ca_problem.is_empty() { fail broke(ca_problem) }
     std.sys.Fs.make_dir_all(std.path.join(cfg.ctx.root, "sessions")) catch { e => fail io("make", e) }
     let lock_fd = std.sys.Fs.open(std.path.join(cfg.ctx.root, "serve.lock"), std.sys.OpenHow.ReadWriteCreate) catch { e => fail io("open", e) }
-    let locked = try std.sys.Fs.lock(lock_fd, std.os.FlockMode.ExclusiveNonBlocking)
-    if locked is .Err(_) {
+    // One that was just killed can hold the lock for a moment more, until its last thread is gone:
+    // `mend server start` stops a node an earlier keeper left, and starts this one at once.
+    let free = false
+    let tries: u64 = 0
+    while !free && tries < LOCK_WAIT_MS / LOCK_TRY_MS {
+        if tries > 0 { sleep_ms(LOCK_TRY_MS) }
+        free = (try std.sys.Fs.lock(lock_fd, std.os.FlockMode.ExclusiveNonBlocking)).is_ok()
+        tries += 1
+    }
+    if !free {
         std.sys.Fs.close_quiet(move lock_fd)
         fail broke("another mend-node serve runs on ${cfg.ctx.root}")
     }
