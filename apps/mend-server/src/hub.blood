@@ -115,7 +115,8 @@ pub struct Tallies {
 /// How browsers reach this server: the origins a cookie-bearing request may come from (the first is
 /// the one links are made with), whether it is https, and the secret device cookies are signed
 /// with.
-@derive(Eq, Show)
+// Not `Show`: it holds the device secret.
+@derive(Eq)
 pub struct Web {
     pub origins: Vec<str> = []
     pub secure: bool = false

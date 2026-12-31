@@ -77,3 +77,11 @@ test "a bucket's settings are checked at start, naming the one to change" {
     assert (S3 { endpoint: "http://10.0.0.5:9000", ..ok.clone() }).problem() == ""
     assert (S3 { endpoint: "http://minio.internal:9000", style: .Virtual, ..ok.clone() }).problem() == ""
 }
+
+test "a URL is named by its place alone, never what it grants" {
+    assert url_place("https://store.example:9000/bucket/packs/ab?X-Amz-Credential=AKIA&X-Amz-Signature=deadbeef") == "https://store.example:9000"
+    assert url_place("/store/v1.secret-token.mac") == "/store/…"
+    assert url_place("https://user:pass@store.example/x") == "https://…"
+    assert url_place("not a url") == "a URL that is not one"
+    assert url_place("/") == "/…"
+}

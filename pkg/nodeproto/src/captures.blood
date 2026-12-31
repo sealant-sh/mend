@@ -55,8 +55,8 @@ pub struct PlanAsk {
 pub struct Put {
     pub space: str
     pub key: str
-    /// A presigned URL, or a path on this server (`/store/...`).
-    pub url: str
+    /// A presigned URL, or a path on this server (`/store/...`): what it grants is never shown.
+    @std.Show(show: hidden) pub url: str
 }
 
 @derive(std.Json, Eq, Show)
@@ -119,10 +119,10 @@ pub struct Fetch {
     /// `packs` or `manifests`, and its content key in hex.
     pub space: str
     pub key: str
-    /// A presigned GET, or a path on this server (`/store/...`).
-    pub url: str
+    /// A presigned GET, or a path on this server (`/store/...`): never shown.
+    @std.Show(show: hidden) pub url: str
     /// The object's own data key, in hex: it opens this object and no other.
-    pub data_key: str
+    @std.Show(show: hidden) pub data_key: str
     /// Its plain size, as its seal says.
     pub size: u64
 }

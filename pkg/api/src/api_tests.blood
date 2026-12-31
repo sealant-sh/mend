@@ -89,3 +89,12 @@ test "an agent key's endpoint keeps its port: the one it names, else the scheme'
     let (problem, _) = endpoint_problem("https://llm.example.com:99999/v1")
     assert problem.contains("port")
 }
+
+test "a repository URL that holds a login is refused, and one that names only a user is not" {
+    for bad in ["https://ghp_planted0001@github.com/acme/app.git", "https://user:pw@github.com/acme/app.git", "HTTP://x@host/r", "ssh://git:pw@host/r.git"] {
+        assert ProjectDraft { name: "web", repositories: [bad.clone()] }.problem().contains("holds a login")
+    }
+    for ok in ["https://github.com/acme/app.git", "git@github.com:acme/app.git", "ssh://git@host/r.git", "/srv/repos/app", "https://github.com/acme/app.git?x=a@b"] {
+        assert ProjectDraft { name: "web", repositories: [ok.clone()] }.problem() == ""
+    }
+}

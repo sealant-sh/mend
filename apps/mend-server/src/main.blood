@@ -85,6 +85,9 @@ pub struct Options {
     /// Held so that `Show` and every record print `<redacted>` for it: it holds the password.
     pub database_url: std.Redacted<str> = std.Redacted.new("")
     pub database_url_file: str = ""
+    /// Whether the URL came from `--database-url`, on the command line, where any process on this
+    /// machine reads it.
+    pub database_url_on_argv: bool = false
     /// Whether a trace is kept: `MEND_TRACE_SAMPLE`, read with the export's configuration.
     pub sampler: telemetry.export.Sampler = telemetry.export.Sampler.all()
     /// For `create-person` and `create-node`: the file the key or token is read from.
@@ -210,6 +213,7 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             o.metrics_port = p.to_i64()
         } else if flag == "--database-url" && o.database_url_file.is_empty() {
             o.database_url = std.Redacted.new(value.to_owned())
+            o.database_url_on_argv = true
         } else if flag == "--database-url-file" && o.database_url.expose().is_empty() {
             o.database_url_file = value.to_owned()
         } else if flag == "--store" && o.command is .Serve {
@@ -286,6 +290,11 @@ pub fn main() -> u8 {
             },
         }
         if !o.database_url_file.is_empty() {
+            let private = private_file_problem(o.database_url_file, "the database URL file")
+            if !private.is_empty() {
+                std.sys.Stdio.eprintln("mend-server: $private")
+                return 1
+            }
             let .Some(url) = read_first_line(o.database_url_file) else {
                 std.sys.Stdio.eprintln("mend-server: cannot read the database URL from ${o.database_url_file}")
                 return 1
@@ -329,6 +338,9 @@ pub fn main() -> u8 {
 
 /// Runs the command `o` names.
 priv fn command(o: Options, q: telemetry.export.Queue) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
+    if o.database_url_on_argv && api.holds_login(o.database_url.expose()) {
+        std.Log.log(.Warn, "server", "the database URL on the command line holds its password, which any process on this machine can read there: give --database-url-file FILE (0600) or $DATABASE_ENV instead")
+    }
     {
         match o.command {
             .Version => {
