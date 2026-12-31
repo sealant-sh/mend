@@ -210,8 +210,14 @@ and one that moved comes from its saves, never from the path.
 - **What came in before comes in the same way:**
   - a file in Git LFS stays its pointer;
   - a submodule is its link and its `.gitmodules` entry, with nothing of it cloned;
-  - a shallow repository on the machine fails as before, with git's words. Its bundle names
-    commits it does not hold.
+  - a shallow repository on the machine still cannot be cloned: its bundle names commits it does
+    not hold. Before, each session failed with git's "remote did not send all necessary
+    objects". Now the node asks git first (`rev-parse --is-shallow-repository`) and says: "This
+    repository has only part of its history (a shallow clone). Run git fetch --unshallow in it,
+    then try again." A pack sent straight into `index-pack` with its `shallow` file beside it
+    could carry a shallow history whole, if that way is built (below).
+- **The threshold stays with the host's git.** It is given with `-c` on the bundle's command
+  alone, so the workspace's repository has none, and the clone repacks nothing.
 
 The node says each bundle's size and its time (`start.clone.bundle`), and git's clone of it
 (`start.clone.git`). `clone_measure_tests.blood` (tag `measure`) measures both shapes by hand:

@@ -21,7 +21,7 @@ mend.server.a pull request on GitHub from a landing: made once with the commit's
 mend.server.a pull request's step the server's store cannot keep waits, saying so, and is not asked again at every tick
 mend.server.a put to the disk store is refused on its head, before its body, unless its token, its length and its framing are right
 mend.server.a reply survives the database refusing the first write of each kind
-mend.server.a repository on the node's machine comes in whole, with what came in before, the node holding a piece of it at a time
+mend.server.a repository on the node's machine comes in whole, with what came in before, the node holding a piece of it at a time, and a shallow one is refused in words
 mend.server.a request sent again under its operation id is answered as the first and does nothing twice, and access comes first
 mend.server.a second server on the same database refuses to start while the first holds the lease
 mend.server.a server started while a dead one's lease is still being freed waits for it

@@ -18,7 +18,7 @@ priv fn bsh_ok(script: str) -> bool needs { std.sys.Process } {
 
 @tag("git")
 @timeout(ms: 300_000)
-test "a bundle has every branch and tag, and a big text file's loose versions keep their deltas" {
+test "a bundle has every branch and tag, a big text file's loose versions keep their deltas, the workspace keeps no threshold, and a shallow clone is told apart" {
     provide { std.sys.Host } {
         let d = bsh("mktemp -d \"$${TMPDIR:-/tmp}/mend-bundle.XXXXXX\"")?
         defer { let _ = bsh_ok("rm -rf '$d'") }
@@ -35,6 +35,12 @@ test "a bundle has every branch and tag, and a big text file's loose versions ke
         let tags_ws = bsh("git -C '$d/ws' for-each-ref --format='%(objectname) %(refname)' refs/tags")?
         let fsck = bsh("git -C '$d/ws' fsck --strict --no-dangling 2>&1; echo \"fsck exit $$?\"")?
         let link = bsh("readlink '$d/ws/link'")?
+        // The threshold is the host's command's alone: the workspace's repository never has it.
+        let threshold = bsh("git -C '$d/ws' config --get core.bigFileThreshold || echo none")?
+        // A clone of depth 1 is said to be shallow, and the repository itself is not.
+        let _ = bsh("git clone -q --depth 1 'file://$d/src' '$d/shallow'")?
+        let shallow = is_shallow("$d/shallow")
+        let whole = is_shallow("$d/src")
         // What the workspace keeps: the 9 MiB that will not compress, and the lockfile's 40
         // versions as deltas of each other, about 1 MiB. Without them it is more than 30 MiB.
         let kept = std.num.parse_u64(bsh("du -sk '$d/ws/.git/objects' | cut -f1")?) ?? 0
@@ -44,6 +50,8 @@ test "a bundle has every branch and tag, and a big text file's loose versions ke
         assert tags.lines().len() == 2 && tags == tags_ws
         assert fsck.ends_with("fsck exit 0")
         assert link == "lock.json"
+        assert threshold == "none"
+        assert shallow && !whole
         assert kept > 9 * 1024 && kept < 12 * 1024
     }
 }

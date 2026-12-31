@@ -40,9 +40,9 @@ priv fn in_ws(r: Rig, sid: str, script: str) -> str needs { std.sys.Env, std.sys
 
 @tag("db")
 @timeout(ms: 900_000)
-test "a repository on the node's machine comes in whole, with what came in before, the node holding a piece of it at a time" {
+test "a repository on the node's machine comes in whole, with what came in before, the node holding a piece of it at a time, and a shallow one is refused in words" {
     provide { linux.Sys, std.sys.Host } {
-        let name = "a repository on the node's machine comes in whole, with what came in before, the node holding a piece of it at a time"
+        let name = "a repository on the node's machine comes in whole, with what came in before, the node holding a piece of it at a time, and a shallow one is refused in words"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()
             return
@@ -59,6 +59,8 @@ test "a repository on the node's machine comes in whole, with what came in befor
         check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
         let node = try bg_node_with(r, port, node_log, [], [])
         let ran = try {
+            // Read once the node is serving: before that the pid may still be its starting shell.
+            check(mut failures, wait_said(node_log, "this machine is", 1, 60_000), "the node is connected to its server")
             let before = match node { .Ok(b) => peak_kib(b.pid), .Err(_) => 0 }
             let sid = session_on(port, r.key, repo, mut failures)?
             let turn = prompt(port, r.key, sid, "start", mut failures)?
@@ -76,9 +78,23 @@ test "a repository on the node's machine comes in whole, with what came in befor
             check(mut failures, in_ws(r, sid, "git -C /workspace/repo fsck --no-dangling >/dev/null 2>&1 && echo whole") == "whole", "git fsck finds the workspace's repository whole")
             check(mut failures, in_ws(r, sid, "readlink /workspace/repo/link") == "a.txt", "the link is a link")
             check(mut failures, in_ws(r, sid, "head -n 1 /workspace/repo/big.lfs") == "version https://git-lfs.github.com/spec/v1", "the file in Git LFS is its pointer, as before")
-            let gitlink = in_ws(r, sid, "git -C /workspace/repo ls-tree HEAD sub | cut -c1-14; ls -A /workspace/repo/sub | wc -l; test -f /workspace/repo/.gitmodules && echo listed")
+            let gitlink = in_ws(r, sid, "git -C /workspace/repo ls-tree HEAD sub | cut -c1-13; ls -A /workspace/repo/sub | wc -l; test -f /workspace/repo/.gitmodules && echo listed")
             check(mut failures, gitlink == "160000 commit\n0\nlisted", "the submodule is its link and its entry, and nothing of it is cloned, as before: $gitlink")
+            check(mut failures, in_ws(r, sid, "git -C /workspace/repo config --get core.bigFileThreshold || echo none") == "none", "the bundle's threshold stays with the host's git: the workspace's repository has none")
             check(mut failures, in_ws(r, sid, "ls /tmp | grep -c '^mend-code-' || true") == "0", "the bundle is gone once it is cloned")
+            // A shallow clone on the machine: its session says what to do, not git's words.
+            let small = rig_path(r, "small")
+            std.sys.Fs.make_dir_all(small)?
+            make_repo(small, "normal", 4)?
+            let shallow = rig_path(r, "shallow")
+            check(mut failures, sh_out("cd '$small' && printf 'two\\n' > b.txt && git add -A && git -c user.email=t@example.com -c user.name=t commit -qm two && git clone -q --depth 1 'file://$small' '$shallow' && git -C '$shallow' rev-parse --is-shallow-repository") == "true", "a shallow clone of a repository is made")
+            let ssid = session_on(port, r.key, shallow, mut failures)?
+            let sturn = prompt(port, r.key, ssid, "start", mut failures)?
+            let sseen = read_until_settled(port, r.key, ssid, sturn, 300_000)?
+            let (stext, soutcome) = turn_text(sseen.view_of(), sturn)
+            let sall = std.text.join(sseen.map { e => e.data.clone() }, "\n")
+            check(mut failures, soutcome != "completed" && sall.contains("This repository has only part of its history (a shallow clone). Run git fetch --unshallow in it, then try again."), "a shallow repository's turn says to fetch its whole history: $soutcome $stext")
+            check(mut failures, !sall.contains("did not send all necessary objects"), "and not git's words for it")
             check(mut failures, wait_said(node_log, "came in in", 1, 10_000), "the node says the bundle came in, and its size")
             // The bundle is 300 MiB; the node holds a piece of 512 KiB of it, and what reading git's
             // output and writing to the guest hold, at a time.
@@ -135,7 +151,7 @@ test "a bundle git cuts short is never cloned: the turn fails with git's words, 
             check(mut failures, in_ws(r, sid, "ls /tmp | grep -c '^mend-code-' || true") == "0", "what came in of the bundle is removed")
             check(mut failures, in_ws(r, sid, "test -e /workspace/repo/.git && echo cloned || echo none") == "none", "nothing was cloned from it")
             // The object put back, the session's next turn brings the code in again, whole.
-            check(mut failures, sh_out("cp '$kept' '$object' && echo back") == "back", "the object is put back")
+            check(mut failures, sh_out("cd '$repo' && cp '$kept' '$object' && echo back") == "back", "the object is put back")
             let again = prompt(port, r.key, sid, "again", mut failures)?
             let seen2 = read_until_settled(port, r.key, sid, again, 300_000)?
             let (text2, outcome2) = turn_text(seen2.view_of(), again)
