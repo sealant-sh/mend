@@ -74,3 +74,32 @@ pub fn session_owner_of(id: str) -> Option<(str, str)> needs { sql.Db } fails { 
 
 @derive(sql.Row)
 priv struct PairRow { a: str, b: str }
+
+/// What `GetSession` shows of a session: the session, its turns oldest first, and the requests of
+/// its agent that wait for an answer or for the answer to reach it.
+@derive(Eq, Show)
+pub struct SessionSnapshot {
+    pub session: SessionRow
+    pub turns: Vec<TurnRow>
+    pub requests: Vec<RequestRow>
+}
+
+/// Session `id` for `g` (an action on it), with its turns and live requests, read in one
+/// snapshot: every turn and request shown was there at the session's `last_seq`, and nothing
+/// shown is newer than it, so a client that follows the events after `last_seq` misses nothing
+/// and sees nothing twice. Read apart, a turn queued between the reads was shown with events after
+/// the cursor, and a request of a turn the list did not have.
+pub fn session_snapshot(g: access.Grant, id: str) -> Option<SessionSnapshot> needs { sql.Db } fails { sql.Error } {
+    if g.subject() != id || g.action().kind() != access.Kind.Session { return .None }
+    sql.tx({ mut tx =>
+        // The first statement: one snapshot for every read after it.
+        let _ = tx.exec(sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")?
+        let select = session_select()
+        let .Some(session) = tx.query_opt<SessionRow>(sql"${sql.frag(select)} WHERE s.id = $id::uuid AND s.deleted_at IS NULL")? else { return .None }
+        let turns_q = turn_select()
+        let turns = tx.query_as<TurnRow>(sql"${sql.frag(turns_q)} WHERE t.session_id = $id::uuid ORDER BY t.ordinal")?
+        let requests_q = request_select()
+        let requests = tx.query_as<RequestRow>(sql"${sql.frag(requests_q)} WHERE r.session_id = $id::uuid AND r.state IN ('open', 'answered') ORDER BY r.opened_at, r.id")?
+        .Some(SessionSnapshot { session, turns, requests })
+    })?
+}
