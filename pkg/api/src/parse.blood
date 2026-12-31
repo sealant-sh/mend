@@ -74,8 +74,47 @@ pub fn ProjectDraft.problem(d: ProjectDraft) -> str {
         if url.trim().is_empty() { return "a repository URL is empty" }
         if url.len() > MAX_URL_BYTES { return "a repository URL is longer than $MAX_URL_BYTES bytes" }
         if holds_login(url) { return "a repository URL holds a login (a token or password before its @): give it without one, and connect a Git login for its host instead" }
+        let ssh = ssh_problem(url.trim())
+        if !ssh.is_empty() { return ssh }
     }
     ""
+}
+
+/// The host and path of an SSH address of a repository, or `None` when `url` is not one:
+/// `ssh://[user@]host[:port]/path`, or git's short form `[user@]host:path` (a colon before any
+/// slash, and a user or a dotted host before it, so a local path is never read as one).
+pub fn ssh_parts(url: str) -> Option<(str, str)> {
+    let low = url.lower()
+    if low.starts_with("ssh://") || low.starts_with("git+ssh://") || low.starts_with("ssh+git://") {
+        let rest: str = url[(url.find("://") ?? 0) + 3..url.len()].clone()
+        let slash = rest.find("/") ?? rest.len()
+        let authority: str = rest[0..slash].clone()
+        let at: Option<u64> = try authority.rfind("@")
+        let hostport: str = match at { .Some(i) => authority[i + 1..authority.len()].clone(), .None => authority.clone() }
+        let colon = hostport.find(":") ?? hostport.len()
+        let host: str = hostport[0..colon].clone()
+        let path: str = rest[slash..rest.len()].clone()
+        return .Some((host, path))
+    }
+    if url.contains("://") { return .None }
+    let colon = url.find(":") ?? return .None
+    let slash = url.find("/") ?? url.len()
+    if colon == 0 || slash < colon { return .None }
+    let left: str = url[0..colon].clone()
+    let at: Option<u64> = try left.rfind("@")
+    let host: str = match at { .Some(i) => left[i + 1..left.len()].clone(), .None => left.clone() }
+    if host.is_empty() || (at.is_none() && !host.contains(".")) { return .None }
+    let tail: str = url[colon + 1..url.len()].clone()
+    let path = if tail.starts_with("/") { tail } else { "/$tail" }
+    .Some((host, path))
+}
+
+/// Why an SSH address of a repository is refused, with the address to use, or "" for one that is
+/// not: a workspace reaches its repositories over https alone, and has no SSH client.
+pub fn ssh_problem(url: str) -> str {
+    let .Some((host, path)) = ssh_parts(url) else { return "" }
+    if host.is_empty() || path.len() <= 1 { return "Mend reaches repositories over https: give the repository's https:// address" }
+    "Mend reaches repositories over https. Use https://$host$path instead."
 }
 
 /// Whether repository URL `url` carries a secret in it: an http(s) URL with any user part (a token

@@ -151,6 +151,18 @@ paid editions only: CE cannot say it.
   each step in the record, in order; and the token, in both its Basic forms, nowhere it may not
   be, the workspace included.
 
+### Repository addresses: https alone
+
+A workspace reaches its project's repositories over https, through its proxy, and has no SSH client
+(the base image holds none, and nothing but the proxy leads out). So an SSH address, git's short
+`git@github.com:o/r.git` or `ssh://…`, could never be cloned, under any policy: every session of
+such a project failed with git's own "cannot run ssh". A project is now refused one with the address
+to use, filled in: "Mend reaches repositories over https. Use https://github.com/o/r.git instead."
+(`api.ssh_problem`, in `ProjectDraft.problem`, which the API, `mend project add` and the console all
+go through). A project made before this keeps its address, and its clone says the same words at
+once (`bring_code`), never git's. A local path, and an address with `://` that is not SSH, are never
+read as one.
+
 ## 6: a project's network policy, from the server
 
 A project's network policy is held by the server and sent to each workspace's proxy as a whole

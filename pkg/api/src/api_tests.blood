@@ -94,7 +94,26 @@ test "a repository URL that holds a login is refused, and one that names only a 
     for bad in ["https://ghp_planted0001@github.com/acme/app.git", "https://user:pw@github.com/acme/app.git", "HTTP://x@host/r", "ssh://git:pw@host/r.git"] {
         assert ProjectDraft { name: "web", repositories: [bad.clone()] }.problem().contains("holds a login")
     }
-    for ok in ["https://github.com/acme/app.git", "git@github.com:acme/app.git", "ssh://git@host/r.git", "/srv/repos/app", "https://github.com/acme/app.git?x=a@b"] {
+    // SSH addresses are refused for another reason (see the test of them below).
+    for ok in ["https://github.com/acme/app.git", "/srv/repos/app", "https://github.com/acme/app.git?x=a@b"] {
         assert ProjectDraft { name: "web", repositories: [ok.clone()] }.problem() == ""
     }
+}
+
+test "an SSH address of a repository is refused with the https address to use, and a local path or an https address never is" {
+    let use = "Mend reaches repositories over https. Use https://github.com/o/r.git instead."
+    for ssh in ["git@github.com:o/r.git", "github.com:o/r.git", "ssh://git@github.com/o/r.git", "ssh://git@github.com:2222/o/r.git", "SSH://git@github.com/o/r.git", "git+ssh://git@github.com/o/r.git", "ssh://github.com/o/r.git", "git@github.com:/o/r.git"] {
+        std.test.assert_eq(ssh, ssh_problem(ssh), use)
+        std.test.assert_eq(ssh, ProjectDraft { name: "web", repositories: [ssh.clone()] }.problem(), use)
+    }
+    // GitLab's subgroups keep their whole path.
+    assert ssh_problem("git@gitlab.com:group/sub/app.git") == "Mend reaches repositories over https. Use https://gitlab.com/group/sub/app.git instead."
+    // A password in an ssh:// address never comes back in the words.
+    assert !ssh_problem("ssh://me:hunter2secret@github.com/o/r.git").contains("hunter2secret")
+    // One with nothing to name gives the rule alone.
+    assert ssh_problem("ssh://git@github.com") == "Mend reaches repositories over https: give the repository's https:// address"
+    for not_ssh in ["https://github.com/o/r.git", "http://git.example/o/r", "/home/ada/repo", "./repo", "../a:b", "repo", "C:\\work\\repo", "file:///srv/repo.git", "/srv/a:b"] {
+        std.test.assert_eq(not_ssh, ssh_problem(not_ssh), "")
+    }
+    assert ProjectDraft { name: "web", repositories: ["https://github.com/o/r.git"] }.problem() == ""
 }
