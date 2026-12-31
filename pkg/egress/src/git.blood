@@ -1,0 +1,187 @@
+namespace egress
+
+// A Git login the proxy adds for a workspace, so that the workspace clones a private repository
+// without ever holding the token. Unlike a brokered secret there is no placeholder: git sends
+// `Authorization: Basic …`, base64 that no placeholder survives, and sends none at all until a
+// server asks. So the proxy sets the header itself, and only on the requests a fetch of one of the
+// project's repositories makes over smart HTTP:
+//
+//   GET  <repository>/info/refs?service=git-upload-pack
+//   POST <repository>/git-upload-pack
+//
+// matched exactly, target and method, against the repository paths the server named. Anything
+// else to the host goes as the workspace sent it, with no login; and a push, in either of its
+// forms, is refused, since every push goes from the server (`mend land`), never the workspace.
+
+/// The most repositories one Git binding names.
+pub const MAX_GIT_REPOS: u64 = 256
+
+@derive(std.Json)
+pub struct GitDoc {
+    pub id: str
+    pub host: str
+    pub port: u64 = 443
+    /// The path of each repository as its URL names it: `/owner/name.git`.
+    pub repos: Vec<str>
+    /// The whole value of the `Authorization` header the proxy sets: `Basic <base64>`.
+    pub authorization: str
+}
+
+/// A Git binding. It has no `Show`: it holds the login.
+pub struct Git {
+    pub id: str
+    pub host: str
+    pub port: u16
+    pub repos: Vec<str>
+    pub authorization: str
+}
+
+/// What the proxy does with one request to a host.
+@derive(Copy, std.Eq, std.Show)
+pub enum GitVerdict {
+    /// Nothing of Git's: the request goes as the rest of the policy says.
+    Pass
+    /// A fetch of a bound repository: the proxy sets `Authorization` from binding `index`.
+    Add { index: u64 }
+    /// Refused, with this code.
+    Refuse { code: GitRefusal }
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum GitRefusal {
+    /// A push, which goes from the server and never from the workspace.
+    Push
+    /// Under Restricted access, a host reached only for its Git login: anything but a fetch.
+    NotAFetch
+}
+
+pub fn GitRefusal.text(r: GitRefusal) -> str {
+    match r { .Push => "git_push_refused", .NotAFetch => "not_a_git_fetch" }
+}
+
+/// Whether `path` names a repository a binding can hold: canonical, with no query, no trailing
+/// slash, and no part of what git adds to it.
+pub fn git_repo_path_ok(path: str) -> bool {
+    if path.len() < 2 || path.len() > 1024 { return false }
+    if !path_is_canonical(path) || path.ends_with("/") || path.contains("?") { return false }
+    let low = ascii_lower(path)
+    !low.contains("upload-pack") && !low.contains("receive-pack") && !low.contains("/info/")
+}
+
+/// Parses and checks the Git bindings of a document. `taken` holds the ids already used.
+pub fn git_bindings(docs: Vec<GitDoc>, taken: Vec<str>) -> Vec<Git> fails { Invalid } {
+    let out: Vec<Git> = []
+    for d in docs {
+        let id = d.id.clone()
+        if id.len() == 0 || id.len() > 128 || !visible(id) { fail invalid("git: an id is 1-128 visible characters") }
+        if taken.contains(id) { fail invalid("git: '$id' is already a secret's id") }
+        for g in out {
+            if g.id == id { fail invalid("git: '$id' appears twice") }
+        }
+        let hosts = host_list("git $id host", [d.host.clone()], true)?
+        let ports = port_list("git $id", [d.port])?
+        let host = hosts[0].clone()
+        let port = ports[0]
+        for g in out {
+            if g.host == host && g.port == port { fail invalid("git $id: ${g.id} already binds $host on $port") }
+        }
+        if d.repos.is_empty() || d.repos.len() > MAX_GIT_REPOS { fail invalid("git $id: name 1 to $MAX_GIT_REPOS repositories") }
+        let repos: Vec<str> = []
+        for r in d.repos {
+            if !git_repo_path_ok(r) { fail invalid("git $id: a repository is a canonical path like /owner/name.git, with no query or trailing slash") }
+            if !repos.contains(r) { repos.push(r.clone()) }
+        }
+        if d.authorization.len() == 0 || d.authorization.len() > 8192 || !header_safe(d.authorization) {
+            fail invalid("git $id: the authorization must be one header line")
+        }
+        out.push(Git { id, host, port, repos, authorization: d.authorization.clone() })
+    }
+    out
+}
+
+/// What an echo of a Git login reads as when it comes back to the workspace.
+pub const GIT_ECHO: str = "mend-git-login"
+
+/// What of a binding's login a response head must not carry back: the header's value, its
+/// base64, and for `Basic` the password inside it. Longest first, so a part never hides the whole.
+pub fn Git.redactions(g: Git) -> Vec<str> {
+    let out: Vec<str> = [g.authorization.clone()]
+    let parts = g.authorization.split(" ")
+    if parts.len() == 2 && ascii_lower(parts[0]) == "basic" {
+        let b64 = parts[1].clone()
+        if b64.len() >= 8 { out.push(b64.clone()) }
+        if (try std.enc.base64_decode_vec_with(std.bytes.of_str(b64).view_of(), .Standard, .Lenient)).ok() is .Some(raw) {
+            let text = std.text.from_utf8_lossy(raw.view_of())
+            let k = text.find(":") ?? text.len()
+            if k + 1 < text.len() {
+                let password = text[k + 1..text.len()].clone()
+                if password.len() >= 8 { out.push(password) }
+            }
+        }
+    } else if parts.len() == 2 && parts[1].len() >= 8 {
+        out.push(parts[1].clone())
+    }
+    out
+}
+
+/// The index of the Git binding for `host` on `port`.
+pub fn Policy.git_index(p: Policy, host: str, port: u16) -> Option<u64> {
+    for i in 0u64..p.git.len() {
+        if p.git[i].host == host && p.git[i].port == port { return .Some(i) }
+    }
+    .None
+}
+
+/// `%XX` escapes decoded, bytes that are not one left as they are: what a server that decodes
+/// a target may read in it.
+priv fn percent_decoded(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 37 && i + 2 < s.len() {
+            if hex_value(s.byte(i + 1)) is .Some(h) && hex_value(s.byte(i + 2)) is .Some(l) {
+                out.push_byte((h * 16 + l).to_u8())
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Whether a target reads as a push to any repository: `git-receive-pack` anywhere in it, in any
+/// case, escaped or not. Broad on purpose: refusing a request that only looks like one costs a
+/// workspace nothing it may do, since pushes go from the server.
+pub fn git_push_target(target: str) -> bool {
+    let low = ascii_lower(percent_decoded(percent_decoded(target)))
+    low.contains("receive-pack")
+}
+
+/// What the proxy does with `method` `target` on `host`:`port`.
+pub fn Policy.git_request(p: Policy, host: str, port: u16, method: str, target: str) -> GitVerdict {
+    let Some(i) = p.git_index(host, port) else { return .Pass }
+    if git_push_target(target) { return .Refuse { code: .Push } }
+    let g = p.git[i]
+    for r in g.repos {
+        let refs = method == "GET" && target == "$r/info/refs?service=git-upload-pack"
+        let pack = method == "POST" && target == "$r/git-upload-pack"
+        if refs || pack { return .Add { index: i } }
+    }
+    // Under Restricted access the host is open for the binding alone, unless a rule or a secret
+    // opens it too.
+    if p.mode == .Restricted && p.rule_index(host, port).is_none() && !p.secret_bound(host, port) {
+        return .Refuse { code: .NotAFetch }
+    }
+    .Pass
+}
+
+/// Whether a brokered secret (not a Git binding) is bound to `host` on `port`.
+pub fn Policy.secret_bound(p: Policy, host: str, port: u16) -> bool {
+    for s in p.secrets {
+        if s.hosts.contains(host) && s.ports.contains(port) { return true }
+    }
+    false
+}

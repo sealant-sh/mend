@@ -182,10 +182,14 @@ egress.a ClientHello cut into small records reads the same, and every prefix wan
 egress.a ClientHello gives its server name, normalized
 egress.a PROXY v2 header round-trips for IPv4 and IPv6 and leaves the rest
 egress.a bad signature, version, command or family is refused
+egress.a binding needs the CA, a host name, one header line and canonical repository paths
+egress.a binding taken away closes what it opened, by revocation or by the next policy
 egress.a chunked body split at every byte relays the same
+egress.a fetch of a bound repository gets the login, and nothing else does
 egress.a head is found by a scan that resumes where it stopped
 egress.a plain request parses and re-encodes as it came
 egress.a policy re-sent at the revocation's revision cannot bring back what it revoked
+egress.a push is refused in every form, to any repository of the host
 egress.a query the resolver builds parses as a client query
 egress.a reply round-trips through the resolver's reader and is truncated when too big
 egress.a request reads the same to the check and to the upstream
@@ -193,6 +197,7 @@ egress.a revision never goes back, and a heartbeat must name one the proxy holds
 egress.a revoked host closes its connections in every mode
 egress.a secret is added only on its methods and paths, and only on canonical paths
 egress.a secret needs the CA, one header line, a header that carries no framing, and named hosts
+egress.a target read as a push, through escapes
 egress.absolute http targets split into an authority and an origin-form rest
 egress.addresses print in their short form and parse back
 egress.an IPv4-mapped address is judged as the IPv4 address it carries
@@ -219,6 +224,7 @@ egress.paths with dot segments, escapes or parameters are not canonical
 egress.public addresses beside the refused ranges are allowed
 egress.queries with a dotted label, two questions or a response bit are refused
 egress.refusals never quote a secret's value
+egress.refusals never quote the login
 egress.responses parse, frame and lose an echoed secret
 egress.restricted rules default to port 443 and name exact hosts
 egress.rules with methods or paths are intercepted under Restricted access
@@ -233,7 +239,9 @@ egress.the property catches a judge that does not normalize first
 egress.the written forms of an IPv4 address parse to an address
 egress.tombstones in the document win over its grants
 egress.two names, two name extensions, an address or a bad name is refused
+egress.under Restricted access the host is open for fetches alone, unless a rule opens it
 egress.websocket upgrades and keep-alive are read from the tokens
+egress.what a response may not echo back: the header, its base64 and the password in it
 gitdata.a pattern made to take exponential time is cut off by its budget
 gitdata.fuzz: no bytes make a ref, config, index, ignore, attributes, loose or pack parser trap
 gitdata.line endings convert as git's convert.c converts them

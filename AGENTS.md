@@ -123,7 +123,9 @@ rules describe `main` and do not apply here.
   until `OTEL_EXPORTER_OTLP_ENDPOINT` or `SENTRY_DSN`, through one bounded queue and a thread of
   its own, over `pkg/ossl`. `docs/blood-telemetry.md`.
 - `pkg/vmm`: the `Vmm` service, `pkg/vmm/ch` for Cloud Hypervisor v54, and `pkg/vmm/marrow` for Marrow.
-- `apps/mend-egress` and `pkg/egress`: a workspace's only way to the network, and its pure rules.
+- `apps/mend-egress` and `pkg/egress`: a workspace's only way to the network, and its pure rules;
+  `git.blood`: the Git login the proxy sets on fetches of named repositories, and pushes refused
+  (`docs/blood-git-logins.md`).
   `pkg/ossl` is the small OpenSSL 3 binding it does TLS and certificates through, and the crypto
   saves are sealed with (X25519, HKDF, HMAC-SHA-256, AES-256-GCM). On NixOS, source
   `tooling/env-openssl.sh` before building anything that links it. `pkg/egress/node`: how a node

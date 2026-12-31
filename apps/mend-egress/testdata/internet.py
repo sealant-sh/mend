@@ -19,6 +19,11 @@ Routes on both the HTTP and the HTTPS port:
 A UDP echo listens too, on the port ports.json calls "udp".
   /ws               a WebSocket that echoes text frames
   /git/...          files under DIR/git
+  /smart/...        smart HTTP by `git http-backend` over DIR/smart, as a forge serves it:
+                    a repository under smart/private/ answers 401 unless Authorization is Basic
+                    with the password in DIR/smart-token; receive-pack is on, so a push that
+                    reached it would land. Each answer echoes the request's Authorization in
+                    X-Echo, as a hostile forge might.
 """
 
 import asyncio
@@ -112,9 +117,12 @@ async def serve_http(reader, writer, scheme):
                 method, target, headers = await read_head(reader)
             except (asyncio.IncompleteReadError, ConnectionError, ValueError):
                 return
+            body_in = b""
             length = int(headers.get("content-length", "0") or "0")
             if length:
-                await reader.readexactly(length)
+                body_in = await reader.readexactly(length)
+            elif headers.get("transfer-encoding", "").lower() == "chunked":
+                body_in = await read_chunked(reader)
             auth = headers.get("authorization", "-")
             log_seen(f"{scheme} {method} {target} host={headers.get('host', '-')} auth={auth} x-other={headers.get('x-other', '-')}")
             path = target.split("?")[0]
@@ -136,6 +144,9 @@ async def serve_http(reader, writer, scheme):
                 for _ in range(mb * 16):
                     writer.write(chunk)
                     await writer.drain()
+                continue
+            if path.startswith("/smart/"):
+                await smart(writer, method, target, headers, body_in)
                 continue
             if path.startswith("/git/"):
                 fp = os.path.normpath(os.path.join(DIR, "git", path[5:]))
@@ -159,6 +170,74 @@ async def serve_http(reader, writer, scheme):
             writer.close()
         except Exception:
             pass
+
+
+async def read_chunked(reader):
+    out = b""
+    while True:
+        size = int((await reader.readuntil(b"\r\n")).strip().split(b";")[0], 16)
+        if size == 0:
+            await reader.readuntil(b"\r\n")
+            return out
+        out += await reader.readexactly(size)
+        await reader.readexactly(2)
+
+
+def smart_allowed(path, auth):
+    if not path.startswith("/smart/private/"):
+        return True
+    try:
+        with open(os.path.join(DIR, "smart-token")) as f:
+            token = f.read().strip()
+    except OSError:
+        return False
+    if not auth.startswith("Basic "):
+        return False
+    try:
+        user, _, password = base64.b64decode(auth[6:]).decode().partition(":")
+    except Exception:
+        return False
+    return bool(user) and password == token
+
+
+async def smart(writer, method, target, headers, body_in):
+    path, _, query = target.partition("?")
+    auth = headers.get("authorization", "")
+    echo = f"X-Echo: {auth}\r\n" if auth else ""
+    root = os.path.join(DIR, "smart")
+    if ".." in path.split("/") or not smart_allowed(path, auth):
+        body = b"Authentication failed"
+        writer.write((f"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"forge\"\r\n{echo}"
+                      f"Content-Length: {len(body)}\r\n\r\n").encode() + body)
+        await writer.drain()
+        return
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_PROJECT_ROOT": root, "GIT_HTTP_EXPORT_ALL": "1",
+        "REQUEST_METHOD": method, "PATH_INFO": path[len("/smart"):], "QUERY_STRING": query,
+        "CONTENT_TYPE": headers.get("content-type", ""), "CONTENT_LENGTH": str(len(body_in)),
+        "REMOTE_USER": "forge-user", "REMOTE_ADDR": "127.0.0.2", "GIT_CONFIG_NOSYSTEM": "1",
+        "HOME": root, "GIT_CONFIG_GLOBAL": "/dev/null",
+    }
+    if headers.get("content-encoding"):
+        env["HTTP_CONTENT_ENCODING"] = headers["content-encoding"]
+    if headers.get("git-protocol"):
+        env["GIT_PROTOCOL"] = headers["git-protocol"]
+    proc = await asyncio.create_subprocess_exec("git", "http-backend", env=env, stdin=asyncio.subprocess.PIPE,
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await proc.communicate(body_in)
+    head, _, body = out.partition(b"\r\n\r\n")
+    if not _:
+        head, _, body = out.partition(b"\n\n")
+    status = "200 OK"
+    lines = []
+    for line in head.decode("latin-1").replace("\r\n", "\n").split("\n"):
+        if line.lower().startswith("status:"):
+            status = line.split(":", 1)[1].strip()
+        elif line:
+            lines.append(line)
+    extra = "".join(f"{l}\r\n" for l in lines)
+    writer.write(f"HTTP/1.1 {status}\r\n{extra}{echo}Content-Length: {len(body)}\r\n\r\n".encode() + body)
+    await writer.drain()
 
 
 async def websocket(reader, writer, headers):

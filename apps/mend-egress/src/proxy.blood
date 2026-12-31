@@ -309,6 +309,8 @@ priv fn plain_request(mut p: Proxy, mut c: Conn, move req: egress.Request, host:
     c.host = host.clone()
     c.port = port
     if pol.denies(host) { return reply_and_close(mut c, 403, "revoked") }
+    // Plain HTTP never carries a Git login, but a push is refused here too.
+    if pol.git_request(host, port, req.method, req.target) is .Refuse { code } { return reply_and_close(mut c, 403, code.text()) }
     if pol.mode == .Restricted {
         if !pol.restricted_allows(host, port) { return reply_and_close(mut c, 403, "not_allowed") }
         if !pol.request_allowed(host, port, req.method, req.path()) { return reply_and_close(mut c, 403, "method_or_path_not_allowed") }
@@ -403,6 +405,19 @@ priv fn check_request(p: Proxy, c: Conn, mut req: egress.Request, now: u64) -> R
     req.remove("proxy-connection")
     req.remove("proxy-authorization")
     let used: Vec<str> = []
+    // A Git login goes on a fetch of a bound repository alone, set whole by the proxy; a push is
+    // refused, since pushes go from the server.
+    match pol.git_request(c.host, c.port, req.method, req.target) {
+        .Refuse { code } => return .Err((403, code.text())),
+        .Add { index } => {
+            let g = pol.git[index]
+            if admitted.contains(g.id) {
+                req.set("Authorization", g.authorization)
+                used.push(g.id.clone())
+            }
+        },
+        .Pass => {},
+    }
     for s in pol.secrets {
         if !admitted.contains(s.id) || !s.hosts.contains(c.host) || !s.ports.contains(c.port) { continue }
         let carries = false

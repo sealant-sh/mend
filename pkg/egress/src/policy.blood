@@ -49,6 +49,8 @@ pub struct PolicyDoc {
     /// Tombstones the node holds: refused whatever the rest of the document says.
     pub revoked_hosts: Vec<str> = []
     pub revoked_secrets: Vec<str> = []
+    /// Git logins the proxy sets on fetches of named repositories (`git.blood`).
+    pub git: Vec<GitDoc> = []
 }
 
 @derive(std.Json)
@@ -97,6 +99,7 @@ pub struct Policy {
     pub lease_ms: u64
     pub rules: Vec<Rule>
     pub secrets: Vec<Secret>
+    pub git: Vec<Git>
     pub ca_cert: str
     pub ca_key: str
     /// Hosts revoked since the policy loaded, or named as tombstones: refused in every mode.
@@ -281,8 +284,11 @@ pub fn Policy.parse(doc: PolicyDoc) -> Policy fails { Invalid } {
             paths: path_list("secret $id", s.paths)?,
         })
     }
+    let taken: Vec<str> = []
+    for s in secrets { taken.push(s.id.clone()) }
+    let git = git_bindings(doc.git, taken)?
     let p = Policy {
-        mode, revision: doc.revision, lease_ms: doc.lease_ms, rules, secrets,
+        mode, revision: doc.revision, lease_ms: doc.lease_ms, rules, secrets, git,
         ca_cert: doc.ca.cert.clone(), ca_key: doc.ca.key.clone(), denied: [], revoked_secrets: [],
     }
     if (p.ca_cert.is_empty()) != (p.ca_key.is_empty()) { fail invalid("ca: give the certificate and the key together") }
@@ -299,7 +305,7 @@ pub fn Policy.parse(doc: PolicyDoc) -> Policy fails { Invalid } {
 
 /// Whether any host is intercepted, so the CA is needed.
 pub fn Policy.needs_ca(p: Policy) -> bool {
-    if !p.secrets.is_empty() { return true }
+    if !p.secrets.is_empty() || !p.git.is_empty() { return true }
     for r in p.rules {
         if !r.methods.is_empty() || !r.paths.is_empty() { return true }
     }
@@ -319,12 +325,14 @@ pub fn Policy.rule_index(p: Policy, host: str, port: u16) -> Option<u64> {
     .None
 }
 
-/// The IDs of the secrets bound to `host` on `port`, in order.
+/// The IDs of the secrets and the Git binding bound to `host` on `port`, in order. A connection
+/// is admitted with them, and closed when they change.
 pub fn Policy.secret_ids(p: Policy, host: str, port: u16) -> Vec<str> {
     let out: Vec<str> = []
     for s in p.secrets {
         if s.hosts.contains(host) && s.ports.contains(port) { out.push(s.id.clone()) }
     }
+    if p.git_index(host, port) is .Some(i) { out.push(p.git[i].id.clone()) }
     out.sort()
     out
 }
@@ -334,10 +342,8 @@ pub fn Policy.secret_ids(p: Policy, host: str, port: u16) -> Vec<str> {
 pub fn Policy.restricted_allows(p: Policy, host: str, port: u16) -> bool {
     if p.denies(host) { return false }
     if p.rule_index(host, port).is_some() { return true }
-    for s in p.secrets {
-        if s.hosts.contains(host) && s.ports.contains(port) { return true }
-    }
-    false
+    if p.git_index(host, port).is_some() { return true }
+    p.secret_bound(host, port)
 }
 
 /// Whether DNS answers for `name` under Restricted access.
@@ -348,6 +354,9 @@ pub fn Policy.restricted_name(p: Policy, name: str) -> bool {
     }
     for s in p.secrets {
         if s.hosts.contains(name) { return true }
+    }
+    for g in p.git {
+        if g.host == name { return true }
     }
     false
 }
@@ -395,11 +404,13 @@ pub fn Policy.revoke_host(mut p: Policy, host: str) {
     p.rules.retain { r => r.host != host }
     for s in mut p.secrets { s.hosts.retain { h => h != host } }
     p.secrets.retain { s => !s.hosts.is_empty() }
+    p.git.retain { g => g.host != host }
     if !p.denied.contains(host) { p.denied.push(host.clone()) }
 }
 
 pub fn Policy.revoke_secret(mut p: Policy, id: str) {
     p.secrets.retain { s => s.id != id }
+    p.git.retain { g => g.id != id }
     if !p.revoked_secrets.contains(id) { p.revoked_secrets.push(id.clone()) }
 }
 
@@ -410,8 +421,10 @@ pub fn Policy.revoke_all(mut p: Policy) {
     for s in p.secrets {
         for h in s.hosts { hosts.push(h.clone()) }
     }
+    for g in p.git { hosts.push(g.host.clone()) }
     let ids: Vec<str> = []
     for s in p.secrets { ids.push(s.id.clone()) }
+    for g in p.git { ids.push(g.id.clone()) }
     for h in hosts { p.revoke_host(h) }
     for id in ids { p.revoke_secret(id) }
 }

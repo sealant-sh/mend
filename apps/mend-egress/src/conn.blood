@@ -330,6 +330,9 @@ priv fn redactions(p: egress.Policy, host: str, port: u16) -> Vec<(Vec<u8>, Vec<
             out.push((std.bytes.of_str(s.value), std.bytes.of_str(s.placeholder)))
         }
     }
+    if p.git_index(host, port) is .Some(i) {
+        for v in p.git[i].redactions() { out.push((std.bytes.of_str(v), std.bytes.of_str(egress.GIT_ECHO))) }
+    }
     out
 }
 

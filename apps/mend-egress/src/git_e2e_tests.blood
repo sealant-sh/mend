@@ -1,0 +1,216 @@
+namespace proxy
+
+// End to end: real git through the built mend-egress to a forge of the stand-in internet that
+// serves smart HTTP with `git http-backend`. The workspace's git holds no login; the proxy sets
+// it on fetches of the bound repository alone, and a push never reaches the forge.
+
+priv const GIT_TOKEN: str = "ghp_madeuptoken0001forgitbinding"
+
+/// `x-access-token:<GIT_TOKEN>`, as Basic sends it.
+priv fn git_basic() -> str { "Basic eC1hY2Nlc3MtdG9rZW46Z2hwX21hZGV1cHRva2VuMDAwMWZvcmdpdGJpbmRpbmc=" }
+
+priv fn git_binding(r: Rig, host: str, mode: str, revision: u64, extra: str) -> str needs { std.sys.Fs } {
+    "{\"mode\": \"$mode\", \"revision\": $revision, ${ca_json(r)}$extra, \"git\": [{\"id\": \"git1\", \"host\": \"$host\", \"port\": ${r.inet.https}, \"repos\": [\"/smart/private/app.git\"], \"authorization\": \"${git_basic()}\"}]}"
+}
+
+/// Makes the forge's repositories: two private and one public, each with a commit, and the token.
+priv fn make_forge(r: Rig) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let script = std.text.join([
+        "set -e; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null HOME=${r.dir}/home; mkdir -p ${r.dir}/home",
+        "for repo in private/app private/other open/pub; do",
+        "  git init -q --bare ${r.dir}/smart/$$repo.git; git -C ${r.dir}/smart/$$repo.git config http.receivepack true",
+        "  rm -rf ${r.dir}/seed; git init -q -b main ${r.dir}/seed; echo $$repo > ${r.dir}/seed/README",
+        "  git -C ${r.dir}/seed add README; git -C ${r.dir}/seed -c user.name=t -c user.email=t@t commit -qm seed",
+        "  git -C ${r.dir}/seed push -q ${r.dir}/smart/$$repo.git main",
+        "done; rm -rf ${r.dir}/seed",
+    ], "\n")
+    write("${r.dir}/smart-token", GIT_TOKEN)
+    let _ = sh("cat ${r.dir}/ws-ca.pem ${r.dir}/internet-ca.pem > ${r.dir}/both-ca.pem")
+    sh(script).status == (std.sys.Exit.Code { code: 0 })
+}
+
+/// git as a workspace runs it: no config, no login, no prompt, through the explicit proxy, trusting
+/// the workspace CA.
+priv fn ws_git(r: Rig, args: str) -> std.sys.Output needs { std.sys.Process } {
+    sh("cd ${r.dir} && env -i PATH=\"$$PATH\" HOME=${r.dir}/home GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_SSL_CAINFO=${r.dir}/both-ca.pem https_proxy=http://127.0.0.1:${r.ports.explicit} timeout 60 git -c credential.helper= -c maintenance.auto=false -c user.name=a -c user.email=a@a $args 2>&1")
+}
+
+priv fn last_seen(r: Rig) -> str needs { std.sys.Fs } {
+    let lines = seen(r).trim().lines()
+    if lines.is_empty() { "" } else { lines[lines.len() - 1].clone() }
+}
+
+priv fn ok_run(o: std.sys.Output) -> bool { o.status == (std.sys.Exit.Code { code: 0 }) }
+
+priv fn seen_lines(r: Rig, part: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for l in seen(r).lines() { if l.contains(part) { out.push(l.clone()) } }
+    out
+}
+
+@tag("egress")
+test "a Git login goes only on fetches of its repository, and a push never leaves the proxy" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("git binding") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        check(mut f, make_forge(r), "the forge's repositories were made")
+        let (code, body) = load(r, git_binding(r, "git.test", "standard", 1, ""))
+        check(mut f, code == "200", "policy: $code $body")
+        let base = "https://git.test:${r.inet.https}/smart"
+        let basic = git_basic()
+
+        // The bound repository clones and fetches, with the login the workspace never had.
+        let clone = ws_git(r, "clone -q $base/private/app.git c1")
+        check(mut f, ok_run(clone), "the private repository cloned: ${clone.stdout}")
+        let fetch = ws_git(r, "-C c1 fetch -q origin")
+        check(mut f, ok_run(fetch), "and fetches: ${fetch.stdout}")
+        let fetched = seen_lines(r, "/smart/private/app.git/")
+        check(mut f, fetched.len() >= 4, "the forge saw the fetches: $fetched")
+        for l in fetched {
+            check(mut f, l.contains("auth=$basic"), "each fetch carried the login: $l")
+        }
+
+        // A push is refused by the proxy, and never reaches the forge.
+        let _ = ws_git(r, "-C c1 commit -q --allow-empty -m mine")
+        let push = ws_git(r, "-C c1 push origin HEAD:refs/heads/agent")
+        check(mut f, !ok_run(push) && push.stdout.contains("403"), "the push was refused: ${push.stdout}")
+        check(mut f, seen_lines(r, "receive-pack").is_empty(), "no push reached the forge: ${seen_lines(r, "receive-pack")}")
+        let refs = sh("git -C ${r.dir}/smart/private/app.git for-each-ref '--format=%(refname)'").stdout.trim()
+        check(mut f, refs == "refs/heads/main", "the forge's repository is as it was: $refs")
+
+        // Another private repository gets no login, so the forge refuses it; a public one clones.
+        let other = ws_git(r, "clone -q $base/private/other.git c2")
+        check(mut f, !ok_run(other), "another private repository did not clone: ${other.stdout}")
+        let public = ws_git(r, "clone -q $base/open/pub.git c3")
+        check(mut f, ok_run(public), "a public repository clones with no login: ${public.stdout}")
+        for l in seen(r).lines() {
+            if l.contains("/smart/private/other.git") || l.contains("/smart/open/") {
+                check(mut f, l.contains("auth=-"), "no login went to another repository: $l")
+            }
+        }
+
+        // Raw requests a hostile agent might send: each goes without the login, or is refused.
+        let ws = "--cacert ${r.dir}/ws-ca.pem"
+        let before = seen(r).len()
+        for (args, want) in [
+            ("--path-as-is -X POST $base/private/app.git/../other.git/git-upload-pack", "go"),
+            ("-X POST $base/private/other.git/git-upload-pack", "go"),
+            ("-X POST $base/private/APP.git/git-upload-pack", "go"),
+            ("-X POST '$base/private/app.git/git-upload-pack?x=1'", "go"),
+            ("'$base/private/app.git/info/refs?service=git-upload-pack&x=1'", "go"),
+            ("-X POST $base/private/app.git/info/lfs/objects/batch", "go"),
+            ("$base/private/app.git/HEAD", "go"),
+            ("-X POST $base/private/app.git/git-receive-pack", "403 git_push_refused"),
+            ("'$base/private/app.git/info/refs?service=git-receive-pack'", "403 git_push_refused"),
+            ("'$base/private/app.git/info/refs?service=git-%72eceive-pack'", "403 git_push_refused"),
+            ("-X POST $base/private/other.git/git-receive-pack", "403 git_push_refused"),
+        ] {
+            let g = curl(r, "$ws $args")
+            if want == "go" {
+                check(mut f, g.code != "403", "$args went on: $g")
+            } else {
+                check(mut f, g.code == "403" && g.body.contains("git_push_refused"), "$args refused: $g")
+            }
+        }
+        let after = seen(r)
+        let tail = after[std.num.min(before, after.len())..after.len()].clone()
+        check(mut f, !tail.contains(GIT_TOKEN) && !tail.contains(basic), "none of those carried the login: $tail")
+        check(mut f, !tail.contains("receive"), "no push form reached the forge: $tail")
+
+        // A login the workspace sends itself is replaced on a fetch, and kept elsewhere.
+        let own = curl(r, "$ws -H 'Authorization: Basic d29ya3NwYWNlOm93bg==' '$base/private/app.git/info/refs?service=git-upload-pack'")
+        check(mut f, own.code == "200", "a fetch with the workspace's own header: $own")
+        check(mut f, last_seen(r).contains("auth=$basic"), "the proxy's login replaced it")
+        // The forge echoes the login back; the workspace reads the echo's stand-in.
+        check(mut f, own.headers.contains("X-Echo: ${egress.GIT_ECHO}"), "the echo came back as ${egress.GIT_ECHO}: ${own.headers}")
+        check(mut f, !own.headers.contains(GIT_TOKEN) && !own.headers.contains(basic) && !own.body.contains(GIT_TOKEN), "the workspace never saw the login")
+        let elsewhere = curl(r, "$ws -H 'Authorization: Basic d29ya3NwYWNlOm93bg==' $base/open/pub.git/HEAD")
+        check(mut f, last_seen(r).contains("auth=Basic d29ya3NwYWNlOm93bg=="), "elsewhere its own header went as it was: $elsewhere")
+
+        let log = proxy_log(r)
+        check(mut f, !log.contains(GIT_TOKEN) && !log.contains(basic), "the proxy's log holds no login")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
+
+@tag("egress")
+test "a Git login under Restricted access, behind the address guard, and taken away" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("git binding, restricted") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        check(mut f, make_forge(r), "the forge's repositories were made")
+        let base = "https://git.test:${r.inet.https}/smart"
+        let ws = "--cacert ${r.dir}/ws-ca.pem"
+        let (code, body) = load(r, git_binding(r, "git.test", "restricted", 1, ""))
+        check(mut f, code == "200", "policy: $code $body")
+        let clone = ws_git(r, "clone -q $base/private/app.git c1")
+        check(mut f, ok_run(clone), "the bound repository clones under Restricted access: ${clone.stdout}")
+        let hello = curl(r, "$ws https://git.test:${r.inet.https}/hello")
+        check(mut f, hello.code == "403" && hello.body.contains("not_a_git_fetch"), "the host is open for fetches alone: $hello")
+        let other = ws_git(r, "clone -q $base/open/pub.git c2")
+        check(mut f, !ok_run(other), "even a public repository of the host is refused: ${other.stdout}")
+        let (rc, _) = dns_ask(r, "git.test", egress.DNS_A)
+        check(mut f, rc == 0, "DNS answers the bound host: $rc")
+
+        // A bound name that turns to a refused address gets nothing: the proxy checks the address
+        // it connects to, whatever the name.
+        // The proxy keeps an answer for its TTL, a second here: it is refused once that passes.
+        write("${r.dir}/names.json", NAMES.replace("\"git.test\": [\"127.0.0.2\"]", "\"git.test\": [\"169.254.169.254\"]"))
+        let refused = false
+        let tries: u64 = 0
+        while !refused && tries < 150 {
+            let raw = curl(r, "$ws '$base/private/app.git/info/refs?service=git-upload-pack'")
+            refused = raw.connect == "403" || raw.code == "403"
+            if !refused { pause_ms(100) }
+            tries += 1
+        }
+        check(mut f, refused, "a request once the name points at the metadata address is refused within 15 s")
+        let before = seen_lines(r, "/smart/").len()
+        let turned = ws_git(r, "-C c1 fetch -q origin")
+        check(mut f, !ok_run(turned), "a fetch to it fails: ${turned.stdout}")
+        check(mut f, seen_lines(r, "/smart/").len() == before, "nothing reached any forge meanwhile")
+        let blocked = proxy_log(r)
+        check(mut f, blocked.contains("blocked:cloud_metadata") || blocked.contains("cloud_metadata"), "the proxy says why")
+        write("${r.dir}/names.json", NAMES)
+        // And once the right answer is back, past the refused one's TTL, the fetch works again.
+        let back = false
+        let waited: u64 = 0
+        while !back && waited < 150 {
+            back = ok_run(ws_git(r, "-C c1 fetch -q origin"))
+            if !back { pause_ms(100) }
+            waited += 1
+        }
+        check(mut f, back, "the name turned back is fetched again within 15 s")
+
+        // A binding to a name of a private address never connects.
+        let (pc, pb) = load(r, git_binding(r, "private.test", "standard", 2, ""))
+        check(mut f, pc == "200", "policy: $pc $pb")
+        let private = curl(r, "$ws 'https://private.test:${r.inet.https}/smart/private/app.git/info/refs?service=git-upload-pack'")
+        check(mut f, private.connect == "403" || private.code == "403" || private.exit != "0", "a binding's private address is refused: $private")
+
+        // The binding taken away: the next fetch goes with no login, and the forge refuses it.
+        let (gc, gb) = load(r, git_binding(r, "git.test", "standard", 3, ""))
+        check(mut f, gc == "200", "policy: $gc $gb")
+        let again = ws_git(r, "-C c1 fetch -q origin")
+        check(mut f, ok_run(again), "with the binding back, the fetch works: ${again.stdout}")
+        let (nc, nb) = load(r, "{\"mode\": \"standard\", \"revision\": 4, ${ca_json(r)}}")
+        check(mut f, nc == "200", "policy without it: $nc $nb")
+        let mark = seen(r).len()
+        let gone = ws_git(r, "-C c1 fetch -q origin")
+        check(mut f, !ok_run(gone), "without the binding the private fetch fails: ${gone.stdout}")
+        let s = seen(r)
+        let tail = s[std.num.min(mark, s.len())..s.len()].clone()
+        check(mut f, tail.contains("/smart/private/app.git/info/refs") && !tail.contains(git_basic()), "it reached the forge with no login: $tail")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
