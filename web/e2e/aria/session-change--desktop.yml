@@ -1,0 +1,48 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- button "To review 1" [expanded]
+- list "To review":
+  - listitem:
+    - link "Fix the cart total Idle · checkout · +5 −2 , Idle":
+      - /url: /s/UUID
+    - 'button "Fix the cart total: more"'
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Fix the cart total" [level=1]
+  - paragraph: checkout · Codex
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change · 3 files" [selected]
+  - tabpanel "Change · 3 files":
+    - paragraph: 3 files, +5 −2
+    - text: Show
+    - combobox "Which change":
+      - option "The whole session" [selected]
+    - region "docs/notes.md":
+      - button "docs/notes.md , added"
+      - text: +3 −0
+    - region "old.txt":
+      - button "old.txt , deleted"
+      - text: +0 −1
+    - region "src/cart.ts":
+      - button "src/cart.ts , changed"
+      - text: +2 −1

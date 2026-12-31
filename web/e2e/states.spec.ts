@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
 import { appendEvent, askedFor, invite, type Session, signInAs } from "./api.ts";
+import { sessionWithChange } from "./changes.ts";
 import { BUILD_A } from "./builds.ts";
 import { expect, expectAccessible, test, type Fixtures } from "./fixtures.ts";
 import { madeUpPassword, type Person, type Postgres, type Server } from "./rig.ts";
@@ -18,7 +19,7 @@ import { STATES_DIR } from "./sheet.ts";
  * both themes. All data is made up.
  */
 
-interface Ctx extends Pick<Fixtures, "server" | "ada"> {
+interface Ctx extends Pick<Fixtures, "server" | "ada" | "scratch"> {
   readonly page: Page;
   readonly pg: Postgres;
 }
@@ -33,6 +34,8 @@ interface State {
   readonly expects?: ReadonlyArray<RegExp>;
   /** A page the server writes itself, which follows the system's theme with no class of ours. */
   readonly serverPage?: boolean;
+  /** A server that keeps a store and repositories, so it answers a session's change. */
+  readonly keepsChanges?: boolean;
   /** What to do once the page is a phone's, before its pictures: home is the inbox there. */
   readonly onPhone?: (page: Page) => Promise<void>;
 }
@@ -531,6 +534,32 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "session-change",
+    says: "A session's change: its files, with their counts, folded",
+    keepsChanges: true,
+    reach: async ({ page, server, ada, pg, scratch }) => {
+      const { sid } = await sessionWithChange(server, ada, pg, scratch);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: /Change/ }).click();
+      await expect(page.getByText("3 files, +5 −2")).toBeVisible();
+    },
+  },
+  {
+    name: "session-change-diff",
+    says: "A session's change with a file's diff open",
+    keepsChanges: true,
+    reach: async ({ page, server, ada, pg, scratch }) => {
+      const { sid } = await sessionWithChange(server, ada, pg, scratch);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: /Change/ }).click();
+      const cart = page.getByRole("region", { name: "src/cart.ts" });
+      await cart.getByRole("button", { name: /src\/cart\.ts/ }).click();
+      await expect(cart.getByRole("row").filter({ hasText: "const net = sum - discount;" })).toBeVisible();
+    },
+  },
+  {
     name: "projects-empty",
     says: "Projects, before any",
     reach: async ({ page, server, ada }) => {
@@ -747,11 +776,11 @@ test.beforeAll(() => {
   mkdirSync(STATES_DIR, { recursive: true });
 });
 
-for (const state of STATES) {
-  test(`state: ${state.name}`, async ({ page, server, ada, watched, pg }) => {
+const picture = (state: State) =>
+  test(`state: ${state.name}`, async ({ page, server, ada, watched, pg, scratch }) => {
     for (const e of state.expects ?? []) watched.allow(e);
     await page.setViewportSize({ width: 1280, height: 800 });
-    await state.reach({ page, server, ada, pg });
+    await state.reach({ page, server, ada, pg, scratch });
     for (const w of WIDTHS) {
       await page.setViewportSize({ width: w.width, height: w.height });
       if (w.name === "phone" && state.onPhone !== undefined) await state.onPhone(page);
@@ -767,4 +796,10 @@ for (const state of STATES) {
     }
     test.info().annotations.push({ type: "says", description: state.says });
   });
-}
+
+for (const state of STATES.filter((s) => s.keepsChanges !== true)) picture(state);
+
+test.describe("states of a server that keeps changes", () => {
+  test.use({ keepsChanges: true });
+  for (const state of STATES.filter((s) => s.keepsChanges === true)) picture(state);
+});

@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { newOperation } from "#/api/client.ts";
 import type { SessionSummary } from "#/api/generated.ts";
 import { interruptTurn, sendPrompt } from "#/api/routes.ts";
+import { ChangeView } from "#/components/change-view.tsx";
 import { ConversationView } from "#/components/conversation.tsx";
 import { GitConsent } from "#/components/git-consent.tsx";
 import { useInbox } from "#/components/inbox-provider.tsx";
@@ -57,6 +58,7 @@ export function SessionPage({ id, me }: { readonly id: string; readonly me: Read
 
 function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reader }) {
   const live = useLiveSession(s.id);
+  const [view, setView] = useState<"conversation" | "change">("conversation");
   const c = live.conversation;
   const mine = s.owner_id === me.id;
   const landing = landingOf(s.landing);
@@ -79,8 +81,8 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
   const showEarlier = () => {
     const scroller = end.current?.closest("[data-scroller]") ?? null;
     if (scroller !== null) {
-      const view = scroller.getBoundingClientRect().top;
-      const first = [...scroller.querySelectorAll("article")].find((a) => a.getBoundingClientRect().bottom > view);
+      const shownFrom = scroller.getBoundingClientRect().top;
+      const first = [...scroller.querySelectorAll("article")].find((a) => a.getBoundingClientRect().bottom > shownFrom);
       anchor.current = first === undefined ? null : { el: first, top: first.getBoundingClientRect().top };
     }
     live.loadEarlier();
@@ -130,7 +132,40 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
           {saveOf(s) === "not_saved" ? "Work not saved" : stateWord(s, me)}
         </span>
       </header>
-      <div data-scroller className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
+      <div role="tablist" aria-label="What to show" className="flex h-tab-strip shrink-0 items-end gap-1 border-b px-4 lg:px-6">
+        {(["conversation", "change"] as const).map((v) => (
+          <button
+            key={v}
+            type="button"
+            role="tab"
+            id={`tab-${v}`}
+            aria-selected={view === v}
+            aria-controls={`panel-${v}`}
+            onClick={() => setView(v)}
+            onKeyDown={(e) => {
+              // The tabs' own keys: left and right move between them.
+              if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+              e.preventDefault();
+              const next = v === "conversation" ? "change" : "conversation";
+              setView(next);
+              document.getElementById(`tab-${next}`)?.focus();
+            }}
+            tabIndex={view === v ? 0 : -1}
+            className={view === v ? "-mb-px h-9 border-b-2 border-foreground px-2 text-row font-medium text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:h-11" : "-mb-px h-9 border-b-2 border-transparent px-2 text-row text-foreground-2 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:h-11"}
+          >
+            {v === "conversation" ? "Conversation" : s.files > 0 ? `Change · ${s.files === 1 ? "1 file" : `${s.files} files`}` : "Change"}
+          </button>
+        ))}
+      </div>
+      {view === "change" ? (
+        <div role="tabpanel" id="panel-change" aria-labelledby="tab-change" className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-settings px-4 pt-6 pb-8 lg:px-6">
+            <ChangeView session={s.id} conversation={c} />
+          </div>
+        </div>
+      ) : (
+      <>
+      <div role="tabpanel" id="panel-conversation" aria-labelledby="tab-conversation" data-scroller className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
         <div className="mx-auto grid w-full max-w-conversation gap-4 px-4 pt-6 pb-4 lg:px-6">
           {said === null ? null : (
             <p role="status" className="text-meta text-foreground-2">
@@ -178,6 +213,8 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
       <div className="mx-auto w-full max-w-conversation px-4 pb-4 lg:px-6">
         {mine ? <Composer s={s} person={me.id} conversation={c} /> : <p className="rounded-xl border px-4 py-3 text-row text-foreground-2">Only {s.owner_name} can send prompts to this session. You see it as it goes.</p>}
       </div>
+      </>
+      )}
     </div>
   );
 }

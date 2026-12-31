@@ -27,14 +27,14 @@ export type Failure =
 /** The most bytes of an answer this console reads; the API's bodies are far smaller. */
 const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 
-const retryAfterOf = (headers: Headers): number | null => {
+export const retryAfterOf = (headers: Headers): number | null => {
   const value = headers.get("Retry-After");
   if (value === null) return null;
   const n = Number.parseInt(value, 10);
   return Number.isFinite(n) && n >= 0 ? n : null;
 };
 
-const isErrorBody = (v: unknown): v is ErrorBody =>
+export const isErrorBody = (v: unknown): v is ErrorBody =>
   typeof v === "object" &&
   v !== null &&
   typeof (v as { error?: unknown }).error === "string" &&

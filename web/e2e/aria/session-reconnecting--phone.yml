@@ -4,12 +4,16 @@
   - heading "Fix the cart total" [level=1]
   - paragraph: checkout · Codex
   - text: No machine can take it
-  - status: Reconnecting. The conversation shows what it had.
-  - article "Turn 1":
-    - paragraph: Fix the cart total.
-    - paragraph: Queued.
-  - status: No machine is connected; the prompt waits until one is.
-  - paragraph
+  - tablist "What to show":
+    - tab "Conversation" [selected]
+    - tab "Change"
+  - tabpanel "Conversation":
+    - status: Reconnecting. The conversation shows what it had.
+    - article "Turn 1":
+      - paragraph: Fix the cart total.
+      - paragraph: Queued.
+    - status: No machine is connected; the prompt waits until one is.
+    - paragraph
   - alert: The prompt wasn't sent. Check your connection, or wait a minute and try again. Sending the prompt may not have happened. It is kept below; send it again when you're ready.
   - paragraph: Its prompt hasn't been sent yet.
   - button "Take back prompt"
