@@ -5,6 +5,7 @@ import type { Page } from "@playwright/test";
 
 import { appendEvent, askedFor, invite, type Session, signInAs } from "./api.ts";
 import { sessionWithChange } from "./changes.ts";
+import { githubSession, openPull, pushed } from "./landings.ts";
 import { BUILD_A } from "./builds.ts";
 import { expect, expectAccessible, test, type Fixtures } from "./fixtures.ts";
 import { madeUpPassword, type Person, type Postgres, type Server } from "./rig.ts";
@@ -557,6 +558,51 @@ const STATES: ReadonlyArray<State> = [
       const cart = page.getByRole("region", { name: "src/cart.ts" });
       await cart.getByRole("button", { name: /src\/cart\.ts/ }).click();
       await expect(cart.getByRole("row").filter({ hasText: "const net = sum - discount;" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-change-no-store",
+    says: "A session's change on a server that keeps no saves",
+    reach: async ({ page, server, ada }) => {
+      const op = await signInAs(server, ada);
+      const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: "Change" }).click();
+      await expect(page.getByText("This server keeps no saves.")).toBeVisible();
+    },
+  },
+  {
+    name: "session-landings",
+    says: "A session's landings, one refused, and the pull request from the one that pushed",
+    keepsChanges: true,
+    reach: async ({ page, server, ada, pg }) => {
+      const { sid } = await githubSession(server, ada);
+      pg.sql(server.db, `INSERT INTO landings (session_id, by_id, branch, named, state, why, when_secs, asked_at, done_at) SELECT id, owner_id, 'mend/try-tax', true, 'refused', 'mend/try-tax is protected on github.com: push to another branch', 1767171600, now() - interval '2 hours', now() - interval '2 hours' FROM sessions WHERE id = '${sid}'`);
+      const landing = pushed(pg, server, sid, "mend/fix-cart");
+      openPull(pg, server, sid, landing, 42);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: /Change/ }).click();
+      await expect(page.getByRole("link", { name: /#42 Take the discount off before tax/ })).toBeVisible();
+    },
+  },
+  {
+    name: "session-pull-form",
+    says: "A pull request asked from a landing, refused until a Git login is connected",
+    keepsChanges: true,
+    reach: async ({ page, server, ada, pg }) => {
+      const { sid } = await githubSession(server, ada);
+      pushed(pg, server, sid, "mend/fix-cart");
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: /Change/ }).click();
+      await page.getByRole("button", { name: "Open a pull request" }).click();
+      const form = page.getByRole("form", { name: "A pull request from mend/fix-cart" });
+      await form.getByLabel("Title").fill("Take the discount off before tax");
+      await form.getByRole("button", { name: "Ask GitHub for it" }).click();
+      await expect(form.getByRole("alert")).toContainText("Connect a Git login first.");
     },
   },
   {

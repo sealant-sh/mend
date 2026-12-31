@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Result } from "#/api/client.ts";
 
-import { columnsOf, parseDiff, ReadQueue } from "./change.ts";
+import { columnsOf, noStore, parseDiff, ReadQueue, retryable } from "./change.ts";
 
 describe("a file's diff, as lines", () => {
   it("numbers each side's lines from the hunk's header, and leaves the file's own header out", () => {
@@ -119,5 +119,16 @@ describe("a line's width in columns", () => {
     expect(columnsOf("e\u0301")).toBe(1);
     expect(columnsOf("😀!")).toBe(3);
     expect(columnsOf("")).toBe(0);
+  });
+});
+
+describe("which failures the person may try again", () => {
+  it("no answer and the server's own failures, never a server that keeps no saves", () => {
+    expect(retryable({ kind: "unreachable" })).toBe(true);
+    expect(retryable({ kind: "refused", status: 500, code: "internal", message: "", retryAfter: null })).toBe(true);
+    const none = { kind: "refused", status: 503, code: "no_store", message: "this server keeps no saves", retryAfter: null } as const;
+    expect(retryable(none)).toBe(false);
+    expect(noStore(none)).toBe(true);
+    expect(retryable({ kind: "refused", status: 413, code: "too_large", message: "", retryAfter: null })).toBe(false);
   });
 });

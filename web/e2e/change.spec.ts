@@ -211,8 +211,8 @@ test("an open file's header stays at the top while its long diff scrolls under i
   // A part paints nothing outside itself, nor does the list past its corners: a ring drawn outside
   // a file's header, or the diff's box, would be cut at a part's edge. They are drawn inside.
   await panel.evaluate((p) => p.scrollTo({ top: 0 }));
-  await page.getByRole("tab", { name: /Change/ }).focus();
-  await page.keyboard.press("Tab");
+  // From the turn picker, the last control before the files, the next is the first file's header.
+  await page.getByRole("combobox", { name: "Which change" }).focus();
   await page.keyboard.press("Tab");
   const header = page.getByRole("region", { name: "docs/notes.md" }).getByRole("button", { name: /docs\/notes\.md/ });
   await expect(header).toBeFocused();
@@ -232,4 +232,21 @@ test("a session with no checkpoint yet says its change comes when its first turn
   await page.getByRole("tab", { name: "Change" }).click();
   await expect(page.getByText("No change yet.")).toBeVisible();
   await expect(page.getByText(/the end of its first turn makes one/i)).toBeVisible();
+});
+
+test.describe("a server that keeps no saves", () => {
+  test.use({ keepsChanges: false });
+
+  test("says it keeps no saves, offers nothing to try again, and no landing", async ({ page, server, ada }) => {
+    const op = await signInAs(server, ada);
+    const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
+    const sid = (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
+    await signIn(page, server, ada);
+    await page.goto(`${server.url}/s/${sid}`);
+    await page.getByRole("tab", { name: "Change" }).click();
+    await expect(page.getByText("This server keeps no saves.")).toBeVisible();
+    await expect(page.getByText("Mend is busy.")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+    await expect(page.getByRole("form", { name: "Land this change" })).toHaveCount(0);
+  });
 });

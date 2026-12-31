@@ -1,0 +1,41 @@
+- main:
+  - link "Back to Inbox":
+    - /url: /
+  - heading "Fix the cart total" [level=1]
+  - paragraph: checkout · Codex · Landed
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change" [selected]
+  - tabpanel "Change":
+    - region "Land this change":
+      - heading "Land this change" [level=2]
+      - form "Land this change":
+        - group:
+          - text: Branch
+          - textbox "Branch":
+            - /placeholder: where it went last
+          - button "Land"
+          - paragraph: Pushed as mend/ and this name to the project's repository. Leave it empty for where the last landing went.
+        - status
+      - heading "Pull requests" [level=3]
+      - list:
+        - listitem:
+          - link "#42 Take the discount off before tax (opens GitHub in a new tab)":
+            - /url: https://github.com/acme/checkout/pull/42
+          - text: Open just now
+          - paragraph: mend/fix-cart into main
+          - group: What it says
+      - heading "Landings" [level=3]
+      - list:
+        - listitem:
+          - text: mend/fix-cart Pushed just now
+          - paragraph: Commit 4f1c2d9, the agent's own, to https://github.com/acme/checkout.git.
+        - listitem:
+          - text: mend/try-tax Not landed 2 hours ago
+          - paragraph: "mend/try-tax is protected on github.com: push to another branch."
+    - paragraph
+    - text: Show
+    - combobox "Which change":
+      - option "The whole session" [selected]
+    - alert: "No change yet. The session has no checkpoint yet: the end of its first turn makes one."

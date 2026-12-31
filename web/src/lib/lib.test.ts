@@ -80,6 +80,11 @@ describe("a failure in words", () => {
   it("takes the server's words as a sentence", () => {
     expect(sentence("the body is not UTF-8")).toBe("The body is not UTF-8.");
     expect(sentence("done!")).toBe("Done!");
+    expect(sentence("done.")).toBe("Done.");
+    // A branch, a host or a path keeps its own spelling.
+    expect(sentence("mend/try-tax is protected on github.com")).toBe("mend/try-tax is protected on github.com.");
+    expect(sentence("gitlab.com is not GitHub")).toBe("gitlab.com is not GitHub.");
+    expect(sentence("/srv/repos/checkout is gone")).toBe("/srv/repos/checkout is gone.");
     expect(failureWords(refused(400, "invalid", "give your name"), "Joining").detail).toBe("Give your name.");
   });
 

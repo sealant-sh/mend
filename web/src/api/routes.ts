@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { Accepted, AcceptDraft, AnswerDraft, AnswerResult, Done, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InvitationLook, LoginDraft, LoginList, LoginView, MarkDraft, Me, Project, ProjectDraft, ProjectList, ResetDraft, Session, SessionDraft, SessionSummary, SignInDraft, Turn, InterruptResult } from "./generated.ts";
+import type { Accepted, AcceptDraft, AnswerDraft, AnswerResult, Done, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InvitationLook, LandDraft, Landing, LandingList, LoginDraft, LoginList, LoginView, MarkDraft, Me, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, ResetDraft, Session, SessionDraft, SessionSummary, SignInDraft, Turn, InterruptResult } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -68,3 +68,15 @@ export const answerGit = (projectId: string, draft: GitAnswerDraft): Promise<Res
 
 /** `POST /sessions/{id}/mark`: done, or snoozed until a time, for this person alone. */
 export const markSession = (id: string, mark: MarkDraft): Promise<Result<SessionSummary>> => request("MarkSession", { id, body: mark });
+
+/** `POST /sessions/{id}/land`, under operation id `op`: sent again, it is the one landing. */
+export const land = (id: string, draft: LandDraft, op: string): Promise<Result<Landing>> => request("Land", { id, body: draft, operation: op });
+
+/** `GET /sessions/{id}/landings`: the session's landings, newest first. */
+export const listLandings = (id: string): Promise<Result<LandingList>> => request("Landings", { id });
+
+/** `POST /sessions/{id}/pull-requests`, under operation id `op`: a pull request on GitHub from a landing; sent again, the one asked. */
+export const askPullRequest = (id: string, draft: PullRequestDraft, op: string): Promise<Result<PullRequest>> => request("AskPullRequest", { id, body: draft, operation: op });
+
+/** `GET /sessions/{id}/pull-requests`: the session's pull requests; the open ones are read again from GitHub when looked at. */
+export const listPullRequests = (id: string): Promise<Result<PullRequestList>> => request("PullRequests", { id });

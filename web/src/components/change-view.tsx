@@ -7,6 +7,7 @@ import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import type { Failure } from "#/api/client.ts";
 import type { ChangeList } from "#/api/generated.ts";
+import { LandingPanel } from "#/components/landing.tsx";
 import { columnsOf, type DiffLine, parseDiff, ReadQueue, readChange, readDiff, retryable } from "#/lib/change.ts";
 import type { Conversation } from "#/lib/conversation.ts";
 import { failureWords, sentence, type Words } from "#/lib/words.ts";
@@ -137,6 +138,8 @@ export const changeWords = (f: Failure): Words => {
         return { title: "This file's name isn't text.", detail: "Its diff is in the whole change: mend diff shows it." };
       case "no_file":
         return { title: "This file isn't in the change any more.", detail: "The change moved on; open it again from the list." };
+      case "no_store":
+        return { title: "This server keeps no saves.", detail: "So it has no checkpoints, diffs or landings to show. Whoever runs it can start it with a store to keep them." };
     }
   }
   return failureWords(f, "Reading the change");
@@ -147,7 +150,7 @@ const dirAndName = (path: string): { readonly dir: string; readonly name: string
   return at < 0 ? { dir: "", name: path } : { dir: path.slice(0, at + 1), name: path.slice(at + 1) };
 };
 
-export function ChangeView({ session, conversation }: { readonly session: string; readonly conversation: Conversation }) {
+export function ChangeView({ session, conversation, projectId, mine, landing }: { readonly session: string; readonly conversation: Conversation; readonly projectId: string; readonly mine: boolean; readonly landing: string }) {
   const queue = useMemo(() => new ReadQueue(2), []);
   const [turn, setTurn] = useState<number | null>(null);
   // The last list read, and the last failure, each for the turn it was read for: a list read again
@@ -189,6 +192,8 @@ export function ChangeView({ session, conversation }: { readonly session: string
 
   return (
     <div className="grid gap-4">
+      {/* Read again on a landing's or a pull request's event, or when the session's landing moves on. */}
+      <LandingPanel session={session} projectId={projectId} mine={mine} refresh={`${conversation.landingSeq}:${landing}`} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-row text-foreground-2" aria-live="polite">
           {shown === null ? (failing !== null ? "" : waiting ? "The server is busy; reading the change when it can…" : "Reading the change…") : `${files.length === 1 ? "1 file" : `${files.length} files`}, +${added} −${removed}${shown.cut === true ? " (the first 10,000)" : ""}`}
