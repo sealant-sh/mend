@@ -11,6 +11,10 @@ namespace mend.server
 // it because the test names it with --forge-host and a hosts file; the workspace's proxy because
 // the node opens its address for tests and asks its DNS.
 
+/// A marker as much as a token: the Git tests search every command line, file and log on the machine
+/// for it (and its Basic and base64 forms) while they run, beside the rest of their suite. No other
+/// test may put it on a command line: one that needs a token of its own writes its forge's
+/// `smart-token` with one (`restricted_e2e_tests.blood`).
 priv const LEND_TOKEN: str = "ghp_madeuplendtoken0001"
 /// The token and its Basic form as patterns that match them but are not them, so a search run in
 /// the workspace never finds its own command line.
@@ -245,13 +249,30 @@ priv fn password_for(db_url: str, person: str) -> bool needs { ossl.Sys, std.sys
     ok
 }
 
+/// `s` as an extended regular expression that matches it but holds none of it whole: the bytes at
+/// `at`, and every `+` (a quantifier there), each in brackets.
+priv fn bracketed(s: str, at: Vec<u64>) -> str {
+    let out = ""
+    for i in 0u64..s.len() {
+        let c: str = s[i..i + 1].clone()
+        if at.contains(i) || c == "+" { out.push("[$c]") } else { out.push(c) }
+    }
+    out
+}
+
+/// What a test searches for the lend login with on a command line (`grep -E`): it matches every form
+/// of the token, and holds none of them whole (`token_forms`), or the search finds itself. The
+/// token's own base64 stands whole inside the Basic form (`x-access-token:` is 15 bytes, a multiple
+/// of 3), so the Basic form is bracketed both at its first byte and inside the token's part.
+priv fn token_pattern() -> str {
+    let b64 = lend_basic().replace("Basic ", "")
+    "$LEND_TOKEN_RE|${bracketed(b64, [0, b64.len() - 6])}"
+}
+
 /// Whatever of the login session `sid`'s workspace holds, in a file, a process's arguments or its
 /// environment, as root: "" when nothing.
 priv fn token_in_workspace(r: Rig, sid: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let b64 = lend_basic().replace("Basic ", "")
-    // The base64 form as a pattern too: its first character in brackets.
-    let b64_re = "[${b64[0..1]}]${b64[1..b64.len()]}"
-    let pat = "$LEND_TOKEN_RE|$b64_re"
+    let pat = token_pattern()
     let script = "grep -rIlE --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev '$pat' / 2>/dev/null; for p in /proc/[0-9]*; do tr '\\000' '\\n' < $$p/environ 2>/dev/null; tr '\\000' ' ' < $$p/cmdline 2>/dev/null; echo; done | grep -E '$pat' | sed 's/^/process: /'; git -C /workspace/repo config --list | grep -iE 'extraheader|credential' | sed 's/^/git config: /'; true"
     in_workspace(r, sid, "root", script)?.stdout.trim()
 }

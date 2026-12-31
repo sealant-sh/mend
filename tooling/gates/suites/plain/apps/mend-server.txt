@@ -62,6 +62,7 @@ mend.server.the first line of a file, trimmed, is what a file flag gives
 mend.server.the hub holds at most MAX_STREAMS streams and keeps idle ones alive
 mend.server.the listen address is an IPv4 literal and a port, and nothing else
 mend.server.the metrics page counts by route code, status class and outcome, never an id, and says the lease, the work at risk and how long requests took
+mend.server.the pattern a test searches for the Git token with holds none of the token's forms, and matches each
 mend.server.the repositories cloned with no login are one binding for each host and port, each repository once
 mend.server.the store's slow calls take at most STORE_SLOTS workers, and a recover's walk at most RECOVER_SLOTS of them
 mend.server.what git and the forge said of a failed push keeps no part of the login, and a refusal the forge explains has its own words
