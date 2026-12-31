@@ -138,6 +138,13 @@ priv fn checkpoints_and_landing(name: str) -> bool needs { linux.Sys, std.sys.Ne
         let ahead = call(s.port, "GET", "/sessions/${s.sid}/record?after=999999", s.r.key, "")?
         let backwards = call(s.port, "GET", "/sessions/${s.sid}/record?after=3&upto=2", s.r.key, "")?
         check(mut failures, ahead.status == 400 && backwards.status == 400, "a span ahead of the record, or that ends before it starts, is refused: ${ahead.status} ${backwards.status}")
+        // Numbers past i64's maximum are refused, never wrapped: after, upto and turn.
+        let huge = "18446744073709551615"
+        let big_after = call(s.port, "GET", "/sessions/${s.sid}/record?after=$huge", s.r.key, "")?
+        let big_upto = call(s.port, "GET", "/sessions/${s.sid}/record?upto=$huge", s.r.key, "")?
+        let big_change = call(s.port, "GET", "/sessions/${s.sid}/change?turn=$huge", s.r.key, "")?
+        let big_diff = call(s.port, "GET", "/sessions/${s.sid}/diff?turn=$huge", s.r.key, "")?
+        check(mut failures, big_after.status == 400 && big_upto.status == 400 && big_change.status == 400 && big_diff.status == 400, "after, upto and turn past i64's maximum are 400: ${big_after.status} ${big_upto.status} ${big_change.status} ${big_diff.status}")
         // Another person reads no such session, and lands nothing.
         let bob = create_person_key(s.r.kit.server, s.r.db_url, "Bob") ?? ""
         let theirs = call(s.port, "GET", "/sessions/${s.sid}/checkpoints", bob, "")?

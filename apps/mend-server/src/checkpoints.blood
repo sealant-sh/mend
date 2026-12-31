@@ -42,8 +42,13 @@ pub const DIFF_MAX: u64 = 16_777_216
 pub const CHECKPOINT_TICK_MS: u64 = 300
 /// How often it removes the refs of worktrees that are gone, and packs its repositories.
 pub const REPO_SWEEP_MS: u64 = 600_000
-/// How many diffs the API makes at once, and for how long each may run.
+/// How many diffs the API makes at once, and for how long each may run. Each holds an API
+/// worker while git runs: with `HASH_SLOTS` and `FORGE_SLOTS` they leave `API_WORKERS` minus 8
+/// free for everything else, however slow they are.
 pub const DIFF_SLOTS: u64 = 4
+/// How many of them one person may have at once: a page that asks for several files' diffs
+/// takes two slots at most, and the others are free for other people.
+pub const DIFF_EACH: u64 = 2
 pub const DIFF_TIMEOUT_MS: u64 = 60_000
 /// How many checkpoints are derived at once, of different projects.
 pub const CHECKPOINT_WORKERS: u64 = 3
@@ -451,15 +456,15 @@ pub fn checkpoint_view(c: store.CheckpointRow) -> api.Checkpoint {
 /// The two commits a diff is between, and its words, or the reply that refuses it.
 priv fn diff_span(c: store.ChangeOf, turn: str) -> Result<(str, store.CheckpointRow, str), http.Outcome> needs { sql.Db } fails { sql.Error } {
     if !turn.is_empty() {
-        let n = std.num.parse_u64(turn) ?? return .Err(error_reply(400, "invalid", "?turn= takes a turn's number"))
+        let .Some(n) = query_number(turn) else { return .Err(error_reply(400, "invalid", "?turn= takes a turn's number")) }
         let points = store.turn_points(c.id)?
-        let .Some(t) = points.find { p => p.ordinal == n.to_i64() } else { return .Err(error_reply(404, "not_found", "the session has no turn $n")) }
+        let .Some(t) = points.find { p => p.ordinal == n } else { return .Err(error_reply(404, "not_found", "the session has no turn $n")) }
         if t.checkpoint_n == 0 {
             if t.phase != "settled" { return .Err(error_reply(409, "running", "turn $n has not ended: its checkpoint is made when it does")) }
             let why = if t.checkpoint_why.is_empty() { "its workspace saved nothing when it ended" } else { t.checkpoint_why.clone() }
             return .Err(error_reply(404, "no_checkpoint", "turn $n has no checkpoint: $why"))
         }
-        let (before, this) = store.turn_span(c.id, n.to_i64())?
+        let (before, this) = store.turn_span(c.id, n)?
         let .Some(to) = store.checkpoint_of(c.id, this)? else { return .Err(error_reply(503, "making", "turn $n's checkpoint is not made yet; try again in a moment")) }
         let from = if before > 0 {
             let .Some(b) = store.checkpoint_of(c.id, before)? else { return .Err(error_reply(503, "making", "the checkpoint before turn $n is not made yet; try again in a moment")) }
@@ -496,9 +501,10 @@ pub fn answer_change(route: api.Route, req: http.Request, g: access.Grant, id: s
             }
             // A diff runs on an API worker: a few at once, each for a minute at most, and its
             // output stopped at the bound as git writes it.
-            if !Hub.diff_begin(DIFF_SLOTS) { return error_reply(503, "busy", "the server is making ${DIFF_SLOTS} other diffs; try again in a moment") }
+            let person = g.person()
+            if !Hub.diff_begin(person, DIFF_SLOTS, DIFF_EACH) { return error_reply(503, "busy", "the server is making as many diffs as it makes at once, or ${DIFF_EACH} of yours; try again in a moment") }
             let answered = if route == api.Route.Change { change_list(r.git, ends) } else { diff_of(r.git, ends, req) }
-            Hub.diff_end()
+            Hub.diff_end(person)
             answered
         },
         .Land | .Landings => answer_landing(route, req, g, c, k, r)?,
@@ -602,9 +608,12 @@ pub const FILE_DIFF_MAX: u64 = 1_048_576
 priv fn file_diff(g: gitrepo.Git, e: Ends, path: Vec<u8>) -> http.Outcome needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
     let as_text: Option<str> = try std.text.from_utf8(path.clone())
     let .Some(wanted) = as_text else { return error_reply(400, "path_not_text", "that path is not UTF-8, so the server cannot ask git for it alone; its diff is in the whole one (without path)") }
-    let listed = match change_files_of(g, e) {
+    // Only the names: which files the change lists, and a renamed one's old path, which a diff
+    // of the one path alone would not find (git sees a rename only with both paths asked for).
+    let names = list_names(g, e)
+    let listed = match listing(names, .None, DIFF_MAX) {
         .Ok((files, _)) => files,
-        .Err(refusal) => return refusal,
+        .Err((status, code, words)) => return error_reply(status, code, words),
     }
     let .Some(f) = listed.find { x => x.path == wanted && x.path_hex.is_empty() } else { return error_reply(404, "no_file", "the change does not touch that file") }
     let args: Vec<str> = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--end-of-options", e.base.clone(), e.to.commit_id.clone(), "--"]
@@ -617,21 +626,65 @@ priv fn file_diff(g: gitrepo.Git, e: Ends, path: Vec<u8>) -> http.Outcome needs 
     change_reply(http.Response.bytes(200, d.out.clone()).with_content_type("text/x-diff"), e)
 }
 
-/// The files of the change, as git says them.
+/// `git diff --name-status -z -M` of the change.
+priv fn list_names(git: gitrepo.Git, e: Ends) -> gitrepo.Ran needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let g = git
+    g.timeout_ms = DIFF_TIMEOUT_MS
+    gitrepo.run(g, e.dir, ["diff", "--name-status", "-z", "-M", "--no-color", "--no-ext-diff", "--end-of-options", e.base.clone(), e.to.commit_id.clone(), "--"], "", DIFF_MAX, [])
+}
+
+/// The files of the change, as git says them: its names, then its counts.
 priv fn change_files_of(git: gitrepo.Git, e: Ends) -> Result<(Vec<api.ChangedFile>, bool), http.Outcome> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
     let g = git
     g.timeout_ms = DIFF_TIMEOUT_MS
-    let names = gitrepo.run(g, e.dir, ["diff", "--name-status", "-z", "-M", "--no-color", "--no-ext-diff", "--end-of-options", e.base.clone(), e.to.commit_id.clone(), "--"], "", DIFF_MAX, [])
-    let counts = gitrepo.run(g, e.dir, ["diff", "--numstat", "-z", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--end-of-options", e.base.clone(), e.to.commit_id.clone(), "--"], "", DIFF_MAX, [])
-    for d in [names.clone(), counts.clone()] {
-        if d.code == -1 { return .Err(error_reply(503, "too_slow", "listing the change took more than ${DIFF_TIMEOUT_MS / 1_000} s, more than the server gives")) }
-        // Past the bound git is cut short: the list says so.
-        if d.code != -2 && !d.ok() { return .Err(error_reply(503, "unavailable", "the server's git could not list the change: ${d.why()}")) }
+    let names = list_names(g, e)
+    // Names that cannot be listed need no counts.
+    let counts = if names.ok() { gitrepo.run(g, e.dir, ["diff", "--numstat", "-z", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--end-of-options", e.base.clone(), e.to.commit_id.clone(), "--"], "", DIFF_MAX, []) } else { gitrepo.Ran { code: 0 } }
+    match listing(names, .Some(counts), DIFF_MAX) {
+        .Ok(x) => .Ok(x),
+        .Err((status, code, words)) => .Err(error_reply(status, code, words)),
     }
-    match changed_files(names.out.view_of(), counts.out.view_of()) {
-        .Some((files, cut)) => .Ok((files, cut || names.code == -2 || counts.code == -2)),
-        .None => .Err(error_reply(503, "unavailable", "the server's git listed the change in a way the server does not read")),
+}
+
+/// `max` bytes, as a person reads them.
+priv fn bytes_words(max: u64) -> str { if max >= 1_048_576 { "${max / 1_048_576} MiB" } else { "$max bytes" } }
+
+/// The change's files from git's runs (`names`, and `counts` when they are asked for), each bounded
+/// at `max` bytes; or the status, code and words of the answer that says why there is none. git
+/// past the bound kept nothing (`gitrepo.run`), so that is said, never shown as a change with no
+/// files.
+pub fn listing(names: gitrepo.Ran, counts: Option<gitrepo.Ran>, max: u64) -> Result<(Vec<api.ChangedFile>, bool), (u16, str, str)> {
+    let runs: Vec<gitrepo.Ran> = [names.clone()]
+    if counts is .Some(c) { runs.push(c.clone()) }
+    for d in runs {
+        if d.code == -1 { return .Err((503, "too_slow", "listing the change took more than ${DIFF_TIMEOUT_MS / 1_000} s, more than the server gives; land the change and read it with git")) }
+        if d.code == -2 { return .Err((413, "too_large", "git's list of the change's files is more than ${bytes_words(max)}, more than the server reads; land the change and read it with git")) }
+        if !d.ok() { return .Err((503, "unavailable", "the server's git could not list the change: ${d.why()}")) }
     }
+    let none: Vec<u8> = []
+    let count_bytes = if counts is .Some(c) { c.out.clone() } else { none }
+    match changed_files(names.out.view_of(), count_bytes.view_of()) {
+        .Some(x) => .Ok(x),
+        .None => .Err((503, "unavailable", "the server's git listed the change in a way the server does not read")),
+    }
+}
+
+/// A sequence or turn number from a query: `None` for anything but a number the database can
+/// hold (at most i64's maximum), so a larger one is refused, never wrapped.
+pub fn query_number(text: str) -> Option<i64> {
+    let got: Option<u64> = try std.num.parse_u64(text)
+    let .Some(n) = got else { return .None }
+    if n > std.i64.MAX.to_u64() { return .None }
+    .Some(n.to_i64())
+}
+
+/// Whether `person` may have another diff made, with `running` the people whose diffs are being
+/// made now, one entry each: fewer than `slots` in all, and fewer than `each` of theirs.
+pub fn diff_may(running: Vec<str>, person: str, slots: u64, each: u64) -> bool {
+    if running.len() >= slots { return false }
+    let theirs: u64 = 0
+    for p in running { if p == person { theirs += 1 } }
+    theirs < each
 }
 
 /// `GET /sessions/{id}/change`.

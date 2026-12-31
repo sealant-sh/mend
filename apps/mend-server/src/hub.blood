@@ -69,8 +69,8 @@ priv struct HubState {
     checking: Vec<(str, bool)>
     /// Projects a checkpoint is being derived for now: one each.
     deriving: Set<str> = Set.new()
-    /// Diffs being made now.
-    diffs: u64 = 0
+    /// Diffs being made now: whose each is, one entry for each.
+    diffing: Vec<str> = []
     /// Password hashes being worked out now.
     hashes: u64 = 0
     /// The people whose Git login is being checked with its forge now: one each.
@@ -219,9 +219,10 @@ pub shareable service Hub {
     /// are in all. Pair with `derive_end`.
     fn derive_begin(project: str, slots: u64) -> bool
     fn derive_end(project: str)
-    /// A diff may be made: fewer than `slots` are. Pair with `diff_end`.
-    fn diff_begin(slots: u64) -> bool
-    fn diff_end()
+    /// `person` may have a diff made: fewer than `slots` are in all, and fewer than `each` of
+    /// theirs (`diff_may`). Pair with `diff_end`.
+    fn diff_begin(person: str, slots: u64, each: u64) -> bool
+    fn diff_end(person: str)
     /// A password hash may start: fewer than `slots` run. Give it back with `hash_end`.
     fn hash_begin(slots: u64) -> bool
     fn hash_end()
@@ -474,10 +475,10 @@ pub layer mend.server.Hub.Memory: Hub {
         })
     }
 
-    fn diff_begin(slots: u64) -> bool {
+    fn diff_begin(person: str, slots: u64, each: u64) -> bool {
         std.sync.Shared.with_mutex(st, { mut s =>
-            if s.diffs >= slots { return false }
-            s.diffs += 1
+            if !diff_may(s.diffing, person, slots, each) { return false }
+            s.diffing.push(person.clone())
             true
         })
     }
@@ -522,8 +523,15 @@ pub layer mend.server.Hub.Memory: Hub {
 
     fn web() -> Web { std.sync.Shared.with_mutex(st, { mut s => s.web.clone() }) }
 
-    fn diff_end() {
-        std.sync.Shared.with_mutex(st, { mut s => if s.diffs > 0 { s.diffs -= 1 } })
+    fn diff_end(person: str) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let kept: Vec<str> = []
+            let gone = false
+            for p in s.diffing {
+                if !gone && p == person { gone = true } else { kept.push(p.clone()) }
+            }
+            s.diffing = kept
+        })
     }
 
     fn derive_end(project: str) {

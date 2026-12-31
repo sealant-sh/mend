@@ -55,3 +55,80 @@ test "git cut short at the bound is a cut list; output git does not write is ref
     assert changed_files(z(["M", "a"]).view_of(), z(["x\t1\ta"]).view_of()) is .None
     assert changed_files(z([]).view_of(), z([]).view_of()) == .Some(([], false))
 }
+
+test "a list of a change past its bound is refused in words, never shown as a change with no files" {
+    let names = gitrepo.Ran { code: 0, out: z(["M", "a"]) }
+    let counts = gitrepo.Ran { code: 0, out: z(["1\t1\ta"]) }
+    assert listing(names.clone(), .Some(counts.clone()), 1_048_576) is .Ok(_)
+    // One file's diff needs only the names.
+    let .Ok((only, _)) = listing(names.clone(), .None, 1_048_576) else {
+        assert false
+        return
+    }
+    assert only.len() == 1 && only[0].path == "a" && only[0].added == 0
+    // git past the bound keeps nothing (`gitrepo.run`): the names, or the counts.
+    let past = gitrepo.Ran { code: -2, err: "git said more than 4 bytes" }
+    let .Err((status, code, words)) = listing(past.clone(), .Some(counts.clone()), 4) else {
+        assert false
+        return
+    }
+    assert status == 413 && code == "too_large" && words.contains("more than 4 bytes")
+    assert listing(names.clone(), .Some(past.clone()), 4) is .Err((413, _, _))
+    assert listing(past, .None, 1_048_576) is .Err((413, _, _))
+    assert listing(gitrepo.Ran { code: -1 }, .None, 4) is .Err((503, _, _))
+}
+
+test "git's list of a real change past a small bound comes back as 413, not as no files" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-change-bound")?
+        defer std.r#test.TempDir.close(move tmp)?
+        // git's scratch beside the repository, never in it.
+        let dir = std.path.join(tmp.path(), "repo")
+        std.sys.Fs.make_dir_all(dir)?
+        let g = gitrepo.Git { path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", scratch: tmp.path(), timeout_ms: 60_000 }
+        let failures: Vec<str> = []
+        let id = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        let init = gitrepo.run(g, dir, ["init", "-q"], "", 4_096, [])
+        if !init.ok() { failures.push("init: ${init.why()}") }
+        std.sys.write_text(std.path.join(dir, "one.txt"), "1\n")?
+        std.sys.write_text(std.path.join(dir, "two.txt"), "2\n")?
+        let add = gitrepo.run(g, dir, ["add", "-A"], "", 4_096, [])
+        let commit_args: Vec<str> = []
+        for a in id { commit_args.push(a.clone()) }
+        for a in ["commit", "-qm", "two files"] { commit_args.push(a.clone()) }
+        let made = gitrepo.run(g, dir, commit_args.view_of(), "", 4_096, [])
+        if !add.ok() || !made.ok() { failures.push("commit: ${add.why()} ${made.why()}") }
+        let empty = std.text.from_utf8_lossy(gitrepo.run(g, dir, ["hash-object", "-t", "tree", "--stdin"], "", 4_096, []).out.view_of()).trim()
+        let names_args = ["diff", "--name-status", "-z", "-M", "--end-of-options", empty.clone(), "HEAD", "--"]
+        // Whole, it lists both files; at 4 bytes git is cut, and the answer says so in words.
+        let whole = listing(gitrepo.run(g, dir, names_args, "", 4_096, []), .None, 4_096)
+        if !(whole is .Ok((f, false)) && f.len() == 2) { failures.push("the whole list: ${std.text.show(whole)}") }
+        let small = gitrepo.run(g, dir, names_args, "", 4, [])
+        if small.code != -2 || !small.out.is_empty() { failures.push("git past 4 bytes: code ${small.code}, ${small.out.len()} bytes") }
+        let cut = listing(small, .None, 4)
+        if !(cut is .Err((413, "too_large", w)) && w.contains("4 bytes")) { failures.push("past the bound: ${std.text.show(cut)}") }
+        assert std.text.join(failures, "\n") == ""
+    }
+}
+
+test "a sequence or turn number past i64's maximum is refused, never wrapped" {
+    assert query_number("18446744073709551615") is .None
+    assert query_number("9223372036854775808") is .None
+    assert query_number("9223372036854775807") == .Some(std.i64.MAX)
+    assert query_number("0") == .Some(0)
+    assert query_number("-1") is .None
+    assert query_number("") is .None
+    assert query_number("3x") is .None
+}
+
+test "one person has at most DIFF_EACH diffs made at once, and everyone together DIFF_SLOTS" {
+    assert diff_may([], "ada", DIFF_SLOTS, DIFF_EACH)
+    assert diff_may(["ada"], "ada", DIFF_SLOTS, DIFF_EACH)
+    assert !diff_may(["ada", "ada"], "ada", DIFF_SLOTS, DIFF_EACH)
+    // Ada's page asking for more leaves Bob his share.
+    assert diff_may(["ada", "ada"], "bob", DIFF_SLOTS, DIFF_EACH)
+    assert !diff_may(["ada", "ada", "bob", "cy"], "dee", DIFF_SLOTS, DIFF_EACH)
+    assert DIFF_EACH < DIFF_SLOTS
+    // The slow work on API workers leaves some free.
+    assert DIFF_SLOTS + HASH_SLOTS + FORGE_SLOTS + SMALL_SLOTS + BULK_SLOTS + 4 <= API_WORKERS
+}

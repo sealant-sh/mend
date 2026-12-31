@@ -661,16 +661,14 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             let after_text = query_param(req, "after")
             let upto_text = query_param(req, "upto")
             let after: i64 = if after_text.is_empty() { 0 } else {
-                let got: Option<u64> = try std.num.parse_u64(after_text)
-                let .Some(n) = got else { return error_reply(400, "invalid", "after must be a sequence number") }
-                n.to_i64()
+                let .Some(n) = query_number(after_text) else { return error_reply(400, "invalid", "after must be a sequence number") }
+                n
             }
             let .Some(g) = g else { return not_found() }
             let .Some(s) = store.get_session(g, id)? else { return not_found() }
             let upto: i64 = if upto_text.is_empty() { s.last_seq } else {
-                let got: Option<u64> = try std.num.parse_u64(upto_text)
-                let .Some(n) = got else { return error_reply(400, "invalid", "upto must be a sequence number") }
-                n.to_i64()
+                let .Some(n) = query_number(upto_text) else { return error_reply(400, "invalid", "upto must be a sequence number") }
+                n
             }
             // As the stream says: a number ahead of the record is another database's.
             if after > s.last_seq { return error_reply(400, "invalid", "after is ahead of the session's latest event") }

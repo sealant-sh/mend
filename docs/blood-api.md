@@ -175,13 +175,20 @@ How it holds:
   stream is (256 events, 1 MiB; the first always comes whole): `events` (`seq`, `event`, and
   `data` as `x-mend-events` names it for that kind), `more` when the span holds more, and
   `last_seq`. With a turn's `first_seq` as `upto`, a page reads the turns it shows and older ones
-  as it scrolls. `after` ahead of the record, or `upto` before `after`, is `400 invalid`.
+  as it scrolls. `after` ahead of the record, or `upto` before `after`, is `400 invalid`, and so is
+  `after`, `upto` or `turn` past 9223372036854775807 (the most the database holds): never wrapped.
 - `GET /sessions/{id}/change?turn=` lists the files of the change, in git's order, at most 10,000
   (`cut` when there were more): `path`, `old_path` when renamed or copied, `status` (`added`,
   `modified`, `deleted`, `renamed`, `copied`, `type_changed`), `added`, `removed`, and `binary`. A
   path that is not UTF-8 is shown with its bad bytes replaced and its bytes in `path_hex`: never
   dropped. It is read from the same checkpoint as `diff`, with the same answers when there is none.
+  When git's list of the files is more than 16 MiB it is `413 too_large` in words, never a change
+  with no files.
 - `GET /sessions/{id}/diff?path=` is one file's diff, at most 1 MiB (`413 too_large` past it: too
   large to show), by its path as the change lists it, percent-encoded; a renamed file's old path
   comes with it. A path that is not UTF-8 is `400 path_not_text`: the server's git takes text, and
-  its diff is in the whole one. A path the change does not touch is `404 no_file`.
+  its diff is in the whole one. A path the change does not touch is `404 no_file`. Finding the file
+  runs git's list of names only (a rename is found only over the whole change), then its diff.
+- The change and diffs are made by git on API workers: 4 at once for everyone, and 2 for one
+  person, so a page that asks for several files leaves others theirs. Past either it is
+  `503 busy`, at once; try again in a moment.
