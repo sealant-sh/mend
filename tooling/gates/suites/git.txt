@@ -26,3 +26,4 @@ gitrepo.names git's fsck refuses refuse the checkpoint, naming the path; a file 
 gitrepo.packs that lie or inflate without end are refused before git sees them, in bounded time
 gitrepo.random repositories derive the tree git add -A stages, with the seed to make each again
 gitrepo.the checkpoint after a one-file change reads only that file's directories, and is git's
+node.exports leave the person's repository as git left it: nothing repacks it, nothing is left running
