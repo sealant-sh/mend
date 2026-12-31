@@ -13,7 +13,7 @@ import {
 } from "@mend/ui/components/ui/sidebar";
 import { cn } from "@mend/ui/lib/utils";
 import { Link, Outlet, useLocation } from "@tanstack/react-router";
-import { ChevronLeftIcon, FolderIcon, HomeIcon, SettingsIcon } from "lucide-react";
+import { ChevronLeftIcon, FolderIcon, HomeIcon, ServerIcon, SettingsIcon } from "lucide-react";
 import { useState } from "react";
 
 import type { Me } from "#/api/generated.ts";
@@ -30,7 +30,7 @@ import { InSheet } from "./route-screens.tsx";
 import { SidebarInbox } from "./sidebar-inbox.tsx";
 
 
-function NavItem({ to, active, icon, children }: { readonly to: "/" | "/p" | "/settings"; readonly active: boolean; readonly icon: React.ReactNode; readonly children: string }) {
+function NavItem({ to, active, icon, children }: { readonly to: "/" | "/p" | "/m" | "/settings"; readonly active: boolean; readonly icon: React.ReactNode; readonly children: string }) {
   return (
     <SidebarMenuItem>
       <SidebarMenuButton isActive={active} render={<Link to={to} />}>
@@ -130,6 +130,9 @@ function AppNav({ me, pathname, onFailure }: { readonly me: Me; readonly pathnam
           </NavItem>
           <NavItem to="/p" active={pathname === "/p" || pathname.startsWith("/p/")} icon={<FolderIcon aria-hidden />}>
             Projects
+          </NavItem>
+          <NavItem to="/m" active={pathname === "/m"} icon={<ServerIcon aria-hidden />}>
+            Machines
           </NavItem>
         </SidebarMenu>
       </SidebarHeader>

@@ -147,6 +147,22 @@ const SessionPage = lazy(async () => ({ default: (await import("#/pages/session.
 
 const projectsRoute = createRoute({ getParentRoute: () => appRoute, path: "/p", component: ProjectsPage });
 
+/** The machines page, loaded when it is opened. */
+const MachinesPage = lazy(async () => ({ default: (await import("#/pages/machines.tsx")).MachinesPage }));
+
+const machinesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/m",
+  component: function Machines() {
+    const me = useSuspenseQuery(meQuery()).data;
+    return (
+      <Suspense fallback={<PendingScreen />}>
+        <MachinesPage me={me} />
+      </Suspense>
+    );
+  },
+});
+
 const projectRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/p/$id",
@@ -184,7 +200,7 @@ const loginsRoute = createRoute({
   component: lazyPage(async () => (await import("#/pages/settings-logins.tsx")).LoginsSettings),
 });
 
-const routeTree = rootRoute.addChildren([signInRoute, joinRoute, resetRoute, appRoute.addChildren([homeRoute, newRoute, sessionRoute, projectsRoute, projectRoute, settingsRoute.addChildren([settingsIndexRoute, accountRoute, loginsRoute])])]);
+const routeTree = rootRoute.addChildren([signInRoute, joinRoute, resetRoute, appRoute.addChildren([homeRoute, newRoute, sessionRoute, projectsRoute, projectRoute, machinesRoute, settingsRoute.addChildren([settingsIndexRoute, accountRoute, loginsRoute])])]);
 
 export const makeRouter = (queryClient: QueryClient) =>
   createRouter({

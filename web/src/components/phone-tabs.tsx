@@ -2,7 +2,7 @@ import { buttonVariants } from "@mend/ui/components/ui/button";
 import { cn } from "@mend/ui/lib/utils";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { ChevronLeftIcon, FolderIcon, InboxIcon, SettingsIcon, SquarePenIcon } from "lucide-react";
+import { ChevronLeftIcon, FolderIcon, InboxIcon, ServerIcon, SettingsIcon, SquarePenIcon } from "lucide-react";
 
 import type { Me } from "#/api/generated.ts";
 import { grouped, type Reader, readerOf } from "#/lib/inbox.ts";
@@ -17,12 +17,13 @@ import { SidebarInbox } from "./sidebar-inbox.tsx";
  * composer is `/new` there. As main's web app draws them (`phone-inbox.tsx`).
  */
 
-export type Tab = "inbox" | "projects" | "settings";
+export type Tab = "inbox" | "projects" | "machines" | "settings";
 
 /** Which tab's own page `pathname` is, if it is one. */
 export const tabOf = (pathname: string): Tab | null => {
   if (pathname === "/") return "inbox";
   if (pathname === "/p" || pathname === "/p/") return "projects";
+  if (pathname === "/m" || pathname === "/m/") return "machines";
   if (pathname === "/settings" || pathname === "/settings/") return "settings";
   return null;
 };
@@ -69,17 +70,18 @@ const useWaiting = (me: Reader): number => {
   return grouped(state.sessions.values(), me, Date.now(), { mine: false, search: "" }).waiting.length;
 };
 
-/** The phone's bottom navigation: Inbox, Projects, Settings. */
+/** The phone's bottom navigation: Inbox, Projects, Machines, Settings. */
 export function PhoneTabBar({ me, active }: { readonly me: Me; readonly active: Tab }) {
   const waiting = useWaiting(readerOf(me));
   const tabs = [
     { key: "inbox", to: "/", label: "Inbox", icon: <InboxIcon aria-hidden /> },
     { key: "projects", to: "/p", label: "Projects", icon: <FolderIcon aria-hidden /> },
+    { key: "machines", to: "/m", label: "Machines", icon: <ServerIcon aria-hidden /> },
     { key: "settings", to: "/settings", label: "Settings", icon: <SettingsIcon aria-hidden /> },
   ] as const;
   return (
     <nav aria-label="Tabs" className="fixed inset-x-0 bottom-0 z-20 border-t bg-background pb-[env(safe-area-inset-bottom)] lg:hidden">
-      <div className="grid h-14 grid-cols-3">
+      <div className="grid h-14 grid-cols-4">
         {tabs.map((tab) => (
           <Link
             key={tab.key}

@@ -8,5 +8,7 @@
       - /url: /
     - link "Projects":
       - /url: /p
+    - link "Machines":
+      - /url: /m
     - link "Settings":
       - /url: /settings

@@ -1,0 +1,82 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- paragraph: No sessions yet. Start one with New session.
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Machines" [level=1]
+  - button "Add a machine"
+  - list:
+    - listitem "mac-mini":
+      - heading "mac-mini" [level=2]
+      - text: Yours
+      - paragraph: Not heard from for 2 hours. What it hadn't saved is only on it. Its sessions go on on another machine at their next prompt.
+      - list:
+        - listitem: "Drained: it takes nothing new."
+        - listitem: Runs 0 of the 4 sessions it runs at once.
+        - listitem: darwin/arm64, mend-node 0.2.0.
+      - button "Rename…"
+      - button "Undrain"
+      - button "Sessions at once…"
+      - button "Remove…"
+      - button "Forget…"
+      - paragraph: "Undrain: it takes sessions again."
+      - status
+    - listitem "old-box":
+      - heading "old-box" [level=2]
+      - text: The organization's
+      - paragraph: "It takes no new work: it runs 0.1.0, and this server 0.2.0. Upgrade mend-node on it to 0.2.0."
+      - list:
+        - listitem: Runs 2 of the 2 sessions it runs at once, 2 with a turn going.
+        - listitem: Last heard just now.
+        - listitem: linux/amd64, mend-node 0.1.0.
+      - button "Rename…"
+      - button "Drain…"
+      - button "Sessions at once…"
+      - button "Remove…"
+      - paragraph: "Drain: it takes nothing new; each session on it is saved and stopped, and goes on on another machine at its next prompt."
+      - status
+    - listitem "bea-laptop":
+      - heading "bea-laptop" [level=2]
+      - text: Bea Example's
+      - paragraph: Connected.
+      - list:
+        - listitem: Last heard just now.
+      - paragraph: Bea Example's own machine. Only Bea Example manages it; you may remove it.
+      - button "Remove…"
+      - status
+    - listitem "studio":
+      - heading "studio" [level=2]
+      - text: The organization's
+      - paragraph: Connected.
+      - list:
+        - listitem: Runs 1 of the 4 sessions it runs at once, 1 with a turn going.
+        - listitem: 12 GiB memory and 80 GiB disk free, said just now.
+        - listitem: Last heard just now, from 10.0.0.7.
+        - listitem: linux/amd64, mend-node 0.2.0.
+      - button "Rename…"
+      - button "Drain…"
+      - button "Sessions at once…"
+      - button "Remove…"
+      - paragraph: "Drain: it takes nothing new; each session on it is saved and stopped, and goes on when a machine may take it at its next prompt."
+      - status
