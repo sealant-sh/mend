@@ -40,7 +40,7 @@ priv fn hold_at(path: str, point: str, ws: str) needs { std.Log, std.sys.Fs, std
 }
 
 priv fn tell_removed(reach: Reach, root: str, ws: str, rec: RemovalRec) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
-    let word = nodeproto.RemovedWord { session: rec.session.clone(), workspace: ws.clone(), inc: rec.inc, token: rec.token, outcome: rec.outcome.clone(), why: rec.why.clone() }
+    let word = nodeproto.RemovedWord { session: rec.session.clone(), workspace: ws.clone(), inc: rec.inc, token: rec.token, outcome: rec.outcome.clone(), why: rec.why.clone(), kept: rec.kept, disagree: rec.disagree }
     let said = try post_json<nodeproto.RemovedWord, nodeproto.SaveState>(reach, "/node/removed", word, 30_000)
     if said.is_err() { return false }
     let _ = try ledger_apply(root, ws, .Told { inc: rec.inc, token: rec.token }) // discard: a record not marked told is told again by catch_up, and the server takes the same word twice
@@ -169,7 +169,11 @@ priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.
             return
         },
     }
-    let kept_why: str = if a.basis == "never_held" { never_held_why(root, ws, a.session, running) } else { "" }
+    let nh = if a.basis == "never_held" { never_held_why(root, ws, a.session, running) } else { NeverHeldWhy {} }
+    let kept_why = nh.why.clone()
+    if nh.disagree {
+        std.Log.log(.Error, "node.remove", "workspace $ws: the server says it never held its session's worktree, and this machine says it did: $kept_why; it is kept until its owner discards it", [.Str(telemetry.SESSION_ID, a.session), .Str(telemetry.ERROR_KIND, "ledger.disagree"), .Str(telemetry.ERROR_PLACE, "node.remove.never_held")])
+    }
     if kept_why.is_empty() && running {
         let opened = try connect(ws, 10_000)
         match move opened {
@@ -190,6 +194,8 @@ priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.
         let rec = base.clone()
         rec.outcome = "refused"
         rec.why = kept_why.clone()
+        rec.kept = nh.kept
+        rec.disagree = nh.disagree
         std.Log.log(.Warn, "node.remove", "workspace $ws: kept: $kept_why")
         keep_answer(reach, root, ws, rec)
         return
@@ -202,24 +208,37 @@ priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.
     std.sys.Fs.close_quiet(move lock)
 }
 
-/// Why a workspace the server says never held its worktree is kept, from this node's own records
-/// and its guest's word: "" when nothing says it held it, or ran anything.
-priv fn never_held_why(root: str, ws: str, session: str, running: bool) -> str needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+/// Why this node keeps a workspace the server says never held its worktree: "" when nothing
+/// says so. `kept`: for good, until its owner discards it; else it is asked again (a guest that
+/// did not answer). `disagree`: what it holds says it held the worktree.
+@derive(Eq, Show)
+pub struct NeverHeldWhy {
+    pub why: str = ""
+    pub kept: bool = false
+    pub disagree: bool = false
+}
+
+/// The node's own records first: its lease's file, a base in its record (a node cut off between
+/// the record and the lease's file holds the worktree with no lease's file), an agent started for
+/// the session, and records that read. Then the guest, when it runs, for the one thing the node
+/// cannot know: whether anything ran in it, or it keeps saves. A workspace that does not run
+/// changes no more, and the node's word is enough for it.
+priv fn never_held_why(root: str, ws: str, session: str, running: bool) -> NeverHeldWhy needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let dir = workspace_dir(root, ws)
-    if load_lease(dir).is_some() { return "it holds the worktree's lease here" }
+    if load_lease(dir).is_some() { return NeverHeldWhy { why: "it holds the worktree's lease here", kept: true, disagree: true } }
     let rec = try load_workspace(dir)
     match rec {
-        .Ok(.Some(r)) => if !r.base.is_empty() { return "its record says the session's code or saves are in it" },
+        .Ok(.Some(r)) => if !r.base.is_empty() { return NeverHeldWhy { why: "its record says the session's code or saves are in it", kept: true, disagree: true } },
         .Ok(.None) => {},
-        .Err(_) => return "its record cannot be read",
+        .Err(_) => return NeverHeldWhy { why: "its record cannot be read", kept: true },
     }
     let st = try load_state(session_dir(root, session))
     match st {
-        .Ok(.Some(x)) => if x.started { return "an agent was started in it" },
+        .Ok(.Some(x)) => if x.started { return NeverHeldWhy { why: "an agent was started in it", kept: true } },
         .Ok(.None) => {},
-        .Err(_) => return "its session's record cannot be read",
+        .Err(_) => return NeverHeldWhy { why: "its session's record cannot be read", kept: true },
     }
-    if !running { return "it does not run, so its guest cannot say what it keeps" }
+    if !running { return NeverHeldWhy {} }
     let opened = try connect(ws, 10_000)
     match move opened {
         .Ok(c) => {
@@ -228,14 +247,14 @@ priv fn never_held_why(root: str, ws: str, session: str, running: bool) -> str n
             hang_up(conn)
             match looked {
                 .Ok(sv) => {
-                    if sv.keep.is_some() { return "its guest keeps saves of the session" }
-                    if sv.started { return "a process ran in it" }
-                    ""
+                    if sv.keep.is_some() { return NeverHeldWhy { why: "its guest keeps saves of the session", kept: true } }
+                    if sv.started { return NeverHeldWhy { why: "a process ran in it", kept: true } }
+                    NeverHeldWhy {}
                 },
-                .Err(e) => "no answer from the workspace: ${show_error(e)}",
+                .Err(e) => NeverHeldWhy { why: "no answer from the workspace: ${show_error(e)}" },
             }
         },
-        .Err(b) => "no answer from the workspace: ${b.why}",
+        .Err(b) => NeverHeldWhy { why: "no answer from the workspace: ${b.why}" },
     }
 }
 

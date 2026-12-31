@@ -1,6 +1,7 @@
 # The tests of pkg/removal/model that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 removal.model.never held: an abandoned workspace is never removed where the session is placed, nor once it took the worktree
+removal.model.never held: its owner may discard it after it was abandoned, and it goes as discarded
 removal.model.the bounds reach past the deepest planted bugs: a second token, and a second status
 removal.model.the model catches a decision to remove unsaved work
 removal.model.the model catches a fence that closes the asks of a workspace nobody discarded

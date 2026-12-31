@@ -34,6 +34,8 @@ pub fn words() -> Vec<str> {
         "node.remove.finish_removal",
         "node.remove.keep_answer",
         "node.remove.remove_issued",
+        "node.remove.never_held",
+        "ledger.disagree",
         "node.restore",
         "node.ship",
         "node.slot",
