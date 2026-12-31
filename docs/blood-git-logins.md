@@ -180,9 +180,16 @@ columns, and `merging`, which is live as asked and open are).
 - **The base the person saw.** GitHub's answer says the branch a pull request is into
   (`base.ref`), and a refresh keeps it on the row. Retargeted since the person looked, a merge is
   refused, back to open: "its base is now main: look again".
-- **A merge ends.** Waiting on GitHub, it gives up ten minutes after it was asked, never later:
-  back to open, "GitHub couldn't be reached to merge it: ask again", and read again at the next
-  look, for a merge whose answer was lost may have happened.
+- **A merge ends, and never happens late.** Ten minutes after it was asked it is never merged:
+  - read past them (the server stopped for hours, say), it is read first, so a merge that did
+    happen is found, and otherwise goes back to open with no merge asked of GitHub: "it was not
+    merged in the ten minutes after you asked, so it is not merged now: ask again";
+  - held past them by a wait (a limit, perhaps another pull request's of the same login), the
+    pushers give it up without asking GitHub, keeping the limit's wait for the read that follows;
+  - waiting on GitHub at them, it goes back to open: "GitHub couldn't be reached to merge it: ask
+    again".
+
+  Each is read again at the next look, for a merge whose answer was lost may have happened.
 - **The console** (4.2a's PR 7) shows the preview, offers only `methods`, and sends `head_sha`.
 
 ### Answers the stand-in gives, and where they come from
@@ -207,13 +214,15 @@ The stand-in does not move the base branch when it merges: nothing here reads it
   must wait is not due and says why; the new base kept; read again.
 - `apps/mend-server` `pulls_tests`: (`git`) the words along the first parents, never a merged
   branch's; (`db`) a merge GitHub cannot be reached for waits, then ends at ten minutes, read
-  again. Each was seen failing without its fix. The base check has no test of its own beyond the
+  again; one another's limit holds past its ten minutes ends open with GitHub not asked, the
+  limit's wait kept, and one within them still waits. Each was seen failing without its fix. The base check has no test of its own beyond the
   forge's reading of `base.ref` and the store's keeping it: in the e2e a refresh may take the new
   base before the merge is asked, which is right, and makes the step a race.
 - `gitmerge_e2e_tests` (`db`) against the stand-in: the preview is the agent's commit's words and
   is what an ask sends, with no trailer on GitHub; open with its head and methods; Bob refused;
   no method named refused, naming them; a head not seen refused at once; GitHub's 405 in its
-  words; a push on GitHub after the person looked caught; then merged by squash under an
+  words; asked while GitHub is away and read again past its ten minutes, ended open with no
+  merge asked of GitHub; a push on GitHub after the person looked caught; then merged by squash under an
   operation id, asked again the same; each step in the record, in order; no login in the log.
 
 ## 3b: an export to a URL

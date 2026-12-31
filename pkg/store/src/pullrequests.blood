@@ -207,9 +207,32 @@ pub fn pull_waits(id: str, why: str, secs: i64, limited: bool) needs { sql.Db } 
 }
 
 /// Open pull request `id` is read from GitHub again at the pushers' next look, whoever looks: a
-/// merge that gave up may have happened after all.
+/// merge that gave up may have happened after all. A wait a limit set stays, so that read keeps it.
 pub fn pull_read_again(id: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"UPDATE pull_requests SET read_at = NULL, looked_at = now(), not_before = NULL WHERE id = $id::uuid AND state = 'open'".exec()?
+    let _ = sql"UPDATE pull_requests SET read_at = NULL, looked_at = now() WHERE id = $id::uuid AND state = 'open'".exec()?
+}
+
+/// Merging pull request `id` gives up, saying `why`: back to open, once, with its event, and read
+/// again at the pushers' next look. Its `not_before` stays, so that read keeps a limit's wait.
+/// Returns whether it moved.
+pub fn merge_gave_up(id: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(sid) = tx.scalar_opt<str>(sql"SELECT session_id::text FROM pull_requests WHERE id = $id::uuid")? else { return false }
+        let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
+        let ps = pull_select()
+        let .Some(row) = tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.id = $id::uuid AND p.state = 'merging' FOR UPDATE")? else { return false }
+        let _ = tx.exec(sql"UPDATE pull_requests SET state = 'open', why = $why, read_at = NULL, looked_at = now(), updated_at = now() WHERE id = $id::uuid")?
+        let n = row.number
+        let _ = append_event(tx, sid, "", "pull_request.changed", sql"jsonb_build_object('pull_request', $id::text, 'state', 'open', 'head', ${row.head}::text, 'base', ${row.base}::text, 'number', $n::bigint, 'url', ${row.url}::text, 'reason', $why::text)")?
+        true
+    })?
+}
+
+/// Pull requests being merged for longer than `secs` that a wait holds back from the pushers (a
+/// limit, perhaps another's of the same login): theirs to give up without asking GitHub.
+pub fn held_merges(secs: i64) -> Vec<PullRow> needs { sql.Db } fails { sql.Error } {
+    let ps = pull_select()
+    sql"${sql.frag(ps)} WHERE p.state = 'merging' AND p.merge_asked_at < now() - make_interval(secs => $secs::bigint) AND p.not_before > now() ORDER BY p.merge_asked_at LIMIT 64".query_as<PullRow>()?
 }
 
 /// The base GitHub says pull request `id` is into now, kept when it is not the row's: never when

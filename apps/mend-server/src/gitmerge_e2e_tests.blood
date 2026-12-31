@@ -46,7 +46,7 @@ priv fn forge_moves(f: LendForge, branch: str) -> str needs { std.sys.Process } 
 
 @tag("db")
 @timeout(ms: 1_800_000)
-test "a pull request is merged by the session's owner alone, with the words shown before it was asked, the head they saw, and a method never guessed" {
+test "a pull request is merged by the session's owner alone, with the words shown before it was asked, the head they saw, a method never guessed, and never past its ten minutes" {
     provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let name = "a pull request is merged by the session's owner alone"
         let .Some(kit) = needs_node(name) else {
@@ -126,10 +126,14 @@ test "a pull request is merged by the session's owner alone, with the words show
             check(mut failures, gh_pulls(f).contains("\"title\": \"Fix the login loop\"") && gh_pulls(f).contains("The token was read twice.") && !gh_pulls(f).contains("Mend-Session"), "GitHub got the preview's words, and no trailer: ${gh_pulls(f)}")
             let .Some(o) = open else { fail std.sys.IoError { kind: .Other { code: 0 }, path: "it never opened" } }
             // Bob, a member who sees the session, may not merge it.
+            let me = call(port, "GET", "/auth/me", r.key, "")?
+            check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set, to invite Bob")
             let origin = "http://127.0.0.1:$port"
             let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
             let inv = send(port, "POST", "/org/invitations", "", cookie, origin, r#"{"role":"member"}"#)?
+            check(mut failures, inv.status == 201 || inv.status == 200, "Ada invites Bob: ${inv.status} ${inv.body}")
             let (_, _, bob_key) = accept_new(port, json_field(inv.body, "token"), "Bob", "bob", "bob's long password for git")?
+            check(mut failures, !bob_key.is_empty(), "Bob has a key")
             let bobs = merge_now(port, bob_key, sid, o.id, "squash", o.head_sha, "merge-op-bob")?
             check(mut failures, bobs.status == 403 || bobs.status == 404, "Bob may not merge Ada's: ${bobs.status} ${bobs.body}")
             // Never a guess: two methods allowed, none named.
@@ -145,6 +149,20 @@ test "a pull request is merged by the session's owner alone, with the words show
             let back = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "open" && !p.why.is_empty() })
             check(mut failures, back is .Some(p) && p.why.contains("GitHub won't merge it yet: Required status check \"ci\" is expected."), "GitHub's 405 is said in its words: ${std.text.show(back)}")
             let _ = sh_run("rm -f -- '${f.dir}/merge-blocked'")?
+            // Asked while GitHub is away, it waits; read again past its ten minutes (as after a
+            // server stopped for hours), GitHub would merge it, and is not asked to.
+            let _ = sh_run("touch '${f.dir}/pull-read-down'")?
+            let away = merge_now(port, r.key, sid, o.id, "squash", o.head_sha, "merge-op-late")?
+            check(mut failures, away.status == 202, "the merge is asked while GitHub is away: ${away.status} ${away.body}")
+            let waiting = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "merging" && p.why.contains("tried again in") })
+            check(mut failures, waiting is .Some(p) && p.state == "merging" && p.why.contains("tried again in"), "it waits, saying why: ${std.text.show(waiting)}")
+            let puts0 = forge_lines(f, "PUT /api/v3/repos/private/app/pulls/").len()
+            let _ = sh_run("rm -f -- '${f.dir}/pull-read-down'")?
+            let aged = db_text(r, "UPDATE pull_requests SET merge_asked_at = now() - interval '11 minutes', not_before = NULL WHERE id = '${o.id}'::uuid AND state = 'merging' RETURNING id::text")
+            check(mut failures, aged == o.id, "its asking is eleven minutes ago: $aged")
+            let late = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "open" && p.why.contains("ten minutes") })
+            check(mut failures, late is .Some(p) && p.why == MERGE_LATE_WORDS, "past its ten minutes it ends open, in words: ${std.text.show(late)}")
+            check(mut failures, forge_lines(f, "PUT /api/v3/repos/private/app/pulls/").len() == puts0 && !gh_pulls(f).contains("\"merge_commit_sha\": \""), "and GitHub was not asked to merge it")
             // Someone pushes on GitHub after the person looked: not merged, and they look again.
             let moved_to = forge_moves(f, "mend/fix")
             check(mut failures, moved_to.len() == 40, "the branch moves on GitHub: $moved_to")
@@ -162,7 +180,7 @@ test "a pull request is merged by the session's owner alone, with the words show
             check(mut failures, merged is .Some(p) && p.state == "merged" && p.merged_sha.len() == 40, "merged on GitHub, with its commit: ${std.text.show(merged)}")
             check(mut failures, gh_pulls(f).contains("\"merge_method\": \"squash\""), "by squash, as asked: ${gh_pulls(f)}")
             let states = pull_states(port, r.key, sid)?
-            let want_raced: Vec<str> = if racing.status == 202 { ["open", "merging", "open", "merging", "open", "merging", "merged"] } else { ["open", "merging", "open", "merging", "merged"] }
+            let want_raced: Vec<str> = if racing.status == 202 { ["open", "merging", "open", "merging", "open", "merging", "open", "merging", "merged"] } else { ["open", "merging", "open", "merging", "open", "merging", "merged"] }
             check(mut failures, states == want_raced, "the record says each step, in order: ${std.text.show(states)}")
         }
         check(mut failures, ran.is_some(), "ran without errors")

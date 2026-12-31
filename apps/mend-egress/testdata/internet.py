@@ -29,7 +29,8 @@ A UDP echo listens too, on the port ports.json calls "udp".
                     kept in DIR/pulls.json, which a test edits to merge or close one as GitHub
                     would. PUT .../pulls/N/merge merges one, refusing as GitHub does: 405 while
                     DIR/merge-blocked holds why, 409 for a head that moved, 422 for a method not
-                    in DIR/repo-methods (which also says what the repository allows).
+                    in DIR/repo-methods (which also says what the repository allows). While
+                    DIR/pull-read-down exists, reading one pull request answers 502.
   /private/R.git/... and /open/R.git/...: the same as /smart/private/... and /smart/open/...,
                     where GitHub keeps a repository (`/<owner>/<name>.git`)
   /smart/...        smart HTTP by `git http-backend` over DIR/smart, as a forge serves it:
@@ -345,6 +346,8 @@ async def gh_pulls(writer, method, target, auth, body_in):
                 json.dump(pulls, f)
             os.replace(store + ".tmp", store)
             gh_reply(writer, 200, {"sha": sha, "merged": True, "message": "Pull Request successfully merged"})
+    elif len(parts) == 4 and parts[2] == "pulls" and parts[3].isdigit() and method == "GET" and os.path.exists(os.path.join(DIR, "pull-read-down")):
+        gh_reply(writer, 502, {"message": "Server Error"})
     elif len(parts) == 4 and parts[2] == "pulls" and parts[3].isdigit() and method == "GET":
         found = [p for p in mine if p["number"] == int(parts[3])]
         if found:

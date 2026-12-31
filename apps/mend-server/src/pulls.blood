@@ -19,6 +19,23 @@ pub const PULL_ASK_GIVE_UP_SECS: i64 = 3_600
 /// minutes, so it never happens long after the click, when nobody expects it.
 pub const MERGE_GIVE_UP_SECS: i64 = 600
 
+/// What a merge given up at its ten minutes says, whatever kept it.
+pub const MERGE_LATE_WORDS: str = "it was not merged in the ten minutes after you asked, so it is not merged now: ask again"
+
+/// Gives up, without asking GitHub, every merge a wait holds past its ten minutes (a limit,
+/// perhaps of another pull request of the same login): back to open, the limit's wait kept.
+pub fn give_up_held_merges() -> u64 needs { std.Log, sql.Db, Hub } fails { sql.Error } {
+    let n: u64 = 0
+    for p in store.held_merges(MERGE_GIVE_UP_SECS)? {
+        if store.merge_gave_up(p.id, MERGE_LATE_WORDS)? {
+            Hub.changed(p.session_id)
+            std.Log.log(.Info, "server.pulls", "pull request ${p.id}: a merge held past its ten minutes is given up", [.Str(telemetry.SESSION_ID, p.session_id)])
+            n += 1
+        }
+    }
+    n
+}
+
 /// "2 minutes", "45 seconds": a wait in a person's words.
 pub fn wait_words(secs: i64) -> str {
     if secs < 120 { return "$secs seconds" }
@@ -367,6 +384,12 @@ priv fn merge_pull(k: LoginKey, p: store.PullRow) -> bool needs { std.Log, sql.D
         return moved
     }
     if now.state == "closed" { return step(p, "merging", "closed", p.number, p.url, p.base, "", "closed on GitHub without merging")? }
+    // Its ten minutes are over (the server was stopped, or a wait held it): never merged now,
+    // long after the click. Read first, so a merge that did happen is found above.
+    if p.merge_secs >= MERGE_GIVE_UP_SECS {
+        if store.merge_gave_up(p.id, MERGE_LATE_WORDS)? { Hub.changed(p.session_id) }
+        return true
+    }
     if now.head_sha != p.merge_head { return step(p, "merging", "open", p.number, p.url, p.base, "the branch moved since you looked: look again", "not merged: the branch moved")? }
     // The method: the one asked, or the only one the repository allows, never a guess.
     let method = if !p.merge_method.is_empty() { p.merge_method.clone() } else {
@@ -393,10 +416,14 @@ priv fn merge_pull(k: LoginKey, p: store.PullRow) -> bool needs { std.Log, sql.D
 priv fn merge_said(p: store.PullRow, s: forge.Said) -> bool needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
     std.Log.log(.Warn, "server.pulls", "pull request ${p.id} not merged: ${s.detail}", [.Str(telemetry.SESSION_ID, p.session_id), .Str(telemetry.ERROR_KIND, if s.again { "forge.again" } else { "forge.refused" }), .Str(telemetry.ERROR_PLACE, "server.pulls.merge_pull")])
     if s.again && p.merge_secs >= MERGE_GIVE_UP_SECS {
-        // Given up: back to open, and read again at once, for a merge whose answer was lost may
-        // have happened after all.
-        let ended = step(p, "merging", "open", p.number, p.url, p.base, "GitHub couldn't be reached to merge it: ask again", "not merged: GitHub couldn't be reached")?
-        store.pull_read_again(p.id)?
+        // Given up: back to open, and read again at the next look, for a merge whose answer was
+        // lost may have happened after all; a limit's wait kept for that read.
+        if s.limited {
+            let secs = forge.wait_secs(s, std.sys.Clock.wall().ns / 1_000_000_000)
+            store.pull_waits(p.id, "${s.words}: read again in ${wait_words(secs)}", secs, true)?
+        }
+        let ended = store.merge_gave_up(p.id, "GitHub couldn't be reached to merge it: ask again")?
+        if ended { Hub.changed(p.session_id) }
         return ended
     }
     if s.again {

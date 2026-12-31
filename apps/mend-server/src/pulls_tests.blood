@@ -117,3 +117,45 @@ test "a merge GitHub cannot be reached for ends after ten minutes, back to open 
         assert due
     }
 }
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a merge another pull request's limit holds past its ten minutes ends open without GitHub, and keeps the limit's wait" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+        let .Some(url) = store.test_database_url("a merge held past its time") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?
+                let p = store.create_project(store.grant_as(ada.id, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["https://github.com/octo-org/app.git"], false)? ?? fail sql.Error.NotFound
+                let sid = (store.create_session(store.grant_as(ada.id, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "")? ?? fail sql.Error.NotFound).id
+                // Two merges held by an hour's limit of Ada's login: one asked eleven minutes ago,
+                // one five.
+                let .Some(late) = sql"INSERT INTO pull_requests (session_id, repository, head, base, by_id, state, number, merge_by, merge_method, merge_head, merge_asked_at, not_before) VALUES ($sid::uuid, 'https://github.com/octo-org/app.git', 'mend/x', 'main', ${ada.id}::uuid, 'merging', 3, ${ada.id}::uuid, 'squash', ${"h".repeat(40)}, now() - interval '11 minutes', now() + interval '1 hour') RETURNING id::text".scalar_opt<str>()? else { fail sql.Error.NotFound }
+                let .Some(young) = sql"INSERT INTO pull_requests (session_id, repository, head, base, by_id, state, number, merge_by, merge_method, merge_head, merge_asked_at, not_before) VALUES ($sid::uuid, 'https://github.com/octo-org/app.git', 'mend/y', 'main', ${ada.id}::uuid, 'merging', 4, ${ada.id}::uuid, 'squash', ${"h".repeat(40)}, now() - interval '5 minutes', now() + interval '1 hour') RETURNING id::text".scalar_opt<str>()? else { fail sql.Error.NotFound }
+                // No login key is given: GitHub cannot be asked, and is not.
+                let gave = give_up_held_merges()?
+                let l = store.pull_of(sid, late)? ?? fail sql.Error.NotFound
+                let y = store.pull_of(sid, young)? ?? fail sql.Error.NotFound
+                let kept = sql"SELECT not_before > now() + interval '50 minutes' FROM pull_requests WHERE id = $late::uuid".scalar<bool>()?
+                let events = sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'pull_request.changed' AND data->>'state' = 'open'".scalar<i64>()?
+                (gave, l.state.clone(), l.why.clone(), y.state.clone(), kept, events, store.due_pulls(60)?.any({ x => x.id == late }), give_up_held_merges()?)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let (gave, l_state, l_why, y_state, kept, events, due, again) = got?
+        assert gave == 1 && l_state == "open" && l_why == MERGE_LATE_WORDS && events == 1
+        // The one within its ten minutes still waits for the limit.
+        assert y_state == "merging"
+        // The limit's wait is kept: it is not read before it, and given up once only.
+        assert kept && !due && again == 0
+    }
+}
