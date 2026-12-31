@@ -2259,7 +2259,7 @@
             ]
           },
           "409": {
-            "description": "Conflict: no_repository, no_change, branch, running, busy, operation_reused",
+            "description": "Conflict: no_repository, no_change, branch, running, busy, git_login, git_consent, git_without, operation_reused",
             "content": {
               "application/json": {
                 "schema": {
@@ -2273,6 +2273,9 @@
               "branch",
               "running",
               "busy",
+              "git_login",
+              "git_consent",
+              "git_without",
               "operation_reused"
             ]
           },

@@ -1,0 +1,98 @@
+namespace mend.server
+
+// The server's push login (`gitpush.blood`): the address guard before git runs, the pin, git's
+// version, and git's words with nothing of the login in them. No forge is reached: a name comes
+// from a hosts file of the test's own.
+
+priv const PUSH_TOKEN: str = "ghp_madeuppushtoken0001"
+
+priv fn push_key(hosts: str, through: Vec<str>) -> LoginKey {
+    LoginKey { key: Vec.filled(32, 7u8), git: Vec.filled(32, 9u8), forges: Forges { let_through: through.clone(), hosts_file: hosts.clone() } }
+}
+
+priv fn push_row(k: LoginKey, host: str) -> store.GitLoginRow needs { ossl.Sys } fails { LoginRefused } {
+    let sealed = seal_git_login(k, "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "github", host, std.Redacted.new(PUSH_TOKEN.clone()))?
+    store.GitLoginRow {
+        id: "11111111-1111-1111-1111-111111111111", owner_id: "22222222-2222-2222-2222-222222222222", forge: "github", host: host.clone(), api_url: "", sealed,
+        version: 1, account: "octo-cat", hint: "", scopes: "", expires_at: "", state: "ok", why: "", checked_at: "", created_at: "",
+    }
+}
+
+priv fn pushing_to(url: str, row: store.GitLoginRow) -> PushDecision {
+    PushDecision { plan: .Push, url: forge.repo_url(url), login: .Some(row.clone()) }
+}
+
+/// A scratch directory of the test's own, with a hosts file naming `inside.test`.
+priv fn push_scratch() -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let d = std.sys.command("mktemp")
+    d.args = ["-d", "/tmp/mend-gitpush-XXXXXX"]
+    let dir = std.sys.Process.run_status(d)?.stdout.trim()
+    std.sys.Fs.write(std.path.join(dir, "hosts"), std.bytes.of_str("10.0.0.5 inside.test\n93.184.215.14 public.test\n"))?
+    dir
+}
+
+test "a push goes only to an address the guard allows, pinned to it, with the login in git's environment alone" {
+    provide { std.sys.Host, ossl.Sys, std.Log.Null } {
+        let dir = push_scratch()?
+        let hosts = std.path.join(dir, "hosts")
+        // git as the server finds it, on this machine's PATH.
+        let git = gitrepo.Git { path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin" }
+        // A name on the operator's own network, not let through: refused before git runs.
+        let k = push_key(hosts, [])
+        let inside = push_login(k, git, pushing_to("https://inside.test/acme/app.git", push_row(k, "inside.test")?), "s")
+        let said = match inside { .Err(w) => w, .Ok(_) => "a login" }
+        std.test.assert_eq("refused inside", said.contains("could not reach inside.test") && !said.contains("10.0.0.5"), true)
+        // The same name let through by the operator: pinned to the address the guard read.
+        let through = push_key(hosts, ["inside.test"])
+        let ok = push_login(through, git, pushing_to("https://inside.test/acme/app.git", push_row(through, "inside.test")?), "s")
+        let .Ok(l) = ok else { assert false; return }
+        let env = std.text.join(l.env.expose().clone(), "\n")
+        assert env.contains("GIT_ALLOW_PROTOCOL=https") && env.contains("=http.curloptResolve") && env.contains("=inside.test:443:10.0.0.5")
+        assert env.contains("=http.followRedirects") && env.contains("=http.https://inside.test/.extraHeader")
+        assert env.contains("Authorization: ${forge.basic_auth(.GitHub, PUSH_TOKEN)}")
+        assert l.hidden.expose().contains(PUSH_TOKEN)
+        // What is shown of a login says nothing of it.
+        assert !std.text.show(l).contains(PUSH_TOKEN) && !std.text.show(l).contains(forge.basic_auth(.GitHub, PUSH_TOKEN))
+        // A public address needs no letting through.
+        let k2 = push_key(hosts, [])
+        let public = push_login(k2, git, pushing_to("https://public.test:8443/acme/app.git", push_row(k2, "public.test:8443")?), "s")
+        let .Ok(p) = public else { assert false; return }
+        assert std.text.join(p.env.expose().clone(), "\n").contains("=public.test:8443:93.184.215.14")
+        // A decision that does not push opens nothing and says its words.
+        let asked = push_login(k2, git, PushDecision { plan: .Ask, url: forge.repo_url("https://public.test/a/b.git"), words: "say it may" }, "s")
+        assert match asked { .Err(w) => w == "say it may", .Ok(_) => false }
+        let _ = try std.sys.Process.run_status(rm_dir(dir))
+    }
+}
+
+test "a push to a URL is refused in words by a git older than 2.37, which would look the name up again" {
+    provide { std.sys.Host, ossl.Sys, std.Log.Null } {
+        let dir = push_scratch()?
+        let fake = std.path.join(dir, "old-git")
+        std.sys.Fs.write(fake, std.bytes.of_str("#!/bin/sh\necho 'git version 2.36.6'\n"))?
+        let ch = std.sys.command("chmod")
+        ch.args = ["755", fake.clone()]
+        let _ = std.sys.Process.run_status(ch)?
+        let k = push_key(std.path.join(dir, "hosts"), ["inside.test"])
+        let old = push_login(k, gitrepo.Git { program: fake.clone() }, pushing_to("https://inside.test/acme/app.git", push_row(k, "inside.test")?), "s")
+        assert match old { .Err(w) => w.contains("too old") && w.contains("2.37"), .Ok(_) => false }
+        let _ = try std.sys.Process.run_status(rm_dir(dir))
+    }
+}
+
+test "what git and the forge said of a failed push keeps no part of the login, and a refusal the forge explains has its own words" {
+    let token = PUSH_TOKEN
+    let auth = forge.basic_auth(.GitHub, token)
+    let said = gitrepo.hide("remote: push denied: you sent Authorization: $auth and the token $token\nfatal: unable to access 'https://forge.test/a.git/': The requested URL returned error: 403", std.Redacted.new(forge.hidden_parts(token, auth)))
+    let (state, words) = push_failed_words(said)
+    assert state == "refused" && words.contains("not push to it")
+    assert !words.contains(token) && !said.contains(token) && !said.contains(auth) && !said.contains(auth[6..auth.len()])
+    let (s2, w2) = push_failed_words("fatal: unable to access 'https://forge.test/a.git/': Recv failure: Connection reset by peer\nAuthorization: Basic Zm9v")
+    assert s2 == "failed" && w2.contains("Connection reset") && !w2.contains("Zm9v")
+}
+
+priv fn rm_dir(dir: str) -> std.sys.Command {
+    let c = std.sys.command("rm")
+    c.args = ["-rf", "--", dir.clone()]
+    c
+}

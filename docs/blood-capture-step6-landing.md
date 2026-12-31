@@ -181,9 +181,8 @@ each step safe to do again:
    commit from the server's repository itself (`git fetch`, hooks off, objects checked), which moves
    a branch forward only. That fetch runs with the server process's own umask, not the `077` of
    the server's repositories, so a repository a group shares stays readable to it. A branch with commits the landing lacks refuses it, saying to land under
-   another name. A repository reached by URL is pushed to with a Git login from `gitrepo.Logins`;
-   Mend brokers none until Phase 4, so today that push is refused once, in words, with the commit
-   left on the server. The push itself is tested against a git server of the test's own.
+   another name. A repository reached by URL is pushed to with the Git login of the person
+   landing, over HTTPS only (Phase 4.2b, `docs/blood-git-logins.md`, "PR 3").
 
 One landing of a session at a time (a unique index); a second gets `another landing of the session
 is under way`. A server killed after the push and before its record runs the push again, finds the
@@ -507,9 +506,9 @@ no file but the changed one hashed.
   put back is taken as unchanged. `core.safecrlf=true` (git dies on an irreversible conversion) is
   not followed: the conversion is made. `core.ignorecase`, reftables, split and sparse indexes are
   refused, not read.
-- A landing to a repository reached by URL is refused until Phase 4 brokers Git logins; the push to
-  one is tested against a `git daemon` of the test's own, not end to end from a session (a
-  workspace reaches no `git://` server of the host).
+- A landing to a repository reached by URL goes over HTTPS with a Git login (Phase 4.2b); git's
+  own push is tested against a `git daemon` of the test's own, and the whole of it end to end in
+  `gitpush_e2e_tests`.
 - The server killed in the middle of a derive is covered by what makes a derive safe to repeat
   (packs given to `index-pack` whole or not at all, refs by compare-and-set, the row written last),
   not by a test that kills there.

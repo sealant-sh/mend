@@ -85,6 +85,13 @@ priv fn start_lend_forge(r: Rig, image: str) -> LendForge needs { std.sys.Proces
     // A pointer file, committed as the plain text it is: no LFS filter runs here.
     forge_repo(f, "private/lfs", "printf '*.bin filter=lfs diff=lfs merge=lfs -text\\n' > .gitattributes; printf 'version https://git-lfs.github.com/spec/v1\\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\\nsize 12345\\n' > big.bin; git add -A; git commit -qm lfs")?
     forge_repo(f, "open/pub", "true")?
+    // For the server's pushes: one whose push is refused with the login echoed back, and one
+    // whose hook refuses a push as GitHub's branch protection does.
+    forge_repo(f, "private/echo", "true")?
+    forge_repo(f, "private/protected", "true")?
+    let hook = std.path.join(f, "smart/private/protected.git/hooks/pre-receive")
+    std.sys.Fs.write(hook, std.bytes.of_str("#!/bin/sh\nwhile read old new ref; do echo \"error: GH006: Protected branch update failed for $$ref.\" >&2; done\nexit 1\n"))?
+    let _ = sh_run("chmod 755 '$hook'")?
     let data = sh_run("for d in apps/mend-egress/testdata ../mend-egress/testdata ../../apps/mend-egress/testdata; do if [ -f \"$$d/internet.py\" ]; then cd \"$$d\" && pwd && exit 0; fi; done; exit 1")?.stdout.trim()
     // As this user, so what it writes is the test's to read and remove; listening on the
     // container's own address.

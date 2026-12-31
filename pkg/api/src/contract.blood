@@ -162,7 +162,7 @@ pub fn contract(r: Route) -> Contract {
         .Recover => on_id([ok(200, .RecoverAnswer)], .Json(.RecoverDraft), [f(409, "conflict"), f(503, "no_store")]),
         .ProjectStore => on_id([ok(200, .StoreBytes)], .None, []),
         .Checkpoints => on_id([ok(200, .CheckpointList)], .None, store_faults()),
-        .Land => with_op(on_id([ok(202, .Landing)], .Json(.LandDraft), join([store_faults(), [f(409, "no_repository"), f(409, "no_change"), f(409, "branch"), f(409, "running"), f(409, "busy")]]))),
+        .Land => with_op(on_id([ok(202, .Landing)], .Json(.LandDraft), join([store_faults(), [f(409, "no_repository"), f(409, "no_change"), f(409, "branch"), f(409, "running"), f(409, "busy"), f(409, "git_login"), f(409, "git_consent"), f(409, "git_without")]]))),
         .Landings => on_id([ok(200, .LandingList)], .None, store_faults()),
         .SignIn => by_secret([ok(200, .Me)], .SignInDraft, [f(401, "wrong"), f(403, "no_organization")]),
         .SignOut => plain([ok(200, .Done)], .None, []),

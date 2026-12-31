@@ -561,7 +561,6 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
             // Checkpoints and landings, each on a thread of its own: a large first checkpoint never
             // holds up a turn, a register or a landing's push.
             let cfg = LandCfg {
-                open_logins: !(std.sys.Env.var("MEND_SERVER_TEST_OPEN_LOGINS") ?? "").is_empty(),
                 die_at: std.sys.Env.var("MEND_SERVER_TEST_LANDING_DIE") ?? "",
                 mark_wait: (std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_MARK_WAIT_SECS") ?? "") ?? MARK_WAIT_SECS.to_u64()).to_i64(),
             }
@@ -570,7 +569,7 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
             let t_checkpointer = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, sweep_ms) } }
             let t_checkpointer2 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, 0) } }
             let t_checkpointer3 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, 0) } }
-            let t_lander = fork { if keep is .Some(k) && k.repos is .Some(r) { run_lander(pool, handle, k, r, cfg) } }
+            let t_lander = fork { if keep is .Some(k) && k.repos is .Some(r) { run_lander(pool, handle, k, r, cfg, logins.clone()) } }
             let t_prober = fork { if logins is .Some(k) { run_prober(pool, handle, k.forges) } }
             let store_secret: Vec<u8> = match keep.clone() { .Some(k) => k.objects.token_secret.clone(), .None => [] }
             let served = run_front(move srv, wpool, signals, store_secret, console)

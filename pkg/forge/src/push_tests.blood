@@ -1,0 +1,92 @@
+namespace forge
+
+/// The push's plan as a table, written apart from `push_plan`.
+priv fn push_wanted(f: PushFacts) -> PushPlan {
+    if !f.has_login { return .NeedsLogin }
+    if f.own_naming || f.consent == .Allow { return .Push }
+    if f.consent == .Without { return .Without }
+    .Ask
+}
+
+test "a push goes with the person's login only for a repository they named in their own project, or one they allowed" {
+    let seen: u64 = 0
+    for has_login in [false, true] {
+        for own_naming in [false, true] {
+            for consent in [Consent.None, Consent.Allow, Consent.Without] {
+                let f = PushFacts { has_login, own_naming, consent }
+                std.test.assert_eq(std.text.show(f), push_plan(f), push_wanted(f))
+                seen += 1
+            }
+        }
+    }
+    assert seen == 12
+    // Nothing is pushed with no login, and someone else's project always asks first.
+    assert push_plan(PushFacts { has_login: false, own_naming: true, consent: .Allow }) == .NeedsLogin
+    assert push_plan(PushFacts { has_login: true, own_naming: false, consent: .None }) == .Ask
+    assert push_plan(PushFacts { has_login: true, own_naming: false, consent: .Without }) == .Without
+}
+
+test "a push to a URL needs git 2.37 or newer, which pins the address" {
+    assert git_version("git version 2.56.0\n") == .Some((2, 56))
+    assert git_version("git version 2.39.5 (Apple Git-154)") == .Some((2, 39))
+    assert git_version("git version 2.37.0.windows.1") == .Some((2, 37))
+    for (text, ok) in [
+        ("git version 2.56.1", true), ("git version 2.37.0", true), ("git version 3.0.0", true), ("git version 2.36.6", false),
+        ("git version 1.99.0", false), ("git version 2", false), ("git version x.y", false), ("", false), ("hub version 2.40", false),
+    ] {
+        std.test.assert_eq(text, push_git_ok(text), ok)
+    }
+}
+
+test "a push's config carries the header for its host alone, pins the address and follows no redirect, all through the environment" {
+    let .Some(u) = repo_url("https://forge.test:8443/acme/app.git") else { assert false; return }
+    let auth = basic_auth(.GitHub, "ghp_madeup")
+    assert resolve_entry(u, "198.51.100.7") == "forge.test:8443:198.51.100.7"
+    assert resolve_entry(u, "2001:db8::7") == "forge.test:8443:[2001:db8::7]"
+    let c = push_config(u, auth, "198.51.100.7", "")
+    assert c.contains(("http.followRedirects", "false")) && c.contains(("credential.helper", "")) && c.contains(("http.proxy", "")) && c.contains(("http.sslVerify", "true"))
+    assert c.contains(("http.curloptResolve", "forge.test:8443:198.51.100.7"))
+    assert c.contains(("http.https://forge.test:8443/.extraHeader", "Authorization: $auth"))
+    assert !c.find { x => x.0 == "http.sslCAInfo" }.is_some()
+    assert push_config(u, auth, "198.51.100.7", "/etc/mend/forge-ca.pem").contains(("http.sslCAInfo", "/etc/mend/forge-ca.pem"))
+    let env = config_env(c)
+    assert env[0] == "GIT_ALLOW_PROTOCOL=https" && env[1] == "GIT_CONFIG_COUNT=${c.len()}"
+    assert env.contains("GIT_CONFIG_KEY_5=http.https://forge.test:8443/.extraHeader") && env.contains("GIT_CONFIG_VALUE_5=Authorization: $auth")
+    assert env.len() == 2 + 2 * c.len()
+}
+
+test "git's words keep no part of a login: the token, its Basic form, its base64, or whatever follows Authorization:" {
+    let token = "ghp_madeupToken123"
+    let auth = basic_auth(.GitHub, token)
+    let b64 = auth[6..auth.len()].clone()
+    let hidden = hidden_parts(token, auth)
+    assert hidden == [auth.clone(), b64.clone(), token.clone()]
+    let said = "remote: denied for $auth\nremote: the token $token is read only\nremote: you sent $b64\nremote: AUTHORIZATION: bearer something-else\nfatal: unable to access 'https://forge.test/acme/app.git/': The requested URL returned error: 403"
+    let clean = scrub(said, hidden)
+    for part in [token, b64, auth, "something-else"] { assert !clean.contains(part) }
+    assert clean.contains("remote: AUTHORIZATION: [hidden]") && clean.contains("returned error: 403")
+    // Words with nothing of a login stay as they are.
+    assert scrub("To https://forge.test/acme/app.git\n ! [rejected] mend/x (fetch first)", hidden) == "To https://forge.test/acme/app.git\n ! [rejected] mend/x (fetch first)"
+    assert scrub("", hidden) == ""
+}
+
+test "a refusal the forge explains plainly has its own words, and the rest say what git said" {
+    let cases: Vec<(str, str)> = [
+        ("remote: error: GH006: Protected branch update failed for refs/heads/mend/x.", "protects that branch"),
+        ("remote: GitLab: You are not allowed to push code to protected branches on this project.", "protects that branch"),
+        ("remote: Write access to repository not granted.\nfatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 403", "not push to it"),
+        ("remote: Permission to acme/app.git denied to octo-cat.", "not push to it"),
+        ("remote: You are not allowed to push code to this project.", "not push to it"),
+        ("remote: The 'acme' organization has enabled or enforced SAML SSO. To access this repository, you must use the HTTPS remote with a personal access token", "single sign-on"),
+        ("remote: This repository was archived so it is read-only.", "archived"),
+        ("fatal: unable to update url base from redirection:\n  asked for: https://github.com/a/b.git/info/refs?service=git-receive-pack", "has moved"),
+        ("remote: Repository not found.\nfatal: repository 'https://github.com/a/b.git/' not found", "no such repository"),
+        ("remote: Invalid username or password.\nfatal: Authentication failed for 'https://github.com/a/b.git/'", "connect it again"),
+    ]
+    for (text, words) in cases {
+        let got = push_refusal(text)
+        std.test.assert_eq(text, got.map({ move w => w.contains(words) }), .Some(true))
+    }
+    assert push_refusal("fatal: unable to access 'https://forge.test/a/b.git/': Could not resolve host") == .None
+    assert push_refusal("error: RPC failed; curl 56 Recv failure: Connection reset by peer") == .None
+}

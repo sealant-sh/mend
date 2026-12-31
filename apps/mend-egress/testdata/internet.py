@@ -24,7 +24,11 @@ A UDP echo listens too, on the port ports.json calls "udp".
                     a repository under smart/private/ answers 401 unless Authorization is Basic
                     with the password in DIR/smart-token; receive-pack is on, so a push that
                     reached it would land. Each answer echoes the request's Authorization in
-                    X-Echo, as a hostile forge might.
+                    X-Echo, as a hostile forge might. smart/private/echo.git refuses every push
+                    with a 403 whose text/plain body (which git prints) says the Authorization
+                    it got and the token in it. While DIR/smart-hold exists, a push's answer is
+                    held once git has taken it, with DIR/smart-held written: a push cut off after
+                    it landed.
 """
 
 import asyncio
@@ -226,6 +230,14 @@ async def smart(writer, method, target, headers, body_in):
                       f"Content-Length: {len(body)}\r\n\r\n").encode() + body)
         await writer.drain()
         return
+    pushing = "git-receive-pack" in path or "service=git-receive-pack" in query
+    if pushing and path.startswith("/smart/private/echo.git/"):
+        _, _, password = base64.b64decode(auth[6:]).decode().partition(":")
+        body = f"push denied: you sent Authorization: {auth} and the token {password}\n".encode()
+        writer.write((f"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n{echo}"
+                      f"Content-Length: {len(body)}\r\n\r\n").encode() + body)
+        await writer.drain()
+        return
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_PROJECT_ROOT": root, "GIT_HTTP_EXPORT_ALL": "1",
         "REQUEST_METHOD": method, "PATH_INFO": path[len("/smart"):], "QUERY_STRING": query,
@@ -240,6 +252,13 @@ async def smart(writer, method, target, headers, body_in):
     proc = await asyncio.create_subprocess_exec("git", "http-backend", env=env, stdin=asyncio.subprocess.PIPE,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     out, _ = await proc.communicate(body_in)
+    if method == "POST" and path.endswith("/git-receive-pack") and os.path.exists(os.path.join(DIR, "smart-hold")):
+        with open(os.path.join(DIR, "smart-held"), "w") as f:
+            f.write("held\n")
+        for _ in range(1200):
+            if not os.path.exists(os.path.join(DIR, "smart-hold")):
+                break
+            await asyncio.sleep(0.1)
     head, _, body = out.partition(b"\r\n\r\n")
     if not _:
         head, _, body = out.partition(b"\n\n")

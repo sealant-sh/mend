@@ -1,0 +1,239 @@
+namespace mend.server
+
+// A landing pushed to a repository on a forge with the landing person's Git login
+// (docs/blood-git-logins.md, PR 3), on the real server and node with a store, against the
+// stand-in forge of `gitlend_e2e_tests` (its container, `forge.test` from the server's hosts file
+// alone, so git can reach it only at the address the guard pinned). The server is started with
+// git's tracing on, which its git must not take.
+
+priv fn push_server(r: Rig, f: LendForge, port: u16, log: str) -> Bg needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    start_bg(
+        [r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--store", rig_path(r, "store"), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()],
+        ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_MARK_WAIT_SECS=60",
+         "GIT_TRACE=1", "GIT_TRACE_CURL=1", "GIT_CURL_VERBOSE=1", "GIT_TRACE_PACKET=1", "GIT_TRACE_REDACT=0"],
+        log,
+    )?
+}
+
+/// Lands session `sid` as `mend/<name>`: the reply.
+priv fn land_as(port: u16, key: str, sid: str, name: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    call(port, "POST", "/sessions/$sid/land", key, "{\"name\":${std.json.encode(name)}}")?
+}
+
+/// Landing `id` of session `sid` once it has ended, within `ms`.
+priv fn landing_done(port: u16, key: str, sid: str, id: str, ms: u64) -> Option<api.Landing> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let body = (try call(port, "GET", "/sessions/$sid/landings", key, "")).ok().map { move r => r.body } ?? ""
+        let v: Option<api.LandingList> = try std.json.decode<api.LandingList>(body)
+        if v is .Some(l) {
+            if (l.landings.find { x => x.id == id }) is .Some(x) {
+                if x.state == "pushed" || x.state == "nothing" || x.state == "refused" || x.state == "failed" { return .Some(x) }
+            }
+        }
+        if now_ns() > deadline { return .None }
+        sleep_ms(250)
+    }
+}
+
+/// Lands `sid` as `name` and waits for it to end.
+priv fn land_and_wait(port: u16, key: str, sid: str, name: str, mut failures: Vec<str>) -> Option<api.Landing> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let r = land_as(port, key, sid, name)?
+    check(mut failures, r.status == 202, "the landing to mend/$name is taken: ${r.status} ${r.body}")
+    let v: Option<api.Landing> = try std.json.decode<api.Landing>(r.body)
+    let .Some(l) = v else { return .None }
+    landing_done(port, key, sid, l.id, 300_000)
+}
+
+/// The commit `ref` of the forge's repository `path` is at, "" when none.
+priv fn forge_ref(f: LendForge, path: str, refname: str) -> str needs { std.sys.Process } {
+    let got = try sh_run("GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C '${f.dir}/smart/$path.git' rev-parse --verify --quiet '$refname' 2>/dev/null; true")
+    match got { .Ok(o) => o.stdout.trim(), .Err(_) => "" }
+}
+
+/// A session of `key` in `project`, through its first turn, with work of its own left in its
+/// workspace: what a landing commits.
+priv fn worked(r: Rig, port: u16, key: str, project: str, what: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let sid = session_in(port, key, project, mut failures)?
+    let t = prompt(port, key, sid, "hello", mut failures)?
+    let seen = read_until_settled(port, key, sid, t, 300_000)?
+    let (_, outcome) = turn_text(seen.view_of(), t)
+    check(mut failures, outcome == "completed", "the turn in $what completed: $outcome")
+    let made = in_workspace(r, sid, "agent", "cd /workspace/repo && printf '$what\\n' > landed.txt")?
+    check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the work in $what is made: ${made.stderr}")
+    sid
+}
+
+@tag("db")
+@timeout(ms: 1_800_000)
+test "a landing pushes with the person's Git login: pinned, never forced, once when cut off, asked first in another's project, refused in the forge's words, and no part of the login in any word" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "a landing pushes with the person's Git login: pinned, never forced, once when cut off, asked first in another's project, refused in the forge's words, and no part of the login in any word"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let f = match try start_lend_forge(r, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r)
+                fail e
+            },
+        }
+        let image = match try image_trusting(r, f.ca) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the forge's image: ${std.text.show(e)}")
+                end_lend_forge(f)
+                end_rig(r)
+                fail e
+            },
+        }
+        let rk = r.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r.db.clone(), db_url: r.db_url.clone(), key: r.key.clone(), dir: r.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let started: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = push_server(r, f, port, server_log)?
+            let node = bg_node_with(r, port, rig_path(r, "node.log"), [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv0, node)) = started else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        let srv = srv0
+        check(mut failures, wait_said(server_log, "listening on http://127.0.0.1:$port", 1, 60_000), "the server started")
+        let basic = lend_basic()
+        let b64 = basic.replace("Basic ", "")
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}/smart"
+            connect_test_login(port, r.key, "codex")?
+            let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, g.status == 201, "Ada connects her Git login: ${g.status} ${g.body}")
+
+            // Her own project on a private repository she named: it lands with her login, at the
+            // address the server's guard read (git itself cannot resolve forge.test).
+            let own = project_on(port, r.key, "own", "$base/private/app.git", mut failures)?
+            let sid = worked(r, port, r.key, own, "her own project", mut failures)?
+            let pushes0 = forge_lines(f, "/smart/private/app.git/git-receive-pack").len()
+            let first = land_and_wait(port, r.key, sid, "first", mut failures)?
+            check(mut failures, first is .Some(l) && l.state == "pushed", "it lands: ${std.text.show(first)}")
+            let at = forge_ref(f, "private/app", "refs/heads/mend/first")
+            check(mut failures, first is .Some(l) && l.commit == at && !at.is_empty(), "mend/first is at the landing's commit on the forge: $at")
+            let pushed = forge_lines(f, "/smart/private/app.git/git-receive-pack")
+            check(mut failures, pushed.len() > pushes0, "the forge took a push")
+            for l in pushed { check(mut failures, l.contains("auth=$basic"), "with her login: $l") }
+            check(mut failures, (std.sys.Fs.read_text(server_log) ?? "").contains("pinned to ${f.addr}"), "pinned to the address the guard read")
+            check(mut failures, forge_ref(f, "private/app", "refs/heads/main") != at, "and main never moved")
+
+            // A teammate's commit on the branch: the next landing to it is refused, never forced.
+            let team = sh_run("set -e; ${fixture_git(f.dir)}; cd '${f.dir}/smart/private/app.git'; t=$$(git -c user.name=t -c user.email=t@t commit-tree -p refs/heads/mend/first -m teammate refs/heads/mend/first^{tree}); git update-ref refs/heads/mend/first $$t; echo $$t")?.stdout.trim()
+            let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'more\\n' >> landed.txt")?
+            let moved = land_and_wait(port, r.key, sid, "first", mut failures)?
+            check(mut failures, moved is .Some(l) && l.state == "refused" && l.why.contains("never forced"), "a branch that moved refuses it: ${std.text.show(moved)}")
+            check(mut failures, forge_ref(f, "private/app", "refs/heads/mend/first") == team, "the branch stays at the teammate's commit")
+
+            // Cut off: the forge holds its answer once the push landed, and the server is killed
+            // (its own process, by the pid it was started with). Started again, it asks the forge
+            // first and finds its commit there: one push, and the landing pushed.
+            let hold = std.path.join(f.dir, "smart-hold")
+            std.sys.Fs.write(hold, std.bytes.of_str("hold\n"))?
+            let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'held\\n' >> landed.txt")?
+            let before_held = forge_lines(f, "/smart/private/app.git/git-receive-pack").len()
+            let asked = land_as(port, r.key, sid, "held")?
+            check(mut failures, asked.status == 202, "the landing to cut off is taken: ${asked.status} ${asked.body}")
+            let deadline = now_ns() + 300_000_000_000
+            while !(std.sys.Fs.exists(std.path.join(f.dir, "smart-held")) ?? false) && now_ns() < deadline { sleep_ms(100) }
+            check(mut failures, std.sys.Fs.exists(std.path.join(f.dir, "smart-held")) ?? false, "the forge took the push and holds its answer")
+            kill_bg(srv)
+            std.sys.Fs.remove(hold)?
+            srv = push_server(r, f, port, server_log)?
+            check(mut failures, wait_said(server_log, "listening on http://127.0.0.1:$port", 2, 60_000), "the server started again")
+            let v: Option<api.Landing> = try std.json.decode<api.Landing>(asked.body)
+            if v is .Some(l) {
+                let done = landing_done(port, r.key, sid, l.id, 300_000)
+                let tip = forge_ref(f, "private/app", "refs/heads/mend/held")
+                check(mut failures, done is .Some(d) && d.state == "pushed" && d.commit == tip && !tip.is_empty(), "cut off and started again, it is pushed, at its commit: ${std.text.show(done)} $tip")
+            }
+            check(mut failures, forge_lines(f, "/smart/private/app.git/git-receive-pack").len() == before_held + 1, "and the forge took one push for it, not two")
+
+            // A forge that echoes the login back in its refusal: the landing's words, which everyone
+            // who sees the project reads, hold none of it.
+            let echo = project_on(port, r.key, "echo", "$base/private/echo.git", mut failures)?
+            let in_echo = worked(r, port, r.key, echo, "the echo project", mut failures)?
+            let echoed = land_and_wait(port, r.key, in_echo, "echoed", mut failures)?
+            check(mut failures, echoed is .Some(l) && l.state == "refused" && l.why.contains("not push to it"), "a refusal the forge explains: ${std.text.show(echoed)}")
+            let words = std.text.show(echoed)
+            check(mut failures, !words.contains(LEND_TOKEN) && !words.contains(b64), "and no part of her login is in it")
+
+            // A branch the forge protects.
+            let prot = project_on(port, r.key, "protected", "$base/private/protected.git", mut failures)?
+            let in_prot = worked(r, port, r.key, prot, "the protected project", mut failures)?
+            let refused = land_and_wait(port, r.key, in_prot, "guarded", mut failures)?
+            check(mut failures, refused is .Some(l) && l.state == "refused" && l.why.contains("protects that branch"), "a protected branch, in its own words: ${std.text.show(refused)}")
+
+            // Bob's project on a public repository: her session clones it with no login, and her
+            // landing there asks her first; `allow` pushes, `without` refuses.
+            let me = call(port, "GET", "/auth/me", r.key, "")?
+            check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")
+            let origin = "http://127.0.0.1:$port"
+            let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            let inv = send(port, "POST", "/org/invitations", "", cookie, origin, r#"{"role":"member"}"#)?
+            let (_, _, bob_key) = accept_new(port, json_field(inv.body, "token"), "Bob", "bob", "bob's long password for git")?
+            let pub_url = "$base/open/pub.git"
+            let bobs = project_on(port, bob_key, "bobs", pub_url, mut failures)?
+            let in_bobs = worked(r, port, r.key, bobs, "Bob's project", mut failures)?
+            let ask = land_as(port, r.key, in_bobs, "ask")?
+            check(mut failures, ask.status == 409 && ask.body.contains("git_consent") && ask.body.contains("mend project git allow"), "a landing in Bob's project asks her first: ${ask.status} ${ask.body}")
+            let yes = call(port, "POST", "/projects/$bobs/git", r.key, "{\"answer\":\"allow\",\"repository\":${std.json.encode(pub_url)}}")?
+            check(mut failures, yes.status == 200, "she allows it: ${yes.status} ${yes.body}")
+            let allowed = land_and_wait(port, r.key, in_bobs, "allowed", mut failures)?
+            check(mut failures, allowed is .Some(l) && l.state == "pushed", "then it lands: ${std.text.show(allowed)}")
+            let no = call(port, "POST", "/projects/$bobs/git", r.key, "{\"answer\":\"without\",\"repository\":${std.json.encode(pub_url)}}")?
+            check(mut failures, no.status == 200, "she takes it back: ${no.status} ${no.body}")
+            let without = land_as(port, r.key, in_bobs, "without")?
+            check(mut failures, without.status == 409 && without.body.contains("git_without"), "and a landing is refused, saying why: ${without.status} ${without.body}")
+
+            // Her login taken away: a landing is refused at its asking, naming what to connect.
+            let gone = call(port, "POST", "/git-logins/forge.test:${f.https}/remove", r.key, "{}")?
+            check(mut failures, gone.status == 200, "she removes her Git login: ${gone.status} ${gone.body}")
+            let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'after\\n' >> landed.txt")?
+            let none = land_as(port, r.key, sid, "after")?
+            check(mut failures, none.status == 409 && none.body.contains("git_login") && none.body.contains("mend connect github"), "with no login a landing is refused: ${none.status} ${none.body}")
+
+            // What anyone reads of the landings holds no part of the login.
+            for s in [sid, in_echo, in_prot, in_bobs] {
+                let ls = call(port, "GET", "/sessions/$s/landings", r.key, "")?
+                check(mut failures, !ls.body.contains(LEND_TOKEN) && !ls.body.contains(b64), "the landings of $s hold no part of the login")
+            }
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        kill_bg(node)
+        kill_bg(srv)
+        end_lend_forge(f)
+        let log = std.sys.Fs.read_text(server_log) ?? ""
+        check(mut failures, !log.contains(LEND_TOKEN) && !log.contains(b64), "the server's log holds no part of the login, though it was started with git's tracing on")
+        check(mut failures, !log.contains("trace:") && !log.contains("== Info:"), "and its git took none of that tracing")
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("--- server\n${log}--- node\n${std.sys.Fs.read_text(rig_path(r, "node.log")) ?? ""}--- forge\n${std.sys.Fs.read_text(std.path.join(f.dir, "seen.log")) ?? ""}---")
+        }
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        assert report(failures)
+    }
+}

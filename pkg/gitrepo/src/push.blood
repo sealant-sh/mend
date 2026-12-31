@@ -4,8 +4,8 @@ namespace gitrepo
 // forced, and only to the branch named. A repository that is a path on the server's machine
 // fetches the commit from the server's repository itself (`git fetch`, which refuses to move a
 // branch anywhere but forward without `+`, and never runs a hook here). A repository reached by
-// URL is pushed to, with a Git login `Logins` gives; until Mend brokers them (Phase 4) it gives
-// none, and the push says so.
+// URL is pushed to with the Git login its caller worked out (`apps/mend-server/src/gitpush.blood`):
+// in git's environment only, and every word git says comes back with it taken out.
 
 @derive(Eq, Show)
 pub enum Pushed {
@@ -19,28 +19,19 @@ pub enum Pushed {
     Failed { why: str }
 }
 
-/// A Git login for a URL: what the push's git is run with.
-@derive(Eq, Show)
+/// A Git login for a URL: what the push's git is run with, added to its clean environment, and
+/// the parts of it no word git says may keep. Both stay redacted: never shown, never logged.
+@derive(Show)
 pub struct Login {
-    pub env: Vec<str> = []
-    pub config: Vec<str> = []
+    pub env: std.Redacted<Vec<str>> = std.Redacted.new([])
+    pub hidden: std.Redacted<Vec<str>> = std.Redacted.new([])
 }
 
-pub service Logins {
-    /// The login to push to `url` with, or why there is none.
-    fn for_url(url: str) -> Result<Login, str>
-}
-
-/// No logins: every push to a URL is refused, saying why.
-pub layer Logins.None: Logins {
-    fn for_url(url: str) -> Result<Login, str> {
-        .Err("pushing to $url needs a Git login, which Mend does not broker yet (Phase 4). The commit is on refs/mend/landed in the server's repository; land into a project whose repository is a path on the server's machine, or push it from there yourself")
-    }
-}
-
-/// Logins that need nothing: for a test's own git server, which takes any push.
-pub layer Logins.Open: Logins {
-    fn for_url(url: str) -> Result<Login, str> { .Ok(Login {}) }
+/// `text` with every part of `hidden` taken out.
+pub fn hide(text: str, hidden: std.Redacted<Vec<str>>) -> str {
+    let t = text.clone()
+    for h in hidden.expose() { if h.len() >= 4 { t = t.replace(h, "[hidden]") } }
+    t
 }
 
 /// Whether `repo` is reached by URL rather than a path on this machine.
@@ -49,26 +40,24 @@ pub fn is_url(repo: str) -> bool { repo.contains("://") || repo.starts_with("git
 priv fn diverged(text: str) -> bool { text.contains("non-fast-forward") || text.contains("fetch first") || text.contains("[rejected]") }
 
 /// Puts `refname` of the server's repository at `server` on `branch` (`mend/...`) of `target`.
-pub fn push(g: Git, target: str, server: str, refname: str, branch: str) -> Pushed needs { Logins, std.sys.Process, std.sys.Fs, std.sys.Random } {
+pub fn push(g: Git, target: str, server: str, refname: str, branch: str, login: Result<Login, str>) -> Pushed needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
     if !branch.starts_with("mend/") || !gitdata.ref_name_ok(std.bytes.of_str("refs/heads/$branch").view_of(), false) { return .Refused { why: "$branch is not a branch a landing goes to" } }
     let commit = read_ref(g, server, refname)
     if commit.is_empty() { return .Failed { why: "the landed commit is not in the server's repository" } }
     if is_url(target) {
-        let login = match Logins.for_url(target) {
+        let login = match login {
             .Ok(l) => l,
-            .Err(why) => return .Refused { why },
+            .Err(why) => return .Refused { why: why.clone() },
         }
-        let args: Vec<str> = []
-        for c in login.config {
-            args.push("-c")
-            args.push(c.clone())
-        }
-        for a in ["push", "--porcelain", "--no-verify", "--no-follow-tags", "--", target.clone(), "$refname:refs/heads/$branch"] { args.push(a.clone()) }
-        let r = run(g, server, args.view_of(), "", 1_048_576, login.env.view_of())
-        let out = std.text.from_utf8_lossy(r.out.view_of())
+        let r = run(g, server, ["push", "--porcelain", "--no-verify", "--no-follow-tags", "--", target.clone(), "$refname:refs/heads/$branch"], "", 1_048_576, login.env.expose().view_of())
+        let out = hide(std.text.from_utf8_lossy(r.out.view_of()), login.hidden)
+        let err = hide(r.err, login.hidden)
         if r.ok() { return .Pushed }
-        if diverged(out) || diverged(r.err) { return .Diverged { why: last_line(r.err, out) } }
-        return .Failed { why: "git push to $target: ${r.why()}" }
+        if diverged(out) || diverged(err) { return .Diverged { why: last_line(err, out) } }
+        let words = Ran { code: r.code, err: err.clone() }
+        // A rejection the forge's hook said (`[remote rejected]`), with its reason.
+        let rejected = out.lines().find { l => l.starts_with("!") }
+        return .Failed { why: match rejected { .Some(l) => "git push to $target: ${l.trim()}\n${words.why()}", .None => "git push to $target: ${words.why()}" } }
     }
     // A path: the project's own repository takes the commit from the server's, with its objects
     // checked, and no hook of either run.
@@ -96,10 +85,10 @@ priv fn last_line(err: str, out: str) -> str {
 }
 
 /// The commit `refs/heads/<branch>` of `target` is at, "" when it has none or cannot be asked.
-pub fn branch_at(g: Git, target: str, branch: str) -> str needs { Logins, std.sys.Process, std.sys.Fs, std.sys.Random } {
+pub fn branch_at(g: Git, target: str, branch: str, login: Result<Login, str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
     if is_url(target) {
-        let login = match Logins.for_url(target) { .Ok(l) => l, .Err(_) => return "" }
-        let r = run(g, "/", ["ls-remote", "--", target.clone(), "refs/heads/$branch"], "", 65_536, login.env.view_of())
+        let login = match login { .Ok(l) => l, .Err(_) => return "" }
+        let r = run(g, "/", ["ls-remote", "--", target.clone(), "refs/heads/$branch"], "", 65_536, login.env.expose().view_of())
         if !r.ok() { return "" }
         let t = std.text.from_utf8_lossy(r.out.view_of())
         let parts = t.trim().split("\t")

@@ -38,8 +38,10 @@ login), `packages/domain/src/workbench/access-policy.ts` and the project secrets
 
 1. **1a, the proxy's Git binding.** Merged (#2308). Below.
 2. **1b, Git logins, connected and checked.** #2310, below. Migration 12.
-3. **1c, consent, lending and the clone.** This PR, below. Migration 13.
-4. **Pushes with the login:** `mend land` and `mend export` to a URL.
+3. **1c, consent, lending and the clone.** #2314, below. Migration 13.
+4. **Pushes with the login: `mend land` to a URL.** This PR, below. No migration. `mend export`
+   to a URL is a PR of its own after it: export runs on the node, which holds no token, so its
+   bundle must reach the server first.
 5. **Pull requests on GitHub**, and the piece's end: a session on a private repository lands as a
    pull request, and a search of the workspace and the server finds no token.
 6. **Network policy from the server.**
@@ -48,6 +50,94 @@ login), `packages/domain/src/workbench/access-policy.ts` and the project secrets
    person first, through the request they already answer, unless the project turns the asking off.
 
 Each later PR brings its own migration.
+
+## PR 3: a landing pushed with the person's Git login
+
+`mend land` of a session whose project's repository is reached by URL pushes the landing's commit
+to `mend/<name>` from the server, with the Git login of the person who asked for it, who must
+still be allowed to land at every step.
+
+### Whose login, and when it asks
+
+The rule of 1c holds for a push, with one change: nothing is pushed with no login, so a public
+repository asks as a private one does (`forge.push_plan`, tested against a table of its own):
+
+| The person landing | What happens |
+| :--- | :--- |
+| has no working Git login for the host | refused, naming what to connect (`git_login`) |
+| made the project and named the repository | pushed with their login |
+| said `allow` for this repository's URL | pushed with their login |
+| said `without` | refused: nothing is pushed without a login (`git_without`) |
+| anything else | refused: it asks them first, in the words of `mend project git allow` (`git_consent`) |
+
+It is decided when the landing is asked (a 409 with that code and words), and again at the push:
+a login removed or an answer changed meanwhile pushes nothing, and the landing is refused in the
+same words. A push already running when it changed may finish. The question goes to the person
+landing, who need not be the session's owner in a later phase.
+
+### How git gets the login
+
+- **Only when it pushes**: the decision opens nothing (`push_decision`); the login is opened from
+  its seal for the push alone (`push_login`).
+- **In git's environment, never its arguments**: `GIT_CONFIG_COUNT` with
+  `http.https://<host>/.extraHeader` for that host alone, `http.followRedirects=false`, no
+  credential helper or proxy, the certificate checked (against `--forge-ca-file` when one is
+  named), and `GIT_ALLOW_PROTOCOL=https`. git's environment is built whole, so no `GIT_TRACE*`
+  or `GIT_CURL_VERBOSE` the server was started with reaches it.
+- **Pinned to the address the guard checked**: the server resolves the host once, as for a check
+  (`--forge-host`, the test's hosts file), refuses an address off the public internet in the
+  same words as a check, and pins git to it with `http.curloptResolve`. A git older than 2.37 has
+  no such setting and would ignore it without a word, looking the name up again past the guard:
+  a push to a URL is refused below it, in words for the operator.
+- **Pushed to the URL as normalized**, as 1c matches it.
+
+### What anyone reads of it
+
+The landing's words are read by everyone who sees the project, so nothing of the login is in
+them: git's words lose the token, its Basic form and its base64 (`gitrepo.hide`), and whatever
+follows an `Authorization:` on a line (`forge.scrub`). A refusal the forge says plainly has words
+of its own (`forge.push_refusal`): a protected branch, a token without write access, single
+sign-on not authorized, an archived repository, one that moved (no redirect is followed), one
+not found, a login refused. The rest say what git said, scrubbed.
+
+### Cut off
+
+A push cut off (the server killed, the connection dropped) may have landed. The forge is asked
+first (`branch_at`, `git ls-remote` with the same login and pin): a landing whose commit is
+already on the branch is pushed, never pushed again over a branch that moved since, and a push
+that failed is called failed only once the forge says its commit is not there.
+
+### Tests
+
+- `pkg/forge` `push_tests` (5): the plan against its table; git's version and the floor; the
+  config (the header for its host alone, the pin, no redirect) and its environment; the scrub;
+  the forge's refusals in their own words, and the rest not.
+- `apps/mend-server` `gitpush_tests` (3): an address the guard refuses is refused before git runs,
+  in words that do not say it; the same name let through is pinned to it, with the login in the
+  environment alone and nothing of it shown; a git older than 2.37 is refused; git's words of a
+  failed push keep nothing of the login. Seen failing with the guard planted off.
+- `gitpush_e2e_tests` (`db`), on the real server, node and store against the stand-in forge of
+  1c, the server started with git's tracing on:
+  - Ada's own project on a private repository lands as `mend/first` with her login, at the
+    address the guard read (git itself cannot resolve `forge.test`); `main` never moves.
+  - A teammate's commit on the branch: the next landing to it is refused, never forced.
+  - The forge holds its answer once a push landed and the server is killed; started again, the
+    landing is pushed and the forge took one push for it, not two.
+  - A forge that echoes the login back in its refusal: the landing says the forge's reason, and
+    nothing of the login.
+  - A branch the forge protects is refused in its own words.
+  - Bob's project on a public repository: her landing asks her first; `allow` lands it; `without`
+    refuses it.
+  - Her login removed: a landing is refused, naming what to connect.
+  - No part of the login is in any landing anyone reads or in the server's log, and no trace of
+    git's.
+
+### For 4.2c
+
+An answer sent without `--repository` covers the repositories the server finds, which may be more
+than the list the person read if the project changed in between. A project's repositories cannot
+change today. Once 4.2c lets them, the client sends the URLs it showed and the server keeps
+answers for those alone.
 
 ## 1c: whose login reads a repository, lent to the proxy
 

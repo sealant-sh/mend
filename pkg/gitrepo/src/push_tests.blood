@@ -27,7 +27,7 @@ priv fn git_of_env() -> Git needs { std.sys.Env } {
 @tag("git")
 @timeout(ms: 300_000)
 test "a landing fetched into a repository on this machine moves its branch only forward, and only a mend/ branch" {
-    provide { std.sys.Host, Logins.None } {
+    provide { std.sys.Host } {
         let d = scratch("pushlocal")?
         let g = git_of_env()
         let _ = sh("git init -q -b main '$d/project' && cd '$d/project' && printf a > a && git add a && git -c user.name=t -c user.email=t@t commit -qm a")?
@@ -35,24 +35,24 @@ test "a landing fetched into a repository on this machine moves its branch only 
         let _ = init(g, "$d/server.git", .Sha1)
         let _ = sh("git -C '$d/server.git' fetch -q '$d/project' main:refs/mend/base/s")?
         let one = landed_in(g, "$d/server.git", main, "one")?
-        let first = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x")
+        let first = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x", .Ok(Login {}))
         // Nothing of the server's is left at work in the person's repository once a push returns:
         // git's detached maintenance would repack it, deleting packs, under the person's own git.
         let left = running_in("$d/project")?
-        let again = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x")
+        let again = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x", .Ok(Login {}))
         let at1 = read_ref(g, "$d/project", "refs/heads/mend/x")
         let two = landed_in(g, "$d/server.git", one, "two")?
-        let forward = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x")
+        let forward = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x", .Ok(Login {}))
         let at2 = read_ref(g, "$d/project", "refs/heads/mend/x")
         // A teammate's commit on it: the next landing does not have it.
         let _ = sh("cd '$d/project' && t=$$(git -c user.name=t -c user.email=t@t commit-tree -p mend/x mend/x^{tree} -m teammate) && git update-ref refs/heads/mend/x $$t")?
         let team = read_ref(g, "$d/project", "refs/heads/mend/x")
         let _ = landed_in(g, "$d/server.git", two, "three")?
-        let moved = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x")
+        let moved = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x", .Ok(Login {}))
         let at3 = read_ref(g, "$d/project", "refs/heads/mend/x")
-        let main_branch = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "main")
-        let bad_name = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/a..b")
-        let nowhere = push(g, "$d/nowhere", "$d/server.git", "refs/mend/landed/s/1", "mend/y")
+        let main_branch = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "main", .Ok(Login {}))
+        let bad_name = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/a..b", .Ok(Login {}))
+        let nowhere = push(g, "$d/nowhere", "$d/server.git", "refs/mend/landed/s/1", "mend/y", .Ok(Login {}))
         let main_after = read_ref(g, "$d/project", "refs/heads/main")
         let fsck = sh("git -C '$d/project' fsck --strict --no-dangling 2>&1; echo \"fsck exit $$?\"")?
         let left_at_end = running_in("$d/project")?
@@ -77,7 +77,7 @@ test "a landing fetched into a repository on this machine moves its branch only 
 @tag("git")
 @timeout(ms: 300_000)
 test "landings leave the person's repository as git left it: nothing repacks it, nothing is left running" {
-    provide { std.sys.Host, Logins.None } {
+    provide { std.sys.Host } {
         let d = scratch("pushquiet")?
         let g = git_of_env()
         let _ = sh("git init -q -b main '$d/project' && cd '$d/project' && printf a > a && git add a && git -c user.name=t -c user.email=t@t commit -qm a")?
@@ -92,7 +92,7 @@ test "landings leave the person's repository as git left it: nothing repacks it,
         let left: Vec<str> = []
         for i in 0u64..6 {
             at = landed_in(g, "$d/server.git", at, "landing $i")?
-            if push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x") == Pushed.Pushed { pushed += 1 }
+            if push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x", .Ok(Login {})) == Pushed.Pushed { pushed += 1 }
             let r = running_in("$d/project")?
             if !r.is_empty() { left.push(r) }
         }
@@ -126,17 +126,17 @@ test "a push to a URL is refused in words without a login, and goes fast-forward
         let url = "git://127.0.0.1:$port/p.git"
         let _ = init(g, "$d/server.git", .Sha1)
         let one = landed_in(g, "$d/server.git", "", "one")?
-        let refused = provide { Logins.None } { push(g, url, "$d/server.git", "refs/mend/landed/s/1", "mend/x") }
-        let pushed = provide { Logins.Open } { push(g, url, "$d/server.git", "refs/mend/landed/s/1", "mend/x") }
-        let at = provide { Logins.Open } { branch_at(g, url, "mend/x") }
+        let refused = push(g, url, "$d/server.git", "refs/mend/landed/s/1", "mend/x", .Err("pushing to $url needs your Git login there"))
+        let pushed = push(g, url, "$d/server.git", "refs/mend/landed/s/1", "mend/x", .Ok(Login {}))
+        let at = branch_at(g, url, "mend/x", .Ok(Login {}))
         // A teammate's commit on the branch, pushed as git pushes, forward.
         let _ = sh("d2='$d/other'; git init -q \"$$d2\" && cd \"$$d2\" && git fetch -q $url mend/x:refs/heads/t && git checkout -q t && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m teammate && git push -q $url t:refs/heads/mend/x")?
-        let team = provide { Logins.Open } { branch_at(g, url, "mend/x") }
+        let team = branch_at(g, url, "mend/x", .Ok(Login {}))
         let _ = landed_in(g, "$d/server.git", one, "two")?
-        let diverged = provide { Logins.Open } { push(g, url, "$d/server.git", "refs/mend/landed/s/1", "mend/x") }
-        let after = provide { Logins.Open } { branch_at(g, url, "mend/x") }
+        let diverged = push(g, url, "$d/server.git", "refs/mend/landed/s/1", "mend/x", .Ok(Login {}))
+        let after = branch_at(g, url, "mend/x", .Ok(Login {}))
         done(d)
-        assert match refused { .Refused { why } => why.contains("needs a Git login") && why.contains("Phase 4"), _ => false }
+        assert match refused { .Refused { why } => why.contains("needs your Git login"), _ => false }
         assert pushed == Pushed.Pushed && at == one
         assert diverged is .Diverged { .. } && after == team && team != one
     }
