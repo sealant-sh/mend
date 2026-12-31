@@ -1,0 +1,8 @@
+# The tests of pkg/czstd that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+czstd.a frame decompressed into another size than it declares is refused
+czstd.a frame decompresses to its bytes, at every size from nothing to 4 MiB
+czstd.a frame that declares more than its caller allows is refused before memory is taken
+czstd.a skippable frame and a frame with a checksum are refused
+czstd.every bit flipped in a frame is refused or decompresses, and never traps
+czstd.two frames, a frame with bytes after it, and a cut frame are not one frame

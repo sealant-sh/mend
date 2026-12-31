@@ -1,0 +1,7 @@
+# The tests of pkg/vmm/marrow that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+vmm.marrow.Marrow gets the whole machine, with its base disk read-only and nothing about its sandbox
+vmm.marrow.a machine that is more than Marrow can run is refused before anything starts
+vmm.marrow.only Marrow's own version line is read as a version
+vmm.marrow.the API is believed only from the monitor's own process, and only when it says so
+vmm.marrow.the monitor's file tree is its program, KVM and the machine's own files

@@ -1,0 +1,48 @@
+# The tests of apps/mend that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+mend.--help anywhere after a command asks for that command's help
+mend.SSE frames are read across pieces, with comments and line endings of every kind
+mend.a body that is not chunked encoding is refused
+mend.a chunked body is decoded however its bytes arrive
+mend.a command's requests carry one traceparent, and its id is the one --verbose says
+mend.a container or volume is gone only when docker's listing answered without it
+mend.a dropped stream resumes after the last event seen, and prints nothing twice
+mend.a log stays under twice its limit, keeps everything written last, and is for its owner alone
+mend.a machine's line says whose it is, when it was heard, and when it said what it has
+mend.a part is recognised only by this install's own secret files
+mend.a part that keeps ending waits longer each time, up to half a minute
+mend.a process is known by its start time, read from after its name
+mend.a project is chosen by name, by id, or because it is the only one
+mend.a project name and a session title come from what was typed
+mend.a record reads as text, a span's end with how long it took, and other lines as they are
+mend.a record's text reaches the terminal with no control sequence, and a newline in it starts no line of its own
+mend.a response head gives its status, length and framing
+mend.a sequence split between two pieces is still removed
+mend.a session is named by its id or the start of exactly one
+mend.a start and the status say what the server does with its console, and how to add one
+mend.a wait of the whole session, for a login, is the followed turn's wait
+mend.an error answer becomes trouble with its message
+mend.an unended sequence gives up after MAX_SEQUENCE characters and drops what it held
+mend.bytes that are not UTF-8 become one replacement character each
+mend.connect and logins take a forge, and its host
+mend.escape sequences, controls and carriage returns are removed
+mend.every command reads its flags and operands
+mend.following a turn shows each event once, and only that turn's
+mend.items, usage, requests and answers of the followed turn are seen, and a kind no version knows is shown
+mend.mend server refuses what it cannot use, saying why
+mend.mend server's commands read their flags
+mend.only plain http to this machine is taken as a server
+mend.plain text, newlines, tabs and Unicode pass through
+mend.private files are written whole with mode 0600, and a secret once made is kept
+mend.project git takes an answer, a project and perhaps one repository
+mend.random bytes in random pieces come out safe and the same as in one piece
+mend.reconnecting waits longer each time and gives up after the deadline
+mend.short ids are eight characters unless another id shares them
+mend.sizes, in MiB
+mend.text keeps every character while the sequences around it go, however it is cut
+mend.the console is MEND_WEB_DIR, else mend-web next to mend when it holds a build, else none
+mend.the keeper says how the server or the node ended: a trap, out of memory, a signal or a failure
+mend.the property catches a filter that starts afresh at each event
+mend.the server is given the console, and none when there is none
+mend.the text property also catches a filter that starts afresh at each event
+mend.wrong usage is refused with a plain reason

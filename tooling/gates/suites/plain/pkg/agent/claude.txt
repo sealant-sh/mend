@@ -1,0 +1,17 @@
+# The tests of pkg/agent/claude that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+agent.claude.EOF names what is left unknown, and nothing is taken after it
+agent.claude.a recorded approval names the file, and accepting it allows the input unchanged
+agent.claude.a recorded interrupt ends the turn interrupted, and the next turn completes
+agent.claude.a recorded resume opens the same conversation and runs its next turn
+agent.claude.a recorded session of three turns: tools, a question and a file, each ended once
+agent.claude.a recorded transcript fed one byte at a time gives the same events
+agent.claude.a refused login is said by its status, an error by its words
+agent.claude.a request with no turn is denied at once; other control requests are refused
+agent.claude.a result before the echo starts and ends the turn; repeats and other turns' results change nothing
+agent.claude.a resume of a conversation the home does not hold fails the open, and is never ready
+agent.claude.a small Unicode transcript split at every byte position has identical events
+agent.claude.an overlong line is dropped through its newline, with memory bounded, and the next is read
+agent.claude.an unknown message is counted, an unknown block is kept as Other, a hostile line errs and parsing goes on
+agent.claude.argv runs stream-json with the session's own id, and resumes by it
+agent.claude.questions declined or answered for a session, and input without fields, give well-formed answers

@@ -1,0 +1,35 @@
+# The tests of pkg/agent/codex that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+agent.codex.EOF during an acknowledged turn reports uncertainty and disables all writes
+agent.codex.EOF rejects truncated JSON and pending requests without acknowledging them
+agent.codex.ID exhaustion and ignored notification saturation never overflow
+agent.codex.a line exactly at the limit is accepted
+agent.codex.a malformed start reply reports its own request and does not invent an acknowledgement
+agent.codex.a question is opened with its questions and answered by their ids
+agent.codex.a recorded Codex exchange yields the prompt, the streamed reply and a completion
+agent.codex.a refused login is told by Codex's error kind, not its words
+agent.codex.an early completion waits for the matching request reply
+agent.codex.an item no version knows is kept as Other with its type, never dropped
+agent.codex.another turn's notifications cannot acknowledge or settle an outgoing start
+agent.codex.approval and early completion maps refuse additional untrusted keys at the bound
+agent.codex.arbitrary and truncated bytes never trap and keep the line buffer bounded
+agent.codex.bad JSON, missing fields, wrong types and unknown replies are recoverable
+agent.codex.command approval transcript preserves the JSON RPC id and is answered once
+agent.codex.deep JSON and invalid UTF8 are protocol errors, not traps
+agent.codex.dispatch model catches the provisional notification binding bug
+agent.codex.every single byte can be delivered separately
+agent.codex.exhaustive dispatch model binds only its own reply and ends only its own turn
+agent.codex.failed transcript keeps Codex's reason
+agent.codex.interrupt transcript ends only on turn completion, not the interrupt reply
+agent.codex.normal transcript produces one acknowledgement, streamed text and a completion
+agent.codex.normal transcript split at every byte position, including inside UTF8, has identical events
+agent.codex.overlong lines discard through newline and the next valid line still parses
+agent.codex.pending request limits are typed failures and recover after their replies
+agent.codex.plans, usage, command titles and failed changes are typed
+agent.codex.reasoning, file change and tool call transcript retains complete item data
+agent.codex.resume transcript opens the requested thread without replaying historical turns
+agent.codex.same numeric and string approval IDs stay distinct and duplicates are rejected
+agent.codex.steer uses the exact active turn precondition and replies correlate out of order
+agent.codex.terminal status and message text cannot silently default to success or empty
+agent.codex.unknown notifications are counted and unknown requests get method not found
+agent.codex.unrelated, duplicate and foreign-thread completions never end the active turn

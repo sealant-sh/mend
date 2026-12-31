@@ -637,8 +637,8 @@ def needs_ok(needs_json):
 def suites():
     data = json.loads(SUITES.read_text(encoding="utf-8"))
     for name, s in data.items():
-        if not re.match(r"^[a-z0-9-]+$", name) or not isinstance(s.get("args"), list) or not s.get("why") or not set(s) <= {"why", "args", "show"}:
-            raise Gate(f"{SUITES.relative_to(ROOT)}: suite {name!r} needs a lower-case name, `args` and `why`, and may have `show`, a pattern for lines of its tests' output to print.")
+        if not re.match(r"^[a-z0-9-]+$", name) or not isinstance(s.get("args"), list) or not s.get("why") or not set(s) <= {"why", "args", "show", "split"} or not isinstance(s.get("split", False), bool):
+            raise Gate(f"{SUITES.relative_to(ROOT)}: suite {name!r} needs a lower-case name, `args` and `why`, and may have `show`, a pattern for lines of its tests' output to print, and `split`, true for a list for each package.")
     return data
 
 
@@ -646,16 +646,57 @@ def list_path(name):
     return LISTS / f"{name}.txt"
 
 
-def committed_list(name):
-    p = list_path(name)
-    if not p.exists():
-        return None
+def is_split(s):
+    """Whether suite `s` keeps one list for each package (`suites/<suite>/<package>.txt`), so two PRs
+    that add tests to different packages never meet in one file."""
+    return bool(s.get("split"))
+
+
+def package_of(path):
+    """The package a test's file is in: its path up to `src/`, such as `apps/mend-server`."""
+    parts = Path(path).parts
+    if "src" in parts:
+        return "/".join(parts[: parts.index("src")])
+    return str(Path(path).parent)
+
+
+def package_path(name, pkg):
+    return LISTS / name / f"{pkg}.txt"
+
+
+def read_list(p):
     return [l for l in p.read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")]
 
 
+def committed_split(name):
+    """A split suite's committed lists, by package; {} when it has none."""
+    d = LISTS / name
+    if not d.is_dir():
+        return {}
+    return {str(p.relative_to(d).with_suffix("")): read_list(p) for p in sorted(d.rglob("*.txt"))}
+
+
+def committed_list(name):
+    """A suite's whole list: for a split one, every package's file together."""
+    if is_split(suites().get(name, {})):
+        per = committed_split(name)
+        if not per:
+            return None
+        return sorted(t for names in per.values() for t in names)
+    p = list_path(name)
+    if not p.exists():
+        return None
+    return read_list(p)
+
+
 def selected(name, args):
-    """The names `blood test --list` selects for a suite: what it would run. `--timeout` changes how
-    a test runs, not which, and `--list` refuses it."""
+    """The names `blood test --list` selects for a suite: what it would run."""
+    return sorted(n for n, _ in selected_paths(name, args))
+
+
+def selected_paths(name, args):
+    """What `blood test --list` selects for a suite, each name with its file. `--timeout` changes
+    how a test runs, not which, and `--list` refuses it."""
     pick = []
     skip = False
     for a in args:
@@ -674,7 +715,45 @@ def selected(name, args):
         raise Gate(f"suite {name}: `blood --json test --list {' '.join(pick)}` refused it: {json.dumps(data)[:2000]}")
     if data.get("refusals") or data.get("refused"):
         raise Gate(f"suite {name}: blood refused part of it: {json.dumps(data.get('refusals'))[:2000]}")
-    return sorted(c["name"] for c in data.get("choices", []))
+    return sorted((c["name"], c.get("path", "")) for c in data.get("choices", []))
+
+
+def header(name, s, pkg=""):
+    of = f" of {pkg} that" if pkg else ""
+    return f"# The tests{of} suite `{name}` runs: {s['why']}\n# Written by `gates.py lists --update {name}`; read by `gates.py run {name}`.\n"
+
+
+def split_lists(name, s, got, update):
+    """A split suite's lists, one file per package: written, or checked. A package's file names
+    exactly what blood selects there; a file of a package with no test in it is stale."""
+    by_pkg = collections.defaultdict(list)
+    for n, path in got:
+        by_pkg[package_of(path)].append(n)
+    have = committed_split(name)
+    if update:
+        for pkg, names in sorted(by_pkg.items()):
+            p = package_path(name, pkg)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(header(name, s, pkg) + "\n".join(sorted(names)) + "\n", encoding="utf-8")
+        for pkg in sorted(set(have) - set(by_pkg)):
+            package_path(name, pkg).unlink()
+        if list_path(name).exists():
+            list_path(name).unlink()
+        return []
+    problems = []
+    if list_path(name).exists():
+        problems.append(f"{list_path(name).relative_to(ROOT)}: suite {name} keeps a list for each package in {(LISTS / name).relative_to(ROOT)}/: remove it, or run `{ME} lists --update {name}`.")
+    if not have:
+        return problems + [f"suite {name} has no lists: run `{ME} lists --update {name}` and commit {(LISTS / name).relative_to(ROOT)}/."]
+    for pkg in sorted(set(have) - set(by_pkg)):
+        problems.append(
+            f"{package_path(name, pkg).relative_to(ROOT)} is stale: suite {name} selects no test in {pkg}, and its list names {len(have[pkg])}:\n"
+            + "\n".join(f"    {t}" for t in have[pkg])
+            + f"\n  A test that vanished proves nothing. If they went on purpose, run `{ME} lists --update {name}` and say so in the PR."
+        )
+    for pkg in sorted(by_pkg):
+        problems.extend(list_diff(name, have.get(pkg, []), sorted(by_pkg[pkg]), "selects", package_path(name, pkg)))
+    return problems
 
 
 def lists(names=None, update=False):
@@ -684,16 +763,19 @@ def lists(names=None, update=False):
     for name in names or sorted(all_suites):
         if name not in all_suites:
             raise Gate(f"no suite {name!r} in {SUITES.relative_to(ROOT)}")
+        if is_split(all_suites[name]):
+            got_paths = selected_paths(name, all_suites[name]["args"])
+            if not got_paths:
+                problems.append(f"suite {name} selects no test at all: its args are wrong, or its tests are gone.")
+                continue
+            problems.extend(split_lists(name, all_suites[name], got_paths, update))
+            continue
         got = selected(name, all_suites[name]["args"])
         if not got:
             problems.append(f"suite {name} selects no test at all: its args are wrong, or its tests are gone.")
             continue
         if update:
-            list_path(name).write_text(
-                f"# The tests suite `{name}` runs: {all_suites[name]['why']}\n# Written by `gates.py lists --update {name}`; read by `gates.py run {name}`.\n"
-                + "\n".join(got) + "\n",
-                encoding="utf-8",
-            )
+            list_path(name).write_text(header(name, all_suites[name]) + "\n".join(got) + "\n", encoding="utf-8")
             continue
         want = committed_list(name)
         if want is None:
@@ -703,16 +785,19 @@ def lists(names=None, update=False):
     for p in sorted(LISTS.glob("*.txt")):
         if p.stem not in all_suites:
             problems.append(f"{p.relative_to(ROOT)} is the list of no suite: remove it.")
+    for d in sorted(x for x in LISTS.iterdir() if x.is_dir()):
+        if d.name not in all_suites or not is_split(all_suites[d.name]):
+            problems.append(f"{d.relative_to(ROOT)}/ holds the lists of no split suite: remove it, or mark suite {d.name} `\"split\": true` in {SUITES.relative_to(ROOT)}.")
     if problems:
         raise Gate("lists:\n" + "\n".join(problems))
     say(f"lists: {'wrote' if update else 'every suite selects what its list says, for'} {len(names or all_suites)} suites.")
 
 
-def list_diff(name, want, got, verb):
+def list_diff(name, want, got, verb, path=None):
     out = []
     missing = sorted(set(want) - set(got))
     extra = sorted(set(got) - set(want))
-    path = list_path(name).relative_to(ROOT)
+    path = (path or list_path(name)).relative_to(ROOT)
     if missing:
         out.append(
             f"suite {name} no longer {verb} {len(missing)} tests on its list ({path}):\n"

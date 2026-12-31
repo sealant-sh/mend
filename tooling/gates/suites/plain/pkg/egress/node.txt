@@ -1,0 +1,9 @@
+# The tests of pkg/egress/node that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+egress.node.Restricted access lists its hosts, a path makes the proxy see requests, and Standard lists none
+egress.node.a brokered secret goes on its own ports, 443 when it names none, and Restricted access opens those ports for it alone
+egress.node.a guest's or a runner's end is said as a proxy's is, and one the node stopped at Info
+egress.node.a proxy down for the first give and up for the next is started again and given the login; one that refuses, or stays down, fails in the give's own words
+egress.node.a proxy this node stopped is said at Info when the next starts, and one that ended on its own as an error
+egress.node.a proxy's end is read as a trap, out of memory, a signal or a failure
+egress.node.a reply from the admin socket is read whole by its Content-Length

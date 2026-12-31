@@ -1,0 +1,16 @@
+# The tests of pkg/forge that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+forge.GitHub's expiry in each form it may come in, and nothing for another
+forge.a forge's place: its host and its API, and never an address
+forge.a login is lent only where its person agreed, and a repository anyone can read asks nothing
+forge.a push goes with the person's login only for a repository they named in their own project, or one they allowed
+forge.a push to a URL needs git 2.37 or newer, which pins the address
+forge.a push's config carries the header for its host alone, pins the address and follows no redirect, all through the environment
+forge.a refusal the forge explains plainly has its own words, and the rest say what git said
+forge.a repository's URL in the one form it is matched in, or none for what cannot be brokered
+forge.a token is 8 to 4,096 visible characters, and only its last four are ever shown
+forge.an answer is read for whose the token is, its scopes and when it lapses, or as no word on it
+forge.git's words keep no part of a login: the token, its Basic form, its base64, or whatever follows Authorization:
+forge.the check sends the token in the forge's own header, and nowhere else
+forge.the forge's reason on its remote: lines is read, as a failed push keeps them
+forge.the proxy's header is Basic with the user each forge takes for a token

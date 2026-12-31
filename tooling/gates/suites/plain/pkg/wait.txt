@@ -1,0 +1,6 @@
+# The tests of pkg/wait that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+wait.a condition already true is seen at the first look, without a pause
+wait.a condition that comes true later is seen soon after
+wait.a condition that never comes true fails at the deadline, saying what it waited for
+wait.the pause doubles from the first to the longest, and never passes the deadline

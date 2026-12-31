@@ -1,0 +1,19 @@
+# The tests of pkg/capture/format that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+capture.format.a chunk list and a pack index decode to themselves, and nothing else is taken
+capture.format.a directory object decodes to the entries it was encoded from
+capture.format.a file of the minimum or less is one chunk, and no chunk is under the minimum but the last
+capture.format.a manifest decodes to itself, and any manifest bytes taken are its one encoding
+capture.format.a manifest of another version is refused before the rest is read
+capture.format.a pack builder never makes a pack past 64 MiB, counting the index at its largest
+capture.format.a pack trailer and index that do not add up are refused
+capture.format.a rebuilt manifest is another manifest
+capture.format.an edit near the start leaves the chunks after it as they were
+capture.format.any bytes a directory decoder takes are the one encoding of what they decode to
+capture.format.cuts are those of the fastcdc crate sealantd used
+capture.format.fuzz: no bytes make the directory, list, manifest or index decoders trap
+capture.format.fuzz: no bytes near a manifest make its decoder trap or take two encodings
+capture.format.names and links a restore could be led astray by are refused
+capture.format.second encodings of a directory are refused, each for its reason
+capture.format.the chunker's speed
+capture.format.the streaming scan reads what decode_dir reads, and refuses what it refuses

@@ -1,0 +1,4 @@
+# The tests of pkg/gitrepo that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+gitrepo.a failed push keeps what the forge said on its remote: lines, bounded, and no other line
+gitrepo.only what git says of the objects refuses a checkpoint; the machine's own failures are tried again

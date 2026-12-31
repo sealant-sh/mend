@@ -1,0 +1,5 @@
+# The tests of pkg/testkill that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+testkill.a directory a test may name is its own: never empty, relative, a home or a scratch root
+testkill.a process is signalled only when it is the program named, in the test's directory, or the one that started then; never one called systemd
+testkill.pid 0, pid 1, the test itself, its process group, and a process named for nothing are refused

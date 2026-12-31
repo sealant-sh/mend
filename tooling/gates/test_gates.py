@@ -372,14 +372,108 @@ class Judge(Tree):
         self.assertNotIn("failed: wait.a condition already true", text)
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+class Lists(Tree):
+    """Suite lists: one file for a plain suite, one for each package for a split one."""
+
+    def setUp(self):
+        super().setUp()
+        gates.SUITES = self.root / "suites.json"
+        self.put("suites.json", json.dumps({
+            "big": {"why": "many tests", "args": ["."], "split": True},
+            "small": {"why": "few tests", "args": ["."]},
+        }))
+        self.picked = {
+            "big": [("a.one", "apps/a/src/a_tests.blood"), ("a.two", "apps/a/src/b_tests.blood"),
+                    ("b.one", "pkg/b/c/src/c_tests.blood")],
+            "small": [("s.one", "apps/s/src/s_tests.blood")],
+        }
+        gates.selected_paths = lambda name, args: sorted(self.picked[name])
+
+    def tearDown(self):
+        gates.selected_paths = REAL_SELECTED_PATHS
+        super().tearDown()
+
+    def test_update_writes_a_file_for_each_package_and_run_reads_them_together(self):
+        gates.lists(update=True)
+        self.assertEqual(gates.read_list(gates.LISTS / "big" / "apps" / "a.txt"), ["a.one", "a.two"])
+        self.assertEqual(gates.read_list(gates.LISTS / "big" / "pkg" / "b" / "c.txt"), ["b.one"])
+        self.assertIn("of pkg/b/c that suite `big`", (gates.LISTS / "big" / "pkg" / "b" / "c.txt").read_text())
+        self.assertFalse((gates.LISTS / "big.txt").exists())
+        self.assertEqual(gates.read_list(gates.LISTS / "small.txt"), ["s.one"])
+        self.assertEqual(gates.committed_list("big"), ["a.one", "a.two", "b.one"])
+        gates.lists()
+
+    def test_a_new_test_fails_and_names_its_package_s_file(self):
+        gates.lists(update=True)
+        self.picked["big"].append(("a.three", "apps/a/src/a_tests.blood"))
+        self.fails(gates.lists, says=("suites/big/apps/a.txt", "a.three", "does not name"))
+
+    def test_a_new_test_in_a_package_with_no_file_fails(self):
+        gates.lists(update=True)
+        self.picked["big"].append(("d.one", "apps/d/src/d_tests.blood"))
+        self.fails(gates.lists, says=("suites/big/apps/d.txt", "d.one"))
+
+    def test_a_test_that_vanished_fails(self):
+        gates.lists(update=True)
+        self.picked["big"].remove(("a.two", "apps/a/src/b_tests.blood"))
+        self.fails(gates.lists, says=("suites/big/apps/a.txt", "no longer selects 1", "a.two"))
+
+    def test_a_package_whose_tests_all_went_leaves_a_stale_file_that_fails(self):
+        gates.lists(update=True)
+        self.picked["big"].remove(("b.one", "pkg/b/c/src/c_tests.blood"))
+        self.fails(gates.lists, says=("suites/big/pkg/b/c.txt is stale", "b.one"))
+        gates.lists(update=True)
+        self.assertFalse((gates.LISTS / "big" / "pkg" / "b" / "c.txt").exists())
+        gates.lists()
+
+    def test_a_test_moved_to_another_package_fails_in_both(self):
+        gates.lists(update=True)
+        self.picked["big"].remove(("a.two", "apps/a/src/b_tests.blood"))
+        self.picked["big"].append(("a.two", "pkg/b/c/src/moved_tests.blood"))
+        self.fails(gates.lists, says=("suites/big/apps/a.txt", "suites/big/pkg/b/c.txt"))
+
+    def test_a_split_suite_s_old_single_list_fails(self):
+        gates.lists(update=True)
+        self.put("suites/big.txt", "a.one\na.two\nb.one\n")
+        self.fails(gates.lists, says=("suites/big.txt", "a list for each package"))
+
+    def test_a_split_suite_with_no_lists_fails(self):
+        gates.lists(update=True)
+        shutil.rmtree(gates.LISTS / "big")
+        self.fails(gates.lists, says=("suite big has no lists",))
+        self.assertIsNone(gates.committed_list("big"))
+
+    def test_a_folder_of_a_suite_that_is_not_split_fails(self):
+        gates.lists(update=True)
+        self.put("suites/small/apps/s.txt", "s.one\n")
+        self.fails(gates.lists, says=("suites/small/", "no split suite"))
+        shutil.rmtree(gates.LISTS / "small")
+        self.put("suites/gone/apps/s.txt", "s.one\n")
+        self.fails(gates.lists, says=("suites/gone/", "no split suite"))
+
+    def test_a_plain_suite_keeps_its_one_list(self):
+        gates.lists(update=True)
+        self.picked["small"].append(("s.two", "apps/s/src/s_tests.blood"))
+        self.fails(gates.lists, says=("suites/small.txt", "s.two"))
+
+    def test_a_test_in_a_file_outside_src_goes_by_its_folder(self):
+        self.assertEqual(gates.package_of("apps/a/src/x/y_tests.blood"), "apps/a")
+        self.assertEqual(gates.package_of("tests/e2e/z_tests.blood"), "tests/e2e")
+
+    def test_split_must_be_true_or_false(self):
+        self.put("suites.json", json.dumps({"big": {"why": "w", "args": ["."], "split": "yes"}}))
+        self.fails(gates.suites, says=("`split`",))
+
+
+REAL_SELECTED_PATHS = gates.selected_paths
 
 
 class ApiDoc(Tree):
     def server(self, text):
+        doc = self.root / "server-doc.json"
+        doc.write_text(text, encoding="utf-8")
         p = self.root / "server.sh"
-        p.write_text("#!/bin/sh\nprintf '%s' " + repr(text) + "\n", encoding="utf-8")
+        p.write_text(f"#!/bin/sh\ncat '{doc}'\n", encoding="utf-8")
         p.chmod(0o755)
         return p
 
@@ -405,3 +499,7 @@ class ApiDoc(Tree):
         gates.api_doc(s, update=True)
         gates.api_doc(s)
 
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

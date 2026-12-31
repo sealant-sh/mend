@@ -1,0 +1,35 @@
+# The tests of pkg/capture that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+capture.a mark nothing needs ages as an auto does, and is its hour's newest like one
+capture.a rebuild takes the refused capture's place and folds in the ones after it
+capture.a snap folds into the newest capture unless it is the oldest or a mark, and waits for a repair
+capture.an ack removes its entry by id and remembers it; an answer for another changes nothing
+capture.an hour's newest is chosen among all its captures, so it stays the newest as it ages
+capture.finals, each chain's head and what is needed are kept whatever their age
+capture.keeps every auto capture for 24 hours, the newest of each hour to 7 days, and none after
+capture.one name for every generation is caught only with two deletes on the wire: a late one
+capture.one workspace: no crash, repair or late register loses a snap, ships one twice or breaks the chain
+capture.random histories: the fast rule is the slow one
+capture.says when its answer next changes on age alone
+capture.the answer does not depend on the order the captures come in
+capture.the guard model catches a check that brings a doomed pack back
+capture.the guard model catches a doom that reads the names before it writes
+capture.the guard model catches a drop decided outside the worktree's lock
+capture.the guard model catches a drop of a capture a restore is reading
+capture.the guard model catches a register that trusts its check at commit
+capture.the guard model catches a store that gives every generation one name
+capture.the guard: no register, upload, restore or deletion, late or crashed, leaves a kept capture without a pack
+capture.the model catches a final save that leaves the agent running
+capture.the model catches a final save with no last snap
+capture.the model catches a repair in two writes
+capture.the model catches a restore that reads the head before taking the lease
+capture.the model catches a server that forgets a refusal, which needs two registers in flight
+capture.the model catches a server that takes a stale epoch
+capture.the model catches a server with no compare-and-set
+capture.the model catches a snap folded into the capture in flight
+capture.the model catches a snap folded into the oldest after a restart (before SLNT-1009)
+capture.the model catches a snap that continues the oldest capture, which needs three snaps
+capture.the model catches a workspace that drops its queue when its lease is lost
+capture.the model catches an ack before the answer
+capture.the server takes the next capture under the live epoch, and a refusal is final
+capture.two workspaces: a takeover at any step loses nothing and the old one never registers

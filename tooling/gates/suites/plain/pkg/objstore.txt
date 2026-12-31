@@ -1,0 +1,26 @@
+# The tests of pkg/objstore that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+objstore.URLs: https by name, literals, ports, and what is refused
+objstore.a SigV4 presigned URL matches AWS's own example
+objstore.a bucket's settings are checked at start, naming the one to change
+objstore.a disk token names one object, opens only under its secret, and expires
+objstore.a head is read one way or refused
+objstore.a head or a body past its bound, a coding it does not read and a redirect are refused, naming what came
+objstore.a hosts file names a host, in its order, and comments are not names
+objstore.a kept connection the store closed is not used, and a request lost on one is sent again only when repeating it is harmless
+objstore.a store that refuses a put from its head and closes is heard, over HTTP and TLS, and half a body is never taken as kept
+objstore.a store that stops half way through a put or an answer, or answers slowly, is given up on in time
+objstore.a virtual-host URL for AWS's own example bucket carries AWS's own signature
+objstore.chunks are read as they come, a byte at a time or all at once, and refused when wrong
+objstore.each of a name's addresses is tried in turn, past one that does not answer, IPv6 among them
+objstore.names are asked of the name servers, again when one does not answer, and given up on in time
+objstore.over TLS: a good certificate works, the name goes in SNI and Host, and the connection is used again
+objstore.over TLS: a server that speaks plain HTTP, or stops half way through the handshake, is refused in time
+objstore.over TLS: a store that speaks only TLS 1.1 is refused, saying so
+objstore.over TLS: an expired certificate, one for another name, one from an unknown CA and a self-signed one are refused, saying what to do
+objstore.plain HTTP only to this machine or a private network
+objstore.plain HTTP to a public address is refused before anything is sent, and says to use https
+objstore.resolv.conf names at most three servers, and 127.0.0.1 when it names none
+objstore.the disk store: a token puts one object once, private to the server, and reads come back through the key
+objstore.under the address guard no address off the public internet is connected to, by name or literal, unless the operator names the host
+objstore.unix seconds of a wall time

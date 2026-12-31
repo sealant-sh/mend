@@ -1,0 +1,9 @@
+# The tests of pkg/runnerproto that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+runnerproto.a capability left in any set, no_new_privs off, another id or another group each fail
+runnerproto.a file tree with anything of the host beyond its paths is a violation
+runnerproto.a jailed monitor's status passes, in whatever order its groups come
+runnerproto.a plan goes through JSON unchanged
+runnerproto.a status that lacks a line the jail is judged by is not read
+runnerproto.a workspace's MAC is its own, unicast, locally administered and the same each time
+runnerproto.the rules let the guest out only through the proxy's listeners, from its own MAC and address

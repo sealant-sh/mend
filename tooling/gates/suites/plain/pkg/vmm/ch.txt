@@ -1,0 +1,11 @@
+# The tests of pkg/vmm/ch that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+vmm.ch.a keeper's status reads as an exit, and nothing else does
+vmm.ch.a monitor outlives its starter's process tree, and its keeper keeps how it ended
+vmm.ch.a monitor that is dying is waited for, and one that lives and does not answer is silent
+vmm.ch.a process's start time and state are read past a name that holds spaces and parentheses
+vmm.ch.a runner's log past its bound is moved aside before it is opened again, over the older one
+vmm.ch.an API reply is read whole by its Content-Length, and only HTTP is a reply
+vmm.ch.only Cloud Hypervisor's own version line is read as a version
+vmm.ch.the monitor is jailed and the base disk stays read-only
+vmm.ch.the monitor may read its kernel and base disk, change its data disk and its own sockets, and nothing else

@@ -1,0 +1,45 @@
+# The tests of pkg/capture/disk that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+capture.disk.a change of only a mode, an mtime or an empty directory changes the root
+capture.disk.a device number that changed makes every file read again, and keeps every hard link
+capture.disk.a directory of 100,000 entries
+capture.disk.a directory of 20,000 hard links is restored in time that grows with it, and the next save reads none of it
+capture.disk.a directory that can be listed and not entered keeps its content in the next automatic save
+capture.disk.a file rewritten in place with its mtime put back is seen to change, by its ctime
+capture.disk.a file that stays unreadable is carried by every save after, and each of them restores
+capture.disk.a file whose bytes are a directory object's or a chunk list's is kept apart from it
+capture.disk.a file written all the time it is read is shipped torn, read again next time, and restores
+capture.disk.a file written within the racy window is read again next time, and trusted once it is past
+capture.disk.a final save is refused while a .git does not settle, and an automatic one carries it torn
+capture.disk.a final save refuses a file that changes each time it is read, and names it
+capture.disk.a home's chain keeps the agents' sessions and never a login or the machine's own state
+capture.disk.a manifest of another version, or one naming a pack the store does not have, is refused before anything is written
+capture.disk.a repository's two chains come back as the repository, its cross-chain hard link kept
+capture.disk.a restore cut short after any step, then run again, ends with the capture
+capture.disk.a restore into a directory that is not empty is refused unless it resumes
+capture.disk.a restore of one chain neither writes nor removes the other's names
+capture.disk.a restore over a finished one writes nothing
+capture.disk.a restore over a tree that drifted leaves exactly the capture, and never writes through a link
+capture.disk.a restore that cannot write names the path it failed on
+capture.disk.a small tree comes back as tar sees it
+capture.disk.a sparse file of 1 TB comes back with its holes, and is read only where it has data
+capture.disk.a store whose pack matches its key but whose objects do not is caught at the object, naming it
+capture.disk.a tree that names one directory over and over, or goes too deep, is refused before anything is written
+capture.disk.after a restore, the next capture reads nothing and stores nothing
+capture.disk.after both chains are restored, the repository's next capture is the one restored
+capture.disk.an automatic save of an unchanged tree writes no manifest
+capture.disk.an edit of one line in a large tree reads one file and stores little more than its chunk
+capture.disk.an unchanged tree captures to the same root, reads nothing and stores nothing
+capture.disk.each login and machine-state path of today's tables is left out, and its neighbours kept
+capture.disk.every bit flipped and every cut in a stored manifest or pack is refused before anything is written, naming it
+capture.disk.every mode bit, nanosecond times before 1970 and after 2262, and names of any bytes
+capture.disk.files of 0 and 1 bytes, at each chunk boundary, of many chunks, and over two packs
+capture.disk.hard links in a directory carried from an earlier save do not mix with those of this one
+capture.disk.hard links within a directory and across, three names on one inode, and a linked symlink
+capture.disk.hard-link members that are not one file, and names that lead out, are refused before anything is written
+capture.disk.one new hard link early in a tree of linked files stores only its directory, and a restore keeps every group's number
+capture.disk.paths far past PATH_MAX, 18 levels of 243-byte names, with a file, a link, a symlink and an empty directory at the bottom
+capture.disk.the capture's own files named like the restore's temporary names come back, and none is left
+capture.disk.the change index a capture keeps decodes to itself, so the next capture can use it
+capture.disk.the tree comparison sees a nanosecond, a mode bit, a split hard link, a target and a hole
+capture.disk.unreadable is never a deletion: an automatic capture carries the last content, a final one fails naming each path
