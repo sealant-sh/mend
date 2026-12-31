@@ -43,10 +43,30 @@ priv struct Kit {
 /// The variables a node passes on for microVMs.
 priv const VM_VARS: [str; 10] = ["MEND_NODE_KERNEL", "MEND_NODE_CLOUD_HYPERVISOR", "MEND_NODE_MARROW", "MEND_NODE_MKE2FS", "MEND_NODE_VM_MEMORY_MIB", "XDG_RUNTIME_DIR", "MEND_NODE_NFT", "MEND_NODE_RUNNER", "MEND_NODE_EGRESS", "MEND_NODE_EGRESS_DNS"]
 
+/// How long one shell line of a rig may take. None takes more than a few seconds, so one still
+/// going after this never ends: it fails, naming itself, and the rig's processes are shown.
+priv const SH_MS: u64 = 300_000
+
 priv fn sh_run(script: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let c = std.sys.command("sh")
     c.args = ["-c", script.clone()]
-    std.sys.Process.run_status(c)?
+    c.timeout_ns = SH_MS * 1_000_000
+    let got = try std.sys.Process.run_status(c)
+    if got is .Err(e) && e.kind is .TimedOut {
+        let _ = dbg("the rig's shell line did not end in ${SH_MS / 1_000} s: $script\nThe rig's processes:\n${rig_processes()}")
+        fail std.sys.IoError { kind: .TimedOut, path: "sh -c $script" }
+    }
+    got?
+}
+
+/// Every process whose command line names this test's directory (`$TMPDIR`, where its rigs are),
+/// with what each waits in. Read with a limit of its own, never through `sh_run`.
+priv fn rig_processes() -> str needs { std.sys.Process } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", "d=$${TMPDIR:-/tmp}; ps -eo pid,ppid,etimes,stat,wchan:28,args | grep -F \"$$d/\" | grep -v grep | cut -c1-260"]
+    c.timeout_ns = 10_000_000_000
+    let got = try std.sys.Process.run_status(c)
+    match got { .Ok(o) => o.stdout.clone(), .Err(e) => "(ps did not answer: ${std.text.show(e.kind)})" }
 }
 
 /// How long one command of the rig may take. None takes more than a few seconds.
