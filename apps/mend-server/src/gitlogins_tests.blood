@@ -1,0 +1,53 @@
+namespace mend.server
+
+/// The token a sealed Git login holds: how 1c's lending will open it (docs/blood-git-logins.md).
+priv fn open_git_login(k: LoginKey, row: store.GitLoginRow) -> std.Redacted<str> needs { ossl.Sys } fails { LoginRefused } {
+    if k.git.len() != 32 { fail LoginRefused { why: "this server has no key for Git logins" } }
+    if row.sealed.len() < 12 + 16 { fail LoginRefused { why: "the stored login is cut short" } }
+    let plain = ossl.gcm_open(k.git.view_of(), row.sealed.view_of()[0..12], git_aad(row.id, row.owner_id, row.forge, row.host).view_of(), row.sealed.view_of()[12..]) catch {
+        ossl.Forged {} => fail LoginRefused { why: "the stored login does not open under this server's master key" },
+        _ => fail LoginRefused { why: "the stored login could not be opened" },
+    }
+    let text = std.text.from_utf8_slice(plain.view_of()) catch { _ => fail LoginRefused { why: "the stored login cannot be read" } }
+    std.Redacted.new(text)
+}
+
+priv fn row_of(id: str, owner: str, forge_name: str, host: str, sealed: Vec<u8>) -> store.GitLoginRow {
+    store.GitLoginRow {
+        id: id.clone(), owner_id: owner.clone(), forge: forge_name.clone(), host: host.clone(), api_url: "https://api.github.com", sealed: sealed.clone(),
+        version: 1, account: "octo-cat", hint: "0001", scopes: "", expires_at: "", state: "ok", why: "", checked_at: "", created_at: "",
+    }
+}
+
+test "a Git login opens only as its own row, person, forge and host, and under its own key" {
+    provide { ossl.Sys } {
+        let master: Vec<u8> = Vec.filled(32, 7u8)
+        let .Some(k) = login_key(master.view_of()) else { assert false; return }
+        assert k.git.len() == 32 && k.git != k.key
+        let token = std.Redacted.new("ghp_madeup_seal_0001")
+        let id = "6a0d5f6e-1b8e-4f43-9a55-2a5f0c1d1e01"
+        let owner = "8c6b1c2e-7f4a-4b7e-8d2a-1f3e5c7a9b02"
+        let sealed = seal_git_login(k, id, owner, "github", "github.com", token)?
+        assert !std.text.from_utf8_lossy(sealed.view_of()).contains("ghp_madeup_seal_0001")
+        assert open_git_login(k, row_of(id, owner, "github", "github.com", sealed.clone()))?.expose() == "ghp_madeup_seal_0001"
+        // Moved to another row, person, forge or host, it does not open.
+        for r in [
+            row_of("6a0d5f6e-1b8e-4f43-9a55-2a5f0c1d1e99", owner, "github", "github.com", sealed.clone()),
+            row_of(id, "8c6b1c2e-7f4a-4b7e-8d2a-1f3e5c7a9b99", "github", "github.com", sealed.clone()),
+            row_of(id, owner, "gitlab", "github.com", sealed.clone()),
+            row_of(id, owner, "github", "github.example.com", sealed.clone()),
+        ] {
+            assert (try open_git_login(k, r)).is_err()
+        }
+        // Under the agent logins' key, or another master key, it does not open either.
+        let agent_keyed = LoginKey { key: k.key.clone(), git: k.key.clone() }
+        assert (try open_git_login(agent_keyed, row_of(id, owner, "github", "github.com", sealed.clone()))).is_err()
+        let other: Vec<u8> = Vec.filled(32, 9u8)
+        let .Some(k2) = login_key(other.view_of()) else { assert false; return }
+        let refused = try open_git_login(k2, row_of(id, owner, "github", "github.com", sealed.clone()))
+        assert refused is .Err(e) && e.why.contains("does not open under this server's master key")
+        // A row cut short says so, and quotes nothing.
+        let short: Vec<u8> = Vec.filled(10, 1u8)
+        assert (try open_git_login(k, row_of(id, owner, "github", "github.com", short))) is .Err(_)
+    }
+}

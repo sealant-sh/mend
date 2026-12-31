@@ -464,6 +464,37 @@ pub struct LoginView {
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct LoginList { pub logins: Vec<LoginView> }
 
+/// `POST /git-logins`: connect a Git login of the caller's own. `forge` is `github` or `gitlab`;
+/// `host` is the forge's host, with its port when not 443, or empty for github.com or gitlab.com.
+/// `token` is a personal access token, checked with the forge before it is kept, and never shown
+/// again.
+@derive(std.Json, Eq, Show)
+pub struct GitLoginDraft {
+    pub forge: str
+    @std.Json(omit_empty) pub host: str = ""
+    @std.Show(show: hidden) pub token: str
+}
+
+/// A Git login as its person sees it, never its token: whose account the forge said it is, the
+/// last four characters of the token, its scopes when the forge says them, and when it lapses.
+/// `state` is `ok`, or `refused` once the forge refused it.
+@derive(std.Json, Eq, Show)
+pub struct GitLoginView {
+    pub forge: str
+    pub host: str
+    pub account: str
+    @std.Json(omit_empty) pub hint: str = ""
+    @std.Json(omit_empty) pub scopes: str = ""
+    @std.Json(omit_empty) pub expires_at: str = ""
+    pub state: str
+    @std.Json(omit_empty) pub why: str = ""
+    pub checked_at: str
+    pub connected_at: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitLoginList { pub logins: Vec<GitLoginView> }
+
 /// An item of a turn on its record (`turn.item`): `kind` is `message`, `reasoning`, `command`,
 /// `file_change`, `tool_call`, `plan`, or `other` for one no version of Mend knows, which keeps the
 /// agent's own name for it in `agent_type`. `status` is `started` or `finished`. `cut` says `text`

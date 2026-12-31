@@ -1,0 +1,137 @@
+namespace mend.server
+
+// A person's Git logins: a GitHub or GitLab token, checked with its forge, sealed at rest, and
+// never shown again. See docs/blood-git-logins.md.
+//
+// Sealed with AES-256-GCM under a key of its own derived from the master key ("mend git logins
+// 1"), with the login's id, owner, forge and host as associated data: a sealed login moved to
+// another row, person or host does not open. The token is held in `std.Redacted` from the request
+// body to the one header that carries it to the forge.
+//
+// The server reaches a forge a member named, so it must not be a way into its own network: the
+// check goes through `objstore`'s client under its address guard (`Dial.public_only`), which
+// connects only to an address on the public internet, unless the operator names the host
+// (`--forge-host`). A refused address, a host where nothing answers, and one that is not a forge
+// all read the same to the person, so a member cannot map the operator's network with them; what
+// it was goes to the server's log.
+
+/// How the server reaches a forge to check a Git login.
+pub struct Forges {
+    /// Hosts let past the address guard: forges of the operator's own network.
+    pub let_through: Vec<str> = []
+    /// The CAs such a forge is signed by, in place of the machine's roots.
+    pub ca_file: str = ""
+}
+
+/// Forge checks that may run at once: each holds an API worker for up to `FORGE_MS`.
+pub const FORGE_SLOTS: u64 = 2
+/// The longest one check may take.
+pub const FORGE_MS: u64 = 10_000
+
+priv fn git_aad(id: str, owner: str, forge: str, host: str) -> Vec<u8> {
+    std.bytes.of_str("mend git login 1\u{0}$id\u{0}$owner\u{0}$forge\u{0}$host")
+}
+
+pub fn seal_git_login(k: LoginKey, id: str, owner: str, forge: str, host: str, token: std.Redacted<str>) -> Vec<u8> needs { ossl.Sys } fails { LoginRefused } {
+    if k.git.len() != 32 { fail LoginRefused { why: "this server has no key for Git logins" } }
+    let n = ossl.random(12) catch { _ => fail LoginRefused { why: "no randomness" } }
+    let sealed = ossl.gcm_seal(k.git.view_of(), n.view_of(), git_aad(id, owner, forge, host).view_of(), std.bytes.of_str(token.expose()).view_of()) catch { _ => fail LoginRefused { why: "the login could not be sealed" } }
+    let out = n
+    for b in sealed { out.push(b) }
+    out
+}
+
+/// The words a person reads when the forge could not be asked, whatever the reason: an address
+/// off the public internet, nothing answering, TLS that does not verify, a redirect, an answer
+/// that is not a forge's.
+pub fn unchecked_words(p: forge.Place) -> str {
+    "the server could not check the token with ${p.authority()}: nothing there answered as ${p.kind.words()} does. Check the host; for a forge on your own network, the server's operator must name it with --forge-host"
+}
+
+/// Asks the forge whose `token` is.
+pub fn check_with_forge(f: Forges, p: forge.Place, token: std.Redacted<str>) -> forge.Checked needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let ask = forge.user_ask(p, token.expose().to_owned())
+    let Ok(u) = try objstore.parse_url(ask.url) else { return .Unknown { detail: "the forge's API is not a URL" } }
+    u.dial = objstore.Dial {
+        ca_file: f.ca_file.clone(), reuse: false, quiet_ms: FORGE_MS, connect_ms: 3_000, what: "forge", ca_hint: "--forge-ca-file",
+        public_only: true, let_through: f.let_through.clone(),
+    }
+    let none: Vec<u8> = []
+    let got = try objstore.fetch(ask.method, u, ask.headers, none.view_of(), forge.ANSWER_MAX, FORGE_MS)
+    match move got {
+        .Ok(r) => forge.read_user(p, r.status, r.headers, r.body.view_of()),
+        .Err(e) => .Unknown { detail: std.text.show(e) },
+    }
+}
+
+pub fn git_login_view(r: store.GitLoginRow) -> api.GitLoginView {
+    api.GitLoginView {
+        forge: r.forge.clone(), host: r.host.clone(), account: r.account.clone(), hint: r.hint.clone(), scopes: r.scopes.clone(),
+        expires_at: r.expires_at.clone(), state: r.state.clone(), why: r.why.clone(), checked_at: r.checked_at.clone(), connected_at: r.created_at.clone(),
+    }
+}
+
+priv fn busy_checking() -> http.Outcome {
+    .Reply(http.Response.json(503, api.ErrorBody { error: "busy", message: "the server is checking other Git logins; try again in a second" }).with_header("Retry-After", "1"))
+}
+
+/// `GET /git-logins`, `POST /git-logins` and `POST /git-logins/{host}/remove`: the caller's own.
+pub fn answer_git_logins(route: api.Route, req: http.Request, g: access.Grant, logins: Option<LoginKey>) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+    let person = g.person()
+    match route {
+        .ListGitLogins => {
+            let out: Vec<api.GitLoginView> = []
+            for r in move store.git_logins_of(g)? { out.push(git_login_view(r)) }
+            json_reply(200, api.GitLoginList { logins: out })
+        },
+        .ConnectGitLogin => {
+            let .Some(k) = logins else { return error_reply(503, "no_logins", "this server keeps no logins: start it with --store-key-file, whose master key seals them") }
+            let draft = match move read_body<api.GitLoginDraft>(req) {
+                .Ok(d) => d,
+                .Err(refusal) => return refusal,
+            }
+            let token = std.Redacted.new(draft.token.trim())
+            let .Some(kind) = forge.Kind.parse(draft.forge) else { return error_reply(400, "invalid", "a Git login is for github or gitlab") }
+            let p = match try forge.place(kind, draft.host) {
+                .Ok(p) => p,
+                .Err(e) => return error_reply(400, "invalid", e.why),
+            }
+            if !forge.token_ok(token.expose()) { return error_reply(400, "invalid", "that is not a token: give a personal access token of 8 to 4,096 characters, with no spaces") }
+            if !Hub.forge_begin(FORGE_SLOTS) { return busy_checking() }
+            let checked = check_with_forge(k.forges, p, token.clone())
+            Hub.forge_end()
+            let host = p.authority()
+            match checked {
+                .Refused => {
+                    std.Log.log(.Info, "server.gitlogins", "${p.kind.words()} at $host refused a token being connected", [.Str(telemetry.OUTCOME, "refused")])
+                    error_reply(400, "refused", "${p.kind.words()} at $host refused the token: it may have expired, been revoked, or be for another forge. Nothing was connected.")
+                },
+                .Unknown { detail } => {
+                    std.Log.log(.Warn, "server.gitlogins", "could not check a token with $host: $detail", [.Str(telemetry.ERROR_KIND, "forge.unchecked"), .Str(telemetry.ERROR_PLACE, "server.gitlogins.connect")])
+                    error_reply(502, "unchecked", unchecked_words(p))
+                },
+                .Good { account, scopes, expires_at } => {
+                    let id = store.new_login_id()?
+                    let sealed = match try seal_git_login(k, id, person, kind.name(), host, token.clone()) {
+                        .Ok(s) => s,
+                        .Err(e) => return error_reply(500, "internal", e.why),
+                    }
+                    let d = store.GitLoginDraft { id, owner: person.clone(), forge: kind.name(), host: host.clone(), api_url: p.api.clone(), sealed, account, hint: forge.hint(token.expose()), scopes, expires_at }
+                    let .Some(row) = store.put_git_login(g, d)? else { return not_found() }
+                    std.Log.log(.Info, "server.gitlogins", "connected a ${p.kind.words()} login for $host", [.Str(telemetry.OUTCOME, "connected")])
+                    Hub.kick()
+                    json_reply(201, git_login_view(row))
+                },
+            }
+        },
+        .RemoveGitLogin => {
+            let host = req.param(0) ?? ""
+            if host.is_empty() || host.len() > 260 { return not_found() }
+            if !store.remove_git_login(g, egress.ascii_lower(host))? { return not_found() }
+            std.Log.log(.Info, "server.gitlogins", "removed a Git login for $host", [.Str(telemetry.OUTCOME, "removed")])
+            Hub.kick()
+            json_reply(200, api.GitLoginList { logins: [] })
+        },
+        _ => not_found(),
+    }
+}

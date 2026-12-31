@@ -1,0 +1,29 @@
+namespace store
+
+/// A person's Git logins: one for each forge host, sealed by the server before it reaches here.
+/// Each version comes from the logins' one sequence (`agent_login_versions`), so whatever a
+/// workspace's proxy is lent, agent login or Git login, a later version is always newer.
+/// Migration 11 is the waiting words'; 13 is the trace's.
+pub const M0012_GIT_LOGINS: str = r#"
+CREATE TABLE git_logins (
+    id uuid PRIMARY KEY,
+    owner_id uuid NOT NULL REFERENCES people (id) ON DELETE CASCADE,
+    forge text NOT NULL CHECK (forge IN ('github', 'gitlab')),
+    -- The forge's host, with its port when not 443: what a repository's URL names.
+    host text NOT NULL CHECK (length(host) BETWEEN 1 AND 260),
+    api_url text NOT NULL CHECK (length(api_url) BETWEEN 1 AND 300),
+    sealed bytea NOT NULL,
+    version bigint NOT NULL,
+    -- Whose account the forge said the token is.
+    account text NOT NULL CHECK (length(account) BETWEEN 1 AND 255),
+    hint text NOT NULL DEFAULT '' CHECK (length(hint) <= 8),
+    scopes text NOT NULL DEFAULT '' CHECK (length(scopes) <= 1024),
+    expires_at timestamptz,
+    state text NOT NULL DEFAULT 'ok' CHECK (state IN ('ok', 'refused')),
+    why text NOT NULL DEFAULT '' CHECK (length(why) <= 4096),
+    checked_at timestamptz NOT NULL DEFAULT now(),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (owner_id, host)
+);
+"#

@@ -177,8 +177,9 @@ he uses today's Mend for each day.
 - Each PR passes `Check` (`docs/blood-gates.md`): no new discard without a reason, no long sleep
   without one, every test on its suite's list run and passed.
 - Migrations are numbered here, so that threads do not meet: 7 is access, 8 machines, 9 agents and
-  logins, 10 operation ids (4.1e), 11 the waiting words and their events (4.1e), 12 the trace on
-  turns and jobs (4.1d), 13 Git logins and policy, 14 several repositories, 15 standbys.
+  logins, 10 operation ids (4.1e), 11 the waiting words and their events (4.1e), 12 Git logins
+  (4.2b), 13 the trace on turns and jobs (4.1d). The rest are given when a PR is nearly ready, so
+  the list never has a gap.
 - `people` is the account and `projects.organization_id` the tenant, both access's. A machine has an
   `organization_id` and, when it is one person's, an `owner_id`. A login has an `owner_id`. Until
   access lands, the other two threads use the one person there is, and join in the PR that merges

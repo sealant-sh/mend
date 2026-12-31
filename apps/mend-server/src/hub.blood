@@ -65,6 +65,8 @@ priv struct HubState {
     diffs: u64 = 0
     /// Password hashes being worked out now.
     hashes: u64 = 0
+    /// Git logins being checked with their forge now.
+    forges: u64 = 0
     /// How the browser reaches this server, for cookies and the origin check.
     web: Web = Web {}
     /// For tests: what the disk store does to its next puts (`MEND_SERVER_TEST_STORE_FAULTS`),
@@ -201,6 +203,10 @@ pub shareable service Hub {
     /// A password hash may start: fewer than `slots` run. Give it back with `hash_end`.
     fn hash_begin(slots: u64) -> bool
     fn hash_end()
+    /// A Git login's check with its forge may start: fewer than `slots` run. Pair with
+    /// `forge_end`.
+    fn forge_begin(slots: u64) -> bool
+    fn forge_end()
     fn set_web(w: Web)
     fn web() -> Web
     /// For tests: the faults the disk store plays, one put each, in order.
@@ -445,6 +451,18 @@ pub layer mend.server.Hub.Memory: Hub {
 
     fn hash_end() {
         std.sync.Shared.with_mutex(st, { mut s => if s.hashes > 0 { s.hashes -= 1 } })
+    }
+
+    fn forge_begin(slots: u64) -> bool {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.forges >= slots { return false }
+            s.forges += 1
+            true
+        })
+    }
+
+    fn forge_end() {
+        std.sync.Shared.with_mutex(st, { mut s => if s.forges > 0 { s.forges -= 1 } })
     }
 
     fn set_web(w: Web) { std.sync.Shared.with_mutex(st, { mut s => s.web = w.clone() }) }

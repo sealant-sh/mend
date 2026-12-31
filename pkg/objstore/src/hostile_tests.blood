@@ -159,7 +159,7 @@ test "plain HTTP to a public address is refused before anything is sent, and say
         let hosts = "${tmp.path()}/hosts"
         let wrote = try std.sys.write_text(hosts, "192.0.2.10 public.test\n")
         let u = dialed("http://public.test:9000/x", "", 1_000)
-        u.dial.hosts_file = hosts
+        u.dial.hosts_file = hosts.clone()
         let named = shown(try fetch("GET", u, [], [], 100, 5_000))
         let literal = get("http://8.8.8.8:9/", 1_000, 100, 5_000)
         tmp.close()?
@@ -300,4 +300,67 @@ priv fn asked_names(dir: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, 
         assert quiet.contains("NoName") && quiet_ms < 3_000
         assert asked >= 6
     }
+}
+
+test "under the address guard no address off the public internet is connected to, by name or literal, unless the operator names the host" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-guard-")?
+        let r: Option<Vec<str>> = try guard_cases(tmp.path())
+        tmp.close()?
+        let failures = r ?? ["the cases could not be set up"]
+        for f in failures { std.sys.Stdio.eprintln(f) }
+        assert failures.is_empty()
+    }
+}
+
+/// Each name and literal under the guard, and the operator's host let through: what went wrong.
+priv fn guard_cases(dir: str) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ossl.Sys } fails { std.sys.IoError } {
+    let hosts = "$dir/hosts"
+    let refused = [
+        ("loop.test", "127.0.0.1"), ("ten.test", "10.0.0.1"), ("meta.test", "169.254.169.254"), ("cgnat.test", "100.64.0.1"),
+        ("zero.test", "0.0.0.1"), ("mapped.test", "::ffff:10.0.0.1"), ("nat64.test", "64:ff9b::a9fe:a9fe"), ("link6.test", "fe80::1"),
+        ("lo6.test", "::1"), ("ula.test", "fd00:ec2::254"), ("v4in6.test", "::ffff:127.0.0.1"), ("private172.test", "172.16.0.1"),
+    ]
+    let lines: Vec<str> = ["127.0.0.1 forge.test", "10.0.0.1 both.test", "127.0.0.1 both.test"]
+    for (name, ip) in refused { lines.push("$ip $name") }
+    std.sys.write_text(hosts, "${std.text.join(lines, "\n")}\n")?
+    let (l, port) = listen_on("", 0)?
+    let script: Vec<Vec<Act>> = [[Act.Answer { text: ok_answer("in") }]]
+    let got: Vec<str> = []
+    let log = ""
+    scope {
+        let t = fork { serve(l, .None, script, 20_000) }
+        for (name, _) in refused {
+            let u = dialed("https://$name:$port/x", "", 1_000)
+            u.dial.hosts_file = hosts.clone()
+            u.dial.public_only = true
+            got.push("$name ${shown(try fetch("GET", u, [], [], 100, 5_000))}")
+        }
+        for literal in ["127.0.0.1", "[::1]", "[::ffff:127.0.0.1]"] {
+            let u = dialed("https://$literal:$port/x", "", 1_000)
+            u.dial.public_only = true
+            got.push("$literal ${shown(try fetch("GET", u, [], [], 100, 5_000))}")
+        }
+        // HTTPS, so that plain HTTP's own rule (no public address) is not what refuses them.
+        // A name whose every address is off the public internet: nothing is tried.
+        let both = dialed("https://both.test:$port/x", "", 1_000)
+        both.dial.hosts_file = hosts.clone()
+        both.dial.public_only = true
+        got.push("both.test ${shown(try fetch("GET", both, [], [], 100, 5_000))}")
+        // The operator's host goes through, and only it: the listener's one connection.
+        let named = dialed("http://forge.test:$port/x", "", 1_000)
+        named.dial.hosts_file = hosts.clone()
+        named.dial.public_only = true
+        named.dial.let_through = ["forge.test"]
+        got.push("forge.test ${shown(try fetch("GET", named, [], [], 100, 5_000))}")
+        log = std.tasks.Task.join_ok(move t)
+    }
+    std.sys.Net.close_quiet(std.os.from_raw(l))
+    let failures: Vec<str> = []
+    for i in 0..(got.len() - 1) {
+        if !got[i].contains("NotAllowed") || !got[i].contains("not on the public internet") { failures.push("refused: ${got[i]}") }
+    }
+    if got[got.len() - 1] != "forge.test 200 in" { failures.push("let through: ${got[got.len() - 1]}") }
+    if !log.starts_with("conns=1\n") { failures.push("the listener saw: $log") }
+    failures
 }

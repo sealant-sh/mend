@@ -49,7 +49,7 @@ someone in the same organization; anything in another organization is hidden fro
 | Leave | the member themselves | | yes |
 | Issue a password reset link | an owner, for a plain member in no other organization who is not the operator | refused to owners, hidden to members | no |
 | List, make and revoke keys; change the password; sign out; switch organization; approve a machine | the person themselves | | no |
-| Connect, list and remove one's own agent logins | the person themselves | | yes |
+| Connect, list and remove one's own agent logins and Git logins | the person themselves | | yes |
 | Answer what a session's agent asked | the session's owner | refused | yes |
 | List machines | any member: the organization's, their own, and for an owner that a member's own exists | | yes |
 | Pair a machine | its person, for their own; an owner, for the organization's | hidden | no |

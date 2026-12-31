@@ -1,0 +1,268 @@
+namespace mend.server
+
+// Git logins on the real server, against a stand-in forge (testdata/forge.py: GitHub's and
+// GitLab's `/user` over TLS, with made-up tokens). The forge's names are under `localhost`, so
+// they are this machine, and the server reaches them only because the test names them with
+// --forge-host: the address guard keeps every other host off the server's own network.
+
+priv const GOOD_GH: str = "ghp_madeup_good_0001_gitlogins"
+priv const GOOD_GL: str = "glpat-madeup-good-0002-gitlogins"
+priv const SECOND_GH: str = "ghp_madeup_second_0003_gitlogins"
+priv const REVOKED: str = "ghp_madeup_revoked_0004_gitlogins"
+priv const SLOW: str = "ghp_madeup_slow_0005_gitlogins"
+priv const GARBAGE: str = "ghp_madeup_garbage_0006_gitlogins"
+priv const REDIRECT: str = "ghp_madeup_redirect_0007_gitlogins"
+
+/// The stand-in forge: its directory, its process and its port.
+priv struct Forge {
+    dir: str
+    bg: Bg
+    port: u16
+}
+
+/// Where the stand-ins are, from wherever the test runs.
+priv fn forge_testdata() -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    sh_run("for d in apps/mend-server/testdata testdata ../testdata; do if [ -f \"$$d/forge.py\" ]; then cd \"$$d\" && pwd && exit 0; fi; done; exit 1")?.stdout.trim()
+}
+
+/// Makes the forge's CA, and a certificate for each of its names. Returns the directory, whose
+/// `ca.pem` the server is told to trust.
+priv fn forge_dir() -> str needs { std.sys.Process, std.sys.Fs, ossl.Sys } fails { std.sys.IoError } {
+    let dir = sh_run("mktemp -d /tmp/mend-forge.XXXXXX")?.stdout.trim()
+    std.sys.Fs.make_dir_all(std.path.join(dir, "tls"))?
+    let (cert, key) = ossl.make_ca("forge-ca") catch { _ => fail std.sys.IoError { kind: .Other { code: 0 }, path: "the forge's CA" } }
+    std.sys.Fs.write(std.path.join(dir, "ca.pem"), std.bytes.of_str(cert))?
+    let ca = ossl.Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key)) catch { _ => fail std.sys.IoError { kind: .Other { code: 0 }, path: "the forge's CA" } }
+    // `other.localhost` has a certificate too, so that only the address guard keeps the server
+    // from it: without the guard its check would go through.
+    for name in ["forge.localhost", "gitlab.localhost", "other.localhost"] {
+        let issued = try ca.issue(name, 7)
+        let .Ok((c, k)) = issued else {
+            ca.free()
+            fail std.sys.IoError { kind: .Other { code: 0 }, path: "a certificate for $name" }
+        }
+        std.sys.Fs.write(std.path.join(dir, "tls/$name.pem"), std.bytes.of_str(c))?
+        std.sys.Fs.write(std.path.join(dir, "tls/$name.key"), std.bytes.of_str(k))?
+    }
+    ca.free()
+    let tokens = "{\"$GOOD_GH\": \"good\", \"$GOOD_GL\": \"good\", \"$SECOND_GH\": \"good\", \"$SLOW\": \"slow\", \"$GARBAGE\": \"garbage\", \"$REDIRECT\": \"redirect\"}"
+    std.sys.Fs.write(std.path.join(dir, "tokens.json"), std.bytes.of_str(tokens))?
+    dir
+}
+
+priv fn start_forge(dir: str) -> Forge needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let data = forge_testdata()?
+    let bg = start_bg(["python3", "-I", std.path.join(data, "forge.py"), dir.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], std.path.join(dir, "forge.out"))?
+    let deadline = now_ns() + 20_000_000_000
+    while !(std.sys.Fs.exists(std.path.join(dir, "port")) ?? false) && now_ns() < deadline { sleep_ms(20) }
+    let port = std.num.parse_u64((std.sys.Fs.read_text(std.path.join(dir, "port")) ?? "").trim()) ?? 0
+    if port == 0 || port > 65_535 {
+        kill_bg(bg)
+        fail std.sys.IoError { kind: .TimedOut, path: "the stand-in forge: ${std.sys.Fs.read_text(std.path.join(dir, "forge.out")) ?? ""}" }
+    }
+    Forge { dir: dir.clone(), bg, port: port.to_u16() }
+}
+
+priv fn end_forge(f: Forge) needs { std.sys.Process } {
+    kill_bg(f.bg)
+    let _ = try sh_run("rm -rf ${quote(f.dir)}")
+}
+
+priv fn forge_seen(f: Forge) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(std.path.join(f.dir, "seen.log")) ?? "" }
+
+/// A TCP port of this machine nothing listens on: one the system gave and was let go.
+priv fn free_tcp_port() -> u16 needs { std.sys.Process } fails { std.sys.IoError } {
+    let out = sh_run("python3 -I -c 'import socket; s = socket.socket(); s.bind((\"127.0.0.1\", 0)); print(s.getsockname()[1]); s.close()'")?
+    let n = std.num.parse_u64(out.stdout.trim()) ?? 0
+    if n == 0 || n > 65_535 { fail std.sys.IoError { kind: .Other { code: 0 }, path: "a free port" } }
+    n.to_u16()
+}
+
+priv fn connect_body(forge_name: str, host: str, token: str) -> str {
+    "{\"forge\":\"$forge_name\",\"host\":\"$host\",\"token\":\"$token\"}"
+}
+
+/// Every table of the rig's database, as text.
+priv fn every_table(pool: sql.pg.Pool) -> Vec<(str, str)> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let tables: Vec<str> = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try sql"SELECT table_name::text AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'".query_as<NameRow>()).ok().map({ move rows => { let o: Vec<str> = []; for r in rows { o.push(r.name.clone()) }; o } }) ?? [] }
+    let out: Vec<(str, str)> = []
+    for t in tables {
+        let dump = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try sql"SELECT coalesce(string_agg(x::text, E'\n'), '') FROM ${sql.frag("\"$t\"")} x".scalar<str>()).ok() ?? "" }
+        out.push((t.clone(), dump))
+    }
+    out
+}
+
+@tag("db")
+@tag("access")
+test "a Git login is checked with its forge, sealed, shown as whose it is, replaced and removed, by its own person alone, and its token is in no table, answer or log" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "a Git login is checked with its forge, sealed, shown as whose it is, replaced and removed, by its own person alone, and its token is in no table, answer or log"
+        let failures: Vec<str> = []
+        if needs_server(name).is_none() {
+            assert server_unset()
+            return
+        }
+        let dir = forge_dir() catch { e => {
+            std.sys.Stdio.eprintln("the stand-in forge's files: ${std.text.show(e)}")
+            fail e
+        } }
+        let extra: Vec<str> = ["--forge-host", "forge.localhost", "--forge-host", "gitlab.localhost", "--forge-ca-file", std.path.join(dir, "ca.pem")]
+        let .Some(rig) = open_access_rig(name, extra, mut failures)? else {
+            assert server_unset()
+            return
+        }
+        let answers: Vec<str> = []
+        let forge_log = ""
+        let ran = try {
+            let f = start_forge(dir) catch { e => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                fail e
+            } }
+            let w = rig.w
+            let ada = person(w, "Ada")
+            let bob = person(w, "Bob")
+            let gh = "forge.localhost:${f.port}"
+            let gl = "gitlab.localhost:${f.port}"
+            // Ada connects a GitHub login, by her key.
+            let c = call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, GOOD_GH))?
+            answers.push(c.body.clone())
+            check(mut failures, c.status == 201, "the GitHub login is connected: ${c.status} ${c.body}")
+            check(mut failures, json_field(c.body, "account") == "octo-cat" && json_field(c.body, "host") == gh && json_field(c.body, "hint") == "gins", "it is shown as whose it is, and by its last four: ${c.body}")
+            check(mut failures, json_field(c.body, "scopes") == "repo, read:org" && json_field(c.body, "expires_at").starts_with("2027-06-30T12:00:00"), "with the scopes and expiry the forge gave: ${c.body}")
+            let v1 = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(rig.pool) } { (try sql"SELECT coalesce(max(version), 0)::bigint FROM git_logins".scalar<i64>()).ok() ?? 0 }
+            // And a GitLab one, on a forge of her own.
+            let l = call(w.port, "POST", "/git-logins", ada.key, connect_body("gitlab", gl, GOOD_GL))?
+            answers.push(l.body.clone())
+            check(mut failures, l.status == 201 && json_field(l.body, "account") == "tanuki", "the GitLab login is connected: ${l.status} ${l.body}")
+            // A token the forge refuses is not kept, and leaves the one she has.
+            let r = call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, REVOKED))?
+            answers.push(r.body.clone())
+            check(mut failures, r.status == 400 && json_field(r.body, "error") == "refused", "a refused token is refused: ${r.status} ${r.body}")
+            // A second token for the same host replaces the first, at a later version.
+            let s = call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, SECOND_GH))?
+            answers.push(s.body.clone())
+            check(mut failures, s.status == 201, "a second token for the host: ${s.status} ${s.body}")
+            let (n, v2) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(rig.pool) } {
+                ((try sql"SELECT count(*)::bigint FROM git_logins WHERE host = $gh".scalar<i64>()).ok() ?? -1, (try sql"SELECT coalesce(max(version), 0)::bigint FROM git_logins WHERE host = $gh".scalar<i64>()).ok() ?? 0)
+            }
+            check(mut failures, n == 1 && v2 > v1, "it replaced the first, at a later version: $n rows, version $v1 then $v2")
+            let list = call(w.port, "GET", "/git-logins", ada.key, "")?
+            answers.push(list.body.clone())
+            check(mut failures, list.status == 200 && list.body.contains("\"host\":\"$gh\"") && list.body.contains("\"host\":\"$gl\"") && list.body.contains("\"hint\":\"gins\""), "Ada's list has both: ${list.body}")
+            // Bob sees none of hers, and removes none of them.
+            let theirs = call(w.port, "GET", "/git-logins", bob.key, "")?
+            check(mut failures, theirs.status == 200 && theirs.body == "{\"logins\":[]}", "Bob's list is his own, and empty: ${theirs.body}")
+            let not_his = call(w.port, "POST", "/git-logins/$gh/remove", bob.key, "{}")?
+            check(mut failures, not_his.status == 404, "Bob cannot remove Ada's login: ${not_his.status}")
+            // By browser sign-in too, with the origin check.
+            let by_cookie = send(w.port, "GET", "/git-logins", "", ada.cookie, w.origin, "")?
+            check(mut failures, by_cookie.status == 200 && by_cookie.body.contains("\"host\":\"$gh\""), "Ada's list by her sign-in: ${by_cookie.status}")
+            // She removes the GitLab one.
+            let gone = call(w.port, "POST", "/git-logins/$gl/remove", ada.key, "{}")?
+            check(mut failures, gone.status == 200, "removed: ${gone.status} ${gone.body}")
+            let again = call(w.port, "POST", "/git-logins/$gl/remove", ada.key, "{}")?
+            check(mut failures, again.status == 404, "removed once: ${again.status}")
+            let after = call(w.port, "GET", "/git-logins", ada.key, "")?
+            check(mut failures, after.body.contains("\"host\":\"$gh\"") && !after.body.contains("\"host\":\"$gl\""), "one left: ${after.body}")
+            // Where each token went: to the forge's `/user`, in its own header, and nowhere else.
+            forge_log = forge_seen(f)
+            for line in forge_log.lines() {
+                let in_line = line.contains(GOOD_GH) || line.contains(GOOD_GL) || line.contains(SECOND_GH) || line.contains(REVOKED)
+                if !in_line { continue }
+                let ok_place = (line.starts_with("GET /api/v3/user ") && line.contains("auth=Bearer ")) || (line.starts_with("GET /api/v4/user ") && line.contains("private=glpat-"))
+                check(mut failures, ok_place, "a token went only to /user, in its header: $line")
+            }
+            check(mut failures, forge_log.contains("auth=Bearer $GOOD_GH") && forge_log.contains("private=$GOOD_GL"), "the forge was asked: $forge_log")
+            // No token in any table: the database holds them only sealed.
+            for (t, dump) in every_table(rig.pool) {
+                for token in [GOOD_GH, GOOD_GL, SECOND_GH, REVOKED] { if dump.contains(token) { failures.push("table $t holds a token") } }
+            }
+            end_forge(f)
+        }
+        let log = close_access_rig(move rig)
+        for token in [GOOD_GH, GOOD_GL, SECOND_GH, REVOKED] {
+            if log.contains(token) { failures.push("the server's log holds a token") }
+            for a in answers { if a.contains(token) { failures.push("an answer holds a token: $a") } }
+        }
+        check(mut failures, log.contains("connected a GitHub login") && log.contains("refused a token being connected"), "the server's records say what happened")
+        check(mut failures, ran.is_ok(), "ran without errors: ${std.text.show(ran.err())}")
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@tag("access")
+test "the server checks a Git login only with a forge on the public internet or one its operator names, every failure reads the same, and two checks run at once at most" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let name = "the server checks a Git login only with a forge on the public internet or one its operator names, every failure reads the same, and two checks run at once at most"
+        let failures: Vec<str> = []
+        if needs_server(name).is_none() {
+            assert server_unset()
+            return
+        }
+        let dir = forge_dir() catch { e => {
+            std.sys.Stdio.eprintln("the stand-in forge's files: ${std.text.show(e)}")
+            fail e
+        } }
+        let extra: Vec<str> = ["--forge-host", "forge.localhost", "--forge-ca-file", std.path.join(dir, "ca.pem")]
+        let .Some(rig) = open_access_rig(name, extra, mut failures)? else {
+            assert server_unset()
+            return
+        }
+        let ran = try {
+            let f = start_forge(dir) catch { e => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                fail e
+            } }
+            let w = rig.w
+            let ada = person(w, "Ada")
+            let gh = "forge.localhost:${f.port}"
+            // The same forge, by a name the operator did not give: the address guard refuses it
+            // before anything is sent.
+            let guarded = "other.localhost:${f.port}"
+            let before = forge_seen(f)
+            let g = call(w.port, "POST", "/git-logins", ada.key, connect_body("github", guarded, GOOD_GH))?
+            check(mut failures, g.status == 502 && json_field(g.body, "error") == "unchecked", "a host off the public internet is not asked: ${g.status} ${g.body}")
+            check(mut failures, forge_seen(f) == before, "nothing reached the forge")
+            // A port where nothing answers, a page that is not an API, a redirect: each says the
+            // same as the refused address, but for the host the person gave.
+            let closed = free_tcp_port()?
+            let shut = call(w.port, "POST", "/git-logins", ada.key, connect_body("github", "forge.localhost:$closed", GOOD_GH))?
+            let page = call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, GARBAGE))?
+            let moved = call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, REDIRECT))?
+            let words = json_field(g.body, "message").replace(guarded, "HOST")
+            check(mut failures, words.contains("could not check the token with HOST"), "the words: $words")
+            for (label, reply, host) in [("nothing answers", shut, "forge.localhost:$closed"), ("not a forge", page, gh.clone()), ("a redirect", moved, gh.clone())] {
+                check(mut failures, reply.status == 502 && json_field(reply.body, "message").replace(host, "HOST") == words, "$label reads as the refused address does: ${reply.status} ${reply.body}")
+            }
+            let kept = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(rig.pool) } { (try sql"SELECT count(*)::bigint FROM git_logins".scalar<i64>()).ok() ?? -1 }
+            check(mut failures, kept == 0, "none of them was kept: $kept")
+            // An address literal or a host with a path is not a forge's place at all.
+            for bad in ["127.0.0.1", "[::1]:${f.port}", "forge.localhost/x", "169.254.169.254"] {
+                let b = call(w.port, "POST", "/git-logins", ada.key, connect_body("github", bad, GOOD_GH))?
+                check(mut failures, b.status == 400, "$bad is refused as a place: ${b.status} ${b.body}")
+            }
+            // Three slow checks at once: two run, the third is told to try again in a second.
+            let statuses: Vec<u64> = []
+            scope {
+                let a = fork { (try call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, SLOW))).ok().map({ move r => r.status }) ?? 0 }
+                let b = fork { (try call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, SLOW))).ok().map({ move r => r.status }) ?? 0 }
+                // Once both are with the forge.
+                let deadline = now_ns() + 10_000_000_000
+                while lines_with(forge_seen(f), "Bearer $SLOW") < 2 && now_ns() < deadline { sleep_ms(20) }
+                let third = (try call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, SLOW))).ok().map({ move r => r.status }) ?? 0
+                statuses.push(third)
+                statuses.push(std.tasks.Task.join_ok(move a))
+                statuses.push(std.tasks.Task.join_ok(move b))
+            }
+            check(mut failures, statuses == [503, 201, 201], "two checks at once, the third told to wait: $statuses")
+            end_forge(f)
+        }
+        let log = close_access_rig(move rig)
+        check(mut failures, log.contains("not on the public internet"), "the server's log says why the guarded host was not asked")
+        check(mut failures, !log.contains(GOOD_GH) && !log.contains(SLOW), "and holds no token")
+        check(mut failures, ran.is_ok(), "ran without errors: ${std.text.show(ran.err())}")
+        assert report(failures)
+    }
+}

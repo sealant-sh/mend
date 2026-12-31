@@ -116,3 +116,16 @@ test "a project name and a session title come from what was typed" {
     assert title_from_prompt("καλημέρα", 3) == "κ"
     assert title_from_prompt("", 10) == ""
 }
+
+test "connect and logins take a forge, and its host" {
+    assert parsed(["connect", "github"])? == Cmd.Connect { agent: "github", api_key: false, endpoint: "", from_file: "" }
+    assert parsed(["connect", "gitlab", "--host", "gitlab.example.com:8443"])? == Cmd.Connect { agent: "gitlab", api_key: false, endpoint: "gitlab.example.com:8443", from_file: "" }
+    assert parsed(["logins", "remove", "github"])? == Cmd.LoginsRemove { agent: "github", host: "" }
+    assert parsed(["logins", "remove", "gitlab", "--host", "gitlab.example.com"])? == Cmd.LoginsRemove { agent: "gitlab", host: "gitlab.example.com" }
+    assert parsed(["logins", "remove", "codex"])? == Cmd.LoginsRemove { agent: "codex", host: "" }
+    assert refused(["connect", "github", "--api-key"]) == "connect github takes --host and nothing else."
+    assert refused(["connect", "codex", "--host", "x.example"]) == "--host goes with github or gitlab."
+    assert refused(["connect", "bitbucket"]) == "connect connects codex, claude, github or gitlab, not bitbucket."
+    assert refused(["logins", "remove", "codex", "--host", "x.example"]) == "--host goes with github or gitlab."
+    assert refused(["logins", "remove", "bitbucket"]) == "logins remove takes one of codex, claude, github or gitlab."
+}

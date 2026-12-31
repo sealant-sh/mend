@@ -52,6 +52,10 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         .ListLogins => .Asks { action: .ListLogins, subject: .Caller },
         .ConnectLogin => .Asks { action: .ConnectLogin, subject: .Caller },
         .RemoveLogin => .Asks { action: .RemoveLogin, subject: .Caller },
+        // Git logins are a person's own logins too, under the same rule (docs/blood-git-logins.md).
+        .ListGitLogins => .Asks { action: .ListLogins, subject: .Caller },
+        .ConnectGitLogin => .Asks { action: .ConnectLogin, subject: .Caller },
+        .RemoveGitLogin => .Asks { action: .RemoveLogin, subject: .Caller },
         .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation
         | .GetOrg | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
         | .Audit | .Departed | .ShareProject | .TakeOver | .ListKeys | .CreateKey | .RevokeKey

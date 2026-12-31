@@ -1,0 +1,181 @@
+namespace forge
+
+// A forge a person's Git login is for, GitHub or GitLab, and what the server asks it, pure. The
+// server sends the requests (through `objstore`'s client, under its address guard) and gives the
+// answers back here. Nothing here holds a token past the request it builds, or puts one in words.
+
+@derive(Copy, Eq, Show)
+pub enum Kind { GitHub, GitLab }
+
+pub fn Kind.parse(s: str) -> Option<Kind> {
+    if s == "github" { .Some(.GitHub) } else if s == "gitlab" { .Some(.GitLab) } else { .None }
+}
+
+pub fn Kind.name(k: Kind) -> str { match k { .GitHub => "github", .GitLab => "gitlab" } }
+
+/// The forge's own name, for a person.
+pub fn Kind.words(k: Kind) -> str { match k { .GitHub => "GitHub", .GitLab => "GitLab" } }
+
+pub fn Kind.default_host(k: Kind) -> str { match k { .GitHub => "github.com", .GitLab => "gitlab.com" } }
+
+/// Where a login is used: the host Git reaches, and the base of the forge's API.
+@derive(Eq, Show)
+pub struct Place {
+    pub kind: Kind
+    /// A host name in lower case: the one a repository's URL names, and the proxy binds.
+    pub host: str
+    /// Its HTTPS port: 443 unless a forge of one's own listens elsewhere.
+    pub port: u16 = 443
+    /// `https://api.github.com`, `https://<host>/api/v3` (GitHub Enterprise Server), or
+    /// `https://<host>/api/v4` (GitLab).
+    pub api: str
+}
+
+/// The host, with its port when it is not 443: how a repository's URL names the place, and the
+/// key a person's login is kept under.
+pub fn Place.authority(p: Place) -> str { if p.port == 443 { p.host.clone() } else { "${p.host}:${p.port}" } }
+
+/// Why a host is not a forge's place, in words that name only what the person gave.
+@derive(Eq, Show)
+pub struct NotAPlace { pub why: str }
+
+/// The place for `kind` at `host` (a name, with a port when it is not 443), or the default host
+/// when `host` is empty: never an address, since a Git binding is a name the proxy resolves.
+pub fn place(kind: Kind, host: str) -> Place fails { NotAPlace } {
+    let raw = if host.trim().is_empty() { kind.default_host() } else { host.trim() }
+    if raw.contains("/") || raw.contains("@") || raw.starts_with("[") { fail NotAPlace { why: "'$raw' is not a host name: give the host alone, like ${kind.default_host()}" } }
+    let Some(a) = egress.split_authority(raw) else { fail NotAPlace { why: "'$raw' is not a host name" } }
+    let h = a.host.clone()
+    if egress.is_ip_host(h) { fail NotAPlace { why: "'$raw' is an address: give the forge's host name" } }
+    if !h.contains(".") { fail NotAPlace { why: "'$raw' is not a host name with a domain" } }
+    let port = a.port ?? 443
+    let at = if port == 443 { h.clone() } else { "$h:$port" }
+    let api = match kind {
+        .GitHub => if h == "github.com" && port == 443 { "https://api.github.com" } else { "https://$at/api/v3" },
+        .GitLab => "https://$at/api/v4",
+    }
+    Place { kind, host: h, port, api }
+}
+
+/// The most of a token the server takes.
+pub const TOKEN_MAX: u64 = 4_096
+
+/// Whether `t` can be a token: 8 to 4,096 visible ASCII characters. Words never quote it.
+pub fn token_ok(t: str) -> bool {
+    if t.len() < 8 || t.len() > TOKEN_MAX { return false }
+    for i in 0u64..t.len() {
+        let b = t.byte(i)
+        if b < 33 || b > 126 { return false }
+    }
+    true
+}
+
+/// The last four characters of a token, to tell two apart.
+pub fn hint(t: str) -> str { if t.len() <= 4 { "" } else { t[t.len() - 4..t.len()].clone() } }
+
+/// A request to make of the forge. It has no `Show`: its headers hold the token.
+pub struct Ask {
+    pub method: str
+    pub url: str
+    pub headers: Vec<(str, str)>
+}
+
+/// The request that says whose `token` is.
+pub fn user_ask(p: Place, token: str) -> Ask {
+    match p.kind {
+        .GitHub => Ask {
+            method: "GET", url: "${p.api}/user",
+            headers: [("Authorization", "Bearer $token"), ("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28"), ("User-Agent", "mend")],
+        },
+        .GitLab => Ask {
+            method: "GET", url: "${p.api}/user",
+            headers: [("PRIVATE-TOKEN", token.clone()), ("Accept", "application/json"), ("User-Agent", "mend")],
+        },
+    }
+}
+
+/// What a check of a token came to.
+@derive(Eq, Show)
+pub enum Checked {
+    /// The forge took it: whose it is, what it may do as the forge says (`X-OAuth-Scopes`, only a
+    /// GitHub classic token's), and when it lapses (RFC 3339, "" when the forge does not say).
+    Good { account: str, scopes: str, expires_at: str }
+    /// The forge said no.
+    Refused
+    /// It could not be told: `detail` is for the server's log, never a person.
+    Unknown { detail: str }
+}
+
+/// The most of an answer's body read.
+pub const ANSWER_MAX: u64 = 1_048_576
+
+priv fn header_of(headers: Vec<(str, str)>, name: str) -> str {
+    for (k, v) in headers {
+        if egress.ascii_lower(k) == name { return v.trim() }
+    }
+    ""
+}
+
+/// Whether `s` is a name a forge gives an account: 1 to 255 visible ASCII characters.
+pub fn account_ok(s: str) -> bool {
+    if s.is_empty() || s.len() > 255 { return false }
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b < 33 || b > 126 { return false }
+    }
+    true
+}
+
+priv fn scopes_ok(s: str) -> bool {
+    if s.len() > 1_024 { return false }
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b > 126 { return false }
+    }
+    true
+}
+
+priv fn digits(s: str, from: u64, n: u64) -> bool {
+    if from + n > s.len() { return false }
+    for i in from..from + n {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return false }
+    }
+    true
+}
+
+/// GitHub's `github-authentication-token-expiration` (`2027-01-31 00:00:00 UTC`, or with an
+/// offset, `+0200`) as RFC 3339, or "" when it is not in that form.
+pub fn github_expiry(v: str) -> str {
+    let s = v.trim()
+    if s.len() < 19 || !digits(s, 0, 4) || s.byte(4) != 45 || !digits(s, 5, 2) || s.byte(7) != 45 || !digits(s, 8, 2) || s.byte(10) != 32
+        || !digits(s, 11, 2) || s.byte(13) != 58 || !digits(s, 14, 2) || s.byte(16) != 58 || !digits(s, 17, 2) {
+        return ""
+    }
+    let at = "${s[0..10]}T${s[11..19]}"
+    let rest = s[19..s.len()].trim()
+    if rest == "UTC" || rest == "" || rest == "+0000" || rest == "Z" { return "${at}Z" }
+    if rest.len() == 5 && (rest.byte(0) == 43 || rest.byte(0) == 45) && digits(rest, 1, 4) { return "$at${rest[0..3]}:${rest[3..5]}" }
+    ""
+}
+
+/// What the forge's answer to `user_ask` says.
+pub fn read_user(p: Place, status: u16, headers: Vec<(str, str)>, body: [u8]) -> Checked {
+    if status == 401 { return .Refused }
+    if status == 403 {
+        // A spent rate limit is no word on the token.
+        if header_of(headers, "x-ratelimit-remaining") == "0" { return .Unknown { detail: "rate limited (403, x-ratelimit-remaining 0)" } }
+        return .Refused
+    }
+    if status == 429 { return .Unknown { detail: "rate limited (429)" } }
+    if status != 200 { return .Unknown { detail: "answered $status to ${p.api}/user" } }
+    if body.len() > ANSWER_MAX { return .Unknown { detail: "an answer past ${ANSWER_MAX} bytes" } }
+    let Ok(doc) = try std.json.Doc.parse_bytes(body) else { return .Unknown { detail: "an answer that is not JSON" } }
+    let root = doc.root()
+    let key = match p.kind { .GitHub => "login", .GitLab => "username" }
+    let account = if root.get(key) is .Some(v) && v.as_str() is .Some(t) { t } else { "" }
+    if !account_ok(account) { return .Unknown { detail: "an answer with no account name ($key)" } }
+    let scopes = match p.kind { .GitHub => header_of(headers, "x-oauth-scopes"), .GitLab => "" }
+    let expires_at = match p.kind { .GitHub => github_expiry(header_of(headers, "github-authentication-token-expiration")), .GitLab => "" }
+    .Good { account, scopes: if scopes_ok(scopes) { scopes } else { "" }, expires_at }
+}
