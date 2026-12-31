@@ -18,7 +18,7 @@ import { initialsOf, OrganizationMenu, showsOrganizations, useSignOut } from "..
  */
 export function SettingsNav() {
   const pathname = useLocation({ select: (l) => l.pathname });
-  const groups: ReadonlyArray<SettingsGroup> = ["account"];
+  const groups: ReadonlyArray<SettingsGroup> = ["account", "organization"];
   return (
     <>
       <SidebarHeader className="p-0">
@@ -56,7 +56,7 @@ export function SettingsNav() {
  * which a desk has in its sidebar, then each group and its pages.
  */
 export function SettingsList() {
-  const groups: ReadonlyArray<SettingsGroup> = ["account"];
+  const groups: ReadonlyArray<SettingsGroup> = ["account", "organization"];
   const me = useSuspenseQuery(meQuery()).data;
   const [failure, setFailure] = useState<Words | null>(null);
   return (

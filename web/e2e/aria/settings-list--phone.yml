@@ -10,6 +10,12 @@
       - listitem:
         - link "Logins":
           - /url: /settings/logins
+  - region "Organization":
+    - heading "Organization" [level=2]
+    - list:
+      - listitem:
+        - link "People":
+          - /url: /settings/people
   - button "Sign out"
   - navigation "Tabs":
     - link "Inbox":

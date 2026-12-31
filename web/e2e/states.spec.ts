@@ -818,6 +818,34 @@ const STATES: ReadonlyArray<State> = [
       await signIn(page, server, ada);
       await page.goto(`${server.url}/s/${sid}`);
       await expect(page.getByRole("region", { name: "Where it could run" })).toBeVisible();
+      },
+    },
+    {
+    name: "settings-people",
+    says: "People: an invitation just made, its link shown once, and the members with their logins",
+    reach: async ({ page, server, ada }) => {
+      const op = await signInAs(server, ada);
+      const link = await invite(op);
+      expect((await fetch(`${server.url}/invitations/accept`, { method: "POST", headers: { "Content-Type": "application/json", Origin: server.url }, body: JSON.stringify({ token: link.token, name: "Bea Example", login: "bea", password: madeUpPassword() }) })).status).toBe(201);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/people`);
+      await page.getByRole("button", { name: "Invite someone" }).click();
+      await page.getByLabel("Note (for you)").fill("For Grace");
+      await page.getByRole("button", { name: "Make the link" }).click();
+      await expect(page.getByRole("group", { name: "A link shown once" })).toBeVisible();
+    },
+  },
+  {
+    name: "settings-people-remove",
+    says: "Removing someone: what happens to their sessions, projects, machines, logins and keys, and what comes back",
+    reach: async ({ page, server, ada }) => {
+      const op = await signInAs(server, ada);
+      const link = await invite(op);
+      expect((await fetch(`${server.url}/invitations/accept`, { method: "POST", headers: { "Content-Type": "application/json", Origin: server.url }, body: JSON.stringify({ token: link.token, name: "Bea Example", login: "bea", password: madeUpPassword() }) })).status).toBe(201);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/people`);
+      await page.getByRole("button", { name: "Remove Bea Example (bea)…" }).click();
+      await expect(page.getByRole("alertdialog")).toBeVisible();
     },
   },
   {
@@ -1034,7 +1062,8 @@ const normalize = (aria: string): string =>
     // A session's short id, in the commands that follow it.
     .replace(/(mend (?:attach|diff)) [0-9a-f]{8}/g, "$1 ID")
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "UUID")
-    .replace(/\/url: .*$/gm, (m) => m.replace(/#[0-9a-f]{64}/, "#TOKEN"));
+    // A link's token, new each run: an invitation's or a reset link's, in a link or shown as text.
+    .replace(/#[0-9a-f]{64}\b/g, "#TOKEN");
 
 test.describe.configure({ mode: "parallel" });
 

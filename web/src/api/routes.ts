@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, DiscardAnswer, DiscardDraft, Done, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, InvitationLook, LandDraft, Landing, LandingList, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, Turn } from "./generated.ts";
+import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, DiscardAnswer, DiscardDraft, Done, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, LandDraft, Landing, LandingList, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, Org, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, RoleDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, Turn } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -107,3 +107,27 @@ export const removeMachine = (id: string): Promise<Result<MachineChanged>> => re
 
 /** `GET /sessions/{id}/machines`: where the session runs or would, or why it waits, on the machines the person may use. */
 export const sessionMachines = (id: string): Promise<Result<SessionMachines>> => request("SessionMachines", { id });
+
+/** `GET /org`: the organization the person is signed in to, their role, and its members. */
+export const getOrg = (): Promise<Result<Org>> => request("GetOrg");
+
+/** `GET /org/invitations`: the organization's invitations, for its owners. */
+export const listInvitations = (): Promise<Result<InvitationList>> => request("ListInvitations");
+
+/** `POST /org/invitations`: a single-use link that joins whoever has it, as `role`, for `days`. */
+export const createInvitation = (draft: InvitationDraft): Promise<Result<Invitation>> => request("CreateInvitation", { body: draft });
+
+/** `POST /org/invitations/{id}/revoke`: the link opens nothing any more. */
+export const revokeInvitation = (id: string): Promise<Result<Done>> => request("RevokeInvitation", { id });
+
+/** `POST /org/members/{id}/role`: a member made an owner, or an owner a member. */
+export const changeRole = (id: string, draft: RoleDraft): Promise<Result<Done>> => request("ChangeRole", { id, body: draft });
+
+/** `POST /org/members/{id}/remove`: the person leaves the organization, on an owner's word. */
+export const removeMember = (id: string): Promise<Result<Done>> => request("RemoveMember", { id });
+
+/** `POST /org/leave`: the person leaves the organization themselves. */
+export const leaveOrg = (): Promise<Result<Done>> => request("Leave");
+
+/** `POST /org/members/{id}/reset`: a one-time link that sets a member's password again, for 24 hours. */
+export const resetLink = (id: string): Promise<Result<Link>> => request("ResetLink", { id });

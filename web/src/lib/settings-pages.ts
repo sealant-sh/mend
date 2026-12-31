@@ -4,13 +4,13 @@
  * list of settings are drawn from this.
  */
 
-export type SettingsGroup = "account";
+export type SettingsGroup = "account" | "organization";
 
-export type SettingsAudience = "you";
+export type SettingsAudience = "you" | "organization";
 
 export interface SettingsPageInfo {
-  readonly id: "account" | "logins";
-  readonly path: "/settings/account" | "/settings/logins";
+  readonly id: "account" | "logins" | "people";
+  readonly path: "/settings/account" | "/settings/logins" | "/settings/people";
   readonly label: string;
   readonly group: SettingsGroup;
   readonly audience: SettingsAudience;
@@ -19,14 +19,17 @@ export interface SettingsPageInfo {
 export const SETTINGS_PAGES: ReadonlyArray<SettingsPageInfo> = [
   { id: "account", path: "/settings/account", label: "Account", group: "account", audience: "you" },
   { id: "logins", path: "/settings/logins", label: "Logins", group: "account", audience: "you" },
+  { id: "people", path: "/settings/people", label: "People", group: "organization", audience: "organization" },
 ];
 
-export const GROUP_NAMES: Readonly<Record<SettingsGroup, string>> = { account: "Account" };
+export const GROUP_NAMES: Readonly<Record<SettingsGroup, string>> = { account: "Account", organization: "Organization" };
 
 export const audienceLine = (a: SettingsAudience): string => {
   switch (a) {
     case "you":
       return "Only you";
+    case "organization":
+      return "Everyone in the organization; its owners change it";
   }
 };
 
