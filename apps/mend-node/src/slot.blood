@@ -705,19 +705,51 @@ priv fn stand_down(mut s: Slot, up: std.sync.Channel<Up>) needs { std.Log, runti
 /// its lease. A new one comes back from the session's registered saves before anything runs in
 /// it, or, for a session that never saved anything, gets its code brought in.
 priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
-    let again = w.clone()
-    let got = try prepare_once(cfg, session, workspace, move w)
-    match move got {
-        .Ok(x) => x,
-        .Err(b) => {
-            if b.why != RAN_BEFORE { fail b }
-            // A workspace never restored, in which something ran (a person's `mend-node exec`):
-            // it holds nothing of the session's, and is made again from nothing.
-            std.Log.log(.Warn, "node.slot", "session $session: ${b.why}; the workspace is made again from nothing", [.Str(telemetry.SESSION_ID, session)])
-            runtime.Runtime.remove(workspace) catch { e => fail broke("remove $workspace: ${show_runtime(e)}") }
-            let _ = try std.sys.Fs.remove(std.path.join(workspace_dir(cfg.ctx.root, workspace), "workspace.json")) // discard: prepare_once writes the record again, whole, before the workspace is made
-            prepare_once(cfg, session, workspace, move again)?
-        },
+    let ended: u64 = 0
+    loop {
+        let got = try prepare_once(cfg, session, workspace, w.clone())
+        match move got {
+            .Ok(x) => return x,
+            .Err(b) => {
+                if b.why == RAN_BEFORE {
+                    // A workspace never restored, in which something ran (a person's `mend-node exec`):
+                    // it holds nothing of the session's, and is made again from nothing.
+                    std.Log.log(.Warn, "node.slot", "session $session: ${b.why}; the workspace is made again from nothing", [.Str(telemetry.SESSION_ID, session)])
+                    runtime.Runtime.remove(workspace) catch { e => fail broke("remove $workspace: ${show_runtime(e)}") }
+                    let _ = try std.sys.Fs.remove(std.path.join(workspace_dir(cfg.ctx.root, workspace), "workspace.json")) // discard: prepare_once writes the record again, whole, before the workspace is made
+                    return prepare_once(cfg, session, workspace, w.clone())?
+                }
+                // A workspace that ended while it started, before the session's code or saves were
+                // in it, holds nothing of the session's: a new one is made, and the turn goes on,
+                // rather than failing for the person.
+                if !ended_in_start(cfg, workspace) { fail b }
+                let how = (try runtime.Runtime.ended(workspace)).ok() ?? ""
+                // One that ends each time says how the last one ended, not that it is not running.
+                if ended >= STARTED_AGAIN {
+                    fail broke(if how.is_empty() { b.why } else { "its workspace ended while it started, ${ended + 1} times; the last time $how" })
+                }
+                ended += 1
+                std.Log.log(.Warn, "node.slot", "session $session: its workspace ended while it started, before anything of the session was in it (${b.why}${if how.is_empty() { "" } else { "; $how" }}); a new one is made", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.REASON, "ended_in_start"), .Uint(telemetry.ATTEMPT, ended)])
+                // The one that ended goes whole: its container or microVM, its network, its disk.
+                runtime.Runtime.remove(workspace) catch { e => fail broke("remove $workspace: ${show_runtime(e)}") }
+                let _ = try std.sys.Fs.remove(std.path.join(workspace_dir(cfg.ctx.root, workspace), "workspace.json")) // discard: prepare_once writes the record again, whole, before the workspace is made
+            },
+        }
+    }
+}
+
+/// How many times a workspace that ended while it started is started again.
+pub const STARTED_AGAIN: u64 = 2
+
+/// Whether workspace `workspace` ended while it started: none of the session's code or saves is in
+/// it yet (its record has no base), and its runtime says it is not running.
+priv fn ended_in_start(cfg: Serve, workspace: str) -> bool needs { runtime.Runtime, std.sys.Fs } {
+    let rec: Option<WorkspaceRecord> = (try load_workspace(workspace_dir(cfg.ctx.root, workspace))).ok() ?? .None
+    if rec is .Some(r) && !r.base.is_empty() { return false }
+    match try runtime.Runtime.inspect(workspace) {
+        .Ok(.Some(ws)) => !(ws.state is .Running),
+        .Ok(.None) => true,
+        .Err(_) => false,
     }
 }
 

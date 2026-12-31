@@ -51,6 +51,18 @@ pub fn ended_of(said: str, log: str, oom_before: u64, oom_now: u64) -> Ended {
     Ended { kind: "exit.failed", reason: "", code: n }
 }
 
+/// How a guest, a monitor or a proxy ended, in a person's words, from `e` and what was said of it
+/// (`said`, such as `exit 1` or `signal 9`).
+pub fn ended_words(e: Ended, said: str) -> str {
+    match e.kind {
+        "exit.oom" => "it ran out of memory",
+        "exit.trap" => "its program trapped (${e.reason})",
+        "exit.signal" => "it was ended by ${e.reason}",
+        "exit.ok" => "it ended by itself",
+        _ => if said.trim().is_empty() { "it ended" } else { "it ended with ${said.trim()}" },
+    }
+}
+
 /// The `oom_kill` count of this process's cgroup (cgroup v2), or 0 when it cannot be read.
 pub fn oom_kills() -> u64 needs { std.sys.Fs } {
     let cg = std.sys.Fs.read_text("/proc/self/cgroup") ?? ""

@@ -7,6 +7,7 @@ pub fn words() -> Vec<str> {
         "again",
         "docker",
         "ended",
+        "ended_in_start",
         "failed",
         "first",
         "local",

@@ -33,7 +33,57 @@ test "a workspace that ends while it starts is started again, and the first turn
             let (text, outcome) = turn_text(seen.view_of(), turn)
             check(mut failures, std.sys.Fs.exists(ended) ?? false, "the workspace was stopped as its code came in")
             check(mut failures, outcome == "completed", "the first turn completed: $outcome $text")
-            check(mut failures, wait_said(node_log, "before anything of the session was in it", 1, 10_000), "the node said it started the workspace again")
+            check(mut failures, wait_said(node_log, "before anything of the session was in it", 1, 10_000), "the node said it made a new workspace")
+            // Nothing of the one that ended is left: the session's one workspace, and no other.
+            let ls: Option<std.sys.Output> = try std.sys.Process.run(node_tool(r, ["ls"]))
+            let listed = match ls { .Some(o) => o.stdout, .None => "<mend-node ls failed>" }
+            let rows: Vec<str> = []
+            for l in listed.lines() { if l.contains("s-") { rows.push(l.trim()) } }
+            check(mut failures, rows.len() == 1, "one workspace is left on the node, the session's: ${std.text.join(rows, " | ")}")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@timeout(ms: 600_000)
+test "a workspace that ends each time it starts fails the turn with how the last one ended, and leaves one workspace" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "a workspace that ends each time it starts fails the turn with how the last one ended, and leaves one workspace"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_END_IN_START=always:${rig_path(r, "ended-in-start")}"])
+        let ran = try {
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let turn = prompt(port, r.key, sid, "start", mut failures)?
+            let seen = read_until_settled(port, r.key, sid, turn, 300_000)?
+            let (text, outcome) = turn_text(seen.view_of(), turn)
+            let all = std.text.join(seen.map { e => e.data.clone() }, "\n")
+            check(mut failures, outcome != "completed", "the turn did not complete: $outcome")
+            check(mut failures, all.contains("ended while it started, 3 times; the last time it"), "the turn says how the last start ended, not that it is not running: $outcome $text ${all.len()} bytes of events")
+            check(mut failures, !all.contains("is not running"), "nothing says only that it is not running")
+            let ls: Option<std.sys.Output> = try std.sys.Process.run(node_tool(r, ["ls"]))
+            let listed = match ls { .Some(o) => o.stdout, .None => "<mend-node ls failed>" }
+            let rows: Vec<str> = []
+            for l in listed.lines() { if l.contains("s-") { rows.push(l.trim()) } }
+            check(mut failures, rows.len() <= 1, "at most the last workspace is left on the node: ${std.text.join(rows, " | ")}")
         }
         check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         if node is .Ok(n) { kill_bg(n) }
