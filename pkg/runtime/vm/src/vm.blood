@@ -747,7 +747,7 @@ priv fn launch_locked(cfg: Config, spec: runtime.Spec) -> runtime.Workspace need
             r
         },
     }
-    boot(cfg, rec, spec.guest, spec.trace)?
+    boot_tried(cfg, rec, spec.guest, spec.trace)?
     let .Some((r, mon)) = find(cfg, spec.id)? else { fail runtime.Error.Unknown { id: spec.id.clone() } }
     workspace(cfg, r, mon)
 }
@@ -779,4 +779,38 @@ priv fn monitor_ended(cfg: Config, id: str) needs { std.Log, std.sys.Fs } {
     let trap = egress.node.trap_kind(console[last..].clone())
     if !trap.is_empty() && !by_node { egress.node.say_ended("node.guest", "the guest of workspace $id", egress.node.Ended { kind: "exit.trap", reason: trap, code: 101 }, "a trap", "runtime.vm.boot", false) }
     if by_node { let _ = try std.sys.Fs.remove(mark) } // discard: a mark left is removed at the next stop's boot
+}
+
+/// How many times a microVM is booted again when the host refused its CPU at its first run.
+pub const CPU_REFUSED_TRIES: u64 = 2
+
+/// Whether a boot that failed with `why`, after `tried` boots again so far, may be booted again:
+/// only when the monitor ended before its guest came up and the console since this run began
+/// says the host refused to run its CPU (`FailEntry`, which nested virtualization gives now and
+/// then at a vCPU's first entry). Nothing ran in the guest then, so a new boot loses nothing.
+/// Any other early end is a failure, as it was.
+pub fn boot_again(why: str, tried: u64) -> bool {
+    if tried >= CPU_REFUSED_TRIES { return false }
+    let at = why.find("before its guest came up") ?? why.len()
+    if at == why.len() { return false }
+    // Only this run's console: each run starts after a mark of its own.
+    let rest: str = why[at..].clone()
+    let mark = rest.rfind("-- mend: starting") ?? 0
+    rest[mark..].contains("FailEntry")
+}
+
+/// `boot`, again up to `CPU_REFUSED_TRIES` times when the host refused the microVM's CPU before
+/// its guest came up (`boot_again`). Each boot starts as one after a crash does: it waits for the
+/// last runner and the disk's lock, says how the last monitor ended, stops the proxy and makes new
+/// sockets; a failed one kills its monitor and stops its proxy before it fails.
+priv fn boot_tried(cfg: Config, rec: Record, guest: str, trace: str) needs { std.Log, vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+    let tried: u64 = 0
+    loop {
+        let booted = try boot(cfg, rec, guest, trace)
+        let .Err(e) = booted else { return }
+        let why = match e { .Failed { why } => why.clone(), _ => "" }
+        if !boot_again(why, tried) { fail e }
+        tried += 1
+        std.Log.log(.Warn, "node.runner", "the host refused to run the CPU of workspace ${rec.id}'s microVM before its guest came up; booting it again, try ${tried + 1} of ${CPU_REFUSED_TRIES + 1}", [.Str("error.kind", "boot.cpu_refused"), .Str("error.place", "runtime.vm.boot"), .Uint("count", tried)])
+    }
 }
