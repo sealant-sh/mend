@@ -143,8 +143,12 @@ test "a stopped workspace with unsaved work whose record cannot be read is left 
             let all = std.text.join(seen.map { e => e.data.clone() }, "\n")
             check(mut failures, o2 != "completed", "the turn did not run on a workspace it cannot read: $o2")
             check(mut failures, all.contains("its record cannot be read, so it is left as it is"), "the turn says its record cannot be read: $o2 $text2")
-            // The record put back, the work is still on the machine.
+            // The record put back, the next prompt starts the same workspace (`exec` only reaches a
+            // running one), and the work is still on the machine.
             std.sys.Fs.write(record, std.bytes.of_str(kept))?
+            let t3 = prompt(port, r.key, sid, "once more", mut failures)?
+            let (_, o3) = turn_text(read_until_settled(port, r.key, sid, t3, 300_000)?.view_of(), t3)
+            check(mut failures, o3 == "completed", "with its record back, the workspace started and the turn completed: $o3")
             let read: Option<std.sys.Output> = try std.sys.Process.run(node_tool(r, ["exec", ws.clone(), "--user", "agent", "--", "cat", "/workspace/repo/unsaved.txt"]))
             let out = match read { .Some(o) => o.stdout, .None => "<exec failed>" }
             check(mut failures, out.contains("unsaved-work"), "the unsaved work is still in the workspace: $out")
