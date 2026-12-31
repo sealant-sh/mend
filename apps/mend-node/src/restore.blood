@@ -353,6 +353,7 @@ pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, s
     let done = Fetched {}
     let fetched: Map<str, str> = Map.new()
     let heads: Vec<nodeproto.ChainHead> = chains_for(peek.heads, platform)
+    std.Log.log(.Info, "node.restore", "session $session: restoring $workspace from the heads ${heads_words(heads)}", [.Str(telemetry.SESSION_ID, session)])
     let lease: Option<nodeproto.LeaseGiven> = .None
     // The heads may move while they are fetched: the old workspace may still register, cut off
     // from the channel and not from the store. A few rounds catch it up; the lease is taken once
@@ -362,7 +363,9 @@ pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, s
             if fetched.lookup(h.chain) == .Some(h.id.clone()) { continue }
             let r = try fetch_chain(reach, mut c, session, workspace, h, cfg.restore_wait_ms, mut done)
             if r is .Err(f) {
-                std.Log.log(.Info, "node.restore", "session $session: restore: ${f.words()}", [.Str(telemetry.SESSION_ID, session)])
+                // After the take, the worktree is this node's though nothing of it is restored.
+                let after = match lease { .Some(g) => " after this node took the worktree under epoch ${g.epoch}", .None => "" }
+                std.Log.log(if after.is_empty() { .Info } else { .Warn }, "node.restore", "session $session: restore$after: ${f.words()}", [.Str(telemetry.SESSION_ID, session)])
                 say_restore(reach, session, workspace, "failed", .Some(f.clone()))
                 fail broke("the restore stopped: ${f.words()}")
             }
@@ -372,6 +375,7 @@ pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, s
         if round == 3 { break }
         let taken = lease_for(reach, session, workspace)?
         let again = chains_for(taken.heads, platform)
+        std.Log.log(.Info, "node.restore", "session $session: took the worktree under epoch ${taken.epoch}, its heads ${heads_words(again)}", [.Str(telemetry.SESSION_ID, session)])
         heads = again
         lease = .Some(taken)
     }
@@ -383,6 +387,7 @@ pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, s
     }
     let fetch_ms = now_ms() - t0
     c.restore(wanted, keep_of(cfg.user, g.worktree, g.epoch), RESTORE_MS) catch { e => {
+        std.Log.log(.Warn, "node.restore", "session $session: the guest's restore failed after this node took the worktree under epoch ${g.epoch}: ${show_error(e)}", [.Str(telemetry.SESSION_ID, session)])
         if e is .Refused { error: .TooLate } { fail broke(RAN_BEFORE) }
         say_restore(reach, session, workspace, "failed", .Some(.Later { why: "the workspace could not restore: ${show_error(e)}" }))
         fail guest_failed("restoring the saves", e)
@@ -395,6 +400,13 @@ pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, s
     std.Log.log(.Info, "node.restore", "session $session: restored ${wanted.len()} chains under epoch ${g.epoch}: ${done.objects} objects, ${done.bytes / 1_048_576} MiB fetched in $fetch_ms ms (${done.skipped} already here), ${now_ms() - t0} ms in all", [.Str(telemetry.SESSION_ID, session)])
     say_restore(reach, session, workspace, "restored", .None)
     (l, base)
+}
+
+/// Heads as the records say them: each chain, its capture and the start of its id.
+priv fn heads_words(heads: [nodeproto.ChainHead]) -> str {
+    let out: Vec<str> = []
+    for h in heads { out.push("${h.chain} ${h.n} ${h.id[0..std.num.min(h.id.len(), 8)]}") }
+    if out.is_empty() { "none" } else { std.text.join(out, ", ") }
 }
 
 priv fn restore_sleep(ms: u64) {
