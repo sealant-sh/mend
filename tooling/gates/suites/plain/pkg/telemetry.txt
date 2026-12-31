@@ -1,0 +1,18 @@
+# The tests of pkg/telemetry that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+telemetry.a client's traceparent gives its two ids, sampled whatever its flags say, and nothing for one that does not parse
+telemetry.a code leaves only when it is one of the program's own words
+telemetry.a key not on the list never leaves, whatever its value
+telemetry.a number field takes no text, and a version no number
+telemetry.a program's records carry service and version, filtered by BLOOD_LOG
+telemetry.a request with no trace gets one of the server's own, and too few or zero bytes give none
+telemetry.a trap's line names its kind and function, and no string's value
+telemetry.a word that is not code-shaped never joins a vocabulary
+telemetry.admit_all keeps at most its bound, the first of each key
+telemetry.an ending is a trap only with exit 101 and a trap's line
+telemetry.an id leaves only when it looks like one
+telemetry.every key on the list is unique and is itself a code
+telemetry.made-up secrets of every kind are refused under every allowed key
+telemetry.the format is text on a terminal and JSON lines otherwise, unless named
+telemetry.versions fall back when they are not
+telemetry.what the server passes on carries its answer in the flags, and a later hop keeps them

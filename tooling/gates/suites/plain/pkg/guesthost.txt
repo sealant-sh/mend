@@ -1,0 +1,11 @@
+# The tests of pkg/guesthost that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+guesthost.a call gets its own reply and keeps the events that came first
+guesthost.a full queue stops the reading and drops nothing
+guesthost.a gap is counted once, and an event past it with no gap is broken
+guesthost.a large file goes in pieces, the first replacing and the rest appending
+guesthost.a reader of one process leaves every other process's events queued, in order
+guesthost.a refused request says why
+guesthost.input waits while the process's input is full
+guesthost.resuming from anywhere delivers each line once
+guesthost.the end of the stream is reported as closed

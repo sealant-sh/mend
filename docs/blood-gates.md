@@ -69,6 +69,15 @@ and nobody changed it. A name says which test vanished. `gates.py lists`, run by
 every list with what `blood test --list` selects, in a fraction of a second, so a list that is out of
 date fails in the `gates` job long before its suite runs.
 
+A suite marked `"split": true` in `suites.json` (`plain` and `db`) keeps one list for each package
+instead: `suites/SUITE/PACKAGE.txt`, such as `suites/plain/apps/mend-server.txt`, the package being a
+test file's path up to `src/`. Two PRs that add tests to different packages then never meet in one
+file. `gates.py run` reads all of a suite's files together, and checks the same way. `lists` checks
+each package's file against the tests blood selects in that package. It fails on a file for a package
+with no test left in the suite (stale), on a split suite's old `SUITE.txt`, and on a folder for a
+suite that is not split. A test that moves to another package fails in both files until `--update`
+writes them again. A package with no test in a suite has no file.
+
 **When it fails in your PR.** A new test: run `gates.py lists --update SUITE` (or with no suite, for
 all) and commit the lists. A test that vanished: if you renamed, retagged or removed it on purpose,
 update the list and say so in the PR. If not, find out why it is no longer selected. A test that

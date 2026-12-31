@@ -1,0 +1,11 @@
+# The tests of pkg/telemetry/export that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+telemetry.export.a DSN with a path, a port and a secret part names Sentry's envelope URL
+telemetry.export.a disabled config sends nothing and lets the body run
+telemetry.export.a flood of records holds the queue's capacity, and every one dropped is counted
+telemetry.export.a planted secret held in std.Redacted does not show in a record, a config or its error
+telemetry.export.a span's parent and trace are kept, and a remote parent is marked
+telemetry.export.a trace is kept or dropped whole, by its id, and an unsampled parent keeps nothing
+telemetry.export.an envelope is three lines: its header, the item's header with the event's length, the event
+telemetry.export.below the least level nothing is queued, but an error always is
+telemetry.export.what is queued holds no planted secret, prompt, path or name, in any encoding

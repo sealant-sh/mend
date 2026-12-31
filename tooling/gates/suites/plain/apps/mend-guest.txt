@@ -1,0 +1,27 @@
+# The tests of apps/mend-guest that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+guest.a container's programs are sent to the forwarder in both spellings, and one may choose another proxy
+guest.a fold planned before the oldest was taken is dropped, never folded into what ships
+guest.a full segment rotates and the one before it is retired
+guest.a power key press is found among other input events, and its release is not one
+guest.a reader that disconnects anywhere misses nothing and sees nothing twice
+guest.a refusal is rebuilt at its place with what came after it, as another capture
+guest.a save goes on the queue in the write that makes it the head, and folds only into the newest
+guest.a segment also rotates on its record count
+guest.a user gets its ids and every group it is a member of
+guest.a variable the process sets is kept, and the defaults fill in the rest
+guest.an address is written as struct in_addr holds it
+guest.an image with no roots gets a bundle that holds the CA
+guest.an unknown or malformed user is not found
+guest.lost output reads as one gap, and the exit comes last
+guest.one record larger than a segment still fits on its own
+guest.only Cloud Hypervisor's OK and a port opens a hybrid vsock stream
+guest.records are numbered from zero and read back in order
+guest.root has its primary group
+guest.the CA is added to the image's roots once, and they stay as they were
+guest.the image stays read-only, the overlay writes to the data disk, and nothing formats a disk
+guest.the model catches a host that resumes at the last sequence it saw
+guest.the model catches a reader that skips dropped output without a gap
+guest.the queue file comes back as it was written, and a damaged one is refused
+guest.the retained tail is always contiguous and ends at next
+guest.what the sweep keeps: every queued capture, its parent, and the last the server holds

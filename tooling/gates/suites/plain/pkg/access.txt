@@ -1,0 +1,8 @@
+# The tests of pkg/access that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+access.a grant is for the action, the person and the organization it was checked for
+access.an action asked of a target of another kind is hidden, whoever asks
+access.an owner stops a session they cannot read, and reads nothing of it
+access.every action follows the table, for every combination of the facts
+access.no one is anyone: an empty person or organization is hidden from everything
+access.the operator reads no organization's content: only the operator's actions

@@ -1,0 +1,7 @@
+# The tests of pkg/runtime/docker that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+runtime.docker.a container has no network, one directory of this machine read-only, and gains no privilege
+runtime.docker.a file goes into a container as root's, with its mode, in a tar any tar reads
+runtime.docker.only this owner's containers are read as workspaces
+runtime.docker.the sockets of an install in its usual place are beside it, whatever its user is called
+runtime.docker.workspace ids are only what a container name and label can hold

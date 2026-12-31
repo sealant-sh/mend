@@ -1,0 +1,8 @@
+# The tests of pkg/wire that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+wire.a body over the limit is refused when written
+wire.a frame is a big-endian length then the body
+wire.a header naming a body over the limit is refused before the body arrives
+wire.an empty body is a frame of its own
+wire.any split of any frames decodes to the same bodies
+wire.frames split at every byte come out whole and in order

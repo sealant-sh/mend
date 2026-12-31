@@ -1,0 +1,5 @@
+# The tests of apps/mend-egress that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+proxy.an interface list that does not parse is not read as no addresses
+proxy.connections are capped by the open-file limit
+proxy.the host's public IPv6 networks are refused, neighbours included

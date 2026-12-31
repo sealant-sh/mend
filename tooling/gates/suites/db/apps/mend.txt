@@ -1,0 +1,6 @@
+# The tests of apps/mend that suite `db` runs: the server on Postgres, with a node and Docker workspaces
+# Written by `gates.py lists --update db`; read by `gates.py run db`.
+mend.Ctrl-C detaches and leaves the agent working; while a prompt is being sent it waits, and a second Ctrl-C exits at once
+mend.a person logs in, adds a project, sends prompts and lists sessions, and errors say what to do
+mend.a server killed in the middle of a reply and restarted: the turn goes on, and the CLI resumes and prints each piece once
+mend.a server that stays away: the CLI gives up after its deadline with a clear message and exits 3

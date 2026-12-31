@@ -1,0 +1,4 @@
+# The tests of pkg/stdwrite that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+stdwrite.1 MB through a non-blocking pipe whose reader is slow arrives whole, byte for byte
+stdwrite.a write to a descriptor that is not open fails, and says which

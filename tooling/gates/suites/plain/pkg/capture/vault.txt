@@ -1,0 +1,7 @@
+# The tests of pkg/capture/vault that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+capture.vault.a project key opens only under its master key and its own project
+capture.vault.a sealed object holds no readable text and opens under nothing else
+capture.vault.an object comes back whole at every size around a segment
+capture.vault.an object's own data key opens it, and no other object of the project
+capture.vault.every flipped bit, a cut, a dropped or swapped segment is refused

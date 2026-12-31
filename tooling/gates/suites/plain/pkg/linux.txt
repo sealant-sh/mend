@@ -1,0 +1,7 @@
+# The tests of pkg/linux that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+linux.a keeper is gone only once it has written how its program ended
+linux.a private file is 0600 whatever the umask, replaces what was there, and refuses a link
+linux.a private socket is private from the start, and a directory another thread makes meanwhile is its own
+linux.a program that never stops writing cannot fill the host's disk, and its last words are kept
+linux.a socket takes a connection from the moment its file is there

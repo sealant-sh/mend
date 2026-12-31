@@ -1,0 +1,10 @@
+# The tests of pkg/capture/check that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+capture.check.a capture of a real tree is good, and the next check walks only what is new
+capture.check.a directory checked before is walked again when the manifest leaves out a pack its tree needs
+capture.check.a directory kept by its frame is refused when no named pack holds the directory object itself
+capture.check.a directory whose tree spans more packs than a record names is walked again from its kept frame
+capture.check.a pack missing, changed or left out of the manifest refuses the capture
+capture.check.a tree that expands without end is refused at once, not walked
+capture.check.directory objects that decompress to their bound in great numbers stop at the check's budget
+capture.check.objects that are not their keys' and kinds that are swapped are refused

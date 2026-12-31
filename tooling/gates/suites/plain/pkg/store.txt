@@ -1,0 +1,4 @@
+# The tests of pkg/store that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+store.a database URL that asks for TLS is refused and others never use it
+store.a database with no free connections is said in words, and other errors as they are

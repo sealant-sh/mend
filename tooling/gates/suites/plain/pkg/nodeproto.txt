@@ -1,0 +1,9 @@
+# The tests of pkg/nodeproto that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+nodeproto.Git logins name a host, a port and repositories, and their value never shows
+nodeproto.a node token and an access key cannot be mistaken for each other
+nodeproto.a truncated, extended or other-version message is refused, never half read
+nodeproto.a turn's trace is a traceparent or nothing
+nodeproto.every message survives encoding and passes its own checks
+nodeproto.ids, sizes and positions are checked
+nodeproto.logins never place a file out of the home, and answers name a known decision
