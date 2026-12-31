@@ -115,7 +115,12 @@ priv struct Engine {
     seen: Map<str, u64>
     started_ms: u64
     /// Sessions whose wait for their node the record says, so it is said once.
-    waiting_said: Set<str>
+    /// The words each session's wait was last said with by this engine, so the record is asked to
+    /// change only when they do (`say_waiting`).
+    waiting_said: Map<str, str>
+    /// The reason code each session's wait was last said for, so the log has one record for each
+    /// change of reason.
+    waiting_reason: Map<str, str>
     /// What seals the people's logins; none when the server keeps no logins.
     login_key: Option<LoginKey> = .None
     /// When the logins of running turns are looked at again, to give a refreshed one.
@@ -602,34 +607,28 @@ priv fn placed(mut e: Engine, session_id: str, current: str, mut loads: Loads) -
             if !current.is_empty() { std.Log.log(.Info, "server.engine", "session $session_id moved from node $current to node $to: ${settled.len()} turns settled", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.NODE_ID, current)]) }
             for t in settled { let _ = e.active.remove(t) }
             let _ = e.waiting_said.remove(session_id)
+            let _ = e.waiting_reason.remove(session_id)
             loads.of.insert(to.clone(), (loads.of.lookup(to) ?? 0) + 1)
             Hub.changed(session_id)
             to
         },
         .Wait { left_ms } => {
-            if e.waiting_said.insert(session_id.clone()) {
-                let why = "the machine running this session is not answering; it is waited for ${(left_ms + 999) / 1_000} s more, then the session moves to another machine"
-                if store.mark_waiting_why(session_id, why)? { Hub.changed(session_id) }
-                std.Log.log(.Info, "server.engine", "session ${session_id} waits: ${why}", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.REASON, "node_silent")])
-            }
+            // No count of the seconds left: the words would change every look.
+            let _ = left_ms
+            say_waiting(mut e, session_id, "node_silent", "the machine running this session is not answering; it is waited for a while, then the session moves to another machine")?
             ""
         },
         .Leaving => {
             // Its machine is drained, or not the session's: its workspace there is saved, stopped
             // and removed (`drain_stops`), and then it moves.
-            if e.waiting_said.insert(session_id.clone()) {
-                let why = "the machine this session ran on is drained: its work there is being saved, and the prompt goes on on another machine once it is"
-                if store.mark_waiting_why(session_id, why)? { Hub.changed(session_id) }
-                std.Log.log(.Info, "server.engine", "session ${session_id} waits: ${why}", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.REASON, "node_drained")])
-            }
+            say_waiting(mut e, session_id, "node_drained", "the machine this session ran on is drained: its work there is being saved, and the prompt goes on on another machine once it is")?
             ""
         },
         .Nowhere => {
-            if !e.links.is_empty() && e.waiting_said.insert(session_id.clone()) {
+            if !e.links.is_empty() {
                 let keeps = !stale.is_empty() && stale.any({ x => x != current })
-                let why = if keeps { "no machine can take this session now: the ones connected keep a workspace of it that lost its work to another; export it (mend export), and the session waits for another machine" } else { "the prompt waits: ${fits_said(session_fits(session_id)?, "")}" }
-                if store.mark_waiting_why(session_id, why)? { Hub.changed(session_id) }
-                std.Log.log(.Info, "server.engine", "session ${session_id} waits: ${why}", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.REASON, "no_machine")])
+                let why = if keeps { "no machine can take this session now: the ones connected keep a workspace of it that lost its work to another; export it (mend export), and the session waits for another machine" } else { "the prompt waits: ${fits_said(session_fits(session_id)?, "", true)}" }
+                say_waiting(mut e, session_id, "no_machine", why)?
             }
             ""
         },
@@ -827,10 +826,7 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         // No turn is sent without its owner's own login: it waits, with words.
         let (usable, words, reason) = ensure_login(mut e, i, row.session_id, row.owner, row.agent)?
         if !usable {
-            if e.waiting_said.insert(row.session_id.clone()) {
-                if store.mark_waiting_why(row.session_id, words)? { Hub.changed(row.session_id) }
-                std.Log.log(.Info, "server.engine", "session ${row.session_id} waits: ${words}", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.REASON, reason)])
-            }
+            say_waiting(mut e, row.session_id, reason, words)?
             continue
         }
         // The turn's ask, opened on the workspace's row before anything is sent: a workspace being
@@ -838,10 +834,7 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         let (inc, ask) = match store.open_ask(row.session_id, node, "turn", row.id)? {
             .Opened { inc, ask, .. } => (inc, ask),
             .Waits { why } => {
-                if e.waiting_said.insert(row.session_id.clone()) {
-                    if store.mark_waiting_why(row.session_id, "the prompt waits: $why")? { Hub.changed(row.session_id) }
-                    std.Log.log(.Info, "server.engine", "session ${row.session_id} waits: the prompt waits: $why", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.REASON, "removal_holds")])
-                }
+                say_waiting(mut e, row.session_id, "removal_holds", "the prompt waits: $why")?
                 continue
             },
             .NoSession => continue,
@@ -850,6 +843,7 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         let .Some(_) = store.step_turn(row.id, c.epoch, .Send)? else { continue }
         store.clear_waiting(row.session_id)?
         let _ = e.waiting_said.remove(row.session_id)
+        let _ = e.waiting_reason.remove(row.session_id)
         // The thread as the database has it now: a move just before may not be in the row.
         let thread = store.thread_of(row.session_id)?
         std.Log.log(.Info, "server.engine", "turn ${row.id} sent to node $node", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.TURN_ID, row.id), .Str(telemetry.NODE_ID, node)])
@@ -904,7 +898,7 @@ priv fn shown_nodes(e: Engine) -> str {
 /// Runs the engine until the server stops. Between ticks it checks the lease; a server that has
 /// lost it stops at once, so two engines never run.
 pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.ServerHandle, login_key: Option<LoginKey> = .None, request_wait_s: i64 = store.REQUEST_WAIT_S, replay: bool = false, leave_secs: i64 = store.OWNER_LEAVE_SECS) -> u8 needs { std.Log, Hub, ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Set.new(), login_key: login_key.clone(), request_wait_s, replay, leave_secs }
+    let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new(), waiting_reason: Map.new(), login_key: login_key.clone(), request_wait_s, replay, leave_secs }
     let recovered = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
         try {
             recover(mut e)?
@@ -1078,4 +1072,18 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
         }
         if !busy && !Hub.kicked() { sleep_ms(ENGINE_TICK_MS) }
     }
+}
+
+/// Says why session `sid`'s next turn waits, `why`, for reason `reason` (`login_reasons()`,
+/// `node_silent`, `node_drained`, `no_machine`, `removal_holds`): on its record only when the words
+/// differ from those this engine said last, and there only when they differ from the record's own;
+/// in the log once for each change of reason.
+priv fn say_waiting(mut e: Engine, sid: str, reason: str, why: str) needs { sql.Db, Hub, std.Log } fails { sql.Error } {
+    let same_words = e.waiting_said.lookup(sid) is .Some(said) && said == why
+    let same_reason = e.waiting_reason.lookup(sid) is .Some(was) && was == reason
+    if same_words && same_reason { return }
+    e.waiting_said.insert(sid.clone(), why.clone())
+    e.waiting_reason.insert(sid.clone(), reason.clone())
+    if store.mark_waiting_why(sid, why)? { Hub.changed(sid) }
+    if !same_reason { std.Log.log(.Info, "server.engine", "session $sid waits: $why", [.Str(telemetry.SESSION_ID, sid), .Str(telemetry.REASON, reason)]) }
 }

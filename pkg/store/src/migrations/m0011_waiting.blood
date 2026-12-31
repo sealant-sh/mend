@@ -1,0 +1,8 @@
+namespace store
+
+/// Why a session's next turn waits, in a person's words, so `session.waiting` is written again
+/// whenever the words change, and only then. A session waiting when this runs has none yet: the
+/// engine's next look writes them. Migration 10 is operation ids'; 12 is the trace's.
+pub const M0011_WAITING: str = r#"
+ALTER TABLE sessions ADD COLUMN waiting_why text NOT NULL DEFAULT '';
+"#

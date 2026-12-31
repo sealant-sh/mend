@@ -75,14 +75,14 @@ test "a test database holding an event of a known kind no client can read fails 
             provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (_, sid, _) = a_session()?
                 // A newer kind is fine; a known one without what every server writes is not.
-                let _ = sql"INSERT INTO session_events (session_id, seq, kind, data) VALUES ($sid::uuid, 1000, 'checkpoint.made', '{\"n\": 1}'::jsonb), ($sid::uuid, 1001, 'turn.text', '{\"turn_id\": \"t\"}'::jsonb)".exec()?
+                let _ = sql"INSERT INTO session_events (session_id, seq, kind, data) VALUES ($sid::uuid, 1000, 'review.asked', '{\"n\": 1}'::jsonb), ($sid::uuid, 1001, 'turn.text', '{\"turn_id\": \"t\"}'::jsonb)".exec()?
             }
         }
         provide { tls.Disabled } { pool.close() }
         let dropped = try drop_scratch(base, name)
         made?
         let .Err(ControlError.Db { why }) = dropped else { assert false; return }
-        assert why.contains("#1001 turn.text") && !why.contains("checkpoint.made")
+        assert why.contains("#1001 turn.text") && !why.contains("review.asked")
         // It was dropped all the same.
         let again = try create_scratch(base, name)
         assert again.is_ok()

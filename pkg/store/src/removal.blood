@@ -117,6 +117,8 @@ priv fn live_or_new(tx: sql.Tx, session: str, node: str) -> WsRow needs { sql.Db
     if tx.query_opt<WsRow>(sql"${sql.frag(select)} WHERE session_id = $session::uuid AND node_id = $node AND removal <> 'removed' FOR UPDATE")? is .Some(w) { return w }
     let name = workspace_name(session)
     let id = tx.scalar<str>(sql"INSERT INTO workspaces (session_id, node_id, name, inc) SELECT $session::uuid, $node, $name, coalesce(max(inc), 0) + 1 FROM workspaces WHERE session_id = $session::uuid AND node_id = $node RETURNING id::text")?
+    let inc = tx.scalar<i64>(sql"SELECT inc::bigint FROM workspaces WHERE id = $id::uuid")?
+    let _ = append_event(tx, session, "", "workspace.placed", sql"jsonb_build_object('node', $node::text, 'workspace', $name::text, 'inc', $inc::bigint)")?
     tx.query_one<WsRow>(sql"${sql.frag(select)} WHERE id = $id::uuid FOR UPDATE")?
 }
 

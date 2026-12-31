@@ -314,9 +314,9 @@ test "an event mend knows and cannot read stops following, non-zero, and says th
         let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-broken-${std.sys.Process.pid()}")
         let events: str = ""
         events.push(sse_frame(1, "turn.running", "{\"turn_id\":\"t\"}"))
-        events.push(sse_frame(2, "checkpoint.made", "{\"n\":1}"))
+        events.push(sse_frame(2, "review.asked", "{\"n\":1}"))
         events.push(sse_frame(3, "turn.text", "{\"turn_id\":\"t\",\"text\":\"before\"}"))
-        events.push(sse_frame(4, "save.settled", "{\"state\":\"saved\"}"))
+        events.push(sse_frame(4, "review.done", "{\"state\":\"saved\"}"))
         events.push(sse_frame(5, "turn.text", "{\"turn_id\":\"t\"}"))
         events.push(sse_frame(6, "turn.text", "{\"turn_id\":\"t\",\"text\":\"after\"}"))
         let r = attach_against(cli, root, ["attach", "0b9f"], events, mut failures)?
@@ -339,11 +339,11 @@ test "with --json, events of kinds mend does not know go to standard output as t
         let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-newer-${std.sys.Process.pid()}")
         let events: str = ""
         events.push(sse_frame(1, "turn.running", "{\"turn_id\":\"t\"}"))
-        events.push(sse_frame(2, "checkpoint.made", "{\"n\":1,\"commit\":\"abc\"}"))
+        events.push(sse_frame(2, "review.asked", "{\"n\":1,\"commit\":\"abc\"}"))
         events.push(sse_frame(3, "turn.settled", "{\"turn_id\":\"t\",\"outcome\":\"completed\"}"))
         let r = attach_against(cli, root, ["attach", "0b9f", "--json"], events, mut failures)?
         check(mut failures, r.code == 0, "it completes: $r")
-        check(mut failures, r.out.contains("\"event\":\"checkpoint.made\"") && r.out.contains("\"data\":{\"n\":1,\"commit\":\"abc\"}"), "the unknown event passes through whole: ${r.out}")
+        check(mut failures, r.out.contains("\"event\":\"review.asked\"") && r.out.contains("\"data\":{\"n\":1,\"commit\":\"abc\"}"), "the unknown event passes through whole: ${r.out}")
         check(mut failures, r.out.split("\n").len() == 4, "one line for each event: ${r.out}")
         check(mut failures, !r.out.contains("newer") && r.err.contains("this server is newer"), "the note goes to standard error: ${r.err}")
         assert check_all(failures)

@@ -150,6 +150,49 @@ pub struct WorkspaceDiscarded {
     pub lost: str = ""
 }
 
+/// `save.settled`: stop `ask`'s final save is over. `state` is `saved` or `not_saved`; `reason`
+/// is written for the person, never what a machine or the store said.
+@derive(std.Json, Eq, Show)
+pub struct SaveSettled {
+    pub ask: i64
+    pub state: str
+    pub reason: str = ""
+}
+
+/// `checkpoint.made`: checkpoint `n` of the session is commit `commit`.
+@derive(std.Json, Eq, Show)
+pub struct CheckpointMade {
+    pub n: i64
+    pub commit: str
+}
+
+/// `landing.started`: landing `landing` of the session goes to `branch`.
+@derive(std.Json, Eq, Show)
+pub struct LandingStarted {
+    pub landing: str
+    pub branch: str
+}
+
+/// `landing.ended`: landing `landing` is over, once, whichever way it ended. `state` is `pushed`,
+/// `nothing`, `refused` or `failed`; `commit` what was pushed; `reason` is written for the person,
+/// never what git said.
+@derive(std.Json, Eq, Show)
+pub struct LandingEnded {
+    pub landing: str
+    pub branch: str
+    pub state: str
+    pub commit: str = ""
+    pub reason: str = ""
+}
+
+/// `workspace.placed`: a workspace of the session was made on node `node`, incarnation `inc`.
+@derive(std.Json, Eq, Show)
+pub struct WorkspacePlaced {
+    pub node: str
+    pub workspace: str
+    pub inc: i64 = 0
+}
+
 /// An event of a kind this version knows.
 @derive(Eq, Show)
 pub enum Event {
@@ -173,6 +216,11 @@ pub enum Event {
     Restore(RestoreChosen)
     Removed(WorkspaceRemoved)
     Discarded(WorkspaceDiscarded)
+    Saved(SaveSettled)
+    Checkpoint(CheckpointMade)
+    LandingBegan(LandingStarted)
+    LandingOver(LandingEnded)
+    Placed(WorkspacePlaced)
 }
 
 /// Every kind this version knows, in the order of `Event`.
@@ -182,7 +230,8 @@ pub fn event_kinds() -> Vec<str> {
         "turn.usage", "turn.request", "turn.answer", "turn.answered", "turn.request_closed",
         "session.waiting", "session.drained", "session.idle_stop", "session.stopped_no_access",
         "session.deleted", "login.refused", "restore.chosen", "workspace.removed",
-        "workspace.discarded",
+        "workspace.discarded", "save.settled", "checkpoint.made", "landing.started",
+        "landing.ended", "workspace.placed",
     ]
 }
 
@@ -225,6 +274,11 @@ pub fn read_event(kind: str, data: str) -> EventRead {
         "restore.chosen" => match try std.json.decode<RestoreChosen>(data) { .Ok(v) => .Known(.Restore(v)), .Err(e) => broken(kind, e) },
         "workspace.removed" => match try std.json.decode<WorkspaceRemoved>(data) { .Ok(v) => .Known(.Removed(v)), .Err(e) => broken(kind, e) },
         "workspace.discarded" => match try std.json.decode<WorkspaceDiscarded>(data) { .Ok(v) => .Known(.Discarded(v)), .Err(e) => broken(kind, e) },
+        "save.settled" => match try std.json.decode<SaveSettled>(data) { .Ok(v) => .Known(.Saved(v)), .Err(e) => broken(kind, e) },
+        "checkpoint.made" => match try std.json.decode<CheckpointMade>(data) { .Ok(v) => .Known(.Checkpoint(v)), .Err(e) => broken(kind, e) },
+        "landing.started" => match try std.json.decode<LandingStarted>(data) { .Ok(v) => .Known(.LandingBegan(v)), .Err(e) => broken(kind, e) },
+        "landing.ended" => match try std.json.decode<LandingEnded>(data) { .Ok(v) => .Known(.LandingOver(v)), .Err(e) => broken(kind, e) },
+        "workspace.placed" => match try std.json.decode<WorkspacePlaced>(data) { .Ok(v) => .Known(.Placed(v)), .Err(e) => broken(kind, e) },
         _ => .Unknown { kind: kind.clone() },
     }
 }

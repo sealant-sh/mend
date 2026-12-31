@@ -20,7 +20,7 @@ test "a session that waits for its login says why as a code: no logins kept, a d
         let got = try {
             provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = store.migrate()?
-                let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Set.new() }
+                let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new(), waiting_reason: Map.new() }
                 let l = new_link(-1, "m1", "", now_ms())
                 l.hello = true
                 e.links.push(l)
@@ -43,5 +43,59 @@ test "a session that waits for its login says why as a code: no logins kept, a d
         assert drained_words.contains("drained")
         assert none == "no_login"
         for r in [kept, drained, none] { assert login_reasons().contains(r) }
+    }
+}
+
+/// How many of session `sid`'s events are waits.
+priv fn waits_of(sid: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'session.waiting'".scalar<i64>()?
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a session's wait is one record for each change of reason and one event for each change of words, however often the engine looks" {
+    let buf = log.Ring.Buffer.new(256)
+    defer buf.close()
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null, log.Ring(buf) } {
+        let .Some(url) = store.test_database_url("waiting reasons") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?
+                let p = store.create_project(store.grant_as(ada.id, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["/tmp/none"], false)? ?? fail sql.Error.NotFound
+                let sid = (store.create_session(store.grant_as(ada.id, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "")? ?? fail sql.Error.NotFound).id
+                let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new(), waiting_reason: Map.new() }
+                // A hundred looks with nothing changed.
+                for _ in 0u64..100 { say_waiting(mut e, sid, "no_machine", "the prompt waits: no machine can run it now (box: it is full)")? }
+                let first = (waits_of(sid)?, buf.snapshot().len())
+                // The words change, for the same reason: an event, no record.
+                for _ in 0u64..100 { say_waiting(mut e, sid, "no_machine", "the prompt waits: no machine can run it now (box: it is drained)")? }
+                let words = (waits_of(sid)?, buf.snapshot().len())
+                // The reason changes: one of each.
+                for _ in 0u64..100 { say_waiting(mut e, sid, "no_login", "the prompt waits for your Codex login")? }
+                let reason = (waits_of(sid)?, buf.snapshot().len())
+                // A server started again knows nothing it said: the same wait is a record, never an event.
+                let again = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new(), waiting_reason: Map.new() }
+                say_waiting(mut again, sid, "no_login", "the prompt waits for your Codex login")?
+                let restarted = (waits_of(sid)?, buf.snapshot().len())
+                (first, words, reason, restarted)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let (first, words, reason, restarted) = got?
+        assert first == (1, 1)
+        assert words == (2, 1)
+        assert reason == (3, 2)
+        assert restarted == (3, 3)
+        let recs = buf.snapshot()
+        assert recs[0].target == "server.engine" && recs[1].fields.any({ f => f.key == telemetry.REASON && f.value is .Str(v) && v == "no_login" })
     }
 }

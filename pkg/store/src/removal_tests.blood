@@ -219,9 +219,9 @@ test "a discard is the owner's alone, on what was shown, audited, its asks fence
                 assert asked.removals[0].basis == "discarded" && asked.fences.is_empty()
                 assert report_removed(sid, "n1", 1, asked.removals[0].token, .Acted)?
                 assert removal.label(row_of(sid, "n1")?.row()) == removal.Label.Discarded
-                // The record says who and when, and that it was removed.
+                // The record says where it was made, who discarded it and when, and that it was removed.
                 let kinds = sql"SELECT kind FROM session_events WHERE session_id = $sid::uuid AND kind LIKE 'workspace.%' ORDER BY seq".query_as<KindRow>()?
-                assert kinds.len() == 2 && kinds[0].kind == "workspace.discarded" && kinds[1].kind == "workspace.removed"
+                assert kinds.len() == 3 && kinds[0].kind == "workspace.placed" && kinds[1].kind == "workspace.discarded" && kinds[2].kind == "workspace.removed"
             }
         }
         provide { tls.Disabled } { pool.close() }

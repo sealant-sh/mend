@@ -34,6 +34,11 @@ test "an event of every kind, as each writer writes it today, reads" {
         ("workspace.removed", "{\"inc\": 1, \"node\": \"n1\", \"label\": \"removed\", \"workspace\": \"w\"}"),
         ("workspace.removed", "{\"inc\": 1, \"node\": \"n1\", \"label\": \"gone\", \"forgotten\": true, \"workspace\": \"w\"}"),
         ("workspace.discarded", "{\"by\": \"p\", \"lost\": \"x\", \"node\": \"n1\", \"workspace\": \"w\"}"),
+        ("save.settled", "{\"ask\": 2, \"state\": \"saved\", \"reason\": \"its work is saved\"}"),
+        ("checkpoint.made", "{\"n\": 3, \"commit\": \"0123456789abcdef0123456789abcdef01234567\"}"),
+        ("landing.started", "{\"branch\": \"mend/fix\", \"landing\": \"l\"}"),
+        ("landing.ended", "{\"state\": \"pushed\", \"branch\": \"mend/fix\", \"commit\": \"c\", \"reason\": \"landed\", \"landing\": \"l\"}"),
+        ("workspace.placed", "{\"inc\": 1, \"node\": \"n1\", \"workspace\": \"w\"}"),
     ]
     let kinds: Vec<str> = []
     for (kind, data) in rows {
@@ -74,6 +79,7 @@ test "a known kind with a field every server writes missing, or of the wrong typ
     assert is_broken("turn.text", "[1]")
     let .Broken { kind, why } = read_event("turn.text", "{\"turn_id\": \"t\"}") else { assert false; return }
     assert kind == "turn.text" && why == "its text is missing, or not a str"
-    assert read_event("checkpoint.made", "{\"n\": 3}") == EventRead.Unknown { kind: "checkpoint.made" }
+    assert is_broken("checkpoint.made", "{\"n\": 3}")
+    assert read_event("checkpoint.split", "{\"n\": 3}") == EventRead.Unknown { kind: "checkpoint.split" }
     assert read_event("test.tick", "garbage") == EventRead.Unknown { kind: "test.tick" }
 }

@@ -602,7 +602,16 @@ priv fn settle_save(tx: sql.Tx, session_id: str, chain_heads: [HeadJson]) -> boo
         if !fresh { return false }
     }
     let _ = tx.exec(sql"UPDATE sessions SET save_state = 'saved', save_why = '' WHERE id = $session_id::uuid")?
+    save_settled(tx, session_id, "saved")?
     true
+}
+
+/// `save.settled` for session `id`'s stop, now `state` (`saved` or `not_saved`), in `tx`, which
+/// changed it. The words are the server's own: what a machine said is on `GET .../saves`.
+priv fn save_settled(tx: sql.Tx, id: str, state: str) needs { sql.Db } fails { sql.Error } {
+    let ask = tx.scalar<i64>(sql"SELECT save_ask FROM sessions WHERE id = $id::uuid")?
+    let words = if state == "saved" { "its work is saved" } else { "its work could not be saved; mend saves says why" }
+    let _ = append_event(tx, id, "", "save.settled", sql"jsonb_build_object('ask', $ask::bigint, 'state', $state::text, 'reason', $words::text)")?
 }
 
 /// The node's word on stop `ask` of session `id`: its final save made `heads` (state `saving`), or
@@ -617,12 +626,14 @@ pub fn report_save(id: str, ask: i64, state: str, why: str, heads: Vec<HeadJson>
         if state == "empty" {
             // The session never had a workspace: there is nothing to save.
             let _ = tx.exec(sql"UPDATE sessions SET save_state = 'saved', save_why = '', save_reported_at = now() WHERE id = $id::uuid")?
+            save_settled(tx, id, "saved")?
             return "saved"
         }
         let text = if heads.is_empty() { cur.heads.clone() } else { std.json.encode(heads) }
         let s = state.clone()
         let w = why.clone()
         let _ = tx.exec(sql"UPDATE sessions SET save_state = $s, save_why = $w, save_heads = $text::jsonb, save_reported_at = now() WHERE id = $id::uuid")?
+        if state == "not_saved" && cur.state != "not_saved" { save_settled(tx, id, "not_saved")? }
         if wt is .Some(h) {
             if settle_save(tx, id, decode_heads(h).view_of())? { return "saved" }
         }
