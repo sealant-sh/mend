@@ -181,7 +181,14 @@ workspace are as they were, and the old node, if it comes back, gets the session
 (`GET /sessions/{id}/saves`, `restore` and `restore_why`, and `mend saves`): `not restored · the
 store no longer has 3 packs of repo capture 2 (3fa1c2…) · nothing runs until it is`, or that packs
 are damaged in the store, or that the store answered 503. No agent starts on half a tree. The
-next prompt tries again, from what the guest has; once the store is whole it goes on.
+next prompt tries again, from what the guest has; once the store is whole it goes on. Nothing
+else does: with its turn answered, the node has nothing to do for the session, and it opens a
+workspace with no turn to run only when it holds it (a record with a base, or the lease's file),
+to put a changed login in place. A workspace not held here, as a restore that failed leaves it,
+gets the changed login in its proxy alone. Until then a login the server sent again (the proxy
+given the owner's login at once, and so "holding" one older than the server's) opened it: it was
+restored again, and took the worktree for a turn nobody sent, a moment after the person read that
+it had failed.
 
 Until the take was made the last step, it came between steps 3 and 4: a guest that refused its restore after the take
 (`TooLate`, something having run in it) left the worktree taken by a node that restored nothing,

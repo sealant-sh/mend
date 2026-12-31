@@ -338,6 +338,34 @@ priv fn has_work(s: Slot) -> bool {
     false
 }
 
+/// Whether this node holds the session's workspace: its record has a base (the session's code
+/// or saves are in it), or it keeps the worktree's lease. A record that cannot be read may hold
+/// either. Only such a workspace is opened with no turn to run, for its login.
+priv fn held_here(s: Slot) -> bool needs { std.sys.Fs } {
+    let dir = workspace_dir(s.cfg.ctx.root, s.st.workspace)
+    let based = match try load_workspace(dir) {
+        .Ok(.Some(r)) => !r.base.is_empty(),
+        .Ok(.None) => false,
+        .Err(_) => true,
+    }
+    based || load_lease(dir).is_some()
+}
+
+/// A login withdrawn or replaced while the workspace is not held here: its proxy, if it has one,
+/// is given what the server lends now, which holds nothing of a withdrawn login. Nothing is opened.
+priv fn login_to_proxy(mut s: Slot) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs } fails { Broke } {
+    if (load_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace)) ?? .None) is .None { return }
+    let done = try broker_all(mut s)
+    match done {
+        .Ok(false) => {},
+        .Ok(true) => {
+            save(s)?
+            std.Log.log(.Info, "node.slot", "session ${s.st.session}: its login changed while its workspace is not held here: only the workspace's proxy was given it", [.Str(telemetry.SESSION_ID, s.st.session)])
+        },
+        .Err(e) => std.Log.log(.Warn, "node.slot", "session ${s.st.session}: the workspace's proxy did not take the login yet: ${show_runtime(e)}", [.Str(telemetry.SESSION_ID, s.st.session)]),
+    }
+}
+
 /// Acts on one message from the link.
 priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sys.Fs } fails { Broke } {
     match m {
@@ -572,8 +600,15 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         sync_git(mut s)?
         // A project's network policy reaches the proxy at once too, and is said when it did.
         sync_network(mut s, up)
-        let withdraw = login_stale(s) && s.login is .Some(l) && l.version != s.withdraw_tried
-        if withdraw { if s.login is .Some(l) { s.withdraw_tried = l.version } }
+        let stale = login_stale(s) && s.login is .Some(l) && l.version != s.withdraw_tried
+        if stale { if s.login is .Some(l) { s.withdraw_tried = l.version } }
+        // Opened with no turn to run only when the workspace is held here: one that is not (a
+        // restore or a start that failed, its turns answered) holds nothing of a login but its
+        // proxy's, and opening it would make it, restore it and take the session's worktree for
+        // a turn nobody sent. Its proxy is given what the server lends now instead.
+        let withdraw = stale && held_here(s)
+        if stale && !withdraw { login_to_proxy(mut s)? }
+        if withdraw && !has_work(s) { std.Log.log(.Info, "node.slot", "session ${s.st.session}: its login changed: its workspace, held here, is opened with no turn to run to put it in place", [.Str(telemetry.SESSION_ID, s.st.session)]) }
         if !has_work(s) && !s.st.doomed && !withdraw {
             // Idle: say so once for each stretch of quiet, then wait to leave or to work again.
             if (now_ms() >= idle_since + s.cfg.idle_ms || s.release) && told_at != s.seen {
