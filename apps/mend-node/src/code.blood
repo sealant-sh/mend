@@ -113,6 +113,20 @@ priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str
     }
 }
 
+/// What a session of a project on a shallow repository on the node's machine says.
+pub const SHALLOW_WORDS: str = "This repository has only part of its history (a shallow clone). Run git fetch --unshallow in it, then try again."
+
+/// Whether git says the repository at `path` is shallow. One git cannot ask is not called so:
+/// its bundle then says what is wrong in git's words.
+priv fn is_shallow(path: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["-C", path.clone(), "rev-parse", "--is-shallow-repository"]
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(o) => o.status == (std.sys.Exit.Code { code: 0 }) && o.stdout.trim() == "true",
+        .Err(_) => false,
+    }
+}
+
 /// Puts the code from `repo` at `REPO` in the workspace, cloned there by `git` as `user`, and
 /// returns the commit it starts from. A path on this machine goes in as a bundle of its branches.
 /// Run again after a crash, it starts over.
@@ -129,6 +143,9 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) 
         need(exec(mut c, user, ["git", "clone", "--quiet", "--", repo.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?, "git clone $repo")?
     } else {
         let path = std.sys.Fs.resolve(repo) catch { _ => fail broke("no repository at $repo") }
+        // A shallow clone's bundle names commits it does not hold, and git's clone of it says
+        // only "remote did not send all necessary objects": say what to do instead.
+        if is_shallow(path) { fail broke(SHALLOW_WORDS) }
         let bundle = "/tmp/mend-code-${random_hex(6)?}.bundle"
         let t0 = std.sys.Clock.now()
         let bytes = send_bundle(mut c, user, path, bundle)?
