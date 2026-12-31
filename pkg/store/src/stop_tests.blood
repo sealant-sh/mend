@@ -117,3 +117,41 @@ test "a stop and a prompt at the same time: the prompt is stopped only when it c
         checked?
     }
 }
+
+@tag("db")
+test "a person's stop settles the prompts queued before it, so the session does not start again by itself, and one sent after it runs" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("stop queued") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                // Two prompts: the agent has the first, the second waits behind it.
+                let first = sending_turn(ada, sid, "one")?
+                let second = p_queue_prompt(ada, sid, "two")? ?? fail sql.Error.NotFound
+                let stopped = p_stop_session(ada, sid)? ?? fail sql.Error.NotFound
+                assert stopped.turn == StopResult.Stopping { turn_id: first.clone() }
+                // The second never runs: it is settled with the words of the stop.
+                assert phase_of(second.id)? == "settled"
+                let why = sql"SELECT data->>'reason' FROM session_events WHERE turn_id = ${second.id}::uuid AND kind = 'turn.settled'".scalar<str>()?
+                assert why == "you stopped the session before it ran"
+                // The first ends as the agent stops it, and nothing is ready to send after it.
+                let ended: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 1, turn: first.clone(), body: .Taken }, nodeproto.Entry { pos: 2, turn: first.clone(), body: .Ended { outcome: .Interrupted, reason: "stopped" } }]
+                let _ = apply_entries(sid, "", ended)? ?? fail sql.Error.NotFound
+                assert phase_of(first)? == "settled"
+                assert ready_turns(10)?.is_empty()
+                assert save_state_of(sid)? == "stopping"
+                // A prompt after the stop runs.
+                let third = p_queue_prompt(ada, sid, "three")? ?? fail sql.Error.NotFound
+                let ready = ready_turns(10)?
+                assert ready.len() == 1 && ready.get_view(0) is .Some(r) && r.id == third.id
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

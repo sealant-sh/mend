@@ -93,6 +93,8 @@ second, once a, b and c are merged, takes each fault below and shows it failing 
   transaction that did it. The same id and request gives the first answer again, "nothing to do"
   included, so a repeated interrupt never ends the next turn. The same id with another request is
   refused. The CLI makes one for each command and keeps it for its own retries. With a model.
+  Done: `docs/blood-api.md`, "Operation ids". A person's stop also settles the prompts queued
+  before it, which otherwise started the session again once its turn ended.
 - A stop is one transaction (`store.stop_in`, done): the final save asked and the open turn stopped
   together, for a person (`stop_session`), a drain and an owner without access alike, each with
   its reason. As two, a prompt sent between them was the turn the stop ended.
@@ -173,7 +175,7 @@ he uses today's Mend for each day.
 - Each PR passes `Check` (`docs/blood-gates.md`): no new discard without a reason, no long sleep
   without one, every test on its suite's list run and passed.
 - Migrations are numbered here, so that threads do not meet: 7 is access, 8 machines, 9 agents and
-  logins, 10 Git logins and policy, 11 several repositories, 12 standbys.
+  logins, 10 operation ids, 11 Git logins and policy, 12 several repositories, 13 standbys.
 - `people` is the account and `projects.organization_id` the tenant, both access's. A machine has an
   `organization_id` and, when it is one person's, an `owner_id`. A login has an `owner_id`. Until
   access lands, the other two threads use the one person there is, and join in the PR that merges

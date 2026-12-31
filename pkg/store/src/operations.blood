@@ -1,0 +1,77 @@
+namespace store
+
+// Operation ids on Postgres (docs/blood-api.md, "Operation ids"; the rule and its model are
+// `session.decide`'s). A route reads what is kept under the id after access allowed it
+// (`replay`). One that may act claims the id in the transaction that acts, after everything that
+// refuses it there and before anything it writes (`claim_op`), and says what it made before that
+// transaction commits (`keep_op`). A claim waits for another's of the same id to commit or roll
+// back: when one committed first, nothing is inserted, the route acts on nothing, and its caller
+// reads again.
+
+/// How long an operation id is kept, in days: a request sent again later than that is a new one.
+pub const OPERATION_DAYS: i64 = 7
+
+/// An operation id on a request, with the request's fingerprint.
+@derive(Eq, Show)
+pub struct Op {
+    pub id: str
+    pub route: str
+    /// SHA-256 of the route, the thing it names and the body.
+    pub fingerprint: Vec<u8>
+}
+
+/// What is kept under an operation id.
+@derive(Eq, Show)
+pub enum Replay {
+    /// Nothing: the request may act.
+    New
+    /// This request took effect: `result` is what it made, as JSON of ids.
+    Again { result: str }
+    /// Another request took effect under the id.
+    Reused
+}
+
+@derive(sql.Row)
+priv struct OpKept {
+    fingerprint: Vec<u8>
+    result: str
+}
+
+/// What is kept of operation `op` of `g`'s person, read after `g` is decided again. A grant that
+/// no longer stands reads as `New`: the route it is for refuses it as it would without an id.
+pub fn replay(g: access.Grant, op: Op) -> Replay needs { sql.Db } fails { sql.Error } {
+    let person = g.person()
+    sql.tx({ mut tx =>
+        if !hold(tx, g)? { return Replay.New }
+        let kept = tx.query_opt<OpKept>(sql"SELECT fingerprint, result::text AS result FROM operations WHERE person_id = $person::uuid AND id = ${op.id} AND made_at > now() - make_interval(days => ${OPERATION_DAYS}::int)")?
+        let held: Option<Vec<u8>> = match kept { .Some(k) => .Some(k.fingerprint.clone()), .None => .None }
+        match session.decide(held, op.fingerprint.clone()) {
+            .New => Replay.New,
+            .Again => Replay.Again { result: (kept ?? fail sql.Error.NotFound).result.clone() },
+            .Reused => Replay.Reused,
+        }
+    })?
+}
+
+/// Claims operation `op` of `person` for session `sid` (or none, ""), in `tx`, which is about to
+/// act on it. False when it is kept already, committed by another request: act on nothing. No
+/// operation is always claimed.
+pub fn claim_op(tx: sql.Tx, person: str, op: Option<Op>, sid: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(o) = op else { return true }
+    // One kept past its days is a new request: it goes, and this one takes the id.
+    let _ = tx.exec(sql"DELETE FROM operations WHERE person_id = $person::uuid AND id = ${o.id} AND made_at <= now() - make_interval(days => ${OPERATION_DAYS}::int)")?
+    let made = tx.scalar_opt<i64>(sql"INSERT INTO operations (person_id, id, route, fingerprint, session_id) VALUES ($person::uuid, ${o.id}, ${o.route}, ${o.fingerprint}, nullif($sid, '')::uuid) ON CONFLICT DO NOTHING RETURNING 1::bigint")?
+    made is .Some(_)
+}
+
+/// Keeps what operation `op` of `person` made, `result`, an object of ids, and the session it is
+/// of, in the transaction that claimed it.
+pub fn keep_op(tx: sql.Tx, person: str, op: Option<Op>, sid: str, result: sql.Query) needs { sql.Db } fails { sql.Error } {
+    let .Some(o) = op else { return }
+    let _ = tx.exec(sql"UPDATE operations SET result = $result, session_id = coalesce(session_id, nullif($sid, '')::uuid) WHERE person_id = $person::uuid AND id = ${o.id}")?
+}
+
+/// Forgets operations older than `OPERATION_DAYS`, at most `limit` of them. How many went.
+pub fn sweep_operations(limit: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"WITH old AS (SELECT person_id, id FROM operations WHERE made_at <= now() - make_interval(days => ${OPERATION_DAYS}::int) LIMIT $limit) DELETE FROM operations o USING old WHERE o.person_id = old.person_id AND o.id = old.id".exec()?
+}

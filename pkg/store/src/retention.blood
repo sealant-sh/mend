@@ -660,6 +660,8 @@ pub fn delete_session(g: access.Grant, id: str, code: str) -> Deleted needs { sq
             discard_row(tx, owner, id, w, "everything in it: the session was deleted")?
         }
         let _ = tx.exec(sql"UPDATE worktrees SET retain_at = now() WHERE session_id = $id::uuid")?
+        // What its requests made goes with it: nothing of a deleted session is answered again.
+        let _ = tx.exec(sql"DELETE FROM operations WHERE session_id = $id::uuid")?
         let _ = append_event(tx, id, "", "session.deleted", sql"jsonb_build_object('by', $owner::text, 'lost', $lost::text)")?
         Deleted.Done
     })?

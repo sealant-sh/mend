@@ -1,0 +1,27 @@
+namespace session
+
+// An operation id (docs/blood-api.md, "Operation ids"): a request a client may send more than
+// once, because it never heard the answer, carries an id of the client's. The server keeps the id
+// with a fingerprint of the request in the transaction that acted on it, and only for a request
+// that took effect or found nothing to do. The same id and request again is answered as the first
+// was, and does nothing twice. The same id with another request is refused.
+
+/// What the server does with a request that carries an operation id.
+@derive(Copy, Eq, Hash, Show)
+pub enum OpSeen {
+    /// No request took effect under this id: this one may.
+    New
+    /// This request took effect under this id: answer as it was answered.
+    Again
+    /// Another request took effect under this id: refuse this one.
+    Reused
+}
+
+/// What to do with a request of fingerprint `fingerprint`, given the fingerprint kept under its id,
+/// if any.
+pub fn decide(held: Option<Vec<u8>>, fingerprint: Vec<u8>) -> OpSeen {
+    match held {
+        .None => .New,
+        .Some(h) => if h == fingerprint { .Again } else { .Reused },
+    }
+}

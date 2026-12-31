@@ -360,7 +360,7 @@ pub enum Started {
 
 /// Starts a landing of session `id` to `branch`, for `g` (`Land`), whose commit is dated `when`.
 /// The session's row is held: one landing of a session at a time.
-pub fn start_landing(g: access.Grant, id: str, branch: str, named: bool, when: i64, mark_n: i64) -> Started needs { sql.Db } fails { sql.Error } {
+pub fn start_landing(g: access.Grant, id: str, branch: str, named: bool, when: i64, mark_n: i64, op: Option<Op> = .None) -> Started needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.Land || g.subject() != id { return Started.Gone }
     let by = g.person()
     sql.tx({ mut tx =>
@@ -368,6 +368,7 @@ pub fn start_landing(g: access.Grant, id: str, branch: str, named: bool, when: i
         if !hold(tx, g)? { return Started.Gone }
         let select = landing_select()
         if tx.query_opt<LandingRow>(sql"${sql.frag(select)} WHERE l.session_id = $id::uuid AND l.state IN ('marking', 'deriving', 'committing', 'pushing')")? is .Some(l) { return Started.Busy(l) }
+        if !claim_op(tx, by, op, id)? { return Started.Gone }
         // A landing that takes the final save of a stopped session needs no mark.
         let state = if mark_n > 0 { "deriving" } else { "marking" }
         if mark_n > 0 {
@@ -376,6 +377,7 @@ pub fn start_landing(g: access.Grant, id: str, branch: str, named: bool, when: i
         // A person's landing is something asked of the session: its idle time starts again.
         touch(tx, id)?
         let made = tx.scalar<str>(sql"INSERT INTO landings (session_id, by_id, branch, named, when_secs, state, mark_n, checkpoint_n) VALUES ($id::uuid, $by::uuid, $branch, $named, $when, $state, $mark_n, $mark_n) RETURNING id::text")?
+        keep_op(tx, by, op, id, sql"jsonb_build_object('landing', $made::text)")?
         Started.Started(tx.query_one<LandingRow>(sql"${sql.frag(select)} WHERE l.id = $made::uuid")?)
     })?
 }

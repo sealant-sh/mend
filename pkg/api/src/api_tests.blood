@@ -63,3 +63,16 @@ test "a project draft reads from JSON with its repositories optional" {
     assert d.name == "web" && d.repositories.is_empty()
     assert (try std.json.decode<ProjectDraft>(r#"{"name":1}"#)) is .Err(_)
 }
+
+test "an operation id is 8 to 64 bytes of letters, digits, '-' and '_'" {
+    assert operation_ok("01234567")
+    assert operation_ok("mend-cli_3f9a2b7c4d5e6f708192a3b4c5d6e7f8")
+    assert operation_ok("a".repeat(64))
+    assert !operation_ok("a".repeat(65))
+    assert !operation_ok("short")
+    assert !operation_ok("")
+    assert !operation_ok("has space")
+    assert !operation_ok("slash/0000")
+    assert !operation_ok("caf\u{e9}0000")
+    assert !operation_ok("new\nline0")
+}

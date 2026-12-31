@@ -117,7 +117,7 @@ pub enum Answering {
 /// `g`'s person answers request `id` of session `session_id` (`AnswerRequest`, which `decide`
 /// allows the session's owner alone): `decision`, or `answers` to its questions. Only an open
 /// request takes an answer, once.
-pub fn answer_request(g: access.Grant, session_id: str, id: str, decision: str, answers: Vec<AnswerDoc>, by: str) -> Answering needs { sql.Db } fails { sql.Error } {
+pub fn answer_request(g: access.Grant, session_id: str, id: str, decision: str, answers: Vec<AnswerDoc>, by: str, op: Option<Op> = .None) -> Answering needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.AnswerRequest || g.subject() != session_id { return .NotFound }
     let owner = g.person()
     sql.tx({ mut tx =>
@@ -127,6 +127,7 @@ pub fn answer_request(g: access.Grant, session_id: str, id: str, decision: str, 
         let select = request_select()
         let .Some(r) = tx.query_opt<RequestRow>(sql"${sql.frag(select)} WHERE r.session_id = $session_id::uuid AND r.id = $id FOR UPDATE")? else { return .NotFound }
         if r.state != "open" { return .Gone { state: r.state.clone(), why: r.why.clone() } }
+        if !claim_op(tx, owner, op, session_id)? { return .NotFound }
         let clean: Vec<AnswerDoc> = []
         for a in answers { clean.push(AnswerDoc { question: without_nul(a.question), answer: without_nul(a.answer) }) }
         let a = std.json.encode(clean)
@@ -136,6 +137,7 @@ pub fn answer_request(g: access.Grant, session_id: str, id: str, decision: str, 
         let _ = append_event(tx, session_id, turn, "turn.answer", sql"jsonb_build_object('turn_id', $turn::text, 'request_id', $id::text, 'decision', $d::text, 'answers', $a::jsonb, 'by', $by::text)")?
         // A person's answer is something asked of the session.
         touch(tx, session_id)?
+        keep_op(tx, owner, op, session_id, sql"jsonb_build_object('request', $id::text)")?
         .Taken
     })?
 }

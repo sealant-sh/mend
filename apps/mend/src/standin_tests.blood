@@ -217,3 +217,61 @@ priv fn hex(n: u64) -> str {
     }
     out
 }
+
+/// The value of header `name` in request head `head`, or "".
+priv fn header_in(head: str, name: str) -> str {
+    for line in head.split("\r\n") {
+        if line.starts_with("$name: ") { return line[name.len() + 2..line.len()].clone() }
+    }
+    ""
+}
+
+@tag("bin")
+test "a stop whose answer is lost is sent again under the same operation id, and nothing else carries one" {
+    provide { std.sys.Host } {
+        let .Some(cli) = needs_cli("a stop whose answer is lost is sent again under the same operation id, and nothing else carries one") else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let failures: Vec<str> = []
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-op-${std.sys.Process.pid()}")
+        let config = std.path.join(root, "config")
+        let env = cli_env(config, 5)
+        let (server, port) = listen_local()?
+        let saved = try save_login(config, Saved { server: "http://127.0.0.1:$port", key: TEST_KEY })
+        check(mut failures, saved.is_ok(), "a login was saved for the stand-in")
+        let sid = "0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
+        let heads: Vec<str> = []
+        let stops: u64 = 0
+        let ran = try {
+            let c = spawn_cli(cli, env, ["stop", "0b9f"], "")?
+            serve_while(server, move c, { head =>
+                if head.starts_with("POST /sessions/$sid/interrupt ") {
+                    stops += 1
+                    // The first is acted on, and its answer lost with the connection.
+                    if stops == 1 { "" } else { http_reply("200 OK", "", "{\"result\":\"stopping\",\"turn_id\":\"t\"}") }
+                } else {
+                    http_reply("200 OK", "", "{\"sessions\":[{\"id\":\"$sid\",\"project_id\":\"p\",\"title\":\"\",\"last_seq\":5,\"created_at\":\"\"}]}")
+                }
+            }, mut heads)?
+        }
+        std.sys.Net.close_quiet(move server)
+        std.sys.Fs.remove_tree(root) ?? ()
+        match ran {
+            .Ok(r) => check(mut failures, r.code == 0 && r.err.contains("asked the agent to stop"), "the stop was answered on its retry: $r"),
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        let ids: Vec<str> = []
+        for h in heads {
+            let id = header_in(h, api.OPERATION_HEADER)
+            if h.starts_with("POST ") {
+                check(mut failures, api.operation_ok(id), "the stop carries an operation id: $id")
+                ids.push(id)
+            } else {
+                check(mut failures, id.is_empty(), "a read carries no operation id: $id")
+            }
+        }
+        check(mut failures, ids.len() == 2 && ids[0] == ids[1], "the stop was sent twice under one id: $ids")
+        assert check_all(failures)
+    }
+}

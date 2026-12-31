@@ -55,6 +55,8 @@ pub struct Looked {
     pub swept: u64 = 0
     pub stopped: u64 = 0
     pub purged: u64 = 0
+    /// Operation ids kept past their days, forgotten.
+    pub forgot: u64 = 0
 }
 
 priv fn rlog(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: retention: $line") }
@@ -177,6 +179,9 @@ pub fn retention_once(pool: sql.pg.Pool, keep: Option<Keeping>, idle_secs: i64, 
             Hub.changed(sid)
         }
     }
+    // 7. Operation ids past their days: a request sent again after them is a new one.
+    let forgot = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.sweep_operations(1_000)? }
+    out.forgot = forgot.to_u64()
     out
 }
 

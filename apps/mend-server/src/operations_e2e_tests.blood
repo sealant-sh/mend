@@ -1,0 +1,71 @@
+namespace mend.server
+
+// Operation ids on the real mend-server binary (MEND_SERVER_BIN), on a scratch database.
+
+priv fn op_header(id: str) -> str { "${api.OPERATION_HEADER}: $id\r\n" }
+
+@tag("db")
+test "a request sent again under its operation id is answered as the first and does nothing twice, and access comes first" {
+    provide { std.sys.Host } {
+        let .Some((url, bin)) = needs_server("a request sent again under its operation id is answered as the first and does nothing twice, and access comes first") else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let _ = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let failures: Vec<str> = []
+        let ada = create_person_key(bin, db_url, "Ada")?
+        let bob = create_person_key(bin, db_url, "Bob")?
+        let srv = start_server(bin, db_url, [])?
+        let ran = try {
+            let port = srv.port
+            let p = call(port, "POST", "/projects", ada, r#"{"name":"web","repositories":["https://example.com/web.git"]}"#)?
+            let pid = json_field(p.body, "id")
+            // A new session, twice: one session, the same answer.
+            let body = "{\"project_id\":\"$pid\"}"
+            let s1 = call_with(port, "POST", "/sessions", ada, body, op_header("new-session-1"))?
+            let s2 = call_with(port, "POST", "/sessions", ada, body, op_header("new-session-1"))?
+            let sid = json_field(s1.body, "id")
+            check(mut failures, s1.status == 201 && s2.status == 201 && json_field(s2.body, "id") == sid, "a new session sent again is the same one: ${s1.status} ${s2.status} ${s2.body}")
+            let listed = call(port, "GET", "/sessions", ada, "")?
+            check(mut failures, listed.body.count("\"project_id\"") == 1, "one session made: ${listed.body}")
+            // A prompt, twice: one turn.
+            let t1 = call_with(port, "POST", "/sessions/$sid/prompts", ada, r#"{"text":"hi"}"#, op_header("prompt-0001"))?
+            let t2 = call_with(port, "POST", "/sessions/$sid/prompts", ada, r#"{"text":"hi"}"#, op_header("prompt-0001"))?
+            check(mut failures, t1.status == 202 && t2.status == 202 && json_field(t1.body, "id") == json_field(t2.body, "id"), "a prompt sent again is the same turn: ${t1.body} / ${t2.body}")
+            // The same id with another prompt is refused, and makes nothing.
+            let t3 = call_with(port, "POST", "/sessions/$sid/prompts", ada, r#"{"text":"other"}"#, op_header("prompt-0001"))?
+            check(mut failures, t3.status == 409 && t3.body.contains("operation_reused"), "another prompt under the id: ${t3.status} ${t3.body}")
+            let detail = call(port, "GET", "/sessions/$sid", ada, "")?
+            check(mut failures, detail.body.count("\"ordinal\"") == 1, "one turn: ${detail.body}")
+            // An interrupt settles the queued turn; sent again after a second prompt, it finds what
+            // it found and leaves the second be.
+            let i1 = call_with(port, "POST", "/sessions/$sid/interrupt", ada, "", op_header("interrupt-1"))?
+            let _ = call(port, "POST", "/sessions/$sid/prompts", ada, r#"{"text":"two"}"#)?
+            let i2 = call_with(port, "POST", "/sessions/$sid/interrupt", ada, "", op_header("interrupt-1"))?
+            check(mut failures, i1.status == 200 && i1.body == i2.body && i1.body.contains("settled"), "an interrupt sent again is the first: ${i1.body} / ${i2.body}")
+            let after = call(port, "GET", "/sessions/$sid", ada, "")?
+            check(mut failures, after.body.contains("\"phase\":\"queued\""), "the second prompt still waits: ${after.body}")
+            // A stop, twice: one save asked.
+            let st1 = call_with(port, "POST", "/sessions/$sid/stop", ada, "", op_header("stop-session-1"))?
+            let st2 = call_with(port, "POST", "/sessions/$sid/stop", ada, "", op_header("stop-session-1"))?
+            check(mut failures, st1.status == 202 && st2.status == 202, "a stop sent again: ${st1.status} ${st2.status}")
+            // Access first: Bob, with Ada's id, on her session, is told only that it is missing.
+            let b = call_with(port, "POST", "/sessions/$sid/prompts", bob, r#"{"text":"hi"}"#, op_header("prompt-0001"))?
+            check(mut failures, b.status == 404 && b.body == r#"{"error":"not_found","message":"no such resource"}"#, "Bob under Ada's id: ${b.status} ${b.body}")
+            // An id out of bounds is refused before anything is done.
+            for bad in ["short", "has space1", "a".repeat(65)] {
+                let r = call_with(port, "POST", "/sessions/$sid/prompts", ada, r#"{"text":"x"}"#, op_header(bad))?
+                check(mut failures, r.status == 400, "operation id '$bad': ${r.status}")
+            }
+            let fin = call(port, "GET", "/sessions/$sid", ada, "")?
+            check(mut failures, fin.body.count("\"ordinal\"") == 2, "nothing more made: ${fin.body}")
+        }
+        let _ = stop_server(move srv)?
+        check(mut failures, ran.is_ok(), "ran without I/O errors")
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}

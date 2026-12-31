@@ -1,0 +1,21 @@
+namespace store
+
+/// Operation ids (docs/blood-api.md, "Operation ids"): what a request a client may send again
+/// took effect as, kept for `OPERATION_DAYS` (7) under the person's id for it. Only the request's
+/// fingerprint and the ids of what it made, never its body. A deleted session's go with it.
+pub const M0010_OPERATIONS: str = r#"
+CREATE TABLE operations (
+    person_id uuid NOT NULL REFERENCES people (id),
+    id text NOT NULL CHECK (length(id) BETWEEN 8 AND 64 AND id ~ '^[A-Za-z0-9_-]+$'),
+    route text NOT NULL,
+    -- SHA-256 of the route, the thing it names and the body.
+    fingerprint bytea NOT NULL CHECK (length(fingerprint) = 32),
+    session_id uuid REFERENCES sessions (id),
+    -- The ids of what it made, and what it found: {"turn": ..}, {"result": "idle"}, never a prompt.
+    result jsonb NOT NULL DEFAULT '{}'::jsonb,
+    made_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (person_id, id)
+);
+CREATE INDEX operations_made ON operations (made_at);
+CREATE INDEX operations_session ON operations (session_id) WHERE session_id IS NOT NULL;
+"#
