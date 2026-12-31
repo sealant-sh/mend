@@ -709,7 +709,7 @@ pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u6
             sv.asked.push(Asked { final_save, stop, mark, waiters: [Waiter { client, id }] })
             .None
         },
-        .Take { ask, work } => {
+        .Take { ask, work, .. } => {
             if sv.closed { return .Some(failed(.Closed)) }
             if sv.ev_lost { return .Some(failed(.System { errno: 5 })) }
             // The same ask again, of the same kind, is the same take: a node that stopped before

@@ -1,0 +1,41 @@
+namespace telemetry
+
+test "a client's traceparent gives its two ids, sampled whatever its flags say, and nothing for one that does not parse" {
+    let unsampled = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00"
+    let .Some(c) = client_parent(.Some(unsampled)) else { assert false; return }
+    assert c.trace_id.to_hex() == "0af7651916cd43dd8448eb211c80319c"
+    assert c.span_id.to_hex() == "b7ad6b7169203331"
+    // Its flags said not sampled: the server's ratio decides, not the client.
+    assert c.is_sampled() && c.is_remote
+    assert client_parent(.None) is .None
+    for bad in ["", "00-zz-b7ad6b7169203331-01", "00-00000000000000000000000000000000-b7ad6b7169203331-01", "not a traceparent"] {
+        assert client_parent(.Some(bad.clone())) is .None
+    }
+}
+
+test "what the server passes on carries its answer in the flags, and a later hop keeps them" {
+    let .Some(c) = client_parent(.Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")) else { assert false; return }
+    let dropped = pass_on(.Some(c), false)
+    assert dropped == "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00"
+    let .Some(d) = passed_parent(dropped) else { assert false; return }
+    assert !d.is_sampled() && d.trace_id == c.trace_id
+    let .Some(k) = passed_parent(pass_on(.Some(c), true)) else { assert false; return }
+    assert k.is_sampled()
+    assert pass_on(.None, true) == ""
+    assert passed_parent("") is .None
+}
+
+test "a request with no trace gets one of the server's own, and too few or zero bytes give none" {
+    let raw: Vec<u8> = []
+    for i in 0u64..24 { raw.push((i + 1).to_u8()) }
+    let .Some(c) = new_context(raw.view_of()) else { assert false; return }
+    assert c.trace_id.to_hex() == "0102030405060708090a0b0c0d0e0f10"
+    assert c.span_id.to_hex() == "1112131415161718"
+    assert c.is_sampled()
+    // What the server passes on for it carries its own answer, as for a client's.
+    assert pass_on(.Some(c), false) == "00-0102030405060708090a0b0c0d0e0f10-1112131415161718-00"
+    assert new_context(raw.view_of()[0..23]) is .None
+    let zero: Vec<u8> = []
+    for _ in 0u64..24 { zero.push(0) }
+    assert new_context(zero.view_of()) is .None
+}

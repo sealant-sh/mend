@@ -21,7 +21,7 @@ priv fn control_problem(e: store.ControlError) -> str {
 priv fn open_and_migrate(config: pg.Config, mut control: store.Control) -> sql.pg.Pool needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { store.ControlError } {
     let pc = sql.pg.PoolConfig.from_pg(config)
     pc.max_size = DB_POOL_SIZE
-    let pool = sql.pg.Pool.open(pc) catch { e => fail store.ControlError.Db { why: "cannot open the database pool: ${std.text.show(e)}" } }
+    let pool = sql.pg.Pool.open(pc) catch { e => fail store.ControlError.Db { why: "cannot open the database pool: ${store.db_problem(e)}" } }
     let migrated = try {
         control.lock_migrations()?
         let ran = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.migrate_unless_newer() }
@@ -544,7 +544,7 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
             .Err(.Full { item }) | .Err(.Closed { item }) => item.close(),
         }
         let result = scope {
-            let t_workers = fork { provide { Api(pool, keep.clone(), logins.clone()), http.SseHub.None } { wpool.run() } }
+            let t_workers = fork { provide { Api(pool, keep.clone(), logins.clone(), o.sampler), http.SseHub.None } { wpool.run() } }
             let t_feeder = fork { run_feeder(pool, handle) }
             let t_engine = fork { engine_thread(pool, to_engine, handle, logins.clone(), wait_s, o.replay_agents, leave_secs) }
             let t_refresher = fork { if logins is .Some(k) { run_refresher(pool, handle, k, refresher) } }
@@ -763,7 +763,7 @@ pub fn set_password_command(url: str, person: str, key_file: str, login: str) ->
             0
         },
         .Err(e) => {
-            say("could not set the password: database error ${std.text.show(e)}")
+            say("could not set the password: ${if e is .Busy { store.db_problem(e) } else { "database error ${std.text.show(e)}" }}")
             1
         },
     }

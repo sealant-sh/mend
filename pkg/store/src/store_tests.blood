@@ -407,3 +407,9 @@ test "an empty install's first person is the operator and owns an organization o
         checked?
     }
 }
+
+test "a database with no free connections is said in words, and other errors as they are" {
+    assert db_problem(sql.Error.Busy).starts_with("the database has no free connections")
+    assert db_problem(sql.Error.Busy).contains("max_connections")
+    assert db_problem(sql.Error.Timeout) == std.text.show(sql.Error.Timeout)
+}

@@ -312,8 +312,8 @@ priv fn work_status(r: guestproto.Reply) -> WorkStatus fails { Error } {
 
 /// The guest takes ask `ask` before anything acts on it: fails `Refused { Superseded }` for one
 /// at or below the highest it took.
-pub fn Conn.take<S: ?Discard + Stream>(mut c: Conn<S>, ask: u64, work: bool) needs { std.sys.Clock } fails { Error } {
-    c.done(.Take { ask, work })?
+pub fn Conn.take<S: ?Discard + Stream>(mut c: Conn<S>, ask: u64, work: bool, trace: str = "") needs { std.sys.Clock } fails { Error } {
+    c.done(.Take { ask, work, trace: trace.clone() })?
 }
 
 /// A status of the guest's work, counted on its disk.

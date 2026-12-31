@@ -89,8 +89,10 @@ pub struct PartState {
     pub started: u64 = 0
     /// How many times it ended by itself since the keeper started.
     pub exits: u64 = 0
-    /// How it ended last, such as `exit 1`.
+    /// How it ended last, such as `exit 1` or `signal 9 (out of memory)`, and its kind:
+    /// `exit.ok`, `exit.failed`, `exit.trap`, `exit.oom` or `exit.signal`.
     pub last_exit: str = ""
+    pub last_kind: str = ""
 }
 
 @derive(std.Json, Eq, Show)

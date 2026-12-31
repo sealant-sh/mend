@@ -129,12 +129,12 @@ pub const T_DNS_TCP_PUB: u64 = 6
 
 /// Serves while it holds `lock`, when one is named: a second proxy for the same workspace
 /// refuses to start.
-priv fn serve_locked(config_path: str, admin_path: str, lock: str) -> u8 needs { log.Stderr.Control, std.Log, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Signals, std.sys.Process, ossl.Sys, linux.Sys } {
-    if lock.is_empty() { return serve(config_path, admin_path) }
+priv fn serve_locked(config_path: str, admin_path: str, lock: str, trace: str = "") -> u8 needs { log.Stderr.Control, std.Log, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Signals, std.sys.Process, ossl.Sys, linux.Sys } {
+    if lock.is_empty() { return serve(config_path, admin_path, trace) }
     let got = try std.sys.Fs.try_lock_path(lock)
     match move got {
         .Ok(.Some(held)) => {
-            let code = serve(config_path, admin_path)
+            let code = serve(config_path, admin_path, trace)
             std.sys.Fs.Lock.release(move held)
             code
         },
@@ -149,7 +149,7 @@ priv fn serve_locked(config_path: str, admin_path: str, lock: str) -> u8 needs {
     }
 }
 
-priv fn serve(config_path: str, admin_path: str) -> u8 needs { log.Stderr.Control, std.Log, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Signals, std.sys.Process, ossl.Sys, linux.Sys } {
+priv fn serve(config_path: str, admin_path: str, trace: str = "") -> u8 needs { log.Stderr.Control, std.Log, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Signals, std.sys.Process, ossl.Sys, linux.Sys } {
     let set_up = try {
         let cfg = load_config(config_path)?
         let (client_ctx, roots) = ossl.Ctx.client(cfg.roots_pem.view_of()) catch {
@@ -204,7 +204,8 @@ priv fn serve(config_path: str, admin_path: str) -> u8 needs { log.Stderr.Contro
     if std.sys.Signals.poll_fd(signals) is .Some(sfd) {
         let _ = try std.sys.Poll.register_fd(mut p.poller, sfd, std.sys.Token { raw: 9 }, std.sys.Interest.of(.Readable))
     }
-    std.Log.log(.Info, "egress", "started closed; waiting for PUT /v1/policy on $admin_path", [.Str(telemetry.STATE, "closed")])
+    // Under the trace of the launch that started it (`TRACEPARENT`), when it has one.
+    std.Log.log(.Info, "egress", "started closed; waiting for PUT /v1/policy on $admin_path", [.Str(telemetry.STATE, "closed")], telemetry.passed_parent(trace))
     run(mut p, signals)
     let _ = try std.sys.Fs.remove(admin_path)
     let _ = try std.sys.Signals.close(move signals)
@@ -264,6 +265,6 @@ priv fn run_main() -> u8 needs { log.Stderr.Control, std.Log, std.sys.Fs, std.sy
             i += 2
         }
         if config.is_empty() || admin.is_empty() { return usage() }
-        serve_locked(config, admin, lock)
+        serve_locked(config, admin, lock, std.sys.Env.var(telemetry.TRACEPARENT_ENV) ?? "")
     }
 }

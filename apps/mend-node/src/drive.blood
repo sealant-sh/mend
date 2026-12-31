@@ -531,6 +531,12 @@ priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, in
         return
     }
     let prompt = std.sys.Fs.read_text(prompt_path(s.dir, input.turn)) catch { _ => fail Lost { why: "the prompt of turn ${input.turn} is not on this node" } }
+    // Under the trace the server queued the turn under: the hop of a request from the CLI to the agent.
+    let trace = match find(s.st, input.turn) { .Some(i) => s.st.turns[i].trace.clone(), .None => "" }
+    // The giving of the turn to the agent, a few milliseconds: not the turn, which runs on after.
+    let sp = std.Log.span_at(.Info, "node.drive", telemetry.passed_parent(trace), "turn.give", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.TURN_ID, input.turn)])
+    defer sp.end()
+    errdefer sp.mark_error()
     let (id, bytes) = r.adapter.start_turn(prompt, input.turn) catch { _ => fail Lost { why: "the adapter refused to start a turn" } }
     r.starting = .Some((id, input.turn.clone()))
     write(mut s, mut r, mut c, bytes.view_of(), input.turn)?

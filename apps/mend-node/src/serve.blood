@@ -350,7 +350,7 @@ priv fn on_server(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMs
     }
     match move m {
         .Welcome { .. } | .Beat => {},
-        .Run { session, turn, prompt, repo, thread, inc, ask, agent, approvals } => route(mut d, inboxes, session, .Run { turn, prompt, repo, thread, inc, ask, agent, approvals }),
+        .Run { session, turn, prompt, repo, thread, inc, ask, agent, approvals, trace } => route(mut d, inboxes, session, .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace }),
         .Answer { session, request, decision, answers } => {
             let keys: Vec<str> = []
             let values: Vec<str> = []

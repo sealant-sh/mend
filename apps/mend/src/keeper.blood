@@ -79,6 +79,9 @@ priv struct Part {
     up_ms: u64
     /// How many times in a row it ended soon after it started.
     failing: u64
+    /// The cgroup's `oom_kill` count when it was last started: a SIGKILL after it rose is the
+    /// out-of-memory killer's, as far as can be told.
+    oom: u64 = 0
 }
 
 /// How long to wait before starting a part that has ended `failing` times in a row.
@@ -86,6 +89,38 @@ pub fn restart_delay_ms(failing: u64) -> u64 {
     let ms: u64 = 1_000
     for _ in 1u64..std.num.min(failing, 6) { ms = ms * 2 }
     std.num.min(ms, RESTART_MAX_MS)
+}
+
+/// How a part ended, in words and as a kind (`telemetry.Ending.kind`, or `exit.oom`): its exit
+/// status, the end of its standard error, and the cgroup's `oom_kill` count when it started and
+/// now. The words start as `exit_text` does.
+pub fn ending_words(e: std.sys.Exit, stderr: str, oom_before: u64, oom_now: u64) -> (str, str) {
+    let (status, signal): (Option<i64>, Option<i64>) = match e {
+        .Code { code } => (.Some(code.to_i64()), .None),
+        .Signal { number } => (.None, .Some(number.to_i64())),
+        .Unknown => return ("an unknown end", "exit.failed"),
+    }
+    let ending = telemetry.ending_of(status, signal, stderr)
+    match ending {
+        .Trapped { kind, place } => ("${exit_text(e)} (a trap: $kind in $place)", "exit.trap"),
+        .Signalled(9) => if oom_now > oom_before { ("${exit_text(e)} (out of memory)", "exit.oom") } else { (exit_text(e), "exit.signal") },
+        _ => (exit_text(e), ending.kind()),
+    }
+}
+
+/// The `oom_kill` count of this process's cgroup (cgroup v2), whose parts the keeper starts in;
+/// 0 when it cannot be read. Counted for the whole cgroup: a best guess, not proof.
+pub fn oom_kills() -> u64 needs { std.sys.Fs } {
+    let cg = std.sys.Fs.read_text("/proc/self/cgroup") ?? ""
+    for l in cg.lines() {
+        if !l.starts_with("0::") { continue }
+        let rel: str = l[3..].clone()
+        let ev = std.sys.Fs.read_text("/sys/fs/cgroup$rel/memory.events") ?? ""
+        for e in ev.lines() {
+            if e.starts_with("oom_kill ") { return std.num.parse_u64(e[9..].trim()) ?? 0 }
+        }
+    }
+    0
 }
 
 pub fn exit_text(e: std.sys.Exit) -> str {
@@ -144,6 +179,7 @@ priv fn spawn_part(mut part: Part, mut log: LogFile, now: u64) -> Option<std.sys
             part.state.pid = pid
             part.state.started = started_of(pid) ?? 0
             part.up_ms = now
+            part.oom = oom_kills()
             log.note("started mend-${part.name}, pid $pid")
             .Some(child)
         },
@@ -159,23 +195,24 @@ priv fn spawn_part(mut part: Part, mut log: LogFile, now: u64) -> Option<std.sys
 /// Notes that the part ended, logs what it still had to say, and when it starts again.
 priv fn ended(move child: std.sys.IoChild, mut part: Part, mut log: LogFile, now: u64) needs { std.sys.Process, std.sys.Fs } {
     let closed = try child.close()
-    let how = match closed {
+    let (how, kind): (str, str) = match closed {
         .Ok(out) => {
             log.put(std.bytes.of_str(out.stderr).view_of())
-            exit_text(out.status)
+            ending_words(out.status, out.stderr, part.oom, oom_kills())
         },
-        .Err(e) => "an end that could not be read (${std.text.show(e.kind)})",
+        .Err(e) => ("an end that could not be read (${std.text.show(e.kind)})", "exit.failed"),
     }
     // Up for a minute counts as a fresh start; ending sooner than that backs off.
     if now > part.up_ms + 60_000 { part.failing = 0 }
     part.failing += 1
     part.state.exits += 1
     part.state.last_exit = how.clone()
+    part.state.last_kind = kind.clone()
     part.state.pid = 0
     part.state.started = 0
     let wait = restart_delay_ms(part.failing)
     part.next_ms = now + wait
-    log.note("mend-${part.name} ended with $how; starting it again in ${wait / 1_000} s")
+    log.note("mend-${part.name} ended with $how [$kind]; starting it again in ${wait / 1_000} s")
 }
 
 /// One look at a part: what it wrote goes to its log, an end is noted, and a part that should

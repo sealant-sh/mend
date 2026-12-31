@@ -1,0 +1,49 @@
+namespace telemetry
+
+// A trace that crosses programs: the CLI's request, the server's request and turn, the node's
+// turn, the guest's take, a runner's and a proxy's start. Each hop carries a W3C `traceparent`
+// (`00-<trace>-<span>-<flags>`): over HTTP in its header, in a turn row and a node's message
+// as text, and to a program it starts in `TRACEPARENT_ENV`.
+//
+// A client's `traceparent` is a stranger's input. The server reads only an authenticated
+// request's, and only its two ids: never its flags, which would let a client choose what is
+// kept, and never `tracestate`. Whether a trace is kept is the server's to say, by its ratio on
+// the trace's id (`MEND_TRACE_SAMPLE`); what it passes on carries that answer in its flags, and a
+// hop after it keeps or drops the trace by them, so a trace is kept or dropped whole.
+
+/// The HTTP header.
+pub const TRACEPARENT_HEADER: str = "traceparent"
+/// The environment variable a program started for a workspace reads its parent from.
+pub const TRACEPARENT_ENV: str = "TRACEPARENT"
+
+/// The parent a server's request span takes from a client's `traceparent`: its trace and span
+/// ids, remote, and sampled, so that only the server's ratio decides. `.None` for no header or one
+/// that does not parse.
+pub fn client_parent(header: Option<str>) -> Option<std.log.SpanContext> {
+    let .Some(h) = header else { return .None }
+    let .Some(c) = std.log.SpanContext.parse_traceparent(std.bytes.of_str(h.trim()).view_of()) else { return .None }
+    .Some(std.log.SpanContext { trace_id: c.trace_id, span_id: c.span_id, flags: 1, is_remote: true })
+}
+
+/// The parent a hop after the server takes from the `traceparent` the server passed on: all of
+/// it, flags included, since the server set them. `.None` for "" or text that does not parse.
+pub fn passed_parent(text: str) -> Option<std.log.SpanContext> {
+    if text.is_empty() { return .None }
+    let .Some(c) = std.log.SpanContext.parse_traceparent(std.bytes.of_str(text.trim()).view_of()) else { return .None }
+    .Some(std.log.SpanContext { trace_id: c.trace_id, span_id: c.span_id, flags: c.flags, is_remote: true })
+}
+
+/// The `traceparent` to pass on for `ctx`, sampled by `keep` (the server's answer), or "".
+pub fn pass_on(ctx: Option<std.log.SpanContext>, keep: bool) -> str {
+    let .Some(c) = ctx else { return "" }
+    std.log.SpanContext { trace_id: c.trace_id, span_id: c.span_id, flags: if keep { 1 } else { 0 }, is_remote: false }.to_traceparent()
+}
+
+/// A trace of the server's own, from 24 random bytes (16 for its id, 8 for its first span's):
+/// for a request that brought none (the console sends none) and whose span the server did not
+/// keep, so the turn it queues still has one. `.None` for fewer bytes, or all zero.
+pub fn new_context(raw: [u8]) -> Option<std.log.SpanContext> {
+    if raw.len() < 24 { return .None }
+    let hex = std.enc.hex_str(raw[0..24])
+    std.log.SpanContext.parse_traceparent(std.bytes.of_str("00-${hex[0..32]}-${hex[32..48]}-01").view_of())
+}

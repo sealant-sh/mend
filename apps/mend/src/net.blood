@@ -46,13 +46,26 @@ pub struct Endpoint {
     /// The operation id the request carries ("" for none): a command that changes something
     /// makes one, and sends it again with each retry, so the server acts on it once.
     pub operation: str = ""
+    /// The `traceparent` every request carries ("" for none): one for each command, so the
+    /// server's and the machine's records of each are found by its id (docs/blood-api.md, "Traces").
+    pub trace: str = ""
 }
 
 /// `at`, with an operation id of its own (docs/blood-api.md, "Operation ids").
 pub fn Endpoint.with_operation(at: Endpoint) -> Endpoint needs { std.sys.Random } fails { Trouble } {
     let raw = std.sys.Random.bytes(16) catch { _ => fail Trouble.Unreachable { why: "there is no randomness for an operation id" } }
-    Endpoint { server: at.server.clone(), key: at.key.clone(), cookie: at.cookie.clone(), origin: at.origin.clone(), operation: "mend-${std.enc.hex_str(raw.view_of())}" }
+    Endpoint { server: at.server.clone(), key: at.key.clone(), cookie: at.cookie.clone(), origin: at.origin.clone(), operation: "mend-${std.enc.hex_str(raw.view_of())}", trace: at.trace.clone() }
 }
+
+/// `at`, with a trace of its own; `at` as it is when there is no randomness for one.
+pub fn Endpoint.traced(at: Endpoint) -> Endpoint needs { std.sys.Random } {
+    let .Ok(raw) = try std.sys.Random.bytes(24) else { return Endpoint { server: at.server.clone(), key: at.key.clone(), cookie: at.cookie.clone(), origin: at.origin.clone(), operation: at.operation.clone(), trace: at.trace.clone() } }
+    let hex = std.enc.hex_str(raw.view_of())
+    Endpoint { server: at.server.clone(), key: at.key.clone(), cookie: at.cookie.clone(), origin: at.origin.clone(), operation: at.operation.clone(), trace: "00-${hex[0..32]}-${hex[32..48]}-01" }
+}
+
+/// The trace id of `at`'s trace, "" for none.
+pub fn Endpoint.trace_id(at: Endpoint) -> str { if at.trace.len() == 55 { at.trace[3..35].clone() } else { "" } }
 
 /// How many times a request under an operation id is sent when the server cannot be reached or
 /// the connection breaks before its answer, and how long it waits before each retry.
@@ -250,6 +263,7 @@ priv fn request_bytes(at: Endpoint, verb: Verb, path: str, body: str, last_event
     }
     if last_event_id > 0 { out.push_str("Last-Event-ID: $last_event_id\r\n") }
     if !at.operation.is_empty() { out.push_str("${api.OPERATION_HEADER}: ${at.operation}\r\n") }
+    if !at.trace.is_empty() { out.push_str("${api.TRACE_HEADER}: ${at.trace}\r\n") }
     if verb == .Get && path.ends_with("/events") {
         out.push_str("Accept: text/event-stream\r\n")
     } else {

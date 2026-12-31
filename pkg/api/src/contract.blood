@@ -130,8 +130,14 @@ priv fn by_secret(move answers: Vec<Answer>, b: Body, more: Vec<Fault>) -> Contr
 /// The faults a route that runs the server's git, or reads its store, adds.
 priv fn store_faults() -> Vec<Fault> { [f(503, "no_store")] }
 
-/// What route `r` carries.
+/// What route `r` carries. A person's route also reads `traceparent` (`TRACE_HEADER`).
 pub fn contract(r: Route) -> Contract {
+    let c = route_contract(r)
+    if c.caller is .Person { c.headers.push(TRACE_HEADER.clone()) }
+    c
+}
+
+priv fn route_contract(r: Route) -> Contract {
     match r {
         .Health => Contract { caller: .Anyone, answers: [ok(200, .Health)] },
         .ListProjects => plain([ok(200, .ProjectList)], .None, []),

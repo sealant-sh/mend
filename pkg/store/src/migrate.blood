@@ -18,6 +18,7 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 12, name: "git_logins", up: M0012_GIT_LOGINS },
         sql.Migration { version: 13, name: "git_consents", up: M0013_GIT_CONSENTS },
         sql.Migration { version: 14, name: "summaries", up: M0014_SUMMARIES },
+        sql.Migration { version: TRACE_MIGRATION, name: "trace", up: M0015_TRACE },
     ]
 }
 
@@ -34,6 +35,18 @@ pub enum Migrating {
     /// The database has migrations this program does not know: a newer one made it.
     Newer { have: i64, know: i64 }
     Failed { why: str }
+}
+
+/// What a person reads when Postgres has no connection left to give: it refuses another with
+/// SQLSTATE 53300 ("too many clients already"), and a pool that cannot get one says `Busy`.
+pub const NO_CONNECTIONS: str = "the database has no free connections: Postgres refused another, as it allows no more clients. Stop what holds them (another server, or something else on that database), or raise its max_connections, and try again"
+
+/// A database error as a person reads it.
+pub fn db_problem(e: sql.Error) -> str {
+    match e {
+        .Busy => NO_CONNECTIONS,
+        _ => std.text.show(e),
+    }
 }
 
 /// The newest migration this program knows.
@@ -53,8 +66,8 @@ pub fn newest_applied() -> i64 needs { sql.Db } fails { sql.Error } {
 /// Like `migrate`, but refuses a database a newer program has migrated past what this one
 /// knows, so an older binary never runs on a schema it does not understand.
 pub fn migrate_unless_newer() -> u64 needs { sql.Db } fails { Migrating } {
-    let have = newest_applied() catch { e => fail Migrating.Failed { why: std.text.show(e) } }
+    let have = newest_applied() catch { e => fail Migrating.Failed { why: db_problem(e) } }
     let know = newest_known()
     if have > know { fail Migrating.Newer { have, know } }
-    migrate() catch { e => fail Migrating.Failed { why: std.text.show(e) } }
+    migrate() catch { e => fail Migrating.Failed { why: db_problem(e) } }
 }

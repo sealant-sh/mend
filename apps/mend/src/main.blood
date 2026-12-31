@@ -59,7 +59,12 @@ pub fn main() -> u8 {
     // Standard output and error wait for room when a parent left them non-blocking, as Node does
     // with a terminal it shares: `mend diff` and `mend attach` print the most.
     provide { std.sys.Host, stdwrite.Sys, stdwrite.Waiting } {
-        let args = std.os.args()
+        let all = std.os.args()
+        // `--verbose` before the command: say the trace the command's requests carry.
+        let verbose = all.get_cloned(0) == .Some("--verbose") || all.get_cloned(0) == .Some("-v")
+        let args: Vec<str> = []
+        let from: u64 = if verbose { 1 } else { 0 }
+        for i in from..all.len() { args.push(all[i].clone()) }
         let cmd = parse_args(args) catch {
             u => {
                 say(u.message)
@@ -68,11 +73,11 @@ pub fn main() -> u8 {
                 return 2
             },
         }
-        run(cmd)
+        run(cmd, verbose)
     }
 }
 
-priv fn run(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Tty, std.sys.Process, std.sys.Random } {
+priv fn run(cmd: Cmd, verbose: bool = false) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Tty, std.sys.Process, std.sys.Random } {
     match cmd {
         .Help { topic } => {
             out_text(help_for(topic) ?? MAIN_HELP)
@@ -92,13 +97,13 @@ priv fn run(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.
         .ServerStatus => server_status(),
         .ServerLogs { part, follow, json } => server_logs(part, follow, json),
         .ServerKeep { state } => keep(state),
-        _ => with_login(cmd, std.Redacted.new("")),
+        _ => with_login(cmd, std.Redacted.new(""), verbose),
     }
 }
 
 /// Runs a command that needs the saved login.
 /// `secret` is a login `mend connect` read, for `ConnectReady`; empty otherwise.
-priv fn with_login(cmd: Cmd, secret: std.Redacted<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Process, std.sys.Random } {
+priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Process, std.sys.Random } {
     let saved = try {
         let dir = config_dir()?
         load_login(dir)?
@@ -135,7 +140,8 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>) -> u8 needs { std.sys.En
         say("could not watch for Ctrl-C on this system.")
         return 1
     }
-    let at = Endpoint { server: s.clone(), key: login.key }
+    let at = Endpoint { server: s.clone(), key: login.key }.traced()
+    if verbose && !at.trace_id().is_empty() { std.sys.Stdio.eprintln("mend: trace ${at.trace_id()}") }
     let code = try {
         match cmd {
             .ProjectAdd { name, repositories, json } => project_add(mut io, at, name, repositories, json)?,

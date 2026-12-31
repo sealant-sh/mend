@@ -62,6 +62,8 @@ priv struct Active {
     owner: str = ""
     agent: str = "codex"
     approvals: bool = false
+    /// The `traceparent` the turn was queued under, '' for none: the node runs it under that trace.
+    trace: str = ""
 }
 
 /// One node's channel.
@@ -275,7 +277,7 @@ priv fn recover(mut e: Engine) -> u64 needs { sql.Db, Hub } fails { sql.Error } 
             e.active.insert(row.id.clone(), Active {
                 session_id: row.session_id.clone(), epoch: t.epoch, phase: t.phase, stop: t.stop,
                 prompt: row.prompt.clone(), repo: row.repo.clone(), thread: row.thread.clone(), node: row.node.clone(), told: false, interrupted: false,
-                owner: row.owner.clone(), agent: row.agent.clone(), approvals: row.approvals,
+                owner: row.owner.clone(), agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(),
             })
         }
         Hub.changed(row.session_id)
@@ -459,8 +461,11 @@ priv fn on_entries(mut e: Engine, i: u64, session_id: str, entries: Vec<nodeprot
             e.active.insert(id.clone(), mine)
         }
     }
-    for id in a.settled { let _ = e.active.remove(id) }
-    for id in a.settled { std.Log.log(.Info, "server.engine", "turn $id settled", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.TURN_ID, id), .Str(telemetry.NODE_ID, node)]) }
+    for id in a.settled {
+        // Said under the turn's trace, when the engine still held it.
+        let trace = match e.active.remove(id) { .Some(x) => x.trace.clone(), .None => "" }
+        std.Log.log(.Info, "server.engine", "turn $id settled", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.TURN_ID, id), .Str(telemetry.NODE_ID, node)], telemetry.passed_parent(trace))
+    }
     wake_after_entries(session_id, kinds)
 }
 
@@ -837,8 +842,8 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
                         .Opened { inc, ask, .. } => {
                             mine.inc = inc
                             mine.ask = ask
-                            std.Log.log(.Info, "server.engine", "turn $id sent again to node ${mine.node}", [.Str(telemetry.SESSION_ID, mine.session_id), .Str(telemetry.TURN_ID, id), .Str(telemetry.NODE_ID, mine.node)])
-                            tell(mut e, i, .Run { session: mine.session_id.clone(), turn: id.clone(), prompt: mine.prompt.clone(), repo: mine.repo.clone(), thread: mine.thread.clone(), inc, ask, agent: mine.agent.clone(), approvals: mine.approvals })
+                            std.Log.log(.Info, "server.engine", "turn $id sent again to node ${mine.node}", [.Str(telemetry.SESSION_ID, mine.session_id), .Str(telemetry.TURN_ID, id), .Str(telemetry.NODE_ID, mine.node)], telemetry.passed_parent(mine.trace))
+                            tell(mut e, i, .Run { session: mine.session_id.clone(), turn: id.clone(), prompt: mine.prompt.clone(), repo: mine.repo.clone(), thread: mine.thread.clone(), inc, ask, agent: mine.agent.clone(), approvals: mine.approvals, trace: mine.trace.clone() })
                         },
                         _ => {
                             e.active.insert(id.clone(), mine)
@@ -894,12 +899,12 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         let _ = e.waiting_said.remove(row.session_id)
         // The thread as the database has it now: a move just before may not be in the row.
         let thread = store.thread_of(row.session_id)?
-        std.Log.log(.Info, "server.engine", "turn ${row.id} sent to node $node", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.TURN_ID, row.id), .Str(telemetry.NODE_ID, node)])
-        tell(mut e, i, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone(), thread: thread.clone(), inc, ask, agent: row.agent.clone(), approvals: row.approvals })
+        std.Log.log(.Info, "server.engine", "turn ${row.id} sent to node $node", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.TURN_ID, row.id), .Str(telemetry.NODE_ID, node)], telemetry.passed_parent(row.trace))
+        tell(mut e, i, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone(), thread: thread.clone(), inc, ask, agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone() })
         e.active.insert(row.id.clone(), Active {
             session_id: row.session_id.clone(), epoch: c.epoch, phase: .Sending, stop: false,
             prompt: row.prompt.clone(), repo: row.repo.clone(), thread, node, told: true, interrupted: false, inc, ask,
-            owner: row.owner.clone(), agent: row.agent.clone(), approvals: row.approvals,
+            owner: row.owner.clone(), agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(),
         })
         Hub.changed(row.session_id)
     }

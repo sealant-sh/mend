@@ -525,7 +525,15 @@ priv fn handle(mut g: Guest, ci: u64, id: u64, req: guestproto.Request, now: u64
         .PutObject { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
         .Next { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
         .Shipped { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
-        .Take { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
+        .Take { ask, trace, .. } => {
+            // Under the turn's trace, as the node passed it on: its hop into the workspace.
+            let said = g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g))
+            if trace.len() <= 64 {
+                let words = match said { .Some(.Done) => "took ask $ask", .Some(.Failed { error }) => "refused ask $ask: ${std.text.show(error)}", _ => "did not take ask $ask" }
+                std.Log.log(.Info, "guest.daemon", words, [], telemetry.passed_parent(trace))
+            }
+            return said
+        },
         .Status => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
         .Close { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
         _ => {},

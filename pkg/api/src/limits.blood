@@ -14,6 +14,8 @@ pub const MAX_REPOSITORIES: u64 = 16
 
 /// The header a request names its operation id in (docs/blood-api.md, "Operation ids").
 pub const OPERATION_HEADER: str = "Mend-Operation"
+/// The W3C trace context a client may send on a person's request (`docs/blood-api.md`, "Traces").
+pub const TRACE_HEADER: str = "traceparent"
 /// The longest operation id.
 pub const MAX_OPERATION_BYTES: u64 = 64
 

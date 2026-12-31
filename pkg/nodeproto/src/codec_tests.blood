@@ -33,6 +33,7 @@ priv fn every_to_node() -> Vec<ToNode> {
         .Ack { session: S, upto: 12 },
         .Ask { session: S, turn: T },
         .Run { session: S, turn: T, prompt: "go on", repo: "/r", thread: "019b-thread", inc: 1, ask: 2, agent: "claude", approvals: true },
+        .Run { session: S, turn: T, prompt: "traced", repo: "/r", thread: "", inc: 1, ask: 3, agent: "codex", approvals: false, trace: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01" },
         .Moved { session: S },
         .Stop { session: S, ask: 4, inc: 2, wask: 5 },
         .Export { session: S, ask: 2, branch: "mend/export/0b9f2d6e-1", inc: 1, wask: 3 },
@@ -153,4 +154,12 @@ test "Git logins name a host, a port and repositories, and their value never sho
 /// What a login brokered on `ports` is refused for, if anything.
 priv fn login_on(ports: Vec<u64>) -> Option<str> {
     ToNode.Login { session: S, agent: "claude", version: 1, files: [], env: [], args: [], brokered: [Brokered { placeholder: "mend-placeholder-0123456789", value: "v", headers: ["x-api-key"], hosts: ["llm.example.com"], ports: ports.clone() }], refused: "" }.problem()
+}
+
+test "a turn's trace is a traceparent or nothing" {
+    let ok = ToNode.Run { session: S, turn: T, prompt: "p", repo: "r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, trace: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00" }
+    assert ok.problem() is .None
+    for bad in ["x", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01-extra", "00-zzf7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"] {
+        assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, trace: bad.clone() }.problem() == .Some("trace")
+    }
 }

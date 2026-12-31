@@ -3,7 +3,7 @@
 /* oxlint-disable */
 
 /** The API's revision: the SHA-256 of the document, as pkg/api/src/revision.blood says it. */
-export const API_REVISION = "5d978481d8fc6d20cdcd44e474d33a6d36d072ad7cff90fc6e7a924f3073877d";
+export const API_REVISION = "d1f11a3d1ce27da1a6c236afb6aee188e164c1913a27d38cd45626d99f268cdb";
 
 /** `GET /health`, which needs no key. `version` is the server's, and `node` the id of the node
  * whose channel is open, or empty when none is. `console` is what the server does with its web
@@ -1250,7 +1250,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/projects",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -1298,7 +1304,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/projects",
   "body": "ProjectDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "201": {
     "kind": "json",
@@ -1360,7 +1372,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/sessions",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -1411,6 +1429,11 @@ export const OPERATIONS = {
   "params": [
    {
     "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   },
+   {
+    "name": "traceparent",
     "in": "header",
     "required": false
    }
@@ -1488,6 +1511,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -1545,6 +1573,11 @@ export const OPERATIONS = {
    },
    {
     "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   },
+   {
+    "name": "traceparent",
     "in": "header",
     "required": false
    }
@@ -1627,6 +1660,11 @@ export const OPERATIONS = {
     "name": "Mend-Operation",
     "in": "header",
     "required": false
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -1700,6 +1738,11 @@ export const OPERATIONS = {
     "name": "Last-Event-ID",
     "in": "header",
     "required": false
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -1764,6 +1807,11 @@ export const OPERATIONS = {
    {
     "name": "turn",
     "in": "query",
+    "required": false
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
     "required": false
    }
   ],
@@ -1851,6 +1899,11 @@ export const OPERATIONS = {
     "name": "Mend-Operation",
     "in": "header",
     "required": false
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -1919,6 +1972,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -1973,6 +2031,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -2041,6 +2104,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -2118,6 +2186,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -2194,6 +2267,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -2270,6 +2348,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -2324,6 +2407,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -2382,6 +2470,11 @@ export const OPERATIONS = {
    },
    {
     "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   },
+   {
+    "name": "traceparent",
     "in": "header",
     "required": false
    }
@@ -2468,6 +2561,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -2582,7 +2680,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/auth/sign-out",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -2630,7 +2734,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/auth/me",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -2678,7 +2788,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/auth/switch",
   "body": "SwitchDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -2740,7 +2856,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/auth/password",
   "body": "PasswordDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -3007,7 +3129,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/org",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -3055,7 +3183,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/org/invitations",
   "body": "InvitationDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "201": {
     "kind": "json",
@@ -3117,7 +3251,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/org/invitations",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -3170,6 +3310,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -3224,6 +3369,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -3299,6 +3449,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -3356,7 +3511,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/org/leave",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -3417,6 +3578,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -3471,6 +3637,11 @@ export const OPERATIONS = {
     "name": "after",
     "in": "query",
     "required": false
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -3520,7 +3691,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/org/departed",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -3573,6 +3750,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -3648,6 +3830,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -3697,7 +3884,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/keys",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -3745,7 +3938,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/keys",
   "body": "KeyDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "201": {
     "kind": "json",
@@ -3812,6 +4011,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4056,7 +4260,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/operator/organizations",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -4104,7 +4314,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/operator/organizations",
   "body": "OrgDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "201": {
     "kind": "json",
@@ -4171,6 +4387,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4239,6 +4460,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4288,7 +4514,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/operator/people",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -4341,6 +4573,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4395,6 +4632,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4459,6 +4701,11 @@ export const OPERATIONS = {
    },
    {
     "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   },
+   {
+    "name": "traceparent",
     "in": "header",
     "required": false
    }
@@ -4532,7 +4779,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/logins",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -4580,7 +4833,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/logins",
   "body": "LoginDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "201": {
     "kind": "json",
@@ -4649,6 +4908,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4698,7 +4962,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/machines",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -4751,6 +5021,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4826,6 +5101,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4880,6 +5160,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4938,6 +5223,11 @@ export const OPERATIONS = {
    {
     "name": "limit",
     "in": "query",
+    "required": false
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
     "required": false
    }
   ],
@@ -5003,6 +5293,11 @@ export const OPERATIONS = {
    },
    {
     "name": "Last-Event-ID",
+    "in": "header",
+    "required": false
+   },
+   {
+    "name": "traceparent",
     "in": "header",
     "required": false
    }
@@ -5072,6 +5367,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -5135,7 +5435,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/git-logins",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -5183,7 +5489,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/git-logins",
   "body": "GitLoginDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "201": {
     "kind": "json",
@@ -5261,6 +5573,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -5315,6 +5632,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {

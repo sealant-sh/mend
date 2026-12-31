@@ -309,6 +309,8 @@ priv fn run() -> u8 needs { std.Log, std.sys.Fs, std.sys.Stdio, std.sys.Process,
         let done = try {
             let p = load_plan(args[2])?
             if args[0] == "keep" {
+                // Under the trace of the launch that started it (`TRACEPARENT`), when it has one.
+                std.Log.log(.Info, "runner", "keeping a monitor of plan ${args[2]}", [], telemetry.passed_parent(std.sys.Env.var(telemetry.TRACEPARENT_ENV) ?? ""))
                 let r = try keep(p)
                 if r is .Err(e) {
                     write_exit(p, "refused ${e.why}")

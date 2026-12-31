@@ -342,11 +342,15 @@ priv fn password_cookie(l: Lab, key: str, login: str, password: str) -> str need
     let file = lab_path(l, "key-$login")
     std.sys.Fs.write(file, std.bytes.of_str("$key\n"))?
     let set = sh_run("chmod 600 '$file'; printf '%s\\n' '$password' | '${l.r.kit.server}' set-password --key-file '$file' --login $login --database-url '${l.r.db_url}' 2>&1")?
+    // A password that was not set fails here, with what set-password said, not later as a
+    // sign-in refused for a wrong password.
+    if set.status != (std.sys.Exit.Code { code: 0 }) {
+        fail std.sys.IoError { kind: .Other { code: 0 }, path: "mend-server set-password for $login ended ${std.text.show(set.status)}: ${set.stdout.trim()}" }
+    }
     let r = raw_call(l.port, "POST", "/auth/sign-in", "", "{\"login\":\"$login\",\"password\":\"$password\"}", "Origin: ${l.origin}\r\n")?
     let cookie = session_cookie(r.head)
     if cookie.is_empty() {
-        // What a sign-in that gave no cookie is said by: it once failed in a full run and never alone.
-        std.sys.Stdio.eprintln("$login's sign-in gave no cookie. set-password said: ${set.stdout.trim()}\nthe sign-in answered ${r.status}: ${r.body}\nserver said:\n${tail_of(std.sys.Fs.read_text(l.server_log) ?? "", 60)}")
+        std.sys.Stdio.eprintln("$login's sign-in gave no cookie: the sign-in answered ${r.status}: ${r.body}\nserver said:\n${tail_of(std.sys.Fs.read_text(l.server_log) ?? "", 60)}")
     }
     cookie
 }

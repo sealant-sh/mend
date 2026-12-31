@@ -177,3 +177,14 @@ test "a container or volume is gone only when docker's listing answered without 
     assert listing_has(docker_listed(1, ""), name) == .None
     assert listing_has(docker_listed(125, "mend-postgres-0a0a0a0a0a0a\n"), name) == .None
 }
+
+test "the keeper says how the server or the node ended: a trap, out of memory, a signal or a failure" {
+    let trap = "a line\nblood trap: bounds_check in node:node.step at slot.blood:3: index 5 out of bounds for len 1\nbacktrace:\n"
+    assert ending_words(std.sys.Exit.Code { code: 101 }, trap, 0, 0) == ("exit 101 (a trap: bounds_check in node.step)", "exit.trap")
+    assert ending_words(std.sys.Exit.Code { code: 101 }, "no trap said", 0, 0) == ("exit 101", "exit.failed")
+    assert ending_words(std.sys.Exit.Signal { number: 9 }, "", 3, 4) == ("signal 9 (out of memory)", "exit.oom")
+    // A SIGKILL while the OOM killer killed nothing more is someone's kill -9.
+    assert ending_words(std.sys.Exit.Signal { number: 9 }, "", 4, 4) == ("signal 9", "exit.signal")
+    assert ending_words(std.sys.Exit.Code { code: 1 }, "", 0, 0) == ("exit 1", "exit.failed")
+    assert ending_words(std.sys.Exit.Code { code: 0 }, "", 0, 0) == ("exit 0", "exit.ok")
+}

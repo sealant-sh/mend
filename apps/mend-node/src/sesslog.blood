@@ -139,6 +139,8 @@ pub struct TurnRec {
     pub codex: str
     /// Its ask on the server's removal ledger: the guest takes it before the turn reaches Codex.
     pub ask: u64 = 0
+    /// The `traceparent` the server gave it, '' for none: the node runs it under that trace.
+    pub trace: str = ""
 }
 
 /// What the current agent process was given, at which point of its output: the start of a turn,

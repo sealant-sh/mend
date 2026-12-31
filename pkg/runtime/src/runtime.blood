@@ -47,6 +47,9 @@ pub struct Spec {
     pub cpus: u32 = 0
     /// What the workspace may reach. A workspace keeps what it was launched with.
     pub access: Access = Access {}
+    /// The `traceparent` the launch is part of, '' for none: what it starts (a runner, a proxy)
+    /// gets it as `TRACEPARENT`.
+    pub trace: str = ""
 }
 
 /// What a workspace may reach through its proxy. Standard lets any public destination through;

@@ -1,0 +1,145 @@
+namespace mend.server
+
+// A trace from a client's request to the node that runs its turn: a server and a node of the rig,
+// each exporting to a stand-in collector of its own over TLS
+// (pkg/telemetry/export/testdata/standin.py), a prompt sent with a `traceparent` and the person's
+// key, and the trace looked for in what each collector got, as the bytes OTLP carries it in.
+
+/// The trace and span ids the client sends: made up, and said "not sampled", which the server
+/// must not take from a client.
+priv const TRACE: str = "4bf92f3577b34da6a3ce929d0e0e4736"
+priv const PARENT: str = "00f067aa0ba902b7"
+/// A trace a request without a key sends: nothing of it may be kept.
+priv const STRANGER: str = "5cf92f3577b34da6a3ce929d0e0e4737"
+
+priv fn tr_sh(script: str) -> str needs { std.sys.Process } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", script.clone()]
+    c.timeout_ns = 60_000_000_000
+    (std.sys.Process.run_status(c) ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }).stdout.trim()
+}
+
+priv fn tr_standin() -> str needs { std.sys.Fs } {
+    for c in ["pkg/telemetry/export/testdata/standin.py", "../../pkg/telemetry/export/testdata/standin.py"] {
+        if std.sys.Fs.exists(c) ?? false { return c.clone() }
+    }
+    "pkg/telemetry/export/testdata/standin.py"
+}
+
+/// Starts a stand-in collector in `dir` with the certificate there; its port, 0 when it did not start.
+priv fn tr_collector(dir: str) -> (str, u64) needs { std.sys.Process, std.sys.Fs } {
+    // kill: the collector is told this shell's parent, the test, so it ends with it; it signals nothing
+    let pid = tr_sh("(python3 -I ${tr_standin()} $dir $$PPID > $dir.out 2>&1 & echo $$!)")
+    let port = loop (i: u64 = 0) {
+        let p = std.num.parse_u64((std.sys.Fs.read_text("$dir/port") ?? "").trim()) ?? 0
+        if p > 0 || i > 400 { break p }
+        sleep_ms(25)
+        continue(i + 1)
+    }
+    (pid, port)
+}
+
+/// How many times collector `dir`'s trace exports hold `name`, as the bytes OTLP carries it in.
+priv fn spans_named(dir: str, name: str) -> u64 needs { std.sys.Process } {
+    let n = tr_sh("python3 -I -c 'import glob,sys; n=sys.argv[2].encode(); print(sum(open(f,\"rb\").read().count(n) for f in glob.glob(sys.argv[1]+\"/got/*.body\") if \"/v1/traces\" in open(f[:-5]+\".path\").read()))' '$dir' '$name'")
+    std.num.parse_u64(n) ?? 0
+}
+
+/// How many trace exports collector `dir` got that hold the bytes of `hex`.
+priv fn traces_holding(dir: str, hex: str) -> u64 needs { std.sys.Process } {
+    let n = tr_sh("python3 -I -c 'import glob,sys; t=bytes.fromhex(sys.argv[2]); print(sum(1 for f in glob.glob(sys.argv[1]+\"/got/*.body\") if \"/v1/traces\" in open(f[:-5]+\".path\").read() and t in open(f,\"rb\").read()))' '$dir' '$hex'")
+    std.num.parse_u64(n) ?? 0
+}
+
+/// What makes a program export to the collector on `port`, trusting the rig's CA.
+priv fn tr_otel(r: Rig, port: u64) -> Vec<str> {
+    ["OTEL_EXPORTER_OTLP_ENDPOINT=https://localhost:$port", "OTEL_EXPORTER_OTLP_CERTIFICATE=${rig_path(r, "ca.pem")}", "MEND_LOG_FORMAT=json"]
+}
+
+@tag("db")
+@timeout(ms: 900_000)
+test "a person's request carries its trace to the node that runs its turn, kept by the server's choice, a stranger's is not taken, and one with none gets the server's own" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a person's request carries its trace to the node that runs its turn, kept by the server's choice, a stranger's is not taken, and one with none gets the server's own"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let made: Option<()> = try {
+            let (cert, key) = ossl.make_ca("trace-test-ca")?
+            std.sys.write_text(rig_path(r, "ca.pem"), cert)?
+            let ca = ossl.Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key))?
+            let (c, k) = ca.issue("localhost", 7)?
+            ca.free()
+            for side in ["server-otel", "node-otel"] {
+                std.sys.Fs.make_dir_all(rig_path(r, side))?
+                std.sys.write_text(std.path.join(rig_path(r, side), "cert.pem"), c)?
+                std.sys.write_text(std.path.join(rig_path(r, side), "key.pem"), k)?
+            }
+        }
+        check(mut failures, made.is_some(), "the CA and the collectors' certificates were made")
+        let (spid, sport) = tr_collector(rig_path(r, "server-otel"))
+        let (npid, nport) = tr_collector(rig_path(r, "node-otel"))
+        check(mut failures, sport > 0 && nport > 0, "both collectors started")
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], tr_otel(r, sport), server_log)?
+        check(mut failures, wait_said(server_log, "listening on http://127.0.0.1:$port", 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], tr_otel(r, nport))
+        let ran = try {
+            let sid = session_on(port, r.key, repo, mut failures)?
+            // A stranger's trace, on a request with no key: refused, and not taken.
+            let s = raw_call(port, "GET", "/sessions", "", "", "traceparent: 00-$STRANGER-$PARENT-01\r\n")?
+            check(mut failures, s.status == 401, "a request with no key is refused: ${s.status}")
+            let sent = raw_call(port, "POST", "/sessions/$sid/prompts", r.key, "{\"text\":\"traced\"}", "traceparent: 00-$TRACE-$PARENT-00\r\n")?
+            check(mut failures, sent.status == 202, "the prompt was taken: ${sent.status} ${sent.body}")
+            let turn = json_field(sent.body, "id")
+            let seen = read_until_settled(port, r.key, sid, turn, 300_000)?
+            let (_, outcome) = turn_text(seen.view_of(), turn)
+            check(mut failures, outcome == "completed", "the turn completed: $outcome")
+            // Each side exports on its own beat: wait for the node's turn span to arrive.
+            let reached = loop (i: u64 = 0) {
+                if traces_holding(rig_path(r, "node-otel"), TRACE) > 0 && traces_holding(rig_path(r, "server-otel"), TRACE) > 0 { break true }
+                if i > 600 { break false }
+                sleep_ms(100)
+                continue(i + 1)
+            }
+            check(mut failures, reached, "the server's request span and the node's turn span reached their collectors under the client's trace")
+            // The server's request span names the client's span as its parent.
+            check(mut failures, traces_holding(rig_path(r, "server-otel"), PARENT) > 0, "the request span's parent is the client's span")
+            // A prompt with no trace, as the console sends it, gets one of the server's own: the
+            // node gives it to the agent under it too.
+            let plain = raw_call(port, "POST", "/sessions/$sid/prompts", r.key, "{\"text\":\"untraced\"}", "")?
+            check(mut failures, plain.status == 202, "the prompt with no trace was taken: ${plain.status} ${plain.body}")
+            let plain_turn = json_field(plain.body, "id")
+            let seen2 = read_until_settled(port, r.key, sid, plain_turn, 300_000)?
+            let (_, outcome2) = turn_text(seen2.view_of(), plain_turn)
+            check(mut failures, outcome2 == "completed", "the turn with no trace completed: $outcome2")
+            let both = loop (i: u64 = 0) {
+                if spans_named(rig_path(r, "node-otel"), "turn.give") >= 2 { break true }
+                if i > 600 { break false }
+                sleep_ms(100)
+                continue(i + 1)
+            }
+            check(mut failures, both, "the node gave both turns under a trace, the one with no header too: ${spans_named(rig_path(r, "node-otel"), "turn.give")} turn.give spans")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        // Given time to send what it holds: a stranger's trace would be among it.
+        let stranger = traces_holding(rig_path(r, "server-otel"), STRANGER) + traces_holding(rig_path(r, "node-otel"), STRANGER)
+        check(mut failures, stranger == 0, "a trace sent without a key was never taken: $stranger exports hold it")
+        // The collectors, as this rig's: each is the stand-in, given a directory of this rig.
+        let collector = testkill.Its { programs: ["standin.py"], dir: r.dir.clone() }
+        for pid in [spid, npid] { let _ = testkill.kill(std.num.parse_u64(pid) ?? 0, collector, 15) }
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}\nserver said:\n${std.sys.Fs.read_text(server_log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}

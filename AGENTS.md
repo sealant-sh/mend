@@ -121,7 +121,10 @@ rules describe `main` and do not apply here.
   refresh in a directory that outlives a crash. `docs/blood-agents.md`.
 - `pkg/telemetry`: how every program starts `std.Log` (`Setup.from_env`: `MEND_LOG_FORMAT`,
   `BLOOD_LOG`), the keys records carry, and the one list of what may leave the machine
-  (`allow.blood`: `allowed()`, a program's `Vocabulary` of codes). `pkg/telemetry/export`
+  (`allow.blood`: `allowed()`, a program's `Vocabulary` of codes), and a trace from a person's
+  command to the agent (`trace.blood`: a client's `traceparent` taken only from a signed-in
+  request, and only its ids; a turn's passed on with the server's answer to whether it is kept).
+  `pkg/telemetry/export`
   (`telemetry.export`): logs, spans and metrics over OTLP/HTTP and errors as Sentry envelopes, off
   until `OTEL_EXPORTER_OTLP_ENDPOINT` or `SENTRY_DSN`, through one bounded queue and a thread of
   its own, over `pkg/ossl`. `docs/blood-telemetry.md`.
@@ -136,7 +139,8 @@ rules describe `main` and do not apply here.
   saves are sealed with (X25519, HKDF, HMAC-SHA-256, AES-256-GCM). On NixOS, source
   `tooling/env-openssl.sh` before building anything that links it. `pkg/egress/node`: how a node
   runs one proxy for each workspace, and how the last one ended (`ended.blood`: a trap, out of
-  memory from the cgroup's `memory.events`, a signal).
+  memory from the cgroup's `memory.events`, a signal), the words the runtimes say a guest's and a
+  monitor's end in too (`say_ended`).
 - `pkg/wait`: waiting in a test for a condition, with a deadline, in place of a fixed sleep.
 - `web/`: the web console, a static TypeScript app (Vite, React, TanStack Router and Query) on the
   kit copied from `main`'s `packages/ui` into `web/ui` (`scripts/kit.mjs check` lists what differs,

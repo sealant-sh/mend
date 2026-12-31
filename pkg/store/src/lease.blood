@@ -32,7 +32,7 @@ pub fn describe(e: pg.Error) -> str {
         .Protocol(why) => "database protocol error: $why",
         .Auth(_) => "the database refused the credentials",
         .Tls(why) => "database TLS error: $why",
-        .Server(s) => "database error ${s.code}: ${s.message}",
+        .Server(s) => if s.code == "53300" { NO_CONNECTIONS } else { "database error ${s.code}: ${s.message}" },
         .Codec(why) => "database codec error: $why",
         .Closed => "the database connection closed",
         .Unsupported(why) => "unsupported by the database driver: $why",

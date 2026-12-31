@@ -214,6 +214,21 @@ pub enum Caller {
     CrossSite
 }
 
+/// Whether the request is a person's, by its access key or its browser sign-in, as `caller_of`
+/// finds it, without touching the sign-in: for reading what a client may say only once signed in.
+pub fn signed_in(req: http.Request, method: str) -> bool needs { sql.Db, Hub } fails { sql.Error } {
+    let w = Hub.web()
+    let token = cookie(req, session_cookie_name(w.secure))
+    if token is .Some(_) && !cookie_request_ok(req, method, w) { return false }
+    if req.header("Authorization") is .Some(h) {
+        let .Some(key) = api.bearer_key(h) else { return false }
+        return store.actor_for_key(key_hash(key))? is .Some(_)
+    }
+    let .Some(t) = token else { return false }
+    if !is_secret(t) { return false }
+    store.actor_for_web(token_hash(t))? is .Some(_)
+}
+
 /// Who the request is: its access key, else its browser sign-in. A request that carries our
 /// sign-in cookie from another site is refused, even beside a key.
 pub fn caller_of(req: http.Request, method: str) -> Caller needs { sql.Db, Hub } fails { sql.Error } {

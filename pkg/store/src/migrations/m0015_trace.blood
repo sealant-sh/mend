@@ -1,0 +1,12 @@
+namespace store
+
+/// The trace's migration number: provisional until it merges, when it takes the next free one.
+/// It is named here only, with the file's name.
+pub const TRACE_MIGRATION: i64 = 15
+
+/// The `traceparent` a turn was queued under (`telemetry/src/trace.blood`): the request span's
+/// ids and the server's answer to whether the trace is kept, which the node runs the turn under.
+/// '' for a turn queued before, or with no trace.
+pub const M0015_TRACE: str = r#"
+ALTER TABLE turns ADD COLUMN trace text NOT NULL DEFAULT '';
+"#
