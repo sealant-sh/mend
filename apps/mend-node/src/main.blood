@@ -162,7 +162,7 @@ priv fn setup(name: str, rest: Vec<str>) -> Setup needs { std.sys.Env, std.sys.P
     Setup { ctx, rest: rest.clone(), docker: d, vm }
 }
 
-priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { runtime.Runtime, ossl.Sys, linux.Sys, std.tasks.Tasks, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+priv fn on_runtime(ctx: Ctx, command: str, rest: [str]) -> u8 needs { std.Log, runtime.Runtime, ossl.Sys, linux.Sys, std.tasks.Tasks, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
     {
         match command {
             "run" => {
@@ -256,9 +256,24 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Proc
     let command = all[0].clone()
     let rest: Vec<str> = []
     for i in 1..all.len() { rest.push(all[i].clone()) }
+    let t = telemetry.Setup.from_env("mend-node", VERSION)
+    // The node writes its records to standard error only, for now: with `telemetry.export.Export`
+    // in this chain, Blood 0.0.28's lowering refuses `cmd_serve` (a use of a moved slot at its
+    // forks) though `check` accepts it, and the same layer builds in the server. Its words are
+    // ready (`words.blood`) for when it can.
     // A layer that calls C is provided here, in `main`, and nowhere else. Standard output and
     // error wait for room when a parent left them non-blocking (`stdwrite.Waiting`).
-    provide { std.tasks.PoolTasks, linux.Sys, ossl.Sys, stdwrite.Sys, stdwrite.Waiting } {
+    let code = provide { std.tasks.PoolTasks, linux.Sys, ossl.Sys, stdwrite.Sys, stdwrite.Waiting } {
+        provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()) } {
+            node_main(name, command, rest)
+        }
+    }
+    code
+}
+
+/// Runs `command`: `serve`, or one a person runs.
+priv fn node_main(name: str, command: str, rest: Vec<str>) -> u8 needs { std.Log, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, linux.Sys, ossl.Sys, stdwrite.Sys } {
+    {
         // A machine's own commands: no runtime is needed.
         if command == "pair" || command == "rotate-token" || command == "install" || command == "uninstall" {
             let done = try machine_command(command, rest)
@@ -286,6 +301,5 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Proc
                 std.sys.Stdio.eprintln("mend-node: ${b.why}")
                 1
             },
-        }
-    }
+        }    }
 }

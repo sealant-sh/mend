@@ -318,7 +318,7 @@ priv fn tell(mut c: guesthost.Conn<runtime.Channel>, chain: str, id: capture.for
 
 /// Ships capture `id` of `chain`, which the guest said is next: its objects the store lacks, then
 /// its register.
-pub fn ship_one(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, lease: LeaseFile, chain: str, id: capture.format.Key, n: u64, parent: Vec<u8>) -> Shipped needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+pub fn ship_one(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, lease: LeaseFile, chain: str, id: capture.format.Key, n: u64, parent: Vec<u8>) -> Shipped needs { std.Log, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
     let damaged_manifest: guestproto.ShipAnswer = .Damaged { space: .Manifests, key: id.b.to_vec() }
     let t0 = std.sys.Clock.now()
     let timing = Timing {}
@@ -406,7 +406,7 @@ pub fn ship_one(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, lease: Lea
         let ms = (std.sys.Clock.now() - t0) / 1_000_000
         let rms = timing.read_ns / 1_000_000
         let mbs = if rms > 0 { timing.read_bytes / 1_000 / rms } else { 0 }
-        say("${lease.workspace}: shipped $chain $n, ${timing.put_bytes / 1_048_576} MiB in $ms ms, $rms ms of it reading from the guest ($mbs MB/s), ${a.answer}")
+        std.Log.log(.Info, "node.ship", "${lease.workspace}: shipped $chain $n, ${timing.put_bytes / 1_048_576} MiB in $ms ms, $rms ms of it reading from the guest ($mbs MB/s), ${a.answer}")
     }
     if ans is .LeaseLost {
         let _ = tell(mut c, chain, id, .LeaseLost)
@@ -477,7 +477,7 @@ pub enum LaneUp {
 }
 
 /// A lane's thread: ships the workspace it is given until it is told to leave or the node stops.
-pub fn run_lane(reach: Reach, root: str, lane: u64, inbox: std.sync.Channel<LaneMsg>, up: std.sync.Channel<LaneUp>) needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+pub fn run_lane(reach: Reach, root: str, lane: u64, inbox: std.sync.Channel<LaneMsg>, up: std.sync.Channel<LaneUp>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
     loop {
         let got = try inbox.recv()
         let .Ok(m) = got else { return }
@@ -488,7 +488,7 @@ pub fn run_lane(reach: Reach, root: str, lane: u64, inbox: std.sync.Channel<Lane
 }
 
 /// Ships `workspace`'s captures of one kind until told to leave. Returns whether it was fenced.
-priv fn lane_ship(reach: Reach, root: str, workspace: str, bulk: bool, inbox: std.sync.Channel<LaneMsg>, up: std.sync.Channel<LaneUp>) -> bool needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+priv fn lane_ship(reach: Reach, root: str, workspace: str, bulk: bool, inbox: std.sync.Channel<LaneMsg>, up: std.sync.Channel<LaneUp>) -> bool needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let dir = workspace_dir(root, workspace)
     let backoff: u64 = 0
     let failing_since: u64 = 0
@@ -517,7 +517,7 @@ priv fn lane_ship(reach: Reach, root: str, workspace: str, bulk: bool, inbox: st
                 if failing_since == 0 { failing_since = now_ms() }
                 let _ = up.send(.Trouble { workspace: workspace.clone(), why: "no answer from the workspace", since_ms: failing_since })
                 backoff = std.num.clamp(backoff * 2, 1_000, 60_000)
-                if unreachable % 10 == 1 { say("workspace $workspace: ${b.why}; its saves wait") }
+                if unreachable % 10 == 1 { std.Log.log(.Warn, "node.ship", "workspace $workspace: ${b.why}; its saves wait") }
                 continue
             },
         }
@@ -548,24 +548,24 @@ priv fn lane_ship(reach: Reach, root: str, workspace: str, bulk: bool, inbox: st
                         .Later { why } => {
                             if failing_since == 0 { failing_since = now_ms() }
                             let _ = up.send(.Trouble { workspace: workspace.clone(), why: why.clone(), since_ms: failing_since })
-                            say("workspace $workspace, $chain $n: $why; trying again")
+                            std.Log.log(.Warn, "node.ship", "workspace $workspace, $chain $n: $why; trying again")
                             break .None
                         },
                         .Fenced => {
                             let _ = try change_lease(dir, .Fenced)
-                            say("workspace $workspace: another workspace took the worktree; its saves stay on its disk")
+                            std.Log.log(.Info, "node.ship", "workspace $workspace: another workspace took the worktree; its saves stay on its disk")
                             break .Some("fenced")
                         },
                     }
                 },
                 .Ok(other) => {
-                    say("workspace $workspace: its guest answered ${std.text.show(other)} to a ship")
+                    std.Log.log(.Warn, "node.ship", "workspace $workspace: its guest answered ${std.text.show(other)} to a ship")
                     break .Some("unexpected")
                 },
                 .Err(e) => {
                     if failing_since == 0 { failing_since = now_ms() }
                     let _ = up.send(.Trouble { workspace: workspace.clone(), why: "no answer from the workspace", since_ms: failing_since })
-                    say("workspace $workspace: asking for its next capture: ${show_error(e)}")
+                    std.Log.log(.Warn, "node.ship", "workspace $workspace: asking for its next capture: ${show_error(e)}")
                     break .None
                 },
             }
@@ -587,7 +587,7 @@ pub const STALL_MS: u64 = 120_000
 
 /// Keeps a lane on each kind of each leased workspace, tells the server what stops came to, and
 /// says when a stop's save has stalled. Runs until `stop` closes.
-pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<LaneMsg>>, up: std.sync.Channel<LaneUp>, stop: std.sync.Channel<u8>) needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<LaneMsg>>, up: std.sync.Channel<LaneUp>, stop: std.sync.Channel<u8>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     // Which (workspace, bulk) each lane ships, "" when free.
     let given: Vec<(str, bool)> = []
     for _ in 0..lanes.len() { given.push(("", false)) }
@@ -642,7 +642,7 @@ pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<Lan
                 let said = try post_json<nodeproto.StaleWord, nodeproto.SaveState>(reach, "/node/stale", word, 30_000)
                 if said.is_ok() {
                     let _ = try change_lease(dir, .StaleTold)
-                    say("workspace ${e.name}: another workspace took its worktree; $unsaved captures of it no chain has stay on its disk")
+                    std.Log.log(.Info, "node.ship", "workspace ${e.name}: another workspace took its worktree; $unsaved captures of it no chain has stay on its disk")
                 }
             }
             // The guest's word on its work, for the removal ledger: after every ask it took, and
@@ -665,7 +665,7 @@ pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<Lan
                 if (given.find { g => g.0 == e.name && g.1 == bulk }) is .Some(_) { continue }
                 let .Some(free) = given.find_index { g => g.0.is_empty() } else { continue }
                 given[free] = (e.name.clone(), bulk)
-                if !bulk && said.insert(e.name.clone()) { say("workspace ${e.name}: its saves ship from here") }
+                if !bulk && said.insert(e.name.clone()) { std.Log.log(.Info, "node.ship", "workspace ${e.name}: its saves ship from here") }
                 let _ = lanes[free].send(.Ship { workspace: e.name.clone(), bulk })
             }
         }

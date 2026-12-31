@@ -324,7 +324,7 @@ priv fn known_on_disk(root: str, session: str, turn: str) -> bool needs { std.sy
 }
 
 /// Acts on one message from the server.
-priv fn on_server(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, move m: nodeproto.ToNode) needs { std.sys.Fs, std.sys.Stdio } fails { Broke } {
+priv fn on_server(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, move m: nodeproto.ToNode) needs { std.sys.Fs } fails { Broke } {
     if m.problem() is .Some(why) { fail broke("the server sent a message with a bad $why") }
     // A session the hello did not name is new to the server too: its log goes from the start.
     let sid = m.session()
@@ -454,7 +454,7 @@ priv fn gone_count(d: Desk) -> u64 {
 }
 
 /// Takes everything the slots said. Returns whether anything came.
-priv fn take_up(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, connected: bool, now: u64) -> bool needs { std.sys.Stdio, std.sys.Fs } {
+priv fn take_up(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, connected: bool, now: u64) -> bool needs { std.Log, std.sys.Fs } {
     let any = false
     loop {
         let got = up.try_recv()
@@ -497,7 +497,7 @@ priv fn take_up(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut d: 
                 }
             },
             .Failed { slot, gen, session, seen, why } => {
-                say("session $session failed in its slot ($why); it is tried again in ${RETRY_MS / 1_000} s")
+                std.Log.log(.Error, "node", "session $session failed in its slot ($why); it is tried again in ${RETRY_MS / 1_000} s", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "node.take_up")])
                 let .Some(seat) = d.seats.get_view(slot) else { continue }
                 if seat.gen != gen || seat.session != session { continue }
                 let skip = if seen > seat.base { seen - seat.base } else { 0 }
@@ -545,7 +545,7 @@ priv fn take_up(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut d: 
 }
 
 /// Passes messages both ways on an open channel until it breaks, or every slot is gone.
-priv fn talk(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut backoff: u64) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ossl.Sys, linux.Sys } fails { Broke } {
+priv fn talk(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut backoff: u64) needs { std.Log, std.sys.Net, std.sys.Clock, std.sys.Fs, ossl.Sys, linux.Sys } fails { Broke } {
     loop {
         if gone_count(d) >= d.seats.len() { return }
         let busy = take_up(up, forgot, mut d, inboxes, true, now_ms())
@@ -576,7 +576,7 @@ priv fn talk(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, 
             if m is .Welcome { name, .. } {
                 backoff = 100
                 if !name.is_empty() && name != d.known_as {
-                    say("this machine is $name on the server")
+                    std.Log.log(.Info, "node", "this machine is $name on the server")
                     d.known_as = name.clone()
                 }
             }
@@ -592,7 +592,7 @@ priv fn talk(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, 
 }
 
 /// Runs the channel until the slots are gone: connects, says hello, and passes messages both ways.
-priv fn run_link(cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Poll, ossl.Sys, linux.Sys } {
+priv fn run_link(cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { std.Log, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Poll, ossl.Sys, linux.Sys } {
     let d = Desk { books: Map.new(), seats: [], line: [], answers: [], root: cfg.ctx.root.clone(), next_gen: 0 }
     let said_last: str = ""
     for _ in 0..inboxes.len() { d.seats.push(Seat { session: "", gen: 0, base: 0, sent: [], gone: false }) }
@@ -605,7 +605,7 @@ priv fn run_link(cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync
         if gone_count(d) >= d.seats.len() { return }
         // Read each time: a token replaced, or paired again, is used at the next connection.
         let token = read_token(token_file) catch { b => {
-            say("${b.why}; trying again in ${MAX_BACKOFF_MS} ms")
+            std.Log.log(.Warn, "node", "${b.why}; trying again in ${MAX_BACKOFF_MS} ms")
             sleep_ms(MAX_BACKOFF_MS)
             continue
         } }
@@ -615,7 +615,7 @@ priv fn run_link(cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync
             .Err(b) => {
                 let wait = std.num.max(backoff, b.wait_ms)
                 // The same refusal again is said once a minute, not at each try.
-                if b.why != said_last || wait >= 60_000 { say("${b.why}; trying again in ${if wait >= 1_000 { "${wait / 1_000} s" } else { "$wait ms" }}") }
+                if b.why != said_last || wait >= 60_000 { std.Log.log(.Warn, "node", "${b.why}; trying again in ${if wait >= 1_000 { "${wait / 1_000} s" } else { "$wait ms" }}") }
                 said_last = b.why.clone()
                 let jitter = (std.sys.Random.bytes(1) ?? [0]).get_cloned(0) ?? 0
                 sleep_ms(wait + jitter.to_u64())
@@ -624,7 +624,7 @@ priv fn run_link(cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync
             },
         }
         said_last = ""
-        say("connected to ${srv.origin}${if c.tun.secure() { " over TLS" } else { "" }}")
+        std.Log.log(.Info, "node", "connected to ${srv.origin}${if c.tun.secure() { " over TLS" } else { "" }}")
         let marks: Vec<nodeproto.Mark> = []
         let ids: Vec<str> = []
         for id in d.books.keys_view() { ids.push(id.clone()) }
@@ -641,7 +641,7 @@ priv fn run_link(cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync
         d.answers.clear()
         let ended = try talk(mut c, mut d, inboxes, up, forgot, mut backoff)
         close_chan(move c)
-        if ended is .Err(b) { say("${b.why}; connecting again") }
+        if ended is .Err(b) { std.Log.log(.Warn, "node", "${b.why}; connecting again") }
         sleep_ms(backoff)
         backoff = std.num.min(backoff * 2, MAX_BACKOFF_MS)
     }
@@ -657,7 +657,7 @@ pub fn tend_ms() -> u64 needs { std.sys.Env } {
 }
 
 /// Tends every running workspace's network until `stop` closes: see `runtime.Runtime.tend`.
-priv fn tend_loop(stop: std.sync.Channel<u8>, every: u64) needs { runtime.Runtime, std.sys.Clock, std.sys.Stdio } {
+priv fn tend_loop(stop: std.sync.Channel<u8>, every: u64) needs { std.Log, runtime.Runtime } {
     loop {
         let got = stop.recv_timeout(every * 1_000_000)
         match move got {
@@ -669,7 +669,10 @@ priv fn tend_loop(stop: std.sync.Channel<u8>, every: u64) needs { runtime.Runtim
         for w in ws {
             if w.state != .Running { continue }
             let r = try runtime.Runtime.tend(w.id)
-            if r is .Err(e) { say("workspace ${w.id}'s network: ${show_runtime(e)}") }
+            if r is .Err(e) {
+                let words = "workspace ${w.id}'s network: ${show_runtime(e)}"
+                std.Log.log(.Warn, "node", words)
+            }
         }
     }
 }
@@ -690,7 +693,7 @@ pub fn read_token(path: str) -> std.Redacted<str> needs { std.sys.Fs, linux.Sys 
 priv const LOCK_WAIT_MS: u64 = 5_000
 priv const LOCK_TRY_MS: u64 = 100
 
-pub fn cmd_serve(given: Serve, server: str, token_file: str) -> u8 needs { runtime.Runtime, ossl.Sys, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, linux.Sys } fails { Broke } {
+pub fn cmd_serve(given: Serve, server: str, token_file: str) -> u8 needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks, linux.Sys } fails { Broke } {
     let server_ca = std.sys.Env.var("MEND_NODE_SERVER_CA_FILE") ?? ""
     let srv = parse_server(server, server_ca)?
     srv.hosts_file = std.sys.Env.var("MEND_NODE_TEST_HOSTS_FILE") ?? ""
@@ -725,7 +728,8 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str) -> u8 needs { runti
         std.sys.Fs.close_quiet(move lock_fd)
         fail broke("another mend-node serve runs on ${cfg.ctx.root}")
     }
-    say("node ${cfg.ctx.node} serving ${srv.origin}")
+    let node_id: str = cfg.ctx.node.clone()
+    std.Log.log(.Info, "node", "node $node_id serving ${srv.origin}", [.Str(telemetry.NODE_ID, node_id)])
     let up: std.sync.Channel<Up> = std.sync.Channel.new(0)
     let inboxes: Vec<std.sync.Channel<SlotMsg>> = Vec.new_linear<std.sync.Channel<SlotMsg>>()
     let slots = std.num.clamp(cfg.max_sessions, 1, MAX_SLOTS)

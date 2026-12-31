@@ -366,6 +366,7 @@ node.contract gate, joined again in the middle: the same output and inputs ask f
 node.contract: a question is opened by both agents and answered once, in each one's words
 node.contract: a turn is started, streamed and ended the same way by both agents
 node.contract: an answer that cannot be read, or the end of the output, is unknown and never a refusal
+node.every code the node's sources send is one of its words
 node.lingering is said as it is, and not knowing is not a no
 node.records survive encoding, and a torn last record is left out
 node.request keys name the process that asked and the agent's own id, and nothing else

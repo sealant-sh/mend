@@ -166,7 +166,7 @@ priv fn count_lines(b: std.bytes.Bytes) -> u64 {
 
 // -- A node killed in the middle of a command's output --------------------------------------
 
-priv fn killed_mid_output(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn killed_mid_output(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let state = std.r#test.TempDir.with_prefix("mend-node-state")?
     defer std.r#test.TempDir.close(move state)?
     let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
@@ -245,7 +245,7 @@ test "vm: a node killed mid-output loses and repeats no line, and finds the same
 
 // -- The diff, byte for byte ------------------------------------------------------------------
 
-priv fn diff_keeps_bytes(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn diff_keeps_bytes(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let state = std.r#test.TempDir.with_prefix("mend-node-state")?
     defer std.r#test.TempDir.close(move state)?
     let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
