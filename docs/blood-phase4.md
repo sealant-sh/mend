@@ -96,7 +96,9 @@ second, once a, b and c are merged, takes each fault below and shows it failing 
 - A stop is one transaction (`store.stop_in`, done): the final save asked and the open turn stopped
   together, for a person (`stop_session`), a drain and an owner without access alike, each with
   its reason. As two, a prompt sent between them was the turn the stop ended.
-- `GetSession` reads the session, its turns and the cursor to follow from in one snapshot.
+- `GetSession` reads the session, its turns and the cursor to follow from in one snapshot. Done
+  (`store.session_snapshot`): read apart, a turn queued between the reads was shown with events
+  after the cursor.
 - Events have types: each kind its own shape in `pkg/api`. A client that meets a kind it does not
   know goes on; one it knows and cannot read stops, without moving its cursor first. Saves,
   checkpoints, landings and workspaces changing are events, written in the transaction that changed

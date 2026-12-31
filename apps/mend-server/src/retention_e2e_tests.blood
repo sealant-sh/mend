@@ -318,14 +318,19 @@ priv fn kept_whole(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.
             if n == 0 { break }
             past = n
             listed.insert(n, in_workspace(s.r, s.sid, "root", "cd /workspace/repo && $LISTING")?.stdout.clone())
-            // Now and then the clock moves on, by up to half a day for each place on the chain,
-            // and retention runs while the next edits save.
-            if (seed >> (k % 16)) % 3 == 0 || k == rounds - 1 {
-                // The last move is past `capture.ALL_SECS`, whatever came before it, so captures are
-                // old enough to drop: moves of 3 h and 7 h alone dropped nothing.
+            // Now and then the clock moves on, by up to 59 hours and up to 44 min more for each
+            // place on the chain, and retention runs while the next edits save.
+            let last = k == rounds - 1
+            if last || (k + 3 < rounds && (seed >> (k % 16)) % 3 == 0) {
+                // The moves add up: each spreads the captures it finds by its minutes a place, so
+                // after a few every capture can be an hour or more from its neighbours, each the
+                // newest of its hour and kept for days. So the last three edits save with no move
+                // between them, seconds apart, and the last move takes them all past
+                // `capture.ALL_SECS` together: of three captures that close, at most an hour's
+                // edge parts them, and one is always not the newest of its hour. It is dropped.
                 let drawn = (seed >> (k * 5 % 48)) % 60
-                let hours = if k == rounds - 1 { std.num.max(drawn, (capture.ALL_SECS / capture.HOUR_SECS).to_u64() + 1) } else { drawn }
-                let mins = 5 + (seed >> (k * 3 % 40)) % 40
+                let hours = if last { std.num.max(drawn, (capture.ALL_SECS / capture.HOUR_SECS).to_u64() + 1) } else { drawn }
+                let mins = if last { 0 } else { 5 + (seed >> (k * 3 % 40)) % 40 }
                 check(mut failures, age_history(s.r, s.sid, hours, mins) && age_history(s.r, twin.sid, hours, mins), "the clock moved by $hours h and $mins min a place")
                 check(mut failures, retention_settled(s.r, s.sid, 120_000), "retention settled after edit $k")
                 let holes = store_holes(s.r, s.store)

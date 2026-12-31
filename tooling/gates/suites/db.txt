@@ -18,6 +18,7 @@ mend.server.mend-server forget-node says what is lost, changes nothing without -
 mend.server.the server, the node or both killed at random moments of a turn: every reply once, every prompt once, every turn settled
 mend.server.two sessions at once: one whose agent never answers does not hold up the other
 mend.server.with two slots, five sessions all run; a third waits for a free slot; an idle session comes back to the same Codex
+store.GetSession reads the session, its turns and its requests in one snapshot: no turn shown is newer than the cursor
 store.a capture registered a day after its upload keeps its manifest, whenever the deletes of that upload come
 store.a database migrated past what this program knows is refused, and an older one is migrated
 store.a delete the store refuses is tried again later, and the trash says why

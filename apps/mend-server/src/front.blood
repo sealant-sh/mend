@@ -368,12 +368,14 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
         },
         .GetSession => {
             let .Some(g) = g else { return not_found() }
-            let .Some(s) = store.get_session(g, id)? else { return not_found() }
+            // One snapshot: the turns and requests are those at the session's `last_seq`, the
+            // cursor a client follows the events from.
+            let .Some(snap) = store.session_snapshot(g, id)? else { return not_found() }
             let turns: Vec<api.Turn> = []
-            for t in move store.session_turns(id)? { turns.push(turn_of(move t)) }
+            for t in move snap.turns { turns.push(turn_of(move t)) }
             let requests: Vec<api.AgentRequest> = []
-            for r in move store.live_requests(id)? { requests.push(request_of(r)) }
-            json_reply(200, api.SessionDetail { session: session_of(move s), turns, requests })
+            for r in snap.requests { requests.push(request_of(r)) }
+            json_reply(200, api.SessionDetail { session: session_of(move snap.session), turns, requests })
         },
         .AnswerRequest => {
             let draft = match move read_body<api.AnswerDraft>(req) {
