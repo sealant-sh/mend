@@ -515,6 +515,7 @@ priv fn keep_network(cfg: Config, rec: Record) needs { vmm.Vmm, linux.Sys, std.s
     if !runner_answers(cfg, rec.id) {
         let plan = std.path.join(dir, "runner.json")
         let argv: Vec<str> = [cfg.runner.clone(), "adopt", "--plan", plan]
+        let _ = keep_runner_log(std.path.join(dir, "runner.log")) // discard: whether it was moved aside; a log past its bound waits for the next start
         let pid = linux.Sys.spawn_detached(linux.blob(argv).view_of(), linux.blob(["PATH=/usr/bin:/bin"]).view_of(), linux.cpath(std.path.join(dir, "runner.log")).view_of())
         if pid <= 0 { fail failed("cannot start ${cfg.runner}: errno ${-pid}") }
         let deadline = now_ms() + 15_000
@@ -732,4 +733,14 @@ priv fn launch_locked(cfg: Config, spec: runtime.Spec) -> runtime.Workspace need
     boot(cfg, rec, spec.guest)?
     let .Some((r, mon)) = find(cfg, spec.id)? else { fail runtime.Error.Unknown { id: spec.id.clone() } }
     workspace(cfg, r, mon)
+}
+
+/// Before an adopting runner opens `path`, a log past 1 MiB becomes `<path>.1`, over the older one,
+/// as `vmm.ch.keep_runner_log` does for a runner that keeps a new monitor: the two packages share
+/// no dependency that may read the disk.
+priv fn keep_runner_log(path: str) -> bool needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat(path)
+    let .Ok(s) = st else { return false }
+    if s.len <= 1_048_576 { return false }
+    (try std.sys.Fs.rename(path, "$path.1")).is_ok()
 }

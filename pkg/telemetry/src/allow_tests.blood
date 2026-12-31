@@ -154,3 +154,4 @@ test "a program's records carry service and version, filtered by BLOOD_LOG" {
     assert got[0].fields[2].key == PID
     assert got[1].target == "runner"
 }
+

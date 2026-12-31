@@ -129,3 +129,21 @@ test "a monitor that is dying is waited for, and one that lives and does not ans
         assert seen == [vmm.Presence.Gone, vmm.Presence.Silent]
     }
 }
+
+test "a runner's log past its bound is moved aside before it is opened again, over the older one" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("runner-log")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = std.path.join(t.path(), "runner.log")
+        std.sys.write_text(p, "x".repeat(100))?
+        assert !keep_runner_log(p, 200)
+        std.sys.write_text(p, "y".repeat(300))?
+        assert keep_runner_log(p, 200)
+        assert !(std.sys.Fs.exists(p)?)
+        assert std.sys.Fs.read_text("$p.1")? == "y".repeat(300)
+        std.sys.write_text(p, "z".repeat(300))?
+        assert keep_runner_log(p, 200)
+        assert std.sys.Fs.read_text("$p.1")? == "z".repeat(300)
+        assert !keep_runner_log(std.path.join(t.path(), "none.log"), 200)
+    }
+}
