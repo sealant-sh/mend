@@ -164,9 +164,18 @@ is the test's before `kill -- -pgid`; `kill_unpinned` is the same checks for a p
 hold `linux.Sys`, by start time only. A keeper writes its own pid beside its exit file
 (`<exit>.keeper`), so a test that must kill it reads it there, never as a parent.
 
-`gates.py kills` reads every file under `apps`, `pkg`, `tooling` and `web/e2e` and fails on
-`pkill`, `pgrep` with `kill`, a kill by `PPID` or `ppid`, and field 4 of `/proc/*/stat`, outside
-`pkg/testkill`. A line that must stay says why with `kill:`, as one inside a container does:
+`gates.py kills` reads every test file (`*_tests.blood`) and every script (`.sh`, `.py`, `.ts`,
+`.mjs`) under `apps`, `pkg`, `tooling` and `web/e2e`, outside `pkg/testkill` and the gates. It
+refuses every signal there, whatever the words around it: `Process.kill(`, `Sys.kill(`,
+`pidfd_kill(`, a shell's `kill` of anything but `-0`, `pkill`, `killall`, `os.kill`,
+`process.kill`. The exceptions are a `testkill.` call and a kill of a child the test holds,
+written as `child.pid()` in the call itself. It refuses too every read of where a parent's pid
+comes from: `/proc/<pid>/stat`, `PPID`, `ppid`. The test that ended a desktop session read the
+stat in Blood, split out field 4 over a few lines, and called `linux.Sys.kill`. No shell word was
+in it, so a gate that looked for words would have passed it; `test_gates` holds that test as its
+first case. On `blood` before the gate, it named 85 lines.
+
+A line that must stay says why with `kill:`, as one inside a container does:
 
 ```blood
 // kill: inside the workspace's container, whose pids are its own.

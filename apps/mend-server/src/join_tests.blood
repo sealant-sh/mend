@@ -264,6 +264,7 @@ priv fn kill_bg(b: Bg) needs { linux.Sys, std.sys.Process, std.sys.Fs } {
     let waited = try sh_run("i=0; while kill -0 ${b.pid} 2>/dev/null && [ \"$$(ps -o stat= -p ${b.pid} | cut -c1)\" != Z ]; do i=$$((i + 1)); [ $$i -lt 1200 ] || exit 3; sleep 0.05; done")
     let ended = match waited { .Ok(o) => o.status == (std.sys.Exit.Code { code: 0 }), .Err(_) => false }
     if !ended {
+        // kill: a listing for the failure's words; it signals nothing
         let ps = try sh_run("ps -o pid,ppid,stat,wchan:28,args -p ${b.pid}")
         let seen: str = match ps { .Ok(o) => o.stdout.clone(), .Err(_) => "" }
         let _ = dbg("pid ${b.pid} did not end in 60 s after SIGKILL:\n$seen\nThe rig's processes:\n${rig_processes()}")

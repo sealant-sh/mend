@@ -63,6 +63,7 @@ priv fn sh_run(script: str) -> std.sys.Output needs { std.sys.Process } fails { 
 /// with what each waits in. Read with a limit of its own, never through `sh_run`.
 priv fn rig_processes() -> str needs { std.sys.Process } {
     let c = std.sys.command("sh")
+    // kill: a listing of the rig's processes for a failure's words; it signals nothing
     c.args = ["-c", "d=$${TMPDIR:-/tmp}; ps -eo pid,ppid,etimes,stat,wchan:28,args | grep -F \"$$d/\" | grep -v grep | cut -c1-260"]
     c.timeout_ns = 10_000_000_000
     let got = try std.sys.Process.run_status(c)
@@ -79,6 +80,7 @@ priv fn run_limited(r: Rig, cmd: std.sys.Command, what: str) -> std.sys.Output n
     c.timeout_ns = TOOL_MS * 1_000_000
     let got = try std.sys.Process.run_status(c)
     if got is .Err(e) {
+        // kill: a listing of the rig's processes for a failure's words; it signals nothing
         let ps = try sh_run("ps -eo pid,ppid,etimes,stat,wchan:28,args | grep -F '${r.dir}' | grep -v grep | cut -c1-260")
         let seen: str = match ps { .Ok(o) => o.stdout.clone(), .Err(_) => "" }
         std.sys.Stdio.eprintln("$what did not end well (${std.text.show(e.kind)}). The rig's processes:\n$seen")

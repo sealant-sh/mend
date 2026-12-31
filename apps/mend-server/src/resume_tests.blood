@@ -89,6 +89,7 @@ priv fn kill_machine_a(r: Rig, node: Bg, sid: str) needs { linux.Sys, std.sys.En
     if r.kit.runtime == "vm" {
         let _ = try run_limited(r, node_tool(r, ["stop", ws.clone()]), "mend-node stop $ws")
     } else {
+        // kill: a container, by its name: docker signals its own
         let _ = try sh_run("'${r.kit.docker}' kill 'mend-${node_owner(r)}-$ws' >/dev/null 2>&1; true")
     }
 }

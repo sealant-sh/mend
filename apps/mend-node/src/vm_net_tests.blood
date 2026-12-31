@@ -466,6 +466,7 @@ priv fn kill_some(r: Net, id: str, which: Vec<str>, node: u64) needs { std.sys.F
         let pid = std.num.parse_u64(pids[i]) ?? 0
         let refused = if pids[i] == "$node" {
             // The node is this test's child, held: its pid is its own until it is reaped.
+            // kill: the node is this test's child, held by its caller and passed by pid: its own until reaped
             let sent = try std.sys.Process.kill(pid, 9)
             if sent is .Err(e) { "errno ${e.code}" } else { "" }
         } else {

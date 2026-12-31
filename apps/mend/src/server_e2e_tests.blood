@@ -429,9 +429,8 @@ test "mend server start killed at random moments, then started again: one health
                 let keeper_too = next_random(mut rng) % 2 == 0
                 std.sys.Stdio.eprintln("round $round: ${if fresh { "from nothing" } else { "from stopped" }}, kill after $at ms${if keeper_too { ", the keeper too" } else { "" }}")
                 let c = spawn_cli(kit.cli, s.env, start_args(s), "")?
-                let pid = c.child.pid().to_u64()
                 pause(at)
-                let _ = try std.sys.Process.kill(pid, 9)
+                let _ = try std.sys.Process.kill(c.child.pid().to_u64(), 9)
                 // Each keeper is this install's own: `mend server keep` of its state, checked again
                 // as it is signalled.
                 if keeper_too { let _ = testkill.kill_each(keepers_of(s.state), testkill.Its { programs: [kit.cli.clone()], dir: s.state.clone() }, 9) }
@@ -687,7 +686,7 @@ test "two installs side by side do not touch each other, nor an unrelated contai
         check(mut failures, still is .Ok(o) && o.stdout.trim() == "running", "the unrelated container survived the clean-up too")
         check(mut failures, started_of(sleeper_pid) is .Some(_), "the unrelated process survived the clean-up too")
         let _ = try sh_out("docker rm --force $stranger >/dev/null")
-        let _ = try std.sys.Process.kill(sleeper_pid, 9)
+        let _ = try std.sys.Process.kill(sleeper.child.pid().to_u64(), 9)
         let _ = try finish_cli(move sleeper, 10_000)
         check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         check(mut failures, left_a.is_empty() && left_b.is_empty(), "nothing is left: $left_a $left_b")

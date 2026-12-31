@@ -46,6 +46,7 @@ test "mend-node serve sends its records to a collector over TLS, and what may no
             std.sys.write_text("$dir/token", "mendnode_${"0".repeat(64)}")?
         }
         if made.is_none() { fails.push("the CA or files could not be made") }
+        // kill: the collector is told this shell's parent, the test, so it ends with it; it signals nothing
         let sp = ex_sh("(python3 ${ex_standin()} $dir/collector $$PPID > $dir/collector.out 2>&1 & echo $$!)")
         let port = loop (i: u64 = 0) {
             let p = std.num.parse_u64((std.sys.Fs.read_text("$dir/collector/port") ?? "").trim()) ?? 0

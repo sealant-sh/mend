@@ -67,6 +67,7 @@ priv fn open_standin(root: str, name: str, ca: ossl.Ca) -> Option<Standin> needs
     std.sys.write_text("$dir/cert.pem", c) ?? ()
     std.sys.write_text("$dir/key.pem", k) ?? ()
     let td = st_sh("cd ${st_quote(st_testdata())} && pwd").stdout.trim()
+    // kill: the stand-in is told this shell's parent, the test, so it ends with it; it signals nothing
     let pid = st_sh("(python3 $td/standin.py $dir $$PPID > $dir/out 2>&1 & echo $$!)").stdout.trim()
     let it = testkill.its_now(std.num.parse_u64(pid) ?? 0, ["python3", "sh"])
     let port_text = st_wait_file("$dir/port", 20_000)

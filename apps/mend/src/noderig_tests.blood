@@ -67,6 +67,7 @@ while IFS= read -r l; do
       stream "$$thread" "$$u" "$$text" &
       pid=$$! ;;
     *'"method":"turn/interrupt"'*)
+      # kill: the fake agent's own background stream, its $$!
       [ -n "$$pid" ] && kill "$$pid" 2>/dev/null
       echo '{"id":'"$$id"',"result":{}}'
       echo '{"method":"turn/completed","params":{"threadId":"'"$$thread"'","turn":{"id":"u'"$$$$-$$n"'","status":"interrupted"}}}' ;;

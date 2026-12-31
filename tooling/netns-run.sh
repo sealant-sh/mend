@@ -27,6 +27,7 @@ unshare --user --map-root-user --net --mount --fork sh -c '
 child=$!
 i=0
 while [ ! -e "$dir/ns.pid" ]; do
+  # kill: its own child, started above ($!)
   i=$((i + 1)); [ "$i" -lt 200 ] || { echo "netns-run: no namespace" >&2; kill "$child"; exit 97; }
   sleep 0.05
 done
@@ -35,11 +36,13 @@ pid=$(cat "$dir/ns.pid")
 echo $! > "$dir/slirp.pid"
 i=0
 until nsenter --preserve-credentials -U -n -t "$pid" ip -4 addr show tap0 2>/dev/null | grep -q 10.0.2.100; do
+  # kill: its own child, started above ($!)
   i=$((i + 1)); [ "$i" -lt 200 ] || { echo "netns-run: slirp4netns did not configure tap0" >&2; kill "$child"; exit 97; }
   sleep 0.05
 done
 touch "$dir/ready"
 status=0
 wait "$child" || status=$?
+# kill: slirp4netns, which this script started and whose pid it wrote
 kill "$(cat "$dir/slirp.pid")" 2>/dev/null || true
 exit "$status"

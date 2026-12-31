@@ -396,7 +396,7 @@ test "the guest killed at every moment of a save loses nothing saved, and its ne
             for h in heads {
                 let id = capture.format.Key.from_bytes(h.id.view_of()) ?? capture.format.Key { b: [0; 32] }
                 let whole = provide { capture.disk.DiskStore("${a.state}/capture/store") } { try capture.disk.check(id) }
-                if whole.is_err() { let _ = dbg("head ${h.chain} ${h.n} does not restore after kill $k") }
+                if whole.is_err() { let _ = dbg("head ${h.chain} ${h.n} does not restore after the kill of $k") }
                 assert whole.is_ok()
             }
             ns.push(heads[0].n)
@@ -953,6 +953,7 @@ priv fn quiet_for(r: Rig, chain: str, quiet: u64, ms: u64) -> bool needs { Sys }
 /// The CPU time of the guest's own process, not its workers', in clock ticks.
 priv fn guest_ticks(r: Rig) -> u64 needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let g = bash("cat /proc/${r.pid}/task/${r.pid}/children")?.trim()
+    // kill: reads the guest's CPU ticks (fields 14 and 15), never a parent; it signals nothing
     let t = bash("awk '{print $$14 + $$15}' /proc/$g/stat")?.trim()
     std.num.parse_u64(t) ?? 0
 }

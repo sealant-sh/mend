@@ -262,6 +262,7 @@ test "the server, the node, the guest and the database killed at random moments 
                     // The guest is the first process of the workspace: the workspace goes with it,
                     // and its disk stays. The next turn starts it again.
                     let ws = "s-${s.sid.replace("-", "")}"
+                    // kill: a container, by its name: docker signals its own
                     let _ = sh_run("'${s.r.kit.docker}' kill --signal KILL '$ws' >/dev/null 2>&1 || true")?
                 }
                 if kind == "database" { let _ = sh_run("docker restart --time 1 '$pg_container' >/dev/null")? }

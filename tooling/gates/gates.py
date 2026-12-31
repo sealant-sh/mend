@@ -407,17 +407,24 @@ marks the moment, say why at the place:
 # --- kills -----------------------------------------------------------------------------------
 
 KILL = "kill:"
-# Where a test's kills are written: apps, packages, the tooling and the browser suite.
+# Where tests and the scripts they run live: apps, packages, the tooling and the browser suite.
 KILL_TOPS = ("apps", "pkg", "tooling", "web/e2e")
-KILL_SUFFIXES = (".blood", ".sh", ".py", ".ts", ".mjs")
-# The one way to kill in tests, and the gates that read for kills.
+KILL_SCRIPTS = (".sh", ".py", ".ts", ".mjs")
+# The one way to kill in tests; and the gates and their tests, whose strings name what this
+# refuses, and whose own kill is of the run they hold (`os.killpg(p.pid, ...)`).
 KILL_SKIP = ("pkg/testkill/", "tooling/gates/gates.py", "tooling/gates/test_gates.py")
-KILL_RULES = (
-    (re.compile(r"\bpkill\b"), "pkill, which matches by pattern"),
-    (re.compile(r"\bpgrep\b.*\bkill\b|\bkill\b.*\bpgrep\b"), "pgrep with kill, which kills what a pattern matches"),
-    (re.compile(r"(\bkill\b.*(\bPPID\b|\bppid\b|getppid))|((\bPPID\b|\bppid\b|getppid).*\bkill\b)"), "a kill by a parent's pid"),
-    (re.compile(r"/proc/[^ ]*/stat\b.*\$\$?4\b|\$\$?4\b.*/proc/[^ ]*/stat\b"), "a parent's pid, field 4 of /proc/<pid>/stat"),
+# Every way a test can send a signal: Blood's calls, a shell's `kill` of anything but `-0`,
+# Python's and Node's.
+KILL_SIGNAL = re.compile(
+    r"Process\.kill\(|Sys\.kill\(|pidfd_kill\(|\bkill_pid\(|"
+    r"\bp?kill(all)?\s+(?!-0\b)(-[A-Za-z0-9]+\s+|--\s+)*[-\"'$\d{]|\bpkill\b|\bkillall\b|"
+    r"\bos\.kill(pg)?\(|\bprocess\.kill\("
 )
+# What a test may signal without a reason: through testkill, or a child it holds, named in the
+# call itself.
+KILL_OWN = re.compile(r"testkill\.|(Process\.kill|Sys\.kill)\(\s*[A-Za-z_][A-Za-z_0-9.]*\.pid\(\)")
+# Where a parent's pid comes from: a process's stat (its field 4), or a shell's PPID.
+KILL_PARENT = re.compile(r"/proc/[^\s\"']*/stat\b|\bPPID\b|\bppid\b|\bgetppid\b")
 
 
 def kill_files():
@@ -427,11 +434,11 @@ def kill_files():
             continue
         for path in sorted(base.rglob("*")):
             rel = path.relative_to(ROOT).as_posix()
-            if not path.is_file() or not rel.endswith(KILL_SUFFIXES):
+            if not path.is_file() or "node_modules" in rel or "/.blood/" in rel or "/vendor/" in rel or rel.startswith(KILL_SKIP):
                 continue
-            if "node_modules" in rel or "/.blood/" in rel or "/vendor/" in rel or rel.startswith(KILL_SKIP):
-                continue
-            yield rel
+            # A Blood file is a test's when it is a test file; every script here is run by one.
+            if rel.endswith("_tests.blood") or rel.endswith(KILL_SCRIPTS):
+                yield rel
 
 
 def kill_reason(rel, line):
@@ -450,41 +457,45 @@ def kill_reason(rel, line):
 
 
 def kills():
-    """A test kills only a process it started or has checked is its own, through `pkg/testkill`:
-    never one a pattern matched, never a parent's pid. A line that must stay says why with
-    `kill:`."""
+    """In a test, every signal goes through `pkg/testkill`, or to a child the test holds, named in
+    the call (`Process.kill(child.pid().to_u64(), 9)`), or is `kill -0`. Every other one, and
+    every read of where a parent's pid comes from, says why with `kill:`."""
     found = []
     marked = 0
     for rel in kill_files():
         for i, text in enumerate(source_lines(rel), 1):
             if text.lstrip().startswith(("//", "#")):
                 continue
-            for pat, what in KILL_RULES:
-                if not pat.search(text):
-                    continue
-                why = kill_reason(rel, i)
-                if why:
-                    marked += 1
-                elif why == "":
-                    found.append(f"  {rel}:{i}: `{KILL}` says nothing: say why it may stay")
-                else:
-                    found.append(f"  {rel}:{i}: {what}\n      {norm(text)}")
-                break
+            what = None
+            if KILL_SIGNAL.search(text) and not KILL_OWN.search(text):
+                what = "a signal not through testkill, nor to a child the test holds"
+            elif KILL_PARENT.search(text):
+                what = "where a parent's pid comes from (/proc/<pid>/stat, PPID)"
+            if what is None:
+                continue
+            why = kill_reason(rel, i)
+            if why:
+                marked += 1
+            elif why == "":
+                found.append(f"  {rel}:{i}: `{KILL}` says nothing: say why it may stay")
+            else:
+                found.append(f"  {rel}:{i}: {what}\n      {norm(text)}")
     if found:
         raise Gate(
-            f"kills: {len(found)} kills that are not a test's own:\n" + "\n".join(found) + f"""
+            f"kills: {len(found)} signals or parent pids that are not a test's own:\n" + "\n".join(found) + f"""
 
-A pattern can match another test's process or anyone's, and a parent's pid is init or
-`systemd --user` once the child is an orphan: killing that ends a person's whole desktop
-session. Kill through `pkg/testkill`, which reads what the process is and signals it through a
-pidfd only when it is the program named, in the test's own directory, or the one that started
-then:
+A pid a test read and did not check may be another test's process or anyone's, and a parent's
+pid is init or `systemd --user` once the child is an orphan: killing that ends a person's whole
+desktop session. Kill through `pkg/testkill`, which reads what the process is and signals it
+through a pidfd only when it is the program named, in the test's own directory, or the one that
+started then:
     testkill.kill(pid, testkill.Its {{ programs: [bin], dir: rig_dir }}, 9)
     testkill.pids_of(testkill.Its {{ programs: ["mend-egress"], dir: state }})
+or a child the test holds, by its handle: `std.sys.Process.kill(child.pid().to_u64(), 9)`.
 A keeper writes its own pid beside its exit file (`<exit>.keeper`); read it there. A line that
-must stay (inside a container or a microVM, whose pids are its own) says why:
+must stay (inside a container or a microVM, whose pids are its own; a script's own `$!`) says why:
     {KILL} inside the workspace, whose pids are its own""")
-    say(f"kills: no kill by pattern or parent pid outside pkg/testkill; {marked} with `{KILL}`.")
+    say(f"kills: every signal in tests is through testkill, to a held child, or says why; {marked} with `{KILL}`.")
 
 
 # --- workflow ---------------------------------------------------------------------------------

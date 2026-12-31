@@ -96,6 +96,7 @@ priv fn instances(k: Kit, state: str, owner: str, id: str) -> Vec<str> needs { s
     } else {
         // Only processes whose program is the monitor, so this shell's own is not one. Marrow has a
         // helper, its child, with the same arguments.
+        // kill: reads each monitor's parent only to leave out Marrow's helper, its child; it signals nothing
         "for p in $$(pgrep -f '^[^ ]*(cloud-hypervisor|marrow[^ /]*) '); do grep -qaF '$sockets/${runtime.socket_name(id)}/api' /proc/$$p/cmdline 2>/dev/null && ! cmp -s /proc/$$p/cmdline /proc/$$(ps -o ppid= -p $$p | tr -d ' ')/cmdline && echo $$p; done; true"
     }
     let out = sh(script)?
