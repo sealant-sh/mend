@@ -164,7 +164,11 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
             .ProjectGit { project, answer, repository } => project_git(mut io, at, project, answer, repository)?,
             .Diff { session, turn } => diff(mut io, at, session, turn)?,
             .Checkpoints { session, json } => checkpoints(mut io, at, session, json)?,
-            .Land { session, name, json, wait } => land(mut io, at, session, name, json, wait)?,
+            .Land { session, name, json, wait, pr, base, title, body } => {
+                let landed = land(mut io, at, session, name, json, wait || pr)?
+                if landed != 0 || !pr { landed } else { ask_pr(mut io, at, session, base, title, body, json, wait)? }
+            },
+            .Pr { session, base, title, body, list, json, wait } => if list { list_prs(mut io, at, session, json)? } else { ask_pr(mut io, at, session, base, title, body, json, wait)? },
             .Nodes { json } => nodes_list(mut io, at, json)?,
             .NodesApprove { code } => nodes_approve(at, code),
             .NodesChange { machine, change, json } => nodes_change(mut io, at, machine, change, json)?,
@@ -710,6 +714,64 @@ priv fn land(mut io: Io, at: Endpoint, wanted: str, name: str, json: bool, wait:
         }
         io.sleep(1_000)?
     }
+}
+
+/// How long `mend pr` waits for GitHub's answer.
+pub const PR_WAIT_MS: u64 = 180_000
+
+/// `mend pr`, and `mend land --pr` once the landing pushed: asks GitHub for a pull request from
+/// the session's last landing, says what it sent, and waits for GitHub's answer.
+priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, body: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    let draft = std.json.encode(api.PullRequestDraft { base: base.clone(), title: title.clone(), body: body.clone() })
+    io.hold = true
+    let asked = call_json<api.PullRequest>(mut io, at.with_operation()?, .Post, api.Route.AskPullRequest.path_for(session.id), draft, 202)?
+    io.hold = false
+    if !json {
+        let into = if asked.base.is_empty() { "the repository's default branch" } else { clean_text(asked.base) }
+        say("a pull request from ${clean_text(asked.head)} into $into of ${clean_text(asked.repository)}")
+        say("  title: ${clean_text(asked.title)}")
+        let lines = asked.body.lines()
+        say(if lines.is_empty() { "  body: (none)" } else { "  body: ${clean_text(lines[0])}${if lines.len() > 1 { " (and ${lines.len() - 1} more lines)" } else { "" }}" })
+    }
+    if !wait {
+        if json { out_text("${std.json.encode(asked)}\n") }
+        return 0
+    }
+    let said = ""
+    let deadline = now_ms() + PR_WAIT_MS
+    loop {
+        let list = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session.id), "", 200)?
+        let .Some(p) = list.pull_requests.find { x => x.id == asked.id } else { fail Trouble.Status { status: 404, code: "not_found", message: "the pull request is no longer there" } }
+        if p.words != said && !json {
+            say(clean_text(p.words))
+            said = p.words.clone()
+        }
+        if p.state != "asked" {
+            if json { out_text("${std.json.encode(p)}\n") } else if !p.url.is_empty() { out_text("${clean_text(p.url)}\n") }
+            return if p.state == "open" || p.state == "merged" { 0 } else { 1 }
+        }
+        if now_ms() >= deadline {
+            say("GitHub has not answered yet; mend pr $short --list says when it does")
+            return 4
+        }
+        io.sleep(1_000)?
+    }
+}
+
+/// `mend pr <session> --list`.
+priv fn list_prs(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    let list = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session.id), "", 200)?
+    if json {
+        out_text("${std.json.encode(list)}\n")
+        return 0
+    }
+    if list.pull_requests.is_empty() { say("session $short has asked for no pull request") }
+    for p in list.pull_requests {
+        out_text("${clean_text(p.words)}${if p.url.is_empty() { "" } else { " · ${clean_text(p.url)}" }}${if p.read_at.is_empty() { "" } else { " · read ${clean_text(p.read_at)}" }}\n")
+    }
+    0
 }
 
 @derive(std.Json)

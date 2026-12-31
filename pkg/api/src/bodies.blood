@@ -659,3 +659,39 @@ pub struct MarkDraft {
     pub done: bool = false
     @std.Json(omit_empty) pub snoozed_until: str = ""
 }
+
+/// `POST /sessions/{id}/pull-requests`: a pull request on GitHub for a landing of the session (the
+/// last that pushed when `landing` is empty), into `base` (the repository's default branch when
+/// empty). With no `title`, it is the landing commit's subject, and the body the rest of its
+/// message: never the session's words.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct PullRequestDraft {
+    @std.Json(omit_empty) pub landing: str = ""
+    @std.Json(omit_empty) pub base: str = ""
+    @std.Json(omit_empty) pub title: str = ""
+    @std.Json(omit_empty) pub body: str = ""
+}
+
+/// A pull request asked for from a landing. `state` is `asked`, `open`, `merged`, `closed`,
+/// `refused` or `failed`; `words` say it for a person, and `read_at` when GitHub was last read for
+/// it ("" before).
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct PullRequest {
+    pub id: str
+    pub landing: str
+    pub repository: str
+    pub head: str
+    pub base: str
+    pub title: str
+    pub body: str
+    pub state: str
+    pub words: str
+    @std.Json(omit_empty) pub why: str = ""
+    pub number: u64 = 0
+    @std.Json(omit_empty) pub url: str = ""
+    pub asked_at: str
+    @std.Json(omit_empty) pub read_at: str = ""
+}
+
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct PullRequestList { pub pull_requests: Vec<PullRequest> }

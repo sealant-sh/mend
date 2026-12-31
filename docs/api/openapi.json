@@ -8765,6 +8765,284 @@
           }
         ]
       }
+    },
+    "/sessions/{id}/pull-requests": {
+      "post": {
+        "operationId": "AskPullRequest",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Mend-Operation",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PullRequestDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullRequest"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "description": "Conflict: no_landing, not_github, git_login, git_consent, git_without, operation_reused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "no_landing",
+              "not_github",
+              "git_login",
+              "git_consent",
+              "git_without",
+              "operation_reused"
+            ]
+          },
+          "413": {
+            "description": "Content Too Large: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "too_large"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable, no_store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable",
+              "no_store"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "PullRequests",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullRequestList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable, no_store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable",
+              "no_store"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -11274,6 +11552,169 @@
         ],
         "description": "How many repositories the answer was kept for, and their URLs, normalized: what the caller\nagreed to, shown to them alone."
       },
+      "PullRequestDraft": {
+        "type": "object",
+        "properties": {
+          "landing": {
+            "type": "string",
+            "default": ""
+          },
+          "base": {
+            "type": "string",
+            "default": ""
+          },
+          "title": {
+            "type": "string",
+            "default": ""
+          },
+          "body": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "description": "`POST /sessions/{id}/pull-requests`: a pull request on GitHub for a landing of the session (the\nlast that pushed when `landing` is empty), into `base` (the repository's default branch when\nempty). With no `title`, it is the landing commit's subject, and the body the rest of its\nmessage: never the session's words."
+      },
+      "PullRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "landing": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          },
+          "base": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "words": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string",
+            "default": ""
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          },
+          "url": {
+            "type": "string",
+            "default": ""
+          },
+          "asked_at": {
+            "type": "string"
+          },
+          "read_at": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "id",
+          "landing",
+          "repository",
+          "head",
+          "base",
+          "title",
+          "body",
+          "state",
+          "words",
+          "asked_at"
+        ],
+        "description": "A pull request asked for from a landing. `state` is `asked`, `open`, `merged`, `closed`,\n`refused` or `failed`; `words` say it for a person, and `read_at` when GitHub was last read for\nit (\"\" before)."
+      },
+      "PullRequestList": {
+        "type": "object",
+        "properties": {
+          "pull_requests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "landing": {
+                  "type": "string"
+                },
+                "repository": {
+                  "type": "string"
+                },
+                "head": {
+                  "type": "string"
+                },
+                "base": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "words": {
+                  "type": "string"
+                },
+                "why": {
+                  "type": "string",
+                  "default": ""
+                },
+                "number": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "default": 0
+                },
+                "url": {
+                  "type": "string",
+                  "default": ""
+                },
+                "asked_at": {
+                  "type": "string"
+                },
+                "read_at": {
+                  "type": "string",
+                  "default": ""
+                }
+              },
+              "required": [
+                "id",
+                "landing",
+                "repository",
+                "head",
+                "base",
+                "title",
+                "body",
+                "state",
+                "words",
+                "asked_at"
+              ],
+              "description": "A pull request asked for from a landing. `state` is `asked`, `open`, `merged`, `closed`,\n`refused` or `failed`; `words` say it for a person, and `read_at` when GitHub was last read for\nit (\"\" before)."
+            }
+          }
+        },
+        "required": [
+          "pull_requests"
+        ]
+      },
       "MachineList": {
         "type": "object",
         "properties": {
@@ -12547,6 +12988,43 @@
         ],
         "description": "`landing.ended`: landing `landing` is over, once, whichever way it ended. `state` is `pushed`,\n`nothing`, `refused` or `failed`; `commit` what was pushed; `reason` is written for the person,\nnever what git said."
       },
+      "PullRequestChanged": {
+        "type": "object",
+        "properties": {
+          "pull_request": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          },
+          "base": {
+            "type": "string",
+            "default": ""
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          },
+          "url": {
+            "type": "string",
+            "default": ""
+          },
+          "reason": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "pull_request",
+          "state",
+          "head"
+        ],
+        "description": "`pull_request.changed`: pull request `pull_request` of the session moved to `state` (`open`,\n`merged`, `closed`, `refused` or `failed`); `number` and `url` are GitHub's once it is made;\n`reason` is written for the person."
+      },
       "WorkspacePlaced": {
         "type": "object",
         "properties": {
@@ -12654,6 +13132,9 @@
     },
     "landing.ended": {
       "$ref": "#/components/schemas/LandingEnded"
+    },
+    "pull_request.changed": {
+      "$ref": "#/components/schemas/PullRequestChanged"
     },
     "workspace.placed": {
       "$ref": "#/components/schemas/WorkspacePlaced"

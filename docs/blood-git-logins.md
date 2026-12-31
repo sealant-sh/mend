@@ -42,14 +42,79 @@ login), `packages/domain/src/workbench/access-policy.ts` and the project secrets
 4. **Pushes with the login: `mend land` to a URL.** #2317, below. No migration. `mend export`
    to a URL is 3b, its own PR: export runs on the node, which holds no token, so its bundle must
    reach the server first. Migration 17 (16 is #2321's).
-5. **Pull requests on GitHub**, and the piece's end: a session on a private repository lands as a
-   pull request, and a search of the workspace and the server finds no token.
+5. **Pull requests on GitHub: ask, make, list, refresh.** This PR, below. Migration 18.
+5b. **Merging a pull request**, the session's owner alone.
+5c. **The piece's end**: a session on a private repository lands as a pull request, and a search
+   of the workspace and the server finds no token. GitLab's merge requests after it.
 6. **Network policy from the server.**
 7. **A project's environment and secrets.**
 8. **Tools for agents.** `checkpoints` and `diff` are free. `land` and `pull_request` ask the
    person first, through the request they already answer, unless the project turns the asking off.
 
 Each later PR brings its own migration.
+
+## PR 5: a pull request on GitHub from a landing
+
+`mend land <session> --pr [--base B] [--title T] [--body TEXT]`, or `mend pr <session>` for the
+last landing that pushed, asks GitHub for a pull request from the landing's `mend/<name>` into
+`--base` or the repository's default branch, with the Git login of the person asking, decided as
+a landing's push is (`push_decision`: 409 `git_login`, `git_consent`, `git_without`).
+`mend pr <session> --list` lists them. GitHub only: a GitLab login is refused in words
+(`not_github`); its merge requests come later. Migration 18 (`pull_requests`).
+
+- **A row of its own**, asked (`POST /sessions/{id}/pull-requests`, with an operation id) and
+  moved by the pushers, never an API worker: `asked`, then `open`, `refused` or `failed`, and
+  later `merged` or `closed`. Each move happens once, from the state it was read in, with
+  `pull_request.changed` in the same transaction.
+- **Only an open one is the one there.** One asked or open for the session's branch into a base
+  is the one there (a unique index on those rows), so asking again, or a server started again,
+  never makes a second. A closed or merged one never is: the session works on, lands to the same
+  branch, and a new ask makes a new pull request.
+- **Find before make**, on GitHub too: the open pull requests from the branch into the base are
+  read first (`GET /repos/{o}/{r}/pulls?state=open&head=o:branch&base=b`), and one is made only
+  if there are none. A 422 "A pull request already exists" reads them again.
+- **Its title and body** are the landing commit's subject and the rest of its message, which the
+  push made public already: never the session's title, prompts or anything of the server.
+  `--title` and `--body` override them, and the command says what it sent.
+- **Read again when someone looks.** No webhooks: `GET .../pull-requests` marks the open ones
+  looked at, and a pusher reads each again from GitHub at most once a minute, with the asker's
+  login, moving it to `merged` or `closed` when GitHub says so. A login gone keeps the row's last
+  state, saying when it was read and why it is not read again.
+- **GitHub's answers** (`pkg/forge`, `pulls.blood`): 401, 403 (single sign-on, a rate limit,
+  primary or secondary, or no access), 404, 422 (one open already, no commits between, no such
+  base) and the rest each have words of their own; no answer's body is shown. One that may come
+  to something later (a rate limit, GitHub out of reach) waits 30 seconds, saying why.
+- **The same guard and login handling** as a check: GitHub's API is reached through `objstore`
+  under the address guard, with the login opened from its seal for the request alone.
+
+### Answers the stand-in gives, and where they come from
+
+The stand-in's GitHub API (`internet.py`) follows the REST documentation, version 2022-11-28, for
+`GET /repos/{owner}/{repo}`, `GET /repos/{owner}/{repo}/pulls`, `POST /repos/{owner}/{repo}/pulls`
+and `GET /repos/{owner}/{repo}/pulls/{number}`. What I could not confirm there, so is from
+knowledge of GitHub rather than its documentation:
+
+- the exact message of a 422 for one open already ("A pull request already exists for
+  owner:branch.") and for no commits ("No commits between main and branch"), which are matched
+  by their words;
+- the `field: "base", code: "invalid"` error of a base that does not exist;
+- the `X-GitHub-SSO` header on a 403 for single sign-on;
+- `merged` on a single pull request's answer and `merged_at` on the list's, both read.
+
+### Tests
+
+- `pkg/forge` `pulls_tests` (7): the repository from its URL; the requests (encoded, the login in
+  its header alone); the repository's answer; only open pull requests are found, and a merged one
+  reads merged; making one (made, open already, nothing to pull, no such base, the rest); every
+  refusal in its own words, never the body; the title and body from the commit message alone.
+- `pkg/store` `pullrequests_tests` (`db`): asked once while one is asked or open; someone else may
+  not ask; each step once, with its event; read again only once someone looked and the bound has
+  passed; a closed one lets a new one be asked; one that must wait is not tried again at once.
+- `gitpull_e2e_tests` (`db`) against the stand-in: none before a landing; asked under an operation
+  id, the same answer again; open on GitHub as #1, titled from the landing commit, with nothing of
+  the session's words or the server; asked again, the open one found; closed on GitHub, read so,
+  and a new ask makes #2 with the title and body given; merged on GitHub, read so; the session's
+  events; no part of the login in the server's log.
 
 ## 3b: an export to a URL
 

@@ -1,0 +1,91 @@
+namespace forge
+
+// Answers in the shape GitHub's REST API documentation gives them (version 2022-11-28), trimmed
+// to the fields read, with others GitHub sends left in to show they are passed over.
+
+priv fn gh() -> Place { Place { kind: .GitHub, host: "github.com", api: "https://api.github.com" } }
+
+priv fn r() -> GhRepo { GhRepo { owner: "octo-org", name: "app" } }
+
+priv const ONE_PULL: str = r#"{"url":"https://api.github.com/repos/octo-org/app/pulls/1347","id":1,"node_id":"MDExOlB1bGxSZXF1ZXN0MQ==","html_url":"https://github.com/octo-org/app/pull/1347","number":1347,"state":"open","locked":false,"title":"Amazing new feature","user":{"login":"octocat"},"body":"Please pull these awesome changes in!","merged_at":null,"head":{"label":"octo-org:mend/fix","ref":"mend/fix","sha":"6dcb09b5b57875f334f61aebed695e2e4193db5e"},"base":{"label":"octo-org:main","ref":"main","sha":"aa218f56b14c9653891f9e74264a383fa43fefbd"},"draft":false}"#
+
+test "a repository's owner and name come from its URL, and nothing deeper" {
+    let .Some(u) = repo_url("https://github.com/octo-org/app.git") else { assert false; return }
+    assert gh_repo(u) == .Some(GhRepo { owner: "octo-org", name: "app" })
+    let .Some(v) = repo_url("https://github.com/octo-org/app") else { assert false; return }
+    assert gh_repo(v) == .Some(GhRepo { owner: "octo-org", name: "app" })
+    let .Some(deep) = repo_url("https://gitlab.com/group/sub/app.git") else { assert false; return }
+    assert gh_repo(deep) == .None
+}
+
+test "the requests name the repository, the branch and the base, encoded, and carry the login in its header alone" {
+    let find = open_pulls_ask(gh(), r(), "mend/fix-auth", "release/2.0", "ghp_madeup")
+    assert find.method == "GET"
+    assert find.url == "https://api.github.com/repos/octo-org/app/pulls?state=open&head=octo-org%3Amend%2Ffix-auth&base=release%2F2.0&per_page=30"
+    assert find.headers.contains(("Authorization", "Bearer ghp_madeup")) && find.headers.contains(("X-GitHub-Api-Version", "2022-11-28"))
+    assert !find.url.contains("ghp_madeup")
+    assert repo_ask(gh(), r(), "t").url == "https://api.github.com/repos/octo-org/app"
+    assert pull_ask(gh(), r(), 1347, "t").url == "https://api.github.com/repos/octo-org/app/pulls/1347"
+    let make = make_pull_ask(gh(), r(), "mend/fix", "main", "Fix \"auth\"", "line one\nline two", "t")
+    assert make.ask.method == "POST" && make.ask.url == "https://api.github.com/repos/octo-org/app/pulls"
+    assert make.ask.headers.contains(("Content-Type", "application/json"))
+    assert make.body.contains("\"title\":\"Fix \\\"auth\\\"\"") && make.body.contains("\"head\":\"mend/fix\"") && make.body.contains("\"base\":\"main\"") && make.body.contains("\"maintainer_can_modify\":false")
+    assert url_part("a b/c:d") == "a%20b%2Fc%3Ad"
+}
+
+test "the repository's answer gives its default branch and the ways it may be merged" {
+    let body = r#"{"id":1296269,"name":"app","full_name":"octo-org/app","private":true,"default_branch":"trunk","allow_rebase_merge":false,"allow_squash_merge":true,"allow_merge_commit":false}"#
+    assert read_repo(200, [], std.bytes.of_str(body)) == .Ok(RepoFacts2 { default_branch: "trunk", merge_commit: false, squash: true, rebase: false })
+    assert read_repo(200, [], std.bytes.of_str("{}")) is .Err(_)
+    assert read_repo(200, [], std.bytes.of_str("not json")) is .Err(_)
+    assert read_repo(404, [], std.bytes.of_str(r#"{"message":"Not Found"}"#)) == .Err(Said { words: "GitHub says there is no such repository, or your Git login cannot see it", again: false, detail: "404" })
+}
+
+test "only open pull requests are found: a closed or merged one is never the one there" {
+    let closed = ONE_PULL.replace("\"state\":\"open\"", "\"state\":\"closed\"").replace("\"number\":1347", "\"number\":12").replace("pull/1347", "pull/12")
+    let merged = ONE_PULL.replace("\"state\":\"open\"", "\"state\":\"closed\"").replace("\"merged_at\":null", "\"merged_at\":\"2026-12-01T10:00:00Z\"").replace("\"number\":1347", "\"number\":9").replace("pull/1347", "pull/9")
+    let list = "[$closed,$merged,$ONE_PULL]"
+    let got = read_open_pulls(200, [], std.bytes.of_str(list))
+    assert got == .Ok([Pull { number: 1347, url: "https://github.com/octo-org/app/pull/1347", state: "open", head_sha: "6dcb09b5b57875f334f61aebed695e2e4193db5e" }])
+    assert read_open_pulls(200, [], std.bytes.of_str("[]")) == .Ok([])
+    assert read_open_pulls(200, [], std.bytes.of_str("{}")) is .Err(_)
+    // A merged one reads merged, by its own answer.
+    let one: Result<Pull, Said> = read_pull(200, [], std.bytes.of_str(merged))
+    assert one is .Ok(p) && p.state == "merged" && p.number == 9
+    let single_merged = ONE_PULL.replace("\"state\":\"open\"", "\"state\":\"closed\",\"merged\":true")
+    assert read_pull(200, [], std.bytes.of_str(single_merged)) is .Ok(p2) && p2.state == "merged"
+    // A pull request with no web URL of https, or no number, is not one.
+    assert read_pull(200, [], std.bytes.of_str(ONE_PULL.replace("https://github.com", "javascript:x"))) is .Err(_)
+}
+
+test "making one: made, one open already, nothing to pull, no such base, and the rest" {
+    assert read_made(201, [], std.bytes.of_str(ONE_PULL), "main") is .Made(p) && p.number == 1347
+    let exists = r#"{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"A pull request already exists for octo-org:mend/fix."}],"documentation_url":"https://docs.github.com/rest/pulls/pulls#create-a-pull-request","status":"422"}"#
+    assert read_made(422, [], std.bytes.of_str(exists), "main") == .Exists
+    let none = r#"{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"No commits between main and mend/fix"}]}"#
+    assert read_made(422, [], std.bytes.of_str(none), "main") is .Refused(s) && s.words.contains("nothing to ask to pull") && !s.again
+    let base = r#"{"message":"Validation Failed","errors":[{"resource":"PullRequest","field":"base","code":"invalid"}]}"#
+    assert read_made(422, [], std.bytes.of_str(base), "trunk") is .Refused(s2) && s2.words.contains("no branch trunk")
+    assert read_made(422, [], std.bytes.of_str("not json"), "main") is .Refused(s3) && !s3.words.contains("not json")
+    assert read_made(500, [], std.bytes.of_str(""), "main") is .Refused(s4) && s4.again
+}
+
+test "a refusal says why in words of its own, never the answer's body" {
+    let body = std.bytes.of_str(r#"{"message":"secret-looking words ghp_x from the forge"}"#)
+    assert gh_refusal(401, [], body).words.contains("connect it again")
+    assert gh_refusal(403, [("X-GitHub-SSO", "required; url=https://github.com/orgs/octo-org/sso?authorization_request=1")], body).words.contains("single sign-on")
+    assert gh_refusal(403, [("x-ratelimit-remaining", "0")], body).again
+    assert gh_refusal(403, [], std.bytes.of_str(r#"{"message":"You have exceeded a secondary rate limit."}"#)).again
+    assert gh_refusal(429, [("Retry-After", "60")], body).again
+    assert gh_refusal(403, [], body).words.contains("may not make pull requests")
+    assert gh_refusal(502, [], body).again
+    for status in [401u16, 403, 404, 422, 500] { assert !gh_refusal(status, [], body).words.contains("ghp_x") }
+}
+
+test "a pull request's title and body come from the landing commit's message alone" {
+    assert title_and_body("Fix the login loop\n\nThe token was read twice.\nMend-Session: 2fa4796a\n") == ("Fix the login loop", "The token was read twice.\nMend-Session: 2fa4796a")
+    assert title_and_body("One line") == ("One line", "")
+    assert title_and_body("") == ("Work landed by Mend", "")
+    let long = std.text.join(Vec.filled(300, "x"), "")
+    assert title_and_body(long).0.len() == TITLE_MAX
+}

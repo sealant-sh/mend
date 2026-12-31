@@ -50,7 +50,10 @@ pub enum Cmd {
     /// `mend checkpoints <session> [--json]`.
     Checkpoints { session: str, json: bool }
     /// `mend land <session> [--as NAME] [--json] [--no-wait]`.
-    Land { session: str, name: str, json: bool, wait: bool = true }
+    Land { session: str, name: str, json: bool, wait: bool = true, pr: bool = false, base: str = "", title: str = "", body: str = "" }
+    /// `mend pr <session> [--base B] [--title T] [--body TEXT] [--list]`: a pull request on GitHub
+    /// for the session's last landing, or its pull requests.
+    Pr { session: str, base: str = "", title: str = "", body: str = "", list: bool = false, json: bool, wait: bool = true }
     /// `mend server start`. Empty fields were not given, so what the install remembers is used.
     /// `boot`: as a service of the user's own, that starts again after a reboot.
     ServerStart { runtime: str, image: str, port: u16, replay_agents: bool = false, boot: bool = false }
@@ -135,7 +138,7 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
-        if flag == "--save" || flag == "--no-wait" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" {
+        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" {
             if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
             w.switches.push(flag)
             continue
@@ -478,9 +481,18 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             .Checkpoints { session: one(w, topic, "a session")?, json: w.json }
         },
         "land" => {
-            let w = words(args, 1, topic, ["--as", "--json", "--no-wait"])?
+            let w = words(args, 1, topic, ["--as", "--json", "--no-wait", "--pr", "--base", "--title", "--body"])?
             if w.help { return .Help { topic } }
-            .Land { session: one(w, topic, "a session")?, name: w.values.lookup("--as") ?? "", json: w.json, wait: !w.switches.contains("--no-wait") }
+            let pr = w.switches.contains("--pr")
+            if !pr && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--base, --title and --body go with --pr.", topic) }
+            .Land { session: one(w, topic, "a session")?, name: w.values.lookup("--as") ?? "", json: w.json, wait: !w.switches.contains("--no-wait"), pr, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body") ?? "" }
+        },
+        "pr" => {
+            let w = words(args, 1, topic, ["--base", "--title", "--body", "--list", "--json", "--no-wait"])?
+            if w.help { return .Help { topic } }
+            let list = w.switches.contains("--list")
+            if list && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--list asks for nothing: it takes no --base, --title or --body.", topic) }
+            .Pr { session: one(w, topic, "a session")?, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body") ?? "", list, json: w.json, wait: !w.switches.contains("--no-wait") }
         },
         _ => fail usage("there is no command called $topic.", ""),
     }
@@ -520,7 +532,8 @@ pub const MAIN_HELP: str = """
       mend project store <project> [--json]
       mend diff <session> [--turn <n>]
       mend checkpoints <session> [--json]
-      mend land <session> [--as <name>] [--json] [--no-wait]
+      mend land <session> [--as <name>] [--json] [--no-wait] [--pr [--base <branch>]]
+      mend pr <session> [--base <branch>] [--title <title>] [--body <text>] [--list]
       mend server start [--boot] | stop | status | logs
       mend node pair <server url> | install | uninstall | rotate-token
       mend nodes [approve <code> | rename | drain | undrain | limit | remove | forget]
@@ -835,8 +848,24 @@ pub fn help_for(topic: str) -> Option<str> {
             filter the server does not run are named.
 
             """,
+        "pr" => """
+            Usage: mend pr <session> [--base <branch>] [--title <title>] [--body <text>]
+                           [--json] [--no-wait]
+                   mend pr <session> --list [--json]
+
+            Asks GitHub for a pull request from the session's last landing (its branch
+            mend/<name>) into --base, or the repository's default branch. It is made with
+            your own Git login, as the landing was pushed. Its title is the landing commit's
+            subject and its body the rest of that message, unless you give --title or --body:
+            nothing of the session's own words goes there, and the command says what it sent.
+            An open pull request for the branch is the one there: asking again finds it, and
+            one closed or merged is never taken for it. With --list, the session's pull
+            requests, each read again from GitHub when it is open, at most once a minute.
+            GitHub only for now: GitLab's merge requests come later.
+        """,
         "land" => """
             Usage: mend land <session> [--as <name>] [--json] [--no-wait]
+                             [--pr [--base <branch>] [--title <title>] [--body <text>]]
 
             Lands the session's change as the branch mend/<name> of the project's repository:
             what the agent committed, and what it left uncommitted committed as you. The

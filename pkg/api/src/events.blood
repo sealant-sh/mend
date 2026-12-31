@@ -185,6 +185,20 @@ pub struct LandingEnded {
     pub reason: str = ""
 }
 
+/// `pull_request.changed`: pull request `pull_request` of the session moved to `state` (`open`,
+/// `merged`, `closed`, `refused` or `failed`); `number` and `url` are GitHub's once it is made;
+/// `reason` is written for the person.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct PullRequestChanged {
+    pub pull_request: str
+    pub state: str
+    pub head: str
+    pub base: str = ""
+    pub number: u64 = 0
+    pub url: str = ""
+    pub reason: str = ""
+}
+
 /// `workspace.placed`: a workspace of the session was made on node `node`, incarnation `inc`.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct WorkspacePlaced {
@@ -220,6 +234,7 @@ pub enum Event {
     Checkpoint(CheckpointMade)
     LandingBegan(LandingStarted)
     LandingOver(LandingEnded)
+    PullChanged(PullRequestChanged)
     Placed(WorkspacePlaced)
 }
 
@@ -258,11 +273,12 @@ pub enum EventKind {
     Checkpoint
     LandingBegan
     LandingOver
+    PullChanged
     Placed
 }
 
 pub fn EventKind.all() -> Vec<EventKind> {
-    [.Queued, .Running, .Text, .Stopping, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .Placed]
+    [.Queued, .Running, .Text, .Stopping, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed]
 }
 
 /// The kind as the record names it.
@@ -292,6 +308,7 @@ pub fn EventKind.name(k: EventKind) -> str {
         .Checkpoint => "checkpoint.made",
         .LandingBegan => "landing.started",
         .LandingOver => "landing.ended",
+        .PullChanged => "pull_request.changed",
         .Placed => "workspace.placed",
     }
 }
@@ -323,6 +340,7 @@ pub fn EventKind.schema(k: EventKind) -> std.json.Value {
         .Checkpoint => std.JsonSchema.json_schema<CheckpointMade>(),
         .LandingBegan => std.JsonSchema.json_schema<LandingStarted>(),
         .LandingOver => std.JsonSchema.json_schema<LandingEnded>(),
+        .PullChanged => std.JsonSchema.json_schema<PullRequestChanged>(),
         .Placed => std.JsonSchema.json_schema<WorkspacePlaced>(),
     }
 }
@@ -354,6 +372,7 @@ pub fn EventKind.type_name(k: EventKind) -> str {
         .Checkpoint => "CheckpointMade",
         .LandingBegan => "LandingStarted",
         .LandingOver => "LandingEnded",
+        .PullChanged => "PullRequestChanged",
         .Placed => "WorkspacePlaced",
     }
 }
@@ -386,6 +405,7 @@ pub fn EventKind.read(k: EventKind, data: str) -> EventRead {
         .Checkpoint => match try std.json.decode<CheckpointMade>(data) { .Ok(v) => .Known(.Checkpoint(v)), .Err(e) => broken(kind, e) },
         .LandingBegan => match try std.json.decode<LandingStarted>(data) { .Ok(v) => .Known(.LandingBegan(v)), .Err(e) => broken(kind, e) },
         .LandingOver => match try std.json.decode<LandingEnded>(data) { .Ok(v) => .Known(.LandingOver(v)), .Err(e) => broken(kind, e) },
+        .PullChanged => match try std.json.decode<PullRequestChanged>(data) { .Ok(v) => .Known(.PullChanged(v)), .Err(e) => broken(kind, e) },
         .Placed => match try std.json.decode<WorkspacePlaced>(data) { .Ok(v) => .Known(.Placed(v)), .Err(e) => broken(kind, e) },
     }
 }

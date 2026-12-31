@@ -13,6 +13,7 @@ pub struct OpMade {
     pub session: str = ""
     pub landing: str = ""
     pub request: str = ""
+    pub pull: str = ""
 }
 
 /// The operation id on `req`, for `route` acting on `subject`, with the request's fingerprint:

@@ -1,0 +1,255 @@
+namespace forge
+
+// GitHub's pull requests, pure: the requests the server makes with the Git login of the person
+// asking, and what each answer says (docs/blood-git-logins.md, PR 5). The server sends them
+// through `objstore`'s client under its address guard and gives the answers back here. Answers
+// follow GitHub's REST API (version 2022-11-28): `GET /repos/{owner}/{repo}`,
+// `GET /repos/{owner}/{repo}/pulls`, `POST /repos/{owner}/{repo}/pulls` and
+// `GET /repos/{owner}/{repo}/pulls/{number}`. No answer's body is ever shown to a person: each
+// has words of its own.
+
+/// A repository on GitHub, as its API names it.
+@derive(Eq, Show)
+pub struct GhRepo {
+    pub owner: str
+    pub name: str
+}
+
+/// `url`'s owner and repository, for GitHub's API: `/owner/name` or `/owner/name.git`, nothing
+/// deeper.
+pub fn gh_repo(url: RepoUrl) -> Option<GhRepo> {
+    let p = if url.path.ends_with(".git") { url.path[0..url.path.len() - 4].clone() } else { url.path.clone() }
+    let parts = p.split("/")
+    if parts.len() != 3 || !parts[0].is_empty() || parts[1].is_empty() || parts[2].is_empty() { return .None }
+    .Some(GhRepo { owner: parts[1].clone(), name: parts[2].clone() })
+}
+
+/// `s` percent-encoded for a URL's query or path segment: what is not unreserved.
+pub fn url_part(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let hex = "0123456789ABCDEF"
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        let keep = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~'
+        if keep { out.push_byte(b) } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((b >> 4).to_u64()))
+            out.push_byte(hex.byte((b & 15).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn gh_headers(token: str) -> Vec<(str, str)> {
+    [("Authorization", "Bearer $token"), ("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28"), ("User-Agent", "mend")]
+}
+
+/// A request with a body: the pull request to make. It has no `Show`: its headers hold the token.
+pub struct BodyAsk {
+    pub ask: Ask
+    pub body: str
+}
+
+priv fn repo_base(p: Place, r: GhRepo) -> str { "${p.api}/repos/${url_part(r.owner)}/${url_part(r.name)}" }
+
+/// The repository: its default branch, and which ways of merging it allows.
+pub fn repo_ask(p: Place, r: GhRepo, token: str) -> Ask {
+    Ask { method: "GET", url: repo_base(p, r), headers: gh_headers(token) }
+}
+
+/// The open pull requests from `branch` of the repository itself into `base`.
+pub fn open_pulls_ask(p: Place, r: GhRepo, branch: str, base: str, token: str) -> Ask {
+    Ask { method: "GET", url: "${repo_base(p, r)}/pulls?state=open&head=${url_part("${r.owner}:$branch")}&base=${url_part(base)}&per_page=30", headers: gh_headers(token) }
+}
+
+/// One pull request by its number: whether it is open, closed or merged.
+pub fn pull_ask(p: Place, r: GhRepo, number: u64, token: str) -> Ask {
+    Ask { method: "GET", url: "${repo_base(p, r)}/pulls/$number", headers: gh_headers(token) }
+}
+
+@derive(std.Json)
+priv struct NewPull {
+    title: str
+    head: str
+    base: str
+    body: str
+    maintainer_can_modify: bool = false
+}
+
+/// The request that makes a pull request from `branch` into `base`.
+pub fn make_pull_ask(p: Place, r: GhRepo, branch: str, base: str, title: str, body: str, token: str) -> BodyAsk {
+    let headers = gh_headers(token)
+    headers.push(("Content-Type", "application/json"))
+    BodyAsk { ask: Ask { method: "POST", url: "${repo_base(p, r)}/pulls", headers }, body: std.json.encode(NewPull { title: title.clone(), head: branch.clone(), base: base.clone(), body: body.clone() }) }
+}
+
+/// A pull request as GitHub says it. `state` is `open`, `closed` or `merged`.
+@derive(Eq, Show)
+pub struct Pull {
+    pub number: u64
+    pub url: str
+    pub state: str
+    pub head_sha: str
+}
+
+/// What a repository allows.
+@derive(Eq, Show)
+pub struct RepoFacts2 {
+    pub default_branch: str
+    pub merge_commit: bool
+    pub squash: bool
+    pub rebase: bool
+}
+
+/// Why the forge did not do what was asked, in a person's words, and whether trying again later
+/// may do it (`again`): a rate limit, the forge out of reach, an answer that is not one.
+@derive(Eq, Show)
+pub struct Said {
+    pub words: str
+    pub again: bool
+    /// What it was, for the server's log alone.
+    pub detail: str = ""
+}
+
+@derive(std.Json)
+priv struct GhRef { sha: str = "" }
+
+@derive(std.Json)
+priv struct GhPullJson {
+    number: u64 = 0
+    html_url: str = ""
+    state: str = ""
+    merged: Option<bool> = .None
+    merged_at: Option<str> = .None
+    head: GhRef = GhRef {}
+}
+
+@derive(std.Json)
+priv struct GhRepoJson {
+    default_branch: str = ""
+    allow_merge_commit: bool = true
+    allow_squash_merge: bool = true
+    allow_rebase_merge: bool = true
+}
+
+@derive(std.Json)
+priv struct GhErrorItem {
+    message: str = ""
+    field: str = ""
+    code: str = ""
+}
+
+@derive(std.Json)
+priv struct GhError {
+    message: str = ""
+    errors: Vec<GhErrorItem> = []
+}
+
+priv fn hdr(headers: Vec<(str, str)>, name: str) -> str {
+    for (k, v) in headers { if egress.ascii_lower(k) == name { return v.trim() } }
+    ""
+}
+
+/// The words of an answer that is not what was asked for, as GitHub's documentation says each.
+pub fn gh_refusal(status: u16, headers: Vec<(str, str)>, body: [u8]) -> Said {
+    let text = egress.ascii_lower(std.text.from_utf8_lossy(body[0..std.num.min(body.len(), 4_096)]))
+    if status == 401 { return Said { words: "GitHub refused your Git login: connect it again (mend connect github)", again: false, detail: "401" } }
+    let limited = hdr(headers, "x-ratelimit-remaining") == "0" || !hdr(headers, "retry-after").is_empty() || text.contains("rate limit")
+    if (status == 403 || status == 429) && limited { return Said { words: "GitHub is limiting your requests: the server tries again in a while", again: true, detail: "rate limited ($status)" } }
+    if status == 403 && !hdr(headers, "x-github-sso").is_empty() { return Said { words: "the repository's organization asks for single sign-on: authorize your token for it on GitHub, then ask again", again: false, detail: "403 sso" } }
+    if status == 403 { return Said { words: "your Git login may not make pull requests in this repository: connect a token with pull request access", again: false, detail: "403" } }
+    if status == 404 { return Said { words: "GitHub says there is no such repository, or your Git login cannot see it", again: false, detail: "404" } }
+    if status >= 500 || status == 0 { return Said { words: "GitHub did not answer in time: the server tries again in a while", again: true, detail: "answered $status" } }
+    Said { words: "GitHub refused it", again: false, detail: "answered $status" }
+}
+
+priv fn pull_of(j: GhPullJson) -> Option<Pull> {
+    if j.number == 0 || !j.html_url.starts_with("https://") { return .None }
+    let merged = (j.merged ?? false) || j.merged_at.is_some()
+    let state = if merged { "merged" } else if j.state == "open" || j.state == "closed" { j.state.clone() } else { return .None }
+    .Some(Pull { number: j.number, url: j.html_url.clone(), state, head_sha: j.head.sha.clone() })
+}
+
+/// The repository's answer.
+pub fn read_repo(status: u16, headers: Vec<(str, str)>, body: [u8]) -> Result<RepoFacts2, Said> {
+    if status != 200 { return .Err(gh_refusal(status, headers, body)) }
+    if body.len() > ANSWER_MAX { return .Err(Said { words: "GitHub's answer was too long", again: true, detail: "past ANSWER_MAX" }) }
+    let text = std.text.from_utf8_lossy(body)
+    let v: Option<GhRepoJson> = try std.json.decode<GhRepoJson>(text)
+    let .Some(j) = v else { return .Err(Said { words: "GitHub's answer could not be read", again: true, detail: "not a repository" }) }
+    if j.default_branch.is_empty() { return .Err(Said { words: "GitHub's answer could not be read", again: true, detail: "no default_branch" }) }
+    .Ok(RepoFacts2 { default_branch: j.default_branch.clone(), merge_commit: j.allow_merge_commit, squash: j.allow_squash_merge, rebase: j.allow_rebase_merge })
+}
+
+/// The open pull requests' answer: the open ones it names, and nothing that is not one.
+pub fn read_open_pulls(status: u16, headers: Vec<(str, str)>, body: [u8]) -> Result<Vec<Pull>, Said> {
+    if status != 200 { return .Err(gh_refusal(status, headers, body)) }
+    if body.len() > ANSWER_MAX { return .Err(Said { words: "GitHub's answer was too long", again: true, detail: "past ANSWER_MAX" }) }
+    let text = std.text.from_utf8_lossy(body)
+    let v: Option<Vec<GhPullJson>> = try std.json.decode<Vec<GhPullJson>>(text)
+    let .Some(js) = v else { return .Err(Said { words: "GitHub's answer could not be read", again: true, detail: "not a list of pull requests" }) }
+    let out: Vec<Pull> = []
+    for j in js { if pull_of(j) is .Some(p) && p.state == "open" { out.push(p) } }
+    .Ok(out)
+}
+
+/// One pull request's answer.
+pub fn read_pull(status: u16, headers: Vec<(str, str)>, body: [u8]) -> Result<Pull, Said> {
+    if status != 200 { return .Err(gh_refusal(status, headers, body)) }
+    if body.len() > ANSWER_MAX { return .Err(Said { words: "GitHub's answer was too long", again: true, detail: "past ANSWER_MAX" }) }
+    let text = std.text.from_utf8_lossy(body)
+    let v: Option<GhPullJson> = try std.json.decode<GhPullJson>(text)
+    let .Some(j) = v else { return .Err(Said { words: "GitHub's answer could not be read", again: true, detail: "not a pull request" }) }
+    match pull_of(j) {
+        .Some(p) => .Ok(p),
+        .None => .Err(Said { words: "GitHub's answer could not be read", again: true, detail: "a pull request with no number, URL or state" }),
+    }
+}
+
+/// What making a pull request came to.
+@derive(Eq, Show)
+pub enum Made {
+    Made(Pull)
+    /// GitHub says one is open for that branch already: find it again.
+    Exists
+    Refused(Said)
+}
+
+/// The answer to `make_pull_ask`. A 422 is told apart by what GitHub's errors say: one already
+/// open, nothing to pull, a base that does not exist.
+pub fn read_made(status: u16, headers: Vec<(str, str)>, body: [u8], base: str) -> Made {
+    if status == 201 {
+        return match read_pull(200, headers, body) { .Ok(p) => .Made(p), .Err(s) => .Refused(s) }
+    }
+    if status != 422 { return .Refused(gh_refusal(status, headers, body)) }
+    let text = std.text.from_utf8_lossy(body[0..std.num.min(body.len(), ANSWER_MAX)])
+    let v: Option<GhError> = try std.json.decode<GhError>(text)
+    let e = v ?? GhError {}
+    let said: Vec<str> = [egress.ascii_lower(e.message)]
+    let base_bad = false
+    for x in e.errors {
+        said.push(egress.ascii_lower(x.message))
+        if x.field == "base" && x.code == "invalid" { base_bad = true }
+    }
+    let all = std.text.join(said, "\n")
+    if all.contains("a pull request already exists") { return .Exists }
+    if all.contains("no commits between") { return .Refused(Said { words: "the branch has no commits that $base does not have: there is nothing to ask to pull", again: false, detail: "422 no commits" }) }
+    if base_bad || (all.contains("base") && all.contains("invalid")) { return .Refused(Said { words: "there is no branch $base on GitHub to pull into: name another with --base", again: false, detail: "422 base" }) }
+    .Refused(Said { words: "GitHub refused the pull request as it was asked", again: false, detail: "422" })
+}
+
+/// The longest title and body a pull request is given.
+pub const TITLE_MAX: u64 = 256
+pub const BODY_MAX: u64 = 60_000
+
+/// A pull request's title and body from the landing commit's message: its subject, and the rest.
+/// Never the session's title, its prompts or the server's address: the repository may be public,
+/// and the message is on it already.
+pub fn title_and_body(message: str) -> (str, str) {
+    let m = message.trim()
+    let nl = (try m.find("\n")).ok()
+    let (subject, rest) = match nl { .Some(i) => (m[0..i].trim(), m[i + 1..m.len()].trim()), .None => (m.clone(), "") }
+    let title = if subject.len() > TITLE_MAX { subject[0..subject.floor_char_boundary(TITLE_MAX)].clone() } else { subject.clone() }
+    let body = if rest.len() > BODY_MAX { rest[0..rest.floor_char_boundary(BODY_MAX)].clone() } else { rest.clone() }
+    (if title.is_empty() { "Work landed by Mend" } else { title }, body)
+}

@@ -1,0 +1,62 @@
+namespace store
+
+priv fn p_ask_pull(person: str, id: str, landing: str, head: str, base: str) -> PullAsked needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_signed(person, access.Action.Land, id)? else { return .Gone }
+    ask_pull(g, landing, "https://github.com/octo-org/app.git", head, base, "Fix it", "Because.")?
+}
+
+@tag("db")
+test "a pull request is asked once for a branch while one is asked or open, steps once, and is read again only when someone looked" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("pull requests") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                // No landing pushed yet: nothing to ask for.
+                assert pushed_landing(sid, "")? is .None
+                let .Started(l) = p_start_landing(sid, ada, "mend/x", false, 1_700_000_000, 0)? else { fail sql.Error.Decode }
+                assert p_ask_pull(ada, sid, l.id, "mend/x", "")? is .Gone
+                assert landing_step(l.id, "marking", "pushing", "", 0, 0, "c".repeat(40), true)?
+                assert landing_step(l.id, "pushing", "pushed", "", 0, 0, "c".repeat(40), true)?
+                assert pushed_landing(sid, "")? == .Some(PushedLanding { id: l.id.clone(), branch: "mend/x", commit_id: "c".repeat(40) })
+                // Someone else may not ask, for the session is not theirs to land.
+                assert p_ask_pull(create_person("Bob", key_of(2), "")?.id, sid, l.id, "mend/x", "")? is .Gone
+                let .Asked(p) = p_ask_pull(ada, sid, l.id, "mend/x", "")? else { fail sql.Error.Decode }
+                assert p.state == "asked" && p.by_id == ada && p.base == ""
+                // Asked again while it is asked or open: the one there.
+                assert p_ask_pull(ada, sid, l.id, "mend/x", "")? == .There(p.clone())
+                assert due_pulls(60)?.len() == 1
+                // Made: open, once, with its event.
+                assert pull_step(p.id, "asked", "open", 7, "https://github.com/octo-org/app/pull/7", "main", "", "open")?
+                assert !pull_step(p.id, "asked", "open", 7, "https://github.com/octo-org/app/pull/7", "main", "", "open")?
+                assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'pull_request.changed'".scalar<i64>()? == 1
+                // Open and read just now: not due, even when someone looks, until the bound passes.
+                assert due_pulls(60)?.is_empty()
+                let _ = pulls_of(sid)?
+                assert due_pulls(60)?.is_empty()
+                let _ = sql"UPDATE pull_requests SET read_at = now() - interval '2 minutes' WHERE id = ${p.id}::uuid".exec()?
+                let _ = pulls_of(sid)?
+                assert due_pulls(60)?.len() == 1
+                pull_read(p.id, "")?
+                assert due_pulls(60)?.is_empty()
+                // Closed on GitHub: a new ask makes a new one, for a closed one is not the one there.
+                assert pull_step(p.id, "open", "closed", 7, "https://github.com/octo-org/app/pull/7", "main", "", "closed")?
+                let .Asked(p2) = p_ask_pull(ada, sid, l.id, "mend/x", "main")? else { fail sql.Error.Decode }
+                assert p2.id != p.id
+                // One that must wait (a rate limit) is not tried again at once.
+                pull_waits(p2.id, "GitHub is limiting your requests")?
+                assert due_pulls(60)?.is_empty()
+                let _ = sql"UPDATE pull_requests SET updated_at = now() - interval '1 minute' WHERE id = ${p2.id}::uuid".exec()?
+                assert due_pulls(60)?.len() == 1
+                assert pulls_of(sid)?.len() == 2
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

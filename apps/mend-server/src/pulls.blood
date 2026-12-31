@@ -1,0 +1,206 @@
+namespace mend.server
+
+// Pull requests on GitHub from a session's landings (docs/blood-git-logins.md, PR 5). Asked by
+// the person landing, made on the pushers with their Git login through the server's address
+// guard, and read again from GitHub when someone looks, at most once a minute. An open pull
+// request for the branch is found before one is made, so a retry, or a server started again,
+// never makes a second; a closed or merged one is never the one there.
+
+/// How often an open pull request is read again from GitHub, at most, when someone looks.
+pub const PULL_READ_SECS: i64 = 60
+
+/// What a person reads of pull request `p`.
+pub fn pull_words(p: store.PullRow) -> str {
+    let into = if p.base.is_empty() { "the default branch" } else { p.base.clone() }
+    match p.state {
+        "asked" => "asking GitHub for a pull request from ${p.head} into $into",
+        "open" => "open · #${p.number} · ${p.head} into $into",
+        "merged" => "merged · #${p.number} · ${p.head} into $into",
+        "closed" => "closed without merging · #${p.number}",
+        "refused" => "not made · ${p.why}",
+        _ => "failed · ${p.why} · ask again to try again",
+    }
+}
+
+pub fn pull_view(p: store.PullRow) -> api.PullRequest {
+    api.PullRequest {
+        id: p.id.clone(), landing: p.landing_id.clone(), repository: p.repository.clone(), head: p.head.clone(), base: p.base.clone(),
+        title: p.title.clone(), body: p.body.clone(), state: p.state.clone(), words: pull_words(p), why: p.why.clone(),
+        number: if p.number > 0 { p.number.to_u64() } else { 0 }, url: p.url.clone(), asked_at: p.asked_at.clone(), read_at: p.read_at.clone(),
+    }
+}
+
+/// The landing commit's message, as the server's repository of the session holds it: "" when it
+/// cannot be read.
+priv fn commit_message(r: Repos, c: store.ChangeOf, commit: str) -> str needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let .Some(cp) = store.newest_checkpoint(c.id, true)? else { return "" }
+    let dir = repo_of_checkpoint(r, c.project_id, cp)
+    let m = gitrepo.run(r.git, dir, ["show", "-s", "--format=%B", "--end-of-options", commit.clone()], "", 262_144, [])
+    if !m.ok() { return "" }
+    std.text.from_utf8_lossy(m.out.view_of())
+}
+
+/// `POST /sessions/{id}/pull-requests` and `GET /sessions/{id}/pull-requests`.
+pub fn answer_pulls(route: api.Route, req: http.Request, g: access.Grant, c: store.ChangeOf, r: Repos) -> http.Outcome needs { sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    if route == api.Route.PullRequests {
+        let out: Vec<api.PullRequest> = []
+        for p in store.pulls_of(c.id)? { out.push(pull_view(p)) }
+        // Someone looked: an open one is read again from GitHub, on a pusher.
+        Hub.kick()
+        return json_reply(200, api.PullRequestList { pull_requests: out })
+    }
+    let draft = match move read_body<api.PullRequestDraft>(req) {
+        .Ok(d) => d,
+        .Err(refusal) => return refusal,
+    }
+    let op = match move op_of(req, route, c.id) { .Ok(o) => o, .Err(r) => return r }
+    match move op_step(g, op.clone())? {
+        .Act => (),
+        .Refuse(r) => return r,
+        .Again(m) => return match store.pull_of(c.id, m.pull)? { .Some(p) => json_reply(202, pull_view(p)), .None => not_found() },
+    }
+    if !gitrepo.is_url(c.repo) { return error_reply(409, "not_github", "a pull request needs a project whose repository is on GitHub") }
+    let d = push_decision(g.person(), c.id, c.repo)?
+    if d.plan != .Push { return error_reply(409, d.code, d.words) }
+    let .Some(u) = d.url else { return error_reply(409, "not_github", "a pull request needs a project whose repository is on GitHub") }
+    let .Some(login) = d.login else { return error_reply(409, "git_login", d.words) }
+    if login.forge != "github" { return error_reply(409, "not_github", "Mend makes pull requests on GitHub only for now; GitLab's merge requests come later") }
+    if forge.gh_repo(u) is .None { return error_reply(409, "not_github", "the project's repository is not one GitHub names by owner and name") }
+    let .Some(landed) = store.pushed_landing(c.id, draft.landing)? else {
+        return error_reply(409, "no_landing", if draft.landing.is_empty() { "the session has no landing that pushed: land it first (mend land)" } else { "the session has no landing ${draft.landing} that pushed" })
+    }
+    let base = draft.base.trim()
+    if !base.is_empty() && !gitdata.ref_name_ok(std.bytes.of_str("refs/heads/$base").view_of(), false) { return error_reply(400, "invalid", "'$base' is not a branch name") }
+    // From the landing commit's message, which its push made public already: never the session's
+    // words, and nothing of this server.
+    let (t0, b0) = forge.title_and_body(commit_message(r, c, landed.commit_id)?)
+    let title = if draft.title.trim().is_empty() { t0 } else { forge.title_and_body(draft.title).0 }
+    let body = if draft.body.trim().is_empty() { b0 } else if draft.body.len() > forge.BODY_MAX { draft.body[0..draft.body.floor_char_boundary(forge.BODY_MAX)].clone() } else { draft.body.clone() }
+    match store.ask_pull(g, landed.id, u.text(), landed.branch, base, title, body, op)? {
+        .Asked(p) => {
+            Hub.changed(c.id)
+            Hub.kick()
+            json_reply(202, pull_view(p))
+        },
+        .There(p) => json_reply(202, pull_view(p)),
+        .Gone => not_found(),
+    }
+}
+
+/// Asks GitHub `ask` with `body`, through the server's address guard: the status, headers and
+/// body, or the words when it could not be asked.
+priv fn gh_send(k: LoginKey, ask: forge.Ask, body: str) -> Result<(u16, Vec<(str, str)>, Vec<u8>), forge.Said> needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let Ok(u) = try objstore.parse_url(ask.url) else { return .Err(forge.Said { words: "GitHub's API is not a URL the server reaches", again: false, detail: "bad url" }) }
+    u.dial = forge_dial(k.forges)
+    let got = try objstore.fetch(ask.method, u, ask.headers, std.bytes.of_str(body).view_of(), forge.ANSWER_MAX, FORGE_MS)
+    match move got {
+        .Ok(r) => .Ok((r.status, r.headers.clone(), r.body.clone())),
+        .Err(e) => .Err(forge.Said { words: "the server could not reach GitHub: it tries again in a while", again: true, detail: std.text.show(e) }),
+    }
+}
+
+/// One step of pull request `p` on a pusher: made when asked, read again when open. Returns
+/// whether it did anything with it.
+pub fn push_pull(logins: Option<LoginKey>, p: store.PullRow) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+    let sp = std.Log.span_at(.Info, "server.pulls", .None, "pull_request", [.Str(telemetry.SESSION_ID, p.session_id)])
+    defer sp.end()
+    let .Some(k) = logins else { return false }
+    // Whoever asked must still be allowed to land the session, and their login makes and reads it.
+    if p.by_id.is_empty() || !may_still_land(p.by_id, p.session_id)? {
+        if p.state == "asked" { return end_pull(p, "failed", "the person who asked for it can no longer land this session")? }
+        store.pull_read(p.id, "the person who asked for it can no longer land this session, so it is not read again")?
+        return true
+    }
+    let d = push_decision(p.by_id, p.session_id, p.repository)?
+    let usable = d.plan == .Push && d.url.is_some() && d.login.is_some()
+    if !usable {
+        if p.state == "asked" { return end_pull(p, "refused", d.words)? }
+        store.pull_read(p.id, "its Git login is gone, so it is not read again: ${d.words}")?
+        return true
+    }
+    let .Some(u) = d.url else { return false }
+    let .Some(row) = d.login else { return false }
+    let .Some(r) = forge.gh_repo(u) else { return end_pull(p, "refused", "the project's repository is not one GitHub names by owner and name")? }
+    let place = (try forge.place(.GitHub, row.host)).ok() ?? return end_pull(p, "refused", "the Git login's host is not GitHub's")?
+    let opened = try open_git_login(k, row)
+    let token = match move opened {
+        .Ok(t) => t,
+        .Err(e) => {
+            std.Log.log(.Warn, "server.pulls", "a Git login cannot be opened, so the pull request waits: ${e.why}", [.Str(telemetry.SESSION_ID, p.session_id), .Str(telemetry.ERROR_KIND, "login.unopened"), .Str(telemetry.ERROR_PLACE, "server.pulls.push_pull")])
+            return end_pull(p, "failed", "your Git login could not be opened on this server: connect it again")?
+        },
+    }
+    let tk = token.expose().to_owned()
+    if p.state == "open" {
+        let got = gh_send(k, forge.pull_ask(place, r, p.number.to_u64(), tk), "")
+        let read: Result<forge.Pull, forge.Said> = match got { .Ok((s, h, b)) => forge.read_pull(s, h, b.view_of()), .Err(s) => .Err(s) }
+        match read {
+            .Ok(now) => {
+                if now.state == "open" { store.pull_read(p.id, "")? }
+                else if store.pull_step(p.id, "open", now.state, p.number, p.url, p.base, "", if now.state == "merged" { "merged on GitHub" } else { "closed on GitHub without merging" })? { Hub.changed(p.session_id) }
+            },
+            .Err(s) => {
+                std.Log.log(.Warn, "server.pulls", "pull request ${p.id} could not be read: ${s.detail}", [.Str(telemetry.SESSION_ID, p.session_id), .Str(telemetry.ERROR_KIND, "forge.unread"), .Str(telemetry.ERROR_PLACE, "server.pulls.push_pull")])
+                store.pull_read(p.id, s.words)?
+            },
+        }
+        return true
+    }
+    // Asked: the base, then an open one for the branch, then one made.
+    let base = if !p.base.is_empty() { p.base.clone() } else {
+        let got = gh_send(k, forge.repo_ask(place, r, tk), "")
+        match got { .Ok((s, h, b)) => match forge.read_repo(s, h, b.view_of()) { .Ok(f) => f.default_branch.clone(), .Err(said) => return said_on(p, said)? }, .Err(said) => return said_on(p, said)? }
+    }
+    let found = find_open(k, place, r, p.head, base, tk)
+    match found {
+        .Ok(.Some(pull)) => return opened_as(p, pull, base)?,
+        .Ok(.None) => {},
+        .Err(said) => return said_on(p, said)?,
+    }
+    let make = forge.make_pull_ask(place, r, p.head, base, p.title, p.body, tk)
+    let got = gh_send(k, make.ask, make.body)
+    let made: forge.Made = match got { .Ok((s, h, b)) => forge.read_made(s, h, b.view_of(), base), .Err(said) => forge.Made.Refused(said) }
+    match made {
+        .Made(pull) => opened_as(p, pull, base)?,
+        // Made by another try meanwhile: it is the one there.
+        .Exists => match find_open(k, place, r, p.head, base, tk) {
+            .Ok(.Some(pull)) => opened_as(p, pull, base)?,
+            .Ok(.None) => said_on(p, forge.Said { words: "GitHub says a pull request is open for the branch, and does not list it: it is asked again in a while", again: true, detail: "exists but not found" })?,
+            .Err(said) => said_on(p, said)?,
+        },
+        .Refused(said) => said_on(p, said)?,
+    }
+}
+
+priv fn find_open(k: LoginKey, place: forge.Place, r: forge.GhRepo, head: str, base: str, tk: str) -> Result<Option<forge.Pull>, forge.Said> needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let got = gh_send(k, forge.open_pulls_ask(place, r, head, base, tk), "")
+    let listed: Result<Vec<forge.Pull>, forge.Said> = match got { .Ok((s, h, b)) => forge.read_open_pulls(s, h, b.view_of()), .Err(s) => .Err(s) }
+    match listed {
+        .Ok(ps) => .Ok(if ps.is_empty() { .None } else { .Some(ps[0].clone()) }),
+        .Err(s) => .Err(s),
+    }
+}
+
+priv fn opened_as(p: store.PullRow, pull: forge.Pull, base: str) -> bool needs { sql.Db, Hub } fails { sql.Error } {
+    if store.pull_step(p.id, "asked", "open", pull.number.to_i64(), pull.url, base, "", "open on GitHub as #${pull.number}")? { Hub.changed(p.session_id) }
+    true
+}
+
+/// Ends pull request `p` in `to`, saying `why`.
+priv fn end_pull(p: store.PullRow, to: str, why: str) -> bool needs { sql.Db, Hub } fails { sql.Error } {
+    if store.pull_step(p.id, p.state, to, p.number, p.url, p.base, why, why)? { Hub.changed(p.session_id) }
+    true
+}
+
+/// What GitHub said of asked pull request `p`: tried again later when it may come to something,
+/// refused in its words when not.
+priv fn said_on(p: store.PullRow, s: forge.Said) -> bool needs { std.Log, sql.Db, Hub } fails { sql.Error } {
+    std.Log.log(.Warn, "server.pulls", "pull request ${p.id}: ${s.detail}", [.Str(telemetry.SESSION_ID, p.session_id), .Str(telemetry.ERROR_KIND, if s.again { "forge.again" } else { "forge.refused" }), .Str(telemetry.ERROR_PLACE, "server.pulls.push_pull")])
+    // Tried again in 30 seconds, saying why meanwhile: never at every look of the pushers.
+    if s.again {
+        store.pull_waits(p.id, s.words)?
+        return true
+    }
+    if store.pull_step(p.id, "asked", "refused", 0, "", p.base, s.words, s.words)? { Hub.changed(p.session_id) }
+    true
+}

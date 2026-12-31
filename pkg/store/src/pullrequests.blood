@@ -1,0 +1,134 @@
+namespace store
+
+// Pull requests on GitHub from a session's landings (`pull_requests`, migration 17). A row is
+// asked by the person landing (`Land`), made by a pusher with their Git login, and read again
+// from GitHub when someone looks, at most once a minute. Each step moves the row only from the
+// state it was read in, with its event in the same transaction.
+
+@derive(sql.Row, Eq, Show)
+pub struct PullRow {
+    pub id: str
+    pub session_id: str
+    pub landing_id: str
+    pub repository: str
+    pub head: str
+    pub base: str
+    pub title: str
+    pub body: str
+    pub by_id: str
+    pub number: i64
+    pub url: str
+    pub state: str
+    pub why: str
+    pub asked_at: str
+    pub read_at: str
+}
+
+priv fn pull_select() -> str {
+    let asked = iso("p.asked_at")
+    let read = iso("p.read_at")
+    "SELECT p.id::text AS id, p.session_id::text AS session_id, coalesce(p.landing_id::text, '') AS landing_id, p.repository, p.head, p.base, p.title, p.body, coalesce(p.by_id::text, '') AS by_id, p.number, p.url, p.state, p.why, $asked AS asked_at, coalesce($read, '') AS read_at FROM pull_requests p"
+}
+
+/// What asking for a pull request came to.
+@derive(Eq, Show)
+pub enum PullAsked {
+    Asked(PullRow)
+    /// One asked or open is there for that branch into that base already.
+    There(PullRow)
+    /// `g` no longer stands, or the landing is not the session's.
+    Gone
+}
+
+/// Asks for a pull request of session `g.subject()`'s landing `landing` (pushed to `head`), into
+/// `base` ("" for the repository's default branch), titled `title` with `body`.
+pub fn ask_pull(g: access.Grant, landing: str, repository: str, head: str, base: str, title: str, body: str, op: Option<Op> = .None) -> PullAsked needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.Land { return .Gone }
+    let sid = g.subject()
+    if !is_uuid_text(landing) { return .Gone }
+    let by = g.person()
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")? else { return .Gone }
+        if !hold(tx, g)? { return .Gone }
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM landings WHERE id = $landing::uuid AND session_id = $sid::uuid AND state = 'pushed'")? else { return .Gone }
+        let ps = pull_select()
+        if tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.session_id = $sid::uuid AND p.head = $head AND (p.base = $base OR $base = '') AND p.state IN ('asked', 'open') ORDER BY p.asked_at DESC LIMIT 1")? is .Some(there) { return .There(there) }
+        if !claim_op(tx, by, op, sid)? { return .Gone }
+        let .Some(id) = tx.scalar_opt<str>(sql"INSERT INTO pull_requests (session_id, landing_id, repository, head, base, title, body, by_id) VALUES ($sid::uuid, $landing::uuid, $repository, $head, $base, $title, $body, $by::uuid) ON CONFLICT DO NOTHING RETURNING id::text")? else {
+            let .Some(there) = tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.session_id = $sid::uuid AND p.head = $head AND p.base = $base AND p.state IN ('asked', 'open') LIMIT 1")? else { return .Gone }
+            return .There(there)
+        }
+        keep_op(tx, by, op, sid, sql"jsonb_build_object('pull', $id::text)")?
+        let .Some(row) = tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.id = $id::uuid")? else { return .Gone }
+        .Asked(row)
+    })?
+}
+
+/// Session `id`'s pull requests, newest first; its open ones are looked at now.
+pub fn pulls_of(id: str) -> Vec<PullRow> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return [] }
+    let _ = sql"UPDATE pull_requests SET looked_at = now() WHERE session_id = $id::uuid AND state = 'open'".exec()?
+    let ps = pull_select()
+    sql"${sql.frag(ps)} WHERE p.session_id = $id::uuid ORDER BY p.asked_at DESC LIMIT 100".query_as<PullRow>()?
+}
+
+/// What a pusher has to do: pull requests asked and not made, and open ones someone looked at
+/// since GitHub was last read for them, read more than `every_secs` ago; oldest first.
+pub fn due_pulls(every_secs: i64) -> Vec<PullRow> needs { sql.Db } fails { sql.Error } {
+    let ps = pull_select()
+    sql"${sql.frag(ps)} WHERE (p.state = 'asked' AND (p.why = '' OR p.updated_at < now() - interval '30 seconds')) OR (p.state = 'open' AND p.looked_at IS NOT NULL AND (p.read_at IS NULL OR (p.looked_at > p.read_at AND p.read_at < now() - make_interval(secs => $every_secs::bigint)))) ORDER BY p.updated_at LIMIT 64".query_as<PullRow>()?
+}
+
+/// Moves pull request `id` from `from` to `to`, with GitHub's `number` and `url`, the `base` it is
+/// into, and `why`: once, with `pull_request.changed` and `reason` for a person in the same
+/// transaction. Returns whether it moved.
+pub fn pull_step(id: str, from: str, to: str, number: i64, url: str, base: str, why: str, reason: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let w = if why.len() > 1_900 { why[0..why.floor_char_boundary(1_900)].clone() } else { why.clone() }
+    sql.tx({ mut tx =>
+        let .Some(sid) = tx.scalar_opt<str>(sql"SELECT session_id::text FROM pull_requests WHERE id = $id::uuid")? else { return false }
+        let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
+        let .Some(head) = tx.scalar_opt<str>(sql"UPDATE pull_requests SET state = $to, number = $number, url = $url, base = $base, why = $w, read_at = now(), updated_at = now() WHERE id = $id::uuid AND state = $from RETURNING head")? else { return false }
+        if to != from {
+            let n = number
+            let _ = append_event(tx, sid, "", "pull_request.changed", sql"jsonb_build_object('pull_request', $id::text, 'state', $to::text, 'head', $head::text, 'base', $base::text, 'number', $n::bigint, 'url', $url::text, 'reason', $reason::text)")?
+        }
+        true
+    })?
+}
+
+/// Pull request `pull` of session `id`.
+pub fn pull_of(id: str, pull: str) -> Option<PullRow> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) || !is_uuid_text(pull) { return .None }
+    let ps = pull_select()
+    sql"${sql.frag(ps)} WHERE p.id = $pull::uuid AND p.session_id = $id::uuid".query_opt<PullRow>()?
+}
+
+/// Asked pull request `id` could not be made now (a rate limit, GitHub out of reach): it waits,
+/// saying `why`, and is tried again in 30 seconds.
+pub fn pull_waits(id: str, why: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE pull_requests SET why = $why, updated_at = now() WHERE id = $id::uuid AND state = 'asked'".exec()?
+}
+
+/// GitHub was read for open pull request `id` and said nothing new, or could not be asked
+/// (`why`): its state stays, and when it was read is kept.
+pub fn pull_read(id: str, why: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE pull_requests SET read_at = now(), why = $why, updated_at = now() WHERE id = $id::uuid AND state = 'open'".exec()?
+}
+
+/// The commit a landing pushed, its branch and the repository it went to, when it pushed.
+@derive(sql.Row, Eq, Show)
+pub struct PushedLanding {
+    pub id: str
+    pub branch: str
+    pub commit_id: str
+}
+
+/// Landing `landing` of session `id`, or its last that pushed when `landing` is "".
+pub fn pushed_landing(id: str, landing: str) -> Option<PushedLanding> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return .None }
+    if landing.is_empty() {
+        return sql"SELECT id::text AS id, branch, commit_id FROM landings WHERE session_id = $id::uuid AND state = 'pushed' ORDER BY done_at DESC, seq DESC LIMIT 1".query_opt<PushedLanding>()?
+    }
+    if !is_uuid_text(landing) { return .None }
+    sql"SELECT id::text AS id, branch, commit_id FROM landings WHERE id = $landing::uuid AND session_id = $id::uuid AND state = 'pushed'".query_opt<PushedLanding>()?
+}
