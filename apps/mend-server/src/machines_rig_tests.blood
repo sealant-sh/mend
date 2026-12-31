@@ -399,14 +399,14 @@ priv fn end_machine(l: Lab, m: Machine) needs { std.sys.Clock, linux.Sys, std.sy
     if m.netns {
         // The namespace's process and slirp4netns, by the pids `netns-run.sh` wrote of them in the
         // machine's directory, each checked to be what it says before it is killed: the
-        // namespace's `sh`, run with this machine's directory, and slirp4netns, run for that
-        // namespace's process.
+        // namespace's process, run with this machine's directory (its `sh`, which then `exec`s the
+        // machine's node, so by now the node itself), and slirp4netns, run for that process.
         let ns = testkill.pid_in(std.path.join(m.dir, "ns.pid"))
         if ns > 0 {
             let slirp = testkill.pid_in(std.path.join(m.dir, "slirp.pid"))
             let args = testkill.args_of(slirp)
             if slirp > 0 && (args.any { a => a == "$ns" }) { let _ = testkill.kill(slirp, testkill.its_now(slirp, ["slirp4netns"]), 9) }
-            let _ = testkill.kill(ns, testkill.Its { programs: ["sh"], dir: m.dir.clone() }, 9)
+            let _ = testkill.kill(ns, testkill.Its { programs: ["sh", l.r.kit.node.clone()], dir: m.dir.clone() }, 9)
         }
     }
     let owner = (std.sys.Fs.read_text(std.path.join(m.state, "node-id")) ?? "").trim()

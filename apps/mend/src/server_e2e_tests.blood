@@ -432,8 +432,9 @@ test "mend server start killed at random moments, then started again: one health
                 pause(at)
                 let _ = try std.sys.Process.kill(c.child.pid().to_u64(), 9)
                 // Each keeper is this install's own: `mend server keep` of its state, checked again
-                // as it is signalled.
-                if keeper_too { let _ = testkill.kill_each(keepers_of(s.state), testkill.Its { programs: [kit.cli.clone()], dir: s.state.clone() }, 9) }
+                // as it is signalled. By the program's name: a keeper is started as the CLI's own
+                // resolved path (`self_path`), which need not be how the test names it.
+                if keeper_too { let _ = testkill.kill_each(keepers_of(s.state), testkill.Its { programs: [std.path.file_name(kit.cli) ?? "mend"], dir: s.state.clone() }, 9) }
                 let killed = finish_cli(move c, 60_000)?
                 let password = (std.sys.Fs.read_text(secret_path(s.state, "postgres-password")) ?? "").trim()
                 let again = start_site(s)?
