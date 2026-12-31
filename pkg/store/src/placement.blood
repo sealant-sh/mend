@@ -250,19 +250,38 @@ pub fn stale_of(id: str) -> Vec<StaleRow> needs { sql.Db } fails { sql.Error } {
 /// The branch an export of a stale workspace goes to: under `mend/export/`, never the session's.
 pub fn export_branch(session: str, ask: i64) -> str { "mend/export/${session[0..8].clone()}-$ask" }
 
+/// What asking for an export came to.
+@derive(Eq, Show)
+pub enum ExportAsked {
+    Asked { ask: i64, branch: str }
+    /// Its owner discarded the workspace: there is nothing left of it to export.
+    Discarded
+    /// No such stale workspace, or `g` no longer stands.
+    NotFound
+}
+
 /// A person asks to export the stale workspace `workspace` of session `id` as a branch. Returns
-/// the ask's number and its branch, or `None` when there is no such stale workspace, or `g`
-/// (`Export`) no longer stands.
+/// the ask's number and its branch, or `None` when there is no such stale workspace, it is
+/// discarded, or `g` (`Export`) no longer stands.
 pub fn ask_export(g: access.Grant, id: str, workspace: str, to_url: bool = false) -> Option<(i64, str)> needs { sql.Db } fails { sql.Error } {
-    if g.action() != access.Action.Export || g.subject() != id { return .None }
+    match export_asked(g, id, workspace, to_url)? { .Asked { ask, branch } => .Some((ask, branch)), _ => .None }
+}
+
+/// `ask_export`, saying why when it is not asked. Decided under the session's lock, the one a
+/// discard takes too, so an export and a discard of one workspace never pass each other.
+pub fn export_asked(g: access.Grant, id: str, workspace: str, to_url: bool = false) -> ExportAsked needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.Export || g.subject() != id { return ExportAsked.NotFound }
     sql.tx({ mut tx =>
-        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return .None }
-        if !hold(tx, g)? { return .None }
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return ExportAsked.NotFound }
+        if !hold(tx, g)? { return ExportAsked.NotFound }
+        // Its owner discarded it: nothing is asked of a workspace that is going.
+        let .Some(node) = tx.scalar_opt<str>(sql"SELECT node_id FROM stale_workspaces WHERE session_id = $id::uuid AND workspace = $workspace")? else { return ExportAsked.NotFound }
+        if tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM workspaces WHERE session_id = $id::uuid AND node_id = $node AND name = $workspace AND discarded)")? { return ExportAsked.Discarded }
         let by = g.person()
-        let .Some(ask) = tx.scalar_opt<i64>(sql"UPDATE stale_workspaces SET export_ask = (SELECT coalesce(max(export_ask), 0) + 1 FROM stale_workspaces WHERE session_id = $id::uuid), export_state = 'asked', export_why = '', export_by = $by::uuid, export_url = $to_url, export_bytes = 0, export_sha256 = '', export_asked_at = now(), export_part_at = NULL WHERE session_id = $id::uuid AND workspace = $workspace RETURNING export_ask")? else { return .None }
+        let .Some(ask) = tx.scalar_opt<i64>(sql"UPDATE stale_workspaces SET export_ask = (SELECT coalesce(max(export_ask), 0) + 1 FROM stale_workspaces WHERE session_id = $id::uuid), export_state = 'asked', export_why = '', export_by = $by::uuid, export_url = $to_url, export_bytes = 0, export_sha256 = '', export_asked_at = now(), export_part_at = NULL WHERE session_id = $id::uuid AND workspace = $workspace RETURNING export_ask")? else { return ExportAsked.NotFound }
         let branch = export_branch(id, ask)
         let _ = tx.exec(sql"UPDATE stale_workspaces SET export_branch = $branch WHERE session_id = $id::uuid AND workspace = $workspace")?
-        .Some((ask, branch))
+        ExportAsked.Asked { ask, branch }
     })?
 }
 

@@ -224,6 +224,16 @@ A project whose repository is a path on the node's machine is exported by the no
 reached by URL is pushed by the server with the Git login of the person who asked, the node
 sending it the bundle (Phase 4.2b, `docs/blood-git-logins.md`, "3b").
 
+An export and a discard of one workspace never pass each other: both are decided under the
+session's lock. While an export is `asked` or `uploaded` (its bundle with the server, not yet
+pushed), a discard is refused (`export_pending`, "an export of this work is on its way: discard it
+once that's done"): the person asked to keep the work, and a discard never loses it on its way. An
+export asked of a workspace already discarded is refused (`discarded`). Once it is `exported`, what
+a discard loses names the branch that has the work and its commit, and the code a discard is
+confirmed with changes, so a discard shown before the export ended is shown again. An export that
+failed or was refused holds nothing: the discard says what it loses as before
+(`removal_tests.blood`, "a discard waits for an export of its work on its way").
+
 ## Scenarios from today's code
 
 From Mend's `capture-store`, `engine-drain-lifecycle`, `capture-channel`, `capture-verify`,

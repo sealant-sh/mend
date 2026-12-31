@@ -269,6 +269,87 @@ test "a discard says what this workspace loses, not what the session's other one
     }
 }
 
+/// Workspace `name` of session `sid` on `node` made stale, as a node's word would make it.
+priv fn made_stale(sid: str, node: str, name: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved) VALUES ($sid::uuid, $node, $name, 1, 2)".exec()?
+}
+
+@tag("db")
+test "a discard waits for an export of its work on its way, and once it is exported says which branch has the work" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("removal discard export") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = held_session("n1")?
+                let ws = workspace_name(sid)
+                made_stale(sid, "n1", ws)?
+                // Shown what it loses before the export was asked, then the export asked.
+                let before = p_discard_preview(ada, sid, "", "n1")? ?? fail sql.Error.NotFound
+                let .Some(ExportAsked.Asked { ask, branch }) = p_export_said(ada, sid, ws)? else { fail sql.Error.NotFound }
+                // On its way: the person did the safe thing, and a discard never loses it now.
+                assert p_discard(ada, sid, before.id, before.code)? == Discarded.Exporting { branch: branch.clone() }
+                let during = p_discard_preview(ada, sid, "", "n1")? ?? fail sql.Error.NotFound
+                assert p_discard(ada, sid, during.id, during.code)? == Discarded.Exporting { branch: branch.clone() }
+                // Its bundle is with the server and not yet pushed: still on its way.
+                assert report_uploaded(sid, "n1", ws, ask, "c0ffee0123456789c0ffee0123456789c0ffee01", 10, "")?
+                assert p_discard(ada, sid, during.id, during.code)? == Discarded.Exporting { branch: branch.clone() }
+                assert !row_of(sid, "n1")?.discarded
+                // Pushed: what it loses now names the branch the work is on, and a discard
+                // confirmed on what was shown before is shown again.
+                let up = uploaded_exports()?
+                assert up.len() == 1
+                assert settle_export(up[0], "exported", "c0ffee0123456789c0ffee0123456789c0ffee01", "")?
+                let after = p_discard_preview(ada, sid, "", "n1")? ?? fail sql.Error.NotFound
+                assert after.code != during.code
+                assert after.lost.contains(branch) && after.lost.contains("c0ffee0") && !after.lost.contains("every change in it")
+                assert p_discard(ada, sid, during.id, during.code)? == Discarded.Changed
+                assert p_discard(ada, sid, after.id, after.code)? is .Done { .. }
+                assert row_of(sid, "n1")?.discard_lost == after.lost
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "an export that ended without the work holds no discard, and a discarded workspace has nothing to export" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("removal export after discard") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = held_session("n1")?
+                let ws = workspace_name(sid)
+                made_stale(sid, "n1", ws)?
+                assert p_export_said(ada, sid, ws)? is .Some(.Asked { .. })
+                // The node never sent it: it ended, and the discard says what it loses as before.
+                let _ = sql"UPDATE stale_workspaces SET export_asked_at = now() - interval '2 hours' WHERE session_id = $sid::uuid".exec()?
+                assert expire_exports(60, "too late")?.len() == 1
+                let p = p_discard_preview(ada, sid, "", "n1")? ?? fail sql.Error.NotFound
+                assert p.lost.contains("every change in it")
+                assert p_discard(ada, sid, p.id, p.code)? is .Done { .. }
+                // Discarded first: an export asked after it is refused, never asked of a workspace
+                // that is going.
+                assert p_export_said(ada, sid, ws)? == .Some(ExportAsked.Discarded)
+                assert open_exports()?.is_empty()
+                assert p_export_said(ada, sid, "s-none")? == .Some(ExportAsked.NotFound)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
 @tag("db")
 test "a node forgotten by the server's owner: what it held reads gone, its token opens nothing, and its sessions may move" {
     provide { std.sys.Host } {
