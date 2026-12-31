@@ -411,8 +411,16 @@ pub struct DiscardPreview {
 
 /// The code a discard is confirmed with: the row and the version the person was shown, so a
 /// discard confirmed on what was shown before the evidence moved is refused.
+/// What a person's words about workspace `w` depend on: whether its work is saved, whether an ask
+/// of it is open, its removal and its discard. Not its version, which every status moves, a
+/// status that says what the last one said too.
+pub fn ws_state(w: WsRow) -> str {
+    "${w.id}:${w.saved}:${w.row().asked()}:${w.removal}:${w.discarded}"
+}
+
+/// The code a discard of `w` is confirmed with: it changes when what discarding it loses does.
 pub fn discard_code(w: WsRow) -> str {
-    let sum = std.crypto.sha256(std.bytes.of_str("${w.id}/${w.version}").view_of())
+    let sum = std.crypto.sha256(std.bytes.of_str(ws_state(w)).view_of())
     let head: Vec<u8> = []
     for i in 0u64..3 { head.push(sum[i]) }
     std.text.to_hex(head)

@@ -17,6 +17,7 @@ mend.server.a session's wait follows its reason through every machine leaving an
 mend.server.a session's wait is one record for each change of reason and one event for each change of words, however often the engine looks
 mend.server.a stream of large events, cut by bytes into batches, gets each one once, in order, and one larger than a batch whole
 mend.server.a stream that reconnects while events commit gets each one once, in order
+mend.server.a wait whose write fails is said at the next look, not taken for said
 mend.server.another person's key gets 404 on every session route, the same as a missing session
 mend.server.health answers at once while API requests wait on a locked table
 mend.server.mend-server forget-node says what is lost, changes nothing without --yes, and with it the node's token opens nothing
@@ -27,6 +28,7 @@ store.GetSession reads the session, its turns and its requests in one snapshot: 
 store.a capture registered a day after its upload keeps its manifest, whenever the deletes of that upload come
 store.a database migrated past what this program knows is refused, and an older one is migrated
 store.a delete the store refuses is tried again later, and the trash says why
+store.a delete's code holds through the record's own events and a status that says what the last one did, and changes with a prompt or a settled turn
 store.a discard is the owner's alone, on what was shown, audited, its asks fenced, and nothing asked after
 store.a discard says what this workspace loses, not what the session's other one saved since
 store.a doom that comes between a register's check and its commit sends the register back to its plan, and the pack comes back as its next generation

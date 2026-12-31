@@ -566,14 +566,16 @@ pub struct DeletePreview {
 }
 
 @derive(sql.Row, Eq, Show)
-priv struct DeleteFacts { turns: i64, last_seq: i64, open: bool, landing: bool, captures: i64 }
+priv struct DeleteFacts { turns: i64, settled: i64, open: bool, landing: bool, captures: i64 }
 
-/// The code a delete is confirmed with: it changes when the session's record, turns or workspaces
-/// do. A save that lands does not change it: all of them go, one more is nothing more lost, and a
+/// The code a delete is confirmed with: it changes when what the owner was told it loses does,
+/// the turns, how many of them settled, and each workspace's state. Nothing else moves it: not a
+/// save that lands, a checkpoint, a wait said or a landing ended on the session's record (all of
+/// them go, and one more is nothing more lost), nor a status that says what the last one said. A
 /// workspace that is written to saves every few seconds, so its owner could never confirm.
 priv fn delete_code(id: str, f: DeleteFacts, ws: [WsRow]) -> str {
-    let text = "$id/${f.last_seq}/${f.turns}"
-    for w in ws { text.push("/${w.id}:${w.version}:${w.removal}") }
+    let text = "$id/${f.turns}/${f.settled}"
+    for w in ws { text.push("/${ws_state(w)}") }
     let sum = std.crypto.sha256(std.bytes.of_str(text).view_of())
     let head: Vec<u8> = []
     for i in 0u64..3 { head.push(sum[i]) }
@@ -600,7 +602,7 @@ priv fn delete_words(f: DeleteFacts, size: SessionSize, ws: [WsRow]) -> str need
 }
 
 priv fn delete_facts(tx: sql.Tx, id: str) -> Option<DeleteFacts> needs { sql.Db } fails { sql.Error } {
-    tx.query_opt<DeleteFacts>(sql"SELECT (SELECT count(*) FROM turns t WHERE t.session_id = s.id)::bigint AS turns, s.last_seq, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase IN ('sending', 'running')) AS open, EXISTS (SELECT 1 FROM landings l WHERE l.session_id = s.id AND l.state IN ('marking', 'deriving', 'committing', 'pushing')) AS landing, coalesce((SELECT count(*) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id), 0)::bigint AS captures FROM sessions s WHERE s.id = $id::uuid")?
+    tx.query_opt<DeleteFacts>(sql"SELECT (SELECT count(*) FROM turns t WHERE t.session_id = s.id)::bigint AS turns, (SELECT count(*) FROM turns t WHERE t.session_id = s.id AND t.phase = 'settled')::bigint AS settled, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase IN ('sending', 'running')) AS open, EXISTS (SELECT 1 FROM landings l WHERE l.session_id = s.id AND l.state IN ('marking', 'deriving', 'committing', 'pushing')) AS landing, coalesce((SELECT count(*) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id), 0)::bigint AS captures FROM sessions s WHERE s.id = $id::uuid")?
 }
 
 /// Why a session cannot be deleted now.

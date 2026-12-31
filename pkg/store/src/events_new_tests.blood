@@ -258,3 +258,53 @@ test "a node's word on a mark that comes while another connection ends the landi
         checked?
     }
 }
+
+@tag("db")
+test "a delete's code holds through the record's own events and a status that says what the last one did, and changes with a prompt or a settled turn" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("delete code") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, w) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                let .Opened { inc, .. } = open_ask(sid, "n1", "turn", "t1")? else { fail sql.Error.NotFound }
+                let shown = p_delete_preview(ada, sid)? ?? fail sql.Error.NotFound
+                // Each of the record's new events, as its writer writes it, after the owner read
+                // what the delete loses.
+                let _ = sql.tx({ mut tx => add_checkpoint(tx, w, 2)? })?
+                checkpoint_made(w, 2, Made { algo: "sha1", commit: "0123456789abcdef0123456789abcdef01234567", tree: "t", head: "h", branch: "refs/heads/x", foreign_count: 0, foreign_paths: "", notes: "" })?
+                assert mark_waiting_why(sid, "the prompt waits for your Codex login")?
+                let .Started(l) = p_start_landing(sid, ada, "mend/x", true, 0, 0)? else { fail sql.Error.NotFound }
+                assert landing_step(l.id, "marking", "failed", "took too long", 0, 0, "", false)?
+                let ask = p_ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                let _ = report_save(sid, ask, "not_saved", "the store refused it", [])?
+                // A status of the workspace that says what the last one said: its version moves.
+                let before = sql"SELECT version FROM workspaces WHERE session_id = $sid::uuid".scalar<i64>()?
+                let _ = record_status(StatusIn { session: sid.clone(), node: "n1", inc: inc.to_i64(), saved: false, taken: 0, seq: 1 })?
+                assert sql"SELECT version FROM workspaces WHERE session_id = $sid::uuid".scalar<i64>()? > before
+                let moved = sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind IN ('checkpoint.made', 'session.waiting', 'landing.ended', 'save.settled')".scalar<i64>()?
+                assert moved == 4
+                assert p_delete_session(ada, sid, shown.code)? == Deleted.Done
+                // A prompt after the preview changes what is lost: shown again.
+                let (_, s2, _) = second_session()?
+                let bob = sql"SELECT owner_id::text FROM sessions WHERE id = $s2::uuid".scalar<str>()?
+                let shown2 = p_delete_preview(bob, s2)? ?? fail sql.Error.NotFound
+                let t = p_queue_prompt(bob, s2, "one")? ?? fail sql.Error.NotFound
+                assert p_delete_session(bob, s2, shown2.code)? == Deleted.Changed
+                // So does that turn settling.
+                let shown3 = p_delete_preview(bob, s2)? ?? fail sql.Error.NotFound
+                assert p_request_stop(bob, s2)? == .Some(StopResult.Settled { turn_id: t.id.clone() })
+                assert p_delete_session(bob, s2, shown3.code)? == Deleted.Changed
+                let shown4 = p_delete_preview(bob, s2)? ?? fail sql.Error.NotFound
+                assert p_delete_session(bob, s2, shown4.code)? == Deleted.Done
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
