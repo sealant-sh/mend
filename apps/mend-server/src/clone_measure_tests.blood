@@ -1,0 +1,100 @@
+namespace mend.server
+
+// Measured by hand (tag `measure`): a repository on the node's own machine cloned into new
+// workspaces, MEND_MEASURE_N (5) times for each shape, one after another on one node. For each
+// start the node's own records say how large the bundle was, how long it took to come in and how
+// long git took to clone it (`start.clone.bundle`, `start.clone.git`); the test adds the time
+// from the prompt to the first word, and the node's peak memory after the shape.
+//
+// MEND_MEASURE_CLONE_SHAPES, comma-separated:
+//   common  what most people have: 3000 commits of text and some binaries, packed, 83 MiB
+//           (`tooling/clone-shape.py`)
+//   random  MEND_MEASURE_LARGE_MIB (300) MiB of random bytes in files of 10 MiB, loose, one
+//           commit each: the worst case, the one `docs/blood-starts.md` measured first
+// MEND_MEASURE_OUT, when set, keeps the node's log of each shape there.
+
+/// The numbers the node's log says after `before` and before `after`, in order.
+priv fn said_numbers(log: str, before: str, after: str) -> Vec<str> needs { std.sys.Process } {
+    let got = sh_out("grep -o '$before[0-9]*$after' '$log' | sed 's/^$before//; s/$after$$//'")
+    let out: Vec<str> = []
+    for l in got.lines() { if !l.trim().is_empty() { out.push(l.trim()) } }
+    out
+}
+
+/// One shape's repository at `repo`. Returns what it is, in words.
+priv fn cm_repo(repo: str, shape: str) -> str needs { std.sys.Process, std.sys.Env } {
+    if shape == "common" {
+        // The shape's history replaces `main`, and the stand-in agent's files go on top of it.
+        let made = sh_out("set -e; cd '$repo'; was=$$(git rev-parse HEAD); python3 -I '${tooling("clone-shape.py")}' | git fast-import --quiet --force; git repack -adfq; git reset -q --hard main; git checkout -q $$was -- .; git -c user.email=t@example.com -c user.name=t commit -qm 'the stand-in'; git count-objects -v | awk '/size-pack/ { print $$2 }'")
+        return "common: 3000 commits, packed, ${(std.num.parse_u64(made) ?? 0) / 1024} MiB of pack"
+    }
+    let mib = std.num.parse_u64(std.sys.Env.var("MEND_MEASURE_LARGE_MIB") ?? "") ?? 300
+    let made = sh_out("set -e; cd '$repo'; for i in $$(seq 1 ${std.num.max(mib / 10, 1)}); do head -c 10M /dev/urandom > blob-$$i.bin; git add -A; git commit -qm \"blob $$i\"; done; du -sm .git | cut -f1")
+    "random: ${mib} MiB of random bytes, loose, ${made} MiB of .git"
+}
+
+/// One shape: `n` new sessions on a node of a rig of its own. Each start's line goes in `lines`.
+priv fn cm_shape(kit: Kit, shape: str, n: u64, out: str, mut lines: Vec<str>, mut failures: Vec<str>) needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } fails { store.ControlError, std.sys.IoError, std.sys.Nonzero } {
+    let r = new_rig(kit)?
+    let repo = rig_path(r, "repo")
+    std.sys.Fs.make_dir_all(repo)?
+    // The stand-in agent's files first: the shape's history goes on top of them.
+    make_repo(repo, "normal", 4)?
+    lines.push(cm_repo(repo, shape))
+    let port = free_port(r)?
+    let label = "${r.kit.runtime}-$shape"
+    let server_log = rig_path(r, "server.log")
+    let node_log = rig_path(r, "node.log")
+    let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+    check(mut failures, wait_listening(server_log, port, 1, 60_000), "$label: the server listens")
+    let node = try bg_node_with(r, port, node_log, [], ["MEND_NODE_VM_MEMORY_MIB=2048"])
+    let ran = try {
+        for i in 0..n {
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let t0 = now_ns()
+            let turn = prompt(port, r.key, sid, "start", mut failures)?
+            let seen = read_until_settled(port, r.key, sid, turn, 900_000)?
+            let first = (now_ns() - t0) / 1_000_000
+            let (text, outcome) = turn_text(seen.view_of(), turn)
+            check(mut failures, outcome == "completed", "$label start $i: the turn completed: $outcome $text")
+            let sizes = said_numbers(node_log, "the bundle, ", " MiB, came in")
+            let ins = said_numbers(node_log, "came in in ", " ms")
+            let gits = said_numbers(node_log, "git cloned the bundle in ", " ms")
+            lines.push("$label start $i: bundle ${sizes.get_cloned(i) ?? "?"} MiB, in ${ins.get_cloned(i) ?? "?"} ms, cloned in ${gits.get_cloned(i) ?? "?"} ms; prompt to settled $first ms")
+        }
+    }
+    check(mut failures, ran.is_ok() && node.is_ok(), "$label: ran without I/O errors: ${std.text.show(ran)}")
+    if node is .Ok(b) {
+        lines.push("$label: the node's peak memory ${peak_kib(b.pid) / 1024} MiB")
+        kill_bg(b)
+    }
+    kill_bg(srv)
+    if !out.is_empty() { let _ = sh_out("mkdir -p '$out' && cp '$node_log' '$out/$label-node.log'") }
+    end_rig(r)
+}
+
+@tag("measure")
+@tag("clonemeasure")
+@timeout(ms: 5_400_000)
+test "measured: a repository on the node's machine cloned into new workspaces, for each shape" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "measured: a repository on the node's machine cloned into new workspaces, for each shape"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let n = std.num.parse_u64(std.sys.Env.var("MEND_MEASURE_N") ?? "") ?? 5
+        let out = std.sys.Env.var("MEND_MEASURE_OUT") ?? ""
+        let shapes = std.sys.Env.var("MEND_MEASURE_CLONE_SHAPES") ?? "common,random"
+        let failures: Vec<str> = []
+        let lines: Vec<str> = []
+        for s in shapes.split(",") {
+            let shape = s.trim()
+            if shape.is_empty() { continue }
+            let done: Option<()> = try cm_shape(kit, shape, n, out, mut lines, mut failures)
+            if done is .None { failures.push("$shape: the shape broke before its starts were done") }
+        }
+        for l in lines { std.sys.Stdio.eprintln("measured: $l") }
+        assert report(failures)
+    }
+}

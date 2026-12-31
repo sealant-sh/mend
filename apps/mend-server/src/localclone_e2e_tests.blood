@@ -1,0 +1,154 @@
+namespace mend.server
+
+// A repository on the node's own machine, cloned into a new workspace: its bundle streamed in as
+// git makes it (`apps/mend-node/src/code.blood`). It comes in whole, with what came in before
+// (branches, tags, a link, a file in Git LFS as its pointer, a submodule as its link only), the
+// node holding one piece of it at a time; and a bundle git cuts short is never cloned.
+
+/// A repository with what a clone has to carry: a branch, an annotated and a light tag, a link, a
+/// file in Git LFS (its pointer; the machine's git-lfs, if any, is kept out), a submodule, and
+/// `mib` MiB of history in files of 10 MiB of random bytes, loose, as a person's new commits are.
+priv fn make_rich_repo(r: Rig, repo: str, mib: u64) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    make_repo(repo, "normal", 4)?
+    let sub = rig_path(r, "sub")
+    let script = std.text.join([
+        "set -e",
+        "git init -q -b main '$sub' && git -C '$sub' -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m sub",
+        "cd '$repo'",
+        "ln -s a.txt link",
+        "printf '*.lfs filter=lfs diff=lfs merge=lfs -text\\n' > .gitattributes",
+        "printf 'version https://git-lfs.github.com/spec/v1\\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\\nsize 12345\\n' > big.lfs",
+        "git -c protocol.file.allow=always submodule add -q '$sub' sub",
+        "git -c filter.lfs.process= -c filter.lfs.clean= -c filter.lfs.smudge= -c filter.lfs.required=false add -A",
+        "git commit -qm 'link, lfs, submodule'",
+        "git branch feature",
+        "git tag -a v1 -m v1",
+        "git tag light HEAD~1",
+        "n=$$((${mib} / 10)); i=0; while [ $$i -lt $$n ]; do i=$$((i + 1)); head -c 10M /dev/urandom > blob-$$i.bin; git add blob-$$i.bin; git commit -qm \"blob $$i\"; done",
+    ], "\n")
+    let out = sh_run(script)?
+    if out.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the repository: ${out.stderr}" } }
+}
+
+/// What `script` printed in session `sid`'s workspace as the agent, trimmed, or why it did not run.
+priv fn in_ws(r: Rig, sid: str, script: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    match try in_workspace(r, sid, "agent", script) {
+        .Ok(o) => if o.status == (std.sys.Exit.Code { code: 0 }) { o.stdout.trim() } else { "<exit ${std.text.show(o.status)}: ${o.stderr.trim()}>" },
+        .Err(e) => "<${std.text.show(e)}>",
+    }
+}
+
+@tag("db")
+@timeout(ms: 900_000)
+test "a repository on the node's machine comes in whole, with what came in before, the node holding a piece of it at a time" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "a repository on the node's machine comes in whole, with what came in before, the node holding a piece of it at a time"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_rich_repo(r, repo, 300)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], [])
+        let ran = try {
+            let before = match node { .Ok(b) => peak_kib(b.pid), .Err(_) => 0 }
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let turn = prompt(port, r.key, sid, "start", mut failures)?
+            let seen = read_until_settled(port, r.key, sid, turn, 600_000)?
+            let (text, outcome) = turn_text(seen.view_of(), turn)
+            check(mut failures, outcome == "completed", "the first turn completed: $outcome $text")
+            // Every branch and tag, at the same commits.
+            let heads = sh_out("git -C '$repo' for-each-ref --format='%(objectname) %(refname:strip=2)' refs/heads")
+            let tags = sh_out("git -C '$repo' for-each-ref --format='%(objectname) %(refname)' refs/tags")
+            check(mut failures, heads.lines().len() == 2 && tags.lines().len() == 2, "the repository has two branches and two tags: $heads / $tags")
+            let ws_heads = in_ws(r, sid, "git -C /workspace/repo for-each-ref --format='%(objectname) %(refname:strip=3)' refs/remotes/origin | grep -v ' HEAD$$'")
+            let ws_tags = in_ws(r, sid, "git -C /workspace/repo for-each-ref --format='%(objectname) %(refname)' refs/tags")
+            check(mut failures, ws_heads == heads, "the workspace has every branch at its commit: $ws_heads, not $heads")
+            check(mut failures, ws_tags == tags, "the workspace has every tag: $ws_tags, not $tags")
+            check(mut failures, in_ws(r, sid, "git -C /workspace/repo fsck --no-dangling >/dev/null 2>&1 && echo whole") == "whole", "git fsck finds the workspace's repository whole")
+            check(mut failures, in_ws(r, sid, "readlink /workspace/repo/link") == "a.txt", "the link is a link")
+            check(mut failures, in_ws(r, sid, "head -n 1 /workspace/repo/big.lfs") == "version https://git-lfs.github.com/spec/v1", "the file in Git LFS is its pointer, as before")
+            let gitlink = in_ws(r, sid, "git -C /workspace/repo ls-tree HEAD sub | cut -c1-14; ls -A /workspace/repo/sub | wc -l; test -f /workspace/repo/.gitmodules && echo listed")
+            check(mut failures, gitlink == "160000 commit\n0\nlisted", "the submodule is its link and its entry, and nothing of it is cloned, as before: $gitlink")
+            check(mut failures, in_ws(r, sid, "ls /tmp | grep -c '^mend-code-' || true") == "0", "the bundle is gone once it is cloned")
+            check(mut failures, wait_said(node_log, "came in in", 1, 10_000), "the node says the bundle came in, and its size")
+            // The bundle is 300 MiB; the node holds a piece of 512 KiB of it, and what reading git's
+            // output and writing to the guest hold, at a time.
+            let after = match node { .Ok(b) => peak_kib(b.pid), .Err(_) => 0 }
+            std.sys.Stdio.eprintln("show: the node's peak memory: ${before / 1024} MiB before the clone of 300 MiB, ${after / 1024} MiB after")
+            check(mut failures, before > 0 && after > 0, "the node's peak memory was read: $before KiB, $after KiB")
+            check(mut failures, after < before + 64 * 1024, "the node held a piece of the bundle at a time: its peak went from ${before / 1024} MiB to ${after / 1024} MiB over a clone of 300 MiB")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@timeout(ms: 900_000)
+test "a bundle git cuts short is never cloned: the turn fails with git's words, nothing of it is left, and the next turn clones whole" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "a bundle git cuts short is never cloned: the turn fails with git's words, nothing of it is left, and the next turn clones whole"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_rich_repo(r, repo, 40)?
+        // The first file of random bytes, cut to half its length: git reads its header, starts
+        // writing it into the bundle, then cannot read the rest, after the commits and trees and
+        // some of the file have gone in.
+        let object = sh_out("cd '$repo' && o=$$(git rev-parse HEAD:blob-1.bin) && echo \".git/objects/$$(echo $$o | cut -c1-2)/$$(echo $$o | cut -c3-)\"")
+        let kept = rig_path(r, "object.kept")
+        let cut = sh_out("cd '$repo' && cp '$object' '$kept' && chmod u+w '$object' && truncate -s $$(( $$(stat -c%s '$object') / 2 )) '$object' && echo cut")
+        check(mut failures, cut == "cut", "one object of the repository was cut short: $object")
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], [])
+        let ran = try {
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let turn = prompt(port, r.key, sid, "start", mut failures)?
+            let seen = read_until_settled(port, r.key, sid, turn, 300_000)?
+            let (text, outcome) = turn_text(seen.view_of(), turn)
+            let all = std.text.join(seen.map { e => e.data.clone() }, "\n")
+            check(mut failures, outcome != "completed", "the turn did not complete: $outcome")
+            check(mut failures, all.contains("did not come in whole") && all.contains("and was not cloned") && all.contains("unable to read"), "the turn says the bundle was cut short, with git's own words: $outcome $text")
+            // The workspace is left running, with nothing of the bundle and no clone in it.
+            check(mut failures, in_ws(r, sid, "ls /tmp | grep -c '^mend-code-' || true") == "0", "what came in of the bundle is removed")
+            check(mut failures, in_ws(r, sid, "test -e /workspace/repo/.git && echo cloned || echo none") == "none", "nothing was cloned from it")
+            // The object put back, the session's next turn brings the code in again, whole.
+            check(mut failures, sh_out("cp '$kept' '$object' && echo back") == "back", "the object is put back")
+            let again = prompt(port, r.key, sid, "again", mut failures)?
+            let seen2 = read_until_settled(port, r.key, sid, again, 300_000)?
+            let (text2, outcome2) = turn_text(seen2.view_of(), again)
+            check(mut failures, outcome2 == "completed", "the next turn completed: $outcome2 $text2")
+            check(mut failures, in_ws(r, sid, "git -C /workspace/repo fsck --no-dangling >/dev/null 2>&1 && echo whole") == "whole", "its clone is whole")
+            let head = sh_out("git -C '$repo' rev-parse HEAD")
+            check(mut failures, in_ws(r, sid, "git -C /workspace/repo rev-parse HEAD") == head, "its clone is at the repository's commit")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}
