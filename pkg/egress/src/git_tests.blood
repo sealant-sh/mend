@@ -1,0 +1,199 @@
+namespace egress
+
+// The Git binding: which requests get the login, and every way a workspace might try to make the
+// proxy add it to something else, or push.
+
+priv const GIT_AUTH: str = "Basic eC1hY2Nlc3MtdG9rZW46Z2hwX21hZGV1cHRva2VuMDAwMQ=="
+
+priv fn git_doc(mode: str, extra: str, git: str) -> str {
+    std.text.join([
+        r#"{"mode": ""#, mode.clone(), r#"", "revision": 1, "ca": {"cert": "C", "key": "K"}"#, extra.clone(),
+        r#", "git": ["#, git.clone(), "]}",
+    ], "")
+}
+
+priv fn binding(host: str, repos: str) -> str {
+    std.text.join([r#"{"id": "git1", "host": ""#, host.clone(), r#"", "repos": ["#, repos.clone(), r#"], "authorization": ""#, GIT_AUTH, r#""}"#], "")
+}
+
+priv fn git_policy(mode: str, extra: str) -> Policy fails { Invalid } {
+    Policy.from_json(git_doc(mode, extra, binding("GitHub.test", r#""/acme/app.git", "/acme/lib""#)))?
+}
+
+priv fn git_refusal(json: str) -> str {
+    match try Policy.from_json(json) { .Err(e) => e.message.clone(), .Ok(_) => "" }
+}
+
+priv fn verdict(p: Policy, method: str, target: str) -> GitVerdict {
+    p.git_request("github.test", 443, method, target)
+}
+
+priv const ADD: GitVerdict = GitVerdict.Add { index: 0 }
+priv const PUSH: GitVerdict = GitVerdict.Refuse { code: .Push }
+
+test "a fetch of a bound repository gets the login, and nothing else does" {
+    let p = git_policy("standard", "")?
+    assert p.git[0].host == "github.test"
+    assert verdict(p, "GET", "/acme/app.git/info/refs?service=git-upload-pack") == ADD
+    assert verdict(p, "POST", "/acme/app.git/git-upload-pack") == ADD
+    assert verdict(p, "GET", "/acme/lib/info/refs?service=git-upload-pack") == ADD
+    assert verdict(p, "POST", "/acme/lib/git-upload-pack") == ADD
+    // Everything below goes as the workspace sent it: with no login.
+    for (method, target) in [
+        ("GET", "/acme/app.git"), ("GET", "/"), ("GET", "/acme/app.git/info/refs"),
+        ("GET", "/acme/app.git/info/refs?service=git-upload-pack&x=1"), ("GET", "/acme/app.git/info/refs?x=1&service=git-upload-pack"),
+        ("GET", "/acme/app.git/info/refs?service=git-upload-pack#"), ("GET", "/acme/app.git/info/refs?Service=git-upload-pack"),
+        ("POST", "/acme/app.git/info/refs?service=git-upload-pack"), ("GET", "/acme/app.git/git-upload-pack"),
+        ("PUT", "/acme/app.git/git-upload-pack"), ("HEAD", "/acme/app.git/info/refs?service=git-upload-pack"),
+        ("post", "/acme/app.git/git-upload-pack"),
+        // Another repository, a near one, the same one spelled otherwise.
+        ("POST", "/acme/other.git/git-upload-pack"), ("POST", "/acme/app/git-upload-pack"), ("POST", "/acme/app.git.evil/git-upload-pack"),
+        ("POST", "/acme/app.gitx/git-upload-pack"), ("POST", "/ACME/app.git/git-upload-pack"), ("POST", "/acme/App.git/git-upload-pack"),
+        ("POST", "/acme/lib.git/git-upload-pack"), ("POST", "/acme/lib/x/git-upload-pack"), ("POST", "/acme/app.git/x/git-upload-pack"),
+        ("POST", "//acme/app.git/git-upload-pack"), ("POST", "/acme//app.git/git-upload-pack"), ("POST", "/acme/app.git//git-upload-pack"),
+        ("POST", "/acme/app.git/./git-upload-pack"), ("POST", "/acme/x/../app.git/git-upload-pack"), ("POST", "/acme/%61pp.git/git-upload-pack"),
+        ("POST", "/acme/app.git/git-upload-pack/"), ("POST", "/acme/app.git/git-upload-pack?x"), ("POST", "/acme/app.git/git-upload-pack;x"),
+        ("POST", "/acme/app.git%2fgit-upload-pack"), ("POST", "/acme/app.git\\git-upload-pack"), ("POST", "acme/app.git/git-upload-pack"),
+        ("POST", "https://github.test/acme/app.git/git-upload-pack"), ("POST", "*"),
+        // LFS and the rest of a forge's paths under the repository.
+        ("POST", "/acme/app.git/info/lfs/objects/batch"), ("GET", "/acme/app.git/HEAD"), ("GET", "/acme/app.git/objects/info/packs"),
+    ] {
+        std.test.assert_eq("$method $target", verdict(p, method, target), GitVerdict.Pass)
+    }
+    // Another host or port of the same name has no binding.
+    assert p.git_request("api.github.test", 443, "POST", "/acme/app.git/git-upload-pack") == .Pass
+    assert p.git_request("github.test", 8443, "POST", "/acme/app.git/git-upload-pack") == .Pass
+    assert p.git_request("github.test", 80, "POST", "/acme/app.git/git-upload-pack") == .Pass
+}
+
+test "a push is refused in every form, to any repository of the host" {
+    let p = git_policy("standard", "")?
+    for (method, target) in [
+        ("POST", "/acme/app.git/git-receive-pack"), ("GET", "/acme/app.git/info/refs?service=git-receive-pack"),
+        ("POST", "/acme/other.git/git-receive-pack"), ("GET", "/acme/other/info/refs?service=git-receive-pack"),
+        ("POST", "/acme/app.git/GIT-RECEIVE-PACK"), ("GET", "/acme/app.git/info/refs?service=Git-Receive-Pack"),
+        ("POST", "/acme/app.git/git-%72eceive-pack"), ("POST", "/acme/app.git/git-%2572eceive-pack"),
+        ("GET", "/acme/app.git/info/refs?service=git-upload-pack&service=git-receive-pack"),
+        ("GET", "/acme/app.git/info/refs?service=git%2Dreceive%2Dpack"), ("PUT", "/x/receive-pack"),
+    ] {
+        std.test.assert_eq("$method $target", verdict(p, method, target), PUSH)
+    }
+    assert GitRefusal.Push.text() == "git_push_refused"
+    assert GitRefusal.NotAFetch.text() == "not_a_git_fetch"
+}
+
+test "under Restricted access the host is open for fetches alone, unless a rule opens it" {
+    let p = git_policy("restricted", "")?
+    assert p.restricted_allows("github.test", 443)
+    assert !p.restricted_allows("github.test", 80)
+    assert p.restricted_name("github.test")
+    assert !p.restricted_name("api.github.test")
+    assert p.intercepts("github.test", 443)
+    assert verdict(p, "POST", "/acme/app.git/git-upload-pack") == ADD
+    let not_fetch = GitVerdict.Refuse { code: .NotAFetch }
+    assert verdict(p, "GET", "/") == not_fetch
+    assert verdict(p, "POST", "/acme/other.git/git-upload-pack") == not_fetch
+    assert verdict(p, "POST", "/gists") == not_fetch
+    assert verdict(p, "POST", "/acme/app.git/git-receive-pack") == PUSH
+    // A rule for the host lets the rest go as the rule says, with no login.
+    let ruled = git_policy("restricted", r#", "allow": [{"host": "github.test"}]"#)?
+    assert ruled.git_request("github.test", 443, "GET", "/") == .Pass
+    assert ruled.git_request("github.test", 443, "POST", "/acme/app.git/git-receive-pack") == PUSH
+}
+
+test "a binding needs the CA, a host name, one header line and canonical repository paths" {
+    let good = binding("github.test", r#""/acme/app.git""#)
+    assert git_refusal(std.text.join([r#"{"mode": "standard", "revision": 1, "git": ["#, good.clone(), "]}"], "")).contains("CA")
+    assert git_refusal(git_doc("standard", "", good)) == ""
+    for (repos, why) in [
+        (r#""""#, "canonical"), (r#""acme/app.git""#, "canonical"), (r#""/acme/app.git/""#, "canonical"),
+        (r#""/acme/app.git?x=1""#, "canonical"), (r#""/acme/../app.git""#, "canonical"), (r#""/acme/%2e%2e/app""#, "canonical"),
+        (r#""//acme/app""#, "canonical"), (r#""/acme/app;x""#, "canonical"), (r#""/acme/app.git/info/refs""#, "canonical"),
+        (r#""/acme/app.git/git-upload-pack""#, "canonical"), (r#""/acme/git-receive-pack""#, "canonical"), (r#""/a b""#, "canonical"),
+        (r#""/""#, "canonical"),
+    ] {
+        std.test.assert_eq(repos, git_refusal(git_doc("standard", "", binding("github.test", repos))).contains(why), true)
+    }
+    assert git_refusal(git_doc("standard", "", binding("github.test", ""))).contains("1 to 256")
+    let many: Vec<str> = []
+    for i in 0u64..257 { many.push("\"/acme/r$i\"") }
+    assert git_refusal(git_doc("standard", "", binding("github.test", std.text.join(many, ",")))).contains("1 to 256")
+    assert git_refusal(git_doc("standard", "", binding("10.0.0.1", r#""/a""#))).contains("address")
+    assert git_refusal(git_doc("standard", "", binding("*.github.test", r#""/a""#))).contains("wildcard")
+    let crlf = binding("github.test", r#""/a""#).replace(GIT_AUTH, "Basic x\\r\\nX-Injected: 1")
+    assert git_refusal(git_doc("standard", "", crlf)).contains("one header line")
+    let empty = binding("github.test", r#""/a""#).replace(GIT_AUTH, "")
+    assert git_refusal(git_doc("standard", "", empty)).contains("one header line")
+    // Ids are unique across secrets and bindings, and one binding holds a host and port.
+    let secret = r#", "secrets": [{"id": "git1", "placeholder": "mend_sec_abcdefgh", "value": "v", "headers": ["x-key"], "hosts": ["api.test"]}]"#
+    assert git_refusal(git_doc("standard", secret, good)).contains("already a secret's id")
+    let two = std.text.join([good.clone(), ", ", good.replace("git1", "git2")], "")
+    assert git_refusal(git_doc("standard", "", two)).contains("already binds")
+    let again = std.text.join([good.clone(), ", ", good.clone()], "")
+    assert git_refusal(git_doc("standard", "", again)).contains("twice")
+    let other_port = std.text.join([good.clone(), ", ", good.replace("git1", "git2").replace(r#""host""#, r#""port": 8443, "host""#)], "")
+    assert git_refusal(git_doc("standard", "", other_port)) == ""
+}
+
+test "refusals never quote the login" {
+    for bad in [binding("github.test", r#""relative""#), binding("10.0.0.1", r#""/a""#), binding("github.test", r#""/a""#).replace("git1", "")] {
+        let msg = git_refusal(git_doc("standard", "", bad))
+        assert msg.len() > 0
+        assert !msg.contains(GIT_AUTH) && !msg.contains("eC1hY2Nlc3M")
+    }
+}
+
+test "a binding taken away closes what it opened, by revocation or by the next policy" {
+    let p = git_policy("standard", "")?
+    let a = Addresses {}
+    let g = Gate { loaded: true, revision: 1, until: 1_000_000 }
+    let t = Tags.admit(p, "github.test", 443, .None, true)
+    assert t.secrets == ["git1"]
+    assert t.class == .Brokered
+    assert still_allowed(p, a, g, 10, t)
+    // A lapsed lease closes it: the login rides on the lease.
+    assert !still_allowed(p, a, g, 1_000_001, t)
+    // The next policy without the binding.
+    let none = Policy.from_json(r#"{"mode": "standard", "revision": 2, "ca": {"cert": "C", "key": "K"}}"#)?
+    assert !still_allowed(none, a, g, 10, t)
+    // A changed login is another binding: the same id, so the connection stays, and the next
+    // request carries the new value.
+    let rev = Policy.from_json(git_doc("standard", "", binding("github.test", r#""/acme/app.git""#).replace(GIT_AUTH, "Basic bmV3")))?
+    assert still_allowed(rev, a, g, 10, t)
+    let by_id = git_policy("standard", "")?
+    by_id.revoke_secret("git1")
+    assert by_id.git.is_empty()
+    assert !still_allowed(by_id, a, g, 10, t)
+    assert by_id.git_request("github.test", 443, "POST", "/acme/app.git/git-upload-pack") == .Pass
+    let by_host = git_policy("standard", "")?
+    by_host.revoke_host("github.test")
+    assert by_host.git.is_empty() && by_host.denies("github.test")
+    let all = git_policy("restricted", "")?
+    all.revoke_all()
+    assert all.git.is_empty() && all.denies("github.test") && !all.restricted_allows("github.test", 443)
+    // A tombstone in the document wins over its binding.
+    let tomb = Policy.from_json(git_doc("standard", r#", "revoked_secrets": ["git1"]"#, binding("github.test", r#""/a""#)))?
+    assert tomb.git.is_empty()
+}
+
+test "a target read as a push, through escapes" {
+    assert git_push_target("/a/git-receive-pack")
+    assert git_push_target("/a/git-%52ECEIVE-pack")
+    assert !git_push_target("/a/git-upload-pack")
+    assert !git_push_target("/a/receive-%")
+    assert !git_push_target("/a/%")
+    assert !git_push_target("")
+}
+
+test "what a response may not echo back: the header, its base64 and the password in it" {
+    let p = git_policy("standard", "")?
+    let r = p.git[0].redactions()
+    assert r[0] == GIT_AUTH
+    assert r.contains("eC1hY2Nlc3MtdG9rZW46Z2hwX21hZGV1cHRva2VuMDAwMQ==")
+    assert r.contains("ghp_madeuptoken0001")
+    let bearer = Policy.from_json(git_doc("standard", "", binding("github.test", r#""/a""#).replace(GIT_AUTH, "Bearer glpat-madeup0001")))?
+    assert bearer.git[0].redactions() == ["Bearer glpat-madeup0001", "glpat-madeup0001"]
+    // A short or unreadable password is not a redaction: it would rewrite unrelated text.
+    let short = Policy.from_json(git_doc("standard", "", binding("github.test", r#""/a""#).replace(GIT_AUTH, "Basic dTpwdw==")))?
+    assert short.git[0].redactions() == ["Basic dTpwdw==", "dTpwdw=="]
+}

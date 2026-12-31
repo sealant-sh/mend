@@ -2,6 +2,8 @@
 # Written by `gates.py lists --update egress`; read by `gates.py run egress`.
 egress.node.four at once on one workspace start one proxy, and none takes the one still starting for one that is ending
 proxy.200 connections at once, half of them silent, and none holds up another
+proxy.a Git login goes only on fetches of its repository, and a push never leaves the proxy
+proxy.a Git login under Restricted access, behind the address guard, and taken away
 proxy.a WebSocket works through plain HTTP and through a CONNECT tunnel
 proxy.a brokered secret goes only into its header on its host, and its echo comes back out
 proxy.a name whose answer changes between the check and the connect is refused at the connect
