@@ -6,6 +6,9 @@ pub const FEEDER_TICK_MS: u64 = 20
 pub const SWEEP_MS: u64 = 1_000
 /// The most events read for one stream at a time.
 pub const FEED_BATCH: i64 = 256
+/// The most bytes of events read for one stream at a time: one event larger than this still comes,
+/// alone.
+pub const FEED_BYTES: i64 = 1_048_576
 
 /// One SSE frame per event: its sequence number as the id, its kind as the event, its JSON as the
 /// data. A client that reconnects sends the last id it saw as `Last-Event-ID`.
@@ -17,8 +20,9 @@ pub fn render_event(r: store.EventRow, mut out: std.bytes.Bytes) { http.sse_even
 priv fn feed_once() -> bool needs { sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
     let fed = false
     for w in Hub.wants() {
-        let rows = store.events_after(w.session_id, w.after, FEED_BATCH)?
-        let complete = rows.len().to_i64() < FEED_BATCH
+        let page = store.events_page(w.session_id, w.after, FEED_BATCH, FEED_BYTES)?
+        let complete = !page.more
+        let rows = page.rows
         let last: i64 = w.after
         let frames = std.bytes.Bytes.new()
         // Stop at the stream's cap: the rest waits until its client has read what is queued.

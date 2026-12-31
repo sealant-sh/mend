@@ -1,0 +1,250 @@
+namespace api
+
+// The events of a session's record (`GET /sessions/{id}/events`), each kind its own shape.
+// docs/blood-api.md, "Events".
+//
+// A kind keeps reading as servers grow: a field added later has a default, so a row an older
+// server wrote reads; a field a newer server adds is ignored; a word a field did not have before
+// (an outcome, a decision, a state) is kept as the text it is. An event is `Broken` only when a
+// field every server writes is missing or has the wrong type.
+
+/// `turn.running`, `turn.stopping`: the turn they are of.
+@derive(std.Json, Eq, Show)
+pub struct TurnOnly { pub turn_id: str }
+
+/// `turn.queued`.
+@derive(std.Json, Eq, Show)
+pub struct TurnQueued {
+    pub turn_id: str
+    pub ordinal: u64
+    pub prompt: str
+}
+
+/// `turn.text`: a piece of the agent's reply.
+@derive(std.Json, Eq, Show)
+pub struct TurnText {
+    pub turn_id: str
+    pub text: str
+}
+
+/// `turn.settled`. `outcome` is `completed`, `failed` or `interrupted` today; a newer server's
+/// word is kept as it is.
+@derive(std.Json, Eq, Show)
+pub struct TurnSettled {
+    pub turn_id: str
+    pub outcome: str
+    pub reason: str = ""
+}
+
+/// `turn.item`.
+@derive(std.Json, Eq, Show)
+pub struct TurnItem {
+    pub turn_id: str
+    pub item: EventItem
+}
+
+/// `turn.usage`: the turn's tokens so far, as its agent counts them.
+@derive(std.Json, Eq, Show)
+pub struct TurnUsage {
+    pub turn_id: str
+    pub usage: Usage
+}
+
+/// `turn.request`: the agent waits for the person.
+@derive(std.Json, Eq, Show)
+pub struct TurnRequest {
+    pub turn_id: str
+    pub request: EventRequest
+}
+
+/// `turn.answer`: an answer was taken, from the owner (`by` `owner`) or from the server when
+/// nobody answered in time (`server`, with `reason`).
+@derive(std.Json, Eq, Show)
+pub struct TurnAnswer {
+    pub turn_id: str
+    pub request_id: str
+    pub decision: str = ""
+    pub answers: Vec<AnswerPair> = []
+    pub by: str = "owner"
+    pub reason: str = ""
+}
+
+/// `turn.answered`: the answer reached the agent, or could not.
+@derive(std.Json, Eq, Show)
+pub struct TurnAnswered {
+    pub turn_id: str
+    pub request_id: str = ""
+    pub delivered: bool
+    pub reason: str = ""
+}
+
+/// `turn.request_closed`: the agent no longer waits for the answer.
+@derive(std.Json, Eq, Show)
+pub struct RequestClosed {
+    pub turn_id: str
+    pub request_id: str = ""
+    pub reason: str = ""
+}
+
+/// `session.waiting`: the session's next turn waits, for a machine or a login. `turn_id` is ""
+/// for a wait of the whole session.
+@derive(std.Json, Eq, Show)
+pub struct SessionWaiting {
+    pub turn_id: str = ""
+    pub reason: str
+}
+
+/// `session.drained`, `session.stopped_no_access`: why the server stopped the session.
+@derive(std.Json, Eq, Show)
+pub struct SessionStopped { pub why: str }
+
+/// `session.idle_stop`: stopped with nothing asked of it, by stop `ask`.
+@derive(std.Json, Eq, Show)
+pub struct SessionIdleStop {
+    pub ask: i64
+    pub words: str = ""
+}
+
+/// `session.deleted`, by person `by`; `lost` says what went with it.
+@derive(std.Json, Eq, Show)
+pub struct SessionDeleted {
+    pub by: str
+    pub lost: str = ""
+}
+
+/// `login.refused`: the provider refused the login of agent `agent`.
+@derive(std.Json, Eq, Show)
+pub struct LoginRefused {
+    pub turn_id: str = ""
+    pub agent: str = ""
+    pub reason: str
+}
+
+/// `restore.chosen`: after a lost pack, person `by` chose `choice` for chain `chain`.
+@derive(std.Json, Eq, Show)
+pub struct RestoreChosen {
+    pub chain: str
+    pub choice: str
+    pub from: i64 = 0
+    pub n: i64 = 0
+    pub by: str = ""
+    pub lost: str = ""
+}
+
+/// `workspace.removed`: node `node` removed workspace `workspace`, incarnation `inc`.
+@derive(std.Json, Eq, Show)
+pub struct WorkspaceRemoved {
+    pub node: str
+    pub workspace: str
+    pub inc: i64 = 0
+    pub label: str = ""
+    pub forgotten: bool = false
+}
+
+/// `workspace.discarded`: person `by` discarded what workspace `workspace` held unsaved.
+@derive(std.Json, Eq, Show)
+pub struct WorkspaceDiscarded {
+    pub node: str
+    pub workspace: str
+    pub by: str = ""
+    pub lost: str = ""
+}
+
+/// An event of a kind this version knows.
+@derive(Eq, Show)
+pub enum Event {
+    Queued(TurnQueued)
+    Running(TurnOnly)
+    Text(TurnText)
+    Stopping(TurnOnly)
+    Settled(TurnSettled)
+    Item(TurnItem)
+    TurnUsageOf(TurnUsage)
+    Request(TurnRequest)
+    Answer(TurnAnswer)
+    Answered(TurnAnswered)
+    Closed(RequestClosed)
+    Waiting(SessionWaiting)
+    Drained(SessionStopped)
+    IdleStop(SessionIdleStop)
+    NoAccess(SessionStopped)
+    Deleted(SessionDeleted)
+    Refused(LoginRefused)
+    Restore(RestoreChosen)
+    Removed(WorkspaceRemoved)
+    Discarded(WorkspaceDiscarded)
+}
+
+/// Every kind this version knows, in the order of `Event`.
+pub fn event_kinds() -> Vec<str> {
+    [
+        "turn.queued", "turn.running", "turn.text", "turn.stopping", "turn.settled", "turn.item",
+        "turn.usage", "turn.request", "turn.answer", "turn.answered", "turn.request_closed",
+        "session.waiting", "session.drained", "session.idle_stop", "session.stopped_no_access",
+        "session.deleted", "login.refused", "restore.chosen", "workspace.removed",
+        "workspace.discarded",
+    ]
+}
+
+/// What an event read as.
+@derive(Eq, Show)
+pub enum EventRead {
+    Known(Event)
+    /// A kind this version does not know: a newer server's. Skip it.
+    Unknown { kind: str }
+    /// A kind this version knows whose data it cannot read: a field every server writes is
+    /// missing, or has the wrong type. Stop before going past it.
+    Broken { kind: str, why: str }
+}
+
+priv fn broken(kind: str, e: std.json.Bad) -> EventRead {
+    let what = match e.field { .Some(f) => "its $f is missing, or not a ${e.expected}", .None => "it is not the JSON object a $kind event is" }
+    .Broken { kind: kind.clone(), why: what }
+}
+
+/// Reads event `kind` with JSON `data`.
+pub fn read_event(kind: str, data: str) -> EventRead {
+    match kind {
+        "turn.queued" => match try std.json.decode<TurnQueued>(data) { .Ok(v) => .Known(.Queued(v)), .Err(e) => broken(kind, e) },
+        "turn.running" => match try std.json.decode<TurnOnly>(data) { .Ok(v) => .Known(.Running(v)), .Err(e) => broken(kind, e) },
+        "turn.text" => match try std.json.decode<TurnText>(data) { .Ok(v) => .Known(.Text(v)), .Err(e) => broken(kind, e) },
+        "turn.stopping" => match try std.json.decode<TurnOnly>(data) { .Ok(v) => .Known(.Stopping(v)), .Err(e) => broken(kind, e) },
+        "turn.settled" => match try std.json.decode<TurnSettled>(data) { .Ok(v) => .Known(.Settled(v)), .Err(e) => broken(kind, e) },
+        "turn.item" => match try std.json.decode<TurnItem>(data) { .Ok(v) => .Known(.Item(v)), .Err(e) => broken(kind, e) },
+        "turn.usage" => match try std.json.decode<TurnUsage>(data) { .Ok(v) => .Known(.TurnUsageOf(v)), .Err(e) => broken(kind, e) },
+        "turn.request" => match try std.json.decode<TurnRequest>(data) { .Ok(v) => .Known(.Request(v)), .Err(e) => broken(kind, e) },
+        "turn.answer" => match try std.json.decode<TurnAnswer>(data) { .Ok(v) => .Known(.Answer(v)), .Err(e) => broken(kind, e) },
+        "turn.answered" => match try std.json.decode<TurnAnswered>(data) { .Ok(v) => .Known(.Answered(v)), .Err(e) => broken(kind, e) },
+        "turn.request_closed" => match try std.json.decode<RequestClosed>(data) { .Ok(v) => .Known(.Closed(v)), .Err(e) => broken(kind, e) },
+        "session.waiting" => match try std.json.decode<SessionWaiting>(data) { .Ok(v) => .Known(.Waiting(v)), .Err(e) => broken(kind, e) },
+        "session.drained" => match try std.json.decode<SessionStopped>(data) { .Ok(v) => .Known(.Drained(v)), .Err(e) => broken(kind, e) },
+        "session.idle_stop" => match try std.json.decode<SessionIdleStop>(data) { .Ok(v) => .Known(.IdleStop(v)), .Err(e) => broken(kind, e) },
+        "session.stopped_no_access" => match try std.json.decode<SessionStopped>(data) { .Ok(v) => .Known(.NoAccess(v)), .Err(e) => broken(kind, e) },
+        "session.deleted" => match try std.json.decode<SessionDeleted>(data) { .Ok(v) => .Known(.Deleted(v)), .Err(e) => broken(kind, e) },
+        "login.refused" => match try std.json.decode<LoginRefused>(data) { .Ok(v) => .Known(.Refused(v)), .Err(e) => broken(kind, e) },
+        "restore.chosen" => match try std.json.decode<RestoreChosen>(data) { .Ok(v) => .Known(.Restore(v)), .Err(e) => broken(kind, e) },
+        "workspace.removed" => match try std.json.decode<WorkspaceRemoved>(data) { .Ok(v) => .Known(.Removed(v)), .Err(e) => broken(kind, e) },
+        "workspace.discarded" => match try std.json.decode<WorkspaceDiscarded>(data) { .Ok(v) => .Known(.Discarded(v)), .Err(e) => broken(kind, e) },
+        _ => .Unknown { kind: kind.clone() },
+    }
+}
+
+/// The turn event `e` is of, or "" for one of the whole session.
+pub fn Event.turn_id(e: Event) -> str {
+    match e {
+        .Queued(v) => v.turn_id.clone(),
+        .Running(v) => v.turn_id.clone(),
+        .Text(v) => v.turn_id.clone(),
+        .Stopping(v) => v.turn_id.clone(),
+        .Settled(v) => v.turn_id.clone(),
+        .Item(v) => v.turn_id.clone(),
+        .TurnUsageOf(v) => v.turn_id.clone(),
+        .Request(v) => v.turn_id.clone(),
+        .Answer(v) => v.turn_id.clone(),
+        .Answered(v) => v.turn_id.clone(),
+        .Closed(v) => v.turn_id.clone(),
+        .Waiting(v) => v.turn_id.clone(),
+        .Refused(v) => v.turn_id.clone(),
+        _ => "",
+    }
+}

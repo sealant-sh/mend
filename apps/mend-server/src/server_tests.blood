@@ -382,3 +382,59 @@ priv fn refused_status(port: u16, path: str, key: str, body: str) -> u64 needs {
     std.sys.Net.close_quiet(move fd)
     parse_reply(std.bytes.to_str(raw.view_of()) ?? "").status
 }
+
+/// Adds `n` events of `bytes` bytes of padding each to session `sid`, in one transaction.
+priv fn append_big(pool: sql.pg.Pool, sid: str, n: i64, bytes: i64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+        let r = try {
+            sql.tx({ mut tx =>
+                for i in 0i64..n { let _ = store.append_event(tx, sid, "", "test.tick", sql"jsonb_build_object('i', $i::bigint, 'pad', repeat('x', $bytes::int))")? }
+            })?
+        }
+        r.is_ok()
+    }
+}
+
+@tag("db")
+test "a stream of large events, cut by bytes into batches, gets each one once, in order, and one larger than a batch whole" {
+    provide { std.sys.Host } {
+        let .Some((url, bin)) = needs_server("a stream of large events, cut by bytes into batches, gets each one once, in order, and one larger than a batch whole") else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let failures: Vec<str> = []
+        let ada = create_person_key(bin, db_url, "Ada")?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let started = try start_server(bin, db_url, [])
+        let srv = match move started {
+            .Ok(s) => s,
+            .Err(e) => {
+                provide { tls.Disabled } { pool.close() }
+                fail e
+            },
+        }
+        let ran = try {
+            let port = srv.port
+            let sid = new_session(port, ada, mut failures)?
+            // 300 of 10 KB, one of 2 MiB, five small: 306 events, over several batches of 1 MiB.
+            check(mut failures, append_big(pool, sid, 300, 10_000), "300 events of 10 KB written")
+            check(mut failures, append_big(pool, sid, 1, 2_097_152), "one event of 2 MiB written")
+            check(mut failures, append_big(pool, sid, 5, 10), "five small events written")
+            let all: Vec<Seen> = []
+            let _ = read_stream(port, ada, sid, .None, mut all, 60_000, { seen => seen.len() >= 306 })?
+            check(mut failures, all.len() == 306, "saw ${all.len()} of 306 events")
+            check(mut failures, runs_from_one(all.view_of()), "each event once, in order")
+            let whole = all.get_view(300) is .Some(e) && e.data.len() > 2_097_152
+            check(mut failures, whole, "the event of 2 MiB came whole")
+        }
+        provide { tls.Disabled } { pool.close() }
+        let _ = stop_server(move srv)?
+        check(mut failures, ran.is_ok(), "ran without I/O errors")
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}

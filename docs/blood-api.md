@@ -39,3 +39,24 @@ again under the same operation id, and the server acts on it once.
 - `mend` makes one id for each command that changes something. It sends the request again under
   that id when the server cannot be reached or the connection breaks before the answer: three
   tries, one and then two seconds apart. Ctrl-C ends it at once.
+
+## Events
+
+`GET /sessions/{id}/events` streams a session's record as server-sent events: the SSE `id` is the
+event's sequence number in the session, `event` its kind, `data` its JSON. Each kind has its own
+shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
+
+- A kind keeps reading as servers grow. A field added later has a default, so a row an older
+  server wrote reads. A field a newer server adds is ignored. A word a field did not have before
+  (an outcome, a decision, a state) is kept as the text it is and shown plainly.
+- An event is broken only when a field every server writes is missing or has the wrong type.
+  Every test database is read this way before it is dropped (`store.drop_scratch`), so an event
+  any writer writes that a client cannot read fails the test that wrote it.
+- A kind a client does not know is a newer server's: it moves its cursor past it and goes on.
+  `mend` says once a command that the server is newer, on standard error, and with `--json`
+  passes the event to standard output as it came.
+- A kind a client knows and cannot read stops it before its cursor moves past it. `mend` exits 1
+  and says which event it was and that the session goes on; `mend attach --json` shows the record
+  as it is.
+- The server reads a stream's events at most 256 and at most 1 MiB at a time, cut in the query;
+  one event larger than that comes alone and whole.

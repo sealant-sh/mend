@@ -845,6 +845,8 @@ priv fn detached(short: str) -> u8 needs { std.sys.Stdio } {
 priv enum Leg {
     Settled { outcome: str, reason: str }
     Lost { why: str }
+    /// An event this mend knows and cannot read: following stops before it.
+    Broken { kind: str, why: str, seq: u64 }
 }
 
 /// Follows turn `f.turn_id` to its end, reconnecting after the last event seen whenever the
@@ -897,6 +899,12 @@ priv fn follow(mut io: Io, at: Endpoint, mut f: Follow, short: str, json: bool) 
                 if outcome == "interrupted" { say("the turn was interrupted$why.") } else { say("the turn failed$why.") }
                 return 1
             },
+            .Broken { kind, why, seq } => {
+                out.end_line()
+                // The session is the server's: it goes on whatever this mend can read of it.
+                say("stopped following session $short: event $seq of its record, ${clean_text(kind)}, is not one this mend can read (${clean_text(why)}). The session goes on. Run mend attach $short --json to see the record as it is, or update mend.")
+                fail done(1)
+            },
             .Lost { why } => {
                 match retry.lost(now_ms()) {
                     .Wait { ms, first } => {
@@ -933,6 +941,7 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
             let raw = e.data.clone()
             let seen = f.take(e)
             if seen is .Old || seen is .Other { continue }
+            if seen is .Broken { kind, why, seq } { return .Broken { kind: kind.clone(), why: why.clone(), seq } }
             if json {
                 let (text, outcome, reason): (Option<str>, Option<str>, Option<str>) = match seen {
                     .Text { text } => (.Some(text.clone()), .None, .None),
@@ -984,9 +993,11 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
                     out.end_line()
                     say("the provider refused your login: ${clean_text(reason)}. Connect it again with mend connect, and send the prompt again.")
                 },
-                .Unknown { kind } => if !json {
-                    out.end_line()
-                    say("the record has an event this version of mend does not know (${clean_text(kind)}); mend attach --json shows it whole.")
+                // Said once a command, on standard error with --json too: the event itself goes
+                // to standard output as it came.
+                .Unknown { kind, first } => if first {
+                    if !json { out.end_line() }
+                    say("this server is newer than mend: it sent an event this mend does not know (${clean_text(kind)}), which mend skips, as it does any others. mend attach --json shows them whole.")
                 },
                 _ => (),
             }

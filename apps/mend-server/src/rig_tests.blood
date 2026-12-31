@@ -300,12 +300,10 @@ priv fn turn_text(seen: [Seen], turn: str) -> (str, str) {
     let marker = "\"turn_id\": \"$turn\""
     for e in seen {
         if !e.data.contains(marker) { continue }
-        if e.kind == "turn.text" {
-            let .Ok(v) = try std.json.decode<api.EventData>(e.data) else { continue }
-            text.push(v.text ?? "")
-        } else if e.kind == "turn.settled" {
-            let .Ok(v) = try std.json.decode<api.EventData>(e.data) else { continue }
-            outcome = "${v.outcome ?? "?"}${if (v.reason ?? "").is_empty() { "" } else { ": ${v.reason ?? ""}" }}"
+        match api.read_event(e.kind, e.data) {
+            .Known(.Text(t)) => text.push(t.text),
+            .Known(.Settled(v)) => outcome = "${v.outcome}${if v.reason.is_empty() { "" } else { ": ${v.reason}" }}",
+            _ => (),
         }
     }
     (text, outcome)
