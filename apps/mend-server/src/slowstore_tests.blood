@@ -131,9 +131,9 @@ test "a store that answers nothing holds at most the store's slots: sign-in stil
         let tmp = std.r#test.TempDir.with_prefix("mend-slowstore")?
         defer std.r#test.TempDir.close(move tmp)?
         let px = store_proxy(tmp.path())?
-        // `/metrics` says how many store slots are held: the probe goes once all are. Every request
-        // to the store on a connection of its own, so no HEAD rides one the freeze already ended.
-        let .Some((s, srv, node)) = saving_with(name, ["MEND_S3_ENDPOINT=${proxied_endpoint(px)}", "MEND_TEST_STORE_NO_REUSE=1"], ["--metrics-port", "0"], [], mut failures) else {
+        // `/metrics` says how many store slots are held: the probe goes once all are. The server
+        // keeps its connections to the store, as the one people run does.
+        let .Some((s, srv, node)) = saving_with(name, ["MEND_S3_ENDPOINT=${proxied_endpoint(px)}"], ["--metrics-port", "0"], [], mut failures) else {
             kill_bg(px.proc)
             assert node_unset()
             return
@@ -150,8 +150,9 @@ test "a store that answers nothing holds at most the store's slots: sign-in stil
             check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
             check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered: ${saves_body(s.port, s.r.key, s.sid)}")
             let (_, epoch) = holder_of(s.r, s.sid)
-            // The store takes every request from now and answers none.
-            let _ = try std.sys.Fs.write(px.control, std.bytes.of_str("freeze-down\n"))
+            // The store takes every request from now and answers none: from when the proxy says so,
+            // or the first plans meet the store as it was, and are answered at once.
+            check(mut failures, play_faults(px.control, "freeze-down"), "the proxy froze the store's answers")
             let port = s.port
             let token = rig_path(s.r, "token")
             let sid = s.sid.clone()
@@ -208,15 +209,15 @@ test "a store that answers nothing holds at most the store's slots: sign-in stil
             // while it takes them and answers nothing. The server says the store did not answer, or
             // is slow; node B asks again each time, and once the store answers the restore goes on
             // and the turn runs.
-            let _ = try std.sys.Fs.write(px.control, std.bytes.of_str("cut\n"))
+            check(mut failures, play_faults(px.control, "cut"), "the proxy cut the store off")
             kill_machine_a(s.r, node, s.sid)
             nb = .Some(bg_node_b(s.r, b, s.port)?)
             let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
             check(mut failures, wait_said(b.log, "the server's store did not answer it", 2, 600_000), "with the store refusing, node B was told it did not answer, and asked again")
-            let _ = try std.sys.Fs.write(px.control, std.bytes.of_str("freeze-down\n"))
+            check(mut failures, play_faults(px.control, "freeze-down"), "the proxy froze the store's answers again")
             let asked = count_of(std.sys.Fs.read_text(b.log) ?? "", "asking again in")
             check(mut failures, wait_said(b.log, "asking again in", asked + 1, 600_000), "with the store silent, node B was told so, and asked again")
-            let _ = try std.sys.Fs.write(px.control, [])
+            check(mut failures, play_faults(px.control, ""), "the proxy let the store answer again")
             let (text, outcome) = settled_text(s, t)
             check(mut failures, outcome == "completed" && text.contains("history: first"), "once the store answers the restore goes on and the turn runs with its history: $outcome $text")
             check(mut failures, !(std.sys.Fs.read_text(b.log) ?? "").contains("the restore stopped"), "the restore never stopped for a slow store")

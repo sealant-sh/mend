@@ -363,3 +363,21 @@ priv fn codex_starts(r: Rig, sid: str) -> u64 needs { std.sys.Env, std.sys.Proce
     for l in sent_to_codex(r, sid) { if l.contains("\"method\":\"initialize\"") || l.contains("\"subtype\":\"initialize\"") { n += 1 } }
     n
 }
+
+/// Plays `lines` (one fault a line, "" for none) on a fault proxy (`tooling/fault-proxy.py`) through
+/// its `control` file, and waits until the proxy says it applies them (`<control>.applied`), for up
+/// to 10 s: the proxy reads the file every 50 ms, and a request sent before then meets what was
+/// played before. Whether it said so.
+priv fn play_faults(control: str, lines: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let want: Vec<str> = []
+    for l in lines.split("\n") { if !l.trim().is_empty() { want.push(l.trim()) } }
+    want.sort()
+    let said = if want.is_empty() { "" } else { "${std.text.join(want, "\n")}\n" }
+    if (try std.sys.Fs.write(control, std.bytes.of_str(lines))).is_err() { return false }
+    let deadline = now_ns() + 10_000_000_000
+    loop {
+        if (std.sys.Fs.read_text("$control.applied") ?? "<none>") == said { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(20)
+    }
+}

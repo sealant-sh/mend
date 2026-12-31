@@ -27,6 +27,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: The gates fail on planted cases
         run: python3 -I tooling/gates/test_gates.py
+      - name: The fault proxy plays a fault from when it says so
+        run: python3 -I tooling/test_fault_proxy.py
       - name: Install Blood
         run: |
           ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
