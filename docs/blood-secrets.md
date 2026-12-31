@@ -10,7 +10,8 @@ server and a node of the rig, each exporting to a stand-in collector, run a sess
 secrets planted (the person's key, the node's token, the master key, an agent login, the database
 password when the rig's has one, given in a 0600 file, and the collector's authorization header).
 Every log, every export body, `/metrics`, every process's command line (read every 50 ms while the
-turns run) and every file of the rig others may read is searched for each, by
+turns run) and every file of the rig others may read (but what the stand-in collectors were sent,
+whose headers hold the authorization header as a collector's do) is searched for each, by
 `apps/mend-server/testdata/secrets_scan.py`, which reads them from a 0600 file and names a secret
 found by its name, never its value.
 

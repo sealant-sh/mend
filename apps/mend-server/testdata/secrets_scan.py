@@ -8,7 +8,8 @@ secret by its NAME and where it was found, never its value.
   secrets_scan.py MARKERS sample OUT STOP   every process's command line, every 50 ms, until the
                                             file STOP exists (or 600 s): each hit once, to OUT
   secrets_scan.py MARKERS grep PATH...      files (directories walked) holding any secret
-  secrets_scan.py MARKERS readable PATH...  files (directories walked) others may read that hold one
+  secrets_scan.py MARKERS readable PATH...  files (directories walked) others may read that hold one;
+                                            a stand-in collector's got/, what it was sent, is skipped
 
 It reads and never signals.
 """
@@ -29,11 +30,15 @@ def markers(path):
     return out
 
 
-def files(paths):
+def files(paths, skip_got=False):
     for p in paths:
         if os.path.isfile(p):
             yield p
-        for root, _dirs, names in os.walk(p):
+        for root, dirs, names in os.walk(p):
+            if skip_got and "got" in dirs:
+                # What a stand-in collector received: its .head files hold the authorization
+                # header it was sent, as a collector's do. The bodies are searched on their own.
+                dirs.remove("got")
             for n in names:
                 yield os.path.join(root, n)
 
@@ -77,7 +82,7 @@ def main():
         with open(out + ".rounds", "w") as f:
             f.write(str(rounds))
         return
-    for p in files(sys.argv[3:]):
+    for p in files(sys.argv[3:], skip_got=(mode == "readable")):
         if p == sys.argv[1]:
             continue
         if mode == "readable":
