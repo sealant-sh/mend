@@ -80,3 +80,18 @@ priv fn report_end(p: Place) needs { std.Log, std.sys.Fs } {
     let level: std.log.Level = if e.kind == "exit.ok" { .Info } else { .Error }
     std.Log.log(level, "node.proxy", "the proxy in ${p.dir} ended: $said", [.Str("error.kind", e.kind), .Str("error.place", "egress.node.ensure"), .Str("reason", e.reason), .Int("exit_code", e.code)])
 }
+
+/// Says how `what` ended (a workspace's guest, a microVM's monitor and its runner), as a proxy's
+/// end is said: an error under `target`, but for a clean exit, and for one this node stopped
+/// itself (`by_node`), which is no ending to report.
+pub fn say_ended(target: str, what: str, e: Ended, said: str, place: str, by_node: bool) needs { std.Log } {
+    if by_node {
+        std.Log.log(.Info, target, "$what was stopped by this node: $said")
+        return
+    }
+    let level: std.log.Level = if e.kind == "exit.ok" { .Info } else { .Error }
+    std.Log.log(level, target, "$what ended: $said", [.Str("error.kind", e.kind), .Str("error.place", place), .Str("reason", e.reason), .Int("exit_code", e.code)])
+}
+
+/// What a keeper writes for an exit status as Docker gives it: `signal N` for 128 + N.
+pub fn said_of_status(code: i64) -> str { if code > 128 && code < 160 { "signal ${code - 128}" } else { "exit $code" } }

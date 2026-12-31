@@ -9,6 +9,7 @@ mend.mend server from nothing: a session runs to its diff, a stop in the middle 
 mend.mend server start killed at random moments, then started again: one healthy set, no orphan, no lost password
 mend.two installs side by side do not touch each other, nor an unrelated container or process
 mend.two starts at once end in one healthy set
+node.a guest killed from outside is said as ended with its signal, one the node stopped as no ending, and one after a failed stop as ended
 node.a node killed before it learns its container exists makes no second one
 node.a node killed mid-output loses and repeats no line
 node.a workspace's files, commit, stash and session come back in a new one, with and without a final save

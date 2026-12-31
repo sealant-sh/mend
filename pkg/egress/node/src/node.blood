@@ -317,9 +317,9 @@ priv fn one_at_a_time(p: Place) -> std.sys.Fs.Lock needs { linux.Sys, std.sys.Fs
 /// The workspace's proxy runs with its policy: the one there, or a new one. A proxy that is
 /// gone is started again with the same listeners, so the workspace's network comes back; until
 /// then it has none.
-pub fn ensure(cfg: Config, p: Place, access: Access) -> Health needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+pub fn ensure(cfg: Config, p: Place, access: Access, trace: str = "") -> Health needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
     let lock = one_at_a_time(p)?
-    let r = try ensure_tried(cfg, p, access)
+    let r = try ensure_tried(cfg, p, access, trace)
     std.sys.Fs.Lock.release(move lock)
     r?
 }
@@ -339,10 +339,10 @@ priv enum Started {
 /// `ensure_locked`, again when the proxy it started answered and then stopped answering before
 /// it took its policy (`Started.Gone`): it is started again, as the node does anyway. Any other
 /// failure (one that never starts, refuses, or cannot be made) is final.
-priv fn ensure_tried(cfg: Config, p: Place, access: Access) -> Health needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+priv fn ensure_tried(cfg: Config, p: Place, access: Access, trace: str = "") -> Health needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
     let last = ""
     for i in 0u64..PROXY_TRIES {
-        match ensure_locked(cfg, p, access)? {
+        match ensure_locked(cfg, p, access, trace)? {
             .Up(h) => return h,
             .Gone { why } => {
                 std.Log.log(.Warn, "node.proxy", "the proxy in ${p.dir} stopped answering as it was given its policy ($why); starting it again, try ${i + 2} of $PROXY_TRIES", [.Str("error.kind", "proxy.gone"), .Str("error.place", "egress.node.ensure")])
@@ -353,7 +353,7 @@ priv fn ensure_tried(cfg: Config, p: Place, access: Access) -> Health needs { st
     fail err("the proxy stopped answering each of the $PROXY_TRIES times it was started: $last")
 }
 
-priv fn ensure_locked(cfg: Config, p: Place, access: Access) -> Started needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+priv fn ensure_locked(cfg: Config, p: Place, access: Access, trace: str) -> Started needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
     let _ = ca_cert(cfg, p)?
     if holds(p) {
         // It runs, or a node that stopped a moment ago was starting it.
@@ -375,6 +375,8 @@ priv fn ensure_locked(cfg: Config, p: Place, access: Access) -> Started needs { 
     let _ = try std.sys.Fs.write_atomic(file(p, "egress.oom"), std.bytes.of_str("${oom_kills()}").view_of()) // discard: without it a SIGKILL is said as a signal, not as out of memory
     let argv: Vec<str> = [cfg.program.clone(), "serve", "--config", file(p, "egress.json"), "--admin", p.admin.clone(), "--lock", file(p, "egress.lock")]
     let env: Vec<str> = ["PATH=/usr/bin:/bin"]
+    // The launch's trace, which the proxy starts under; a proxy started again later has none.
+    if trace_ok(trace) { env.push("TRACEPARENT=$trace") }
     // Its keeper keeps its log to 1 MiB and one older file: it logs a line for every
     // connection the workspace makes.
     let pid = linux.Sys.spawn_monitor(linux.blob(argv.view_of()).view_of(), linux.blob(env.view_of()).view_of(), linux.cpath(file(p, "egress.log")).view_of(), linux.cpath(file(p, "egress.exit")).view_of())
@@ -525,4 +527,15 @@ priv fn stop_locked(p: Place) needs { linux.Sys, std.sys.Fs, std.sys.Clock } fai
     let _ = linux.Sys.close(pidfd)
     if !ended { fail err("proxy ${h.pid} does not end") }
     keeper_gone(p)?
+}
+
+/// Whether `t` may go into the proxy's environment as its `traceparent`: 55 characters of
+/// lowercase hex and dashes, as the W3C header is. The proxy reads it again.
+priv fn trace_ok(t: str) -> bool {
+    if t.len() != 55 { return false }
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == '-') { return false }
+    }
+    true
 }

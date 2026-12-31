@@ -27,6 +27,16 @@
     "/projects": {
       "get": {
         "operationId": "ListProjects",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -115,6 +125,16 @@
       },
       "post": {
         "operationId": "CreateProject",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -241,6 +261,16 @@
     "/sessions": {
       "get": {
         "operationId": "ListSessions",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -332,6 +362,14 @@
         "parameters": [
           {
             "name": "Mend-Operation",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
             "in": "header",
             "required": false,
             "schema": {
@@ -486,6 +524,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -589,6 +635,14 @@
           },
           {
             "name": "Mend-Operation",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
             "in": "header",
             "required": false,
             "schema": {
@@ -751,6 +805,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -885,6 +947,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1006,6 +1076,14 @@
             "description": "The change turn N made, against the checkpoint before it; without it, against the commit the session started from.",
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -1161,6 +1239,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1287,6 +1373,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1384,6 +1478,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1520,6 +1622,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1674,6 +1784,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -1821,6 +1939,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1974,6 +2100,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2071,6 +2205,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2178,6 +2320,14 @@
           },
           {
             "name": "Mend-Operation",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
             "in": "header",
             "required": false,
             "schema": {
@@ -2338,6 +2488,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2555,6 +2713,16 @@
     "/auth/sign-out": {
       "post": {
         "operationId": "SignOut",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -2645,6 +2813,16 @@
     "/auth/me": {
       "get": {
         "operationId": "Me",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -2735,6 +2913,16 @@
     "/auth/switch": {
       "post": {
         "operationId": "SwitchOrg",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -2861,6 +3049,16 @@
     "/auth/password": {
       "post": {
         "operationId": "ChangePassword",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -3375,6 +3573,16 @@
     "/org": {
       "get": {
         "operationId": "GetOrg",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -3465,6 +3673,16 @@
     "/org/invitations": {
       "post": {
         "operationId": "CreateInvitation",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -3589,6 +3807,16 @@
       },
       "get": {
         "operationId": "ListInvitations",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -3684,6 +3912,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -3784,6 +4020,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -3936,6 +4180,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4042,6 +4294,16 @@
     "/org/leave": {
       "post": {
         "operationId": "Leave",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -4154,6 +4416,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4255,6 +4525,14 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4347,6 +4625,16 @@
     "/org/departed": {
       "get": {
         "operationId": "Departed",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -4442,6 +4730,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -4594,6 +4890,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4686,6 +4990,16 @@
     "/keys": {
       "get": {
         "operationId": "ListKeys",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -4774,6 +5088,16 @@
       },
       "post": {
         "operationId": "CreateKey",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -4905,6 +5229,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -5400,6 +5732,16 @@
     "/operator/organizations": {
       "get": {
         "operationId": "OperatorOrgs",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -5488,6 +5830,16 @@
       },
       "post": {
         "operationId": "OperatorCreateOrg",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -5619,6 +5971,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -5758,6 +6118,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5850,6 +6218,16 @@
     "/operator/people": {
       "get": {
         "operationId": "OperatorPeople",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -5945,6 +6323,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -6045,6 +6431,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -6164,6 +6558,14 @@
           },
           {
             "name": "Mend-Operation",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
             "in": "header",
             "required": false,
             "schema": {
@@ -6311,6 +6713,16 @@
     "/logins": {
       "get": {
         "operationId": "ListLogins",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -6399,6 +6811,16 @@
       },
       "post": {
         "operationId": "ConnectLogin",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -6535,6 +6957,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6627,6 +7057,16 @@
     "/machines": {
       "get": {
         "operationId": "ListMachines",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -6722,6 +7162,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -6874,6 +7322,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6971,6 +7427,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -7083,6 +7547,14 @@
             "description": "At most this many, up to 500; 100 without it.",
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -7201,6 +7673,14 @@
           },
           {
             "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
             "in": "header",
             "required": false,
             "schema": {
@@ -7332,6 +7812,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -7460,6 +7948,16 @@
     "/git-logins": {
       "get": {
         "operationId": "ListGitLogins",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -7548,6 +8046,16 @@
       },
       "post": {
         "operationId": "ConnectGitLogin",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -7699,6 +8207,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -7796,6 +8312,14 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string"
             }

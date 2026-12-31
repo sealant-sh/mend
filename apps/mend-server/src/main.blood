@@ -80,6 +80,8 @@ pub struct Options {
     /// Held so that `Show` and every record print `<redacted>` for it: it holds the password.
     pub database_url: std.Redacted<str> = std.Redacted.new("")
     pub database_url_file: str = ""
+    /// Whether a trace is kept: `MEND_TRACE_SAMPLE`, read with the export's configuration.
+    pub sampler: telemetry.export.Sampler = telemetry.export.Sampler.all()
     /// For `create-person` and `create-node`: the file the key or token is read from.
     pub secret_file: str = ""
     /// Where saves are kept: a directory, or `s3` for the bucket `MEND_S3_*` names. Empty: none.
@@ -298,6 +300,7 @@ pub fn main() -> u8 {
         c.codes = words()
         c.codes.append_move(route_codes())
         c.codes.append_move(login_reasons())
+        o.sampler = telemetry.export.Sampler.of(c)
         let q = telemetry.export.Queue.of(c)
         let code = provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()), telemetry.export.Export(q, c.min_level) } {
             // The worker sends what the queue holds; it never logs, so nothing it does comes back.

@@ -1,7 +1,7 @@
 namespace guestproto
 
 /// The message version. Host and guest refuse each other's messages when it differs.
-pub const VERSION: u8 = 5
+pub const VERSION: u8 = 6
 
 /// The most processes one guest runs or remembers at once.
 pub const MAX_PROCESSES: u64 = 256
@@ -131,8 +131,9 @@ pub enum Request {
     /// The node is about to act on ask `ask` of the server's removal ledger: a turn, a stop, an
     /// export (`work`), or a no-op. Refused with `Superseded` at or below the highest taken. The
     /// guest keeps the highest on its disk before it answers, and a status after a `work` ask is
-    /// `saved` only once a final save made after it is all registered.
-    Take { ask: u64, work: bool }
+    /// `saved` only once a final save made after it is all registered. `trace` is the
+    /// `traceparent` of the turn the ask is for, '' for none: the guest says it took it under it.
+    Take { ask: u64, work: bool, trace: str = "" }
     /// What the guest says of its work now, counted: see `Reply.Status`.
     Status
     /// The workspace is about to be removed: nothing starts, is written or goes on from now on.

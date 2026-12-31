@@ -91,7 +91,7 @@ test "every event survives encoding" {
 // so a toolchain upgrade that changes it fails here instead of between a new host and an old guest.
 test "the encoding of a call is pinned" {
     let got = encode_call(Call { id: 300, request: .Attach { name: "ab", from: 5 } })
-    let want: Vec<u8> = [0x4d, 0x47, 5, 0xac, 0x02, 8, 2, 0x61, 0x62, 5]
+    let want: Vec<u8> = [0x4d, 0x47, 6, 0xac, 0x02, 8, 2, 0x61, 0x62, 5]
     assert got == want
 }
 

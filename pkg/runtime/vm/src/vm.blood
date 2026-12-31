@@ -445,7 +445,7 @@ priv fn runner_gone(cfg: Config, id: str, ms: u64) needs { std.sys.Fs, std.sys.C
 }
 
 /// Starts the monitor of `rec` and waits for its guest.
-priv fn boot(cfg: Config, rec: Record, guest: str) needs { std.Log, vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+priv fn boot(cfg: Config, rec: Record, guest: str, trace: str = "") needs { std.Log, vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
     let dir = workspace_dir(cfg, rec.id)
     preflight(cfg, rec.memory_mib)?
     let key = image_key(rec.image_id) ?? fail runtime.Error.Invalid { why: "image id ${rec.image_id}" }
@@ -456,12 +456,14 @@ priv fn boot(cfg: Config, rec: Record, guest: str) needs { std.Log, vmm.Vmm, lin
     disk_free(data, 15_000)?
     // The runner of a monitor that just ended is still writing how it ended.
     runner_gone(cfg, rec.id, 15_000)?
+    monitor_ended(cfg, rec.id)
     // A proxy left from the last run goes before its sockets do; the new one gets new listeners.
     let place = egress_place(cfg, rec.id)
     egress.node.stop(place) catch { e => fail failed(e.why) }
     let _ = egress.node.ca_cert(cfg.egress, place) catch { e => fail failed(e.why) }
     fresh_sockets(cfg, rec.id)?
     let m = machine(cfg, rec, bootd, image)
+    m.trace = trace.clone()
     // A mark between runs on the console, so its tail is this run's.
     let _ = try append_text(m.console, "\n-- mend: starting ${rec.id}\n")
     let l = listen_boot(cfg, rec.id)?
@@ -475,7 +477,7 @@ priv fn boot(cfg: Config, rec: Record, guest: str) needs { std.Log, vmm.Vmm, lin
         },
     }
     let fine = try {
-        egress.node.ensure(cfg.egress, place, access_of(rec)) catch { e => fail failed("the workspace's proxy: ${e.why}") }
+        egress.node.ensure(cfg.egress, place, access_of(rec), trace) catch { e => fail failed("the workspace's proxy: ${e.why}") }
         await_guest(cfg, rec.id, h, m, l, cfg.boot_ms)?
     }
     unlisten(cfg, rec.id, l)
@@ -635,7 +637,16 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, 
         let .Some((rec, mon)) = find(config, id)? else { fail runtime.Error.Unknown { id: id.clone() } }
         let .Some(m) = mon else { return }
         match presence(config, rec, mon) {
-            .Some(.Running) => power_down(config, rec, m, grace_ms)?,
+            .Some(.Running) => {
+                // Its end is this node's doing, not an ending to report when it boots again.
+                let mark = std.path.join(workspace_dir(config, id), "monitor.stopped")
+                let _ = try std.sys.Fs.write_atomic(mark, std.bytes.of_str("stopped\n").view_of()) // discard: without it the stop is said as an ending, at Error
+                // A stop that fails leaves it running: an end of it later is not this node's.
+                power_down(config, rec, m, grace_ms) catch { e => {
+                    let _ = try std.sys.Fs.remove(mark) // discard: a mark left says a later crash is this node's stop, which only words differ on
+                    fail e
+                } }
+            },
             .Some(.Silent) => fail silent(config, id, m),
             _ => {},
         }
@@ -736,7 +747,7 @@ priv fn launch_locked(cfg: Config, spec: runtime.Spec) -> runtime.Workspace need
             r
         },
     }
-    boot(cfg, rec, spec.guest)?
+    boot(cfg, rec, spec.guest, spec.trace)?
     let .Some((r, mon)) = find(cfg, spec.id)? else { fail runtime.Error.Unknown { id: spec.id.clone() } }
     workspace(cfg, r, mon)
 }
@@ -749,4 +760,23 @@ priv fn keep_runner_log(path: str) -> bool needs { std.sys.Fs } {
     let .Ok(s) = st else { return false }
     if s.len <= 1_048_576 { return false }
     (try std.sys.Fs.rename(path, "$path.1")).is_ok()
+}
+
+/// Says how the last monitor of workspace `id` and its runner ended, before it boots again, from
+/// what the runner wrote to `exit` and the end of `runner.log`; and a trap of its guest from the
+/// end of its console. Nothing for a first boot, which has no `exit`.
+priv fn monitor_ended(cfg: Config, id: str) needs { std.Log, std.sys.Fs } {
+    let dir = workspace_dir(cfg, id)
+    let said = (std.sys.Fs.read_text(std.path.join(dir, "exit")) ?? "").trim()
+    if said.is_empty() { return }
+    let mark = std.path.join(dir, "monitor.stopped")
+    let by_node = std.sys.Fs.exists(mark) ?? false
+    let e = if said.starts_with("refused") { egress.node.Ended { kind: "exit.failed", reason: "refused", code: -1 } } else { egress.node.ended_of(said, std.sys.Fs.read_text(std.path.join(dir, "runner.log")) ?? "", 0, 0) }
+    egress.node.say_ended("node.runner", "the monitor of workspace $id", e, if said.starts_with("refused") { "refused" } else { said }, "runtime.vm.boot", by_node)
+    // Only the last run's console: each run starts after a mark of its own.
+    let console = console_tail(cfg, id)
+    let last = console.rfind("-- mend: starting") ?? 0
+    let trap = egress.node.trap_kind(console[last..].clone())
+    if !trap.is_empty() && !by_node { egress.node.say_ended("node.guest", "the guest of workspace $id", egress.node.Ended { kind: "exit.trap", reason: trap, code: 101 }, "a trap", "runtime.vm.boot", false) }
+    if by_node { let _ = try std.sys.Fs.remove(mark) } // discard: a mark left is removed at the next stop's boot
 }

@@ -1,0 +1,19 @@
+namespace mend
+
+test "a command's requests carry one traceparent, and its id is the one --verbose says" {
+    provide { std.sys.Host } {
+        let s = parse_server("http://127.0.0.1:8470")?
+        let at = Endpoint { server: s, key: "mend_made_up" }.traced()
+        assert at.trace.len() == 55 && at.trace.starts_with("00-") && at.trace.ends_with("-01")
+        assert at.trace_id().len() == 32 && at.trace.contains(at.trace_id())
+        // One trace for the command: an operation id made after keeps it.
+        let op = at.with_operation()?
+        assert op.trace == at.trace
+        let raw = request_bytes(op, .Post, "/sessions/x/prompts", "{}", 0).to_str() ?? ""
+        assert raw.contains("\r\ntraceparent: ${at.trace}\r\n")
+        // None for an endpoint that has none.
+        let plain = request_bytes(Endpoint { server: parse_server("http://127.0.0.1:8470")?, key: "" }, .Get, "/health", "", 0).to_str() ?? ""
+        assert !plain.contains("traceparent")
+        assert Endpoint { server: parse_server("http://127.0.0.1:8470")?, key: "" }.trace_id() == ""
+    }
+}

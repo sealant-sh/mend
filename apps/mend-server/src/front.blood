@@ -171,11 +171,37 @@ pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Excha
 
 /// The API routes that need the database, run on the worker pool. Each request provides its own
 /// `sql.Db` over the shared pool, because `sql.Db` itself cannot cross threads.
-pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Option<LoginKey>): http.WorkerHandler needs { std.Log, Hub, ossl.Sys, czstd.Sys, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Option<LoginKey>, sampler: telemetry.export.Sampler): http.WorkerHandler needs { std.Log, Hub, ossl.Sys, czstd.Sys, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        let sp = std.Log.span_at(.Debug, "server.request", .None, "request", [.Str(telemetry.ROUTE, route_code(meta.route_id)), .Uint(telemetry.REQUEST_ID, meta.request_id)])
-        defer sp.end()
         provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+            // A client's trace is taken only from a person's request, and only its ids
+            // (telemetry/src/trace.blood); a lookup that fails takes none.
+            let parent: Option<std.log.SpanContext> = match req.header(api.TRACE_HEADER) {
+                .Some(h) => {
+                    let method = match api.Route.from_id(meta.route_id) { .Some(r) => r.method(), .None => "GET" }
+                    if (try signed_in(req, method)) is .Ok(true) { telemetry.client_parent(.Some(h)) } else { .None }
+                },
+                .None => .None,
+            }
+            let sp = std.Log.span_at(.Debug, "server.request", parent, "request", [.Str(telemetry.ROUTE, route_code(meta.route_id)), .Uint(telemetry.REQUEST_ID, meta.request_id)])
+            defer sp.end()
+            // What the request passes on (a turn's trace) is the request span's context, or the
+            // client's when no span is kept, with the server's answer to whether it is kept.
+            // What the HTTP layer read into `meta.trace` is a stranger's, and is replaced.
+            let meta = meta
+            // A request that brought no trace (the console sends none), and whose span was not
+            // kept (the tracker full), gets one of the server's own, so the turn it queues has one.
+            let mine: Option<std.log.SpanContext> = match sp.context() {
+                .Some(c) => .Some(c),
+                .None => match parent {
+                    .Some(p) => .Some(p),
+                    .None => telemetry.new_context((try std.sys.Random.bytes(24)).ok() ?? []),
+                },
+            }
+            meta.trace = match mine {
+                .Some(c) => .Some(std.log.SpanContext { trace_id: c.trace_id, span_id: c.span_id, flags: if sampler.keeps(c.trace_id) { 1 } else { 0 }, is_remote: false }),
+                .None => .None,
+            }
             let answered = if is_machine_node_route(meta.route_id) { try answer_machine_node(meta, req) } else if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else if meta.route_id == api.Route.Recover.id() { try answer_recover(req, keep.clone()) } else if is_change_route(meta.route_id) { try answer_change_route(meta, req, keep.clone()) } else if is_login_route(meta.route_id) { try answer_logins(meta, req, logins.clone()) } else { try answer(meta, req) }
             match answered {
                 .Ok(o) => o,
@@ -476,7 +502,9 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             let .Some(g) = g else { return not_found() }
             let op = match move op_of(req, route, id) { .Ok(o) => o, .Err(r) => return r }
             match move op_step(g, op.clone())? { .Act => (), .Refuse(r) => return r, .Again(m) => return prompt_again(id, m)? }
-            let .Some(turn) = store.queue_prompt(g, id, draft.text, op.clone())? else {
+            // The turn runs under the request's trace, with the server's answer to whether it is kept.
+            let trace = telemetry.pass_on(meta.trace, meta.trace is .Some(c) && c.is_sampled())
+            let .Some(turn) = store.queue_prompt(g, id, draft.text, op.clone(), trace)? else {
                 match move op_step(g, op)? { .Again(m) => return prompt_again(id, m)?, _ => return not_found() }
             }
             Hub.changed(id)

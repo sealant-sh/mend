@@ -205,8 +205,10 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
     match m {
         .Welcome { server, name, .. } => if server.len() > MAX_LABEL || name.len() > 200 { .Some("welcome") } else { .None },
         .Beat => .None,
-        .Run { session, turn, prompt, repo, thread, agent, .. } => {
+        .Run { session, turn, prompt, repo, thread, agent, trace, .. } => {
             if !is_uuid(session) || !is_uuid(turn) { return .Some("id") }
+            // A `traceparent` is 55 characters, and parses; '' is none.
+            if !trace.is_empty() && (trace.len() != 55 || std.log.SpanContext.parse_traceparent(std.bytes.of_str(trace).view_of()) is .None) { return .Some("trace") }
             if agent != "codex" && agent != "claude" { return .Some("agent") }
             if prompt.is_empty() || prompt.len() > MAX_PROMPT { return .Some("prompt") }
             if repo.is_empty() || repo.len() > MAX_REPO { return .Some("repo") }

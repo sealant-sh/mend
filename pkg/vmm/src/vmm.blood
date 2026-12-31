@@ -48,6 +48,8 @@ pub struct Machine {
     pub handle_file: str = ""
     /// The socket of the runner that keeps the monitor, its namespace and the proxy's listeners.
     pub runner_socket: str = ""
+    /// The `traceparent` the start is part of, '' for none: the runner gets it as `TRACEPARENT`.
+    pub trace: str = ""
 }
 
 /// A started monitor process: its pid, and when it started (the kernel's start time in clock

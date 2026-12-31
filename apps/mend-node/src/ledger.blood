@@ -166,7 +166,7 @@ pub enum Delivered {
 /// Delivers ask `ask` of incarnation `inc` of workspace `ws` to its guest on `c`, in rising order:
 /// the node keeps it as delivered before it is sent, and refuses one at or below the highest it
 /// delivered. `work`: it may change the workspace's work (a turn, a stop, an export).
-pub fn deliver_ask(root: str, ws: str, inc: u64, ask: u64, work: bool, mut c: guesthost.Conn<runtime.Channel>) -> Delivered needs { std.sys.Fs, std.sys.Clock } {
+pub fn deliver_ask(root: str, ws: str, inc: u64, ask: u64, work: bool, mut c: guesthost.Conn<runtime.Channel>, trace: str = "") -> Delivered needs { std.sys.Fs, std.sys.Clock } {
     let applied = try ledger_apply(root, ws, .Deliver { inc, ask })
     let (ok, l) = match move applied {
         .Ok(x) => x,
@@ -176,7 +176,7 @@ pub fn deliver_ask(root: str, ws: str, inc: u64, ask: u64, work: bool, mut c: gu
         let why = if inc <= l.dead { "that workspace of the session was removed here" } else if inc != l.inc { "it is for another workspace of the session" } else if ask <= l.fenced { "the workspace was discarded" } else { "a later ask reached the workspace first" }
         return .Refused { why }
     }
-    let took = try c.take(ask, work)
+    let took = try c.take(ask, work, trace)
     match took {
         .Ok(()) => .Taken,
         .Err(.Refused { error: .Superseded }) => .Refused { why: "a later ask reached the workspace first" },

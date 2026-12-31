@@ -23,11 +23,13 @@ pub struct TurnRow {
     pub agent: str = "codex"
     pub approvals: bool = false
     pub owner: str = ""
+    /// The `traceparent` the turn was queued under, '' for none.
+    pub trace: str = ""
 }
 
 priv fn turn_select() -> str {
     let created = iso("t.created_at")
-    "SELECT t.id::text AS id, t.session_id::text AS session_id, t.ordinal::bigint AS ordinal, t.prompt, t.phase, t.outcome, t.epoch, t.held, t.stop, t.first_seq, $created AS created_at, coalesce((SELECT r.url FROM sessions s JOIN repositories r ON r.project_id = s.project_id WHERE s.id = t.session_id ORDER BY r.position LIMIT 1), '') AS repo, coalesce((SELECT s.node_id FROM sessions s WHERE s.id = t.session_id), '') AS node, coalesce((SELECT s.agent_thread FROM sessions s WHERE s.id = t.session_id), '') AS thread, coalesce((SELECT s.agent FROM sessions s WHERE s.id = t.session_id), 'codex') AS agent, coalesce((SELECT s.approvals FROM sessions s WHERE s.id = t.session_id), false) AS approvals, coalesce((SELECT s.owner_id::text FROM sessions s WHERE s.id = t.session_id), '') AS owner FROM turns t"
+    "SELECT t.id::text AS id, t.session_id::text AS session_id, t.ordinal::bigint AS ordinal, t.prompt, t.phase, t.outcome, t.epoch, t.held, t.stop, t.first_seq, $created AS created_at, coalesce((SELECT r.url FROM sessions s JOIN repositories r ON r.project_id = s.project_id WHERE s.id = t.session_id ORDER BY r.position LIMIT 1), '') AS repo, coalesce((SELECT s.node_id FROM sessions s WHERE s.id = t.session_id), '') AS node, coalesce((SELECT s.agent_thread FROM sessions s WHERE s.id = t.session_id), '') AS thread, coalesce((SELECT s.agent FROM sessions s WHERE s.id = t.session_id), 'codex') AS agent, coalesce((SELECT s.approvals FROM sessions s WHERE s.id = t.session_id), false) AS approvals, coalesce((SELECT s.owner_id::text FROM sessions s WHERE s.id = t.session_id), '') AS owner, t.trace FROM turns t"
 }
 
 pub fn outcome_name(o: session.Outcome) -> str {
@@ -105,7 +107,7 @@ priv fn settled_data(turn_id: str, outcome: session.Outcome, reason: str) -> sql
 
 /// Queues `text` as the next turn of session `session_id`, with its `turn.queued` event, for `g`
 /// (`Steer`). `None` when there is no such session or the grant no longer stands.
-pub fn queue_prompt(g: access.Grant, session_id: str, text: str, op: Option<Op> = .None) -> Option<TurnRow> needs { sql.Db } fails { sql.Error } {
+pub fn queue_prompt(g: access.Grant, session_id: str, text: str, op: Option<Op> = .None, trace: str = "") -> Option<TurnRow> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.Steer || g.subject() != session_id { return .None }
     sql.tx({ mut tx =>
         let locked = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid AND deleted_at IS NULL FOR UPDATE")?
@@ -117,7 +119,7 @@ pub fn queue_prompt(g: access.Grant, session_id: str, text: str, op: Option<Op> 
         // workspace's processes go on before it runs the turn.
         save_live(tx, session_id)?
         let ordinal = tx.scalar<i64>(sql"SELECT coalesce(max(ordinal), 0)::bigint + 1 FROM turns WHERE session_id = $session_id::uuid")?
-        let id = tx.scalar<str>(sql"INSERT INTO turns (session_id, ordinal, prompt, phase) VALUES ($session_id::uuid, $ordinal, $text, 'queued') RETURNING id::text")?
+        let id = tx.scalar<str>(sql"INSERT INTO turns (session_id, ordinal, prompt, phase, trace) VALUES ($session_id::uuid, $ordinal, $text, 'queued', $trace) RETURNING id::text")?
         let first = append_event(tx, session_id, id, "turn.queued", sql"jsonb_build_object('turn_id', $id::text, 'ordinal', $ordinal::bigint, 'prompt', $text::text)")?
         let _ = tx.exec(sql"UPDATE turns SET first_seq = $first WHERE id = $id::uuid")?
         keep_op(tx, g.person(), op, session_id, sql"jsonb_build_object('turn', $id::text)")?

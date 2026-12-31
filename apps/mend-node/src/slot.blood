@@ -30,7 +30,7 @@ priv const UNCERTAIN_WRITE: str = "the node stopped while it was writing to the 
 pub enum SlotMsg {
     /// Serve `session`. `gen` numbers the assignment, and the slot names it in what it says.
     Assign { session: str, gen: u64 }
-    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false }
+    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false, trace: str = "" }
     /// The person's answer to request `request`.
     Answer { request: str, decision: str, keys: Vec<str>, values: Vec<str> }
     /// The session owner's login for its agent, newest first.
@@ -301,7 +301,7 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             s.release = true
             return
         },
-        .Run { turn, prompt, repo, thread, inc, ask, agent, approvals } => {
+        .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace } => {
             // The server gives this node a turn: the session runs here again.
             if s.st.moved {
                 s.st.moved = false
@@ -325,7 +325,7 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             let admitted = inc == 0 || ledger_apply(s.cfg.ctx.root, s.st.workspace, .Adopt { inc })?.0
             std.sys.Fs.write_atomic(prompt_path(s.dir, turn), std.bytes.of_str(prompt).view_of()) catch { e => fail io("write", e) }
             log_entry(mut s, up, turn, .Taken, NO_SRC)?
-            s.st.turns.push(TurnRec { turn: turn.clone(), held: "taken", outcome: "", stop: false, reason: "", codex: "", ask })
+            s.st.turns.push(TurnRec { turn: turn.clone(), held: "taken", outcome: "", stop: false, reason: "", codex: "", ask, trace: trace.clone() })
             if s.st.repo.is_empty() { s.st.repo = repo.clone() }
             if admitted && inc > 0 { s.st.inc = inc }
             save(s)?
@@ -549,8 +549,10 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             fail_waiting(mut s, up, "its workspace on this machine is being removed; the next prompt comes back from the saves")?
             continue
         }
+        // Made for the newest turn: its runner and its proxy start under that turn's trace.
+        let trace = if s.st.turns.is_empty() { "" } else { s.st.turns[s.st.turns.len() - 1].trace.clone() }
         let (secrets, git, lend_version) = lend_of(s)
-        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: s.cfg.access.clone(), secrets, git, lend_version }
+        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: s.cfg.access.clone(), secrets, git, lend_version, trace }
         let fresh = load_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace)) ?? .None
         if fresh is .None { s.asked_ms = now_ms() }
         let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
@@ -1014,7 +1016,7 @@ priv fn deliver_turns(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: s
     }
     order.sort()
     for (ask, i) in order {
-        match deliver_ask(s.cfg.ctx.root, s.st.workspace, s.st.inc, ask, true, mut c) {
+        match deliver_ask(s.cfg.ctx.root, s.st.workspace, s.st.inc, ask, true, mut c, s.st.turns[i].trace) {
             .Taken => s.delivered = ask,
             .Refused { why } => {
                 let t = s.st.turns[i].state()

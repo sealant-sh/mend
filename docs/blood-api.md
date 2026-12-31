@@ -9,7 +9,7 @@ What a client of `mend-server` may count on beyond the shape of each route (`pkg
 the code that serves it, so it cannot say otherwise:
 
 - `api.contract(route)` is one match with no default arm: each route's path id, query, headers
-  (`Mend-Operation`, `Last-Event-ID`), body, answers by status and the error codes each status may
+  (`Mend-Operation`, `Last-Event-ID`, and `traceparent` on every person's route), body, answers by status and the error codes each status may
   carry (`x-mend-codes`). A new route does not build until it says.
 - Every body is a type of `pkg/api` with a JSON Schema (`@derive(std.JsonSchema)`), named in
   `api.Body`. The eight that carry a secret (`std.Redacted`, which has no schema of its own) are
@@ -24,6 +24,18 @@ the code that serves it, so it cannot say otherwise:
   runs it on every answer, so a handler that answers otherwise fails a test.
 - No reply holds a secret except where it shows one once (a new key, an invitation's or a reset's
   link), and the lists of those show none.
+
+## Traces
+
+A client may send a W3C `traceparent` (`00-<trace>-<span>-<flags>`) on any person's request, and
+an operator can then follow that request from the client to the agent: the server's request span,
+the turn it queues and the node's turn are all in that trace (`docs/blood-telemetry.md`).
+
+- Only a signed-in person's request is read. Without a key or a sign-in, the header is ignored.
+- Only its two ids are taken. Its flags never say whether the trace is kept: the server decides,
+  by `MEND_TRACE_SAMPLE` on the trace's id. `tracestate` is never read.
+- A header that does not parse is ignored, and the request goes on without one. The header never
+  changes an answer.
 
 ## Operation ids
 

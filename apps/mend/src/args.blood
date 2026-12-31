@@ -526,10 +526,13 @@ pub const MAIN_HELP: str = """
       mend nodes [approve <code> | rename | drain | undrain | limit | remove | forget]
       mend session machines <session> [--json]
       mend --help, mend <command> --help, mend --version
+      mend --verbose <command> ...   says the trace its requests carry, to find them in the server's
 
     A session is named by its id, or by the start of it when no other session starts the same
     way. The agent's reply goes to standard output and everything else to standard error.
     Ctrl-C stops following a session but leaves the agent working: mend attach follows it again.
+    Every request a command makes carries one trace: with --verbose, mend says its id first, and an
+    operator finds that request in the server's and the machine's records by it.
 
     To run Mend on this machine, start it with mend server start.
 

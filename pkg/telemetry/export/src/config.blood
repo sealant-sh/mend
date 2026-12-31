@@ -151,3 +151,18 @@ pub fn sentry_of(dsn: std.Redacted<str>) -> Sentry fails { ConfigError } {
     let _ = objstore.parse_url(url) catch { _ => fail bad }
     Sentry { url, key: std.Redacted.new(move key) }
 }
+
+/// The server's answer to whether a trace is kept: `MEND_TRACE_SAMPLE`'s ratio on the trace's
+/// id, the same rule its queue keeps spans by. What it passes on (a turn's `traceparent`) carries
+/// the answer in its flags, so a node keeps or drops the trace whole by it.
+@derive(Copy, Show)
+pub struct Sampler { priv rule: otel.SampleRule = otel.SampleRule.always_on() }
+
+/// The sampler of `c`'s ratio.
+pub fn Sampler.of(c: Config) -> Sampler { Sampler { rule: otel.SampleRule.ratio(c.sample_ratio) } }
+
+/// Whether `trace` is kept.
+pub fn Sampler.keeps(s: Sampler, trace: std.log.TraceId) -> bool { s.rule.decide(trace).is_sampled() }
+
+/// The sampler that keeps every trace, as an unset `MEND_TRACE_SAMPLE` does.
+pub fn Sampler.all() -> Sampler { Sampler {} }

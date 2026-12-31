@@ -264,10 +264,10 @@ priv fn make_dirs(cfg: Config, id: str) needs { std.sys.Fs, linux.Sys } fails { 
 }
 
 /// The proxy of a container that has one runs with its policy: the one there, or a new one.
-priv fn keep_proxy(cfg: Config, id: str) needs { std.Log, std.sys.Fs, std.sys.Process, std.sys.Clock, linux.Sys } fails { runtime.Error } {
+priv fn keep_proxy(cfg: Config, id: str, trace: str = "") needs { std.Log, std.sys.Fs, std.sys.Process, std.sys.Clock, linux.Sys } fails { runtime.Error } {
     make_dirs(cfg, id)?
     let access = recorded_access(cfg, id)?
-    let _ = egress.node.ensure(cfg.egress, egress_place(cfg, id), access) catch { e => fail egress_failed(e) }
+    let _ = egress.node.ensure(cfg.egress, egress_place(cfg, id), access, trace) catch { e => fail egress_failed(e) }
 }
 
 /// Ends the proxy of `id` and removes its files and sockets.
@@ -313,7 +313,7 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
         }
         if !w.open_network {
             // Ready before the guest starts: its first program has the network it will keep.
-            keep_proxy(config, spec.id)?
+            keep_proxy(config, spec.id, spec.trace)?
         }
         if w.state == runtime.State.Created {
             // Root's, so that no user in the container can change what root runs or trusts.
@@ -322,6 +322,7 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
                 put_file(config, w.handle, std.path.join(egress_place(config, spec.id).dir, "ca.pem"), CA_PATH[1..CA_PATH.len()].clone(), 0o644)?
             }
         }
+        if w.state == runtime.State.Stopped { guest_ended(config, w.handle, spec.id) }
         if w.state != runtime.State.Running {
             let started = docker(config, ["start", w.handle.clone()])?
             if !ok(started) { fail failed("start", started) }
@@ -334,8 +335,17 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
     fn stop(id: str, grace_ms: u64) fails { runtime.Error } {
         let w = ours(config, id)?
         if w.state == runtime.State.Running {
-            let out = docker(config, ["stop", "--time", "${(grace_ms + 999) / 1000}", w.handle.clone()])?
-            if !ok(out) { fail failed("stop", out) }
+            // Its end is this node's doing, not an ending to report when it starts again.
+            mark_stopped(config, id)
+            let out = docker(config, ["stop", "--time", "${(grace_ms + 999) / 1000}", w.handle.clone()]) catch { e => {
+                unmark_stopped(config, id)
+                fail e
+            } }
+            if !ok(out) {
+                // It still runs: an end of it later is not this node's.
+                unmark_stopped(config, id)
+                fail failed("stop", out)
+            }
         }
         if !w.open_network && !config.root.is_empty() { egress.node.stop(egress_place(config, id)) catch { e => fail egress_failed(e) } }
     }
@@ -396,4 +406,38 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => fail runtime.Error.Failed { why: "cannot run ${config.program}: ${std.text.show(e.kind)}" } }
         runtime.Channel.from_process(child)
     }
+}
+
+/// The file that says this node stopped workspace `id`'s guest itself; "" without a root.
+priv fn stopped_mark(cfg: Config, id: str) -> str { if cfg.root.is_empty() { "" } else { std.path.join(workspace_dir(cfg, id), "guest.stopped") } }
+
+priv fn mark_stopped(cfg: Config, id: str) needs { std.sys.Fs } {
+    let path = stopped_mark(cfg, id)
+    if path.is_empty() { return }
+    let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str("stopped\n").view_of()) // discard: without it the stop is said as an ending, at Error
+}
+
+/// Takes back the mark of a stop that failed: the guest still runs, and an end of it later is not this node's.
+priv fn unmark_stopped(cfg: Config, id: str) needs { std.sys.Fs } {
+    let path = stopped_mark(cfg, id)
+    if path.is_empty() { return }
+    let _ = try std.sys.Fs.remove(path) // discard: a mark left says a later crash is this node's stop, which only words differ on
+}
+
+/// Says how the guest of stopped container `handle` ended, before it starts again: its exit
+/// status, Docker's word on the out-of-memory killer, and a trap on the last lines it wrote.
+priv fn guest_ended(cfg: Config, handle: str, id: str) needs { std.Log, std.sys.Process, std.sys.Fs } {
+    let st = try docker(cfg, ["inspect", "--type", "container", "--format", "{{.State.ExitCode}}\t{{.State.OOMKilled}}", handle.clone()])
+    let .Ok(o) = st else { return }
+    if !ok(o) { return }
+    let f = o.stdout.trim().split("\t")
+    if f.len() != 2 { return }
+    let code = std.num.parse_i64(f[0]) ?? -1
+    let said = egress.node.said_of_status(code)
+    let tail = match try docker(cfg, ["logs", "--tail", "40", handle.clone()]) { .Ok(l) => "${l.stdout}${l.stderr}", .Err(_) => "" }
+    let e = egress.node.ended_of(said, tail, 0, if f[1] == "true" { 1 } else { 0 })
+    let mark = stopped_mark(cfg, id)
+    let by_node = !mark.is_empty() && (std.sys.Fs.exists(mark) ?? false)
+    egress.node.say_ended("node.guest", "the guest of workspace $id", e, said, "runtime.docker.launch", by_node)
+    if by_node { let _ = try std.sys.Fs.remove(mark) } // discard: a mark left is removed at the next start
 }

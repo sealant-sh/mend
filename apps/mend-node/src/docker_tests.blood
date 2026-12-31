@@ -280,6 +280,64 @@ priv fn diff_keeps_bytes(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.F
     want(found, "the diff holds +caf and the byte 0xe9")?
 }
 
+/// How a workspace's guest ended is said when it starts again: killed from outside, as an error
+/// with its signal; stopped by the node itself, at Info, as no ending.
+priv fn guest_ending_said(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+    let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+    defer std.r#test.TempDir.close(move state)?
+    let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+    defer std.r#test.TempDir.close(move repo)?
+    make_repo(repo.path())?
+    let id = "ended-${random_hex(3)?}"
+    let state_dir = state.path()
+    defer cleanup(k, state_dir, id)
+    let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "true"]
+    let first = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
+    want(first.status == (std.sys.Exit.Code { code: 0 }), "the first run ends well: ${first.stderr}")?
+    let found = instances(k, state.path(), node_id_in(state.path())?, id)?
+    want(found.len() == 1, "one container runs the workspace: $found")?
+    // kill: the container this test's node made, by the id Docker gave it, through Docker; no pid of this machine
+    let killed = sh("'${k.docker}' kill --signal KILL ${found[0]} >/dev/null && '${k.docker}' wait ${found[0]} >/dev/null")?
+    want(killed.status == (std.sys.Exit.Code { code: 0 }), "the container was killed: ${killed.stderr}")?
+    let again = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
+    want(again.status == (std.sys.Exit.Code { code: 0 }), "the run after the kill ends well: ${again.stderr}")?
+    want(again.stderr.contains("mend-node: the guest of workspace $id ended: signal 9"), "the kill is said as the guest's end: ${again.stderr}")?
+    let stopped = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, ["stop", id.clone()]))?
+    want(stopped.status == (std.sys.Exit.Code { code: 0 }), "the workspace stops: ${stopped.stderr}")?
+    let third = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
+    want(third.status == (std.sys.Exit.Code { code: 0 }), "the run after the stop ends well: ${third.stderr}")?
+    want(third.stderr.contains("mend-node: the guest of workspace $id was stopped by this node"), "the node's own stop is said as no ending: ${third.stderr}")?
+    want(!third.stderr.contains("$id ended:"), "and not as an ending: ${third.stderr}")?
+    // A stop that fails takes its mark back: an end of the guest later is not the node's.
+    let tools = std.r#test.TempDir.with_prefix("mend-node-tools")?
+    defer std.r#test.TempDir.close(move tools)?
+    let refusing = std.path.join(tools.path(), "docker-refuses-stop")
+    std.sys.Fs.write(refusing, std.bytes.of_str("#!/bin/sh\nif [ \"$$1\" = stop ]; then echo 'stop refused by the test' >&2; exit 1; fi\nexec '${k.docker}' \"$$@\"\n"))?
+    want(sh("chmod 755 '$refusing'")?.status == (std.sys.Exit.Code { code: 0 }), "the refusing docker is a program")?
+    let refused = std.sys.Process.run_status(node_cmd(k, state.path(), refusing, ["stop", id.clone()]))?
+    want(refused.status != (std.sys.Exit.Code { code: 0 }), "the stop Docker refused fails: ${refused.stderr}")?
+    let still = instances(k, state.path(), node_id_in(state.path())?, id)?
+    want(still.len() == 1, "one container still runs the workspace: $still")?
+    // kill: the container this test's node made, by the id Docker gave it, through Docker; no pid of this machine
+    let again_killed = sh("'${k.docker}' kill --signal KILL ${still[0]} >/dev/null && '${k.docker}' wait ${still[0]} >/dev/null")?
+    want(again_killed.status == (std.sys.Exit.Code { code: 0 }), "the container was killed: ${again_killed.stderr}")?
+    let fourth = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
+    want(fourth.status == (std.sys.Exit.Code { code: 0 }), "the run after the failed stop ends well: ${fourth.stderr}")?
+    want(fourth.stderr.contains("mend-node: the guest of workspace $id ended: signal 9"), "a kill after a failed stop is said as the guest's end: ${fourth.stderr}")?
+}
+
+@tag("docker")
+@timeout(ms: 300_000)
+test "a guest killed from outside is said as ended with its signal, one the node stopped as no ending, and one after a failed stop as ended" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit("docker") else {
+            std.test.skip(SKIP)
+            return
+        }
+        guest_ending_said(k)?
+    }
+}
+
 @tag("docker")
 @timeout(ms: 300_000)
 test "the diff keeps a file that is not UTF-8, byte for byte" {

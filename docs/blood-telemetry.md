@@ -316,13 +316,49 @@ Done in `blood-p4-telemetry-3`:
   end with how long it took), passes through what is not a record, and takes `--json` for the lines
   as they are. The tail a failed `mend server start` prints is rendered the same way.
 
-### 2b-2: the trace
+### 2b-2: the trace, and how each program ended
 
-- `traceparent` from the CLI's request through the API, the turn and job rows (migration 12),
-  `nodeproto`, `guestproto`, and what starts a runner or a proxy. A client's `traceparent` is a
-  stranger's input: only an authenticated request's is read, and only its ids, never its sampling
-  flag or `tracestate`.
-- How a guest and a runner ended; the keeper reports the server and the node.
+- One trace from a person's command to the agent (`pkg/telemetry/src/trace.blood`, the API's
+  "Traces" in `docs/blood-api.md`):
+  - `mend` makes one trace for each command and sends it as `traceparent` on every request;
+    `mend --verbose <command>` says its id first.
+  - The server reads a `traceparent` only from a signed-in person's request (`signed_in`, which
+    touches no sign-in), and takes only its two ids: its flags and `tracestate` never count. The
+    request span is the client span's child.
+  - Whether the trace is kept is the server's to say, by `MEND_TRACE_SAMPLE` on the trace's id
+    (`telemetry.export.Sampler`). The turn the request queues keeps the request span's
+    `traceparent`, with that answer in its flags, in `turns.trace` (migration 15, provisional:
+    `store.TRACE_MIGRATION` is its one place).
+  - The engine's records of the turn sent and settled carry it; nodeproto 10's `Run` carries it to
+    the node, which keeps it in the turn's record (`TurnRec.trace`), opens its `turn.give` span
+    under it as it gives the turn to the agent (the giving, not the whole turn), and hands it to the
+    guest with the turn's ask (guestproto 6's `Take`), whose record of the take, or of its refusal,
+    carries it.
+  - A workspace made for a turn passes it to the runner and the proxy it starts as `TRACEPARENT`
+    (`runtime.Spec.trace`, `vmm.Machine.trace`), whose start records carry it.
+  - A request that brings no trace (the console sends none) and whose span the server did not
+    keep gets a trace of the server's own (`telemetry.new_context`), so every turn has one.
+  - A node keeps or drops by the flags the server set: leave `MEND_TRACE_SAMPLE` unset on nodes,
+    so their own ratio (1) never drops what the server kept.
+  - The test: a server and a node each export to a stand-in collector; a prompt sent with a
+    person's key and a `traceparent` that says "not sampled" puts the server's request span
+    (parented on the client's span) and the node's turn span in their collectors under the
+    client's trace id, and a request without a key with another trace leaves nothing of it
+    (`apps/mend-server/src/trace_e2e_tests.blood`, in the `db` suite).
+- How each program ended, said by the one that starts it again, as a proxy's is
+  (`egress.node.say_ended`): an error with `error.kind` `exit.trap` (and the trap's kind),
+  `exit.oom`, `exit.signal` or `exit.failed`, and Info for a clean exit or a stop the node made
+  itself, which leaves a mark before its signal and takes it back when the stop fails:
+  - A Docker workspace's guest (`node.guest`), from Docker's exit code, its `OOMKilled` and the
+    last lines it wrote, when its container starts again (`mark`: `guest.stopped`).
+  - A microVM's monitor and its runner (`node.runner`), from what the runner wrote to `exit` and the
+    end of `runner.log`, and a guest's trap from its console since the run began, when it boots
+    again (`monitor.stopped`).
+  - The server and the node (`mend server`'s keeper): its log says `mend-node ended with signal 9
+    (out of memory) [exit.oom]`, and `mend server status` the last of it, by the same rule, with the
+    `oom_kill` count of its own cgroup.
+- A database with no free connections is said as such, with what to do, by `set-password` and a
+  starting server, both where Postgres refuses a client and where the pool can get none.
 
 ### 2c: what to scrape
 

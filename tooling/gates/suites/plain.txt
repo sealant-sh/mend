@@ -226,6 +226,7 @@ egress.no bytes make the head parsers trap
 egress.no load, revocation, heartbeat or lapse leaves a revoked or lease-less secret in use
 egress.node.Restricted access lists its hosts, a path makes the proxy see requests, and Standard lists none
 egress.node.a brokered secret goes on its own ports, 443 when it names none, and Restricted access opens those ports for it alone
+egress.node.a guest's or a runner's end is said as a proxy's is, and one the node stopped at Info
 egress.node.a proxy down for the first give and up for the next is started again and given the login; one that refuses, or stays down, fails in the give's own words
 egress.node.a proxy this node stopped is said at Info when the next starts, and one that ended on its own as an error
 egress.node.a proxy's end is read as a trap, out of memory, a signal or a failure
@@ -332,6 +333,7 @@ mend.--help anywhere after a command asks for that command's help
 mend.SSE frames are read across pieces, with comments and line endings of every kind
 mend.a body that is not chunked encoding is refused
 mend.a chunked body is decoded however its bytes arrive
+mend.a command's requests carry one traceparent, and its id is the one --verbose says
 mend.a container or volume is gone only when docker's listing answered without it
 mend.a dropped stream resumes after the last event seen, and prints nothing twice
 mend.a log stays under twice its limit, keeps everything written last, and is for its owner alone
@@ -403,6 +405,7 @@ mend.short ids are eight characters unless another id shares them
 mend.sizes, in MiB
 mend.text keeps every character while the sequences around it go, however it is cut
 mend.the console is MEND_WEB_DIR, else mend-web next to mend when it holds a build, else none
+mend.the keeper says how the server or the node ended: a trap, out of memory, a signal or a failure
 mend.the property catches a filter that starts afresh at each event
 mend.the server is given the console, and none when there is none
 mend.the text property also catches a filter that starts afresh at each event
@@ -433,6 +436,7 @@ node.with every slot taken a session waits in line with its messages, and a fail
 nodeproto.Git logins name a host, a port and repositories, and their value never shows
 nodeproto.a node token and an access key cannot be mistaken for each other
 nodeproto.a truncated, extended or other-version message is refused, never half read
+nodeproto.a turn's trace is a traceparent or nothing
 nodeproto.every message survives encoding and passes its own checks
 nodeproto.ids, sizes and positions are checked
 nodeproto.logins never place a file out of the home, and answers name a known decision
@@ -546,10 +550,13 @@ session.the table catches a placer that takes any connected machine when none fi
 stdwrite.1 MB through a non-blocking pipe whose reader is slow arrives whole, byte for byte
 stdwrite.a write to a descriptor that is not open fails, and says which
 store.a database URL that asks for TLS is refused and others never use it
+store.a database with no free connections is said in words, and other errors as they are
+telemetry.a client's traceparent gives its two ids, sampled whatever its flags say, and nothing for one that does not parse
 telemetry.a code leaves only when it is one of the program's own words
 telemetry.a key not on the list never leaves, whatever its value
 telemetry.a number field takes no text, and a version no number
 telemetry.a program's records carry service and version, filtered by BLOOD_LOG
+telemetry.a request with no trace gets one of the server's own, and too few or zero bytes give none
 telemetry.a trap's line names its kind and function, and no string's value
 telemetry.a word that is not code-shaped never joins a vocabulary
 telemetry.admit_all keeps at most its bound, the first of each key
@@ -568,6 +575,7 @@ telemetry.export.what is queued holds no planted secret, prompt, path or name, i
 telemetry.made-up secrets of every kind are refused under every allowed key
 telemetry.the format is text on a terminal and JSON lines otherwise, unless named
 telemetry.versions fall back when they are not
+telemetry.what the server passes on carries its answer in the flags, and a later hop keeps them
 testkill.a directory a test may name is its own: never empty, relative, a home or a scratch root
 testkill.a process is signalled only when it is the program named, in the test's directory, or the one that started then; never one called systemd
 testkill.pid 0, pid 1, the test itself, its process group, and a process named for nothing are refused
