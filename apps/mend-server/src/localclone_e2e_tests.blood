@@ -150,6 +150,9 @@ test "a bundle git cuts short is never cloned: the turn fails with git's words, 
             // The workspace is left running, with nothing of the bundle and no clone in it.
             check(mut failures, in_ws(r, sid, "ls /tmp | grep -c '^mend-code-' || true") == "0", "what came in of the bundle is removed")
             check(mut failures, in_ws(r, sid, "test -e /workspace/repo/.git && echo cloned || echo none") == "none", "nothing was cloned from it")
+            // A bundle a node that died mid-stream left, under a name of its own: the next start
+            // removes it, as it removes the clone.
+            check(mut failures, in_ws(r, sid, "head -c 1M /dev/zero > /tmp/mend-code-0000aaaa0000.bundle && echo left") == "left", "a bundle as a node that died mid-stream leaves one is in the workspace")
             // The object put back, the session's next turn brings the code in again, whole.
             check(mut failures, sh_out("cd '$repo' && cp '$kept' '$object' && echo back") == "back", "the object is put back")
             let again = prompt(port, r.key, sid, "again", mut failures)?
@@ -159,6 +162,7 @@ test "a bundle git cuts short is never cloned: the turn fails with git's words, 
             check(mut failures, in_ws(r, sid, "git -C /workspace/repo fsck --no-dangling >/dev/null 2>&1 && echo whole") == "whole", "its clone is whole")
             let head = sh_out("git -C '$repo' rev-parse HEAD")
             check(mut failures, in_ws(r, sid, "git -C /workspace/repo rev-parse HEAD") == head, "its clone is at the repository's commit")
+            check(mut failures, in_ws(r, sid, "ls /tmp | grep -c '^mend-code-' || true") == "0", "the bundle an earlier start left is gone, and this start's too")
         }
         check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         if node is .Ok(n) { kill_bg(n) }
