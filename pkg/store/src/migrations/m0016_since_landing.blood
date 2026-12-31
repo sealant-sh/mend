@@ -1,0 +1,17 @@
+namespace store
+
+/// What a summary reads to say a session changed since its last landing that pushed
+/// (`since_landing`): its newest checkpoint's tree and the checkpoint that landing took. Each moves
+/// the session's key in the feed when written, as every column a summary reads does. 15 is the
+/// trace's.
+pub const M0016_SINCE_LANDING: str = r#"
+DROP TRIGGER checkpoints_summary ON checkpoints;
+CREATE TRIGGER checkpoints_summary AFTER UPDATE OF state, n, added, removed, files, tree_id ON checkpoints FOR EACH ROW
+    WHEN (OLD.state IS DISTINCT FROM NEW.state OR OLD.n IS DISTINCT FROM NEW.n OR OLD.added IS DISTINCT FROM NEW.added
+        OR OLD.removed IS DISTINCT FROM NEW.removed OR OLD.files IS DISTINCT FROM NEW.files OR OLD.tree_id IS DISTINCT FROM NEW.tree_id)
+    EXECUTE FUNCTION summary_touch_worktree();
+DROP TRIGGER landings_summary ON landings;
+CREATE TRIGGER landings_summary AFTER UPDATE OF state, checkpoint_n ON landings FOR EACH ROW
+    WHEN (OLD.state IS DISTINCT FROM NEW.state OR OLD.checkpoint_n IS DISTINCT FROM NEW.checkpoint_n)
+    EXECUTE FUNCTION summary_touch_session();
+"#

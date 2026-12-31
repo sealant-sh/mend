@@ -66,8 +66,14 @@ priv struct PagedRow {
 /// more than `max_bytes` of data between them, cut in the query, so the rows past the bound never
 /// leave Postgres. The first always comes, however large.
 pub fn events_page(session_id: str, after: i64, limit: i64, max_bytes: i64) -> EventPage needs { sql.Db } fails { sql.Error } {
+    events_span(session_id, after, std.i64.MAX, limit, max_bytes)?
+}
+
+/// `events_page`, of the events up to `upto` only: a span of the record, such as the turns a page
+/// shows (`GET /sessions/{id}/record`). `more` says the span holds events after the last given.
+pub fn events_span(session_id: str, after: i64, upto: i64, limit: i64, max_bytes: i64) -> EventPage needs { sql.Db } fails { sql.Error } {
     let look = limit + 1
-    let rows = sql"WITH e AS (SELECT seq, kind, data::text AS data FROM session_events WHERE session_id = $session_id::uuid AND seq > $after ORDER BY seq LIMIT $look), s AS (SELECT seq, kind, data, sum(octet_length(data)) OVER (ORDER BY seq) AS upto, row_number() OVER (ORDER BY seq) AS n FROM e) SELECT seq, kind, data, (SELECT count(*) FROM e)::bigint AS listed FROM s WHERE n = 1 OR upto <= $max_bytes ORDER BY seq LIMIT $limit".query_as<PagedRow>()?
+    let rows = sql"WITH e AS (SELECT seq, kind, data::text AS data FROM session_events WHERE session_id = $session_id::uuid AND seq > $after AND seq <= $upto ORDER BY seq LIMIT $look), s AS (SELECT seq, kind, data, sum(octet_length(data)) OVER (ORDER BY seq) AS upto, row_number() OVER (ORDER BY seq) AS n FROM e) SELECT seq, kind, data, (SELECT count(*) FROM e)::bigint AS listed FROM s WHERE n = 1 OR upto <= $max_bytes ORDER BY seq LIMIT $limit".query_as<PagedRow>()?
     let listed = if rows.is_empty() { 0 } else { rows[0].listed }
     let more = listed > rows.len().to_i64()
     let out: Vec<EventRow> = []

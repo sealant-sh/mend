@@ -6,6 +6,11 @@ pub const DB_POOL_SIZE: u64 = 16
 pub const LEASE_WAIT_MS: u64 = 5_000
 /// The most API requests running on workers at once. Beyond it the server answers 503.
 pub const MAX_IN_FLIGHT: u64 = 64
+/// The API's workers. The slow work on them that has slots of its own is bounded: `DIFF_SLOTS`
+/// diffs, `HASH_SLOTS` password hashes, `FORGE_SLOTS` forge checks and the captures' checks
+/// (`SMALL_SLOTS`, `BULK_SLOTS`), 14 in all, so 4 workers are free for the rest of the API however
+/// long those take. (The pool's default is 4, which they could all hold.)
+pub const API_WORKERS: u64 = 18
 
 priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: $line") }
 
@@ -461,7 +466,7 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
         signals.close() ?? ()
         return 1
     }
-    let workers = try http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: MAX_IN_FLIGHT } })
+    let workers = try http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: MAX_IN_FLIGHT }, workers: API_WORKERS })
     let .Ok(wpool) = workers else {
         std.Log.log(.Error, "server", "cannot start the worker pool", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.serve")])
         srv.close()

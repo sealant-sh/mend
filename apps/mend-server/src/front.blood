@@ -289,7 +289,7 @@ pub fn wall_text() -> str needs { std.sys.Clock } { std.time.format_rfc3339(std.
 
 /// The routes of checkpoints, diffs and landings: they run the server's git.
 priv fn is_change_route(id: u32) -> bool {
-    id == api.Route.Diff.id() || id == api.Route.Checkpoints.id() || id == api.Route.Land.id() || id == api.Route.Landings.id()
+    id == api.Route.Diff.id() || id == api.Route.Checkpoints.id() || id == api.Route.Land.id() || id == api.Route.Landings.id() || id == api.Route.Change.id()
 }
 
 priv fn answer_change_route(meta: http.RequestMeta, req: http.Request, keep: Option<Keeping>) -> http.Outcome needs { sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
@@ -343,7 +343,7 @@ pub fn turn_of(move r: store.TurnRow) -> api.Turn {
 
 /// Answers one authenticated API request. Someone else's session answers exactly like a missing
 /// one, and nothing from the request is indexed or added without a check.
-priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let .Some(route) = api.Route.from_id(meta.route_id) else { return not_found() }
     if route_access(route) == RouteAccess.Open { return json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }) }
     if is_people_route(route) { return answer_people(route, meta, req)? }
@@ -657,7 +657,37 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             }
             .Pull { head: stream_head() ?? http.ResponseHead.new(200), flight: http.FlightId.new(flight) }
         },
-        .Diff | .Checkpoints | .Land | .Landings => not_found(),
+        .Record => {
+            let after_text = query_param(req, "after")
+            let upto_text = query_param(req, "upto")
+            let after: i64 = if after_text.is_empty() { 0 } else {
+                let .Some(n) = query_number(after_text) else { return error_reply(400, "invalid", "after must be a sequence number") }
+                n
+            }
+            let .Some(g) = g else { return not_found() }
+            let .Some(s) = store.get_session(g, id)? else { return not_found() }
+            let upto: i64 = if upto_text.is_empty() { s.last_seq } else {
+                let .Some(n) = query_number(upto_text) else { return error_reply(400, "invalid", "upto must be a sequence number") }
+                n
+            }
+            // As the stream says: a number ahead of the record is another database's.
+            if after > s.last_seq { return error_reply(400, "invalid", "after is ahead of the session's latest event") }
+            if upto < after { return error_reply(400, "invalid", "upto is before after: the span holds nothing") }
+            let page = store.events_span(id, after, upto, FEED_BATCH, FEED_BYTES)?
+            let out: Vec<api.RecordEvent> = []
+            for r in page.rows {
+                // Every event the store holds is JSON it wrote; one that is not is said, never
+                // dropped.
+                let read: Option<std.json.Value> = try std.json.decode<std.json.Value>(r.data)
+                let .Some(data) = read else {
+                    std.Log.log(.Error, "server.request", "session $id's event ${r.seq} is not JSON", [.Str(telemetry.SESSION_ID, id), .Str(telemetry.ERROR_KIND, "event.broken"), .Str(telemetry.ERROR_PLACE, "server.request.handle")])
+                    return error_reply(500, "internal", "event ${r.seq} of the record could not be read")
+                }
+                out.push(api.RecordEvent { seq: seq_of(r.seq), event: r.kind.clone(), data })
+            }
+            json_reply(200, api.RecordPage { events: out, more: page.more, last_seq: seq_of(s.last_seq) })
+        },
+        .Diff | .Checkpoints | .Land | .Landings | .Change => not_found(),
         // Answered by `answer_people` above; `route_access` names what each asks.
         _ => not_found(),
     }

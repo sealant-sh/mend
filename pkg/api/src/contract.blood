@@ -158,6 +158,9 @@ priv fn route_contract(r: Route) -> Contract {
                 f(413, "too_large"), f(503, "making"), f(503, "busy"), f(503, "too_slow"), f(503, "no_store"),
             ])
             c.query.push(Query { name: "turn", required: false, kind: "integer", description: "The change turn N made, against the checkpoint before it; without it, against the commit the session started from." })
+            c.query.push(Query { name: "path", required: false, kind: "string", description: "Only this file's diff, at most 1 MiB, by its path in `GET /sessions/{id}/change` (a renamed file's new one); a path that is not text is in the whole diff only." })
+            c.faults.push(f(400, "path_not_text"))
+            c.faults.push(f(404, "no_file"))
             c
         },
         .StopSession => with_op(on_id([ok(202, .Saves)], .None, [])),
@@ -243,6 +246,20 @@ priv fn route_contract(r: Route) -> Contract {
             c
         },
         .MarkSession => on_id([ok(200, .SessionSummary)], .Json(.MarkDraft), []),
+        .Record => {
+            let c = on_id([ok(200, .RecordPage)], .None, [f(400, "invalid")])
+            c.query.push(Query { name: "after", required: false, kind: "integer", description: "Events after this sequence number; 0 without it." })
+            c.query.push(Query { name: "upto", required: false, kind: "integer", description: "Events up to this one, such as a turn's `first_seq`; the record's latest without it." })
+            c
+        },
+        .Change => {
+            let c = on_id([ok(200, .ChangeList)], .None, [
+                f(400, "invalid"), f(404, "no_checkpoint"), f(409, "running"), f(409, "refused"), f(409, "no_base"),
+                f(503, "making"), f(503, "busy"), f(503, "too_slow"), f(503, "no_store"),
+            ])
+            c.query.push(Query { name: "turn", required: false, kind: "integer", description: "The change turn N made, against the checkpoint before it; without it, against the commit the session started from." })
+            c
+        },
     }
 }
 

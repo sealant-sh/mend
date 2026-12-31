@@ -112,8 +112,9 @@ What differs from today, and why:
   `$scrypt$ln=17,r=8,p=1$<salt>$<hash>`: a sign-in whose hash has other settings is hashed again,
   so the algorithm can change later without anyone noticing. A login that does not exist costs one
   hash too, against a hash no password has, so it takes as long as a wrong password.
-- **At most two hashes run at once**, on the server's four API workers: 256 MiB at most, and two
-  workers always free for everyone else. A sign-in that finds both slots busy is answered 503 with
+- **At most two hashes run at once**, on the server's API workers: 256 MiB at most. With the 4
+  diffs, 2 forge checks and 6 captures' checks that may also run on them, 14 of its 18 workers at
+  most are slow, and 4 are always free for everyone else. A sign-in that finds both slots busy is answered 503 with
   `Retry-After: 1` at once, and holds no worker while it waits. The CLI tries again.
 - **A browser's sign-in** is 32 random bytes in a cookie; only their SHA-256 is kept. The cookie is
   `HttpOnly`, `SameSite=Lax`, `Path=/` and host-only; over https it is `Secure` and named
@@ -294,7 +295,8 @@ The `access` suite, on the real server (8 tests, CI job `access`), looped three 
 
 ### Numbers
 
-On this machine, with the server's four API workers; the second column has the server, the tests
+On this machine, with the server's four API workers (the pool's default then; it has 18 since
+3b); the second column has the server, the tests
 and their clients all on 4 CPUs (`taskset -c 0-3`), three runs. CI's CPUs are slower again.
 
 | What | 16 CPUs | 4 CPUs |

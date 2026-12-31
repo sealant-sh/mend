@@ -1,0 +1,97 @@
+namespace mend.server
+
+// A change by file, from git's own `-z` output: `diff --name-status -z -M` for what happened to
+// each path, and `diff --numstat -z -M` for its counts. Paths are any bytes; one that is not
+// UTF-8 is shown with its bad bytes replaced and kept whole in hex, never dropped.
+
+/// The most files a change lists.
+pub const CHANGE_FILES_MAX: u64 = 10_000
+
+/// A path as the API shows it: its text, and its bytes in hex when they are not UTF-8.
+priv fn shown_path(bytes: [u8]) -> (str, str) {
+    let text: Option<str> = try std.text.from_utf8_slice(bytes)
+    match text {
+        .Some(t) => (t, ""),
+        .None => (std.text.from_utf8_lossy(bytes), std.enc.hex_str(bytes)),
+    }
+}
+
+/// The NUL-ended fields of `out`. A last field without its NUL is git cut short at the bound:
+/// it is left out, and the caller says the list was cut.
+priv fn fields_of(out: [u8]) -> (Vec<Vec<u8>>, bool) {
+    let fields: Vec<Vec<u8>> = []
+    let start: u64 = 0
+    for i in 0u64..out.len() {
+        if out[i] == 0 {
+            fields.push(out[start..i].to_vec())
+            start = i + 1
+        }
+    }
+    (fields, start < out.len())
+}
+
+priv fn status_word(letter: u8) -> str {
+    match letter {
+        'A' => "added",
+        'M' => "modified",
+        'D' => "deleted",
+        'R' => "renamed",
+        'C' => "copied",
+        'T' => "type_changed",
+        _ => "",
+    }
+}
+
+/// The files of a change, from `--name-status -z -M` (`names`) and `--numstat -z -M` (`counts`),
+/// in git's order, at most `CHANGE_FILES_MAX`; whether the list was cut. `None` when git's output
+/// is not what it writes: the caller says so, never shows an empty change.
+pub fn changed_files(names: [u8], counts: [u8]) -> Option<(Vec<api.ChangedFile>, bool)> {
+    let (nf, names_cut) = fields_of(names)
+    let (cf, counts_cut) = fields_of(counts)
+    // Counts by the file's new path.
+    let by_path: Map<Vec<u8>, (u64, u64, bool)> = Map.new()
+    let i: u64 = 0
+    while i < cf.len() {
+        let head = cf[i].clone()
+        let cols = std.text.from_utf8_lossy(head.view_of()).split("\t")
+        if cols.len() < 3 { return .None }
+        let binary = cols[0] == "-" && cols[1] == "-"
+        let added: u64 = if binary { 0 } else { (try std.num.parse_u64(cols[0])).ok() ?? return .None }
+        let removed: u64 = if binary { 0 } else { (try std.num.parse_u64(cols[1])).ok() ?? return .None }
+        // A rename or copy: an empty path, then the old and the new, each its own field.
+        let tab2 = (cols[0].len() + cols[1].len() + 2)
+        let path: Vec<u8> = if tab2 >= head.len() {
+            if i + 2 >= cf.len() { break }
+            i += 2
+            cf[i].clone()
+        } else {
+            head[tab2..head.len()].to_vec()
+        }
+        by_path.insert(path, (added, removed, binary))
+        i += 1
+    }
+    let files: Vec<api.ChangedFile> = []
+    let cut = names_cut || counts_cut
+    let j: u64 = 0
+    while j < nf.len() {
+        if files.len() >= CHANGE_FILES_MAX { return .Some((files, true)) }
+        let st = nf[j].clone()
+        if st.is_empty() { return .None }
+        let word = status_word(st[0])
+        if word.is_empty() { return .None }
+        let two = word == "renamed" || word == "copied"
+        let (old, new) = if two {
+            if j + 2 >= nf.len() { return .Some((files, true)) }
+            (nf[j + 1].clone(), nf[j + 2].clone())
+        } else {
+            if j + 1 >= nf.len() { return .Some((files, true)) }
+            (std.Vec.new<u8>(), nf[j + 1].clone())
+        }
+        j += if two { 3 } else { 2 }
+        let (added, removed, binary) = by_path.lookup(new) ?? (0, 0, false)
+        let (path, path_hex) = shown_path(new.view_of())
+        let (old_path, old_path_hex) = if two { shown_path(old.view_of()) } else { ("", "") }
+        files.push(api.ChangedFile { path, path_hex, old_path, old_path_hex, status: word, added, removed, binary })
+    }
+    .Some((files, cut))
+}

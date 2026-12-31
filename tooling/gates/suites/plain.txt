@@ -368,14 +368,18 @@ mend.random bytes in random pieces come out safe and the same as in one piece
 mend.reconnecting waits longer each time and gives up after the deadline
 mend.server.a Git login opens only as its own row, person, forge and host, and under its own key
 mend.server.a build larger than the bound is refused before it is all read
+mend.server.a change by file: statuses, renames, binary files and counts, in git's order
 mend.server.a console that cannot be served says why, and its pages say how to fix it, at 503
 mend.server.a database URL gets another database name
 mend.server.a file the build does not have is 404 and never cached, whatever its name
 mend.server.a landing's name is a short lowercase one
+mend.server.a list of a change past its bound is refused in words, never shown as a change with no files
 mend.server.a manifest that names a path outside the build, or no index.html, is refused
+mend.server.a path that is not UTF-8 is shown, its bytes kept in hex, never dropped
 mend.server.a push goes only to an address the guard allows, pinned to it, with the login in git's environment alone
 mend.server.a push to a URL is refused in words by a git older than 2.37, which would look the name up again
 mend.server.a route's code is its name in lower case, and every one is a word
+mend.server.a sequence or turn number past i64's maximum is refused, never wrapped
 mend.server.a server with no console says how to give it one, at 404
 mend.server.a session whose work is the commit it started from has nothing to land
 mend.server.a session's own machines are named to its owner alone; a colleague and the record get no name and no numbers
@@ -393,7 +397,10 @@ mend.server.events render as SSE frames with the sequence number as their id
 mend.server.every code the server's sources send is one of its words
 mend.server.every route asks what the walk's own table says it asks
 mend.server.every route the front serves has an id of its own: the API's, the node's, the captures' and the machines'
+mend.server.git cut short at the bound is a cut list; output git does not write is refused
+mend.server.git's list of a real change past a small bound comes back as 413, not as no files
 mend.server.health says the server's version and the node that is connected
+mend.server.one person has at most DIFF_EACH diffs made at once, and everyone together DIFF_SLOTS
 mend.server.the agent's own commit is pushed as it is when it holds the whole change
 mend.server.the command line is read strictly
 mend.server.the first line of a file, trimmed, is what a file flag gives

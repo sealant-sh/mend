@@ -107,12 +107,15 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
 ## Session summaries
 
 What a list of sessions shows, and how a page keeps it right without reading anyone's record
-(`pkg/store/src/summaries.blood`, migration 14):
+(`pkg/store/src/summaries.blood`, migrations 14 and 16):
 
 - `GET /summaries?after=&limit=` is the person's sessions newest first, at most 500 a page, with
   `next` (the id to go on after) and `cursor`. A summary is a session's state, what it waits on,
-  its last turn's outcome, its change's counts, its last landing, its save (`not_saved`: its last
-  save failed, and its work is at risk) and the person's own marks. It reads no content: no event,
+  its last turn's outcome, its change's counts, its last landing, whether it worked on since its
+  last landing that pushed (`since_landing`: its newest checkpoint is past the one that landing
+  took, with another tree; false when no landing pushed, or when the newest checkpoint holds
+  nothing new), its save (`not_saved`: its last save failed, and its work is at risk) and the
+  person's own marks. A landed session that works on comes back to review by `since_landing`. It reads no content: no event,
   prompt, reply, diff, request text or reason. A test holds the plans of the list and of a look
   to that.
 - `GET /summaries/feed?cursor=` follows the list from its cursor as SSE: `session.summary` (the
@@ -168,3 +171,27 @@ How it holds:
   call; where it is refused, the server's start time, so cursors go stale at each restart) and
   the server's generation. At start, under the migration lock, rows touched by transactions this
   cluster has not reached (a dump restored into another) are touched now and the generation rises.
+
+## The record and the change, a piece at a time
+
+- `GET /sessions/{id}/record?after=&upto=` is a span of a session's record as JSON, bounded as its
+  stream is (256 events, 1 MiB; the first always comes whole): `events` (`seq`, `event`, and
+  `data` as `x-mend-events` names it for that kind), `more` when the span holds more, and
+  `last_seq`. With a turn's `first_seq` as `upto`, a page reads the turns it shows and older ones
+  as it scrolls. `after` ahead of the record, or `upto` before `after`, is `400 invalid`, and so is
+  `after`, `upto` or `turn` past 9223372036854775807 (the most the database holds): never wrapped.
+- `GET /sessions/{id}/change?turn=` lists the files of the change, in git's order, at most 10,000
+  (`cut` when there were more): `path`, `old_path` when renamed or copied, `status` (`added`,
+  `modified`, `deleted`, `renamed`, `copied`, `type_changed`), `added`, `removed`, and `binary`. A
+  path that is not UTF-8 is shown with its bad bytes replaced and its bytes in `path_hex`: never
+  dropped. It is read from the same checkpoint as `diff`, with the same answers when there is none.
+  When git's list of the files is more than 16 MiB it is `413 too_large` in words, never a change
+  with no files.
+- `GET /sessions/{id}/diff?path=` is one file's diff, at most 1 MiB (`413 too_large` past it: too
+  large to show), by its path as the change lists it, percent-encoded; a renamed file's old path
+  comes with it. A path that is not UTF-8 is `400 path_not_text`: the server's git takes text, and
+  its diff is in the whole one. A path the change does not touch is `404 no_file`. Finding the file
+  runs git's list of names only (a rename is found only over the whole change), then its diff.
+- The change and diffs are made by git on API workers: 4 at once for everyone, and 2 for one
+  person, so a page that asks for several files leaves others theirs. Past either it is
+  `503 busy`, at once; try again in a moment.

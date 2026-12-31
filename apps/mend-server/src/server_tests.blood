@@ -267,20 +267,36 @@ test "a server started while a dead one's lease is still being freed waits for i
         let base = store.pg_config(url)?
         let db = store.scratch_name()?
         let config = store.create_scratch(base, db)?
-        // Postgres ends this session after a second and only then frees its lock, as it does with
-        // the connection of a server that was just killed.
+        // A dead server's session holds the lock until the server says it waits for it, however
+        // long its migrations take; then the lock is freed, as Postgres frees a killed server's.
         let dead = provide { tls.Disabled, crypto.Unaudited } { pg.connect(config)? }
-        let held = provide { tls.Disabled } { try dead.simple_query("SET idle_session_timeout = '1s'; SELECT pg_advisory_lock(${store.ENGINE_LOCK_KEY})") }
-        let started = try start_server(bin, url_with_database(url, db), [])
-        provide { tls.Disabled } { dead.close() }
+        let held = provide { tls.Disabled } { try dead.simple_query("SELECT pg_advisory_lock(${store.ENGINE_LOCK_KEY})") }
         let failures: Vec<str> = []
         check(mut failures, held.is_ok(), "the lease was held")
-        match move started {
-            .Ok(srv) => {
-                let (_, log) = stop_server(move srv)?
-                check(mut failures, log.contains("waiting for the engine lease"), "it said it was waiting: $log")
+        let spawned = try std.sys.spawn_io(server_command(bin, url_with_database(url, db), []), std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true,
+        })
+        let child = match move spawned {
+            .Ok(c) => c,
+            .Err(e) => {
+                provide { tls.Disabled } { dead.close() }
+                fail e
             },
-            .Err(_) => check(mut failures, false, "the server started once the lease was free"),
+        }
+        let log = std.bytes.Bytes.new()
+        let waits = try said_within(mut child, mut log, "waiting for the engine lease", 60_000)
+        provide { tls.Disabled } { dead.close() }
+        check(mut failures, waits == .Ok(true), "it said it was waiting: ${std.bytes.to_str(log.view_of()) ?? ""}")
+        let port = try wait_for_port(mut child, mut log)
+        match port {
+            .Ok(p) => {
+                let (_, said) = stop_server(Server { child: move child, port: p, log: move log })?
+                check(mut failures, said.contains("listening on"), "it started once the lease was free: $said")
+            },
+            .Err(_) => {
+                child.abort()
+                check(mut failures, false, "the server started once the lease was free")
+            },
         }
         store.drop_scratch(base, db)?
         assert report(failures)
