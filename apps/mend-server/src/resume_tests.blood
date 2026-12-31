@@ -251,6 +251,7 @@ priv fn resume_after_death(name: str, stop_first: bool) -> bool needs { linux.Sy
             check(mut failures, how.starts_with("interrupted") && how.contains("work after its last save is gone") && how.contains("saved up to"), "the turn the machine took with it settles as interrupted, saying what is gone and from when: $how")
         }
         let t0 = now_ns()
+        check(mut failures, wait_machine_away(s.port, s.r.key, "test", 120_000), "the server says node A is not connected")
         let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
         let (text, outcome) = settled_text(s, t)
         let resumed_ms = (now_ns() - t0) / 1_000_000
@@ -396,6 +397,7 @@ test "a node cut off while its agent writes loses the session, ships nothing whe
             // Cut off for less than the lease, and back: the session waits for node A, saying so,
             // and stays there.
             cut_off(cut)
+            check(mut failures, wait_machine_away(port, r.key, "test", 120_000), "the server says node A is not connected")
             let waiting = prompt(port, r.key, s.sid, "while cut", mut failures)?
             sleep_ms(8_000)
             let seen_w: Vec<Seen> = []
@@ -417,6 +419,7 @@ test "a node cut off while its agent writes loses the session, ships nothing whe
             let cut_work = in_workspace(r, s.sid, "agent", after_cut)?
             check(mut failures, cut_work.status == (std.sys.Exit.Code { code: 0 }), "node A's agent writes while cut off: ${cut_work.stderr}")
             nb = .Some(bg_node_b(r, b, port)?)
+            check(mut failures, wait_machine_away(port, r.key, "test", 120_000), "the server says node A is not connected")
             let t = prompt(port, r.key, s.sid, "recall", mut failures)?
             let (text0, outcome0) = settled_text(s, t)
             // A prompt that reached node A before its channel was found dead settles when the
@@ -591,6 +594,7 @@ test "a restore the store cannot give says why, takes nothing and runs no agent,
             check(mut failures, packs.len() >= 3, "the store holds packs: ${packs.len()}")
             let keep = rig_path(s.r, "packs-kept")
             let _ = sh_run("mkdir -p '$keep' && cp -p ${std.text.join(packs.map({ p => "'$p'" }), " ")} '$keep/'")?
+            check(mut failures, wait_machine_away(s.port, s.r.key, "test", 120_000), "the server says node A is not connected")
             // 1. The store stops answering half way.
             let o1 = turn_outcome(s, "recall", mut failures)?
             check(mut failures, o1.starts_with("failed") && o1.contains("the store answered 503"), "a store out of reach half way fails the turn, saying so: $o1")
@@ -738,6 +742,7 @@ priv fn measure_resume(name: str, large: bool) -> bool needs { linux.Sys, std.sy
         let c0 = requests(count_file)
         nb = .Some(start_bg([s.r.kit.node.clone(), "serve", "--server", "http://127.0.0.1:$b_port", "--token-file", b.token.clone(), "--image", s.r.kit.image.clone()], env_b(s.r, b), b.log)?)
         let t0 = now_ns()
+        check(mut failures, wait_machine_away(s.port, s.r.key, "test", 120_000), "the server says node A is not connected")
         let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
         let (text, outcome) = settled_text(s, t)
         let total = (now_ns() - t0) / 1_000_000
@@ -813,6 +818,7 @@ test "a takeover killed on the new node and on the server, and the old node back
             let landed_a = captures_under(s.r, s.sid, epoch_a)
             kill_machine_a(s.r, node, s.sid)
             nb = .Some(bg_node_b(s.r, b, s.port)?)
+            check(mut failures, wait_machine_away(s.port, s.r.key, "test", 120_000), "the server says node A is not connected")
             let t1 = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
             // The server dies in the middle of the restore, and comes back.
             let (r1, _) = wait_saves(s.port, s.r.key, s.sid, "restore", "restoring", 120_000)
@@ -889,6 +895,7 @@ test "a restore whose store misses five of node B's reads asks again, says the s
             check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered once")
             kill_machine_a(s.r, node, s.sid)
             nb = .Some(bg_node_b(s.r, b, s.port)?)
+            check(mut failures, wait_machine_away(s.port, s.r.key, "test", 120_000), "the server says node A is not connected")
             let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
             let (text, outcome) = settled_text(s, t)
             check(mut failures, outcome == "completed" && text.contains("history: first"), "the restore asked again for what the store missed, and the turn ran with its history: $outcome $text")

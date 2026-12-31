@@ -381,3 +381,19 @@ priv fn play_faults(control: str, lines: str) -> bool needs { std.sys.Fs, std.sy
         sleep_ms(20)
     }
 }
+
+/// Waits until the server itself says machine `name` is not connected (`GET /machines`), for up to
+/// `ms`: after a test cuts a node off or kills it, a prompt sent before the server saw its channel
+/// close is sent to that node, and settles interrupted by design. Whether it said so.
+priv fn wait_machine_away(port: u16, key: str, name: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if (try call(port, "GET", "/machines", key, "")).ok() is .Some(res) {
+            if (try std.json.decode<api.MachineList>(res.body)).ok() is .Some(list) {
+                for m in list.machines { if m.name == name && m.state != "connected" { return true } }
+            }
+        }
+        if now_ns() > deadline { return false }
+        sleep_ms(100)
+    }
+}
