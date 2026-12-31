@@ -3,7 +3,7 @@
 /* oxlint-disable */
 
 /** The API's revision: the SHA-256 of the document, as pkg/api/src/revision.blood says it. */
-export const API_REVISION = "1e6ae1cfe829c695fe8b05a461fa386e11aa95f9c258154efd824e143539dc14";
+export const API_REVISION = "5d978481d8fc6d20cdcd44e474d33a6d36d072ad7cff90fc6e7a924f3073877d";
 
 /** `GET /health`, which needs no key. `version` is the server's, and `node` the id of the node
  * whose channel is open, or empty when none is. `console` is what the server does with its web
@@ -2428,6 +2428,9 @@ export const OPERATIONS = {
      "branch",
      "running",
      "busy",
+     "git_login",
+     "git_consent",
+     "git_without",
      "operation_reused"
     ]
    },

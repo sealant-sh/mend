@@ -257,15 +257,22 @@ egress.what a response may not echo back: the header, its base64 and the passwor
 forge.GitHub's expiry in each form it may come in, and nothing for another
 forge.a forge's place: its host and its API, and never an address
 forge.a login is lent only where its person agreed, and a repository anyone can read asks nothing
+forge.a push goes with the person's login only for a repository they named in their own project, or one they allowed
+forge.a push to a URL needs git 2.37 or newer, which pins the address
+forge.a push's config carries the header for its host alone, pins the address and follows no redirect, all through the environment
+forge.a refusal the forge explains plainly has its own words, and the rest say what git said
 forge.a repository's URL in the one form it is matched in, or none for what cannot be brokered
 forge.a token is 8 to 4,096 visible characters, and only its last four are ever shown
 forge.an answer is read for whose the token is, its scopes and when it lapses, or as no word on it
+forge.git's words keep no part of a login: the token, its Basic form, its base64, or whatever follows Authorization:
 forge.the check sends the token in the forge's own header, and nowhere else
+forge.the forge's reason on its remote: lines is read, as a failed push keeps them
 forge.the proxy's header is Basic with the user each forge takes for a token
 gitdata.a pattern made to take exponential time is cut off by its budget
 gitdata.fuzz: no bytes make a ref, config, index, ignore, attributes, loose or pack parser trap
 gitdata.line endings convert as git's convert.c converts them
 gitdata.names fsck refuses, in every spelling git checks
+gitrepo.a failed push keeps what the forge said on its remote: lines, bounded, and no other line
 gitrepo.only what git says of the objects refuses a checkpoint; the machine's own failures are tried again
 guest.a container's programs are sent to the forwarder in both spellings, and one may choose another proxy
 guest.a fold planned before the oldest was taken is dropped, never folded into what ships
@@ -364,6 +371,8 @@ mend.server.a database URL gets another database name
 mend.server.a file the build does not have is 404 and never cached, whatever its name
 mend.server.a landing's name is a short lowercase one
 mend.server.a manifest that names a path outside the build, or no index.html, is refused
+mend.server.a push goes only to an address the guard allows, pinned to it, with the login in git's environment alone
+mend.server.a push to a URL is refused in words by a git older than 2.37, which would look the name up again
 mend.server.a route's code is its name in lower case, and every one is a word
 mend.server.a server with no console says how to give it one, at 404
 mend.server.a session whose work is the commit it started from has nothing to land
@@ -388,6 +397,7 @@ mend.server.the command line is read strictly
 mend.server.the first line of a file, trimmed, is what a file flag gives
 mend.server.the hub holds at most MAX_STREAMS streams and keeps idle ones alive
 mend.server.the listen address is an IPv4 literal and a port, and nothing else
+mend.server.what git and the forge said of a failed push keeps no part of the login, and a refusal the forge explains has its own words
 mend.server.what the agent left uncommitted is committed on its commits
 mend.short ids are eight characters unless another id shares them
 mend.sizes, in MiB

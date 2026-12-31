@@ -58,7 +58,7 @@ test "only what git says of the objects refuses a checkpoint; the machine's own 
 @tag("git")
 @timeout(ms: 300_000)
 test "a landing written into a person's repository keeps the server's own umask; the server's repository stays its own" {
-    provide { std.sys.Host, Logins.None } {
+    provide { std.sys.Host } {
         let d = scratch("umask")?
         let g = Git { path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", scratch: d.clone(), timeout_ms: 60_000 }
         let mask = sh("umask")?.trim()
@@ -70,7 +70,7 @@ test "a landing written into a person's repository keeps the server's own umask;
         let c = sh("cd '$d/server.git' && GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@a GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@a git commit-tree $tree -p $main -m landed")?.trim()
         let _ = update_ref(g, "$d/server.git", "refs/mend/landed/s/1", c, "")
         let _ = sh("touch '$d/marker' && sleep 1.1")?
-        let pushed = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x")
+        let pushed = push(g, "$d/project", "$d/server.git", "refs/mend/landed/s/1", "mend/x", .Ok(Login {}))
         // What git wrote into the project: readable to its group and others, as the umask says.
         let unreadable = sh("cd '$d/project/.git/objects' && find . -type f -newer '$d/marker' ! -perm -0044 | wc -l")?.trim()
         let written = sh("cd '$d/project/.git/objects' && find . -type f -newer '$d/marker' | wc -l")?.trim()

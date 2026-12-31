@@ -18,13 +18,14 @@ pub const MARK_WAIT_SECS: i64 = 120
 pub const NODE_WAIT_SECS: i64 = 60
 /// How often the lander looks.
 pub const LANDER_TICK_MS: u64 = 300
+/// Pushes to a forge that may run at once, each on a thread of its own: a forge that takes a push
+/// and says nothing holds up only its own landing, never the lander's work or the others'.
+pub const PUSHERS: u64 = 3
 
-/// How the lander runs. For tests: `open_logins` pushes to a URL with no login (a git server of
-/// the test's own), `die_at` ends the server at that step (`committed`: after the landed ref and
-/// before the push; `pushed`: after the push and before its record), and `mark_wait` shortens the
-/// wait for a mark.
+/// How the lander runs. For tests: `die_at` ends the server at that step (`committed`: after the
+/// landed ref and before the push; `pushed`: after the push and before its record), and
+/// `mark_wait` shortens the wait for a mark.
 pub struct LandCfg {
-    pub open_logins: bool = false
     pub die_at: str = ""
     pub mark_wait: i64 = MARK_WAIT_SECS
 }
@@ -100,6 +101,13 @@ pub fn answer_landing(route: api.Route, req: http.Request, g: access.Grant, c: s
     if store.newest_checkpoint(c.id, true)? is .Some(cp) && cp.branch == "refs/heads/$branch" { return error_reply(409, "branch", "$branch is the session's own branch: name another with --as") }
     // A turn that runs changes the work while it is landed.
     if c.busy { return error_reply(409, "running", "a turn of the session is running: land once it ends") }
+    // A repository reached by URL is pushed to with the Git login of the person landing: their
+    // own naming in their own project, or their `allow`, and nothing else. Asked again at the
+    // push, which a login removed or an answer changed meanwhile stops.
+    if gitrepo.is_url(c.repo) {
+        let d = push_decision(g.person(), c.id, c.repo)?
+        if d.plan != .Push { return error_reply(409, d.code, d.words) }
+    }
     // A stopped session whose final save landed is caught up as it is: that save is what lands.
     // So is one no workspace holds any more (removed once saved, or its unsaved work discarded,
     // or only a recovery the server wrote): nothing anywhere is newer than its head.
@@ -125,7 +133,7 @@ pub fn may_still_land(person: str, session: str) -> bool needs { sql.Db } fails 
 }
 
 /// Moves landing `l` on as far as it can now.
-pub fn step_landing(k: Keeping, r: Repos, cfg: LandCfg, l: store.LandingRow) needs { std.Log, sql.Db, Hub, gitrepo.Logins, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+pub fn step_landing(k: Keeping, r: Repos, cfg: LandCfg, logins: Option<LoginKey>, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     let sp = std.Log.span_at(.Info, "server.landing", .None, "landing", [.Str(telemetry.LANDING_ID, l.id), .Str(telemetry.SESSION_ID, l.session_id)])
     defer sp.end()
     errdefer sp.mark_error()
@@ -168,7 +176,54 @@ pub fn step_landing(k: Keeping, r: Repos, cfg: LandCfg, l: store.LandingRow) nee
         commit_landing(r, cfg, c, fresh)?
     }
     let now = store.landing(l.id)? ?? return
-    if now.state == "pushing" { push_landing(r, cfg, c, now)? }
+    // To a path the lander pushes itself, at once; to a URL a pusher does (`pusher_once`).
+    if now.state == "pushing" && !gitrepo.is_url(c.repo) { push_landing(r, cfg, logins, c, now)? }
+}
+
+/// One look of a pusher: one landing whose push to a forge no other pusher has, pushed. Returns
+/// whether it pushed one.
+pub fn pusher_once(r: Repos, cfg: LandCfg, logins: Option<LoginKey>) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    for l in store.open_landings()? {
+        if l.state != "pushing" { continue }
+        if !Hub.push_begin(l.id, PUSHERS) { continue }
+        let pushed = try push_one(r, cfg, logins, l)
+        Hub.push_end(l.id)
+        return pushed?
+    }
+    false
+}
+
+priv fn push_one(r: Repos, cfg: LandCfg, logins: Option<LoginKey>, l: store.LandingRow) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let .Some(c) = store.change_by_id(l.session_id)? else { return false }
+    if !gitrepo.is_url(c.repo) { return false }
+    // Another pusher, or the lander, may have moved it on since the read.
+    let .Some(now) = store.landing(l.id)? else { return false }
+    if now.state != "pushing" { return false }
+    let sp = std.Log.span_at(.Info, "server.landing", .None, "landing.push", [.Str(telemetry.LANDING_ID, l.id), .Str(telemetry.SESSION_ID, l.session_id)])
+    defer sp.end()
+    if !may_still_land(l.by_id, l.session_id)? {
+        let _ = store.landing_step(l.id, "pushing", "failed", "the person who asked for it can no longer land this session: nothing landed", l.mark_n, l.checkpoint_n, "", false)?
+        Hub.changed(l.session_id)
+        return true
+    }
+    push_landing(r, cfg, logins, c, now)?
+    true
+}
+
+/// A pusher: pushes landings to forges, one at a time, while the server runs.
+pub fn run_pusher(pool: sql.pg.Pool, handle: http.ServerHandle, r: Repos, cfg: LandCfg, logins: Option<LoginKey>) needs { std.Log, Hub, ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Process } {
+    loop {
+        if handle.is_done() || handle.is_stopping() { return }
+        let ran = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try pusher_once(r, cfg, logins) }
+        let busy = match ran {
+            .Ok(b) => b,
+            .Err(e) => {
+                std.Log.log(.Error, "server.landing", "a pusher failed: database error ${std.text.show(e)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.landing.run_pusher")])
+                false
+            },
+        }
+        if !busy { sleep_ms(LANDER_TICK_MS) }
+    }
 }
 
 priv fn tree_of(g: gitrepo.Git, dir: str, commit: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
@@ -279,15 +334,33 @@ priv fn fail_commit(l: store.LandingRow, why: str) -> bool needs { sql.Db } fail
     store.landing_step(l.id, "committing", "failed", why, l.mark_n, l.checkpoint_n, "", false)?
 }
 
-priv fn push_landing(r: Repos, cfg: LandCfg, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, gitrepo.Logins, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+priv fn push_landing(r: Repos, cfg: LandCfg, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return }
     let dir = repo_of_checkpoint(r, c.project_id, cp)
     let refname = "refs/mend/landed/${l.session_id}/${l.seq}"
-    let (to, why) = match gitrepo.push(r.git, c.repo, dir, refname, l.branch) {
-        .Pushed => ("pushed", ""),
-        .Diverged { why } => ("refused", "${l.branch} in the project's repository has commits this landing does not have, and is never forced: land under another name (mend land ${l.session_id[0..8]} --as NAME). git: $why"),
-        .Refused { why } => ("refused", why.clone()),
-        .Failed { why } => ("failed", why.clone()),
+    let by_url = gitrepo.is_url(c.repo)
+    // To a URL, with the Git login of the person who asked, decided again now: a login removed
+    // or an answer changed since the asking pushes nothing. A push already running when it
+    // changed may finish.
+    let (target, login): (str, Result<gitrepo.Login, str>) = if !by_url { (c.repo.clone(), .Ok(gitrepo.Login {})) } else {
+        let d = push_decision(l.by_id, l.session_id, c.repo)?
+        let t = match d.url { .Some(u) => u.text(), .None => c.repo.clone() }
+        let lg: Result<gitrepo.Login, str> = match logins {
+            .Some(k) => push_login(k, r.git, d, l.session_id),
+            .None => .Err("this server has no key for Git logins, so it pushes to no URL: its operator must start it with one. Nothing was pushed"),
+        }
+        (t, lg)
+    }
+    // A push cut off (the server killed, the connection dropped) may have gone: the forge is
+    // asked first, so a landing is never pushed twice, nor called failed, when its commit is there.
+    let there = by_url && login is .Ok(_) && gitrepo.branch_at(r.git, target, l.branch, login) == l.commit_id
+    let (to, why) = if there { ("pushed", "") } else {
+        match gitrepo.push(r.git, target, dir, refname, l.branch, login) {
+            .Pushed => ("pushed", ""),
+            .Diverged { why } => ("refused", "${l.branch} in the project's repository has commits this landing does not have, and is never forced: land under another name (mend land ${l.session_id[0..8]} --as NAME). git: ${forge.scrub(why, [])}"),
+            .Refused { why } => ("refused", why.clone()),
+            .Failed { why } => if !by_url { ("failed", why.clone()) } else if gitrepo.branch_at(r.git, target, l.branch, login) == l.commit_id { ("pushed", "") } else { push_failed_words(why, l.branch) },
+        }
     }
     die_here(cfg, "pushed")
     let _ = store.landing_step(l.id, "pushing", to, why, l.mark_n, l.checkpoint_n, l.commit_id, l.mend_commit)?
@@ -296,19 +369,14 @@ priv fn push_landing(r: Repos, cfg: LandCfg, c: store.ChangeOf, l: store.Landing
 }
 
 /// One look: every landing under way, moved on.
-pub fn lander_once(k: Keeping, r: Repos, cfg: LandCfg) needs { std.Log, sql.Db, Hub, gitrepo.Logins, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
-    for l in store.open_landings()? { step_landing(k, r, cfg, l)? }
+pub fn lander_once(k: Keeping, r: Repos, cfg: LandCfg, logins: Option<LoginKey>) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    for l in store.open_landings()? { step_landing(k, r, cfg, logins, l)? }
 }
 
-pub fn run_lander(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping, r: Repos, cfg: LandCfg) needs { std.Log, Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Process } {
+pub fn run_lander(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping, r: Repos, cfg: LandCfg, logins: Option<LoginKey>) needs { std.Log, Hub, ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Process } {
     loop {
         if handle.is_done() || handle.is_stopping() { return }
-        // For tests, a git server of their own that takes any push (MEND_SERVER_TEST_OPEN_LOGINS).
-        let ran = if cfg.open_logins {
-            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool), gitrepo.Logins.Open } { try lander_once(k, r, cfg) }
-        } else {
-            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool), gitrepo.Logins.None } { try lander_once(k, r, cfg) }
-        }
+        let ran = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try lander_once(k, r, cfg, logins) }
         if ran is .Err(e) { std.Log.log(.Error, "server.landing", "the lander failed: database error ${std.text.show(e)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.landing.run_lander")]) }
         sleep_ms(LANDER_TICK_MS)
     }

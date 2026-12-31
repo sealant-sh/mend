@@ -1,0 +1,186 @@
+namespace forge
+
+// The server's own push to a person's repository on a forge, with the person's Git login: when it
+// may push at all, the git config it pushes with, and what of git's words a person may read.
+// Pure; `apps/mend-server/src/gitpush.blood` runs it. See docs/blood-git-logins.md.
+
+/// What a landing does about the repository it pushes to.
+@derive(Copy, Eq, Show)
+pub enum PushPlan {
+    /// Push with the person's login.
+    Push
+    /// The person has no Git login for the repository's host.
+    NeedsLogin
+    /// Someone else's project: the person has not answered for this repository yet.
+    Ask
+    /// The person said their login is not used for this repository.
+    Without
+}
+
+/// The facts a push's plan is made from, about the person landing (who need not be the
+/// session's owner).
+@derive(Copy, Eq, Show)
+pub struct PushFacts {
+    pub has_login: bool
+    /// They made the project and named this repository themselves.
+    pub own_naming: bool
+    pub consent: Consent
+}
+
+/// The plan for one push. Unlike a clone, nothing is ever pushed with no login, so a public
+/// repository asks as a private one does.
+pub fn push_plan(f: PushFacts) -> PushPlan {
+    if !f.has_login { return .NeedsLogin }
+    if f.own_naming { return .Push }
+    match f.consent {
+        .Allow => .Push,
+        .Without => .Without,
+        .None => .Ask,
+    }
+}
+
+/// The first git with `http.curloptResolve`. An older one ignores it without a word, and would
+/// look the name up again, past the address guard: a push to a URL is refused below it.
+pub const PUSH_GIT_FLOOR: (u64, u64) = (2, 37)
+
+/// `git version`'s words as (major, minor), or `None`.
+pub fn git_version(text: str) -> Option<(u64, u64)> {
+    let t = text.trim()
+    if !t.starts_with("git version ") { return .None }
+    let rest: str = t[12..t.len()].clone()
+    let end = rest.find(" ") ?? rest.len()
+    let word: str = rest[0..end].clone()
+    let parts = word.split(".")
+    if parts.len() < 2 { return .None }
+    let major = (try std.num.parse_u64(parts[0])).ok() ?? return .None
+    let minor = (try std.num.parse_u64(parts[1])).ok() ?? return .None
+    .Some((major, minor))
+}
+
+/// Whether a git saying `text` may push to a URL.
+pub fn push_git_ok(text: str) -> bool {
+    let .Some((major, minor)) = git_version(text) else { return false }
+    major > PUSH_GIT_FLOOR.0 || (major == PUSH_GIT_FLOOR.0 && minor >= PUSH_GIT_FLOOR.1)
+}
+
+/// The entry of `http.curloptResolve` that pins `url`'s host to the addresses the guard checked,
+/// every one of them, so one dead address of a forge does not fail the push.
+pub fn resolve_entry(url: RepoUrl, ips: Vec<str>) -> str {
+    let addrs: Vec<str> = []
+    for ip in ips { addrs.push(if ip.contains(":") { "[$ip]" } else { ip.clone() }) }
+    "${url.host}:${url.port}:${std.text.join(addrs, ",")}"
+}
+
+/// How slow a push may be before git gives it up: under `LOW_SPEED_BYTES` a second for
+/// `LOW_SPEED_SECS`. A forge that takes the push and then says nothing ends it in a minute, not at
+/// git's ten-minute bound.
+pub const LOW_SPEED_BYTES: u64 = 1
+pub const LOW_SPEED_SECS: u64 = 60
+
+/// The git config a push to `url` runs with, as (key, value): the login's header for that host
+/// alone, the host pinned to `ips`, no redirect followed, no credential helper or proxy, the
+/// certificate checked (against `ca_file` when one is named), and a stalled transfer given up.
+/// `auth` is `basic_auth`'s.
+pub fn push_config(url: RepoUrl, auth: str, ips: Vec<str>, ca_file: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [
+        ("http.followRedirects", "false"),
+        ("credential.helper", ""),
+        ("http.proxy", ""),
+        ("http.sslVerify", "true"),
+        ("http.lowSpeedLimit", "$LOW_SPEED_BYTES"),
+        ("http.lowSpeedTime", "$LOW_SPEED_SECS"),
+        ("http.curloptResolve", resolve_entry(url, ips)),
+        ("http.https://${url.authority()}/.extraHeader", "Authorization: $auth"),
+    ]
+    if !ca_file.is_empty() { out.push(("http.sslCAInfo", ca_file.clone())) }
+    out
+}
+
+/// `config` as git's environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_VALUE_n`),
+/// never its arguments, which any user of the machine may read; and only HTTPS.
+pub fn config_env(config: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = ["GIT_ALLOW_PROTOCOL=https", "GIT_CONFIG_COUNT=${config.len()}"]
+    for i in 0..config.len() {
+        out.push("GIT_CONFIG_KEY_$i=${config[i].0}")
+        out.push("GIT_CONFIG_VALUE_$i=${config[i].1}")
+    }
+    out
+}
+
+/// What of a login must never be read in git's words: the token, its Basic form and the base64
+/// in it.
+pub fn hidden_parts(token: str, auth: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !auth.is_empty() { out.push(auth.clone()) }
+    if auth.starts_with("Basic ") { out.push(auth[6..auth.len()].clone()) }
+    if !token.is_empty() { out.push(token.clone()) }
+    out
+}
+
+/// `text` with every part of `hidden` taken out, and whatever follows an `Authorization:` on a
+/// line: what git or a forge said, for a row everyone who sees the project reads.
+pub fn scrub(text: str, hidden: Vec<str>) -> str {
+    let t = text.clone()
+    for h in hidden { if h.len() >= 4 { t = t.replace(h, "[hidden]") } }
+    let lines: Vec<str> = []
+    for l in t.split("\n") {
+        let lower = egress.ascii_lower(l)
+        let at = (try lower.find("authorization:")).ok()
+        lines.push(match at { .Some(i) => "${l[0..i + 14]} [hidden]", .None => l.clone() })
+    }
+    std.text.join(lines, "\n")
+}
+
+/// `text` with every URL in it and the branch `branch` taken out: what is left is what git and
+/// the forge said, not the names a person chose, which may hold any word.
+pub fn without_names(text: str, branch: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let lower = egress.ascii_lower(text)
+    let i: u64 = 0
+    while i < text.len() {
+        if lower[i..text.len()].starts_with("https://") || lower[i..text.len()].starts_with("http://") {
+            // A URL runs to the next space or quote.
+            while i < text.len() {
+                let b = text.byte(i)
+                if b == ' ' || b == '\'' || b == '"' || b == '\n' || b == '\t' { break }
+                i += 1
+            }
+            out.push_str("<url>")
+            continue
+        }
+        out.push_byte(text.byte(i))
+        i += 1
+    }
+    let t = out.to_str() ?? ""
+    if branch.len() >= 2 { t.replace(branch, "<branch>") } else { t }
+}
+
+/// The words for a push the forge refused and said why, plainly enough to pass on; `None` for
+/// the rest, which say what git said. `text` is git's words, scrubbed, of a push to `branch`. It
+/// matches the forges' own phrases, in what is left once the URLs and the branch are taken out:
+/// a repository called `archived-notes` or a branch `mend/redirect-fix` says nothing.
+pub fn push_refusal(text: str, branch: str) -> Option<str> {
+    let t = egress.ascii_lower(without_names(text, branch))
+    if t.contains("saml sso") || t.contains("saml enforcement") {
+        return .Some("the forge's organization asks for single sign-on: authorize your token for it there, then land again")
+    }
+    if t.contains("repository was archived") || t.contains("archived project") || t.contains("project is archived") {
+        return .Some("the repository is archived on the forge, so it takes no push")
+    }
+    if t.contains("protected branch") || t.contains("error: gh006") || t.contains("error: gh013") {
+        return .Some("the forge protects that branch: land under another name (--as NAME), or change the branch's rule on the forge")
+    }
+    if t.contains("unable to update url base from redirection") || t.contains("this repository moved") {
+        return .Some("the forge says the repository has moved; Mend follows no redirect with your login. Change the project's repository to where it is now")
+    }
+    if t.contains("write access to repository not granted") || t.contains("not allowed to push") || (t.contains("permission to") && t.contains("denied")) || t.contains("error: 403") {
+        return .Some("your Git login may read this repository but not push to it: connect a token with write access, then land again")
+    }
+    if t.contains("repository not found") || t.contains("error: 404") {
+        return .Some("the forge says there is no such repository, or your Git login cannot see it")
+    }
+    if t.contains("authentication failed") || t.contains("error: 401") || t.contains("invalid username or password") {
+        return .Some("the forge refused your Git login: connect it again, then land again")
+    }
+    .None
+}

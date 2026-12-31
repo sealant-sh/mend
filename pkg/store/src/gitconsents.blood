@@ -30,6 +30,7 @@ pub struct SessionGit {
     /// The project's creator.
     pub creator_id: str
     pub project_id: str
+    pub project_name: str = ""
     pub repos: Vec<GitRepoRow>
     /// The owner's Git logins, while they are a member of the project's organization and their
     /// account is not disabled: none otherwise.
@@ -43,6 +44,7 @@ priv struct SessionGitHead {
     owner_id: str
     creator_id: str
     project_id: str
+    project_name: str
     member: bool
 }
 
@@ -53,7 +55,19 @@ priv fn repo_select() -> str {
 /// The facts of session `id`'s lending, or `None` when there is no such session.
 pub fn session_git(id: str) -> Option<SessionGit> needs { sql.Db } fails { sql.Error } {
     if !is_uuid_text(id) { return .None }
-    let .Some(h) = sql"SELECT s.owner_id::text AS owner_id, q.owner_id::text AS creator_id, q.id::text AS project_id, EXISTS (SELECT 1 FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = q.organization_id AND m.person_id = s.owner_id AND p.disabled_at IS NULL) AS member FROM sessions s JOIN projects q ON q.id = s.project_id WHERE s.id = $id::uuid".query_opt<SessionGitHead>()? else { return .None }
+    let .Some(h) = sql"SELECT s.owner_id::text AS owner_id, q.owner_id::text AS creator_id, q.id::text AS project_id, q.name AS project_name, EXISTS (SELECT 1 FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = q.organization_id AND m.person_id = s.owner_id AND p.disabled_at IS NULL) AS member FROM sessions s JOIN projects q ON q.id = s.project_id WHERE s.id = $id::uuid".query_opt<SessionGitHead>()? else { return .None }
+    git_facts(h)?
+}
+
+/// The same facts for `person`, who lands session `id` (a push with their own login): their Git
+/// logins and answers, whoever owns the session. `owner_id` is `person`.
+pub fn push_git(person: str, id: str) -> Option<SessionGit> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) || !is_uuid_text(person) { return .None }
+    let .Some(h) = sql"SELECT $person::uuid::text AS owner_id, q.owner_id::text AS creator_id, q.id::text AS project_id, q.name AS project_name, EXISTS (SELECT 1 FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = q.organization_id AND m.person_id = $person::uuid AND p.disabled_at IS NULL) AS member FROM sessions s JOIN projects q ON q.id = s.project_id WHERE s.id = $id::uuid".query_opt<SessionGitHead>()? else { return .None }
+    git_facts(h)?
+}
+
+priv fn git_facts(h: SessionGitHead) -> Option<SessionGit> needs { sql.Db } fails { sql.Error } {
     let project = h.project_id.clone()
     let owner = h.owner_id.clone()
     let rs = repo_select()
@@ -63,7 +77,7 @@ pub fn session_git(id: str) -> Option<SessionGit> needs { sql.Db } fails { sql.E
         sql"${sql.frag(gs)} WHERE g.owner_id = $owner::uuid AND g.state = 'ok' ORDER BY g.host".query_as<GitLoginRow>()?
     } else { [] }
     let consents = sql"SELECT repository_id::text AS repository_id, url, answer FROM git_consents WHERE person_id = $owner::uuid AND project_id = $project::uuid".query_as<GitConsentRow>()?
-    .Some(SessionGit { owner_id: owner, creator_id: h.creator_id.clone(), project_id: project, repos, logins, consents })
+    .Some(SessionGit { owner_id: owner, creator_id: h.creator_id.clone(), project_id: project, project_name: h.project_name.clone(), repos, logins, consents })
 }
 
 /// A project's repositories, for an answer about them (`AnswerGit`).

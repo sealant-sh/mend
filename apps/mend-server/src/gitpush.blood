@@ -1,0 +1,117 @@
+namespace mend.server
+
+// The server's own push to a project's repository on a forge, with the Git login of the person
+// landing (docs/blood-git-logins.md, PR 3). The decision is made from what the database holds,
+// opening nothing (`push_decision`): their own naming in their own project, or their `allow`,
+// pushes; anything else is refused in words that say what to do. Only then, and only for the
+// push, is their login opened (`push_login`): git is given it in its environment alone, with the
+// forge's address resolved once by the server's guard and pinned (`http.curloptResolve`), no
+// redirect followed, and every word it says scrubbed of it.
+
+/// What a landing to a URL does for the person landing, decided without opening a login.
+pub struct PushDecision {
+    pub plan: forge.PushPlan = .NeedsLogin
+    /// The repository as git is given it, normalized; `None` when it is not HTTPS.
+    pub url: Option<forge.RepoUrl> = .None
+    /// Their login for its host, still sealed.
+    pub login: Option<store.GitLoginRow> = .None
+    /// What they read when it does not push.
+    pub words: str = ""
+    /// The code a refusal at the landing's asking answers with.
+    pub code: str = ""
+}
+
+/// Decides a push by `person` of session `session` to `repo`, the project's repository.
+pub fn push_decision(person: str, session: str, repo: str) -> PushDecision needs { sql.Db } fails { sql.Error } {
+    let .Some(u) = forge.repo_url(repo) else {
+        return PushDecision { words: "the project's repository ${clean_words(repo)} is not reached over HTTPS: Mend pushes to a URL only with a Git login, over https://", code: "git_login" }
+    }
+    let .Some(f) = store.push_git(person, session)? else { return PushDecision { url: .Some(u), words: "the session is gone", code: "git_login" } }
+    let login = f.logins.find { l => l.host == u.authority() }
+    let row = f.repos.find { r => forge.repo_url(r.url).map({ move x => x.text() }) == .Some(u.text()) }
+    let own = row is .Some(r) && f.creator_id == person && r.named_by == person
+    let consent = match row { .Some(r) => consent_of(f, r, u), .None => forge.Consent.None }
+    let plan = forge.push_plan(forge.PushFacts { has_login: login.is_some(), own_naming: own, consent })
+    let target = u.text()
+    let project = clean_words(f.project_name)
+    let (words, code) = match plan {
+        .Push => ("", ""),
+        .NeedsLogin => ("landing to $target pushes with your own Git login for ${u.authority()}, and you have none that works: connect one (mend connect github --host ${u.authority()}, or gitlab), then land again", "git_login"),
+        .Ask => ("landing to $target pushes with your Git login, in project $project, which you did not make: say it may with mend project git allow $project --repository $target, then land again", "git_consent"),
+        .Without => ("you said your Git login is not used for $target in project $project, and nothing is pushed without one: mend project git allow $project --repository $target changes that", "git_without"),
+    }
+    PushDecision { plan, url: .Some(u), login, words, code }
+}
+
+/// The words a person reads when the server could not reach the forge to push, whatever the
+/// reason, as with a check (`unchecked_words`): what it was goes to the server's log.
+pub fn unreached_words(u: forge.RepoUrl) -> str {
+    "the server could not reach ${u.authority()} to push: nothing was pushed. For a forge on your own network, the server's operator must name it with --forge-host"
+}
+
+/// The login `d` pushes with: git's environment, and what it must hide. `Err` says why there is
+/// none, in a person's words; the cause goes to the log.
+pub fn push_login(k: LoginKey, git: gitrepo.Git, d: PushDecision, session: str) -> Result<gitrepo.Login, str> needs { std.Log, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    if d.plan != .Push { return .Err(d.words.clone()) }
+    let .Some(u) = d.url else { return .Err(d.words.clone()) }
+    let .Some(row) = d.login else { return .Err(d.words.clone()) }
+    // An older git ignores the pin without a word, and would look the name up past the guard.
+    let v = gitrepo.run(git, "/", ["version"], "", 4_096, [])
+    let said = std.text.from_utf8_lossy(v.out.view_of())
+    if !forge.push_git_ok(said) {
+        std.Log.log(.Error, "server.gitpush", "the server's git is '${said.trim()}': a push to a URL needs git 2.37 or newer, which pins the forge's address", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "git.too_old"), .Str(telemetry.ERROR_PLACE, "server.gitpush.push_login")])
+        return .Err("the server's git is too old to push with a login (it needs 2.37 or newer): its operator must update it. Nothing was pushed")
+    }
+    // The address, resolved once, as the guard allows it; git is pinned to it.
+    let dial = forge_dial(k.forges)
+    let found = try objstore.resolve(u.host, dial, now_ms() + 5_000)
+    let ips = match found { .Ok(x) => x, .Err(e) => {
+        std.Log.log(.Warn, "server.gitpush", "cannot resolve ${u.host} to push: ${std.text.show(e)}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "forge.unreached"), .Str(telemetry.ERROR_PLACE, "server.gitpush.push_login")])
+        return .Err(unreached_words(u))
+    } }
+    let open: Vec<egress.Ip> = []
+    let through = k.forges.let_through.contains(u.host) || k.forges.let_through.contains(u.authority())
+    for ip in ips {
+        if through { open.push(ip) } else if (egress.Addresses {}).verdict(ip) is .Allow(n) { open.push(n) }
+    }
+    if open.is_empty() {
+        std.Log.log(.Warn, "server.gitpush", "${u.host} is ${std.text.join(ips.map { ip => ip.text() }, ", ")}, off the public internet: no push", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "forge.unreached"), .Str(telemetry.ERROR_PLACE, "server.gitpush.push_login")])
+        return .Err(unreached_words(u))
+    }
+    let opened = try open_git_login(k, row)
+    let token = match move opened {
+        .Ok(t) => t,
+        .Err(e) => {
+            std.Log.log(.Warn, "server.gitpush", "a Git login cannot be opened, so nothing is pushed: ${e.why}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "login.unopened"), .Str(telemetry.ERROR_PLACE, "server.gitpush.push_login")])
+            return .Err("your Git login for ${u.authority()} could not be opened on this server: connect it again, then land again")
+        },
+    }
+    let kind = forge.Kind.parse(row.forge) ?? .GitHub
+    let auth = forge.basic_auth(kind, token.expose())
+    let pinned: Vec<str> = []
+    for ip in open { pinned.push(ip.text()) }
+    let env = forge.config_env(forge.push_config(u, auth, pinned, k.forges.ca_file))
+    let plain: str = token.expose().to_owned()
+    let hidden = forge.hidden_parts(plain, auth)
+    std.Log.log(.Info, "server.gitpush", "pushing to ${u.text()} with a Git login, pinned to ${std.text.join(pinned, ", ")}", [.Str(telemetry.SESSION_ID, session)])
+    .Ok(gitrepo.Login { env: std.Redacted.new(env), hidden: std.Redacted.new(hidden) })
+}
+
+/// The words of a push to a URL, to `branch`, that did not go: the forge's own reason where it
+/// says one plainly, otherwise what git said, with nothing of a login in either.
+pub fn push_failed_words(why: str, branch: str) -> (str, str) {
+    let clean = forge.scrub(why, [])
+    match forge.push_refusal(clean, branch) {
+        .Some(w) => ("refused", w),
+        .None => ("failed", clean),
+    }
+}
+
+priv fn clean_words(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 0x20 && b != 0x7f { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
