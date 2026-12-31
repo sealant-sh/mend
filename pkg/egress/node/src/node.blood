@@ -291,12 +291,17 @@ priv fn answered_within(p: Place, pid: u64, ms: u64) -> Option<Health> needs { l
     }
 }
 
-/// Loads the policy into the proxy that answers on `p.admin`.
-priv fn load(p: Place, access: Access) needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Error } {
+/// Loads the policy into the proxy that answers on `p.admin`: "" when it took it, else why no
+/// HTTP answer came back (it stopped answering). One that answers and refuses fails.
+priv fn load(p: Place, access: Access) -> str needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Error } {
     let cert = std.sys.Fs.read_text(file(p, "ca.pem")) catch { _ => fail err("no CA in ${p.dir}") }
     let key = std.sys.Fs.read_text(file(p, "ca.key")) catch { _ => fail err("no CA key in ${p.dir}") }
-    let r = call(p.admin, "PUT", "/v1/policy", policy(access, cert, key), 10_000)?
+    let r = match try call(p.admin, "PUT", "/v1/policy", policy(access, cert, key), 10_000) {
+        .Ok(r) => r,
+        .Err(e) => return e.why.clone(),
+    }
     if r.status != 200 { fail err("the proxy refused its policy: HTTP ${r.status} ${r.body}") }
+    ""
 }
 
 /// The workspace's own lock on its proxy: one `ensure` or `stop` at a time, across threads and
@@ -314,20 +319,52 @@ priv fn one_at_a_time(p: Place) -> std.sys.Fs.Lock needs { linux.Sys, std.sys.Fs
 /// then it has none.
 pub fn ensure(cfg: Config, p: Place, access: Access) -> Health needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
     let lock = one_at_a_time(p)?
-    let r = try ensure_locked(cfg, p, access)
+    let r = try ensure_tried(cfg, p, access)
     std.sys.Fs.Lock.release(move lock)
     r?
 }
 
-priv fn ensure_locked(cfg: Config, p: Place, access: Access) -> Health needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+/// How many times `ensure` starts a proxy that answered and then stopped before it took its
+/// policy, and `broker_ensured` gives a proxy the secrets.
+pub const PROXY_TRIES: u64 = 3
+
+/// How `ensure_locked` came out, when it did not fail.
+priv enum Started {
+    Up(Health)
+    /// It answered, and then no HTTP answer came back as it was given its policy: it may be
+    /// started again.
+    Gone { why: str }
+}
+
+/// `ensure_locked`, again when the proxy it started answered and then stopped answering before
+/// it took its policy (`Started.Gone`): it is started again, as the node does anyway. Any other
+/// failure (one that never starts, refuses, or cannot be made) is final.
+priv fn ensure_tried(cfg: Config, p: Place, access: Access) -> Health needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let last = ""
+    for i in 0u64..PROXY_TRIES {
+        match ensure_locked(cfg, p, access)? {
+            .Up(h) => return h,
+            .Gone { why } => {
+                std.Log.log(.Warn, "node.proxy", "the proxy in ${p.dir} stopped answering as it was given its policy ($why); starting it again, try ${i + 2} of $PROXY_TRIES", [.Str("error.kind", "proxy.gone"), .Str("error.place", "egress.node.ensure")])
+                last = why.clone()
+            },
+        }
+    }
+    fail err("the proxy stopped answering each of the $PROXY_TRIES times it was started: $last")
+}
+
+priv fn ensure_locked(cfg: Config, p: Place, access: Access) -> Started needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
     let _ = ca_cert(cfg, p)?
     if holds(p) {
         // It runs, or a node that stopped a moment ago was starting it.
         let .Some(h) = answered_within(p, 0, 10_000) else {
             fail err("a proxy holds ${file(p, "egress.lock")} and does not answer on ${p.admin}")
         }
-        if !h.loaded || h.revision < REVISION { load(p, access)? }
-        return health(p) ?? h
+        if !h.loaded || h.revision < REVISION {
+            let gone = load(p, access)?
+            if !gone.is_empty() { return .Gone { why: gone } }
+        }
+        return .Up(health(p) ?? h)
     }
     keeper_gone(p)?
     write_private(file(p, "egress.json"), config_doc(cfg, p))?
@@ -346,19 +383,94 @@ priv fn ensure_locked(cfg: Config, p: Place, access: Access) -> Health needs { s
         let _ = linux.Sys.kill(pid, 9)
         fail err("the proxy did not start. Its log ends:\n${log_tail(p)}")
     }
-    load(p, access)?
-    health(p) ?? fail err("the proxy stopped answering")
+    let gone = load(p, access)?
+    if !gone.is_empty() { return .Gone { why: gone } }
+    match health(p) {
+        .Some(h) => .Up(h),
+        .None => .Gone { why: "the proxy stopped answering" },
+    }
 }
 
-/// Gives the proxy `secrets` at `revision`, unless it holds that revision already. A proxy that
-/// started again holds none, and is given them again.
+/// How a give of the secrets to a proxy came out, from the give itself.
+@derive(Eq, Show)
+pub enum Gave {
+    Taken
+    /// No HTTP answer came back: none answers, or the connection was refused or dropped. It may be
+    /// started again.
+    Down { why: str }
+    /// It answered with a status, and not 200: starting it again would not change that.
+    Refused { why: str }
+    /// What it would be given is not there (its CA): nothing starting it again would mend.
+    Broken { why: str }
+}
+
+/// Gives the proxy `secrets` and `git` at `revision`, unless it holds that revision already, and
+/// says how that came out. A proxy that started again holds none, and is given them again.
+pub fn give(p: Place, access: Access, secrets: Vec<Secret>, git: Vec<Git>, revision: u64) -> Gave needs { linux.Sys, std.sys.Fs, std.sys.Clock } {
+    let .Some(h) = health(p) else { return .Down { why: "the proxy does not answer on ${p.admin}" } }
+    if h.loaded && h.revision >= revision { return .Taken }
+    let cert: Option<str> = try std.sys.Fs.read_text(file(p, "ca.pem"))
+    let key: Option<str> = try std.sys.Fs.read_text(file(p, "ca.key"))
+    let .Some(c) = cert else { return .Broken { why: "no CA in ${p.dir}" } }
+    let .Some(k) = key else { return .Broken { why: "no CA key in ${p.dir}" } }
+    match try call(p.admin, "PUT", "/v1/policy", policy_with(access, c, k, secrets, git, revision), 10_000) {
+        .Ok(r) => if r.status == 200 { .Taken } else { .Refused { why: "the proxy refused its policy: HTTP ${r.status}" } },
+        .Err(e) => .Down { why: e.why.clone() },
+    }
+}
+
+/// `give`, failing in its words when the proxy did not take them.
 pub fn broker(p: Place, access: Access, secrets: Vec<Secret>, git: Vec<Git>, revision: u64) needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Error } {
-    let .Some(h) = health(p) else { fail err("the proxy does not answer on ${p.admin}") }
-    if h.loaded && h.revision >= revision { return }
-    let cert = std.sys.Fs.read_text(file(p, "ca.pem")) catch { _ => fail err("no CA in ${p.dir}") }
-    let key = std.sys.Fs.read_text(file(p, "ca.key")) catch { _ => fail err("no CA key in ${p.dir}") }
-    let r = call(p.admin, "PUT", "/v1/policy", policy_with(access, cert, key, secrets, git, revision), 10_000)?
-    if r.status != 200 { fail err("the proxy refused its policy: HTTP ${r.status}") }
+    match give(p, access, secrets, git, revision) {
+        .Taken => {},
+        .Down { why } => fail err(why),
+        .Refused { why } => fail err(why),
+        .Broken { why } => fail err(why),
+    }
+}
+
+/// What to do after give number `tries` came to `gave`.
+@derive(Eq, Show)
+pub enum Next {
+    Done
+    /// Start the proxy again (`ensure`), then give it the secrets again.
+    Again
+    /// Stop, saying `why`: the words of the last give, the same a single give would have said.
+    Fail { why: str }
+}
+
+/// The rule `broker_ensured` follows, pure: a proxy that is down is started again and given the
+/// secrets again, up to `PROXY_TRIES` gives, since a dead proxy is started again anyway and the
+/// same revision given twice is no change; but only for a workspace that runs (`may_start`), or
+/// a proxy would be started for one nothing will stop. One that answered and refused, or that
+/// lacks what it is given, is not tried again.
+pub fn after_give(tries: u64, gave: Gave, may_start: bool) -> Next {
+    match gave {
+        .Taken => .Done,
+        .Refused { why } => .Fail { why: why.clone() },
+        .Broken { why } => .Fail { why: why.clone() },
+        .Down { why } => if !may_start || tries >= PROXY_TRIES { .Fail { why: why.clone() } } else { .Again },
+    }
+}
+
+/// `give`, again to a proxy that was down and is started again (`after_give`), when the
+/// workspace runs (`may_start`, the runtime's own check, as `tend`'s): what a node does before a
+/// turn's prompt goes to its agent, and while it runs. Giving a proxy secrets sends nothing to the
+/// agent, so trying again never sends a prompt twice.
+pub fn broker_ensured(cfg: Config, p: Place, access: Access, secrets: Vec<Secret>, git: Vec<Git>, revision: u64, may_start: bool) needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let tries: u64 = 0
+    loop {
+        tries += 1
+        match after_give(tries, give(p, access, secrets, git, revision), may_start) {
+            .Done => return,
+            .Fail { why } => fail err(why),
+            .Again => {
+                std.Log.log(.Warn, "node.proxy", "the proxy in ${p.dir} did not take the secrets: it does not answer; starting it again, try ${tries + 1} of $PROXY_TRIES", [.Str("error.kind", "proxy.gone"), .Str("error.place", "egress.node.broker")])
+                // One that cannot start is given them anyway, and says so: the next give's words.
+                let _ = try ensure(cfg, p, access) // discard: a proxy that does not start is said by the give that follows
+            },
+        }
+    }
 }
 
 /// Renews the lease of the proxy's policy: without one for two minutes, Restricted access and

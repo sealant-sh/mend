@@ -142,6 +142,9 @@ priv struct Slot {
     /// The version of the last withdrawn login this slot opened the workspace for, to take the
     /// login out of it: once for each.
     withdraw_tried: u64 = 0
+    /// Why this slot last stopped the agent's process, for the record of the next one's start:
+    /// empty when it stopped none.
+    lost: str = ""
 }
 
 /// The Git logins as the server sent them: see `nodeproto.ToNode.Git`.

@@ -4,7 +4,10 @@ namespace node
 /// send (`telemetry.Vocabulary`). `words_tests.blood` reads the sources and fails on one missing.
 pub fn words() -> Vec<str> {
     [
+        "ended",
         "failed",
+        "first",
+        "lost",
         "node",
         "node.drive",
         "node.drive.lose_run",
@@ -31,7 +34,7 @@ pub fn words() -> Vec<str> {
 /// The words of a proxy's end, which `egress.node` says (`ended.blood`): its target and place, the
 /// kinds, the signals' names, and every kind a trap names.
 pub fn ending_words() -> Vec<str> {
-    let out: Vec<str> = ["node.proxy", "egress.node.ensure", "exit.ok", "exit.trap", "exit.oom", "exit.signal", "exit.failed", "sigkill", "sigterm", "sigsegv", "sigabrt", "sigint", "sigbus", "signal"]
+    let out: Vec<str> = ["node.proxy", "egress.node.ensure", "egress.node.broker", "proxy.gone", "exit.ok", "exit.trap", "exit.oom", "exit.signal", "exit.failed", "sigkill", "sigterm", "sigsegv", "sigabrt", "sigint", "sigbus", "signal"]
     out.append_move(telemetry.trap_kinds())
     out
 }
