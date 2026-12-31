@@ -1,0 +1,3 @@
+# The tests suite `gitexport` runs: a stale workspace's work exported to a forge with the asker's Git login, across two nodes
+# Written by `gates.py lists --update gitexport`; read by `gates.py run gitexport`.
+mend.server.a stale workspace's work is exported to the forge with the asker's Git login, in parts, ends by itself when its machine never sends it, and leaves nothing behind

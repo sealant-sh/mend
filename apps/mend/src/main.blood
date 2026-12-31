@@ -544,7 +544,9 @@ priv fn show_saves(s: api.Saves) -> str {
         out.push("workspace ${clean_text(w.workspace)}: ${clean_text(w.label)}; ${w.unsaved} captures of its work no chain has\n")
         if w.export == "exported" { out.push("  exported as ${clean_text(w.branch)} (${clean_text(w.commit)})\n") }
         else if w.export == "failed" { out.push("  its export failed: ${clean_text(w.export_why)}\n") }
+        else if w.export == "refused" { out.push("  its export was refused: ${clean_text(w.export_why)}\n") }
         else if w.export == "asked" { out.push("  exporting as ${clean_text(w.branch)}\n") }
+        else if w.export == "uploaded" { out.push("  exporting as ${clean_text(w.branch)}: the server is pushing it\n") }
         else { out.push("  mend export <session> ${clean_text(w.workspace)} makes its work a branch\n") }
     }
     out
@@ -570,8 +572,8 @@ priv fn export(mut io: Io, at: Endpoint, wanted: str, workspace: str, json: bool
             if json { out_text("${std.json.encode(w)}\n") } else { out_text("exported as ${clean_text(w.branch)} (${clean_text(w.commit)})\n") }
             return 0
         }
-        if w.export == "failed" {
-            if json { out_text("${std.json.encode(w)}\n") } else { say("the export failed: ${clean_text(w.export_why)}") }
+        if w.export == "failed" || w.export == "refused" {
+            if json { out_text("${std.json.encode(w)}\n") } else { say("the export ${if w.export == "refused" { "was refused" } else { "failed" }}: ${clean_text(w.export_why)}") }
             return 3
         }
         if now_ms() >= deadline {

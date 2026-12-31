@@ -191,7 +191,17 @@ pub fn pusher_once(r: Repos, cfg: LandCfg, logins: Option<LoginKey>) -> bool nee
         Hub.push_end(l.id)
         pushed?
     }
-    taken?
+    if taken? { return true }
+    // Exports to a URL whose bundle the server holds (`exports.blood`), on the same pushers.
+    let exports = store.uploaded_exports()?
+    let sent = try first_taken(exports) { e =>
+        let slot = "export:${e.session_id}:${e.ask}"
+        if !Hub.push_begin(slot, PUSHERS) { return false }
+        let pushed = try push_export(r, logins, e)
+        Hub.push_end(slot)
+        pushed?
+    }
+    sent?
 }
 
 /// Offers `items` to `take` in order, going on past each it did nothing with, until one is taken:

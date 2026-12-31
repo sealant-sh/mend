@@ -43,3 +43,14 @@ test "exports leave the person's repository as git left it: nothing repacks it, 
         assert fsck.ends_with("fsck exit 0")
     }
 }
+
+test "an export's bundle goes to the server in parts that cover it once, the last shorter" {
+    assert export_parts(0, 16) == []
+    assert export_parts(10, 16) == [(0, 10)]
+    assert export_parts(32, 16) == [(0, 16), (16, 32)]
+    assert export_parts(33, 16) == [(0, 16), (16, 32), (32, 33)]
+    assert export_parts(5, 0) == [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)]
+    let big = export_parts(1_073_741_824, nodeproto.EXPORT_PART_MAX)
+    assert big.len() == 64 && big[63] == (1_056_964_608, 1_073_741_824)
+    assert export_part_path("2fa4796a-15ce-4562-9053-bc750bc507cd", 3, 16) == "/node/export/2fa4796a-15ce-4562-9053-bc750bc507cd/3?offset=16"
+}

@@ -552,6 +552,15 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             }
             if draft.workspace.is_empty() || draft.workspace.len() > 63 { return error_reply(400, "invalid", "name the stale workspace to export") }
             let .Some(g) = g else { return not_found() }
+            // To a repository reached by URL the server pushes, with the Git login of the person
+            // asking: decided now, as a landing is, and again at the push. Each person has a few
+            // under way at once, and everyone a few more: a bundle may be a gibibyte on the disk.
+            if store.change_by_id(id)? is .Some(c) && gitrepo.is_url(c.repo) {
+                let d = push_decision(g.person(), id, c.repo)?
+                if d.plan != .Push { return error_reply(409, d.code, d.words) }
+                if store.exports_under_way(g.person())? >= EXPORTS_PER_PERSON { return error_reply(409, "busy", "$EXPORTS_PER_PERSON exports of yours to a repository by URL are under way: ask again once one has ended") }
+                if store.exports_uploading()? >= EXPORTS_UPLOADING { return error_reply(503, "busy", "the server is sending $EXPORTS_UPLOADING exports already: ask again in a few minutes") }
+            }
             let .Some((_, branch)) = store.ask_export(g, id, draft.workspace)? else {
                 return error_reply(404, "not_found", "the session has no stale workspace ${draft.workspace}")
             }

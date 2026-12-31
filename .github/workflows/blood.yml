@@ -319,6 +319,22 @@ jobs:
           . "$RUNNER_TEMP/s3.env"
           python3 -I tooling/gates/gates.py run resume
           MEND_TEST_SAVES_STORE=s3 python3 -I tooling/gates/gates.py run resume-dies --label resume-s3
+      # A stale workspace's work exported to the stand-in forge, whose container is of the net
+      # test image (python3 and git).
+      - name: An export to a forge, from a workspace another took over from
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
+          MEND_CLI_BIN: ${{ github.workspace }}/out/mend
+          MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
+          MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
+          MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
+          MEND_NODE_TEST_IMAGE: mend-base:ci
+          MEND_NODE_NET_TEST_IMAGE: mend-nettest:ci
+        run: |
+          docker build --build-arg BASE=mend-base:ci -t mend-nettest:ci apps/mend-runner/testdata
+          python3 -I tooling/gates/gates.py run gitexport --test-timeout 2400
       - name: Remove the S3 store
         if: always()
         run: docker rm -fv mend-ci-s3 || true

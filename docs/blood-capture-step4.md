@@ -220,9 +220,9 @@ distinct from not, an operation in progress (a merge, rebase or bisect), other b
 reflogs, hooks and config, empty directories, and the agent's conversation.
 
 A stale workspace whose machine died is stopped; an export starts it again on its own disk first.
-Only a project whose repository is a path on the node's machine can be exported today: pushing to
-a repository reached by URL needs the Git login through the proxy, which Phase 2 left for later.
-The export says so instead of trying.
+A project whose repository is a path on the node's machine is exported by the node, as above. One
+reached by URL is pushed by the server with the Git login of the person who asked, the node
+sending it the bundle (Phase 4.2b, `docs/blood-git-logins.md`, "3b").
 
 ## Scenarios from today's code
 

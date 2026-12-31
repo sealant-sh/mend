@@ -369,6 +369,8 @@ mend.reconnecting waits longer each time and gives up after the deadline
 mend.server.a Git login opens only as its own row, person, forge and host, and under its own key
 mend.server.a build larger than the bound is refused before it is all read
 mend.server.a change by file: statuses, renames, binary files and counts, in git's order
+mend.server.a bundle file's SHA-256 is read in pieces, the same as the whole
+mend.server.a bundle whose base the server lacks is told apart from one git cannot read
 mend.server.a console that cannot be served says why, and its pages say how to fix it, at 503
 mend.server.a database URL gets another database name
 mend.server.a file the build does not have is 404 and never cached, whatever its name
@@ -376,6 +378,7 @@ mend.server.a landing's name is a short lowercase one
 mend.server.a list of a change past its bound is refused in words, never shown as a change with no files
 mend.server.a manifest that names a path outside the build, or no index.html, is refused
 mend.server.a path that is not UTF-8 is shown, its bytes kept in hex, never dropped
+mend.server.a part of an export's bundle is written only whole, within the bound, and with room left on the disk
 mend.server.a push goes only to an address the guard allows, pinned to it, with the login in git's environment alone
 mend.server.a push to a URL is refused in words by a git older than 2.37, which would look the name up again
 mend.server.a pusher goes on past each landing it does nothing with, and stops at the first it pushes
@@ -393,7 +396,9 @@ mend.server.an Accept-Encoding takes a coding only when it names it without q=0
 mend.server.an access key is 32 random bytes in hex and only its SHA-256 is kept
 mend.server.an agent key whose endpoint names a port is brokered on that port, and on the provider's own otherwise
 mend.server.an agent that committed beside the last landing is joined with it, never rewritten
+mend.server.an export its node never sends ends in words a person can act on
 mend.server.an unborn HEAD commits the tree on nothing
+mend.server.df's answer gives the bytes free, and anything else gives none
 mend.server.events render as SSE frames with the sequence number as their id
 mend.server.every code the server's sources send is one of its words
 mend.server.every route asks what the walk's own table says it asks
@@ -429,6 +434,7 @@ node.an acknowledgement of a session's forgotten log counts nothing of its new o
 node.an acknowledgement of the log a node has drops what it covers, and says where to go on from
 node.an agent the guest will not stop is kept, and one it stopped or no longer has is not
 node.an ended agent's record is removed at the next start once it exited, and kept while it still ends
+node.an export's bundle goes to the server in parts that cover it once, the last shorter
 node.contract gate, ended before acknowledged: the turn starts and ends once, in that order
 node.contract gate, joined again in the middle: the same output and inputs ask for the same writes
 node.contract: a question is opened by both agents and answered once, in each one's words

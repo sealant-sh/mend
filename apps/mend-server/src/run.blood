@@ -571,9 +571,11 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
             }
             // The tests sweep often, to see refs of deleted sessions go whichever comes first.
             let sweep_ms = std.num.max(1, std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_SWEEP_MS") ?? "") ?? REPO_SWEEP_MS)
-            let t_checkpointer = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, sweep_ms) } }
-            let t_checkpointer2 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, 0) } }
-            let t_checkpointer3 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, 0) } }
+            // The tests end an export its node never sends sooner (MEND_SERVER_TEST_EXPORT_SEND_SECS).
+            let export_secs = (std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_EXPORT_SEND_SECS") ?? "") ?? EXPORT_SEND_SECS.to_u64()).to_i64()
+            let t_checkpointer = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, sweep_ms, export_secs) } }
+            let t_checkpointer2 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, 0, export_secs) } }
+            let t_checkpointer3 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, 0, export_secs) } }
             let t_lander = fork { if keep is .Some(k) && k.repos is .Some(r) { run_lander(pool, handle, k, r, cfg, logins.clone()) } }
             // Pushes to forges, off the lander: a forge that says nothing holds up one of them.
             let t_pusher = fork { if keep is .Some(k) && k.repos is .Some(r) { run_pusher(pool, handle, r, cfg, logins.clone()) } }

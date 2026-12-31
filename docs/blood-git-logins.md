@@ -39,9 +39,9 @@ login), `packages/domain/src/workbench/access-policy.ts` and the project secrets
 1. **1a, the proxy's Git binding.** Merged (#2308). Below.
 2. **1b, Git logins, connected and checked.** #2310, below. Migration 12.
 3. **1c, consent, lending and the clone.** #2314, below. Migration 13.
-4. **Pushes with the login: `mend land` to a URL.** This PR, below. No migration. `mend export`
-   to a URL is a PR of its own after it: export runs on the node, which holds no token, so its
-   bundle must reach the server first.
+4. **Pushes with the login: `mend land` to a URL.** #2317, below. No migration. `mend export`
+   to a URL is 3b, its own PR: export runs on the node, which holds no token, so its bundle must
+   reach the server first. Migration 17 (16 is #2321's).
 5. **Pull requests on GitHub**, and the piece's end: a session on a private repository lands as a
    pull request, and a search of the workspace and the server finds no token.
 6. **Network policy from the server.**
@@ -50,6 +50,59 @@ login), `packages/domain/src/workbench/access-policy.ts` and the project secrets
    person first, through the request they already answer, unless the project turns the asking off.
 
 Each later PR brings its own migration.
+
+## 3b: an export to a URL
+
+`mend export <session> <workspace>` of a stale workspace whose project's repository is reached by
+URL. The node holds no Git login, so it sends the export's bundle to the server, which pushes it
+as it pushes a landing: with the Git login of the person who asked, decided when it is asked
+(409 `git_login`, `git_consent`, `git_without`) and again at the push, pinned, never forced, to
+`mend/export/<session>-<n>`. Migration 17; node protocol 11.
+
+- **The bundle's way.** The server reads a request whole and the store takes only sealed
+  captures, so the node sends the bundle (at most 1 GiB) in parts of at most 16 MiB:
+  `PUT /node/export/{session}/{ask}?offset=N`, on its own token, each with its SHA-256
+  (`X-Mend-Sha256`). A part is taken only from the node that holds that stale workspace, while
+  the export is `asked`, within the bound, with its digest right, and with 2 GiB left on the
+  server's disk past it (`df`); it is written at its offset into `<repos>/exports/<session>-<n>.bundle`
+  (0600, in a 0700 directory), so a part sent again writes the same bytes. The node then says
+  `uploaded`, with the bundle's size and SHA-256; a file of another size ends the export at once.
+- **The push**, on the pushers, never an API worker: the file's size and SHA-256 are read whole
+  first; the bundle is taken into the project's repository of the server's with every object
+  checked, as `refs/mend/exported/<session>/<n>`, and must be the commit the node said; then it is
+  pushed as a landing is (the forge asked first, `branch_at`).
+- **The bundle's base.** The node bundles the work without what its clone's remote branches
+  hold (`--not --remotes`). When the server's repository lacks those commits (a project by URL has
+  only what checkpoints brought), the server fetches the forge's branches with the same login and
+  pin, to `refs/mend/upstream/<session>/<n>/*`, and looks again. If the base is still missing, the
+  export is refused in words that say so (`EXPORT_BASE_WORDS`), never in git's "prerequisite
+  commits".
+- **Bounds.** Two exports to a URL under way for each person, four in all (409 and 503 `busy`).
+- **What stays behind: nothing.** The file goes on every end (exported, refused, failed, expired,
+  a torn bundle), and the sweep of the server's repositories removes any file no export still
+  reads. `refs/mend/exported/...` and `refs/mend/upstream/...` are deleted once the export has
+  ended: nothing reads them then. A session's deletion takes both with the rest of its refs
+  (`sweep_repo` removes `refs/mend/<kind>/<session>/...` of a session that is gone).
+- **One that never finishes.** An export whose node never sends it ends by itself after 30
+  minutes (`EXPORT_SEND_SECS`, read at each sweep), in words that say to ask again once the machine
+  answers.
+- **States** (`api.StaleWorkspace.export`): `asked`, `uploaded` (the server has the work and pushes
+  it), `exported`, `refused`, `failed`. `mend saves` and `mend export` read them.
+
+### Tests
+
+- `apps/mend-node` `export_tests`: the parts cover the bundle once.
+- `apps/mend-server` `exports_tests`: a part's bounds, digest and the disk's room; `df`'s answer;
+  the expiry's words; a file's digest read in pieces; on real git (`git`), a bundle whose base the
+  server lacks and no forge gives fails in the plain words, and with its base is taken in whole.
+- `pkg/store` `placement_tests` (`db`): an upload only from the node that holds the workspace, once;
+  the exports a person has under way; settling once; the expiry only of old ones.
+- `gitexport_e2e_tests` (`db`, `gitexport`; CI's resume job), on the real server, two nodes, a
+  store and the stand-in forge: node A cut off, the session moves to node B, and node A's workspace
+  is stale. Asked while node A is cut off, the export ends by itself in words; asked again, the
+  bundle goes in 64 KiB parts and lands on the forge as `mend/export/...` with her login, holding
+  the work done while cut off; no bundle file or export ref is left; with her login removed, asking
+  is refused, naming what to connect; no log holds any part of the login.
 
 ## PR 3: a landing pushed with the person's Git login
 

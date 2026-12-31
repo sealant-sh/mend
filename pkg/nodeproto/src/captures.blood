@@ -182,11 +182,19 @@ pub struct ExportWord {
     pub session: str
     pub workspace: str
     pub ask: u64
-    /// `exported` with the branch's commit, or `failed` and why.
+    /// `exported` with the branch's commit, or `failed` and why; for a repository reached by URL,
+    /// `uploaded` once every part of its bundle reached the server (`/node/export/{session}/{ask}`),
+    /// with the commit, and the bundle's size and SHA-256, which the server checks before it
+    /// pushes.
     pub state: str
     pub commit: str = ""
     pub why: str = ""
+    pub bytes: u64 = 0
+    pub sha256: str = ""
 }
+
+/// The most of an export's bundle one part carries.
+pub const EXPORT_PART_MAX: u64 = 16 * 1_048_576
 
 // The removal ledger: what a node says of its workspaces' work, and the removals it is asked for.
 

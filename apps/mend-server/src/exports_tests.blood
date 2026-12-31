@@ -1,0 +1,99 @@
+namespace mend.server
+
+priv const SHA_A: str = "a2a6d1f7b1f64fa7e3c3a9e0a6e5cc7f9c4b0d1e2f3a4b5c6d7e8f9a0b1c2d3e"
+
+test "a part of an export's bundle is written only whole, within the bound, and with room left on the disk" {
+    let max = 1_048_576u64 * 4
+    let plenty: Option<u64> = .Some(EXPORT_DISK_KEEP + 64 * 1_048_576)
+    assert part_problem(0, 1_024, SHA_A, SHA_A, max, plenty) == ""
+    assert part_problem(max - 1_024, 1_024, SHA_A, SHA_A, max, plenty) == ""
+    // Its own digest, said and found the same.
+    assert part_problem(0, 1_024, SHA_A, SHA_A.replace("a2", "b2"), max, plenty).contains("SHA-256")
+    assert part_problem(0, 1_024, "", "", max, plenty).contains("SHA-256")
+    // Within the bundle's bound, however its offset and length add up.
+    assert part_problem(max - 1_023, 1_024, SHA_A, SHA_A, max, plenty).contains("larger than")
+    assert part_problem(std.u64.MAX - 10, 1_024, SHA_A, SHA_A, max, plenty).contains("larger than")
+    assert part_problem(0, nodeproto.EXPORT_PART_MAX + 1, SHA_A, SHA_A, EXPORT_BUNDLE_MAX, plenty).contains("larger than")
+    assert part_problem(0, 0, SHA_A, SHA_A, max, plenty).contains("empty")
+    // Room left on the disk, past what the server keeps for itself.
+    assert part_problem(0, 1_024, SHA_A, SHA_A, max, .Some(EXPORT_DISK_KEEP)).contains("short of disk")
+    assert part_problem(0, 1_024, SHA_A, SHA_A, max, .Some(EXPORT_DISK_KEEP - 1)).contains("short of disk")
+    assert part_problem(0, 1_024, SHA_A, SHA_A, max, .Some(EXPORT_DISK_KEEP + 1_024)) == ""
+    // A disk whose room cannot be told is not refused for it: the bound still holds.
+    assert part_problem(0, 1_024, SHA_A, SHA_A, max, .None) == ""
+}
+
+test "an export its node never sends ends in words a person can act on" {
+    assert expired_words(EXPORT_SEND_SECS).contains("within 30 minutes") && expired_words(EXPORT_SEND_SECS).contains("ask again")
+    assert expired_words(20).contains("within 20 seconds")
+}
+
+test "df's answer gives the bytes free, and anything else gives none" {
+    let out = "Filesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/nvme0n1p2   975361016 512345678 413015338      56% /\n"
+    assert df_free(out) == .Some(413_015_338u64 * 1_024)
+    assert df_free("") == .None
+    assert df_free("Filesystem 1024-blocks Used Available Capacity Mounted on\n") == .None
+    assert df_free("header\n/dev/x 1 2 notanumber 50% /\n") == .None
+}
+
+test "a bundle whose base the server lacks is told apart from one git cannot read" {
+    assert lacks_base("error: Repository lacks these prerequisite commits:\nerror: 4f1c2e8b7a6d5c4b3a291807f6e5d4c3b2a19087")
+    assert !lacks_base("error: 'x.bundle' does not look like a v2 or v3 bundle file")
+    // The words a person reads never carry git's own.
+    assert !EXPORT_BASE_WORDS.contains("prerequisite")
+}
+
+test "a bundle file's SHA-256 is read in pieces, the same as the whole" {
+    provide { std.sys.Host } {
+        let d = std.sys.command("mktemp")
+        d.args = ["-d", "/tmp/mend-exports-XXXXXX"]
+        let dir = std.sys.Process.run_status(d)?.stdout.trim()
+        let bytes: Vec<u8> = []
+        for i in 0u64..(3 * 1_048_576 + 17) { bytes.push((i % 251).to_u8()) }
+        let path = std.path.join(dir, "b.bundle")
+        std.sys.Fs.write(path, bytes.clone())?
+        let whole = std.enc.hex_str(std.crypto.sha256(bytes.view_of()).to_vec().view_of())
+        assert file_sha256(path) == .Some(whole)
+        assert file_sha256(std.path.join(dir, "none.bundle")) == .None
+        let _ = try std.sys.Fs.remove(path)
+        let _ = try std.sys.Fs.remove_tree(dir)
+    }
+}
+
+/// Runs `script` with bash, git's config and home its own: its stdout.
+priv fn export_sh(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", "set -e; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null; $script"]
+    let o = std.sys.Process.run_status(c)?
+    if o.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the script: ${o.stderr}" } }
+    o.stdout.trim()
+}
+
+@tag("git")
+test "a bundle whose base the server lacks, and no forge gives, fails in plain words; with its base, it is taken in whole" {
+    provide { std.sys.Host } {
+        let dir = export_sh("mktemp -d /tmp/mend-export-base-XXXXXX")?
+        let g = gitrepo.Git { path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", scratch: dir.clone() }
+        let r = Repos { dir: std.path.join(dir, "repos"), git: g.clone() }
+        // The workspace: a commit the forge had (`base`), and its own work on it, bundled without
+        // the base, as the node bundles a clone's work (`--not --remotes`).
+        let base = export_sh("cd '$dir' && git init -q -b main ws && cd ws && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m base && git rev-parse HEAD")?
+        let work = export_sh("cd '$dir/ws' && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m work && git update-ref refs/mend/export HEAD && git bundle create -q '$dir/x.bundle' refs/mend/export --not $base && git rev-parse HEAD")?
+        let server = std.path.join(r.dir, "p.git")
+        assert gitrepo.init(g, server, .Sha1).ok()
+        // No forge answers, and no login: the base cannot be had.
+        let lacking = take_bundle(r, server, "$dir/x.bundle", "refs/mend/exported/s/1", "refs/mend/upstream/s/1", "https://127.0.0.1:1/none.git", .Err("no login"))
+        assert lacking == EXPORT_BASE_WORDS
+        assert gitrepo.read_ref(g, server, "refs/mend/exported/s/1") == ""
+        // With its base in the server's repository, as a checkpoint brings it, it is taken in.
+        let _ = export_sh("git -C '$server' fetch -q '$dir/ws' $base:refs/mend/checkpoints/w/1")?
+        let taken = take_bundle(r, server, "$dir/x.bundle", "refs/mend/exported/s/1", "refs/mend/upstream/s/1", "https://127.0.0.1:1/none.git", .Err("no login"))
+        assert taken == ""
+        assert gitrepo.read_ref(g, server, "refs/mend/exported/s/1") == work
+        // A file that is not a bundle says so, not that its base is missing.
+        std.sys.Fs.write("$dir/junk.bundle", std.bytes.of_str("not a bundle"))?
+        let junk = take_bundle(r, server, "$dir/junk.bundle", "refs/mend/exported/s/2", "refs/mend/upstream/s/2", "https://127.0.0.1:1/none.git", .Err("no login"))
+        assert junk.contains("not one git reads")
+        let _ = try std.sys.Fs.remove_tree(dir)
+    }
+}
