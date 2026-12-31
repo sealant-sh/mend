@@ -128,8 +128,9 @@ test "a store that answers nothing holds at most the store's slots: sign-in stil
         let tmp = std.r#test.TempDir.with_prefix("mend-slowstore")?
         defer std.r#test.TempDir.close(move tmp)?
         let px = store_proxy(tmp.path())?
-        // `/metrics` says how many store slots are held: the probe goes once all are.
-        let .Some((s, srv, node)) = saving_with(name, ["MEND_S3_ENDPOINT=${proxied_endpoint(px)}"], ["--metrics-port", "0"], [], mut failures) else {
+        // `/metrics` says how many store slots are held: the probe goes once all are. Every request
+        // to the store on a connection of its own, so no HEAD rides one the freeze already ended.
+        let .Some((s, srv, node)) = saving_with(name, ["MEND_S3_ENDPOINT=${proxied_endpoint(px)}", "MEND_TEST_STORE_NO_REUSE=1"], ["--metrics-port", "0"], [], mut failures) else {
             kill_bg(px.proc)
             assert node_unset()
             return

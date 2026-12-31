@@ -60,7 +60,8 @@
   },
   "slowstore": {
     "why": "the server against a store that stalls, in S3",
-    "args": ["--tag", "slowstore"]
+    "args": ["--tag", "slowstore"],
+    "show": "^(the plans|plan [0-9]+:|the looks|\\+[0-9]+ ms:)"
   },
   "resume-vm": {
     "why": "work resuming on another node in microVMs",
