@@ -198,37 +198,21 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             if ask.objects.len() > nodeproto.PLAN_MAX { return refuse(400, "invalid", "at most ${nodeproto.PLAN_MAX} objects") }
             let .Some(w) = store.worktree_of(ask.session)? else { return refuse(404, "not_found", "no such session") }
             if !w.holder.starts_with("$node/") || w.epoch != ask.epoch.to_i64() { return refuse(409, "lease_lost", "this workspace no longer holds the worktree") }
-            let puts: Vec<nodeproto.Put> = []
             let pack_keys: Vec<Vec<u8>> = []
             for o in ask.objects {
                 if o.space == "packs" { if capture.format.Key.parse(o.key) is .Some(key) { pack_keys.push(key.b.to_vec()) } }
             }
+            let looks = !pack_keys.is_empty()
             let states = store.pack_states(w.project_id, pack_keys)?
-            for o in ask.objects {
-                let .Some(space) = space_of(o.space) else { return refuse(400, "invalid", "a space") }
-                let .Some(key) = capture.format.Key.parse(o.key) else { return refuse(400, "invalid", "a key") }
-                let max = if space == .Packs { capture.format.PACK_MAX } else { capture.format.MANIFEST_MAX }
-                if o.size > max { return refuse(400, "invalid", "an object past its bound") }
-                let gen: u32 = if space == .Packs {
-                    let st = states.lookup(key.b.to_vec()) ?? capture.PackState.Absent
-                    match st.plan() {
-                        .Skip => continue,
-                        // Being deleted: put anew once it is gone, as its next generation.
-                        .Wait => return refuse(503, "busy", "a pack this capture names is being removed from the store; it is put again once it is gone"),
-                        .Put { gen } => gen,
-                    }
-                } else { 0 }
-                // Noted before the store is asked, so the sweep of uploads never registered counts
-                // from now (`store.sweep_uploads`).
-                store.note_upload(w.project_id, o.space, key.b.to_vec(), gen)?
-                // A pack the store has already is not put again: its bytes are checked at register.
-                // A manifest is small, and a put to its taken name is answered 412, which the node
-                // counts as put: it costs no request to the store here.
-                if space == .Packs && (try k.objects.size_at(w.project_id, space, key, gen)).is_ok() { continue }
-                let .Some(url) = (try k.objects.put_url_at(w.project_id, space, key, capture.vault.sealed_size(o.size), gen)).ok() else { return refuse(503, "unavailable", "the store cannot sign a URL") }
-                puts.push(nodeproto.Put { space: o.space.clone(), key: o.key.clone(), url })
+            // Its looks at the store take a slot of their own and stop at their budget, so a store
+            // that stalls holds a few workers, never the API (`storeslow.blood`).
+            if looks && !Hub.store_begin(false, STORE_SLOTS, RECOVER_SLOTS) { return refuse(503, "busy", "the server is waiting on the store for others; the node asks again") }
+            let planned = try plan_puts(k, w, ask, states, Budget.of(PLAN_BUDGET_MS))
+            if looks { Hub.store_end(false) }
+            match planned? {
+                .Ok(puts) => node_reply(200, nodeproto.Plan { puts }),
+                .Err(refusal) => refusal,
             }
-            node_reply(200, nodeproto.Plan { puts })
         },
         REGISTER_ROUTE => {
             let .Some(k) = keep.clone() else { return refuse(503, "no_store", "no store") }
@@ -269,7 +253,12 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             // Only the node the session runs on, or the workspace that holds its worktree: the
             // objects of another worktree or project are never named, keyed or signed for it.
             if p.node_id != node && w.holder != "$node/${ask.workspace}" { return refuse(409, "elsewhere", "this session runs on another node") }
-            match restore_plan(k, w, ask)? {
+            // Its reads of the store take a slot of their own and stop at their budget
+            // (`storeslow.blood`).
+            if !Hub.store_begin(false, STORE_SLOTS, RECOVER_SLOTS) { return refuse(503, "busy", "the server is waiting on the store for others; the node asks again") }
+            let planned = try restore_plan(k, w, ask, Budget.of(RESTORE_BUDGET_MS))
+            Hub.store_end(false)
+            match planned? {
                 .Ok(plan) => node_reply(200, plan),
                 .Err(why) => refuse(why.0, why.1, why.2),
             }
@@ -284,21 +273,12 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             // Only the node the session is placed on speaks of its restore, and of lost packs.
             let placed_here = (store.placement(word.session)? ?? store.Placement { id: "", node_id: "", holder: "" }).node_id == node
             if !placed_here { return node_reply(200, nodeproto.SaveState { state: "elsewhere" }) }
-            if word.state == "failed" && keep is .Some(k) {
-                if store.worktree_of_session(word.session)? is .Some(wt) {
-                    let checked: u64 = 0
-                    for c in word.chains {
-                        for h in c.lost {
-                            if checked >= 64 { break }
-                            checked += 1
-                            let .Some(key) = capture.format.Key.parse(h) else { continue }
-                            let .Live { gen } = store.pack_state(wt.project_id, key.b.to_vec())? else { continue }
-                            if (try k.objects.size_at(wt.project_id, .Packs, key, gen)) == .Err(objstore.StoreFault.Missing) {
-                                if store.mark_lost(wt.project_id, key.b.to_vec(), gen)? { std.Log.log(.Error, "server.captures", "pack ${key.hex()} of project ${wt.project_id} is lost: the store does not have it", [.Str(telemetry.PROJECT_ID, wt.project_id), .Str(telemetry.ERROR_KIND, "data.lost"), .Str(telemetry.ERROR_PLACE, "server.captures.answer_capture")]) }
-                            }
-                        }
-                    }
-                }
+            // The looks only mark packs lost, each whole: a store that is slow, or busy, leaves the
+            // rest as they are, and the next restore that misses them looks again.
+            if word.state == "failed" && keep is .Some(k) && Hub.store_begin(false, STORE_SLOTS, RECOVER_SLOTS) {
+                let looked = try look_at_lost(k, word, Budget.of(LOST_BUDGET_MS))
+                Hub.store_end(false)
+                looked?
             }
             let why = restore_words(word)
             let said = store.report_restore(word.session, node, state, why)?
@@ -641,5 +621,64 @@ pub fn workspace_view(w: store.WsRow, save: store.SaveRow, stale: [store.StaleRo
     api.Workspace {
         node: w.node_id.clone(), workspace: w.name.clone(), inc: w.inc.to_u64(), label: store.label_name(l), words, can,
         discarded_by: w.discarded_by.clone(), discarded_secs: w.discarded_secs, removed_secs: w.removed_secs,
+    }
+}
+
+/// The puts of a plan: each object the store does not have yet, with a URL to put it at. Its
+/// budget is checked before each look at the store; one that runs out answers `store_slow` with
+/// nothing put, and the node asks again. The uploads it noted stay noted: a note says only that
+/// a put may come, and the next plan notes them again.
+priv fn plan_puts(keep: Keeping, w: store.WorktreeRow, ask: nodeproto.PlanAsk, states: Map<Vec<u8>, capture.PackState>, budget: Budget) -> Result<Vec<nodeproto.Put>, http.Outcome> needs { sql.Db, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    let k = keep.within(budget)
+    let puts: Vec<nodeproto.Put> = []
+    for o in ask.objects {
+        let .Some(space) = space_of(o.space) else { return .Err(refuse(400, "invalid", "a space")) }
+        let .Some(key) = capture.format.Key.parse(o.key) else { return .Err(refuse(400, "invalid", "a key")) }
+        let max = if space == .Packs { capture.format.PACK_MAX } else { capture.format.MANIFEST_MAX }
+        if o.size > max { return .Err(refuse(400, "invalid", "an object past its bound")) }
+        let gen: u32 = if space == .Packs {
+            let st = states.lookup(key.b.to_vec()) ?? capture.PackState.Absent
+            match st.plan() {
+                .Skip => continue,
+                // Being deleted: put anew once it is gone, as its next generation.
+                .Wait => return .Err(refuse(503, "busy", "a pack this capture names is being removed from the store; it is put again once it is gone")),
+                .Put { gen } => gen,
+            }
+        } else { 0 }
+        // Noted before the store is asked, so the sweep of uploads never registered counts from
+        // now (`store.sweep_uploads`).
+        store.note_upload(w.project_id, o.space, key.b.to_vec(), gen)?
+        // A pack the store has already is not put again: its bytes are checked at register. A
+        // manifest is small, and a put to its taken name is answered 412, which the node counts as
+        // put: it costs no request to the store here.
+        if space == .Packs {
+            if budget.spent() { return .Err(refuse(503, STORE_SLOW, slow_words("looking at which packs the store has"))) }
+            let had = try k.objects.size_at(w.project_id, space, key, gen)
+            if had.is_ok() { continue }
+            // A look the budget cut short says nothing of the pack.
+            if budget.spent() { return .Err(refuse(503, STORE_SLOW, slow_words("looking at which packs the store has"))) }
+        }
+        let .Some(url) = (try k.objects.put_url_at(w.project_id, space, key, capture.vault.sealed_size(o.size), gen)).ok() else { return .Err(refuse(503, "unavailable", "the store cannot sign a URL")) }
+        puts.push(nodeproto.Put { space: o.space.clone(), key: o.key.clone(), url })
+    }
+    .Ok(puts)
+}
+
+/// Asks the store about the packs a node's restore found missing, up to 64 and within `budget`,
+/// and marks lost each the store says it does not have.
+priv fn look_at_lost(keep: Keeping, word: nodeproto.RestoredWord, budget: Budget) needs { sql.Db, std.Log, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    let k = keep.within(budget)
+    let .Some(wt) = store.worktree_of_session(word.session)? else { return }
+    let checked: u64 = 0
+    for c in word.chains {
+        for h in c.lost {
+            if checked >= 64 || budget.spent() { return }
+            checked += 1
+            let .Some(key) = capture.format.Key.parse(h) else { continue }
+            let .Live { gen } = store.pack_state(wt.project_id, key.b.to_vec())? else { continue }
+            if (try k.objects.size_at(wt.project_id, .Packs, key, gen)) == .Err(objstore.StoreFault.Missing) {
+                if store.mark_lost(wt.project_id, key.b.to_vec(), gen)? { std.Log.log(.Error, "server.captures", "pack ${key.hex()} of project ${wt.project_id} is lost: the store does not have it", [.Str(telemetry.PROJECT_ID, wt.project_id), .Str(telemetry.ERROR_KIND, "data.lost"), .Str(telemetry.ERROR_PLACE, "server.captures.answer_capture")]) }
+            }
+        }
     }
 }

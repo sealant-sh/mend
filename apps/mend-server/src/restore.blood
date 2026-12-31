@@ -61,8 +61,13 @@ priv fn fetch_of(k: Keeping, project: str, space: capture.format.Space, key: cap
     .Some(nodeproto.Fetch { space: if space == .Packs { "packs" } else { "manifests" }, key: key.hex(), url, data_key: store.hex(dk.view_of()), size: seal_size(seal) })
 }
 
-/// The restore of one chain of worktree `w`, as `ask` says it.
-pub fn restore_plan(k: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk) -> Result<nodeproto.RestoreChain, (u16, str, str)> needs { sql.Db, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+/// The restore of one chain of worktree `w`, as `ask` says it. Its reads of seals stop at
+/// `budget`: the page then ends at the last pack read, with `more`, and each seal read is kept, so
+/// the next page, or the next try, goes on from there. A budget spent before any pack answers
+/// `store_slow`, and the node asks again.
+pub fn restore_plan(keep: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk, budget: Budget) -> Result<nodeproto.RestoreChain, (u16, str, str)> needs { sql.Db, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    let k = keep.within(budget)
+    let slow = slow_words("reading a restore's manifest and the seals of its packs")
     let .Some((public, private)) = project_keys(k, w.project_id)? else { return no_plan(503, "unavailable", "the project's key cannot be opened") }
     let n: i64 = if ask.n > 0 { ask.n.to_i64() } else {
         let .Some(h) = w.head_list().find { h => h.chain == ask.chain } else { return no_plan(404, "no_chain", "the worktree has no capture of ${ask.chain}") }
@@ -83,7 +88,7 @@ pub fn restore_plan(k: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk)
                     s
                 },
                 .Ok(.None) => return no_plan(410, "lost", "the store no longer has the manifest of ${ask.chain} capture $n"),
-                .Err(_) => return no_plan(503, "unavailable", "the store does not answer"),
+                .Err(_) => return no_plan(503, if budget.spent() { STORE_SLOW } else { "unavailable" }, if budget.spent() { slow } else { "the store does not answer" }),
             }
         },
     }
@@ -92,7 +97,10 @@ pub fn restore_plan(k: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk)
     // node says.
     let reader = objstore.SealedReader { objects: k.objects.clone(), project: w.project_id.clone(), public: public.clone(), private: private.clone() }
     let bytes = provide { objstore.SealedStore(reader) } { try capture.format.Store.get(.Manifests, id, capture.format.MANIFEST_MAX) }
-    let .Ok(mb) = bytes else { return no_plan(503, "unavailable", "the store does not give the manifest of ${ask.chain} capture $n") }
+    let .Ok(mb) = bytes else {
+        if budget.spent() { return no_plan(503, STORE_SLOW, slow) }
+        return no_plan(503, "unavailable", "the store does not give the manifest of ${ask.chain} capture $n")
+    }
     let .Some(m) = (try capture.format.decode_manifest(mb.view_of())).ok() else { return no_plan(500, "internal", "the manifest of ${ask.chain} capture $n does not decode") }
     let from = std.num.min(ask.from, m.packs.len())
     let end = std.num.min(from + nodeproto.RESTORE_PAGE, m.packs.len())
@@ -120,7 +128,10 @@ pub fn restore_plan(k: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk)
         let seal: Vec<u8> = match seals.lookup(kb) {
             .Some(s) => s,
             .None => {
+                // Past the budget, or cut short by it, the page ends here: what was read is kept.
+                if budget.spent() { return cut_page(ask, id, n, c, manifest, packs, lost, i == from, slow) }
                 let got = try read_seal(k, w.project_id, .Packs, key, gen)
+                if got.is_err() && budget.spent() { return cut_page(ask, id, n, c, manifest, packs, lost, i == from, slow) }
                 match got {
                     .Ok(.Some(s)) => {
                         store.set_pack_seal(w.project_id, kb, s.clone())?
@@ -140,6 +151,13 @@ pub fn restore_plan(k: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk)
         packs.push(f)
     }
     .Ok(nodeproto.RestoreChain { chain: ask.chain.clone(), id: id.hex(), n: n.to_u64(), kind: c.kind.clone(), secs: c.secs, manifest, packs, more: end < m.packs.len(), lost })
+}
+
+/// A restore page its budget ended: the packs before it, with `more`, or `store_slow` when it
+/// reached none (`first`): the node asks again, from where this one ends.
+priv fn cut_page(ask: nodeproto.RestoreAsk, id: capture.format.Key, n: i64, c: store.CaptureAt, manifest: nodeproto.Fetch, packs: Vec<nodeproto.Fetch>, lost: Vec<str>, first: bool, slow: str) -> Result<nodeproto.RestoreChain, (u16, str, str)> {
+    if first { return no_plan(503, STORE_SLOW, slow) }
+    .Ok(nodeproto.RestoreChain { chain: ask.chain.clone(), id: id.hex(), n: n.to_u64(), kind: c.kind.clone(), secs: c.secs, manifest: manifest.clone(), packs: packs.clone(), more: true, lost: lost.clone() })
 }
 
 /// The first of `keys`, cut to 12 characters, when it is a key in hex: they come from a node.

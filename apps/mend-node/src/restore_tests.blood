@@ -1,0 +1,20 @@
+namespace node
+
+test "a restore page the server cannot give yet because its store is slow is asked for again, with a wait, and only for a while" {
+    let slow = "{\"error\":\"store_slow\",\"message\":\"the store is slow to answer\"}"
+    let busy = "{\"error\":\"busy\",\"message\":\"the server is waiting on the store for others\"}"
+    assert restore_again(503, slow, 0) == .Some(2_000)
+    assert restore_again(503, busy, 0) == .Some(2_000)
+    // Doubling, at most 30 s.
+    assert restore_again(503, slow, 2_000) == .Some(4_000)
+    assert restore_again(503, slow, 6_000) == .Some(8_000)
+    assert restore_again(503, slow, 300_000) == .Some(30_000)
+    // Never past RESTORE_WAIT_MS in all: then the restore stops, saying why.
+    assert restore_again(503, slow, RESTORE_WAIT_MS - 1_000) == .Some(1_000)
+    assert restore_again(503, slow, RESTORE_WAIT_MS) is .None
+    // Any other answer stops it at once, as before: a store that does not answer, a lost manifest,
+    // a node that does not hold the worktree.
+    assert restore_again(503, "{\"error\":\"unavailable\",\"message\":\"the store does not answer\"}", 0) is .None
+    assert restore_again(410, slow, 0) is .None
+    assert restore_again(409, busy, 0) is .None
+}

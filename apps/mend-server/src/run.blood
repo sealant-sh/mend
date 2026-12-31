@@ -6,11 +6,12 @@ pub const DB_POOL_SIZE: u64 = 16
 pub const LEASE_WAIT_MS: u64 = 5_000
 /// The most API requests running on workers at once. Beyond it the server answers 503.
 pub const MAX_IN_FLIGHT: u64 = 64
-/// The API's workers. The slow work on them that has slots of its own is bounded: `DIFF_SLOTS`
-/// diffs, `HASH_SLOTS` password hashes, `FORGE_SLOTS` forge checks and the captures' checks
-/// (`SMALL_SLOTS`, `BULK_SLOTS`), 14 in all, so 4 workers are free for the rest of the API however
-/// long those take. (The pool's default is 4, which they could all hold.)
-pub const API_WORKERS: u64 = 18
+/// The API's workers. The slow work on them is bounded by slots of its own: `DIFF_SLOTS` diffs,
+/// `HASH_SLOTS` password hashes, `FORGE_SLOTS` forge checks, the captures' checks (`SMALL_SLOTS`,
+/// `BULK_SLOTS`) and the store's other slow calls (`STORE_SLOTS`), 18 in all, so 4 workers are free
+/// for the rest of the API however long those take. (The pool's default is 4, which they could
+/// all hold.) The disk store's own puts and gets are bounded by the node's upload and the disk.
+pub const API_WORKERS: u64 = 22
 
 priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: $line") }
 

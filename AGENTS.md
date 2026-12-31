@@ -27,7 +27,9 @@ rules describe `main` and do not apply here.
   node that never comes back. `docs/blood-capture-step5.md`. `retention.blood`, another thread of
   its own: which captures are kept (`capture.retain`), the doom of packs nothing names under the
   project's guard, the store's deletions, the idle stop and what is left of deleted sessions;
-  `recover.blood` writes the capture a person's choice after a lost pack makes.
+  `recover.blood` writes the capture a person's choice after a lost pack makes. `storeslow.blood`:
+  the server's own slow calls to the store on API workers (a plan's looks, a restore page, lost
+  packs, a recover's walk) take a slot of their own and stop at a time budget, `store_slow`.
   `docs/blood-capture-step6-retention.md`. `checkpoints.blood` makes the commit of each `mark` and
   `final` capture of a session's repository in a repository of the server's own for each project
   (`<repos>/<project>.git`; a shallow session's is its own), on three threads, never two of one

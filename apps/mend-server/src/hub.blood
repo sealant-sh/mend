@@ -73,6 +73,9 @@ priv struct HubState {
     diffing: Vec<str> = []
     /// Password hashes being worked out now.
     hashes: u64 = 0
+    /// The store's slow calls on API workers now, and how many of them are recovers' walks.
+    storing: u64 = 0
+    recovering: u64 = 0
     /// The people whose Git login is being checked with its forge now: one each.
     forging: Set<str> = Set.new()
     /// The landings being pushed to a forge now: each by one pusher.
@@ -269,6 +272,9 @@ pub shareable service Hub {
     /// theirs (`diff_may`). Pair with `diff_end`.
     fn diff_begin(person: str, slots: u64, each: u64) -> bool
     fn diff_end(person: str)
+    /// One of the store's slow calls may start (`store_may`). Pair with `store_end`.
+    fn store_begin(recover: bool, slots: u64, recover_slots: u64) -> bool
+    fn store_end(recover: bool)
     /// A password hash may start: fewer than `slots` run. Give it back with `hash_end`.
     fn hash_begin(slots: u64) -> bool
     fn hash_end()
@@ -574,6 +580,22 @@ pub layer mend.server.Hub.Memory: Hub {
             if !diff_may(s.diffing, person, slots, each) { return false }
             s.diffing.push(person.clone())
             true
+        })
+    }
+
+    fn store_begin(recover: bool, slots: u64, recover_slots: u64) -> bool {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if !store_may(s.storing, s.recovering, recover, slots, recover_slots) { return false }
+            s.storing += 1
+            if recover { s.recovering += 1 }
+            true
+        })
+    }
+
+    fn store_end(recover: bool) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.storing > 0 { s.storing -= 1 }
+            if recover && s.recovering > 0 { s.recovering -= 1 }
         })
     }
 

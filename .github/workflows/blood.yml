@@ -319,6 +319,7 @@ jobs:
           . "$RUNNER_TEMP/s3.env"
           python3 -I tooling/gates/gates.py run resume
           MEND_TEST_SAVES_STORE=s3 python3 -I tooling/gates/gates.py run resume-dies --label resume-s3
+          MEND_TEST_SAVES_STORE=s3 python3 -I tooling/gates/gates.py run slowstore
       # A stale workspace's work exported to the stand-in forge, whose container is of the net
       # test image (python3 and git).
       - name: An export to a forge, from a workspace another took over from

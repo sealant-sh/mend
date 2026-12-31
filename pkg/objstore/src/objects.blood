@@ -18,6 +18,18 @@ pub struct Objects {
     pub token_secret: Vec<u8>
     /// How long the URLs it signs last.
     pub url_seconds: u64 = URL_SECONDS
+    /// When not 0: the time (`std.sys.Clock.now()` in ms) no read of the store runs past, for a
+    /// caller with a budget. A read past it is `Unavailable`.
+    pub until_ms: u64 = 0
+}
+
+/// How long a read of `o` may wait, its own deadline being `ms`: no longer than `o.until_ms`.
+/// None once that has passed.
+priv fn read_ms(o: Objects, ms: u64) -> Option<u64> needs { std.sys.Clock } {
+    if o.until_ms == 0 { return .Some(ms) }
+    let now = std.sys.Clock.now() / 1_000_000
+    if now >= o.until_ms { return .None }
+    .Some(std.num.min(ms, o.until_ms - now))
 }
 
 /// How long a presigned URL lasts.
@@ -134,7 +146,8 @@ pub fn Objects.size_at(o: Objects, project: str, space: capture.format.Space, ke
         },
         .S3 { s3 } => {
             let url = s3.request("HEAD", name, unix_now(), URL_SECONDS) catch { _ => fail StoreFault.Unavailable }
-            let r = fetch("HEAD", url, [], [], 0, 30_000) catch { _ => fail StoreFault.Unavailable }
+            let ms = read_ms(o, 30_000) ?? fail StoreFault.Unavailable
+            let r = fetch("HEAD", url, [], [], 0, ms) catch { _ => fail StoreFault.Unavailable }
             if r.status == 404 { fail StoreFault.Missing }
             if r.status != 200 { fail StoreFault.Unavailable }
             let n = r.header("Content-Length") ?? fail StoreFault.Unavailable
@@ -168,7 +181,8 @@ pub fn Objects.read_at(o: Objects, project: str, space: capture.format.Space, ke
         },
         .S3 { s3 } => {
             let url = s3.request("GET", name, unix_now(), URL_SECONDS) catch { _ => fail StoreFault.Unavailable }
-            let r = fetch("GET", url, [("Range", "bytes=$offset-${offset + len - 1}")], [], len + ERROR_PAGE_MAX, 120_000) catch { _ => fail StoreFault.Unavailable }
+            let ms = read_ms(o, 120_000) ?? fail StoreFault.Unavailable
+            let r = fetch("GET", url, [("Range", "bytes=$offset-${offset + len - 1}")], [], len + ERROR_PAGE_MAX, ms) catch { _ => fail StoreFault.Unavailable }
             if r.status == 404 { fail StoreFault.Missing }
             if (r.status != 206 && r.status != 200) || r.body.len() < len { fail StoreFault.Unavailable }
             if r.status == 200 {
@@ -210,7 +224,8 @@ pub fn Objects.get_at(o: Objects, project: str, space: capture.format.Space, key
         },
         .S3 { s3 } => {
             let url = s3.request("GET", name, unix_now(), URL_SECONDS) catch { _ => fail StoreFault.Unavailable }
-            let r = fetch("GET", url, [], [], max, 300_000) catch { _ => fail StoreFault.Unavailable }
+            let ms = read_ms(o, 300_000) ?? fail StoreFault.Unavailable
+            let r = fetch("GET", url, [], [], max, ms) catch { _ => fail StoreFault.Unavailable }
             if r.status == 404 { fail StoreFault.Missing }
             if r.status != 200 { fail StoreFault.Unavailable }
             r.body

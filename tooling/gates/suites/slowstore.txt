@@ -1,0 +1,3 @@
+# The tests suite `slowstore` runs: the server against a store that stalls, in S3
+# Written by `gates.py lists --update slowstore`; read by `gates.py run slowstore`.
+mend.server.a store that answers nothing holds at most the store's slots: sign-in still works, plans answer store_slow in time, and a restore past its budget goes on once the store answers
