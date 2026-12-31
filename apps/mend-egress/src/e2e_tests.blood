@@ -406,7 +406,9 @@ test "transparent TLS: a brokered name is ended and rewritten, another passes th
         let _ = load(r, brokered_policy(r, 1, 120_000))
         let src = egress.Endpoint { ip: .V4(167772162), port: 40000 }
         // The guest's destination address is not used for a brokered name: the proxy resolves it.
-        let elsewhere = egress.encode_proxy(src, egress.Endpoint { ip: .V4(16843009), port: r.inet.https.to_u16() })
+        // 192.0.2.1 is a documentation address: refused, so nothing leaves the machine even if it
+        // were dialled by mistake.
+        let elsewhere = egress.encode_proxy(src, egress.Endpoint { ip: .V4(3221225985), port: r.inet.https.to_u16() })
         let brokered = tls_exchange(r.ports.transparent_https, elsewhere.view_of(), "api.test", "${r.dir}/ws-ca.pem",
             "GET /echo HTTP/1.1\r\nHost: api.test\r\nAuthorization: Bearer $PLACEHOLDER\r\n\r\n", "\r\n\r\nok", 10_000)
         check(mut f, brokered.contains("200 OK") && brokered.contains("X-Echo: Bearer $PLACEHOLDER"), "brokered over the transparent listener: $brokered")
@@ -449,7 +451,9 @@ test "transparent TCP to a port the policy names is read for TLS: its secret goe
         check(mut f, code == "200", "policy loaded: $code $body")
         let src = egress.Endpoint { ip: .V4(167772162), port: 40000 }
         // The secret's host on its HTTPS port, reached as plain TCP: ended and rewritten, as on 443.
-        let to_https = egress.encode_proxy(src, egress.Endpoint { ip: .V4(16843009), port: r.inet.https.to_u16() })
+        // The guest's address is a documentation one, which the proxy never uses for a bound name
+        // and would refuse if it did.
+        let to_https = egress.encode_proxy(src, egress.Endpoint { ip: .V4(3221225985), port: r.inet.https.to_u16() })
         let brokered = tls_exchange(r.ports.transparent_tcp, to_https.view_of(), "api.test", "${r.dir}/ws-ca.pem",
             "GET /echo HTTP/1.1\r\nHost: api.test\r\nAuthorization: Bearer $PLACEHOLDER\r\n\r\n", "\r\n\r\nok", 10_000)
         check(mut f, brokered.contains("200 OK") && brokered.contains("X-Echo: Bearer $PLACEHOLDER"), "brokered over transparent TCP: $brokered")
@@ -488,8 +492,9 @@ test "transparent TCP to a port the policy names is read for TLS: its secret goe
         // A policy that changes while a connection waits for its ClientHello decides it: the
         // secret is gone by the time the hello comes, so the name passes through untouched.
         let before = count_of(seen(r), "auth=Bearer $SECRET")
+        // With no binding the proxy dials the address the connection was for: the stand-in's own.
         let late = dial_local(r.ports.transparent_tcp)
-        let _ = send_all(late, to_https.view_of())
+        let _ = send_all(late, to_stand_in.view_of())
         let (c2, b2) = load(r, "{\"mode\": \"standard\", \"revision\": 2, \"lease_ms\": 120000, ${ca_json(r)}}")
         check(mut f, c2 == "200", "a policy with no secret loads: $c2 $b2")
         let roots = std.sys.Fs.read("${r.dir}/internet-ca.pem") ?? []
@@ -648,7 +653,7 @@ test "the explicit proxy on a Unix socket gets the same policy, and a socket lef
             check(mut f, g.starts_with("HTTP/1.1 403"), "$host refused: $g")
         }
         // DNS is the proxy's own, never a tunnel to a resolver.
-        let dns = connect_unix(r, "8.8.8.8:53")
+        let dns = connect_unix(r, "192.0.2.53:53")
         check(mut f, dns.starts_with("HTTP/1.1 403") && dns.contains("dns_port"), "CONNECT to port 53 refused: $dns")
         // Killed outright, the proxy leaves its socket; the next one takes the path again.
         let _ = sh("kill -9 ${r.proxy_pid}")
