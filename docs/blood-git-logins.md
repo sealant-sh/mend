@@ -123,6 +123,10 @@ against a table of its own:
 
 A clone whose `.gitattributes` names `filter=lfs` puts one item on the turn that runs (`notice`,
 `mend-lfs`): the LFS files stay the pointers git checked out, since Mend fetches no LFS objects.
+Mend's clone runs with `GIT_LFS_SKIP_SMUDGE=1`. Without it, a workspace image with git-lfs would
+fetch the objects during the clone, through the proxy, which gives that request no login: the
+checkout would fail (git exits 128), and so would the session's start. The agent's own git
+commands later run as the image has them.
 
 ### Tests
 
@@ -144,7 +148,9 @@ A clone whose `.gitattributes` names `filter=lfs` puts one item on the turn that
     only ever looked at with no login; no workspace was made. She allows it, and her turn goes on
     and fetches with her login. Bob's own answer changes nothing of hers.
   - A public repository in Bob's project asks nothing and gets no login.
-  - A repository with LFS files says so on the turn.
+  - A repository with LFS files says so on the turn. The test's image has a git-lfs that fails
+    every download, as a real one does with no LFS server: the turn still completes and the file
+    is its pointer.
   - Ada removes her login: a fetch in her workspace fails within seconds, and goes with no login.
   - The server's and the node's logs hold no part of the login.
   - Seen failing with `forge.plan` planted to lend where it asks.

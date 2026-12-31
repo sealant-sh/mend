@@ -27,11 +27,22 @@ priv fn lend_basic() -> str { forge.basic_auth(.GitHub, LEND_TOKEN) }
 
 /// A repository on the forge: made as the rig makes one (with the stand-in Codex in it), then put
 /// under `smart/<path>.git`, with `extra` run in it first.
+/// Every git command of the fixture runs with no system or global config and a home of its own:
+/// a machine's git-lfs hooks or filters must not act on the seed repositories.
+priv fn fixture_git(f: str) -> str {
+    "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null HOME='$f/home' GIT_TERMINAL_PROMPT=0; mkdir -p '$f/home'"
+}
+
 priv fn forge_repo(f: str, path: str, extra: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let work = std.path.join(f, "work-${path.replace("/", "-")}")
     std.sys.Fs.make_dir_all(work)?
-    make_repo(work, "normal", 3)?
-    let out = sh_run("set -e; cd '$work'; $extra; git init -q --bare '$f/smart/$path.git'; git push -q '$f/smart/$path.git' main; git -C '$f/smart/$path.git' symbolic-ref HEAD refs/heads/main")?
+    // What the rig's own repositories hold: the stand-in agents and how they answer.
+    std.sys.Fs.write(std.path.join(work, "fake-codex.sh"), std.bytes.of_str(agent.replay.CODEX))?
+    std.sys.Fs.write(std.path.join(work, "fake-claude.sh"), std.bytes.of_str(agent.replay.CLAUDE))?
+    std.sys.Fs.write(std.path.join(work, "codex-mode"), std.bytes.of_str("normal\n"))?
+    std.sys.Fs.write(std.path.join(work, "codex-words"), std.bytes.of_str("3\n"))?
+    std.sys.Fs.write(std.path.join(work, "a.txt"), std.bytes.of_str("hello\n"))?
+    let out = sh_run("set -e; ${fixture_git(f)}; cd '$work'; git init -q -b main; git config user.email t@example.com; git config user.name t; git add -A; git commit -qm init; $extra; git init -q --bare '$f/smart/$path.git'; git push -q --no-verify '$f/smart/$path.git' main; git -C '$f/smart/$path.git' symbolic-ref HEAD refs/heads/main")?
     if out.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the forge's $path: ${out.stderr}" } }
 }
 
@@ -59,7 +70,8 @@ priv fn start_lend_forge(r: Rig) -> LendForge needs { std.sys.Process, std.sys.F
     let hosts = std.path.join(f, "hosts")
     std.sys.Fs.write(hosts, std.bytes.of_str("127.0.0.2 forge.test\n"))?
     forge_repo(f, "private/app", "true")?
-    forge_repo(f, "private/lfs", "printf '*.bin filter=lfs diff=lfs merge=lfs -text\\n' > .gitattributes; printf 'version https://git-lfs.github.com/spec/v1\\n' > big.bin; git add -A; git commit -qm lfs")?
+    // A pointer file, committed as the plain text it is: no LFS filter runs here.
+    forge_repo(f, "private/lfs", "printf '*.bin filter=lfs diff=lfs merge=lfs -text\\n' > .gitattributes; printf 'version https://git-lfs.github.com/spec/v1\\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\\nsize 12345\\n' > big.bin; git add -A; git commit -qm lfs")?
     forge_repo(f, "open/pub", "true")?
     let data = sh_run("for d in apps/mend-egress/testdata ../mend-egress/testdata ../../apps/mend-egress/testdata; do if [ -f \"$$d/internet.py\" ]; then cd \"$$d\" && pwd && exit 0; fi; done; exit 1")?.stdout.trim()
     let bg = start_bg(["python3", "-I", std.path.join(data, "internet.py"), f.clone(), "127.0.0.2"], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], std.path.join(f, "internet.out"))?
@@ -147,10 +159,34 @@ priv fn waits_with(r: Rig, port: u16, key: str, sid: str, marker: str, ms: u64) 
 /// The rig's image with the stand-in internet's CA among its roots, as a real forge's certificate
 /// already is: what a repository no login is lent for is fetched through the proxy untouched, and
 /// checked against the image's own roots.
-priv fn image_trusting(r: Rig, ca: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+/// A stand-in for git-lfs in the test's image: no LFS server answers, so a smudge fails as a real
+/// git-lfs's would (the proxy gives its batch request no login), unless `GIT_LFS_SKIP_SMUDGE=1`,
+/// which leaves the pointer, as git-lfs does.
+priv const FAKE_GIT_LFS: str = r#"#!/bin/sh
+case "$1" in
+  smudge) if [ "$GIT_LFS_SKIP_SMUDGE" = 1 ]; then exec cat; fi; cat >/dev/null; echo "batch response: no LFS server answers here" >&2; exit 2 ;;
+  clean) exec cat ;;
+  *) exit 0 ;;
+esac
+"#
+
+/// The rig's image with the stand-in internet's CA among its roots, as a real forge's certificate
+/// already is, and git-lfs as an image of a person's might have it (`FAKE_GIT_LFS`).
+priv fn image_trusting(r: Rig, ca: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let tag = "mend-forge-test:${r.db}"
     let ctx = rig_path(r, "image")
-    let out = sh_run("set -e; mkdir -p '$ctx'; cp '$ca' '$ctx/forge-ca.crt'; printf 'FROM ${r.kit.image}\nUSER root\nCOPY forge-ca.crt /usr/local/share/ca-certificates/forge-ca.crt\nRUN update-ca-certificates >/dev/null 2>&1 || cat /usr/local/share/ca-certificates/forge-ca.crt >> /etc/ssl/certs/ca-certificates.crt\nUSER agent\n' > '$ctx/Dockerfile'; '${r.kit.docker}' build -q -t '$tag' '$ctx' >/dev/null")?
+    std.sys.Fs.make_dir_all(ctx)?
+    std.sys.Fs.write(std.path.join(ctx, "git-lfs"), std.bytes.of_str(FAKE_GIT_LFS))?
+    let dockerfile = std.text.join([
+        "FROM ${r.kit.image}", "USER root",
+        "COPY forge-ca.crt /usr/local/share/ca-certificates/forge-ca.crt",
+        "RUN update-ca-certificates >/dev/null 2>&1 || cat /usr/local/share/ca-certificates/forge-ca.crt >> /etc/ssl/certs/ca-certificates.crt",
+        "COPY git-lfs /usr/local/bin/git-lfs",
+        "RUN chmod 755 /usr/local/bin/git-lfs && git config --system filter.lfs.smudge 'git-lfs smudge -- %f' && git config --system filter.lfs.clean 'git-lfs clean -- %f' && git config --system filter.lfs.required true",
+        "USER agent", "",
+    ], "\n")
+    std.sys.Fs.write(std.path.join(ctx, "Dockerfile"), std.bytes.of_str(dockerfile))?
+    let out = sh_run("set -e; cp '$ca' '$ctx/forge-ca.crt'; '${r.kit.docker}' build -q -t '$tag' '$ctx' >/dev/null")?
     if out.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "an image trusting the forge: ${out.stderr}" } }
     tag
 }
@@ -314,6 +350,12 @@ test "a Git login lent to the workspace's proxy: a private clone holds no token,
             let said_lfs = false
             for e in s4 { if e.kind == "turn.item" && e.data.contains("mend-lfs") && e.data.contains("LFS") { said_lfs = true } }
             check(mut failures, said_lfs, "the turn says the LFS files stay pointers")
+            // With git-lfs in the image, Mend's clone leaves the pointers (the turn would fail
+            // otherwise: no LFS server gives the clone anything).
+            let (_, o4) = turn_text(s4.view_of(), t4)
+            check(mut failures, o4 == "completed", "the turn on the LFS repository completed: $o4")
+            let pointer = try in_workspace(r, in_lfs, "agent", "cat /workspace/repo/big.bin")
+            check(mut failures, pointer is .Ok(o) && o.stdout.starts_with("version https://git-lfs"), "the LFS file is the pointer git checked out")
 
             // She removes her login: the workspaces' proxies give it back, and fetches go with none.
             let gone = call(port, "POST", "/git-logins/forge.test:${f.https}/remove", r.key, "{}")?

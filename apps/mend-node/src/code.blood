@@ -62,12 +62,15 @@ priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str
 pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
     need(exec(mut c, user, ["rm", "-rf", REPO], "/", [])?, "clear $REPO")?
     if is_url(repo) {
-        need(exec(mut c, user, ["git", "clone", "--quiet", "--", repo.clone(), REPO], "/", [])?, "git clone $repo")?
+        // An image with git-lfs would fetch LFS objects during the clone, through the proxy, which
+        // gives that request no login: the clone would fail. Mend fetches none, so its files stay
+        // the pointers git checks out, as the turn then says (`lfs_pointers`).
+        need(exec(mut c, user, ["git", "clone", "--quiet", "--", repo.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?, "git clone $repo")?
     } else {
         let path = std.sys.Fs.resolve(repo) catch { _ => fail broke("no repository at $repo") }
         let bundle = "/tmp/mend-code-${random_hex(6)?}.bundle"
         send_bundle(mut c, user, path, bundle)?
-        let cloned = exec(mut c, user, ["git", "clone", "--quiet", bundle.clone(), REPO], "/", [])?
+        let cloned = exec(mut c, user, ["git", "clone", "--quiet", bundle.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?
         let _ = exec(mut c, user, ["rm", "-f", bundle], "/", [])?
         need(cloned, "git clone of the bundle of $path")?
     }
