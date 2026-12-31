@@ -635,6 +635,71 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "session-saves",
+    says: "A session's Saves tab while all is well: saved minutes ago, what each part holds, the idle stop",
+    reach: async ({ page, server, ada }) => {
+      const op = await signInAs(server, ada);
+      const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
+      // A session that has saved for a while, as the server answers for it; the rig runs no machine to save.
+      await page.route(
+        (url) => url.pathname === `/sessions/${sid}/saves`,
+        (r) =>
+          r.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              state: "live",
+              label: "saving as it goes",
+              last_secs: 130,
+              chains: [
+                { chain: "repo", n: 41, kind: "mark", secs: 130 },
+                { chain: "home", n: 12, kind: "auto", secs: 610 },
+                { chain: "bulk-linux-x86_64", n: 3, kind: "auto", secs: 3_900 },
+              ],
+              idle_at: "2027-01-01T18:00:00Z",
+              store: { bytes: 734_003_200, only: 52_428_800, captures: 56, packs: 9, deleting: 0 },
+            }),
+          }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: "Saves" }).click();
+      await expect(page.getByText("Saved 2 minutes ago. It saves as it goes.")).toBeVisible();
+      await page.getByText("What is saved").click();
+    },
+  },
+  {
+    name: "session-saves-not-saved",
+    says: "A session's Saves tab when its work isn't saved, reached from the header's warning",
+    reach: async ({ page, server, ada, pg }) => {
+      const op = await signInAs(server, ada);
+      const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
+      pg.sql(server.db, `UPDATE sessions SET save_state = 'not_saved', save_why = 'the workspace''s disk is full' WHERE id = '${sid}'`);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("button", { name: "Work not saved" }).click();
+      await expect(page.getByText(/Its work isn't all saved/)).toBeVisible();
+    },
+  },
+  {
+    name: "session-saves-left",
+    says: "Work left on another machine, its export as a branch asked and on its way",
+    reach: async ({ page, server, ada, pg }) => {
+      const op = await signInAs(server, ada);
+      const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
+      pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved, since) VALUES ('${sid}', 'mac-mini', 's-left-1', 1, 3, now() - interval '3 hours'), ('${sid}', 'mac-mini', 's-left-2', 2, 1, now() - interval '20 minutes')`);
+      // A fixed branch, so the picture is the same on every run (the server names it from the session's id).
+      pg.sql(server.db, `UPDATE stale_workspaces SET export_ask = 1, export_state = 'asked', export_branch = 'mend/export/1a2b3c4d-1', export_asked_at = now() WHERE session_id = '${sid}' AND workspace = 's-left-1'`);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: "Saves" }).click();
+      await expect(page.getByText(/it waits for/)).toBeVisible();
+    },
+  },
+  {
     name: "projects-empty",
     says: "Projects, before any",
     reach: async ({ page, server, ada }) => {

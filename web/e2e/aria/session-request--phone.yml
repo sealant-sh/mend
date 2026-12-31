@@ -7,6 +7,7 @@
   - tablist "What to show":
     - tab "Conversation" [selected]
     - tab "Change"
+    - tab "Saves"
   - tabpanel "Conversation":
     - article "Turn 1":
       - paragraph: Clean the build and run the tests.

@@ -1,0 +1,15 @@
+- main:
+  - link "Back to Inbox":
+    - /url: /
+  - heading "Fix the cart total" [level=1]
+  - paragraph: checkout · Codex
+  - button "Work not saved"
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change"
+    - tab "Saves" [selected]
+  - tabpanel "Saves":
+    - paragraph: "Its work isn't all saved: the workspace's disk is full. The workspace is kept until it is."
+    - group:
+      - text: What is saved
+      - paragraph: Nothing is saved yet.

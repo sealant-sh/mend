@@ -1,0 +1,49 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- button "Done 1"
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Fix the cart total" [level=1]
+  - paragraph: checkout · Codex
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change"
+    - tab "Saves" [selected]
+  - tabpanel "Saves":
+    - paragraph: Nothing is saved here yet, and earlier work is only on another machine.
+    - region "Work left on other machines":
+      - heading "Work left on other machines" [level=2]
+      - list:
+        - listitem:
+          - text: Work left on another machine 3 hours ago
+          - paragraph: "Another workspace took this session over 3 hours ago. What this one did after its last save isn't in Mend's store: it's kept on that machine, as it was."
+          - paragraph: "Asked for mend/export/1a2b3c4d-1 of /srv/repos/checkout: it waits for that machine to send the work."
+          - status
+        - listitem:
+          - text: Work left on another machine 20 minutes ago
+          - paragraph: "Another workspace took this session over 20 minutes ago. What this one did after its last save isn't in Mend's store: it's kept on that machine, as it was."
+          - paragraph: Export puts that work on a new branch of /srv/repos/checkout, named mend/export/ and a number. Nothing on that machine is removed.
+          - button "Export as a branch"
+          - status
+    - group:
+      - text: What is saved
+      - paragraph: Nothing is saved yet.

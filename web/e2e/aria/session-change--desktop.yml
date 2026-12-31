@@ -32,6 +32,7 @@
   - tablist "What to show":
     - tab "Conversation"
     - tab "Change · 3 files" [selected]
+    - tab "Saves"
   - tabpanel "Change · 3 files":
     - region "Land this change":
       - heading "Land this change" [level=2]

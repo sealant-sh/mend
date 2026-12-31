@@ -7,6 +7,7 @@
   - tablist "What to show":
     - tab "Conversation"
     - tab "Change" [selected]
+    - tab "Saves"
   - tabpanel "Change":
     - region "Land this change":
       - heading "Land this change" [level=2]

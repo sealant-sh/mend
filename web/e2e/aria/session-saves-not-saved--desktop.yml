@@ -1,0 +1,40 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- button "Waiting on you 1" [expanded]
+- list "Waiting on you":
+  - listitem:
+    - link "Fix the cart total Work not saved · checkout , Idle":
+      - /url: /s/UUID
+    - 'button "Fix the cart total: more"'
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Fix the cart total" [level=1]
+  - paragraph: checkout · Codex
+  - button "Work not saved"
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change"
+    - tab "Saves" [selected]
+  - tabpanel "Saves":
+    - paragraph: "Its work isn't all saved: the workspace's disk is full. The workspace is kept until it is."
+    - group:
+      - text: What is saved
+      - paragraph: Nothing is saved yet.

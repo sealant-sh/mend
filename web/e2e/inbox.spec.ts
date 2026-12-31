@@ -216,10 +216,16 @@ test("an unsent prompt stays with the person who wrote it: not the next person t
   await signIn(page, server, ada);
   await page.getByLabel("The first prompt").fill("Ada's half-written prompt");
   // Ada's sign-in ends without her signing out (it expired, or another tab ended it), and Bea signs in here.
+  // Leave the page first: with its cookie gone, its own next read would send it to sign in, and
+  // that could land during the next goto and abort one or the other.
+  await page.goto("about:blank");
   await page.context().clearCookies();
   await signIn(page, server, bea);
   await expect(page.getByLabel("The first prompt")).toHaveValue("");
   // Ada comes back to her draft, and signing out forgets it.
+  // Leave the page first: with its cookie gone, its own next read would send it to sign in, and
+  // that could land during the next goto and abort one or the other.
+  await page.goto("about:blank");
   await page.context().clearCookies();
   await signIn(page, server, ada);
   await expect(page.getByLabel("The first prompt")).toHaveValue("Ada's half-written prompt");
