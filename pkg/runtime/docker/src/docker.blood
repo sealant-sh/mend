@@ -392,6 +392,12 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
         egress.node.broker_ensured(config.egress, egress_place(config, id), access, mine, gits, egress.node.REVISION + version, running) catch { e => fail egress_failed(e) }
     }
 
+    fn ended(id: str) -> str fails { runtime.Error } {
+        let .Some(w) = find(config, id)? else { return "" }
+        if w.state is .Running || w.state is .Created { return "" }
+        match end_of(config, w.handle) { .Some((e, said)) => egress.node.ended_words(e, said), .None => "" }
+    }
+
     fn connect(id: str) -> runtime.Channel fails { runtime.Error } {
         let w = ours(config, id)?
         if w.state != runtime.State.Running { fail runtime.Error.NotRunning { id: id.clone() } }
@@ -424,18 +430,24 @@ priv fn unmark_stopped(cfg: Config, id: str) needs { std.sys.Fs } {
     let _ = try std.sys.Fs.remove(path) // discard: a mark left says a later crash is this node's stop, which only words differ on
 }
 
-/// Says how the guest of stopped container `handle` ended, before it starts again: its exit
+/// How the guest of stopped container `handle` ended, and what its status said, from its exit
 /// status, Docker's word on the out-of-memory killer, and a trap on the last lines it wrote.
-priv fn guest_ended(cfg: Config, handle: str, id: str) needs { std.Log, std.sys.Process, std.sys.Fs } {
+priv fn end_of(cfg: Config, handle: str) -> Option<(egress.node.Ended, str)> needs { std.sys.Process } {
     let st = try docker(cfg, ["inspect", "--type", "container", "--format", "{{.State.ExitCode}}\t{{.State.OOMKilled}}", handle.clone()])
-    let .Ok(o) = st else { return }
-    if !ok(o) { return }
+    let .Ok(o) = st else { return .None }
+    if !ok(o) { return .None }
     let f = o.stdout.trim().split("\t")
-    if f.len() != 2 { return }
+    if f.len() != 2 { return .None }
     let code = std.num.parse_i64(f[0]) ?? -1
     let said = egress.node.said_of_status(code)
     let tail = match try docker(cfg, ["logs", "--tail", "40", handle.clone()]) { .Ok(l) => "${l.stdout}${l.stderr}", .Err(_) => "" }
-    let e = egress.node.ended_of(said, tail, 0, if f[1] == "true" { 1 } else { 0 })
+    .Some((egress.node.ended_of(said, tail, 0, if f[1] == "true" { 1 } else { 0 }), said))
+}
+
+/// Says how the guest of stopped container `handle` ended, before it starts again: its exit
+/// status, Docker's word on the out-of-memory killer, and a trap on the last lines it wrote.
+priv fn guest_ended(cfg: Config, handle: str, id: str) needs { std.Log, std.sys.Process, std.sys.Fs } {
+    let .Some((e, said)) = end_of(cfg, handle) else { return }
     let mark = stopped_mark(cfg, id)
     let by_node = !mark.is_empty() && (std.sys.Fs.exists(mark) ?? false)
     egress.node.say_ended("node.guest", "the guest of workspace $id", e, said, "runtime.docker.launch", by_node)

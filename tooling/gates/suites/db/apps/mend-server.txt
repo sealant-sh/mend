@@ -21,9 +21,12 @@ mend.server.a server whose lease connection dies stops at once
 mend.server.a session that waits for its login says why as a code: no logins kept, a drained machine, no login
 mend.server.a session's wait follows its reason through every machine leaving and coming back, and a prompt sent again after an interrupt is said again
 mend.server.a session's wait is one record for each change of reason and one event for each change of words, however often the engine looks
+mend.server.a stopped workspace with unsaved work whose record cannot be read is left as it is, and its work is still there
 mend.server.a stream of large events, cut by bytes into batches, gets each one once, in order, and one larger than a batch whole
 mend.server.a stream that reconnects while events commit gets each one once, in order
 mend.server.a wait whose write fails is said at the next look, not taken for said
+mend.server.a workspace that ends each time it starts fails the turn with how the last one ended, and leaves one workspace
+mend.server.a workspace that ends while it starts is started again, and the first turn completes
 mend.server.another person's key gets 404 on every session route, the same as a missing session
 mend.server.health answers at once while API requests wait on a locked table
 mend.server.mend-server forget-node says what is lost, changes nothing without --yes, and with it the node's token opens nothing

@@ -1,0 +1,181 @@
+namespace mend.server
+
+// A workspace that ends while it starts, before anything of the session is in it, is started
+// again, and the person's first turn completes, rather than failing with "is not running". The
+// node stops its own workspace as the code comes in (MEND_NODE_TEST_END_IN_START), once: as a
+// microVM whose monitor ended, or a container that died, then.
+
+@tag("db")
+@timeout(ms: 600_000)
+test "a workspace that ends while it starts is started again, and the first turn completes" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "a workspace that ends while it starts is started again, and the first turn completes"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let ended = rig_path(r, "ended-in-start")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_END_IN_START=$ended"])
+        let ran = try {
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let turn = prompt(port, r.key, sid, "start", mut failures)?
+            let seen = read_until_settled(port, r.key, sid, turn, 300_000)?
+            let (text, outcome) = turn_text(seen.view_of(), turn)
+            check(mut failures, std.sys.Fs.exists(ended) ?? false, "the workspace was stopped as its code came in")
+            check(mut failures, outcome == "completed", "the first turn completed: $outcome $text")
+            check(mut failures, wait_said(node_log, "before anything of the session was in it", 1, 10_000), "the node said it made a new workspace")
+            // Nothing of the one that ended is left: the session's one workspace, and no other.
+            let ls: Option<std.sys.Output> = try std.sys.Process.run(node_tool(r, ["ls"]))
+            let listed = match ls { .Some(o) => o.stdout, .None => "<mend-node ls failed>" }
+            let rows: Vec<str> = []
+            for l in listed.lines() { if l.contains("s-") { rows.push(l.trim()) } }
+            check(mut failures, rows.len() == 1, "one workspace is left on the node, the session's: ${std.text.join(rows, " | ")}")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@timeout(ms: 600_000)
+test "a workspace that ends each time it starts fails the turn with how the last one ended, and leaves one workspace" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "a workspace that ends each time it starts fails the turn with how the last one ended, and leaves one workspace"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_END_IN_START=always:${rig_path(r, "ended-in-start")}"])
+        let ran = try {
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let turn = prompt(port, r.key, sid, "start", mut failures)?
+            let seen = read_until_settled(port, r.key, sid, turn, 300_000)?
+            let (text, outcome) = turn_text(seen.view_of(), turn)
+            let all = std.text.join(seen.map { e => e.data.clone() }, "\n")
+            check(mut failures, outcome != "completed", "the turn did not complete: $outcome")
+            check(mut failures, all.contains("ended while it started, 3 times; the last time it"), "the turn says how the last start ended, not that it is not running: $outcome $text ${all.len()} bytes of events")
+            check(mut failures, !all.contains("is not running"), "nothing says only that it is not running")
+            let ls: Option<std.sys.Output> = try std.sys.Process.run(node_tool(r, ["ls"]))
+            let listed = match ls { .Some(o) => o.stdout, .None => "<mend-node ls failed>" }
+            let rows: Vec<str> = []
+            for l in listed.lines() { if l.contains("s-") { rows.push(l.trim()) } }
+            check(mut failures, rows.len() <= 1, "at most the last workspace is left on the node: ${std.text.join(rows, " | ")}")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+/// The rig's `mend-node` run once with `args`: whether it exited 0, and what it wrote, with its
+/// status and standard error when it did not.
+priv fn node_said(r: Rig, args: Vec<str>) -> (bool, str, str) needs { std.sys.Env, std.sys.Process } {
+    match try std.sys.Process.run_status(node_tool(r, args)) {
+        .Ok(o) => (o.status == (std.sys.Exit.Code { code: 0 }), o.stdout, "status ${std.text.show(o.status)}: ${o.stderr.trim()}"),
+        .Err(e) => (false, "", "it could not run: ${std.text.show(e.kind)}"),
+    }
+}
+
+@tag("db")
+@timeout(ms: 900_000)
+test "a stopped workspace with unsaved work whose record cannot be read is left as it is, and its work is still there" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "a stopped workspace with unsaved work whose record cannot be read is left as it is, and its work is still there"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], [])
+        let again: Option<Bg> = .None
+        let first_ended = false
+        let ran = try {
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let t1 = prompt(port, r.key, sid, "start", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
+            check(mut failures, o1 == "completed", "the first turn completed: $o1")
+            let ws = "s-${sid.replace("-", "")}"
+            // Work the guest has not saved yet, as the machine stops: the node, then its workspace.
+            let (wrote, _, wrote_why) = node_said(r, ["exec", ws.clone(), "--user", "agent", "--", "sh", "-c", "echo unsaved-work > /workspace/repo/unsaved.txt && cat /workspace/repo/unsaved.txt"])
+            check(mut failures, wrote, "the work was written in the workspace: $wrote_why")
+            if node is .Ok(n) {
+                kill_bg(n)
+                first_ended = true
+            }
+            let (stopped, _, stopped_why) = node_said(r, ["stop", ws.clone()])
+            check(mut failures, stopped, "the workspace was stopped: $stopped_why")
+            // Its record, damaged.
+            let record = sh_out("find '${rig_path(r, "state")}' -path '*/workspaces/$ws/workspace.json' | head -1")
+            check(mut failures, !record.is_empty(), "the workspace's record was found")
+            let kept = std.sys.Fs.read_text(record) ?? ""
+            std.sys.Fs.write(record, std.bytes.of_str("{ not a record"))?
+            again = .Some(bg_node_with(r, port, rig_path(r, "node2.log"), [], [])?)
+            let t2 = prompt(port, r.key, sid, "again", mut failures)?
+            let seen = read_until_settled(port, r.key, sid, t2, 300_000)?
+            let (text2, o2) = turn_text(seen.view_of(), t2)
+            let all = std.text.join(seen.map { e => e.data.clone() }, "\n")
+            check(mut failures, o2 != "completed", "the turn did not run on a workspace it cannot read: $o2")
+            check(mut failures, all.contains("its record cannot be read, so it is left as it is"), "the turn says its record cannot be read: $o2 $text2")
+            // The record put back, the next prompt starts the same workspace (`exec` only reaches a
+            // running one), and the work is still on the machine.
+            std.sys.Fs.write(record, std.bytes.of_str(kept))?
+            let t3 = prompt(port, r.key, sid, "once more", mut failures)?
+            let (_, o3) = turn_text(read_until_settled(port, r.key, sid, t3, 300_000)?.view_of(), t3)
+            check(mut failures, o3 == "completed", "with its record back, the workspace started and the turn completed: $o3")
+            // "It is gone" and "it could not be looked at" are told apart.
+            let (looked, out, why) = node_said(r, ["exec", ws.clone(), "--user", "agent", "--", "sh", "-c", "if [ -e /workspace/repo/unsaved.txt ]; then cat /workspace/repo/unsaved.txt; else echo GONE; fi"])
+            let (_, listed, _) = node_said(r, ["ls"])
+            let here = if listed.contains(ws) { "the node still lists it" } else { "the node no longer lists it" }
+            if !looked {
+                failures.push("the workspace could not be looked at, so whether its work is there is not known: $why; $here")
+            } else if out.contains("GONE") {
+                failures.push("the unsaved work is gone from the workspace; $here")
+            } else {
+                check(mut failures, out.contains("unsaved-work"), "the unsaved work is still in the workspace, as it was written: $out")
+            }
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if !first_ended && node is .Ok(n) { kill_bg(n) }
+        if again is .Some(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("the node started again said:\n${std.sys.Fs.read_text(rig_path(r, "node2.log")) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}

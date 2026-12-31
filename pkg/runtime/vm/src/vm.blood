@@ -685,6 +685,20 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, 
         std.sys.Fs.remove_tree(workspace_dir(config, id)) catch { e => fail io("remove", e) }
     }
 
+    fn ended(id: str) -> str fails { runtime.Error } {
+        let .Some((rec, mon)) = find(config, id)? else { return "" }
+        if mon is .Some(_) && presence(config, rec, mon) == .Some(vmm.Presence.Running) { return "" }
+        let dir = workspace_dir(config, id)
+        let said = (std.sys.Fs.read_text(std.path.join(dir, "exit")) ?? "").trim()
+        if said.is_empty() { return "" }
+        if said.starts_with("refused") { return "the host refused to run its CPU" }
+        // A trap of its guest, on this run's console, says more than its monitor's end.
+        let console = console_tail(config, id)
+        let trap = egress.node.trap_kind(console[(console.rfind("-- mend: starting") ?? 0)..].clone())
+        if !trap.is_empty() { return "its guest trapped ($trap)" }
+        egress.node.ended_words(egress.node.ended_of(said, std.sys.Fs.read_text(std.path.join(dir, "runner.log")) ?? "", 0, 0), said)
+    }
+
     fn tend(id: str) fails { runtime.Error } {
         let .Some((rec, mon)) = find(config, id)? else { fail runtime.Error.Unknown { id: id.clone() } }
         if presence(config, rec, mon) != .Some(vmm.Presence.Running) { return }
