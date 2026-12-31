@@ -15,6 +15,7 @@ import type { Failure } from "#/api/client.ts";
 import type { Me, Project } from "#/api/generated.ts";
 import { createProject, shareProject } from "#/api/routes.ts";
 import { NotFoundScreen, QueryError, QueryPending } from "#/components/route-screens.tsx";
+import { PhoneBack } from "#/components/phone-tabs.tsx";
 import { SettingRow, SettingSection } from "#/components/settings/settings-page.tsx";
 import { failureOf, projectsQuery } from "#/lib/queries.ts";
 import { day } from "#/lib/time.ts";
@@ -37,12 +38,15 @@ export const repositoryLine = (p: Project): string => {
   return rest.length === 0 ? first : `${first} and ${rest.length} more`;
 };
 
-function PageHeader({ title, action }: { readonly title: string; readonly action?: ReactNode }) {
+function PageHeader({ title, action, back = false }: { readonly title: string; readonly action?: ReactNode; readonly back?: boolean }) {
   return (
     <header className="flex h-header shrink-0 items-center justify-between gap-4 border-b px-4 lg:px-6">
-      <h1 tabIndex={-1} data-page-title className="truncate text-lead font-semibold text-foreground outline-none">
-        {title}
-      </h1>
+      <div className="flex min-w-0 items-center gap-1">
+        {back ? <PhoneBack to="/p" label="Projects" /> : null}
+        <h1 tabIndex={-1} data-page-title className="truncate text-lead font-semibold text-foreground outline-none">
+          {title}
+        </h1>
+      </div>
       {action}
     </header>
   );
@@ -249,8 +253,8 @@ export function ProjectPage({ id, me }: { readonly id: string; readonly me: Me }
   };
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <PageHeader title={p.name} />
-      <div className="mx-auto w-full max-w-settings pb-16 lg:px-8 lg:pt-6">
+      <PageHeader title={p.name} back />
+      <div className="mx-auto w-full max-w-settings pt-6 pb-16 lg:px-8">
         <SettingSection title="Repository">
           {p.repositories.map((r) => (
             <SettingRow key={r} label="Repository" description={<span className="font-mono break-all text-foreground">{r}</span>} />

@@ -1,6 +1,6 @@
 - main:
-  - button "Open the sidebar": Toggle Sidebar
-  - text: Mend
+  - link "Inbox":
+    - /url: /
   - heading "New session" [level=1]
   - form "New session":
     - group:

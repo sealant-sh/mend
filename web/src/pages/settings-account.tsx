@@ -1,6 +1,6 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 
-import { showsOrganizations } from "#/components/app-frame.tsx";
+import { showsOrganizations } from "#/components/account-menus.tsx";
 import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
 import { meQuery } from "#/lib/session.ts";
 

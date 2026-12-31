@@ -1,7 +1,12 @@
 - main:
-  - button "Open the sidebar": Toggle Sidebar
-  - text: Mend
   - heading "Projects" [level=1]
   - heading "No projects yet" [level=2]
   - text: A project is a repository your sessions work in. Add one to start a session in it.
   - button "Add project…"
+  - navigation "Tabs":
+    - link "Inbox":
+      - /url: /
+    - link "Projects":
+      - /url: /p
+    - link "Settings":
+      - /url: /settings

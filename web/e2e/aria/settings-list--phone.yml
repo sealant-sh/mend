@@ -1,7 +1,6 @@
 - main:
-  - button "Open the sidebar": Toggle Sidebar
-  - text: Mend
   - heading "Settings" [level=1]
+  - text: Ada Lovelace ada
   - region "Account":
     - heading "Account" [level=2]
     - list:
@@ -11,3 +10,11 @@
       - listitem:
         - link "Logins":
           - /url: /settings/logins
+  - button "Sign out"
+  - navigation "Tabs":
+    - link "Inbox":
+      - /url: /
+    - link "Projects":
+      - /url: /p
+    - link "Settings":
+      - /url: /settings

@@ -1,6 +1,4 @@
 - main:
-  - button "Open the sidebar": Toggle Sidebar
-  - text: Mend
   - heading "Projects" [level=1]
   - button "Add project…"
   - paragraph: "2 projects you can see: your own, and those shared with everyone."
@@ -20,3 +18,10 @@
           - link "billing":
             - /url: /p/UUID
         - cell "Shared"
+  - navigation "Tabs":
+    - link "Inbox":
+      - /url: /
+    - link "Projects":
+      - /url: /p
+    - link "Settings":
+      - /url: /settings

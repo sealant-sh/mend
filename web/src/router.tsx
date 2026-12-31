@@ -100,6 +100,16 @@ const homeRoute = createRoute({
   },
 });
 
+/** `/new`: the New session composer, which a phone has here, as its home is the inbox. */
+const newRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/new",
+  component: function NewSession() {
+    const me = useSuspenseQuery(meQuery()).data;
+    return <HomePage person={me.person} />;
+  },
+});
+
 const settingsRoute = createRoute({ getParentRoute: () => appRoute, path: "/settings" });
 
 /** `/settings`: on a phone, the list of settings; on a desktop, Account, the first of them. */
@@ -168,7 +178,7 @@ const loginsRoute = createRoute({
   component: lazyPage(async () => (await import("#/pages/settings-logins.tsx")).LoginsSettings),
 });
 
-const routeTree = rootRoute.addChildren([signInRoute, joinRoute, resetRoute, appRoute.addChildren([homeRoute, sessionRoute, projectsRoute, projectRoute, settingsRoute.addChildren([settingsIndexRoute, accountRoute, loginsRoute])])]);
+const routeTree = rootRoute.addChildren([signInRoute, joinRoute, resetRoute, appRoute.addChildren([homeRoute, newRoute, sessionRoute, projectsRoute, projectRoute, settingsRoute.addChildren([settingsIndexRoute, accountRoute, loginsRoute])])]);
 
 export const makeRouter = (queryClient: QueryClient) =>
   createRouter({

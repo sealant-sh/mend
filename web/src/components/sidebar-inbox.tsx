@@ -84,7 +84,8 @@ function Row({ s, me, active, onFailure }: { readonly s: SessionSummary; readonl
   );
 }
 
-export function SidebarInbox({ me }: { readonly me: Reader }) {
+/** The inbox: on a desk in the sidebar, on a phone as Inbox's page (`newSession` off: its heading has it). */
+export function SidebarInbox({ me, newSession = true }: { readonly me: Reader; readonly newSession?: boolean }) {
   const state = useInbox();
   const pathname = useLocation({ select: (l) => l.pathname });
   const [mine, setMine] = useState(false);
@@ -107,9 +108,11 @@ export function SidebarInbox({ me }: { readonly me: Reader }) {
     <div className="flex min-h-0 flex-col gap-2">
       <div className="flex gap-1.5">
         <SidebarInput aria-label="Search sessions" placeholder="Search" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <Link to="/" aria-label="New session" title="New session" className="grid size-8 shrink-0 place-items-center rounded-lg text-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:size-11">
-          <SquarePenIcon aria-hidden className="size-4" />
-        </Link>
+        {newSession ? (
+          <Link to="/" aria-label="New session" title="New session" className="grid size-8 shrink-0 place-items-center rounded-lg text-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:size-11">
+            <SquarePenIcon aria-hidden className="size-4" />
+          </Link>
+        ) : null}
       </div>
       <Segmented
         aria-label="Which sessions"

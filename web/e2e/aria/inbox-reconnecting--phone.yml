@@ -1,21 +1,19 @@
 - main:
-  - button "Open the sidebar": Toggle Sidebar
-  - text: Mend
-  - heading "New session" [level=1]
-  - form "New session":
-    - group:
-      - text: Project
-      - combobox "Project":
-        - option "checkout" [selected]
-    - group "Agent":
-      - button "Codex" [pressed]
-      - button "Claude Code"
-    - text: The first prompt
-    - textbox "The first prompt":
-      - /placeholder: What should the agent do?
-    - alert:
-      - text: No Codex login. The session starts, and its first turn waits until you
-      - link "connect a login":
-        - /url: /settings/logins
-      - text: .
-    - button "Start session" [disabled]
+  - heading "Inbox" [level=1]
+  - paragraph: HOST
+  - link "New session":
+    - /url: /new
+  - textbox "Search sessions":
+    - /placeholder: Search
+  - group "Which sessions":
+    - button "All projects" [pressed]
+    - button "Mine"
+  - status: Reconnecting. The list shows what it had.
+  - button "Running 1"
+  - navigation "Tabs":
+    - link "Inbox":
+      - /url: /
+    - link "Projects":
+      - /url: /p
+    - link "Settings":
+      - /url: /settings

@@ -32,7 +32,7 @@ interface State {
   readonly expects?: ReadonlyArray<RegExp>;
   /** A page the server writes itself, which follows the system's theme with no class of ours. */
   readonly serverPage?: boolean;
-  /** What to do once the page is a phone's, before its pictures: the inbox is in the sidebar there. */
+  /** What to do once the page is a phone's, before its pictures: home is the inbox there. */
   readonly onPhone?: (page: Page) => Promise<void>;
 }
 
@@ -70,14 +70,19 @@ const aProject = async ({ server, ada }: Pick<Ctx, "server" | "ada">) => {
   return { op, id: made.body.id };
 };
 
-/** Opens the phone's sidebar, where the inbox is. */
+/** On a phone, Inbox is home's page: its Running group opened, as the desk's was. */
 const openSidebar = async (page: Page) => {
-  await page.getByRole("button", { name: "Open the sidebar" }).click();
+  await expect(page.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible();
   const running = page.getByRole("button", { name: /^Running/ });
   await expect(running).toBeVisible();
-  // The phone's sidebar is a sheet of its own, with its groups as they start: Running opened, as on a desk.
   if ((await running.getAttribute("aria-expanded")) === "false") await running.click();
   await expect(running).toHaveAttribute("aria-expanded", "true");
+};
+
+/** On a phone the composer is /new: home is the inbox there. */
+const toComposer = async (page: Page) => {
+  await page.getByRole("link", { name: "New session" }).click();
+  await expect(page.getByRole("heading", { name: "New session" })).toBeVisible();
 };
 
 /** A session with a first prompt: its turn waits for a machine, as the rig has none. */
@@ -320,6 +325,7 @@ const STATES: ReadonlyArray<State> = [
       await page.getByLabel("The first prompt").fill("Add a test for the cart total");
       await expect(page.getByText("No Codex login.")).toBeVisible();
     },
+    onPhone: toComposer,
   },
   {
     name: "home-start-failed",

@@ -1,8 +1,19 @@
 - main:
-  - button "Open the sidebar": Toggle Sidebar
-  - text: Mend
-  - heading "New session" [level=1]
-  - heading "No projects yet" [level=2]
-  - text: A session works in a project's repository. Add a project first.
-  - link "Go to Projects":
-    - /url: /p
+  - heading "Inbox" [level=1]
+  - paragraph: HOST
+  - link "New session":
+    - /url: /new
+  - textbox "Search sessions":
+    - /placeholder: Search
+  - group "Which sessions":
+    - button "All projects" [pressed]
+    - button "Mine"
+  - alert: Mend's server failed to answer. The server could not answer. Try again. If it happens again, the server's log says why.
+  - paragraph: No sessions yet. Start one with New session.
+  - navigation "Tabs":
+    - link "Inbox":
+      - /url: /
+    - link "Projects":
+      - /url: /p
+    - link "Settings":
+      - /url: /settings
