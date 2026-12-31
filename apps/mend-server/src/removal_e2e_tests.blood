@@ -216,7 +216,10 @@ priv fn removal_killed(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sy
         check(mut failures, missing.is_empty(), "the new workspace has every file; missing:\n${std.text.join(missing, "\n")}")
         // Counted last, once the new workspace has run its turn: a second removal of the first
         // would be in the log by now.
-        check(mut failures, count_of(std.sys.Fs.read_text(s.node_log) ?? "", "removed (incarnation 1,") == 1, "the node removed it once")
+        let node_said = std.sys.Fs.read_text(s.node_log) ?? ""
+        let removals: Vec<str> = []
+        for line in node_said.lines() { if line.contains("node.remove") || line.contains("removal") { removals.push(line.clone()) } }
+        check(mut failures, count_of(node_said, "removed (incarnation 1,") == 1, "the node removed it once; its removal lines:\n${std.text.join(removals, "\n")}")
     }
     let _ = try std.sys.Fs.remove(hold_path)
     check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
@@ -230,6 +233,61 @@ priv fn removal_killed(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sy
 test "a removal whose node is frozen, killed before and after it acts, and whose server is killed, finishes once and leaves nothing, and a prompt that raced it goes on from the final save" {
     provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert removal_killed("a removal whose node is frozen, killed before and after it acts, and whose server is killed")
+    }
+}
+
+/// A project's network policy changed while a removal is being acted on (`acting` kept, held
+/// before the runtime is asked), with a prompt waiting for it: the policy wakes nothing of the
+/// session (`net_wakes`), the waiting prompt sends no policy, the workspace is removed once, and
+/// the prompt goes on in a new workspace, on the policy as changed.
+priv fn removal_with_policy(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+    let failures: Vec<str> = []
+    let hold_path = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/hold-${now_ns()}"
+    let .Some((s, srv, node)) = saving(name, removing_env(3), ["MEND_NODE_TEST_REMOVE_HOLD_FILE=$hold_path"], mut failures) else { return node_unset() }
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let got = call(s.port, "GET", "/sessions/${s.sid}", s.r.key, "")?
+        let pid = json_field(got.body, "project_id")
+        check(mut failures, !pid.is_empty(), "the session's project is known: ${got.body}")
+        std.sys.Fs.write(hold_path, std.bytes.of_str("after"))?
+        let _ = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+        let (saved, body) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+        check(mut failures, saved, "the stop says saved: $body")
+        check(mut failures, wait_said(s.node_log, "its removal holds after", 1, 120_000), "the removal is acted on, and holds before the runtime is asked")
+        let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+        // The policy changes while the removal is acting and the prompt waits.
+        let me = call(s.port, "GET", "/auth/me", s.r.key, "")?
+        check(mut failures, password_for(s.r.db_url, json_field(me.body, "person")), "Ada's password is set")
+        let origin = "http://127.0.0.1:${s.port}"
+        let cookie = sign_in_as(s.port, origin, "ada", LEND_PASSWORD)?
+        let set = send(s.port, "POST", "/projects/$pid/network", "", cookie, origin, r#"{"mode":"restricted","hosts":[],"revision":0}"#)?
+        check(mut failures, set.status == 200, "Ada sets it Restricted while the removal acts: ${set.status} ${set.body}")
+        sleep_ms(5_000) // wait: the engine's rounds (500 ms) and the remover's have had time to send and to wake what they would; nothing to wait on when nothing comes
+        let _ = try std.sys.Fs.remove(hold_path)
+        let (gone, b2) = wait_label(s, 1, "stopped", 120_000)
+        check(mut failures, gone, "the workspace is removed, and reads stopped: $b2")
+        check(mut failures, wait_said(s.node_log, "removed (incarnation 1,", 1, 60_000), "the node says it removed it")
+        check(mut failures, removed_events(s.r, s.sid) == 1, "the server recorded one removal")
+        let (text, outcome) = settled_text(s, t)
+        check(mut failures, outcome == "completed" && text.contains("history: first"), "the prompt that waited goes on with the conversation: $outcome $text")
+        check(mut failures, nw_reached(s.port, s.r.key, pid, "1", 60_000).is_some(), "the new workspace is on the policy as changed: ${std.text.show(try nw_reach(s.port, s.r.key, pid))}")
+        let node_said = std.sys.Fs.read_text(s.node_log) ?? ""
+        let removals: Vec<str> = []
+        for line in node_said.lines() { if line.contains("node.remove") || line.contains("removal") { removals.push(line.clone()) } }
+        check(mut failures, count_of(node_said, "removed (incarnation 1,") == 1, "the node removed it once; its removal lines:\n${std.text.join(removals, "\n")}")
+    }
+    let _ = try std.sys.Fs.remove(hold_path)
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("removal")
+@timeout(ms: 1_800_000)
+test "a project's network policy changed while a removal is acted on, with a prompt waiting, wakes nothing of the session: the workspace is removed once, and the prompt goes on on the policy as changed" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert removal_with_policy("a project's network policy changed while a removal is acted on, with a prompt waiting")
     }
 }
 

@@ -12,6 +12,7 @@ mend.a machine's line says whose it is, when it was heard, and when it said what
 mend.a part is recognised only by this install's own secret files
 mend.a part that keeps ending waits longer each time, up to half a minute
 mend.a process is known by its start time, read from after its name
+mend.a process whose parent is the same part is a child it forked, never a second part; a second part beside it is
 mend.a project is chosen by name, by id, or because it is the only one
 mend.a project name and a session title come from what was typed
 mend.a pull request is asked with mend pr, or with mend land --pr, and its flags go only with it
@@ -31,6 +32,7 @@ mend.escape sequences, controls and carriage returns are removed
 mend.every command reads its flags and operands
 mend.following a turn shows each event once, and only that turn's
 mend.items, usage, requests and answers of the followed turn are seen, and a kind no version knows is shown
+mend.mend project network reads hosts as a person names them, and changes the policy it read
 mend.mend project network says Standard as every project starts, and Restricted with each host
 mend.mend server refuses what it cannot use, saying why
 mend.mend server's commands read their flags

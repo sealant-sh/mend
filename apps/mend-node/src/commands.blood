@@ -197,7 +197,7 @@ priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, pa
     errdefer sp.mark_error()
     // The proxy has the owner's Git logins before git asks for anything.
     if !w.git.is_empty() && is_url(w.repo) {
-        runtime.Runtime.broker(w.id, w.secrets, w.git, w.lend_version) catch { e => fail broke("giving the workspace's proxy the Git login: ${show_runtime(e)}") }
+        runtime.Runtime.broker(w.id, w.secrets, w.git, w.lend_version, .None) catch { e => fail broke("giving the workspace's proxy the Git login: ${show_runtime(e)}") }
     }
     let b = bring_code(mut c, w.user, w.repo)?
     c.keep(keep_of(w.user, if w.worktree.is_empty() { w.id.clone() } else { w.worktree.clone() }, w.epoch)) catch { e => fail guest_failed("telling ${w.id} what to save", e) }

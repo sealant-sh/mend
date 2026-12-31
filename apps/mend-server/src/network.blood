@@ -16,3 +16,81 @@ pub fn network_view(r: store.NetworkRow) -> std.Result<api.NetworkPolicy, str> {
         changed_at: r.changed_at.clone(),
     })
 }
+
+/// The highest revision a change may name: the store's own bound, below i64's top.
+pub const NETWORK_REVISION_MAX: u64 = 9_223_372_036_854_775_806
+
+/// The most hosts a policy lists.
+pub const NETWORK_HOSTS_MAX: u64 = 256
+
+/// The hosts of `d` as the store keeps them, each checked and normalized as the proxy compares it
+/// (`egress.allow_rules`), with how many there are; or why the change is refused. Standard lists
+/// none.
+pub fn network_hosts(d: api.NetworkDraft) -> std.Result<(str, i64), str> {
+    if d.mode != "standard" && d.mode != "restricted" { return .Err("mode: standard or restricted") }
+    // A revision past what the store counts to was never read from it, and is never made an i64.
+    if d.revision > NETWORK_REVISION_MAX { return .Err("revision: the one the policy was read at") }
+    if d.mode == "standard" && !d.hosts.is_empty() { return .Err("a Standard policy lists no hosts: it reaches the public internet") }
+    if d.hosts.len() > NETWORK_HOSTS_MAX { return .Err("at most $NETWORK_HOSTS_MAX hosts") }
+    let docs: Vec<egress.RuleDoc> = []
+    for h in d.hosts { docs.push(egress.RuleDoc { host: h.host.clone(), ports: if h.ports.is_empty() { [443] } else { h.ports.clone() }, paths: h.paths.clone() }) }
+    let checked = try egress.allow_rules(docs)
+    let rules = match move checked { .Ok(r) => r, .Err(e) => return .Err(e.message) }
+    let out: Vec<api.NetworkHost> = []
+    for r in rules {
+        let ports: Vec<u64> = []
+        for p in r.ports { ports.push(p.to_u64()) }
+        if (out.find { o => o.host == r.host }) is .Some(_) { return .Err("${r.host} is listed twice: list it once, with all its ports") }
+        out.push(api.NetworkHost { host: r.host.clone(), ports, paths: r.paths.clone() })
+    }
+    .Ok((std.json.encode(out), out.len().to_i64()))
+}
+
+/// How far `v`'s revision has reached the project's running workspaces, from what each node last
+/// said (`Hub.network_reach`): `v` with `workspaces`, `current`, `behind`, `asleep` and `more` filled
+/// in. A session whose workspace runs nothing is asleep: it starts on the policy.
+pub fn with_reach(v: api.NetworkPolicy) -> api.NetworkPolicy needs { sql.Db, Hub } fails { sql.Error } {
+    let out = v.clone()
+    let placed = store.project_placed(v.project)?
+    let more = placed.len() > store.PLACED_MAX.to_u64()
+    let ids: Vec<str> = []
+    for p in placed { if ids.len() < store.PLACED_MAX.to_u64() { ids.push(p.session.clone()) } }
+    let heard: Map<str, NetReach> = Map.new()
+    for (id, r) in Hub.network_reach(ids.clone()) { heard.insert(id.clone(), r.clone()) }
+    let up = Hub.links()
+    let want = v.revision + 1
+    let behind: Vec<api.NetworkBehind> = []
+    let current: u64 = 0
+    let running: u64 = 0
+    let asleep: u64 = 0
+    for p in placed {
+        if !ids.contains(p.session) { continue }
+        let .Some(r) = heard.lookup(p.session) else {
+            asleep += 1
+            continue
+        }
+        if !r.running {
+            asleep += 1
+            continue
+        }
+        running += 1
+        let machine = if p.machine.is_empty() { "a machine no longer known" } else { p.machine.clone() }
+        let why: str = if !r.connected || !up.contains(p.node) {
+            "on $machine, which is not connected: it keeps the policy it had until it is"
+        } else if r.serial == want {
+            current += 1
+            continue
+        } else if !r.why.is_empty() {
+            "on $machine, whose proxy did not take it: ${r.why}"
+        } else {
+            "on $machine, which has not said it is on it yet"
+        }
+        behind.push(api.NetworkBehind { session: p.session.clone(), machine: machine.clone(), why: why.clone() })
+    }
+    out.workspaces = running
+    out.current = current
+    out.behind = behind
+    out.asleep = asleep
+    out.more = more
+    out
+}

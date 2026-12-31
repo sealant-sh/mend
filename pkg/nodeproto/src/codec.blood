@@ -196,6 +196,7 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
             .None
         },
         .Know { session, turn, .. } => if is_uuid(session) && is_uuid(turn) { .None } else { .Some("id") },
+        .NetworkAt { session, why, .. } => if is_uuid(session) && why.len() <= MAX_REASON { .None } else { .Some("network") },
         .Beat | .Room { .. } => .None,
     }
 }
@@ -249,6 +250,16 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
             }
             .None
         },
+        .Network { session, serial, mode, hosts } => {
+            if !is_uuid(session) || serial == 0 || (mode != "standard" && mode != "restricted") || hosts.len() > MAX_NET_HOSTS { return .Some("network") }
+            if mode == "standard" && !hosts.is_empty() { return .Some("network") }
+            for h in hosts {
+                if h.host.is_empty() || h.host.len() > 253 || h.ports.is_empty() || h.ports.len() > 16 || h.paths.len() > 16 { return .Some("network") }
+                for p in h.ports { if p == 0 || p > 65_535 { return .Some("network") } }
+                for p in h.paths { if !p.starts_with("/") || p.len() > 1_024 { return .Some("network") } }
+            }
+            .None
+        },
     }
 }
 
@@ -256,6 +267,6 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
 pub fn ToNode.session(m: ToNode) -> str {
     match m {
         .Welcome { .. } | .Beat => "",
-        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } | .Answer { session, .. } | .Login { session, .. } | .Git { session, .. } => session.clone(),
+        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } | .Answer { session, .. } | .Login { session, .. } | .Git { session, .. } | .Network { session, .. } => session.clone(),
     }
 }

@@ -85,6 +85,32 @@ test "a keeper is gone only once it has written how its program ended" {
     }
 }
 
+@timeout(ms: 60_000)
+test "a keeper is named mend-keeper while it keeps its caller's command line, so nothing takes it for its caller" {
+    provide { std.sys.Host, Sys } {
+        let d = std.r#test.TempDir.with_prefix("mend-linux-name")?
+        defer std.r#test.TempDir.close(move d)?
+        let exit_file = std.path.join(d.path(), "exit")
+        let go = std.path.join(d.path(), "go")
+        // It ends once the test has looked (`go`), or after about 10 s, so nothing is left running.
+        let argv: Vec<str> = ["/bin/sh", "-c", "i=0; while [ ! -e '$go' ] && [ $$i -lt 2000 ]; do sleep 0.005; i=$$((i + 1)); done; exit 0"]
+        let env: Vec<str> = ["PATH=/usr/bin:/bin"]
+        let pid = Sys.spawn_monitor(blob(argv).view_of(), blob(env).view_of(), cpath(std.path.join(d.path(), "console")).view_of(), cpath(exit_file).view_of())
+        assert pid > 0
+        appears_within("$exit_file.keeper", 20_000)
+        let keeper = std.num.parse_u64((std.sys.Fs.read_text("$exit_file.keeper") ?? "").trim()) ?? 0
+        let name = (std.sys.Fs.read_text("/proc/$keeper/comm") ?? "").trim()
+        let its_line = std.sys.Fs.read("/proc/$keeper/cmdline") ?? []
+        let mine = std.sys.Fs.read("/proc/self/cmdline") ?? []
+        std.sys.write_text(go, "go") ?? ()
+        ended_keeper(exit_file, 20_000)
+        assert keeper > 1
+        assert name == "mend-keeper"
+        // Why the name: a fork that never ran a program has its caller's command line.
+        assert !its_line.is_empty() && its_line == mine
+    }
+}
+
 /// `keeper_gone` of `exit_file`, asked again a few times while the lock cannot be read.
 priv fn asked(exit_file: str) -> i32 needs { Sys, std.sys.Clock } {
     let said = loop (i: u64 = 0) {

@@ -1,0 +1,57 @@
+namespace session
+
+// A project's network policy as a node holds it for one workspace (docs/blood-git-logins.md, 6b).
+// The server sends whole policies at revisions; the node stores the newest it was given, on disk
+// before anything else, and gives it to the workspace's proxy. Only once the proxy answered that
+// it swapped the policy in and closed what it no longer allows does the node say the revision is
+// in effect. A policy that comes again, or late behind a newer one, changes nothing; a proxy's
+// answer for a policy since replaced changes nothing either. A proxy that went away holds none.
+
+@derive(Copy, Eq, Hash, Show)
+pub struct NetHeld {
+    /// The server's newest revision the node was given and stored: 0 for none yet.
+    pub stored: u64 = 0
+    /// The revision the proxy said it is on: 0 when it holds none the node knows of.
+    pub proxied: u64 = 0
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum NetEvent {
+    /// The server sent the policy at `revision`, and the node stored it.
+    Given { revision: u64 }
+    /// The proxy answered that it swapped in the policy at `revision`, and swept.
+    Proxied { revision: u64 }
+    /// The proxy went away: a new one holds nothing until it is given the policy again.
+    ProxyGone
+}
+
+/// What `h` becomes after `e`, or `None` when `e` changes nothing.
+pub fn NetHeld.apply(h: NetHeld, e: NetEvent) -> Option<NetHeld> {
+    let next = h
+    match e {
+        .Given { revision } => {
+            if revision <= h.stored { return .None }
+            next.stored = revision
+        },
+        .Proxied { revision } => {
+            if revision != h.stored || revision == h.proxied { return .None }
+            next.proxied = revision
+        },
+        .ProxyGone => {
+            if h.proxied == 0 { return .None }
+            next.proxied = 0
+        },
+    }
+    .Some(next)
+}
+
+/// Whether the proxy must be given the stored policy: there is one, and it is not on it.
+pub fn NetHeld.to_give(h: NetHeld) -> bool { h.stored > 0 && h.proxied != h.stored }
+
+/// What the node says is in effect: the revision the proxy is on, 0 for none.
+pub fn NetHeld.in_effect(h: NetHeld) -> u64 { h.proxied }
+
+/// Whether the server may show `current` as in effect for a workspace, from what its node last
+/// said on the channel open now (`acked`, from its hello and each word since): never from a channel
+/// that is gone, whose word is no longer the node's.
+pub fn shown_in_effect(link_up: bool, acked: u64, current: u64) -> bool { link_up && current > 0 && acked == current }

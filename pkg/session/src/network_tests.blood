@@ -1,0 +1,294 @@
+namespace session
+
+// A project's network policy on its way from the server to a workspace's proxy, explored. The
+// server changes the policy, sends it, sends a stale one a sweep read before the change, and sends
+// the current one again on every hello; the channel drops, and what was on it is lost; the node
+// restarts, keeping what it stored on disk; the proxy restarts and holds nothing. Each side's
+// messages arrive in order on the channel they were sent on. The server never shows a revision
+// as in effect while the proxy is on another policy (one that holds none refuses everything, which
+// no revision allows less), and what the node stored never goes back.
+//
+// Each action and the code it stands for:
+// - Change: `store.set_network`, then the engine's `sweep_network` sending `ToNode.Network`
+//   (apps/mend-server/src/netsend.blood).
+// - Stale: `ensure_network` sending a serial a sweep read before the change.
+// - Deliver: the node's `on_network` (apps/mend-node/src/slot.blood): `NetHeld.apply(Given)`, and a
+//   policy that comes again answered with what is in effect (`net_said` reset).
+// - Give: `sync_network` (apps/mend-node/src/drive.blood) through `Runtime.broker`, which gives the
+//   proxy the policy at the node's own count; the proxy's 200 (`load_policy` swaps and sweeps
+//   before it answers) is `Proxied`, then `ToServer.NetworkAt`.
+// - Hear: the engine's `heard_network` (netsend.blood).
+// - Drop: the channel closing; `drop_link` (apps/mend-server/src/engine.blood) marks what it said
+//   as not connected.
+// - Reconnect: the hello's `Mark.network`, from `Runtime.network_at`, and `heard_network` of it,
+//   then the sweep sending the policy again.
+// - NodeRestart: the slot loading `Runtime.network_at` (`sync_network`'s first look): the serial in
+//   `network.json`, in effect when the proxy still answers at the revision it was given.
+// - ProxyRestart: `sync_network`'s look every `NET_CHECK_MS` finding the proxy not on it
+//   (`ProxyGone`), and saying so.
+// - Forget: the node letting the session go while the channel stays up (a stop, a slot given
+//   back): its book and slot, and the policy they held in memory (`s.network`, what a launch needs),
+//   are gone; the serial in `network.json` stays, read again by the next slot (`network_at`).
+// - Run: the engine's `ensure_network(.., always: true)` before each `ToNode.Run`.
+
+/// The most messages on the channel each way.
+priv const NQ: u8 = 3
+
+@derive(Copy, Eq, Hash)
+priv struct NWorld {
+    /// The server's revision now: 1, then 2 once it changes.
+    cur: u64
+    link: bool
+    /// The server's messages to the node, oldest first: each a revision.
+    down: [u64; 3]
+    dn: u8
+    /// The node's words to the server, oldest first: each the revision in effect, 0 for none.
+    up: [u64; 3]
+    un: u8
+    held: NetHeld
+    /// The revision the proxy is on: 0 for none.
+    proxy: u64
+    /// What the server last heard is in effect, on the channel open now.
+    acked: u64
+    /// The newest revision the node was ever given.
+    given_max: u64
+    stale: u8
+    drops: u8
+    node_restarts: u8
+    proxy_restarts: u8
+    /// What the server's channel record says it sent the node last.
+    sent: u64
+    forgot: u8
+    /// A turn was sent since the node last let the session go.
+    ran: bool
+    /// The slot holds the policy in memory: what a workspace is launched with.
+    mem: bool
+}
+
+@derive(Copy, Eq, Hash)
+priv enum NAct { Change, Stale, Deliver, Give, Hear, Drop, Reconnect, NodeRestart, ProxyRestart, Forget, Run }
+
+@derive(Copy)
+priv struct NetworkModel {
+    /// A node that takes a policy equal to or older than the one it stored.
+    take_older: bool = false
+    /// A node that says a policy is in effect once it is given it, before the proxy swapped it in.
+    ack_early: bool = false
+    /// A server that sends the policy before a turn only when its channel's record says the node
+    /// holds another.
+    run_if_changed: bool = false
+}
+
+priv fn push(q: [u64; 3], n: u8, v: u64) -> Option<([u64; 3], u8)> {
+    if n >= NQ { return .None }
+    let out = q
+    out[n.to_u64()] = v
+    .Some((out, n + 1))
+}
+
+priv fn pop(q: [u64; 3], n: u8) -> ([u64; 3], u8, u64) {
+    let out: [u64; 3] = [0, 0, 0]
+    for i in 1u64..3 { out[i - 1] = q[i] }
+    (out, n - 1, q[0])
+}
+
+impl verify.Named<NAct> for NetworkModel {
+    fn action_name(_m: NetworkModel, a: NAct) -> str {
+        match a {
+            .Change => "the policy changes", .Stale => "a stale policy is sent", .Deliver => "the node takes a message",
+            .Give => "the node gives the proxy its policy", .Hear => "the server hears the node", .Drop => "the channel drops",
+            .Reconnect => "the node says hello again", .NodeRestart => "the node restarts", .ProxyRestart => "the proxy restarts",
+            .Forget => "the node lets the session go", .Run => "a turn is sent",
+        }
+    }
+}
+
+impl verify.Model<NWorld, NAct> for NetworkModel {
+    fn init(_m: NetworkModel, mut out: Vec<NWorld>) {
+        out.push(NWorld { cur: 1, link: true, down: [1, 0, 0], dn: 1, up: [0, 0, 0], un: 0, held: NetHeld {}, proxy: 0, acked: 0, given_max: 0, stale: 0, drops: 0, node_restarts: 0, proxy_restarts: 0, sent: 1, forgot: 0, ran: false, mem: false })
+    }
+
+    fn actions(_m: NetworkModel, _s: NWorld, mut out: Vec<NAct>) {
+        for a in [NAct.Change, .Stale, .Deliver, .Give, .Hear, .Drop, .Reconnect, .NodeRestart, .ProxyRestart, .Forget, .Run] { out.push(a) }
+    }
+
+    fn step(m: NetworkModel, s: NWorld, a: NAct) -> Option<NWorld> {
+        let n = s
+        match a {
+            .Change => {
+                if s.cur >= 2 { return .None }
+                n.cur = s.cur + 1
+                if s.link {
+                    let (q, k) = push(s.down, s.dn, n.cur) ?? return .None
+                    n.down = q
+                    n.dn = k
+                    n.sent = n.cur
+                }
+            },
+            .Stale => {
+                if s.stale >= 1 || !s.link || s.cur < 2 { return .None }
+                let (q, k) = push(s.down, s.dn, s.cur - 1) ?? return .None
+                n.down = q
+                n.dn = k
+                n.stale = s.stale + 1
+            },
+            .Deliver => {
+                if !s.link || s.dn == 0 { return .None }
+                let (q, k, r) = pop(s.down, s.dn)
+                n.down = q
+                n.dn = k
+                if r > s.given_max { n.given_max = r }
+                // The slot keeps in memory any policy at or ahead of the one held; an older one changes
+                // nothing.
+                if r >= s.held.stored { n.mem = true }
+                if m.take_older {
+                    if r != s.held.stored { n.held.stored = r }
+                } else if s.held.apply(.Given { revision: r }) is .Some(h) {
+                    n.held = h
+                } else if r == s.held.stored && s.link {
+                    // The one held, sent again: what is in effect is said again.
+                    let (uq, uk) = push(s.up, s.un, s.held.in_effect()) ?? return .None
+                    n.up = uq
+                    n.un = uk
+                }
+                if m.ack_early && n.held.stored != s.held.stored {
+                    let (uq, uk) = push(s.up, s.un, n.held.stored) ?? return .None
+                    n.up = uq
+                    n.un = uk
+                }
+            },
+            .Give => {
+                if !s.held.to_give() { return .None }
+                // The proxy refuses a policy behind its own.
+                if s.proxy != 0 && s.held.stored < s.proxy { return .None }
+                n.proxy = s.held.stored
+                n.held = s.held.apply(.Proxied { revision: s.held.stored }) ?? return .None
+                if s.link && !m.ack_early {
+                    let (uq, uk) = push(s.up, s.un, n.held.in_effect()) ?? return .None
+                    n.up = uq
+                    n.un = uk
+                }
+            },
+            .Hear => {
+                if !s.link || s.un == 0 { return .None }
+                let (q, k, r) = pop(s.up, s.un)
+                n.up = q
+                n.un = k
+                n.acked = r
+            },
+            .Drop => {
+                if !s.link || s.drops >= 1 { return .None }
+                n.link = false
+                n.dn = 0
+                n.un = 0
+                n.down = [0, 0, 0]
+                n.up = [0, 0, 0]
+                n.drops = s.drops + 1
+            },
+            .Reconnect => {
+                if s.link { return .None }
+                n.link = true
+                // The hello says what is in effect; the server sends the policy now.
+                n.acked = s.held.in_effect()
+                n.down = [s.cur, 0, 0]
+                n.dn = 1
+                n.sent = s.cur
+            },
+            .NodeRestart => {
+                if s.node_restarts >= 1 { return .None }
+                // What it stored is on disk; the proxy is still on it when it answers at the revision
+                // it was given, and the node gives again otherwise.
+                n.link = false
+                n.dn = 0
+                n.un = 0
+                n.down = [0, 0, 0]
+                n.up = [0, 0, 0]
+                n.held.proxied = if s.proxy != 0 && s.proxy == s.held.stored { s.held.stored } else { 0 }
+                n.node_restarts = s.node_restarts + 1
+            },
+            .ProxyRestart => {
+                if s.proxy_restarts >= 1 || s.proxy == 0 { return .None }
+                // The node starts it again itself, so it knows at once, and says so.
+                n.proxy = 0
+                if s.held.apply(.ProxyGone) is .Some(h) { n.held = h }
+                if s.link {
+                    let (uq, uk) = push(s.up, s.un, 0) ?? return .None
+                    n.up = uq
+                    n.un = uk
+                }
+                n.proxy_restarts = s.proxy_restarts + 1
+            },
+            .Forget => {
+                if s.forgot >= 1 { return .None }
+                // What its slot held in memory is gone; the serial on disk stays, and the proxy keeps
+                // the policy it is on.
+                n.mem = false
+                n.held = NetHeld { stored: s.held.stored, proxied: if s.proxy != 0 && s.proxy == s.held.stored { s.held.stored } else { 0 } }
+                n.forgot = s.forgot + 1
+                n.ran = false
+            },
+            .Run => {
+                if !s.link || s.ran { return .None }
+                n.ran = true
+                if !(m.run_if_changed && s.sent == s.cur) {
+                    let (q, k) = push(s.down, s.dn, s.cur) ?? return .None
+                    n.down = q
+                    n.dn = k
+                    n.sent = s.cur
+                }
+            },
+        }
+        .Some(n)
+    }
+
+    fn check(_m: NetworkModel, s: NWorld, mut broken: Vec<verify.FailureId>) {
+        if shown_in_effect(s.link, s.acked, s.cur) && s.proxy != s.cur && s.proxy != 0 {
+            broken.push(verify.FailureId.invariant("state", .Custom("the server showed a revision in effect while the proxy was on another")))
+        }
+        if s.held.stored < s.given_max {
+            broken.push(verify.FailureId.invariant("state", .Custom("the node's policy went back to an older one")))
+        }
+        // A turn sent to a node that let the session go waits on a policy nothing will bring.
+        if s.ran && s.forgot > 0 && s.link && !s.mem && s.dn == 0 {
+            broken.push(verify.FailureId.invariant("state", .Custom("a turn waited for a policy the server believed the node held")))
+        }
+    }
+}
+
+test "a policy is shown in effect only once the proxy is on it, and the node's never goes back" {
+    verify.spec<NetworkModel, NWorld, NAct>(NetworkModel {}).try_explore(.{ name: "network" }).verdict.assert_proved()
+}
+
+/// The planted bug `m`, explored with every check on, breaks the check named `what`, and that one.
+priv fn ncaught(m: NetworkModel, mutant: str, what: str) needs { std.test.Asserts } {
+    let p = verify.spec<NetworkModel, NWorld, NAct>(m).try_explore(.{ name: "network" }).verdict
+    verify.breaks(mutant, p, .{ op: .Some("state"), kind: .Some(.Custom(what.clone())) }).assert_caught()
+}
+
+test "the model catches a node that takes a policy equal to or older than its own" {
+    ncaught(NetworkModel { take_older: true }, "take_older", "the node's policy went back to an older one")
+}
+
+test "the model catches a node that says a policy is in effect before its proxy is on it" {
+    ncaught(NetworkModel { ack_early: true }, "ack_early", "the server showed a revision in effect while the proxy was on another")
+}
+
+test "the model catches a server that sends a policy before a turn only when its record says the node holds another" {
+    ncaught(NetworkModel { run_if_changed: true }, "run_if_changed", "a turn waited for a policy the server believed the node held")
+}
+
+test "a policy given again or late changes nothing, and a proxy's answer for a replaced one neither" {
+    let h = NetHeld {}
+    let one = h.apply(.Given { revision: 1 }) ?? h
+    assert one.stored == 1 && one.to_give()
+    assert one.apply(.Given { revision: 1 }) is .None
+    let two = one.apply(.Given { revision: 2 }) ?? one
+    assert two.apply(.Given { revision: 1 }) is .None
+    // The proxy's late answer for 1, after 2 was stored, is not 2's.
+    assert two.apply(.Proxied { revision: 1 }) is .None
+    let on = two.apply(.Proxied { revision: 2 }) ?? two
+    assert !on.to_give() && on.in_effect() == 2
+    let gone = on.apply(.ProxyGone) ?? on
+    assert gone.in_effect() == 0 && gone.to_give() && gone.apply(.ProxyGone) is .None
+    assert shown_in_effect(true, 2, 2) && !shown_in_effect(false, 2, 2) && !shown_in_effect(true, 1, 2) && !shown_in_effect(true, 0, 0)
+}

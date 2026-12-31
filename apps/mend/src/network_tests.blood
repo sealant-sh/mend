@@ -7,6 +7,26 @@ test "mend project network says Standard as every project starts, and Restricted
     assert none.contains("Restricted (revision 2, changed 2026-12-31T10:00:00Z)") && none.contains("No host is listed.")
     let some = network_text(api.NetworkPolicy { project: "p1", mode: "restricted", revision: 3, changed_at: "t", hosts: [api.NetworkHost { host: "pypi.org" }, api.NetworkHost { host: "files.example", ports: [443, 8443], paths: ["/dist/"] }] })
     assert some.contains("  pypi.org:443\n") && some.contains("  files.example:443,8443 under /dist/\n")
-    // Until 6b, a machine's own flags may be stricter, and the words say so.
-    for s in [standard, none, some] { assert s.ends_with(FLAGS_STRICTER) }
+}
+
+test "mend project network reads hosts as a person names them, and changes the policy it read" {
+    assert network_host_of("pypi.org") == .Ok(api.NetworkHost { host: "pypi.org" })
+    assert network_host_of("files.example:443,8443/dist/") == .Ok(api.NetworkHost { host: "files.example", ports: [443, 8443], paths: ["/dist/"] })
+    assert network_host_of("x:port") is .Err(_) && network_host_of("") is .Err(_) && network_host_of(":443") is .Err(_)
+    let read = api.NetworkPolicy { project: "p1", mode: "restricted", revision: 3, hosts: [api.NetworkHost { host: "pypi.org" }] }
+    let more = network_change(read, "allow", ["p1", "allow", "Files.Example"]).ok() ?? api.NetworkDraft { mode: "", revision: 0 }
+    assert more.revision == 3 && more.hosts.len() == 2
+    assert network_change(read, "allow", ["p1", "allow", "PYPI.org"]) is .Err(_)
+    let less = network_change(read, "remove", ["p1", "remove", "pypi.org"]).ok() ?? api.NetworkDraft { mode: "", revision: 0 }
+    assert less.hosts.is_empty() && less.mode == "restricted"
+    assert network_change(read, "remove", ["p1", "remove", "other.example"]) is .Err(_)
+    assert network_change(api.NetworkPolicy { project: "p1", mode: "standard", revision: 0 }, "allow", ["p1", "allow", "pypi.org"]) is .Err(why) && why.contains("set it Restricted")
+    let set = network_change(read, "set", ["p1", "set", "restricted", "a.example", "b.example:8443"]).ok() ?? api.NetworkDraft { mode: "", revision: 0 }
+    assert set.mode == "restricted" && set.hosts.len() == 2 && set.revision == 3
+    assert network_change(read, "set", ["p1", "set", "standard", "a.example"]) is .Err(_)
+    assert network_change(read, "drop", ["p1", "drop"]) is .Err(_)
+    let reached = network_reach_text(api.NetworkPolicy { project: "p1", mode: "restricted", revision: 3, workspaces: 2, current: 1, behind: [api.NetworkBehind { session: "s2", machine: "mac-mini", why: "on mac-mini, which is not connected: it keeps the policy it had until it is" }] })
+    assert reached.contains("On it now: 1 of 2 running") && reached.contains("session s2: on mac-mini, which is not connected")
+    let sleepy = network_reach_text(api.NetworkPolicy { project: "p1", mode: "restricted", revision: 3, asleep: 4, more: true })
+    assert sleepy.contains("No workspace of it runs now.") && sleepy.contains("4 asleep: each starts on it.") && sleepy.contains("More of its sessions")
 }

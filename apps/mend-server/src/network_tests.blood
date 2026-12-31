@@ -13,3 +13,27 @@ test "a project's network policy shows as stored, and hosts that do not read are
     let broken = network_view(store.NetworkRow { project: "p1", mode: "restricted", hosts: r#"{"host": 1}"#, revision: 2, changed_by: "", changed_at: "" })
     assert broken is .Err(why) && why.contains("do not read")
 }
+
+priv fn hosts_of(mode: str, hosts: Vec<api.NetworkHost>) -> std.Result<(str, i64), str> { network_hosts(api.NetworkDraft { mode: mode.clone(), hosts: hosts.clone(), revision: 0 }) }
+
+test "a policy's hosts are checked as the proxy checks them, and kept normalized" {
+    let .Ok((kept, n)) = hosts_of("restricted", [api.NetworkHost { host: "PyPI.org." }, api.NetworkHost { host: "Files.Example", ports: [8443], paths: ["/dist/"] }]) else { assert false; return }
+    assert n == 2 && kept.contains("\"pypi.org\"") && kept.contains("\"files.example\"") && kept.contains("8443")
+    for bad in ["*.example.com", "host with space", "user@host", "a;b", "$(id)", "x\u{1}y", "\"quoted\"", "127.1"] {
+        assert hosts_of("restricted", [api.NetworkHost { host: bad.clone() }]) is .Err(_)
+    }
+    assert hosts_of("restricted", [api.NetworkHost { host: "pypi.org", ports: [0] }]) is .Err(_)
+    assert hosts_of("restricted", [api.NetworkHost { host: "pypi.org", paths: ["/a/../b"] }]) is .Err(_)
+    assert hosts_of("restricted", [api.NetworkHost { host: "pypi.org" }, api.NetworkHost { host: "PYPI.org" }]) is .Err(why) && why.contains("twice")
+    assert hosts_of("standard", [api.NetworkHost { host: "pypi.org" }]) is .Err(_)
+    assert hosts_of("open", []) is .Err(_)
+    assert hosts_of("standard", []) == .Ok(("[]", 0))
+    let many: Vec<api.NetworkHost> = []
+    for i in 0u64..257 { many.push(api.NetworkHost { host: "h$i.example" }) }
+    assert hosts_of("restricted", many) is .Err(_)
+    // A revision above what the store counts to is refused, never made an i64.
+    assert network_hosts(api.NetworkDraft { mode: "standard", revision: 18_446_744_073_709_551_615 }) is .Err(why) && why.contains("revision")
+    assert network_hosts(api.NetworkDraft { mode: "standard", revision: NETWORK_REVISION_MAX }) is .Ok(_)
+    // The Standard every project starts with is serial 1 to a node: given, never none.
+    assert network_serial(0) == 1 && network_serial(4) == 5
+}

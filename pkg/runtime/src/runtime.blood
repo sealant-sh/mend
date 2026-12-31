@@ -53,11 +53,36 @@ pub struct Spec {
 }
 
 /// What a workspace may reach through its proxy. Standard lets any public destination through;
-/// Restricted only `hosts`.
+/// Restricted only `hosts`, or a project's `rules`. A workspace launched with a node's flags keeps
+/// what it was launched with (`serial` 0); one of a server's project has the project's policy at
+/// `serial` (docs/blood-git-logins.md, 6b), in `network.json` beside the workspace's record, kept
+/// with `given`, the revision its proxy was last given: the node's own count, which only grows.
 @derive(std.Json, Eq, Show)
 pub struct Access {
     pub restricted: bool = false
     pub hosts: Vec<str> = []
+    pub serial: u64 = 0
+    pub rules: Vec<NetRule> = []
+    pub given: u64 = 0
+}
+
+/// What a workspace holds of a project's network policy: the `serial` in `network.json` (0 for none,
+/// or for one that cannot be read), whether its proxy `answered`, and whether it is on it (holding
+/// the revision it was last given). Whether the workspace runs is not asked here: that costs a call
+/// to the runtime for each workspace (`docker inspect`), where one `list` answers for all.
+@derive(Eq, Show)
+pub struct NetAt {
+    pub serial: u64 = 0
+    pub answered: bool = false
+    pub on: bool = false
+}
+
+/// A host a project's policy allows: on `ports`, and under `paths` when any are given.
+@derive(std.Json, Eq, Show)
+pub struct NetRule {
+    pub host: str
+    pub ports: Vec<u64> = [443]
+    pub paths: Vec<str> = []
 }
 
 /// A secret the workspace's proxy adds to its requests: `value` in place of `placeholder`, in
@@ -150,8 +175,13 @@ pub shareable service Runtime {
     /// Keeps a running workspace's network: renews its proxy's lease, and starts again a proxy
     /// that is gone. Called every half minute or so while the node runs it.
     fn tend(id: str) fails { Error }
-    /// Gives the workspace's proxy `secrets` and the Git logins `git`, for login version
-    /// `version`: replaced whole each time the version rises, and given again to a proxy that
-    /// started again without them.
-    fn broker(id: str, secrets: Vec<Secret>, git: Vec<GitLend>, version: u64) fails { Error }
+    /// Gives the workspace's proxy `secrets` and the Git logins `git` (login version `version`),
+    /// with the network policy `net` when one is given (kept in `network.json` first) or the one it
+    /// holds: replaced whole, at a revision above the proxy's own. One whose record cannot be read
+    /// is given Restricted with nothing allowed, and the call fails, saying so.
+    fn broker(id: str, secrets: Vec<Secret>, git: Vec<GitLend>, version: u64, net: Option<Access>) fails { Error }
+    /// What the workspace holds of a project's network policy, from `network.json` and its proxy's
+    /// own word, waited for at most `wait_ms`: what a node that starts again, or says hello again,
+    /// says is in effect. It reads two files and asks one socket; it never asks the runtime.
+    fn network_at(id: str, wait_ms: u64) -> NetAt
 }

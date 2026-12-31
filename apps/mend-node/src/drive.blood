@@ -133,7 +133,7 @@ pub fn broker_all(mut s: Slot) -> bool needs { runtime.Runtime, std.sys.Clock } 
     let .Some((secrets, git, version)) = broker_plan(s.st.brokered, s.st.git_version, s.login, s.git) else { return false }
     let any_secret = !secrets.is_empty()
     let any_git = !git.is_empty()
-    runtime.Runtime.broker(s.st.workspace, secrets, git, version)?
+    runtime.Runtime.broker(s.st.workspace, secrets, git, version, .None)?
     s.brokered_ms = now_ms()
     s.st.brokered = any_secret
     s.st.git_version = if any_git { version } else { 0 }
@@ -914,6 +914,12 @@ priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, in
 /// How often a running workspace's proxy is given its login's secrets again, in case it started
 /// again without them.
 priv const BROKER_AGAIN_MS: u64 = 15_000
+/// How often a slot asks whether its workspace's proxy is still on the network policy.
+priv const NET_CHECK_MS: u64 = 5_000
+/// How long a slot waits for its proxy's word when it looks: on the slot's own thread.
+priv const NET_LOOK_MS: u64 = 2_000
+/// How long a changed network policy waits for the logins its workspace's proxy holds.
+priv const NET_LOGIN_WAIT_MS: u64 = 5_000
 
 /// Reads the agent's output and gives it inputs until the session is idle long enough.
 priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Broke, Lost } {
@@ -934,6 +940,9 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
         } else if s.release || now_ms() > idle_since + s.cfg.idle_ms {
             return true
         }
+        // A project's network policy reaches the proxy while the agent is up too, in a turn or
+        // between turns: an owner who narrows it counts on seconds, not on the agent going idle.
+        sync_network(mut s, up)
         let lends = (s.login is .Some(l) && !l.brokered.is_empty()) || (s.git is .Some(g) && !g.lends.is_empty())
         if lends && now_ms() > s.brokered_ms + BROKER_AGAIN_MS { if s.login is .Some(l) { put_brokered(mut s, l)? } else { let _ = broker_all(mut s) catch { e => fail Lost { why: "giving the workspace's proxy the Git login: ${show_runtime(e)}" } } } }
         advance(mut s, mut r, mut c, up)?
@@ -953,3 +962,75 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
         }
     }
 }
+
+/// Gives the workspace's proxy the project's network policy the slot holds, when it is not on it:
+/// at once, with the logins it is known to hold, or none when those are not all known (they are
+/// given again when they are). Says what happened: the policy in effect, or why not. A workspace
+/// not launched yet is launched with it.
+pub fn sync_network(mut s: Slot, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs } {
+    // What the workspace holds already, from its record and its proxy: a node that started again
+    // gives nothing the proxy is on.
+    if !s.net_loaded {
+        s.net_loaded = true
+        let at = runtime.Runtime.network_at(s.st.workspace, NET_LOOK_MS)
+        if at.serial > 0 && at.serial >= s.net.stored { s.net = session.NetHeld { stored: at.serial, proxied: if at.on { at.serial } else { 0 } } }
+    }
+    // A proxy started again, or a record that cannot be read, holds the policy no more: given again
+    // at once. The look is the record and the proxy's own health, never the runtime: a proxy that
+    // is down says nothing, and is looked at again once `tend` has started it again (it answers
+    // then, at another revision).
+    if s.net.proxied > 0 && now_ms() >= s.net_checked_ms + NET_CHECK_MS {
+        s.net_checked_ms = now_ms()
+        let at = runtime.Runtime.network_at(s.st.workspace, NET_LOOK_MS)
+        if at.answered && (!at.on || at.serial != s.net.proxied) {
+            if s.net.apply(.ProxyGone) is .Some(h) { s.net = h }
+            s.net_tried_ms = 0
+            std.Log.log(.Warn, "node.drive", "session ${s.st.session}: the workspace's proxy is no longer on its network policy (${if at.serial == 0 { "its record cannot be read" } else { "it started again" }}); giving it again", [.Str(telemetry.SESSION_ID, s.st.session)])
+        }
+    }
+    let on = s.net.in_effect()
+    if on > 0 && on != s.net_said {
+        s.net_said = on
+        let _ = up.send(.NetworkAt { session: s.st.session.clone(), serial: on })
+    }
+    let .Some(n) = s.network else { return }
+    if !s.net.to_give() || now_ms() < s.net_tried_ms + BROKER_AGAIN_MS { return }
+    // A workspace not launched yet is launched with it.
+    if (load_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace)) ?? .None) is .None { return }
+    let plan = broker_plan(s.st.brokered, s.st.git_version, s.login, s.git)
+    // The logins its proxy holds come just before a policy on the same channel: a changed policy
+    // waits for them a few seconds, so the running agent keeps its login, then goes without.
+    if plan.is_none() && s.net_wait_ms == 0 { s.net_wait_ms = now_ms() }
+    if net_waits(plan.is_some(), s.net_wait_ms, now_ms()) { return }
+    s.net_tried_ms = now_ms()
+    let known = plan.is_some()
+    let none: (Vec<runtime.Secret>, Vec<runtime.GitLend>, u64) = ([], [], 0)
+    let (secrets, git, version) = match move plan { .Some(p) => p, .None => none }
+    let any_secret = !secrets.is_empty()
+    let any_git = !git.is_empty()
+    let gave = try runtime.Runtime.broker(s.st.workspace, secrets, git, version, .Some(n.access()))
+    match gave {
+        .Ok(_) => {
+            s.st.brokered = known && any_secret
+            s.st.git_version = if known && any_git { version } else { 0 }
+            if s.net.apply(.Proxied { revision: n.serial }) is .Some(h) { s.net = h }
+            s.net_said = n.serial
+            s.net_wait_ms = 0
+            let _ = up.send(.NetworkAt { session: s.st.session.clone(), serial: n.serial })
+            std.Log.log(.Info, "node.drive", "session ${s.st.session}: the workspace's proxy is on its project's network policy (${if n.restricted { "restricted" } else { "standard" }}, serial ${n.serial})", [.Str(telemetry.SESSION_ID, s.st.session), .Int(telemetry.REVISION, n.serial.to_i64())])
+        },
+        .Err(.Unknown { .. }) | .Err(.NotRunning { .. }) => {},
+        .Err(e) => {
+            let why = show_runtime(e)
+            let code: str = if why.starts_with("unreadable") { "unreadable" } else { "refused" }
+            let kind: str = "network.$code"
+            let _ = up.send(.NetworkAt { session: s.st.session.clone(), serial: s.net.in_effect(), why: "$code: $why" })
+            std.Log.log(.Warn, "node.drive", "session ${s.st.session}: the workspace's proxy did not take its network policy: $why", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.ERROR_KIND, kind), .Str(telemetry.ERROR_PLACE, "node.drive.sync_network")])
+        },
+    }
+}
+
+/// Whether a changed network policy waits yet for the logins its workspace's proxy holds: while they
+/// are not all known (`known`), for `NET_LOGIN_WAIT_MS` from `since_ms`, so a running agent keeps its
+/// login; then it goes without them, and they are given again when they come.
+pub fn net_waits(known: bool, since_ms: u64, now_ms: u64) -> bool { !known && now_ms < since_ms + NET_LOGIN_WAIT_MS }

@@ -26,10 +26,12 @@ pub enum Waiting {
     RemovalHolds
     /// Its restore waits for the store to give back its files.
     StoreSlow
+    /// Its machine waits for its project's network policy, which the server sends again.
+    NetworkPolicy
 }
 
 pub fn Waiting.all() -> Vec<Waiting> {
-    [.NoLogin, .LoginRefused, .NoLoginsKept, .GitConsent, .NoMachine, .NodeSilent, .NodeDrained, .GitProbe, .RemovalHolds, .StoreSlow]
+    [.NoLogin, .LoginRefused, .NoLoginsKept, .GitConsent, .NoMachine, .NodeSilent, .NodeDrained, .GitProbe, .RemovalHolds, .StoreSlow, .NetworkPolicy]
 }
 
 /// The code `session.waiting` carries and the summary's `waiting_reason` says.
@@ -45,6 +47,7 @@ pub fn Waiting.code(w: Waiting) -> str {
         .GitProbe => "git_probe",
         .RemovalHolds => "removal_holds",
         .StoreSlow => "store_slow",
+        .NetworkPolicy => "network_policy",
     }
 }
 
@@ -55,7 +58,7 @@ pub fn Waiting.on(w: Waiting) -> str {
         .NoLoginsKept => "operator",
         .GitConsent => "git_consent",
         .NoMachine | .NodeSilent | .NodeDrained => "machine",
-        .GitProbe | .RemovalHolds | .StoreSlow => "server",
+        .GitProbe | .RemovalHolds | .StoreSlow | .NetworkPolicy => "server",
     }
 }
 

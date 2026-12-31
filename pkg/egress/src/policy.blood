@@ -7,7 +7,7 @@ pub const MAX_LEASE_MS: u64 = 120_000
 // ---------------------------------------------------------------------------------------------
 // The document the node sends over the admin socket.
 
-@derive(std.Json)
+@derive(std.Json, Eq, Show)
 pub struct RuleDoc {
     pub host: str
     pub ports: Vec<u64> = [443]
@@ -226,14 +226,11 @@ priv fn header_safe(s: str) -> bool {
     true
 }
 
-/// Validates a document. Every refusal names the field and, for a secret, its ID.
-pub fn Policy.parse(doc: PolicyDoc) -> Policy fails { Invalid } {
-    let mode: Mode = if doc.mode == "standard" { .Standard } else if doc.mode == "restricted" { .Restricted } else {
-        fail invalid("mode: standard or restricted")
-    }
-    if doc.lease_ms == 0 || doc.lease_ms > MAX_LEASE_MS { fail invalid("lease_ms: 1 to $MAX_LEASE_MS") }
+/// The rules `docs` allow, each host normalized as the proxy compares it, or why one is refused:
+/// the one check a policy's hosts pass, here and on the server that keeps them.
+pub fn allow_rules(docs: Vec<RuleDoc>) -> Vec<Rule> fails { Invalid } {
     let rules: Vec<Rule> = []
-    for r in doc.allow {
+    for r in docs {
         let hosts = host_list("allow", [r.host.clone()], false)?
         rules.push(Rule {
             host: hosts[0].clone(),
@@ -242,6 +239,16 @@ pub fn Policy.parse(doc: PolicyDoc) -> Policy fails { Invalid } {
             paths: path_list("allow ${hosts[0]}", r.paths)?,
         })
     }
+    rules
+}
+
+/// Validates a document. Every refusal names the field and, for a secret, its ID.
+pub fn Policy.parse(doc: PolicyDoc) -> Policy fails { Invalid } {
+    let mode: Mode = if doc.mode == "standard" { .Standard } else if doc.mode == "restricted" { .Restricted } else {
+        fail invalid("mode: standard or restricted")
+    }
+    if doc.lease_ms == 0 || doc.lease_ms > MAX_LEASE_MS { fail invalid("lease_ms: 1 to $MAX_LEASE_MS") }
+    let rules = allow_rules(doc.allow)?
     let secrets: Vec<Secret> = []
     for s in doc.secrets {
         let id = s.id.clone()

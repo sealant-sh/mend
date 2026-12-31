@@ -185,6 +185,48 @@ priv fn workspaces_of(s: Site) -> Vec<str> needs { std.sys.Process, std.sys.Fs }
     }
 }
 
+/// Every workspace proxy of the site's node and its keeper, each as pid@start: the keeper from the
+/// `.keeper` file it writes of itself, the proxy by its command line (`--config <dir>/egress.json`).
+/// Read, never signalled.
+priv fn proxies_of(s: Site) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+    let listed = try sh_out("find '${s.state}' -name egress.exit.keeper 2>/dev/null")
+    let .Ok(o) = listed else { return [] }
+    let out: Vec<str> = []
+    for path in o.stdout.lines() {
+        let p = path.trim()
+        if p.is_empty() { continue }
+        let dir = std.path.parent(p) ?? "/"
+        let keeper = std.num.parse_u64((std.sys.Fs.read_text(p) ?? "").trim()) ?? 0
+        let proxy: u64 = 0
+        for e in std.sys.Fs.list("/proc") ?? [] {
+            let pid = std.num.parse_u64(e.name) ?? 0
+            if pid == 0 { continue }
+            if cmdline(pid).contains(std.path.join(dir, "egress.json")) { proxy = pid }
+        }
+        out.push("keeper ${keeper}@${started_of(keeper) ?? 0}, proxy ${proxy}@${started_of(proxy) ?? 0}")
+    }
+    out.sort()
+    out
+}
+
+/// What a fetch of `https://pypi.org/` from inside container `id`'s workspace says: its status, or
+/// curl's words. Through the node's own `exec`, as the agent: the guest gives what it starts the
+/// proxy's variables, which a plain `docker exec` has not, and the workspace has no DNS of its own.
+priv fn fetch_from(s: Site, id: str) -> str needs { std.sys.Process, std.sys.Env } {
+    let named = try sh_out("docker inspect --format '{{index .Config.Labels \"sh.mend.workspace\"}}' '$id'")
+    let ws = match named { .Ok(o) => o.stdout.trim(), .Err(_) => "" }
+    if ws.is_empty() { return "no workspace named on container $id" }
+    let c = std.sys.command(s.kit.node)
+    c.args = ["exec", ws, "--user", "agent", "--", "sh", "-c", "curl -sS -o /dev/null -w 'status=%{http_code}' --max-time 20 https://pypi.org/ 2>&1; true"]
+    let env: Vec<str> = ["MEND_NODE_STATE=${node_state(s.state)}", "MEND_GUEST=${s.kit.guest}", "MEND_NODE_RUNTIME=docker"]
+    for name in ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR", "XDG_RUNTIME_DIR"] {
+        if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
+    }
+    c.env = .Some(env)
+    let got = try std.sys.Process.run_status(c)
+    match got { .Ok(o) => if o.stdout.trim().is_empty() { "no output: ${o.stderr.trim()}" } else { o.stdout.trim() }, .Err(e) => "no answer: ${std.text.show(e.kind)}" }
+}
+
 /// Checks that exactly one healthy set of the site runs: status says so, one Postgres, one
 /// keeper, one server and one node.
 priv fn check_one_set(s: Site, mut failures: Vec<str>, when: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
@@ -195,11 +237,14 @@ priv fn check_one_set(s: Site, mut failures: Vec<str>, when: str) needs { std.sy
     check(mut failures, cs.len() == 1 && (cs.get_cloned(0) ?? "").ends_with(" running"), "$when: one Postgres container runs: $cs")
     let ks = keepers_of(s.state)
     check(mut failures, ks.len() == 1, "$when: one keeper runs: $ks")
-    let parts = find_parts(s.state)
     let servers: u64 = 0
     let nodes: u64 = 0
-    for (name, _) in parts { if name == "server" { servers += 1 } else { nodes += 1 } }
-    check(mut failures, servers == 1 && nodes == 1, "$when: one server and one node run: $servers and $nodes")
+    let seen: Vec<str> = []
+    for (name, p) in find_parts(s.state) {
+        if name == "server" { servers += 1 } else { nodes += 1 }
+        seen.push("$name pid ${p.pid}, parent ${parent_of(p.pid)}, name ${comm_of(p.pid)}, started ${p.started}: ${std.text.join(cmdline(p.pid), " ")}") // kill: read only to say which processes were counted; nothing is signalled
+    }
+    check(mut failures, servers == 1 && nodes == 1, "$when: one server and one node run: $servers and $nodes; found:\n${std.text.join(seen, "\n")}")
     let listed = mend_run(s, ["sessions"], 60_000)?
     check(mut failures, listed.code == 0, "$when: the saved login works: $listed")
 }
@@ -311,6 +356,13 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
             let some = try pump_until(mut c, 300_000, { out, _ => out.contains(" w30 ") })
             check(mut failures, some is .Ok(true), "part of the second reply arrived: ${out_of(c)}")
             let ws = workspaces_of(s)
+            // Each running workspace's proxy and its keeper, which a stop leaves as they are.
+            let kept = proxies_of(s)
+            check(mut failures, !kept.is_empty(), "the running workspace has a proxy and a keeper: $kept")
+            // The same fetch as after the restart, first: one that cannot work at all is told apart
+            // from one the restart broke.
+            let fetched_before = fetch_from(s, ws.get_cloned(0) ?? "")
+            check(mut failures, fetched_before == "status=200", "a fetch from inside the workspace goes through its proxy before the stop: $fetched_before")
             let stopped = try mend_run(s, ["server", "stop"], 180_000)
             check(mut failures, stopped is .Ok(r) && r.code == 0 && r.err.contains("Workspaces keep running"), "stop in the middle of a reply: ${std.text.show(stopped)}")
             check(mut failures, find_parts(s.state).is_empty() && keepers_of(s.state).is_empty(), "stop left no server, node or keeper")
@@ -328,6 +380,12 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
             let (recorded, rising) = texts_of(replay.out)
             check(mut failures, replay.code == 0 && rising && recorded == stand_in_reply("second", 300), "the record holds the second reply once: $recorded")
             check_one_set(s, mut failures, "after the restart")?
+            // The stop ended no proxy and no keeper: the same ones, and the workspace still reaches
+            // the network through its proxy.
+            let after = proxies_of(s)
+            check(mut failures, after == kept, "the stop and the start left each proxy and its keeper as they were: before $kept, after $after")
+            let fetched = fetch_from(s, ws.get_cloned(0) ?? "")
+            check(mut failures, fetched == "status=200", "a fetch from inside the workspace goes through its proxy after the restart: $fetched")
             // No secret in the process list, in docker inspect, in a log, or readable by others.
             let secrets: Vec<str> = []
             for f in ["postgres-password", "node-token", "access-key"] {

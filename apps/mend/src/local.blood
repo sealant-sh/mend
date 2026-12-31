@@ -316,6 +316,52 @@ pub fn parse_stat(text: str) -> Option<(u64, bool)> {
     .Some((s, f[0] == "Z" || f[0] == "X"))
 }
 
+/// The parent's pid in a `/proc/<pid>/stat` line: its fourth field, the one after the state.
+pub fn parent_in_stat(text: str) -> Option<u64> {
+    let close = text.len()
+    let i = text.len()
+    while i > 0 {
+        i -= 1
+        if text.byte(i) == ')' {
+            close = i
+            break
+        }
+    }
+    if close >= text.len() || close + 2 > text.len() { return .None }
+    let rest: str = text[close + 2..text.len()].clone()
+    let f = rest.trim().split(" ")
+    if f.len() < 2 { return .None }
+    let parent: Option<u64> = try std.num.parse_u64(f[1])
+    parent
+}
+
+/// The parent of `pid`, read to tell a part from a child it has just forked; never signalled.
+pub fn parent_of(pid: u64) -> u64 needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("/proc/$pid/stat")
+    let .Some(t) = text else { return 0 }
+    parent_in_stat(t) ?? 0
+}
+
+/// The name a proxy's keeper takes as it begins (`linux.spawn_monitor`, `prctl(PR_SET_NAME)`):
+/// a fork of the node that never runs a program of its own, under init, with the node's command
+/// line for as long as its proxy runs.
+pub const KEEPER_NAME: str = "mend-keeper"
+
+/// The name in `/proc/<pid>/comm`, or "" when it cannot be read.
+pub fn comm_of(pid: u64) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text("/proc/$pid/comm") ?? "").trim() }
+
+/// Of `found` (each a part's name, its pid and its parent's), the pids that are parts: a process
+/// whose parent is itself the same part is a child that part has forked and that has not run its
+/// program yet (a node's `docker ps`), with the part's own command line, never a second part.
+pub fn parts_only(found: Vec<(str, u64, u64)>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for (name, pid, parent) in found {
+        let forked = (found.find { c => c.1 == parent && c.0 == name }) is .Some(_)
+        if !forked { out.push(pid) }
+    }
+    out
+}
+
 /// The start time of `pid`, or `None` when it has ended or waits to be reaped.
 pub fn started_of(pid: u64) -> Option<u64> needs { std.sys.Fs } {
     if pid == 0 { return .None }
@@ -369,15 +415,25 @@ pub fn part_of(argv: Vec<str>, root: str) -> str {
 /// by the secrets they were started with. This is how processes a keeper left behind are found,
 /// even one started a moment before the keeper was stopped and never recorded.
 pub fn find_parts(root: str) -> Vec<(str, Proc)> needs { std.sys.Fs } {
-    let out: Vec<(str, Proc)> = []
+    let found: Vec<(str, u64, u64)> = []
     let entries = std.sys.Fs.list("/proc") ?? []
     for e in entries {
         let pid = std.num.parse_u64(e.name) ?? 0
         if pid == 0 { continue }
         let part = part_of(cmdline(pid), root)
         if part.is_empty() { continue }
+        // A proxy's keeper carries the node's command line: never a part, never ended by a stop,
+        // which would leave its proxy's output nowhere to go while the workspace keeps running.
+        if comm_of(pid) == KEEPER_NAME { continue }
+        found.push((part, pid, parent_of(pid)))
+    }
+    // A child a part has just forked, before it runs its program: see `parts_only`.
+    let keep = parts_only(found.clone())
+    let out: Vec<(str, Proc)> = []
+    for (part, pid, _) in found {
+        if !keep.contains(pid) { continue }
         let .Some(started) = started_of(pid) else { continue }
-        out.push((part, Proc { pid, started }))
+        out.push((part.clone(), Proc { pid, started }))
     }
     out
 }

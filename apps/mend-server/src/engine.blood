@@ -98,6 +98,12 @@ priv struct Link {
     logins: Map<str, str> = Map.new()
     /// The Git logins each session was lent on this channel, by their key (`git_now`): "" for none.
     git: Map<str, str> = Map.new()
+    /// The serial of the network policy sent for each session on this channel (`ToNode.Network`),
+    /// and the one its node last said its proxy is on.
+    network: Map<str, u64> = Map.new()
+    network_at: Map<str, u64> = Map.new()
+    /// Whether each session's workspace runs, as the node last said on this channel.
+    network_running: Map<str, bool> = Map.new()
     /// The answers given on this channel, by session and request.
     answers: Set<str> = Set.new()
 }
@@ -171,7 +177,7 @@ priv fn link_of(e: Engine, node: str) -> Option<u64> {
 }
 
 /// Closes channel `i`. Its node reconnects, and every turn it has is told again on the next one.
-priv fn drop_link(mut e: Engine, i: u64, why: str) needs { std.Log, std.sys.Net } {
+priv fn drop_link(mut e: Engine, i: u64, why: str) needs { std.Log, std.sys.Net, Hub } {
     if i >= e.links.len() { return }
     let gone = e.links.remove(i) ?? return
     std.sys.Net.close_quiet(std.os.from_raw(gone.raw))
@@ -181,9 +187,13 @@ priv fn drop_link(mut e: Engine, i: u64, why: str) needs { std.Log, std.sys.Net 
         e.seen.insert(gone.node.clone(), gone.heard_ms)
         untell(mut e, gone.node)
     }
+    // Its word is no longer the node's: nothing it said is shown in effect.
+    for sid in gone.network_at.keys_view() {
+        Hub.note_network(sid, NetReach { node: gone.node.clone(), serial: gone.network_at.lookup(sid) ?? 0, connected: false, running: gone.network_running.lookup(sid) ?? false })
+    }
 }
 
-priv fn drop_all(mut e: Engine, why: str) needs { std.Log, std.sys.Net } {
+priv fn drop_all(mut e: Engine, why: str) needs { std.Log, std.sys.Net, Hub } {
     while e.links.len() > 0 { drop_link(mut e, e.links.len() - 1, why) }
 }
 
@@ -316,6 +326,8 @@ priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, p
     // replaces or gives again each one, as it does what this channel lent.
     for m in marks { if m.login > 0 { e.links[i].logins.insert(m.session.clone(), "held:${m.login}") } }
     for m in marks { if m.git > 0 { e.links[i].git.insert(m.session.clone(), "held:${m.git}") } }
+    // The network policy each workspace's proxy is on: the sweep gives each its project's now.
+    for m in marks { heard_network(mut e, i, m.session, m.network, "", m.running) }
     // A session whose worktree this node still holds, placed on a node that never took it, comes
     // back here: nothing was restored over it elsewhere.
     for p in move store.placements(ids)? {
@@ -521,6 +533,10 @@ priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log
         .Know { turn, known, .. } => {
             if !e.links[i].hello { fail Broke { why: "an answer before its hello" } }
             on_know(mut e, i, turn, known)?
+        },
+        .NetworkAt { session, serial, why, running } => {
+            if !e.links[i].hello { fail Broke { why: "its network policy before its hello" } }
+            on_network_at(mut e, i, session, serial, why, running)?
         },
         .Beat => {},
     }
@@ -817,6 +833,9 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
             let _ = ensure_git(mut e, i, sid)?
         }
     }
+    // A project's network policy reaches every workspace of it at once: what each channel holds is
+    // compared with the projects' revisions now, and a policy is sent where they differ.
+    if logins_due { sweep_network(mut e)? }
     let loads = Loads { of: Map.new(), read: false }
     let ids: Vec<str> = []
     for id in e.active.keys_view() { ids.push(id.clone()) }
@@ -835,6 +854,7 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         if !mine.told || logins_due {
             let _ = ensure_login(mut e, i, mine.session_id, mine.owner, mine.agent)?
             let _ = ensure_git(mut e, i, mine.session_id)?
+            ensure_network(mut e, i, mine.session_id)?
         }
         if !mine.told {
             if mine.phase == session.Phase.Sending {
@@ -902,6 +922,10 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         let _ = e.waiting_said.remove(row.session_id)
         // The thread as the database has it now: a move just before may not be in the row.
         let thread = store.thread_of(row.session_id)?
+        // Its network policy goes just before its turn, always: the workspace never runs on none.
+        // Only once the ask is open: a prompt that waits (a workspace being removed under the same
+        // name) sends nothing, and wakes no slot of the session while the node removes it.
+        ensure_network(mut e, i, row.session_id, true)?
         // The server's part of a start: from the prompt queued to its node told, on the database's clock.
         std.Log.log(.Info, "server.engine", "turn ${row.id} sent to node $node, ${row.queued_ms} ms after it was queued", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.TURN_ID, row.id), .Str(telemetry.NODE_ID, node), .Str(telemetry.STATE, "turn.queued"), .Uint(telemetry.DURATION_MS, row.queued_ms.to_u64())], telemetry.passed_parent(row.trace))
         tell(mut e, i, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone(), thread: thread.clone(), inc, ask, agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone() })

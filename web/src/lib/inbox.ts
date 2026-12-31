@@ -47,6 +47,7 @@ const WAIT_WORDS: Readonly<Record<WaitingReason, string>> = {
   removal_holds: "Finishing its last clean-up",
   git_probe: "Checking the repositories",
   store_slow: "Waiting for the store",
+  network_policy: "Waiting for its network policy",
 };
 
 /** A newer server's code, or any other string, reads as "Waiting", as before. */

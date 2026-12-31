@@ -109,6 +109,112 @@ saying what happened.
 - **Tests**: the access table and its walk (`access`), the store's read with its own grant only and
   the row's checks (`db`), the view and the CLI's words (plain).
 
+### 6b: the policy reaches the proxy, and says it did
+
+- **Changing it**: `POST /projects/{id}/network` (route 67) takes the whole policy and the
+  revision the asker read, `NetworkDraft {mode, hosts, revision}`. 409 `stale` when another change
+  came first. The API has only `GET` and `POST`, so it is not the `PUT` of the plan, and it takes no
+  operation id (those are for a fixed list of requests, `docs/blood-api.md`). The revision is what
+  makes a retry safe: one whose first try took effect is refused as stale, and the CLI says to read
+  again. Each host is checked by the proxy's own rules, `egress.allow_rules`: exact, lowercase, no
+  wildcard, ports 1-65535, canonical paths, each host once, at most 256. The store sets it under the
+  project's lock and decides `ChangeNetwork` again there, writes `project.network_changed` to the
+  audit log (mode, how many hosts, the revisions, never a host), and kicks the engine.
+- **On the wire**: nodeproto 12. A node of another version cannot connect at all: the codec refuses
+  its first message and the server says "it speaks node protocol version 11, not 12", so an older
+  node is never given any workspace, a Restricted project's or another. `ToNode.Network {session,
+  serial, mode, hosts}` carries the whole policy at a serial, the revision and 1, so the Standard
+  every project starts with is 1 and is given like any other. `ToServer.NetworkAt {session, serial,
+  why}` says what the proxy is on, or why it could not be given its policy. The hello's `Mark`
+  carries the serial in effect.
+- **The engine** sends a session its policy before its turn's `Run` (the workspace is launched
+  with it, never without one) and, every 500 ms, to every channel whose sessions' projects' revision
+  moved, read in one query. What each node says goes to the Hub; a channel that closes takes its
+  word with it, so only what a node said on a channel open now is shown in effect.
+- **The node** holds the newest policy it was given (`session.NetHeld`, one pure `apply`: a policy
+  at or behind the one held changes nothing, and so does a proxy's answer for one since replaced),
+  and gives it to the proxy at once, with the logins it is known to hold (or none, when it does not
+  know them yet: they are given again when they come), and says it is in effect only once the proxy
+  answered, which it does after it swapped the policy in and its sweep closed what it no longer
+  allows. `pkg/session/src/network_tests.blood` explores it whole, with the server's stale sends,
+  the channel's drops, the node's and the proxy's restarts, and proves the server never shows a
+  revision in effect while the proxy is on another policy, and that what the node holds never goes
+  back; each of its two planted bugs (taking an equal or older policy, saying it is in effect before
+  the proxy is on it) is caught by name.
+- **The proxy's revision** is the node's own count for each workspace, kept with the policy in
+  `network.json` beside the workspace's record (written beside and renamed, before the proxy is
+  given it): the higher of that count and the proxy's own, and 1. It replaces `REVISION` and the
+  login version, two counts that could meet. A proxy that starts again is given what
+  `network.json` holds; one that cannot be read is no policy, so the proxy is given Restricted with
+  nothing allowed, and the node says why (`unreadable`).
+- **What a node already holds** is read from the workspace, never assumed: `Runtime.network_at`
+  gives the serial in `network.json` and whether its proxy still answers at the revision it was
+  given, reading two files and asking one socket, never the runtime. The hello learns which
+  workspaces are here and which run from one `Runtime.list` (one `docker ps`), asks nothing of a
+  session whose workspace is not here, waits at most 250 ms for each proxy and 3 s for all (the
+  server waits 10 s for a hello; past the budget a session says 0, and the server sends the policy
+  again). With 200 workspaces on a desktop, the 200 `docker inspect`s the hello made before took
+  1.7 s and the one `docker ps` 130 ms; the proxies' health then had 2 s each and no budget. The
+  hello's `Mark` says it (`network`, `running`), so a
+  channel that drops with both programs up is shown current again at once; a policy that comes
+  again is answered with what is in effect; and a slot that starts again takes it as held, so a node
+  that restarts gives its proxy nothing it is on, and a running agent keeps its login.
+- **A changed policy and the logins**: when the logins the proxy holds are not all known yet (just
+  after a node restart), a changed policy waits for them up to 5 s (`net_waits`), as they come just
+  before it on the same channel, then goes without them, and they are given again when they come.
+- **Before every turn**: the engine sends the policy with each `Run`, whatever its channel's record
+  says (`ensure_network(.., always: true)`): the node may have let the session go since (a stop, a
+  removal, a slot given back), and one it holds already is answered with what is in effect.
+- **Only a launch waits for it.** A workspace already on the machine goes on with its own
+  `network.json`, server or no server, so a turn in progress, or one sent and not yet given,
+  survives a node's restart. A workspace to be launched with no policy in memory asks
+  (`NetworkAt {why: "no_policy"}`): the server sends it at once and the session waits with
+  `network_policy` (`api.Waiting`), the turn kept; only after a minute with none does it fail. One
+  launched again without a policy in memory starts closed (Restricted, nothing allowed), and is
+  given the policy it holds once the slot has it. The paths to that check, and what covers each:
+  a node restart in a turn and with a question open (the `agents` and `vm` crash suites, which kill
+  the node at random moments of a turn), a stop and the idle stop (`retention`, and this piece's rig
+  test: stopped, changed, prompted), a removal (`removal`, `removal-vm`), a move from another
+  machine and a restore (`resume`, `resume-vm`, `recover`), and a drain (`machines`).
+- **A proxy that no longer holds it**: every 5 s a slot asks `network_at` whether its proxy is still
+  on its policy, from its record and its proxy's health, never the runtime. One that answers at
+  another revision (started again, by `tend`), or a `network.json` that turned unreadable, is
+  `ProxyGone`, and the slot gives the policy again at once, saying why; one that is down says
+  nothing until `tend` starts it again.
+- **A change reaches a workspace whose agent is up within seconds**, in a turn or between turns:
+  the slot gives it from the loop that reads the agent (`pump_run`) as from its idle loop. Until
+  this was found by the rig test, a change waited for the agent to go idle (about 30 s in CI). The
+  rig test bounds both: 10 s idle, and 10 s mid-turn with the turn still running.
+- **Never for a workspace being removed.** The engine sends the policy before a turn only once the
+  turn's ask is open, so a prompt that waits for a removal of the workspace sends nothing; and a node
+  starts a slot for a policy alone only for a workspace on the machine with no removal being acted
+  on (`net_wakes`). Before both, a prompt that raced a removal sent the policy on each of the
+  engine's rounds, and each woke a slot of the session the remover was letting go (`removal`,
+  `removal-vm`: the node removed it twice).
+- **A person's Interrupt, or a stop, ends the wait for a policy at once**: the slot launches nothing
+  for a turn that has ended.
+- **`serve` takes no `--access` or `--allow`**, and says the policy is the project's. `mend-node run`
+  keeps them.
+- **`GET`** says how far it reached: of the project's running workspaces (`workspaces`), how many
+  are on it (`current`), how many sessions are asleep (`asleep`: each starts on it), whether more
+  than 500 were there to count (`more`), and for each running one that is not on it, why: "on mac-mini, which is not connected:
+  it keeps the policy it had until it is", "whose proxy did not take it: ...", "which has not said
+  it is on it yet". `mend project network <p> set standard|restricted [HOST...]`, `allow HOST` and
+  `remove HOST` (`host[:port[,port]][/path]`) change it, signing in when the key is refused, and
+  print it with how far it reached.
+- **Tests**: the model (plain); the host check, the CLI's words and parse, the codec's bounds, the
+  proxy's document with rules and closed (plain); the change under its grant, the stale refusal and
+  the audit (`db`); and on the rig (`db`, CI only, as it kills and starts the server and the node), a
+  running workspace on Standard, the key refused, Restricted set signed in and said in effect within
+  10 s with a fetch from inside refused; the channel dropped with both programs up and the workspace
+  shown current again with nothing given again; its `network.json` made unreadable and given again
+  within 30 s, the fetch still refused; the refusal kept with the server away and the node
+  restarted, nothing given again, and said in effect once the server is back. the session stopped, its
+  policy changed, and its next prompt completed on the new one. Each action of the model names the
+  function it stands for, and a node that lets a session go while its channel stays up is one of
+  them, with a planted bug (`run_if_changed`: the policy sent before a turn only when the channel's
+  record differs, which CI found) caught by name.
+
 ## PR 5: a pull request on GitHub from a landing
 
 `mend land <session> --pr [--base B] [--title T] [--body TEXT]`, or `mend pr <session>` for the

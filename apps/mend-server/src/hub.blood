@@ -92,6 +92,21 @@ priv struct HubState {
     delete_faults: Vec<str>
     /// What `/metrics` counts in memory (metrics.blood): every thread notes into it.
     tallies: Tallies = Tallies {}
+    /// What each session's node last said of its network policy, as the engine heard it.
+    network: Map<str, NetReach> = Map.new()
+}
+
+/// What a session's node said of the network policy its workspace's proxy is on
+/// (docs/blood-git-logins.md, 6b): the serial in effect (0 for none), why it could not give one,
+/// and whether its channel is open now. Only the engine writes it.
+@derive(Eq, Show)
+pub struct NetReach {
+    pub node: str
+    pub serial: u64 = 0
+    pub why: str = ""
+    pub connected: bool = false
+    /// Its workspace runs, as its node last said.
+    pub running: bool = false
 }
 
 /// What the server counts in memory, for `/metrics`: never an id or a name, only a route's code,
@@ -209,6 +224,10 @@ pub shareable service Hub {
     fn note_retention(now_ms: u64, dropped: u64)
     /// The export queue's counts now.
     fn note_export(c: telemetry.export.Counts)
+    /// What session `session`'s node said of its network policy now.
+    fn note_network(session: str, reach: NetReach)
+    /// What the nodes of `sessions` last said of their network policy, for each one heard of.
+    fn network_reach(sessions: Vec<str>) -> Vec<(str, NetReach)>
     /// The engine holds the lease and has recovered its turns, or no longer does.
     fn set_lease(held: bool)
     /// A worker began (`1`) or finished (`-1`) answering an API request.
@@ -514,6 +533,16 @@ pub layer mend.server.Hub.Memory: Hub {
     }
 
     fn note_export(c: telemetry.export.Counts) { std.sync.Shared.with_mutex(st, { mut s => s.tallies.export = c.clone() }) }
+
+    fn note_network(session: str, reach: NetReach) { std.sync.Shared.with_mutex(st, { mut s => s.network.insert(session.clone(), reach.clone()) }) }
+
+    fn network_reach(sessions: Vec<str>) -> Vec<(str, NetReach)> {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let out: Vec<(str, NetReach)> = []
+            for id in sessions { if s.network.lookup(id) is .Some(r) { out.push((id.clone(), r.clone())) } }
+            out
+        })
+    }
 
     fn set_lease(held: bool) { std.sync.Shared.with_mutex(st, { mut s => s.tallies.lease = held }) }
 

@@ -87,6 +87,8 @@ priv struct Book {
     login: Option<SlotMsg> = .None
     /// The Git logins the server last sent for it, the same way.
     git: Option<SlotMsg> = .None
+    /// The project's network policy the server last sent for it, the same way.
+    network: Option<SlotMsg> = .None
 }
 
 priv fn new_book() -> Book { Book { last: 0, acked: 0, sent: 0, synced: false, pending: [], slot: .None, queue: [], waiting: false, retry_at: 0 } }
@@ -171,6 +173,12 @@ priv fn seat_waiting(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, now: 
         if !queued_git && mine.git is .Some(g) {
             let _ = inboxes[slot].send(g.clone())
             seat.sent.push(g.clone())
+        }
+        // Its network policy before its turn: the workspace is launched with it.
+        let queued_net = (mine.queue.find { m => m is .Network { .. } }) is .Some(_)
+        if !queued_net && mine.network is .Some(n) {
+            let _ = inboxes[slot].send(n.clone())
+            seat.sent.push(n.clone())
         }
         for m in mine.queue {
             let _ = inboxes[slot].send(m.clone())
@@ -330,6 +338,16 @@ priv fn route(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: str
     }
 }
 
+/// Whether a policy alone wakes a slot for workspace `ws`: it is here, and no removal of it is
+/// being acted on.
+pub fn net_wakes(root: str, ws: str) -> bool needs { std.sys.Fs } {
+    let here = try load_workspace(workspace_dir(root, ws))
+    let .Ok(.Some(_)) = here else { return false }
+    let .Some(l) = load_ledger(root, ws) else { return false }
+    for r in l.records { if r.outcome == "acting" { return false } }
+    true
+}
+
 /// Whether turn `turn` of a session with no slot is on disk, read while no slot writes it.
 priv fn known_on_disk(root: str, session: str, turn: str) -> bool needs { std.sys.Fs } {
     let loaded: Option<SessionState> = load_state(session_dir(root, session)) ?? .None
@@ -375,6 +393,20 @@ priv fn on_server(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMs
             mine.git = .Some(m.clone())
             d.books.insert(session.clone(), mine)
             route(mut d, inboxes, session, m)
+        },
+        .Network { session, serial, mode, hosts } => {
+            let rules: Vec<runtime.NetRule> = []
+            for h in hosts { rules.push(runtime.NetRule { host: h.host.clone(), ports: h.ports.clone(), paths: h.paths.clone() }) }
+            let m: SlotMsg = .Network { net: NetNow { serial, restricted: mode == "restricted", rules } }
+            let b = book_of(mut d, session)
+            let mine = b
+            mine.network = .Some(m.clone())
+            let seated = mine.slot is .Some(_)
+            d.books.insert(session.clone(), mine)
+            // A slot is started for a policy alone only for a workspace here that runs on: never
+            // for one not here, nor for one whose removal is being acted on, whose session the
+            // remover lets go. The book keeps it, and the next slot started for the session takes it.
+            if seated || net_wakes(d.root, workspace_of(session)) { route(mut d, inboxes, session, m) }
         },
         .Moved { session } => route(mut d, inboxes, session, .Moved),
         .Export { session, ask, branch, inc, wask } => route(mut d, inboxes, session, .Export { ask, branch, inc, wask }),
@@ -499,6 +531,7 @@ priv fn take_up(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut d: 
                 d.books.insert(session.clone(), mine)
             },
             .Know { session, turn, known } => d.answers.push(.Know { session, turn, known }),
+            .NetworkAt { session, serial, why, running } => d.answers.push(.NetworkAt { session, serial, why, running }),
             .Idle { slot, gen, seen } => {
                 let .Some(seat) = d.seats.get_view(slot) else { continue }
                 if seat.gen != gen || seat.session.is_empty() { continue }
@@ -615,7 +648,7 @@ priv fn talk(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, 
 }
 
 /// Runs the channel until the slots are gone: connects, says hello, and passes messages both ways.
-priv fn run_link(cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { std.Log, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Poll, ossl.Sys, linux.Sys } {
+priv fn run_link(cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { std.Log, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Poll, ossl.Sys, linux.Sys , runtime.Runtime} {
     let d = Desk { books: Map.new(), seats: [], line: [], answers: [], root: cfg.ctx.root.clone(), next_gen: 0 }
     let said_last: str = ""
     for _ in 0..inboxes.len() { d.seats.push(Seat { session: "", gen: 0, base: 0, sent: [], gone: false }) }
@@ -651,12 +684,30 @@ priv fn run_link(cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync
         let marks: Vec<nodeproto.Mark> = []
         let ids: Vec<str> = []
         for id in d.books.keys_view() { ids.push(id.clone()) }
+        // Which workspaces are here, and which run: one call to the runtime for all of them (one
+        // `docker ps`), never one for each session. The server waits `HELLO_MS` for the hello.
+        let here: Map<str, bool> = Map.new()
+        let listed = try runtime.Runtime.list()
+        match listed {
+            .Ok(ws) => { for w in ws { here.insert(w.id.clone(), w.state == runtime.State.Running) } },
+            .Err(e) => std.Log.log(.Warn, "node", "the workspaces on this machine cannot be listed (${show_runtime(e)}): the hello says none of them is on a network policy"),
+        }
+        let looks_from = now_ms()
         for id in ids {
             if d.books.remove(id) is .Some(b) {
                 let mine = b
                 mine.synced = false
                 mine.sent = 0
-                if mine.last > 0 { marks.push(nodeproto.Mark { session: id.clone(), last: mine.last, login: login_held(d.root, id), git: git_held(d.root, id) }) }
+                if mine.last > 0 {
+                    // What its workspace's proxy is on now, from the workspace's own record and the
+                    // proxy's word: the server shows it in effect from this. A workspace not here is
+                    // asked nothing; past the hello's budget the rest say 0, which the server
+                    // answers by sending the policy again.
+                    let ws = workspace_of(id)
+                    let wait = if here.contains(ws) { hello_look_ms(now_ms() - looks_from) } else { 0 }
+                    let at = if wait > 0 { runtime.Runtime.network_at(ws, wait) } else { runtime.NetAt {} }
+                    marks.push(nodeproto.Mark { session: id.clone(), last: mine.last, login: login_held(d.root, id), git: git_held(d.root, id), network: if at.on { at.serial } else { 0 }, running: here.lookup(ws) ?? false })
+                }
                 d.books.insert(id.clone(), mine)
             }
         }
@@ -672,6 +723,19 @@ priv fn run_link(cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync
 
 /// How often a running workspace's network is tended: its proxy's lease is two minutes.
 pub const TEND_MS: u64 = 30_000
+
+/// How long the hello waits for one proxy's word: a proxy that answers does so in a millisecond
+/// over its socket, and one that is gone refuses at once.
+pub const HELLO_LOOK_MS: u64 = 250
+/// How long the hello spends on all of them: well inside the server's wait for it (`HELLO_MS`, 10 s).
+pub const HELLO_LOOKS_MS: u64 = 3_000
+
+/// How long the hello may wait for the next proxy's word, having spent `spent` ms on others: 0 once
+/// its budget is gone, when the rest are said not to be on their policy.
+pub fn hello_look_ms(spent: u64) -> u64 {
+    if spent >= HELLO_LOOKS_MS { return 0 }
+    std.num.min(HELLO_LOOK_MS, HELLO_LOOKS_MS - spent)
+}
 
 /// `TEND_MS`, or a shorter time a test sets in `MEND_NODE_TEST_TEND_MS`.
 pub fn tend_ms() -> u64 needs { std.sys.Env } {
