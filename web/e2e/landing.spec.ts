@@ -70,9 +70,9 @@ test("a landing that pushed offers a pull request; without a Git login its previ
   pushed(pg, server, sid, "mend/fix-cart");
   await signIn(page, server, ada);
   await changeTab(page, server, sid);
-  const open = page.getByRole("button", { name: "Open a pull request" });
+  const open = page.getByRole("button", { name: /^Open a (pull or merge|pull|merge) request…$/ });
   await open.click();
-  const form = page.getByRole("form", { name: "A pull request from mend/fix-cart" });
+  const form = page.getByRole("form", { name: "A pull or merge request from mend/fix-cart" });
   await expect(form.getByLabel("Title")).toBeFocused();
   // Ada has no Git login for github.com: the server's preview says so before anything is asked,
   // with the way to fix it.
@@ -90,7 +90,7 @@ test("the form opens with what the ask would send, and the pull request asked ca
   // The server's preview, as it reads the agent's own commits (its reading is the server's tests').
   await page.route(
     (url) => url.pathname === `/sessions/${sid}/pull-requests/preview`,
-    (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ landing, head: "mend/fix-cart", base: "main", title: "Take the discount off before tax", body: "The total took tax on the discount.", from: "commits" }) }),
+    (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ landing, head: "mend/fix-cart", base: "main", title: "Take the discount off before tax", body: "The total took tax on the discount.", from: "commits", forge: "gitlab" }) }),
   );
   const sent: Array<{ readonly body: unknown; readonly op: string | undefined }> = [];
   await page.route(
@@ -106,23 +106,25 @@ test("the form opens with what the ask would send, and the pull request asked ca
   );
   await signIn(page, server, ada);
   await changeTab(page, server, sid);
-  await page.getByRole("button", { name: "Open a pull request" }).click();
-  const form = page.getByRole("form", { name: "A pull request from mend/fix-cart" });
+  await page.getByRole("button", { name: /^Open a (pull or merge|pull|merge) request…$/ }).click();
+  const form = page.getByRole("form", { name: /request from mend\/fix-cart$/ });
   await expect(form.getByLabel("Title")).toHaveValue("Take the discount off before tax");
   await expect(form.getByLabel("Description")).toHaveValue("The total took tax on the discount.");
   await expect(form.getByLabel("Into")).toHaveValue("main");
   await expect(form).toContainText("From the agent's own commits");
+  // Once the preview says which forge, the form says which request it is.
+  await expect(page.getByRole("form", { name: "A merge request from mend/fix-cart" })).toContainText("It goes to GitLab, as a merge request.");
   await form.getByLabel("Title").fill("Take the discount off before tax, not after");
-  await form.getByRole("button", { name: "Ask GitHub for it" }).click();
+  await form.getByRole("button", { name: "Ask for it" }).click();
   await expect(form.getByRole("alert")).toContainText("Mend doesn't know whether the pull request was asked.");
-  await form.getByRole("button", { name: "Ask GitHub for it" }).click();
+  await form.getByRole("button", { name: "Ask for it" }).click();
   await expect(form).toHaveCount(0);
   expect(sent).toHaveLength(2);
   expect(sent[0]?.body).toEqual({ landing, base: "main", title: "Take the discount off before tax, not after", body: "The total took tax on the discount." });
   expect(sent[1]?.op).toBe(sent[0]?.op);
   // Listed as the server keeps it, with a link to GitHub, and no second ask offered for that landing.
   await expect(page.getByRole("link", { name: /#42 Take the discount off before tax/ })).toHaveAttribute("href", "https://github.com/acme/checkout/pull/42");
-  await expect(page.getByRole("button", { name: "Open a pull request" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Open a (pull or merge|pull|merge) request…$/ })).toHaveCount(0);
 });
 
 test("a preview that comes after the person typed a title fills only the rest, and a description emptied by hand says what is sent", async ({ page, server, ada, pg }) => {
@@ -151,8 +153,8 @@ test("a preview that comes after the person typed a title fills only the rest, a
   );
   await signIn(page, server, ada);
   await changeTab(page, server, sid);
-  await page.getByRole("button", { name: "Open a pull request" }).click();
-  const form = page.getByRole("form", { name: "A pull request from mend/fix-cart" });
+  await page.getByRole("button", { name: /^Open a (pull or merge|pull|merge) request…$/ }).click();
+  const form = page.getByRole("form", { name: "A pull or merge request from mend/fix-cart" });
   await form.getByLabel("Title").fill("My own title");
   release();
   // The description and the base are the preview's; the title stays the person's.
@@ -163,7 +165,7 @@ test("a preview that comes after the person typed a title fills only the rest, a
   await form.getByLabel("Description").fill("");
   await expect(form.getByText("Left empty, it goes with no description.")).toBeVisible();
   await expect(form.getByLabel("Description")).toHaveAccessibleDescription(/Left empty, it goes with no description\./);
-  await form.getByRole("button", { name: "Ask GitHub for it" }).click();
+  await form.getByRole("button", { name: "Ask for it" }).click();
   await expect(form.getByRole("alert")).toContainText("Connect a Git login first.");
   expect(sent).toEqual([{ landing, base: "main", title: "My own title", body: "" }]);
 });
@@ -186,13 +188,13 @@ test("a preview that can't be read leaves an untouched description out, so the s
   );
   await signIn(page, server, ada);
   await changeTab(page, server, sid);
-  await page.getByRole("button", { name: "Open a pull request" }).click();
-  const form = page.getByRole("form", { name: "A pull request from mend/fix-cart" });
+  await page.getByRole("button", { name: /^Open a (pull or merge|pull|merge) request…$/ }).click();
+  const form = page.getByRole("form", { name: "A pull or merge request from mend/fix-cart" });
   await expect(form).toContainText("What it would say couldn't be read.");
   // Never touched, the description is left out: the note says whose words go in its place.
   await expect(form.getByLabel("Description")).toHaveAccessibleDescription(/Left empty, the agent's own words are sent, or Mend's when it has none\./);
   await form.getByLabel("Title").fill("My own title");
-  await form.getByRole("button", { name: "Ask GitHub for it" }).click();
+  await form.getByRole("button", { name: "Ask for it" }).click();
   await expect(form.getByRole("alert")).toContainText("Connect a Git login first.");
   expect(sent).toEqual([{ landing, base: "", title: "My own title" }]);
 });
@@ -223,11 +225,11 @@ test("an ask made while the preview is still being read leaves the untouched des
   );
   await signIn(page, server, ada);
   await changeTab(page, server, sid);
-  await page.getByRole("button", { name: "Open a pull request" }).click();
-  const form = page.getByRole("form", { name: "A pull request from mend/fix-cart" });
+  await page.getByRole("button", { name: /^Open a (pull or merge|pull|merge) request…$/ }).click();
+  const form = page.getByRole("form", { name: "A pull or merge request from mend/fix-cart" });
   await expect(form).toContainText("Reading what it would say");
   await form.getByLabel("Title").fill("My own title");
-  await form.getByRole("button", { name: "Ask GitHub for it" }).click();
+  await form.getByRole("button", { name: "Ask for it" }).click();
   await expect(form.getByRole("alert")).toContainText("Connect a Git login first.");
   expect(sent).toEqual([{ landing, base: "", title: "My own title" }]);
   release();
@@ -242,8 +244,8 @@ test("when the agent's commits say nothing, the form says the words are Mend's o
   );
   await signIn(page, server, ada);
   await changeTab(page, server, sid);
-  await page.getByRole("button", { name: "Open a pull request" }).click();
-  const form = page.getByRole("form", { name: "A pull request from mend/fix-cart" });
+  await page.getByRole("button", { name: /^Open a (pull or merge|pull|merge) request…$/ }).click();
+  const form = page.getByRole("form", { name: "A pull or merge request from mend/fix-cart" });
   await expect(form.getByLabel("Title")).toHaveValue("Work of Mend session 1a2b3c4d");
   await expect(form).toContainText("these are Mend's own words. Write better ones before you ask.");
 });
@@ -262,7 +264,7 @@ test("a pull request that changes comes into the open page, and someone else rea
   await expect(panel).toContainText("mend/fix-cart");
   await expect(panel).toContainText("4f1c2d9");
   await expect(page.getByRole("form", { name: "Land this change" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Open a pull request" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Open a (pull or merge|pull|merge) request…$/ })).toHaveCount(0);
   // The owner's pull request is made; its event brings it into Bea's open page.
   const pull = openPull(pg, server, sid, landing, 7);
   appendEvent(pg, server, sid, "", "pull_request.changed", { pull_request: pull, state: "open", head: "mend/fix-cart", base: "main", number: 7, url: "https://github.com/acme/checkout/pull/7" });

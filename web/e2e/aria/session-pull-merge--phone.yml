@@ -29,10 +29,10 @@
           - paragraph: "Not merged: GitHub won't merge it yet: Required status check \"ci\" is expected."
           - paragraph: How to merge it
           - radiogroup "How to merge it":
-            - radio "Create a merge commit"
-            - text: Create a merge commit
-            - radio "Squash and merge"
-            - text: Squash and merge
+            - radio "With a merge commit"
+            - text: With a merge commit
+            - radio "Squashed into one commit"
+            - text: Squashed into one commit
           - 'button "Merge #42…" [disabled]'
           - text: Choose how first.
           - group: What it says

@@ -13,7 +13,7 @@ import { newOperation } from "#/api/client.ts";
 import type { Landing, PullRequest } from "#/api/generated.ts";
 import { answerGit, askPullRequest, land, listLandings, listPullRequests, mergePullRequest } from "#/api/routes.ts";
 import { noStore, ReadQueue } from "#/lib/change.ts";
-import { bodyNote, draftBody, emptyWords, going, landingState, landRefusal, live, mergeRefusal, methodChoice, methodPhrase, movedWords, pullable, pullRefusal, pullState, readPreview, type Refusal, shortCommit } from "#/lib/landing.ts";
+import { bodyNote, draftBody, emptyWords, going, landingState, landRefusal, live, forgeName, forgeOf, mergeRefusal, movedWords, numbered, requestNoun, wayChoice, waysOf, pullable, pullRefusal, pullState, readPreview, type Refusal, shortCommit } from "#/lib/landing.ts";
 import { failureOf, read } from "#/lib/queries.ts";
 import { since } from "#/lib/time.ts";
 import { failureWords, sentence } from "#/lib/words.ts";
@@ -21,7 +21,7 @@ import { failureWords, sentence } from "#/lib/words.ts";
 /**
  * A session's landings and pull requests, on its Change tab (docs/blood-git-logins.md, PR 3 and
  * PR 5). The session's owner lands the change as `mend/<name>` of the project's repository, and
- * asks GitHub for a pull request from a landing that pushed, with a title and body of their own
+ * asks for a pull request on GitHub, or a merge request on GitLab, from a landing that pushed, with a title and body of their own
  * or the landing commit's; everyone who sees the session reads what came of each. Both lists are
  * read again when an event of a landing or a pull request comes (`refresh`), or the session's
  * landing moves on, and what is shown stays until the new list has come.
@@ -58,7 +58,7 @@ export function LandingPanel({ session, projectId, mine, refresh }: { readonly s
       {pulls.isError ? <p className="text-meta text-warning">{failureWords(failureOf(pulls.error), "Reading the pull requests").title} The pull requests show when they can be read.</p> : null}
       {prs.length === 0 ? null : (
         <div className="grid gap-2">
-          <h3 className="text-meta font-medium text-foreground-2">Pull requests</h3>
+          <h3 className="text-meta font-medium text-foreground-2">{prs.every((p) => forgeOf(p) === "gitlab") ? "Merge requests" : prs.some((p) => forgeOf(p) === "gitlab") ? "Pull and merge requests" : "Pull requests"}</h3>
           <ul className="grid gap-2">
             {prs.map((p) => (
               <PullItem key={p.id} pull={p} session={session} projectId={projectId} mine={mine} onAsked={reread} />
@@ -71,7 +71,7 @@ export function LandingPanel({ session, projectId, mine, refresh }: { readonly s
           <h3 className="text-meta font-medium text-foreground-2">Landings</h3>
           <ul className="grid gap-2">
             {all.map((l) => (
-              <LandingItem key={l.id} landing={l} session={session} projectId={projectId} canAsk={mine && pullable(l, prs)} onAsked={reread} />
+              <LandingItem key={l.id} landing={l} session={session} projectId={projectId} canAsk={mine && pullable(l, prs)} noun={prs.length === 0 ? "pull or merge request" : requestNoun(forgeOf(prs[0] ?? {}))} onAsked={reread} />
             ))}
           </ul>
         </div>
@@ -176,7 +176,7 @@ function LandForm({ session, projectId, under, onAsked }: { readonly session: st
   );
 }
 
-function LandingItem({ landing: l, session, projectId, canAsk, onAsked }: { readonly landing: Landing; readonly session: string; readonly projectId: string; readonly canAsk: boolean; readonly onAsked: () => void }) {
+function LandingItem({ landing: l, session, projectId, canAsk, noun, onAsked }: { readonly landing: Landing; readonly session: string; readonly projectId: string; readonly canAsk: boolean; readonly noun: string; readonly onAsked: () => void }) {
   const [asking, setAsking] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
   const warn = l.state === "refused" || l.state === "failed";
@@ -209,7 +209,7 @@ function LandingItem({ landing: l, session, projectId, canAsk, onAsked }: { read
       {canAsk && !asking ? (
         <div>
           <Button ref={opener} variant="outline" size="sm" className="max-lg:h-11" onClick={() => setAsking(true)}>
-            Open a pull request
+            Open a {noun}…
           </Button>
         </div>
       ) : null}
@@ -218,6 +218,7 @@ function LandingItem({ landing: l, session, projectId, canAsk, onAsked }: { read
           session={session}
           projectId={projectId}
           landing={l}
+          noun={noun}
           onClose={(asked) => {
             setAsking(false);
             if (asked) onAsked();
@@ -230,7 +231,7 @@ function LandingItem({ landing: l, session, projectId, canAsk, onAsked }: { read
   );
 }
 
-function PullForm({ session, projectId, landing, onClose }: { readonly session: string; readonly projectId: string; readonly landing: Landing; readonly onClose: (asked: boolean) => void }) {
+function PullForm({ session, projectId, landing, noun, onClose }: { readonly session: string; readonly projectId: string; readonly landing: Landing; readonly noun: string; readonly onClose: (asked: boolean) => void }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [base, setBase] = useState("");
@@ -244,6 +245,8 @@ function PullForm({ session, projectId, landing, onClose }: { readonly session: 
   // Which fields the person has touched: the preview fills each one they haven't.
   const edited = useRef({ title: false, body: false, base: false });
   const [from, setFrom] = useState<"commits" | "mend" | null>(null);
+  // Which forge the ask goes to, once the preview says: the Git login that would make it decides.
+  const [to, setTo] = useState<"github" | "gitlab" | null>(null);
   const id = useId();
   useEffect(() => titleRef.current?.focus(), []);
   useEffect(() => {
@@ -256,6 +259,7 @@ function PullForm({ session, projectId, landing, onClose }: { readonly session: 
         if (!edited.current.body) setBody(r.data.body);
         if (!edited.current.base) setBase(r.data.base ?? "");
         setFrom(r.data.from === "mend" ? "mend" : "commits");
+        if (r.data.forge === "github" || r.data.forge === "gitlab") setTo(r.data.forge);
         setPreview(r.data.from === "mend" ? "mend" : "read");
       } else {
         setPreview("failed");
@@ -289,7 +293,12 @@ function PullForm({ session, projectId, landing, onClose }: { readonly session: 
   };
 
   return (
-    <form onSubmit={(e) => void submit(e)} noValidate aria-label={`A pull request from ${landing.branch}`} className="mt-2 grid gap-3 border-t pt-3">
+    <form onSubmit={(e) => void submit(e)} noValidate aria-label={`A ${to === null ? noun : requestNoun(to)} from ${landing.branch}`} className="mt-2 grid gap-3 border-t pt-3">
+      {to === null ? null : (
+        <p className="text-row text-foreground">
+          It goes to {forgeName(to)}, as a {requestNoun(to)}.
+        </p>
+      )}
       <FieldGroup>
         <Field>
           <FieldLabel htmlFor={`${id}-title`}>Title</FieldLabel>
@@ -345,7 +354,7 @@ function PullForm({ session, projectId, landing, onClose }: { readonly session: 
       {refusal === null ? null : <RefusalAlert refusal={refusal} projectId={projectId} onAllowed={() => setRefusal({ title: "Your login is allowed for this project.", detail: "Ask again.", fix: null, again: false })} />}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" className="max-lg:h-11" disabled={pending}>
-          {pending ? "Asking GitHub…" : "Ask GitHub for it"}
+          {pending ? "Asking…" : "Ask for it"}
         </Button>
         <Button type="button" variant="outline" className="max-lg:h-11" disabled={pending} onClick={() => onClose(false)}>
           Cancel
@@ -361,14 +370,15 @@ function PullItem({ pull: p, session, projectId, mine, onAsked }: { readonly pul
   const url = p.url ?? "";
   const why = p.why ?? "";
   const mergeWhy = p.merge_why ?? "";
-  const name = number > 0 ? `#${number} ${p.title}` : p.title;
+  const forge = forgeOf(p);
+  const name = number > 0 ? `${numbered(forge, number)} ${p.title}` : p.title;
   return (
     <li className="grid gap-1 rounded-lg border px-3 py-2">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         {url !== "" ? (
           <a href={url} target="_blank" rel="noreferrer" className="text-row text-foreground underline underline-offset-2">
             {name}
-            <span className="sr-only"> (opens GitHub in a new tab)</span>
+            <span className="sr-only"> (opens {forgeName(forge)} in a new tab)</span>
           </a>
         ) : (
           <span className="text-row text-foreground">{name}</span>
@@ -382,7 +392,9 @@ function PullItem({ pull: p, session, projectId, mine, onAsked }: { readonly pul
       <p className="font-mono text-meta text-foreground-2">
         {p.head} into {p.base === "" ? "the default branch" : p.base}
       </p>
-      {/* Why the last merge asked wasn't done: kept until another is asked, whatever GitHub says meanwhile. */}
+      {/* Someone pushed to the branch since the session's last landing: what it holds now isn't only the session's. */}
+      {(p.pushed_since ?? "") !== "" && live(p) ? <p className="text-meta text-warning">{sentence(p.pushed_since ?? "")}</p> : null}
+      {/* Why the last merge asked wasn't done: kept until another is asked, whatever the forge says meanwhile. */}
       {mergeWhy !== "" && p.state === "open" ? <p className="text-meta text-warning">Not merged: {sentence(mergeWhy)}</p> : null}
       {why !== "" && (warn || live(p)) ? <p className="text-meta text-foreground-2">{sentence(why)}</p> : null}
       {mine && p.state === "open" ? <MergeControl session={session} projectId={projectId} pull={p} onAsked={onAsked} /> : null}
@@ -397,13 +409,16 @@ function PullItem({ pull: p, session, projectId, mine, onAsked }: { readonly pul
 }
 
 /**
- * Merging an open pull request on GitHub, the session's owner alone (docs/blood-git-logins.md,
+ * Merging an open pull request on GitHub, or merge request on GitLab, the session's owner alone (docs/blood-git-logins.md,
  * PR 6): only the ways its repository allows (`methods`), never one picked for them when there are
  * several; with the head they saw (`head_sha`); after a confirmation that names it, its base and
  * the way, since Mend can't undo a merge. A head that moved since is read again, and said.
  */
 function MergeControl({ session, projectId, pull: p, onAsked }: { readonly session: string; readonly projectId: string; readonly pull: PullRequest; readonly onAsked: () => void }) {
-  const methods = p.methods ?? [];
+  const ways = waysOf(p);
+  const methods = ways.map((w) => w.way);
+  const wordsOf = (way: string): string => ways.find((w) => w.way === way)?.words ?? way;
+  const forge = forgeOf(p);
   const head = p.head_sha ?? "";
   const [chosen, setChosen] = useState<string | null>(null);
   // What the confirmation shows, copied when it opens: the very pull request, head, base and way
@@ -420,7 +435,7 @@ function MergeControl({ session, projectId, pull: p, onAsked }: { readonly sessi
   // A way chosen that a read of the list no longer allows is no choice.
   const method = methods.length === 1 ? (methods[0] ?? "") : methods.length === 0 ? "" : chosen !== null && methods.includes(chosen) ? chosen : null;
   const number = p.number ?? 0;
-  const what = number > 0 ? `#${number}` : "this pull request";
+  const what = number > 0 ? numbered(forge, number) : `this ${requestNoun(forge)}`;
 
   const merge = async (asked: { readonly pull: PullRequest; readonly head: string; readonly method: string }) => {
     // The copy the confirmation showed, never the live pull request.
@@ -457,19 +472,19 @@ function MergeControl({ session, projectId, pull: p, onAsked }: { readonly sessi
             {methods.map((m) => (
               <label key={m} className="flex min-h-9 items-center gap-2 text-row text-foreground max-lg:min-h-11">
                 <RadioGroupItem value={m} />
-                {methodChoice(m)}
+                {wayChoice(wordsOf(m))}
               </label>
             ))}
           </RadioGroup>
         </div>
       ) : methods.length === 1 ? (
-        <p className="text-meta text-foreground-2">Its repository allows one way: {methodChoice(methods[0] ?? "").toLowerCase()}.</p>
+        <p className="text-meta text-foreground-2">Its repository allows one way: {wordsOf(methods[0] ?? "")}.</p>
       ) : (
-        <p className="text-meta text-foreground-2">GitHub hasn't said yet which ways its repository allows. Mend reads them before it merges, and asks you to choose if there are several.</p>
+        <p className="text-meta text-foreground-2">{forgeName(forge)} hasn't said yet which ways its repository allows. Mend reads them before it merges, and asks you to choose if there are several.</p>
       )}
       <div className="flex flex-wrap items-center gap-2">
         <Button ref={opener} variant="outline" size="sm" className="max-lg:h-11" disabled={pending || method === null || head === ""} aria-describedby={method === null ? `${id}-choose` : head === "" ? `${id}-unread` : undefined} onClick={() => method !== null && setShown({ pull: p, head, base: p.base, method })}>
-          {pending ? "Asking GitHub…" : `Merge ${what}…`}
+          {pending ? `Asking ${forgeName(forge)}…` : `Merge ${what}…`}
         </Button>
         {method === null ? (
           <span id={`${id}-choose`} className="text-meta text-foreground-2">
@@ -478,7 +493,7 @@ function MergeControl({ session, projectId, pull: p, onAsked }: { readonly sessi
         ) : null}
         {head === "" ? (
           <span id={`${id}-unread`} className="text-meta text-foreground-2">
-            Its head hasn't been read from GitHub yet.
+            Its head hasn't been read from {forgeName(forge)} yet.
           </span>
         ) : null}
       </div>
@@ -504,9 +519,10 @@ function MergeControl({ session, projectId, pull: p, onAsked }: { readonly sessi
                 Merge {what} into {shown.base}?
               </AlertDialogTitle>
               <AlertDialogDescription>
-                “{shown.pull.title}” goes into {shown.base} on GitHub{shown.method === "" ? "" : `, ${methodPhrase(shown.method)}`}, as its head {shortCommit(shown.head)} was when you looked. Mend can't undo a merge.
+                “{shown.pull.title}” goes into {shown.base} on {forgeName(forge)}{shown.method === "" ? "" : `, ${wordsOf(shown.method)}`}, as its head {shortCommit(shown.head)} was when you looked. Mend can't undo a merge.
               </AlertDialogDescription>
             </AlertDialogHeader>
+            {(shown.pull.pushed_since ?? "") === "" ? null : <p className="text-row text-warning">{sentence(shown.pull.pushed_since ?? "")}</p>}
             {/* Changed under the open dialog: what it says is no longer so, and nothing is merged from it. */}
             {changedSince(shown, p) === "" ? null : (
               <p role="alert" className="text-row text-warning">

@@ -598,10 +598,10 @@ const STATES: ReadonlyArray<State> = [
       await signIn(page, server, ada);
       await page.goto(`${server.url}/s/${sid}`);
       await page.getByRole("tab", { name: /Change/ }).click();
-      await page.getByRole("button", { name: "Open a pull request" }).click();
-      const form = page.getByRole("form", { name: "A pull request from mend/fix-cart" });
+      await page.getByRole("button", { name: /^Open a (pull or merge|pull|merge) request…$/ }).click();
+      const form = page.getByRole("form", { name: "A pull or merge request from mend/fix-cart" });
       await form.getByLabel("Title").fill("Take the discount off before tax");
-      await form.getByRole("button", { name: "Ask GitHub for it" }).click();
+      await form.getByRole("button", { name: "Ask for it" }).click();
       await expect(form.getByRole("alert")).toContainText("Connect a Git login first.");
     },
   },

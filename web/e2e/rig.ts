@@ -8,7 +8,7 @@
  */
 
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -27,17 +27,55 @@ export const waitFor = async (what: string, ok: () => Promise<boolean> | boolean
   }
 };
 
-/** A port free on 127.0.0.1 now. */
-export const freePort = (): Promise<number> =>
-  new Promise((resolve, reject) => {
+/**
+ * A port for a server of the test's own, as `pkg/testport` picks one for the Blood rigs. A port 0
+ * listener's number is from the kernel's range for outgoing connections, and closing it hands it
+ * back before the server binds it: another worker's server, or an outgoing connection's end, can
+ * take it first. So the port is from below that range, out of the ports our jobs use by number,
+ * in a slice of the band for this Playwright worker alone (`TEST_PARALLEL_INDEX`), from a start
+ * random for this worker, and bound once before it is given, which fails if anything holds it.
+ */
+const LOW = 12_000;
+const FIXED: ReadonlyArray<readonly [number, number]> = [
+  [5_000, 5_010],
+  [5_432, 5_432],
+  [7_070, 7_070],
+  [28_990, 29_110],
+];
+const SLICES = 16;
+
+/** The first port of the kernel's range for outgoing connections: 32768, Linux's default, when it can't be read. */
+const ephemeralLow = (): number => {
+  try {
+    const n = Number(readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8").trim().split(/\s+/)[0]);
+    return Number.isInteger(n) && n > LOW && n <= 65_535 ? n : 32_768;
+  } catch {
+    return 32_768;
+  }
+};
+
+const slice = Math.floor((ephemeralLow() - LOW) / SLICES);
+const sliceStart = LOW + (Number(process.env["TEST_PARALLEL_INDEX"] ?? "0") % SLICES) * slice;
+let nextInSlice = randomInt(slice);
+
+/** Whether nothing holds port `p` on 127.0.0.1 now: bound once, and let go. */
+const bindable = (p: number): Promise<boolean> =>
+  new Promise((resolve) => {
     const s = createServer();
     s.unref();
-    s.on("error", reject);
-    s.listen(0, "127.0.0.1", () => {
-      const a = s.address();
-      s.close(() => (typeof a === "object" && a !== null ? resolve(a.port) : reject(new Error("no port"))));
-    });
+    s.once("error", () => resolve(false));
+    s.listen(p, "127.0.0.1", () => s.close(() => resolve(true)));
   });
+
+export const freePort = async (): Promise<number> => {
+  for (let i = 0; i < slice; i += 1) {
+    const p = sliceStart + (nextInSlice % slice);
+    nextInSlice += 1;
+    if (FIXED.some(([a, b]) => p >= a && p <= b)) continue;
+    if (await bindable(p)) return p;
+  }
+  throw new Error(`no free port in ${sliceStart} to ${sliceStart + slice - 1}`);
+};
 
 /** A Postgres container of this run's own. */
 export interface Postgres {
@@ -212,6 +250,8 @@ export const startServer = async (db: string, web: string, scratch: string, opti
   let child: ChildProcess | null = null;
   const launch = async (dir: string) => {
     const fd = openSync(logPath, "a");
+    // What this launch writes starts here: a restart appends to the same log.
+    const logFrom = readFileSync(logPath, "utf8").length;
     const keyArgs = options.keepsLogins === true || options.keepsChanges === true ? ["--store-key-file", join(scratch, `master-${port}.key`)] : [];
     const changeArgs = options.keepsChanges === true ? ["--store", join(scratch, `store-${port}`), "--repos", reposOf(scratch, port)] : [];
     const forgeArgs = options.forge === undefined ? [] : ["--forge-host", "forge.localhost", "--forge-host", "gitlab.localhost", "--forge-ca-file", options.forge.caFile];
@@ -221,8 +261,14 @@ export const startServer = async (db: string, web: string, scratch: string, opti
       stdio: ["ignore", fd, fd],
     });
     closeSync(fd);
+    // `freePort` hands the port back before this server binds it, so another worker's server may
+    // take it first. Then this one fails to bind, but `/health` answers, from the other: a test
+    // would sign in to a server whose people have other passwords. So this server's own log must
+    // say it listens on the port, in what this launch wrote, before its answer counts.
+    const listening = `listening on http://127.0.0.1:${port}`;
     await waitFor(`the server on ${url}`, async () => {
       if (child?.exitCode !== null && child?.exitCode !== undefined) throw new Error(`the server exited with ${child.exitCode}:\n${readFileSync(logPath, "utf8")}`);
+      if (!readFileSync(logPath, "utf8").slice(logFrom).includes(listening)) return false;
       try {
         return (await fetch(`${url}/health`)).ok;
       } catch {

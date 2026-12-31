@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Failure } from "#/api/client.ts";
 import type { Landing, PullRequest } from "#/api/generated.ts";
 
-import { bodyNote, draftBody, emptyWords, going, LANDED, landingState, landRefusal, live, mergeRefusal, methodChoice, methodPhrase, movedWords, PULLED, pullable, pullRefusal, pullState } from "./landing.ts";
+import { bodyNote, draftBody, emptyWords, going, LANDED, landingState, landRefusal, live, mergeRefusal, movedWords, numbered, wayChoice, waysOf, PULLED, pullable, pullRefusal, pullState } from "./landing.ts";
 
 const refused = (status: number, code: string, message: string): Failure => ({ kind: "refused", status, code, message, retryAfter: null });
 
@@ -37,7 +37,7 @@ describe("a landing's refusals, in words", () => {
 describe("a pull request's refusals, in words", () => {
   it("names each code of the ask in the console's words", () => {
     expect(pullRefusal(refused(409, "no_landing", "no landing pushed")).title).toBe("No landing has pushed yet.");
-    expect(pullRefusal(refused(409, "not_github", "gitlab.com is not GitHub: merge requests come later"))).toMatchObject({ title: "Pull requests are made on GitHub only.", detail: "gitlab.com is not GitHub: merge requests come later." });
+    expect(pullRefusal(refused(409, "not_github", "Mend makes pull requests on GitHub and merge requests on GitLab only"))).toMatchObject({ title: "Mend makes these on GitHub and GitLab only." });
     expect(pullRefusal(refused(409, "git_consent", "allow")).fix).toBe("allow");
     expect(pullRefusal({ kind: "unreachable" }).again).toBe(true);
   });
@@ -127,9 +127,12 @@ describe("a merge's refusals and what changed", () => {
     expect(movedWords(seen, seen)).toBe("");
   });
 
-  it("names each way GitHub merges in its own words", () => {
-    expect(methodChoice("squash")).toBe("Squash and merge");
-    expect(methodPhrase("merge")).toBe("with a merge commit");
-    expect(methodChoice("octopus")).toBe("octopus");
+  it("names each way in the server's words, and each request by its forge's own name and number", () => {
+    const gitlab = pull({ forge: "gitlab", methods: ["merge", "squash"], ways: [{ way: "merge", words: "with a merge commit" }, { way: "squash", words: "squashed into one commit, then a merge commit" }] });
+    expect(waysOf(gitlab).map((w) => wayChoice(w.words))).toEqual(["With a merge commit", "Squashed into one commit, then a merge commit"]);
+    expect(waysOf(pull({ methods: ["squash"] }))).toEqual([{ way: "squash", words: "squash" }]);
+    expect(numbered("gitlab", 12)).toBe("!12");
+    expect(numbered("github", 12)).toBe("#12");
+    expect(pullState(pull({ forge: "gitlab", state: "asked" }))).toBe("Asked of GitLab");
   });
 });

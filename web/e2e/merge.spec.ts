@@ -50,13 +50,13 @@ test("the owner chooses how among the ways allowed, confirms what is merged, and
   const item = page.getByRole("listitem").filter({ has: page.getByRole("link", { name: /#42/ }) });
   const merge = item.getByRole("button", { name: "Merge #42…" });
   // Two ways allowed: none is picked for the person.
-  await expect(item.getByRole("radio", { name: "Create a merge commit" })).not.toBeChecked();
-  await expect(item.getByRole("radio", { name: "Squash and merge" })).not.toBeChecked();
+  await expect(item.getByRole("radio", { name: "With a merge commit" })).not.toBeChecked();
+  await expect(item.getByRole("radio", { name: "Squashed into one commit" })).not.toBeChecked();
   await expect(merge).toBeDisabled();
   await expect(item).toContainText("Choose how first.");
-  await expect(item.getByRole("radio", { name: "Rebase and merge" })).toHaveCount(0);
+  await expect(item.getByRole("radio", { name: "Rebased onto its base, with no merge commit" })).toHaveCount(0);
   await expectAccessible(page);
-  await item.getByRole("radio", { name: "Squash and merge" }).click();
+  await item.getByRole("radio", { name: "Squashed into one commit" }).click();
   await merge.click();
   // The confirmation names it, its base and the way, and says it can't be undone from Mend.
   const dialog = page.getByRole("alertdialog", { name: "Merge #42 into main?" });
@@ -91,7 +91,7 @@ test("a branch that moved since the person looked is read again, and the refusal
   await changeTab(page, server, sid);
   const item = page.getByRole("listitem").filter({ has: page.getByRole("link", { name: /#42/ }) });
   // One way allowed: no choice to make.
-  await expect(item).toContainText("Its repository allows one way: squash and merge.");
+  await expect(item).toContainText("Its repository allows one way: squashed into one commit.");
   await expect(item.getByRole("radio")).toHaveCount(0);
   await item.getByRole("button", { name: "Merge #42…" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Merge #42" }).click();
@@ -144,13 +144,13 @@ test("a way chosen that a read of the list no longer allows counts as not chosen
   await signIn(page, server, ada);
   await changeTab(page, server, sid);
   const item = page.getByRole("listitem").filter({ has: page.getByRole("link", { name: /#42/ }) });
-  await item.getByRole("radio", { name: "Squash and merge" }).click();
+  await item.getByRole("radio", { name: "Squashed into one commit" }).click();
   await expect(item.getByRole("button", { name: "Merge #42…" })).toBeEnabled();
   // The repository now allows merge and rebase: squash, chosen, is no longer a way.
   pg.sql(server.db, `UPDATE pull_requests SET methods = 'merge,rebase' WHERE id = '${pull}'`);
   appendEvent(pg, server, sid, "", "pull_request.changed", { pull_request: pull, state: "open", head: "mend/fix-cart", base: "main", number: 42, url: "https://github.com/acme/checkout/pull/42" });
-  await expect(item.getByRole("radio", { name: "Rebase and merge" })).toBeVisible();
-  await expect(item.getByRole("radio", { name: "Squash and merge" })).toHaveCount(0);
+  await expect(item.getByRole("radio", { name: "Rebased onto its base, with no merge commit" })).toBeVisible();
+  await expect(item.getByRole("radio", { name: "Squashed into one commit" })).toHaveCount(0);
   await expect(item.getByRole("button", { name: "Merge #42…" })).toBeDisabled();
   await expect(item).toContainText("Choose how first.");
 });
@@ -183,4 +183,44 @@ test("why the last merge wasn't done stays beside the state, and only the owner 
   const item = page.getByRole("listitem").filter({ has: page.getByRole("link", { name: /#42/ }) });
   await expect(item).toContainText('Not merged: GitHub won\'t merge it yet: Required status check "ci" is expected.');
   await expect(item.getByRole("button", { name: "Merge #42…" })).toBeEnabled();
+});
+
+test("a GitLab merge request reads as one: its number, its forge, the ways it allows in their words; what a read met shows, and Merge stays on", async ({ page, server, ada, pg }) => {
+  const { sid } = await githubSession(server, ada, false, "https://gitlab.com/acme/checkout.git");
+  const landing = pushed(pg, server, sid, "mend/fix-cart");
+  const pull = openPull(pg, server, sid, landing, 12, { forge: "gitlab", methods: "merge,squash", head: HEAD });
+  pushed(pg, server, sid, "mend/fix-tax");
+  await signIn(page, server, ada);
+  await changeTab(page, server, sid);
+  await expect(page.getByRole("heading", { name: "Merge requests" })).toBeVisible();
+  // The project's forge is known from the one it has: the next is offered by its noun.
+  await expect(page.getByRole("button", { name: "Open a merge request…" })).toBeVisible();
+  const item = page.getByRole("listitem").filter({ has: page.getByRole("link", { name: /!12/ }) });
+  await expect(item.getByRole("link", { name: /!12 Take the discount off before tax/ })).toHaveAccessibleName(/opens GitLab in a new tab/);
+  // The ways in the server's words: on GitLab a squash makes a merge commit too.
+  await expect(item.getByRole("radio", { name: "With a merge commit" })).toBeVisible();
+  await item.getByRole("radio", { name: "Squashed into one commit, then a merge commit" }).click();
+  await item.getByRole("button", { name: "Merge !12…" }).click();
+  await expect(page.getByRole("alertdialog", { name: "Merge !12 into main?" })).toContainText("goes into main on GitLab, squashed into one commit, then a merge commit, as its head 4f1c2d9 was when you looked.");
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+  // What a read of GitLab met shows; Merge stays on, as the server reads it again before it merges.
+  pg.sql(server.db, `UPDATE pull_requests SET why = 'the server could not reach GitLab: read again in 30 s' WHERE id = '${pull}'`);
+  appendEvent(pg, server, sid, "", "pull_request.changed", { pull_request: pull, forge: "gitlab", state: "open", head: "mend/fix-cart", base: "main", number: 12, url: "https://gitlab.com/acme/checkout/-/merge_requests/12" });
+  await expect(item).toContainText("The server could not reach GitLab: read again in 30 s.");
+  await expect(item.getByRole("button", { name: "Merge !12…" })).toBeEnabled();
+});
+
+test("someone's push to the branch since the session's landing shows on the row and in the confirmation, and Merge stays on", async ({ page, server, ada, pg }) => {
+  const { sid } = await githubSession(server, ada, false, "https://gitlab.com/acme/checkout.git");
+  const landing = pushed(pg, server, sid, "mend/fix-cart");
+  // Its head on GitLab isn't the commit the landing pushed: the server works out what that means each time it's shown.
+  openPull(pg, server, sid, landing, 12, { forge: "gitlab", methods: "merge", head: MOVED });
+  await signIn(page, server, ada);
+  await changeTab(page, server, sid);
+  const item = page.getByRole("listitem").filter({ has: page.getByRole("link", { name: /!12/ }) });
+  await expect(item).toContainText("someone pushed to the branch since");
+  await item.getByRole("button", { name: "Merge !12…" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Merge !12 into main?" });
+  await expect(dialog).toContainText("someone pushed to the branch since");
+  await expect(dialog.getByRole("button", { name: "Merge !12" })).toBeEnabled();
 });
