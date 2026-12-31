@@ -1,0 +1,40 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- button "Done 1"
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Fix the cart total" [level=1]
+  - paragraph: checkout · Codex
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change"
+    - tab "Saves" [selected]
+  - tabpanel "Saves":
+    - paragraph: Saved 2 minutes ago. It saves as it goes.
+    - paragraph: "If nothing more is asked of it, it stops on its own at 1 Jan 2027, 18:00. Nothing is lost: its work is saved first, and the next prompt goes on from where it stopped. A process started in it, a dev server too, stops with it."
+    - group:
+      - text: What is saved
+      - list:
+        - listitem: The code saved 2 minutes ago, at a turn's end
+        - listitem: The agent's home saved 10 minutes ago, as it went
+        - listitem: Dependencies and build files saved an hour ago, as it went
+      - paragraph: Its saves take 700 MiB in Mend's store; deleting the session would free 50 MiB of it.

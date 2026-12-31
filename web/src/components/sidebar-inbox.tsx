@@ -61,7 +61,9 @@ function Row({ s, me, active, onFailure }: { readonly s: SessionSummary; readonl
         <Lump status={lumpOf(s, me)} className="mt-0.5" />
         <span className="grid min-w-0 flex-1">
           <span className="truncate text-row text-foreground">{titleOf(s)}</span>
-          <span className={cn("truncate text-meta", saveOf(s) === "not_saved" ? "text-warning" : "text-foreground-2")}>{rowLine(s, me)}</span>
+          {/* On the selected row's darker ground the warning color falls short of AA (4.1:1): there the
+              line, which says the work isn't saved in words, takes the text color, a little heavier. */}
+          <span className={cn("truncate text-meta", saveOf(s) === "not_saved" ? (active ? "font-medium text-foreground" : "text-warning") : "text-foreground-2")}>{rowLine(s, me)}</span>
         </span>
         <span className="sr-only">, {stateWord(s, me)}</span>
       </SidebarMenuButton>

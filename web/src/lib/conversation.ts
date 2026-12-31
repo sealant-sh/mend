@@ -92,9 +92,11 @@ export interface Conversation {
   readonly orphans: ReadonlyArray<SessionEvent>;
   /** The number of the last event of a landing or a pull request: what shows them is read again when it moves. */
   readonly landingSeq: number;
+  /** The number of the last event of a save or a workspace: what shows the saves is read again when it moves. */
+  readonly savesSeq: number;
 }
 
-export const EMPTY: Conversation = { entries: [], turns: new Map(), waiting: null, lastSeq: 0, node: null, firstPlaced: null, orphans: [], landingSeq: 0 };
+export const EMPTY: Conversation = { entries: [], turns: new Map(), waiting: null, lastSeq: 0, node: null, firstPlaced: null, orphans: [], landingSeq: 0, savesSeq: 0 };
 
 /** An event as the stream gives it: its sequence number, its kind, its data (checked to read). */
 export type SessionEvent = { [K in EventKind]: { readonly seq: number; readonly kind: K; readonly data: EventData[K] } }[EventKind];
@@ -219,15 +221,15 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
     case "login.refused":
       return note(c, e.seq, e.kind, sentence(e.data.reason), "warning");
     case "restore.chosen":
-      return note(c, e.seq, e.kind, e.data.lost === undefined || e.data.lost === "" ? "A lost save was dealt with." : sentence(e.data.lost));
+      return note({ ...c, savesSeq: e.seq }, e.seq, e.kind, e.data.lost === undefined || e.data.lost === "" ? "A lost save was dealt with." : sentence(e.data.lost));
     case "workspace.removed":
       // Routine: a workspace removed after its work was saved is nothing a person acts on.
-      return c;
+      return { ...c, savesSeq: e.seq };
     case "workspace.discarded":
-      return note(c, e.seq, e.kind, e.data.lost === undefined || e.data.lost === "" ? "What its workspace held unsaved was discarded." : sentence(e.data.lost), "warning");
+      return note({ ...c, savesSeq: e.seq }, e.seq, e.kind, e.data.lost === undefined || e.data.lost === "" ? "What its workspace held unsaved was discarded." : sentence(e.data.lost), "warning");
     case "save.settled":
       // A save that worked is routine; one that failed puts work at risk.
-      return e.data.state === "saved" ? c : note(c, e.seq, e.kind, e.data.reason === undefined || e.data.reason === "" ? "Its work was not saved." : sentence(e.data.reason), "warning");
+      return e.data.state === "saved" ? { ...c, savesSeq: e.seq } : note({ ...c, savesSeq: e.seq }, e.seq, e.kind, e.data.reason === undefined || e.data.reason === "" ? "Its work was not saved." : sentence(e.data.reason), "warning");
     case "checkpoint.made":
     case "landing.started":
       // Routine, or said once it ends (`landing.ended`).
@@ -243,7 +245,7 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
       // A move is a placement on another machine than the last one. `inc` counts the session's
       // workspaces on one machine, so a workspace made again on the same machine is no move.
       const moved = c.node !== null && c.node !== e.data.node;
-      const placed = { ...c, node: e.data.node, firstPlaced: c.node === null && c.firstPlaced === null ? { seq: e.seq, node: e.data.node, at: c.entries.length } : c.firstPlaced };
+      const placed = { ...c, savesSeq: e.seq, node: e.data.node, firstPlaced: c.node === null && c.firstPlaced === null ? { seq: e.seq, node: e.data.node, at: c.entries.length } : c.firstPlaced };
       return moved ? note(placed, e.seq, e.kind, `It moved to another machine, ${e.data.node}.`) : placed;
     }
   }
@@ -289,7 +291,7 @@ export const prepend = (older: Conversation, newer: Conversation): Conversation 
   const at = moved === null ? 0 : older.entries.length + newer.entries.slice(0, moved.at).filter((e) => e.kind !== "turn" || !seen.has(e.id)).length;
   const movedNote: Entry | null = moved === null ? null : { kind: "note", note: { seq: moved.seq, kind: "workspace.placed", words: `It moved to another machine, ${moved.node}.`, tone: "plain" } };
   const placedEntries = movedNote === null ? entries : [...entries.slice(0, at), movedNote, ...entries.slice(at)];
-  let merged: Conversation = { entries: placedEntries, turns, waiting: newer.waiting, lastSeq: newer.lastSeq, node: newer.node ?? older.node, firstPlaced: older.firstPlaced ?? (older.node === null ? newer.firstPlaced : null), orphans: [], landingSeq: Math.max(older.landingSeq, newer.landingSeq) };
+  let merged: Conversation = { entries: placedEntries, turns, waiting: newer.waiting, lastSeq: newer.lastSeq, node: newer.node ?? older.node, firstPlaced: older.firstPlaced ?? (older.node === null ? newer.firstPlaced : null), orphans: [], landingSeq: Math.max(older.landingSeq, newer.landingSeq), savesSeq: Math.max(older.savesSeq, newer.savesSeq) };
   for (const e of [...older.orphans, ...newer.orphans].sort((a, b) => a.seq - b.seq)) merged = foldOne(merged, e);
   return merged;
 };

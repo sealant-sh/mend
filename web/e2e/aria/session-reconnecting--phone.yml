@@ -7,6 +7,7 @@
   - tablist "What to show":
     - tab "Conversation" [selected]
     - tab "Change"
+    - tab "Saves"
   - tabpanel "Conversation":
     - status: Reconnecting. The conversation shows what it had.
     - article "Turn 1":

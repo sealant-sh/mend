@@ -8,6 +8,7 @@ import { newOperation } from "#/api/client.ts";
 import type { SessionSummary } from "#/api/generated.ts";
 import { interruptTurn, sendPrompt } from "#/api/routes.ts";
 import { ChangeView } from "#/components/change-view.tsx";
+import { SavesView } from "#/components/saves-view.tsx";
 import { ConversationView } from "#/components/conversation.tsx";
 import { GitConsent } from "#/components/git-consent.tsx";
 import { useInbox } from "#/components/inbox-provider.tsx";
@@ -20,6 +21,10 @@ import { landingOf, type Reader, saveOf, stateWord, titleOf } from "#/lib/inbox.
 import { useLiveSession } from "#/lib/use-live-session.ts";
 import { useWide } from "#/lib/wide.ts";
 import { failureWords, type Words } from "#/lib/words.ts";
+
+/** The session page's tabs, in order. */
+const VIEWS = ["conversation", "change", "saves"] as const;
+type View = (typeof VIEWS)[number];
 
 /**
  * A session: its conversation, followed live from its record, and the composer. A prompt stays in
@@ -58,7 +63,11 @@ export function SessionPage({ id, me }: { readonly id: string; readonly me: Read
 
 function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reader }) {
   const live = useLiveSession(s.id);
-  const [view, setView] = useState<"conversation" | "change">("conversation");
+  const [view, setView] = useState<View>("conversation");
+  const show = (v: View) => {
+    setView(v);
+    document.getElementById(`tab-${v}`)?.focus();
+  };
   const c = live.conversation;
   const mine = s.owner_id === me.id;
   const landing = landingOf(s.landing);
@@ -128,12 +137,17 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
             )}
           </p>
         </div>
-        <span className={saveOf(s) === "not_saved" || stateWord(s, me) === "Waiting on you" ? "ml-auto text-row whitespace-nowrap text-warning" : "ml-auto text-row whitespace-nowrap text-foreground-2"}>
-          {saveOf(s) === "not_saved" ? "Work not saved" : stateWord(s, me)}
-        </span>
+        {saveOf(s) === "not_saved" ? (
+          // Work at risk: one press away from what is and isn't saved.
+          <button type="button" onClick={() => show("saves")} className="ml-auto rounded-md text-row whitespace-nowrap text-warning underline underline-offset-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:min-h-11">
+            Work not saved
+          </button>
+        ) : (
+          <span className={stateWord(s, me) === "Waiting on you" ? "ml-auto text-row whitespace-nowrap text-warning" : "ml-auto text-row whitespace-nowrap text-foreground-2"}>{stateWord(s, me)}</span>
+        )}
       </header>
       <div role="tablist" aria-label="What to show" className="flex h-tab-strip shrink-0 items-end gap-1 border-b px-4 lg:px-6">
-        {(["conversation", "change"] as const).map((v) => (
+        {VIEWS.map((v) => (
           <button
             key={v}
             type="button"
@@ -143,21 +157,28 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
             aria-controls={`panel-${v}`}
             onClick={() => setView(v)}
             onKeyDown={(e) => {
-              // The tabs' own keys: left and right move between them.
-              if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+              // The tabs' own keys: left and right move between them, round; Home and End to the ends.
+              const at = VIEWS.indexOf(v);
+              const next = e.key === "ArrowRight" ? VIEWS[(at + 1) % VIEWS.length] : e.key === "ArrowLeft" ? VIEWS[(at + VIEWS.length - 1) % VIEWS.length] : e.key === "Home" ? VIEWS[0] : e.key === "End" ? VIEWS[VIEWS.length - 1] : undefined;
+              if (next === undefined) return;
               e.preventDefault();
-              const next = v === "conversation" ? "change" : "conversation";
-              setView(next);
-              document.getElementById(`tab-${next}`)?.focus();
+              show(next);
             }}
             tabIndex={view === v ? 0 : -1}
             className={view === v ? "-mb-px h-9 border-b-2 border-foreground px-2 text-row font-medium text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:h-11" : "-mb-px h-9 border-b-2 border-transparent px-2 text-row text-foreground-2 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:h-11"}
           >
-            {v === "conversation" ? "Conversation" : s.files > 0 ? `Change · ${s.files === 1 ? "1 file" : `${s.files} files`}` : "Change"}
+            {v === "conversation" ? "Conversation" : v === "saves" ? "Saves" : s.files > 0 ? `Change · ${s.files === 1 ? "1 file" : `${s.files} files`}` : "Change"}
           </button>
         ))}
       </div>
-      {view === "change" ? (
+      {view === "saves" ? (
+        <div role="tabpanel" id="panel-saves" aria-labelledby="tab-saves" className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-settings px-4 pt-6 pb-8 lg:px-6">
+            {/* Read again on a save's or a workspace's event, or when the session's save moves on. */}
+            <SavesView session={s.id} projectId={s.project_id} mine={mine} refresh={`${c.savesSeq}:${s.save}`} />
+          </div>
+        </div>
+      ) : view === "change" ? (
         <div role="tabpanel" id="panel-change" aria-labelledby="tab-change" className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-settings px-4 pt-6 pb-8 lg:px-6">
             <ChangeView session={s.id} conversation={c} projectId={s.project_id} mine={mine} landing={s.landing} />

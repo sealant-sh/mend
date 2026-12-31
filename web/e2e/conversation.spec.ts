@@ -382,6 +382,9 @@ test("a question is answered in the person's own words, and someone else only re
   await signIn(page, server, bea);
   await page.goto(`${server.url}/s/${id}`);
   await expect(page.getByRole("region", { name: "The agent's question" })).toContainText("Waiting for Ada Lovelace to answer.");
+  // Leave the page first: with its cookie gone, its own next read would send it to sign in, and
+  // that could land during the next goto and abort one or the other.
+  await page.goto("about:blank");
   await page.context().clearCookies();
   await signIn(page, server, ada);
   await page.goto(`${server.url}/s/${id}`);

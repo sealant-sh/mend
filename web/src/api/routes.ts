@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { Accepted, AcceptDraft, AnswerDraft, AnswerResult, Done, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InvitationLook, LandDraft, Landing, LandingList, MergeDraft, LoginDraft, LoginList, LoginView, MarkDraft, Me, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, ResetDraft, Session, SessionDraft, SessionSummary, SignInDraft, Turn, InterruptResult } from "./generated.ts";
+import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, Done, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, InvitationLook, LandDraft, Landing, LandingList, LoginDraft, LoginList, LoginView, MarkDraft, Me, MergeDraft, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, ResetDraft, Saves, Session, SessionDraft, SessionSummary, SignInDraft, Turn } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -83,3 +83,9 @@ export const listPullRequests = (id: string): Promise<Result<PullRequestList>> =
 
 /** `POST /sessions/{id}/pull-requests/merge`, under operation id `op`: the session's owner merges an open pull request, as its head was when they looked. */
 export const mergePullRequest = (id: string, draft: MergeDraft, op: string): Promise<Result<PullRequest>> => request("MergePullRequest", { id, body: draft, operation: op });
+
+/** `GET /sessions/{id}/saves`: where the session's saves stand, and the work left on other machines. */
+export const listSaves = (id: string): Promise<Result<Saves>> => request("Saves", { id });
+
+/** `POST /sessions/{id}/export`: the work left in `workspace` put on a branch of its own. Each ask is a new export, with a new branch. */
+export const exportWork = (id: string, draft: ExportDraft): Promise<Result<ExportStarted>> => request("Export", { id, body: draft });
