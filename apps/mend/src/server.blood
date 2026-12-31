@@ -142,7 +142,7 @@ pub fn log_tail(path: str, n: u64) -> str needs { std.sys.Fs } {
     let lines = text.trim().lines()
     let from = if lines.len() > n { lines.len() - n } else { 0 }
     let out: Vec<str> = []
-    for i in from..lines.len() { out.push("    ${clean_text(render_line(lines.get_cloned(i) ?? ""))}") }
+    for i in from..lines.len() { out.push("    ${render_line(lines.get_cloned(i) ?? "")}") }
     std.text.join(out, "\n")
 }
 

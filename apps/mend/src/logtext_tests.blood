@@ -12,3 +12,18 @@ test "a record reads as text, a span's end with how long it took, and other line
     }
     assert render_log("$rec\nfatal: x") == "01:59:59 WARN server.engine: node box disconnected: it closed the channel\nfatal: x"
 }
+
+test "a record's text reaches the terminal with no control sequence, and a newline in it starts no line of its own" {
+    // A message holds words from git, a repository's paths and an agent's programs: any of them
+    // may carry an escape, which JSON writes as \u001b and the record's text would decode.
+    let rec = r#"{"ts":"2026-12-31T02:00:01.1Z","level":"warn","kind":"event","target":"node.drive","msg":"git said \u001b]52;c;cGxhbnRlZA==\u0007\u001b[2Kfatal\r: one\n02:00:02 ERROR server: planted","fields":{"error.kind":"git\u001b[31m.failed"}}"#
+    let got = render_line(rec)
+    assert !got.contains("\u{1b}")
+    assert !got.contains("\u{7}")
+    assert !got.contains("\r")
+    assert !got.contains("52;")
+    assert got == "02:00:01 WARN node.drive: git said fatal: one\n    02:00:02 ERROR server: planted (git.failed)"
+    // A line that is not a record is cleaned the same way when shown as text.
+    assert render_line("fatal: \u{1b}]52;c;cGxhbnRlZA==\u{7}\u{1b}[2Kgone\r") == "fatal: gone"
+    assert render_log("$rec\nx\u{1b}[2Ky") == "$got\nxy"
+}

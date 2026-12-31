@@ -301,7 +301,11 @@ Done in `blood-p4-telemetry-3`:
 - How a proxy ended, said by `egress.node` when it starts the next one, from the keeper's
   `egress.exit`, the last `blood trap:` line of its log and the cgroup's `memory.events`:
   `exit.trap` (with the trap's kind as `reason`), `exit.oom` (SIGKILL while `oom_kill` rose since
-  it started), `exit.signal` (with the signal's name), `exit.failed` or `exit.ok`.
+  it started), `exit.signal` (with the signal's name), `exit.failed` or `exit.ok`. `oom_kill` is
+  counted for the node's whole cgroup, so a proxy SIGKILLed by someone while another process there
+  was killed for memory reads as `exit.oom` too: a best guess, not proof. A proxy the node stopped
+  itself (`egress.node.stop`, before its signal, writes `egress.stopped`) is said at Info, as no
+  ending.
 - The proxy stops in the turn of its loop whose write to its keeper failed, not at its next tick:
   in the Docker test that kills the keeper, 0 of 50 requests failed (5 before; 0 when SIGPIPE
   ended it).

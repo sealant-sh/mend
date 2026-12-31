@@ -3,12 +3,16 @@ namespace mend
 // What `mend server logs` and a failed start show of a log the keeper kept: the server and the
 // node write one JSON record a line when nobody watches, and a person reads them as text. A
 // line that is not a record (a trap's words, git's, a program that wrote text) is shown as it is.
+// Either is text from git, a repository or an agent's programs, which JSON carried safely as
+// `\u001b` and decoding brings back: what is shown goes through `clean_text`, so it moves no
+// cursor, rewrites no line and sets no clipboard. `--json` shows the lines raw.
 
 /// One line of a log as a person reads it: a record as `HH:MM:SS LEVEL target: message`, and an
-/// error's kind after it; any other line as it is.
+/// error's kind after it; any other line as it is. Either with every control sequence removed,
+/// and each newline of a record's message indented, so it starts no line that reads as a record.
 pub fn render_line(line: str) -> str {
     let t = line.trim()
-    if !t.starts_with("{\"ts\":") { return line.clone() }
+    if !t.starts_with("{\"ts\":") { return clean_text(line) }
     let got: Option<str> = try {
         let c = std.json.Cursor.new(std.bytes.of_str(t))
         let ts = c.opt_str("ts")? ?? ""
@@ -26,9 +30,9 @@ pub fn render_line(line: str) -> str {
             .Some(f) => match f.opt_str("error.kind")? { .Some(k) => " ($k)", .None => "" },
             .None => "",
         }
-        "$head $what$err"
+        clean_text("$head $what$err").replace("\n", "\n    ")
     }
-    got ?? line.clone()
+    got ?? clean_text(line)
 }
 
 /// Every line of `text`, rendered.
