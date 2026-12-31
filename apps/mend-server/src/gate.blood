@@ -68,7 +68,7 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         .EvictMachine => .Asks { action: .EvictMachine, subject: .Path },
         .SessionMachines => .Asks { action: .ReadSession, subject: .Path },
         .ListSummaries | .SummaryFeed => .Asks { action: .ListSessions, subject: .Caller },
-        .MarkSession => .Asks { action: .ReadSession, subject: .Path },
+        .MarkSession | .Record | .Change => .Asks { action: .ReadSession, subject: .Path },
     }
 }
 

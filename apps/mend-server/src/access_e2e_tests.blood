@@ -330,7 +330,7 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .EvictMachine => .Some(.EvictMachine),
         .SessionMachines => .Some(.ReadSession),
         .ListSummaries | .SummaryFeed => .Some(.ListSessions),
-        .MarkSession => .Some(.ReadSession),
+        .MarkSession | .Record | .Change => .Some(.ReadSession),
     }
 }
 

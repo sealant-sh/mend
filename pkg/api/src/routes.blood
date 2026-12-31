@@ -139,12 +139,18 @@ pub enum Route {
     RemoveGitLogin
     /// Says whether the caller's own Git login may be used for a project's repositories.
     AnswerGit
+    /// A span of a session's record as JSON, bounded as its stream is: the turns a page shows,
+    /// and older ones as it scrolls.
+    Record
+    /// The files a session's change touched, from its start to a turn's checkpoint, each with its
+    /// status and counts; one file's diff is `Diff` with `path`.
+    Change
 }
 
 pub fn Route.all() -> Vec<Route> {
     [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings,
      .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
-     .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit]
+     .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit, .Record, .Change]
 }
 
 /// `GET` or `POST`.
@@ -223,6 +229,8 @@ pub fn Route.pattern(r: Route) -> str {
         .ListSummaries => "/summaries",
         .SummaryFeed => "/summaries/feed",
         .MarkSession => "/sessions/{id}/mark",
+        .Record => "/sessions/{id}/record",
+        .Change => "/sessions/{id}/change",
     }
 }
 
@@ -295,6 +303,8 @@ pub fn Route.id(r: Route) -> u32 {
         .ListSummaries => 85,
         .SummaryFeed => 86,
         .MarkSession => 87,
+        .Record => 88,
+        .Change => 89,
         // Git logins' from 60 (4.2b): 100 and up are the server's own node, capture and machine
         // routes.
         .ListGitLogins => 60,

@@ -1079,6 +1079,15 @@
             }
           },
           {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "description": "Only this file's diff, at most 1 MiB, by its path in `GET /sessions/{id}/change` (a renamed file's new one); a path that is not text is in the whole diff only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "traceparent",
             "in": "header",
             "required": false,
@@ -1099,7 +1108,7 @@
             }
           },
           "400": {
-            "description": "Bad Request: invalid",
+            "description": "Bad Request: invalid, path_not_text",
             "content": {
               "application/json": {
                 "schema": {
@@ -1108,7 +1117,8 @@
               }
             },
             "x-mend-codes": [
-              "invalid"
+              "invalid",
+              "path_not_text"
             ]
           },
           "401": {
@@ -1138,7 +1148,7 @@
             ]
           },
           "404": {
-            "description": "Not Found: not_found, no_checkpoint",
+            "description": "Not Found: not_found, no_checkpoint, no_file",
             "content": {
               "application/json": {
                 "schema": {
@@ -1148,7 +1158,8 @@
             },
             "x-mend-codes": [
               "not_found",
-              "no_checkpoint"
+              "no_checkpoint",
+              "no_file"
             ]
           },
           "409": {
@@ -8448,6 +8459,295 @@
           }
         ]
       }
+    },
+    "/sessions/{id}/record": {
+      "get": {
+        "operationId": "Record",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "Events after this sequence number; 0 without it.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "upto",
+            "in": "query",
+            "required": false,
+            "description": "Events up to this one, such as a turn's `first_seq`; the record's latest without it.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/sessions/{id}/change": {
+      "get": {
+        "operationId": "Change",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "turn",
+            "in": "query",
+            "required": false,
+            "description": "The change turn N made, against the checkpoint before it; without it, against the commit the session started from.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found, no_checkpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found",
+              "no_checkpoint"
+            ]
+          },
+          "409": {
+            "description": "Conflict: running, refused, no_base",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "running",
+              "refused",
+              "no_base"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable, making, busy, too_slow, no_store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable",
+              "making",
+              "busy",
+              "too_slow",
+              "no_store"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -11516,6 +11816,118 @@
           }
         },
         "description": "`POST /sessions/{id}/mark`: done or not, and snoozed until a time (UTC, RFC 3339) or not."
+      },
+      "RecordPage": {
+        "type": "object",
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "seq": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "event": {
+                  "type": "string"
+                },
+                "data": {}
+              },
+              "required": [
+                "seq",
+                "event",
+                "data"
+              ],
+              "description": "One event of a session's record, as `GET /sessions/{id}/record` gives it: `data` is what\n`x-mend-events` names for its kind, and a kind a client does not know is a newer server's."
+            }
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "last_seq": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "events",
+          "more",
+          "last_seq"
+        ],
+        "description": "A span of a session's record: events after `after` and up to `upto`, at most 256 of them and\n1 MiB, with `more` when the span holds more; `last_seq` is the record's latest when it was read."
+      },
+      "ChangeList": {
+        "type": "object",
+        "properties": {
+          "checkpoint": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Its path, as text. A path that is not UTF-8 is shown with its bad bytes replaced, and its\nbytes in `path_hex`; its diff is in the whole one."
+                },
+                "path_hex": {
+                  "type": "string",
+                  "default": ""
+                },
+                "old_path": {
+                  "type": "string",
+                  "default": "",
+                  "description": "Where it came from, when it was renamed or copied."
+                },
+                "old_path_hex": {
+                  "type": "string",
+                  "default": ""
+                },
+                "status": {
+                  "type": "string",
+                  "description": "`added`, `modified`, `deleted`, `renamed`, `copied` or `type_changed`."
+                },
+                "added": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "removed": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "binary": {
+                  "type": "boolean",
+                  "description": "Its contents are not text: no lines are counted, and its diff says only that it changed."
+                }
+              },
+              "required": [
+                "path",
+                "status",
+                "added",
+                "removed",
+                "binary"
+              ],
+              "description": "A file a session's change touched."
+            }
+          },
+          "cut": {
+            "type": "boolean",
+            "default": false
+          },
+          "behind": {
+            "type": "string",
+            "default": "",
+            "description": "Turns that settled after the checkpoint and have none of their own yet."
+          }
+        },
+        "required": [
+          "checkpoint",
+          "files"
+        ],
+        "description": "`GET /sessions/{id}/change`: the files of a change, in git's order, at most 10,000 of them\n(`cut` when there were more), and the checkpoint it was read at."
       },
       "ErrorBody": {
         "type": "object",

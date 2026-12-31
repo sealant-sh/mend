@@ -118,12 +118,34 @@ priv fn checkpoints_and_landing(name: str) -> bool needs { linux.Sys, std.sys.Ne
         let turn1 = call(s.port, "GET", "/sessions/${s.sid}/diff?turn=1", s.r.key, "")?
         check(mut failures, turn1.status == 200 && !turn1.body.contains("+committed") && turn1.body.contains("changes.txt"), "turn 1's diff holds only what it changed: ${turn1.status} ${turn1.body}")
         check(mut failures, !base.is_empty(), "the workspace has a HEAD")
+        // The change by file: each file with its status, and one file's diff alone.
+        let change = call(s.port, "GET", "/sessions/${s.sid}/change", s.r.key, "")?
+        check(mut failures, change.status == 200 && change.body.contains("{\"path\":\"src/new.txt\",\"status\":\"added\"") && change.body.contains("\"path\":\"changes.txt\"") && change.body.contains("\"path\":\"x.log\"") && !change.body.contains("build/o") && api.check_reply(api.Route.Change, change.status.to_u16(), change.body).is_empty(), "the change lists its files, each with its status, and not the ignored one: ${change.status} ${change.body}")
+        let one = call(s.port, "GET", "/sessions/${s.sid}/diff?path=src%2Fnew.txt", s.r.key, "")?
+        check(mut failures, one.status == 200 && one.body.contains("src/new.txt") && !one.body.contains("changes.txt"), "one file's diff holds that file alone: ${one.status} ${one.body}")
+        // A name that is not UTF-8 is listed, its bytes kept; its diff is in the whole one.
+        check(mut failures, change.body.contains("\"path_hex\":\"6eff\""), "the file whose name is not UTF-8 is listed with its bytes: ${change.body}")
+        let odd = call(s.port, "GET", "/sessions/${s.sid}/diff?path=n%FF", s.r.key, "")?
+        check(mut failures, odd.status == 400 && odd.body.contains("path_not_text"), "a path that is not text has no diff of its own, and says where it is: ${odd.status} ${odd.body}")
+        let nope = call(s.port, "GET", "/sessions/${s.sid}/diff?path=not%2Fthere", s.r.key, "")?
+        check(mut failures, nope.status == 404 && nope.body.contains("no_file"), "a file the change does not touch has no diff: ${nope.status} ${nope.body}")
+        // Its counts are on the session's summary.
+        let listed = call(s.port, "GET", "/summaries", s.r.key, "")?
+        check(mut failures, listed.status == 200 && !listed.body.contains("\"files\":0,") && listed.body.contains("\"files\":"), "the summary counts the change's files: ${listed.body}")
+        // The record, a span at a time, bounded as its stream is.
+        let span = call(s.port, "GET", "/sessions/${s.sid}/record?after=0&upto=3", s.r.key, "")?
+        check(mut failures, span.status == 200 && span.body.contains("{\"seq\":1,") && span.body.contains("{\"seq\":3,") && !span.body.contains("{\"seq\":4,") && span.body.contains("\"more\":false") && api.check_reply(api.Route.Record, span.status.to_u16(), span.body).is_empty(), "a span of the record holds its events and no more: ${span.status} ${span.body}")
+        let ahead = call(s.port, "GET", "/sessions/${s.sid}/record?after=999999", s.r.key, "")?
+        let backwards = call(s.port, "GET", "/sessions/${s.sid}/record?after=3&upto=2", s.r.key, "")?
+        check(mut failures, ahead.status == 400 && backwards.status == 400, "a span ahead of the record, or that ends before it starts, is refused: ${ahead.status} ${backwards.status}")
         // Another person reads no such session, and lands nothing.
         let bob = create_person_key(s.r.kit.server, s.r.db_url, "Bob") ?? ""
         let theirs = call(s.port, "GET", "/sessions/${s.sid}/checkpoints", bob, "")?
         let their_diff = call(s.port, "GET", "/sessions/${s.sid}/diff", bob, "")?
         let their_land = call(s.port, "POST", "/sessions/${s.sid}/land", bob, "{}")?
-        check(mut failures, theirs.status == 404 && their_diff.status == 404 && their_land.status == 404, "another person reads no checkpoint and lands nothing: ${theirs.status} ${their_diff.status} ${their_land.status}")
+        let their_change = call(s.port, "GET", "/sessions/${s.sid}/change", bob, "")?
+        let their_record = call(s.port, "GET", "/sessions/${s.sid}/record", bob, "")?
+        check(mut failures, theirs.status == 404 && their_diff.status == 404 && their_land.status == 404 && their_change.status == 404 && their_record.status == 404, "another person reads no checkpoint, change or record, and lands nothing: ${theirs.status} ${their_diff.status} ${their_land.status} ${their_change.status} ${their_record.status}")
         // `mend land`, as a person types it.
         let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' '$cli'"
         let login = sh_run("printf '%s\\n' '${s.r.key}' | $at login http://127.0.0.1:${s.port}")?

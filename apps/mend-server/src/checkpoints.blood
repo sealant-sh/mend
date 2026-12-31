@@ -489,38 +489,17 @@ pub fn answer_change(route: api.Route, req: http.Request, g: access.Grant, id: s
             for row in rows { out.push(checkpoint_view(row)) }
             json_reply(200, api.CheckpointList { base: c.base_commit.clone(), checkpoints: out })
         },
-        .Diff => {
-            let (from, to, behind) = match move diff_span(c, query_param(req, "turn"))? {
-                .Ok(s) => s,
+        .Diff | .Change => {
+            let ends = match move change_ends(c, query_param(req, "turn"), r)? {
+                .Ok(e) => e,
                 .Err(refusal) => return refusal,
-            }
-            if to.state != "made" {
-                if to.state == "refused" { return error_reply(409, "refused", "the checkpoint could not be made: ${to.why}") }
-                return error_reply(503, "making", "the checkpoint is being made; try again in a moment")
-            }
-            let dir = repo_of_checkpoint(r, c.project_id, to)
-            // The commit the session started from; before any workspace said it, HEAD at its
-            // first checkpoint.
-            let start = if from.is_empty() { first_head(c.id)? } else { from }
-            let algo = algo_named(to.algo)
-            let base = if start.is_empty() { gitdata.hex(gitdata.object_id(algo, .Tree, []).view_of()) } else { start }
-            if !start.is_empty() {
-                let has = gitrepo.run(r.git, dir, ["cat-file", "-e", "--end-of-options", "$base^{commit}"], "", 4_096, [])
-                if !has.ok() { return error_reply(409, "no_base", "the commit the session started from (${base[0..std.num.min(base.len(), 12)]}) is not in its repository any more") }
             }
             // A diff runs on an API worker: a few at once, each for a minute at most, and its
             // output stopped at the bound as git writes it.
             if !Hub.diff_begin(DIFF_SLOTS) { return error_reply(503, "busy", "the server is making ${DIFF_SLOTS} other diffs; try again in a moment") }
-            let g = r.git
-            g.timeout_ms = DIFF_TIMEOUT_MS
-            let d = gitrepo.run(g, dir, ["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index", "--end-of-options", base, to.commit_id.clone(), "--"], "", DIFF_MAX, [])
+            let answered = if route == api.Route.Change { change_list(r.git, ends) } else { diff_of(r.git, ends, req) }
             Hub.diff_end()
-            if d.code == -2 { return error_reply(413, "too_large", "the diff is more than ${DIFF_MAX / 1_048_576} MiB, more than the server gives; land the change and read it with git") }
-            if d.code == -1 { return error_reply(503, "too_slow", "the diff took more than ${DIFF_TIMEOUT_MS / 1_000} s to make, more than the server gives; land the change and read it with git") }
-            if !d.ok() { return error_reply(503, "unavailable", "the server's git could not make the diff: ${d.why()}") }
-            let resp = http.Response.bytes(200, d.out.clone()).with_content_type("text/x-diff").with_header("X-Mend-Checkpoint", "${to.n}")
-            if !behind.is_empty() { resp = resp.with_header("X-Mend-Behind", behind) }
-            .Reply(resp)
+            answered
         },
         .Land | .Landings => answer_landing(route, req, g, c, k, r)?,
         _ => not_found(),
@@ -561,4 +540,141 @@ pub fn count_numstat(text: str) -> (i64, i64, i64) {
         if (try std.num.parse_i64(cols[1])).ok() is .Some(b) { removed += b }
     }
     (added, removed, files)
+}
+
+/// The ends of a change a request names: its repository, the commit it starts from, the
+/// checkpoint it ends at, and the turns after that checkpoint that have none yet.
+priv struct Ends {
+    dir: str
+    base: str
+    to: store.CheckpointRow
+    behind: str
+}
+
+/// The ends of session `c`'s change to turn `turn`'s checkpoint ("" for its latest), or the
+/// answer that says why there is none.
+priv fn change_ends(c: store.ChangeOf, turn: str, r: Repos) -> Result<Ends, http.Outcome> needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let (from, to, behind) = match move diff_span(c, turn)? {
+        .Ok(s) => s,
+        .Err(refusal) => return .Err(refusal),
+    }
+    if to.state != "made" {
+        if to.state == "refused" { return .Err(error_reply(409, "refused", "the checkpoint could not be made: ${to.why}")) }
+        return .Err(error_reply(503, "making", "the checkpoint is being made; try again in a moment"))
+    }
+    let dir = repo_of_checkpoint(r, c.project_id, to)
+    // The commit the session started from; before any workspace said it, HEAD at its first
+    // checkpoint.
+    let start = if from.is_empty() { first_head(c.id)? } else { from }
+    let algo = algo_named(to.algo)
+    let base = if start.is_empty() { gitdata.hex(gitdata.object_id(algo, .Tree, []).view_of()) } else { start }
+    if !start.is_empty() {
+        let has = gitrepo.run(r.git, dir, ["cat-file", "-e", "--end-of-options", "$base^{commit}"], "", 4_096, [])
+        if !has.ok() { return .Err(error_reply(409, "no_base", "the commit the session started from (${base[0..std.num.min(base.len(), 12)]}) is not in its repository any more")) }
+    }
+    .Ok(Ends { dir, base, to, behind })
+}
+
+/// An answer of the change's own, with the checkpoint it was read at.
+priv fn change_reply(move resp: http.Response, e: Ends) -> http.Outcome {
+    let r = resp.with_header("X-Mend-Checkpoint", "${e.to.n}")
+    .Reply(if e.behind.is_empty() { r } else { r.with_header("X-Mend-Behind", e.behind) })
+}
+
+/// The whole diff, or one file's (`path`).
+priv fn diff_of(git: gitrepo.Git, e: Ends, req: http.Request) -> http.Outcome needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let g = git
+    g.timeout_ms = DIFF_TIMEOUT_MS
+    let wanted = query_bytes(req, "path")
+    if wanted is .Some(path) { return file_diff(g, e, path) }
+    let d = gitrepo.run(g, e.dir, ["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index", "--end-of-options", e.base.clone(), e.to.commit_id.clone(), "--"], "", DIFF_MAX, [])
+    if d.code == -2 { return error_reply(413, "too_large", "the diff is more than ${DIFF_MAX / 1_048_576} MiB, more than the server gives; land the change and read it with git") }
+    if d.code == -1 { return error_reply(503, "too_slow", "the diff took more than ${DIFF_TIMEOUT_MS / 1_000} s to make, more than the server gives; land the change and read it with git") }
+    if !d.ok() { return error_reply(503, "unavailable", "the server's git could not make the diff: ${d.why()}") }
+    change_reply(http.Response.bytes(200, d.out.clone()).with_content_type("text/x-diff"), e)
+}
+
+/// The most one file's diff gives.
+pub const FILE_DIFF_MAX: u64 = 1_048_576
+
+/// One file's diff: by its new path, with its old one when it was renamed or copied, as the change
+/// lists it.
+priv fn file_diff(g: gitrepo.Git, e: Ends, path: Vec<u8>) -> http.Outcome needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let as_text: Option<str> = try std.text.from_utf8(path.clone())
+    let .Some(wanted) = as_text else { return error_reply(400, "path_not_text", "that path is not UTF-8, so the server cannot ask git for it alone; its diff is in the whole one (without path)") }
+    let listed = match change_files_of(g, e) {
+        .Ok((files, _)) => files,
+        .Err(refusal) => return refusal,
+    }
+    let .Some(f) = listed.find { x => x.path == wanted && x.path_hex.is_empty() } else { return error_reply(404, "no_file", "the change does not touch that file") }
+    let args: Vec<str> = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--end-of-options", e.base.clone(), e.to.commit_id.clone(), "--"]
+    if !f.old_path.is_empty() && f.old_path_hex.is_empty() { args.push(":(literal)${f.old_path}") }
+    args.push(":(literal)$wanted")
+    let d = gitrepo.run(g, e.dir, args.view_of(), "", FILE_DIFF_MAX, [])
+    if d.code == -2 { return error_reply(413, "too_large", "this file's diff is more than ${FILE_DIFF_MAX / 1_048_576} MiB: too large to show; land the change and read it with git") }
+    if d.code == -1 { return error_reply(503, "too_slow", "the diff took more than ${DIFF_TIMEOUT_MS / 1_000} s to make, more than the server gives") }
+    if !d.ok() { return error_reply(503, "unavailable", "the server's git could not make the diff: ${d.why()}") }
+    change_reply(http.Response.bytes(200, d.out.clone()).with_content_type("text/x-diff"), e)
+}
+
+/// The files of the change, as git says them.
+priv fn change_files_of(git: gitrepo.Git, e: Ends) -> Result<(Vec<api.ChangedFile>, bool), http.Outcome> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let g = git
+    g.timeout_ms = DIFF_TIMEOUT_MS
+    let names = gitrepo.run(g, e.dir, ["diff", "--name-status", "-z", "-M", "--no-color", "--no-ext-diff", "--end-of-options", e.base.clone(), e.to.commit_id.clone(), "--"], "", DIFF_MAX, [])
+    let counts = gitrepo.run(g, e.dir, ["diff", "--numstat", "-z", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--end-of-options", e.base.clone(), e.to.commit_id.clone(), "--"], "", DIFF_MAX, [])
+    for d in [names.clone(), counts.clone()] {
+        if d.code == -1 { return .Err(error_reply(503, "too_slow", "listing the change took more than ${DIFF_TIMEOUT_MS / 1_000} s, more than the server gives")) }
+        // Past the bound git is cut short: the list says so.
+        if d.code != -2 && !d.ok() { return .Err(error_reply(503, "unavailable", "the server's git could not list the change: ${d.why()}")) }
+    }
+    match changed_files(names.out.view_of(), counts.out.view_of()) {
+        .Some((files, cut)) => .Ok((files, cut || names.code == -2 || counts.code == -2)),
+        .None => .Err(error_reply(503, "unavailable", "the server's git listed the change in a way the server does not read")),
+    }
+}
+
+/// `GET /sessions/{id}/change`.
+priv fn change_list(git: gitrepo.Git, e: Ends) -> http.Outcome needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    match change_files_of(git, e) {
+        .Ok((files, cut)) => {
+            let n = e.to.n
+            let behind = e.behind.clone()
+            change_reply(http.Response.json(200, api.ChangeList { checkpoint: if n < 0 { 0 } else { n.to_u64() }, files, cut, behind }), e)
+        },
+        .Err(refusal) => refusal,
+    }
+}
+
+/// Query parameter `name`, percent-decoded to its bytes: a path may be any bytes. `None` when it
+/// is not there.
+pub fn query_bytes(req: http.Request, name: str) -> Option<Vec<u8>> {
+    let q = req.query()
+    let key = std.bytes.of_str("$name=")
+    let at: u64 = 0
+    while at <= q.len() {
+        let end = at
+        while end < q.len() && q[end] != '&' { end += 1 }
+        let part = q[at..end]
+        if part.len() >= key.len() && part[0..key.len()] == key.view_of() {
+            let out: Vec<u8> = []
+            let i = key.len()
+            while i < part.len() {
+                let b = part[i]
+                if b == '%' && i + 2 < part.len() + 0 && hex_val(part[i + 1]) is .Some(h) && hex_val(part[i + 2]) is .Some(l) {
+                    out.push(h * 16 + l)
+                    i += 3
+                } else if b == '+' {
+                    out.push(' ')
+                    i += 1
+                } else {
+                    out.push(b)
+                    i += 1
+                }
+            }
+            return .Some(out)
+        }
+        at = end + 1
+    }
+    .None
 }

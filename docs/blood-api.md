@@ -168,3 +168,20 @@ How it holds:
   call; where it is refused, the server's start time, so cursors go stale at each restart) and
   the server's generation. At start, under the migration lock, rows touched by transactions this
   cluster has not reached (a dump restored into another) are touched now and the generation rises.
+
+## The record and the change, a piece at a time
+
+- `GET /sessions/{id}/record?after=&upto=` is a span of a session's record as JSON, bounded as its
+  stream is (256 events, 1 MiB; the first always comes whole): `events` (`seq`, `event`, and
+  `data` as `x-mend-events` names it for that kind), `more` when the span holds more, and
+  `last_seq`. With a turn's `first_seq` as `upto`, a page reads the turns it shows and older ones
+  as it scrolls. `after` ahead of the record, or `upto` before `after`, is `400 invalid`.
+- `GET /sessions/{id}/change?turn=` lists the files of the change, in git's order, at most 10,000
+  (`cut` when there were more): `path`, `old_path` when renamed or copied, `status` (`added`,
+  `modified`, `deleted`, `renamed`, `copied`, `type_changed`), `added`, `removed`, and `binary`. A
+  path that is not UTF-8 is shown with its bad bytes replaced and its bytes in `path_hex`: never
+  dropped. It is read from the same checkpoint as `diff`, with the same answers when there is none.
+- `GET /sessions/{id}/diff?path=` is one file's diff, at most 1 MiB (`413 too_large` past it: too
+  large to show), by its path as the change lists it, percent-encoded; a renamed file's old path
+  comes with it. A path that is not UTF-8 is `400 path_not_text`: the server's git takes text, and
+  its diff is in the whole one. A path the change does not touch is `404 no_file`.

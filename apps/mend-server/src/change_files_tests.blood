@@ -1,0 +1,57 @@
+namespace mend.server
+
+priv fn z(parts: [str]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts {
+        for b in std.bytes.of_str(p) { out.push(b) }
+        out.push(0)
+    }
+    out
+}
+
+test "a change by file: statuses, renames, binary files and counts, in git's order" {
+    let names = z(["M", "src/a.txt", "A", "b.bin", "R087", "old/c.txt", "new/c.txt", "D", "gone.txt", "T", "link"])
+    let counts = z(["3\t1\tsrc/a.txt", "-\t-\tb.bin", "2\t2\t", "old/c.txt", "new/c.txt", "0\t9\tgone.txt", "1\t1\tlink"])
+    let .Some((files, cut)) = changed_files(names.view_of(), counts.view_of()) else {
+        assert false
+        return
+    }
+    assert !cut
+    assert files.len() == 5
+    assert files[0] == api.ChangedFile { path: "src/a.txt", status: "modified", added: 3, removed: 1, binary: false }
+    assert files[1].status == "added" && files[1].binary && files[1].added == 0
+    assert files[2] == api.ChangedFile { path: "new/c.txt", old_path: "old/c.txt", status: "renamed", added: 2, removed: 2, binary: false }
+    assert files[3].status == "deleted" && files[3].removed == 9
+    assert files[4].status == "type_changed"
+}
+
+test "a path that is not UTF-8 is shown, its bytes kept in hex, never dropped" {
+    let names: Vec<u8> = [77u8, 0, 0x66, 0xff, 0x6f, 0]
+    let counts: Vec<u8> = []
+    for b in std.bytes.of_str("1\t0\t") { counts.push(b) }
+    counts.push(0x66)
+    counts.push(0xff)
+    counts.push(0x6f)
+    counts.push(0)
+    let .Some((files, _)) = changed_files(names.view_of(), counts.view_of()) else {
+        assert false
+        return
+    }
+    assert files.len() == 1
+    assert files[0].path_hex == "66ff6f" && files[0].path.starts_with("f") && files[0].added == 1
+}
+
+test "git cut short at the bound is a cut list; output git does not write is refused" {
+    let names = z(["M", "a"])
+    names.push(77)
+    names.push(0)
+    for b in std.bytes.of_str("partial") { names.push(b) }
+    let .Some((files, cut)) = changed_files(names.view_of(), z(["1\t1\ta"]).view_of()) else {
+        assert false
+        return
+    }
+    assert files.len() == 1 && cut
+    assert changed_files(z(["Q", "a"]).view_of(), z([]).view_of()) is .None
+    assert changed_files(z(["M", "a"]).view_of(), z(["x\t1\ta"]).view_of()) is .None
+    assert changed_files(z([]).view_of(), z([]).view_of()) == .Some(([], false))
+}
