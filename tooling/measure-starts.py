@@ -20,6 +20,7 @@ ROWS = (
     + [(f"node: {s}", s) for s in SPANS]
     + [(f"node: {r}", r) for r in RECORDS]
     + [("client: prompt to first word", "client.first"), ("client: prompt to settled", "client.settled")]
+    + [("clone: waiting for git's bundle", "clone.bundle"), ("clone: its pieces put in the guest", "clone.put"), ("clone: git clone of the bundle in the guest", "clone.git")]
 )
 
 
@@ -57,6 +58,25 @@ def node_values(path):
         elif kind == "event" and r.get("target") == "node.start" and fields.get("state") in RECORDS:
             got[fields["state"]].append(float(fields.get("duration_ms", 0)))
     return got, skipped, failed
+
+
+SPLIT = re.compile(r"clone split: waited for git's bundle (\d+) ms, put (\d+) pieces \((\d+) bytes\) in the guest in (\d+) ms, git clone of the bundle in the guest (\d+) ms")
+
+
+def split_values(path):
+    """The measuring PR's split of a path's clone: bundle wait, pieces put, git's clone; and git's own times once."""
+    got = {"clone.bundle": [], "clone.put": [], "clone.git": []}
+    pieces, perf = "", ""
+    for r in records(path):
+        m = SPLIT.search(r.get("msg", ""))
+        if m:
+            got["clone.bundle"].append(float(m.group(1)))
+            got["clone.put"].append(float(m.group(4)))
+            got["clone.git"].append(float(m.group(5)))
+            pieces = f"{m.group(2)} pieces, {int(m.group(3)) // 1048576} MiB"
+        elif "clone split: git's own times:" in r.get("msg", "") and not perf:
+            perf = r["msg"].split("git's own times:", 1)[1].strip()
+    return got, pieces, perf
 
 
 def server_values(path):
@@ -106,6 +126,12 @@ def main():
         got, skipped, failed = node_values(os.path.join(d, f"{label}-node.log"))
         got["turn.queued"] = server_values(os.path.join(d, f"{label}-server.log"))
         got["client.first"], got["client.settled"] = client_values(os.path.join(d, f"{runtime}-client.txt"), label)
+        split, pieces, perf = split_values(os.path.join(d, f"{label}-node.log"))
+        got.update(split)
+        if pieces:
+            notes.append(f"{label}: the bundle went in as {pieces}")
+        if perf:
+            notes.append(f"{label}: git's own times for one clone: {perf}")
         cols[label] = got
         for k in SPANS:
             if skipped[k]:

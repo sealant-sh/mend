@@ -65,11 +65,25 @@ jobs:
           MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
-          # The second run: `large` with its clone split, and `cold`, whose first run pulled no layer.
-          MEND_MEASURE_CASES: large,cold
+          # The third run: `large` with its clone split read into the table. `cold` is measured by
+          # the step after: in a case, the earlier sessions' containers keep the image's layers.
+          MEND_MEASURE_CASES: large
           MEND_MEASURE_PULL_IMAGE: 127.0.0.1:5005/mend-base:cold
           MEND_MEASURE_OUT: ${{ runner.temp }}/measure
         run: blood --frozen test --show-output --tag startmeasure apps/mend-server
+      - name: Ten pulls of the image from the job's registry, with nothing of it here
+        if: ${{ !cancelled() }}
+        run: |
+          ref=127.0.0.1:5005/mend-base:cold
+          curl -fsS -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' http://127.0.0.1:5005/v2/mend-base/manifests/cold \
+            | python3 -c 'import json,sys; m=json.load(sys.stdin); print("the image as pulled: %d MiB compressed in %d layers" % (sum(l["size"] for l in m["layers"]) // 1048576, len(m["layers"])))'
+          for i in $(seq 1 10); do
+            docker image rm -f mend-base:ci "$ref" >/dev/null 2>&1 || true
+            docker image prune -f >/dev/null
+            t0=$(date +%s%N); docker pull -q "$ref" >/dev/null; t1=$(date +%s%N)
+            echo "pull $i: $(( (t1 - t0) / 1000000 )) ms"
+          done
+          docker tag "$ref" mend-base:ci
       - name: Ten restores from the saves on another node
         if: false # measured in the first run
         shell: bash
@@ -176,11 +190,23 @@ jobs:
           MEND_NODE_CLOUD_HYPERVISOR: ${{ runner.temp }}/vm/cloud-hypervisor
           MEND_NODE_MKE2FS: ${{ runner.temp }}/vm/e2fsprogs/mke2fs
           MEND_RUNNER_TEST_BIN: ${{ github.workspace }}/out/mend-runner
-          # The second run: `large` with its clone split, and `cold`, whose first run pulled no layer.
-          MEND_MEASURE_CASES: large,cold
+          # The third run: `large` with its clone split read into the table. `cold` is measured by
+          # the step after: in a case, the earlier sessions' containers keep the image's layers.
+          MEND_MEASURE_CASES: large
           MEND_MEASURE_PULL_IMAGE: 127.0.0.1:5005/mend-base:cold
           MEND_MEASURE_OUT: ${{ runner.temp }}/measure
         run: blood --frozen test --show-output --tag startmeasure apps/mend-server
+      - name: Ten pulls of the image from the job's registry, with nothing of it here
+        if: ${{ !cancelled() }}
+        run: |
+          ref=127.0.0.1:5005/mend-base:cold
+          for i in $(seq 1 10); do
+            docker image rm -f mend-base:ci "$ref" >/dev/null 2>&1 || true
+            docker image prune -f >/dev/null
+            t0=$(date +%s%N); docker pull -q "$ref" >/dev/null; t1=$(date +%s%N)
+            echo "pull $i: $(( (t1 - t0) / 1000000 )) ms"
+          done
+          docker tag "$ref" mend-base:ci
       - name: Ten restores from the saves on another node, in microVMs
         if: false # measured in the first run
         shell: bash
