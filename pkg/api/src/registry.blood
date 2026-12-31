@@ -1,0 +1,296 @@
+namespace api
+
+// Every body the API sends or takes, by name: its schema and whether a text reads as it. Each
+// match has an arm for every body and no default, so a new one is named everywhere at once.
+
+@derive(Copy, Eq, Show)
+pub enum Body {
+    Health
+    ProjectList
+    ProjectDraft
+    Project
+    SessionList
+    SessionDraft
+    Session
+    SessionDetail
+    PromptDraft
+    Turn
+    InterruptResult
+    Saves
+    ExportDraft
+    ExportStarted
+    DiscardDraft
+    DiscardAnswer
+    DeleteDraft
+    DeleteAnswer
+    RecoverDraft
+    RecoverAnswer
+    StoreBytes
+    CheckpointList
+    LandDraft
+    Landing
+    LandingList
+    AnswerDraft
+    AnswerResult
+    SignInDraft
+    Me
+    Done
+    SwitchDraft
+    PasswordDraft
+    ResetDraft
+    TokenDraft
+    InvitationLook
+    AcceptDraft
+    Accepted
+    Org
+    InvitationDraft
+    Invitation
+    InvitationList
+    RoleDraft
+    Link
+    AuditPage
+    Departed
+    ShareDraft
+    KeyList
+    KeyDraft
+    Key
+    OperatorOrgList
+    OrgDraft
+    OrgMade
+    LimitDraft
+    OperatorPeople
+    ApprovalDraft
+    ApprovalStarted
+    PollDraft
+    ApprovalState
+    LoginList
+    LoginDraft
+    LoginView
+    MachineList
+    MachineChange
+    MachineChanged
+    SessionMachines
+    ErrorBody
+}
+
+pub fn Body.all() -> Vec<Body> {
+    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .ErrorBody]
+}
+
+/// The body's name, as the API document's `components.schemas` holds it.
+pub fn Body.name(b: Body) -> str {
+    match b {
+        .Health => "Health",
+        .ProjectList => "ProjectList",
+        .ProjectDraft => "ProjectDraft",
+        .Project => "Project",
+        .SessionList => "SessionList",
+        .SessionDraft => "SessionDraft",
+        .Session => "Session",
+        .SessionDetail => "SessionDetail",
+        .PromptDraft => "PromptDraft",
+        .Turn => "Turn",
+        .InterruptResult => "InterruptResult",
+        .Saves => "Saves",
+        .ExportDraft => "ExportDraft",
+        .ExportStarted => "ExportStarted",
+        .DiscardDraft => "DiscardDraft",
+        .DiscardAnswer => "DiscardAnswer",
+        .DeleteDraft => "DeleteDraft",
+        .DeleteAnswer => "DeleteAnswer",
+        .RecoverDraft => "RecoverDraft",
+        .RecoverAnswer => "RecoverAnswer",
+        .StoreBytes => "StoreBytes",
+        .CheckpointList => "CheckpointList",
+        .LandDraft => "LandDraft",
+        .Landing => "Landing",
+        .LandingList => "LandingList",
+        .AnswerDraft => "AnswerDraft",
+        .AnswerResult => "AnswerResult",
+        .SignInDraft => "SignInDraft",
+        .Me => "Me",
+        .Done => "Done",
+        .SwitchDraft => "SwitchDraft",
+        .PasswordDraft => "PasswordDraft",
+        .ResetDraft => "ResetDraft",
+        .TokenDraft => "TokenDraft",
+        .InvitationLook => "InvitationLook",
+        .AcceptDraft => "AcceptDraft",
+        .Accepted => "Accepted",
+        .Org => "Org",
+        .InvitationDraft => "InvitationDraft",
+        .Invitation => "Invitation",
+        .InvitationList => "InvitationList",
+        .RoleDraft => "RoleDraft",
+        .Link => "Link",
+        .AuditPage => "AuditPage",
+        .Departed => "Departed",
+        .ShareDraft => "ShareDraft",
+        .KeyList => "KeyList",
+        .KeyDraft => "KeyDraft",
+        .Key => "Key",
+        .OperatorOrgList => "OperatorOrgList",
+        .OrgDraft => "OrgDraft",
+        .OrgMade => "OrgMade",
+        .LimitDraft => "LimitDraft",
+        .OperatorPeople => "OperatorPeople",
+        .ApprovalDraft => "ApprovalDraft",
+        .ApprovalStarted => "ApprovalStarted",
+        .PollDraft => "PollDraft",
+        .ApprovalState => "ApprovalState",
+        .LoginList => "LoginList",
+        .LoginDraft => "LoginDraft",
+        .LoginView => "LoginView",
+        .MachineList => "MachineList",
+        .MachineChange => "MachineChange",
+        .MachineChanged => "MachineChanged",
+        .SessionMachines => "SessionMachines",
+        .ErrorBody => "ErrorBody",
+    }
+}
+
+/// The body's JSON Schema.
+pub fn Body.schema(b: Body) -> std.json.Value {
+    match b {
+        .Health => std.JsonSchema.json_schema<Health>(),
+        .ProjectList => std.JsonSchema.json_schema<ProjectList>(),
+        .ProjectDraft => std.JsonSchema.json_schema<ProjectDraft>(),
+        .Project => std.JsonSchema.json_schema<Project>(),
+        .SessionList => std.JsonSchema.json_schema<SessionList>(),
+        .SessionDraft => std.JsonSchema.json_schema<SessionDraft>(),
+        .Session => std.JsonSchema.json_schema<Session>(),
+        .SessionDetail => std.JsonSchema.json_schema<SessionDetail>(),
+        .PromptDraft => std.JsonSchema.json_schema<PromptDraft>(),
+        .Turn => std.JsonSchema.json_schema<Turn>(),
+        .InterruptResult => std.JsonSchema.json_schema<InterruptResult>(),
+        .Saves => std.JsonSchema.json_schema<Saves>(),
+        .ExportDraft => std.JsonSchema.json_schema<ExportDraft>(),
+        .ExportStarted => std.JsonSchema.json_schema<ExportStarted>(),
+        .DiscardDraft => std.JsonSchema.json_schema<DiscardDraft>(),
+        .DiscardAnswer => std.JsonSchema.json_schema<DiscardAnswer>(),
+        .DeleteDraft => std.JsonSchema.json_schema<DeleteDraft>(),
+        .DeleteAnswer => std.JsonSchema.json_schema<DeleteAnswer>(),
+        .RecoverDraft => std.JsonSchema.json_schema<RecoverDraft>(),
+        .RecoverAnswer => std.JsonSchema.json_schema<RecoverAnswer>(),
+        .StoreBytes => std.JsonSchema.json_schema<StoreBytes>(),
+        .CheckpointList => std.JsonSchema.json_schema<CheckpointList>(),
+        .LandDraft => std.JsonSchema.json_schema<LandDraft>(),
+        .Landing => std.JsonSchema.json_schema<Landing>(),
+        .LandingList => std.JsonSchema.json_schema<LandingList>(),
+        .AnswerDraft => std.JsonSchema.json_schema<AnswerDraft>(),
+        .AnswerResult => std.JsonSchema.json_schema<AnswerResult>(),
+        .SignInDraft => std.JsonSchema.json_schema<SignInDraft>(),
+        .Me => std.JsonSchema.json_schema<Me>(),
+        .Done => std.JsonSchema.json_schema<Done>(),
+        .SwitchDraft => std.JsonSchema.json_schema<SwitchDraft>(),
+        .PasswordDraft => std.JsonSchema.json_schema<PasswordDraft>(),
+        .ResetDraft => std.JsonSchema.json_schema<ResetDraft>(),
+        .TokenDraft => std.JsonSchema.json_schema<TokenDraft>(),
+        .InvitationLook => std.JsonSchema.json_schema<InvitationLook>(),
+        .AcceptDraft => std.JsonSchema.json_schema<AcceptDraft>(),
+        .Accepted => std.JsonSchema.json_schema<Accepted>(),
+        .Org => std.JsonSchema.json_schema<Org>(),
+        .InvitationDraft => std.JsonSchema.json_schema<InvitationDraft>(),
+        .Invitation => std.JsonSchema.json_schema<Invitation>(),
+        .InvitationList => std.JsonSchema.json_schema<InvitationList>(),
+        .RoleDraft => std.JsonSchema.json_schema<RoleDraft>(),
+        .Link => std.JsonSchema.json_schema<Link>(),
+        .AuditPage => std.JsonSchema.json_schema<AuditPage>(),
+        .Departed => std.JsonSchema.json_schema<Departed>(),
+        .ShareDraft => std.JsonSchema.json_schema<ShareDraft>(),
+        .KeyList => std.JsonSchema.json_schema<KeyList>(),
+        .KeyDraft => std.JsonSchema.json_schema<KeyDraft>(),
+        .Key => std.JsonSchema.json_schema<Key>(),
+        .OperatorOrgList => std.JsonSchema.json_schema<OperatorOrgList>(),
+        .OrgDraft => std.JsonSchema.json_schema<OrgDraft>(),
+        .OrgMade => std.JsonSchema.json_schema<OrgMade>(),
+        .LimitDraft => std.JsonSchema.json_schema<LimitDraft>(),
+        .OperatorPeople => std.JsonSchema.json_schema<OperatorPeople>(),
+        .ApprovalDraft => std.JsonSchema.json_schema<ApprovalDraft>(),
+        .ApprovalStarted => std.JsonSchema.json_schema<ApprovalStarted>(),
+        .PollDraft => std.JsonSchema.json_schema<PollDraft>(),
+        .ApprovalState => std.JsonSchema.json_schema<ApprovalState>(),
+        .LoginList => std.JsonSchema.json_schema<LoginList>(),
+        .LoginDraft => std.JsonSchema.json_schema<LoginDraft>(),
+        .LoginView => std.JsonSchema.json_schema<LoginView>(),
+        .MachineList => std.JsonSchema.json_schema<MachineList>(),
+        .MachineChange => std.JsonSchema.json_schema<MachineChange>(),
+        .MachineChanged => std.JsonSchema.json_schema<MachineChanged>(),
+        .SessionMachines => std.JsonSchema.json_schema<SessionMachines>(),
+        .ErrorBody => std.JsonSchema.json_schema<ErrorBody>(),
+    }
+}
+
+priv fn reads_as<T: std.Json>(text: str) -> bool { (try std.json.decode<T>(text)).is_ok() }
+
+/// Whether `text` reads as the body: what the server answers is what its contract says.
+pub fn Body.reads(b: Body, text: str) -> bool {
+    match b {
+        .Health => reads_as<Health>(text),
+        .ProjectList => reads_as<ProjectList>(text),
+        .ProjectDraft => reads_as<ProjectDraft>(text),
+        .Project => reads_as<Project>(text),
+        .SessionList => reads_as<SessionList>(text),
+        .SessionDraft => reads_as<SessionDraft>(text),
+        .Session => reads_as<Session>(text),
+        .SessionDetail => reads_as<SessionDetail>(text),
+        .PromptDraft => reads_as<PromptDraft>(text),
+        .Turn => reads_as<Turn>(text),
+        .InterruptResult => reads_as<InterruptResult>(text),
+        .Saves => reads_as<Saves>(text),
+        .ExportDraft => reads_as<ExportDraft>(text),
+        .ExportStarted => reads_as<ExportStarted>(text),
+        .DiscardDraft => reads_as<DiscardDraft>(text),
+        .DiscardAnswer => reads_as<DiscardAnswer>(text),
+        .DeleteDraft => reads_as<DeleteDraft>(text),
+        .DeleteAnswer => reads_as<DeleteAnswer>(text),
+        .RecoverDraft => reads_as<RecoverDraft>(text),
+        .RecoverAnswer => reads_as<RecoverAnswer>(text),
+        .StoreBytes => reads_as<StoreBytes>(text),
+        .CheckpointList => reads_as<CheckpointList>(text),
+        .LandDraft => reads_as<LandDraft>(text),
+        .Landing => reads_as<Landing>(text),
+        .LandingList => reads_as<LandingList>(text),
+        .AnswerDraft => reads_as<AnswerDraft>(text),
+        .AnswerResult => reads_as<AnswerResult>(text),
+        .SignInDraft => reads_as<SignInDraft>(text),
+        .Me => reads_as<Me>(text),
+        .Done => reads_as<Done>(text),
+        .SwitchDraft => reads_as<SwitchDraft>(text),
+        .PasswordDraft => reads_as<PasswordDraft>(text),
+        .ResetDraft => reads_as<ResetDraft>(text),
+        .TokenDraft => reads_as<TokenDraft>(text),
+        .InvitationLook => reads_as<InvitationLook>(text),
+        .AcceptDraft => reads_as<AcceptDraft>(text),
+        .Accepted => reads_as<Accepted>(text),
+        .Org => reads_as<Org>(text),
+        .InvitationDraft => reads_as<InvitationDraft>(text),
+        .Invitation => reads_as<Invitation>(text),
+        .InvitationList => reads_as<InvitationList>(text),
+        .RoleDraft => reads_as<RoleDraft>(text),
+        .Link => reads_as<Link>(text),
+        .AuditPage => reads_as<AuditPage>(text),
+        .Departed => reads_as<Departed>(text),
+        .ShareDraft => reads_as<ShareDraft>(text),
+        .KeyList => reads_as<KeyList>(text),
+        .KeyDraft => reads_as<KeyDraft>(text),
+        .Key => reads_as<Key>(text),
+        .OperatorOrgList => reads_as<OperatorOrgList>(text),
+        .OrgDraft => reads_as<OrgDraft>(text),
+        .OrgMade => reads_as<OrgMade>(text),
+        .LimitDraft => reads_as<LimitDraft>(text),
+        .OperatorPeople => reads_as<OperatorPeople>(text),
+        .ApprovalDraft => reads_as<ApprovalDraft>(text),
+        .ApprovalStarted => reads_as<ApprovalStarted>(text),
+        .PollDraft => reads_as<PollDraft>(text),
+        .ApprovalState => reads_as<ApprovalState>(text),
+        .LoginList => reads_as<LoginList>(text),
+        .LoginDraft => reads_as<LoginDraft>(text),
+        .LoginView => reads_as<LoginView>(text),
+        .MachineList => reads_as<MachineList>(text),
+        .MachineChange => reads_as<MachineChange>(text),
+        .MachineChanged => reads_as<MachineChanged>(text),
+        .SessionMachines => reads_as<SessionMachines>(text),
+        .ErrorBody => reads_as<ErrorBody>(text),
+    }
+}

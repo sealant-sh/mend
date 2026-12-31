@@ -3,6 +3,28 @@
 What a client of `mend-server` may count on beyond the shape of each route (`pkg/api`). Access is
 `docs/blood-access.md`'s.
 
+## The API document
+
+`docs/api/openapi.json` (OpenAPI 3.1) says what each route takes and answers, and is written from
+the code that serves it, so it cannot say otherwise:
+
+- `api.contract(route)` is one match with no default arm: each route's path id, query, headers
+  (`Mend-Operation`, `Last-Event-ID`), body, answers by status and the error codes each status may
+  carry (`x-mend-codes`). A new route does not build until it says.
+- Every body is a type of `pkg/api` with a JSON Schema (`@derive(std.JsonSchema)`), named in
+  `api.Body`. The eight that carry a secret (`std.Redacted`, which has no schema of its own) are
+  written by hand in `secrets.blood`, the secret `writeOnly`; a test holds each to its struct.
+- Events are `components.schemas` too, and `x-mend-events` maps each kind to its data's type, from
+  `api.EventKind`, the same table `read_event` reads them by.
+- `mend-server api-doc` writes it, byte for byte the same on every machine. `gates.py api` fails
+  when the committed file is not what the server writes (`docs/blood-gates.md`).
+- `api.check_reply(route, status, body)` says whether an answer is what the contract names: a
+  status it names, and a body that decodes as its type with no field its schema does not name and
+  none it requires missing, or an `ErrorBody` with a code named for that status. The access walk
+  runs it on every answer, so a handler that answers otherwise fails a test.
+- No reply holds a secret except where it shows one once (a new key, an invitation's or a reset's
+  link), and the lists of those show none.
+
 ## Operation ids
 
 A client that never heard an answer cannot tell whether the server acted. It sends the request

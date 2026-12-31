@@ -1,0 +1,309 @@
+namespace api
+
+// What each route carries: its path's id, its query, the headers it reads, its body, its answers
+// by status and the error codes it may give. `contract` is one match with no default arm, so a new
+// route does not build until it says. The API document (`openapi`) is written from it, and
+// `check_reply` holds the server to it.
+
+/// Who may call a route.
+@derive(Copy, Eq, Show)
+pub enum Caller {
+    /// Anyone, without a key or a sign-in.
+    Anyone
+    /// A person, by an access key or a sign-in cookie.
+    Person
+    /// Anyone holding the secret the body carries (a password, a reset or invitation token, a poll).
+    Secret
+}
+
+/// What a route's request body is.
+@derive(Copy, Eq, Show)
+pub enum Request {
+    None
+    Json(Body)
+    /// An HTML form, `application/x-www-form-urlencoded`.
+    Form
+}
+
+/// What one answer of a route is.
+@derive(Copy, Eq, Show)
+pub enum Reply {
+    Json(Body)
+    /// `text/event-stream`: each event's `id` its sequence number, `event` its kind, `data` its JSON.
+    Events
+    /// `text/x-diff`: `git diff` bytes, any bytes.
+    Diff
+    /// `text/html; charset=utf-8`.
+    Html
+    /// `303 See Other`, to the `Location` it names.
+    Redirect
+}
+
+@derive(Eq, Show)
+pub struct Answer {
+    pub status: u16
+    pub reply: Reply
+}
+
+@derive(Eq, Show)
+pub struct Query {
+    pub name: str
+    pub required: bool
+    /// `string` or `integer`.
+    pub kind: str
+    pub description: str
+}
+
+/// An error a route may answer: its status, and the `error` code of its `ErrorBody` ("" for an
+/// HTML page, the approval page's).
+@derive(Eq, Show)
+pub struct Fault {
+    pub status: u16
+    pub code: str
+}
+
+@derive(Eq, Show)
+pub struct Contract {
+    pub caller: Caller
+    /// The name of the path's one parameter, `id`, or "".
+    pub path_id: str = ""
+    pub query: Vec<Query> = []
+    /// Request headers the route reads, beyond the credentials.
+    pub headers: Vec<str> = []
+    pub request: Request = .None
+    pub answers: Vec<Answer>
+    pub faults: Vec<Fault> = []
+}
+
+priv fn ok(status: u16, b: Body) -> Answer { Answer { status, reply: .Json(b) } }
+
+priv fn f(status: u16, code: str) -> Fault { Fault { status, code: code.clone() } }
+
+/// The faults any person's route may give: no credential, refused or hidden by access, the database.
+priv fn person_faults() -> Vec<Fault> {
+    [f(401, "unauthorized"), f(403, "forbidden"), f(404, "not_found"), f(500, "internal"), f(503, "unavailable")]
+}
+
+/// A JSON body that is too large or not what the route takes.
+priv fn body_faults() -> Vec<Fault> { [f(400, "invalid"), f(413, "too_large")] }
+
+/// An operation id that is not one, or another request's.
+priv fn op_faults() -> Vec<Fault> { [f(400, "invalid"), f(409, "operation_reused"), f(500, "internal")] }
+
+/// The routes that take a secret: a write from another site, the password slots full, sign-ins slowed.
+priv fn secret_faults() -> Vec<Fault> { [f(403, "forbidden"), f(429, "slowed"), f(503, "busy"), f(500, "internal"), f(503, "unavailable")] }
+
+priv fn join(parts: Vec<Vec<Fault>>) -> Vec<Fault> {
+    let out: Vec<Fault> = []
+    for p in parts { for x in p { if !out.contains(x) { out.push(x.clone()) } } }
+    out
+}
+
+/// A person's route on the session or thing `{id}`.
+priv fn on_id(move answers: Vec<Answer>, request: Request, more: Vec<Fault>) -> Contract {
+    let faults = join([person_faults(), if request is .Json(_) { body_faults() } else { [] }, more.clone()])
+    Contract { caller: .Person, path_id: "id", request, answers, faults }
+}
+
+/// A person's route on no thing of its path.
+priv fn plain(move answers: Vec<Answer>, request: Request, more: Vec<Fault>) -> Contract {
+    let faults = join([person_faults(), if request is .Json(_) { body_faults() } else { [] }, more.clone()])
+    Contract { caller: .Person, request, answers, faults }
+}
+
+/// `c`, taking an operation id (`docs/blood-api.md`, "Operation ids").
+priv fn with_op(c: Contract) -> Contract {
+    let n = c.clone()
+    n.headers.push(OPERATION_HEADER.clone())
+    n.faults = join([c.faults.clone(), op_faults()])
+    n
+}
+
+/// A route on a secret its body carries, needing no person.
+priv fn by_secret(move answers: Vec<Answer>, b: Body, more: Vec<Fault>) -> Contract {
+    Contract { caller: .Secret, request: .Json(b), answers, faults: join([secret_faults(), body_faults(), more.clone()]) }
+}
+
+/// The faults a route that runs the server's git, or reads its store, adds.
+priv fn store_faults() -> Vec<Fault> { [f(503, "no_store")] }
+
+/// What route `r` carries.
+pub fn contract(r: Route) -> Contract {
+    match r {
+        .Health => Contract { caller: .Anyone, answers: [ok(200, .Health)] },
+        .ListProjects => plain([ok(200, .ProjectList)], .None, []),
+        .CreateProject => plain([ok(201, .Project)], .Json(.ProjectDraft), []),
+        .ListSessions => plain([ok(200, .SessionList)], .None, []),
+        .CreateSession => with_op(plain([ok(201, .Session)], .Json(.SessionDraft), [])),
+        .GetSession => on_id([ok(200, .SessionDetail)], .None, []),
+        .SendPrompt => with_op(on_id([ok(202, .Turn)], .Json(.PromptDraft), [])),
+        .Interrupt => with_op(on_id([ok(200, .InterruptResult)], .None, [])),
+        .Events => {
+            let c = on_id([Answer { status: 200, reply: .Events }], .None, [f(400, "invalid")])
+            c.headers.push("Last-Event-ID")
+            c
+        },
+        .Diff => {
+            let c = on_id([Answer { status: 200, reply: .Diff }], .None, [
+                f(400, "invalid"), f(404, "no_checkpoint"), f(409, "running"), f(409, "refused"), f(409, "no_base"),
+                f(413, "too_large"), f(503, "making"), f(503, "busy"), f(503, "too_slow"), f(503, "no_store"),
+            ])
+            c.query.push(Query { name: "turn", required: false, kind: "integer", description: "The change turn N made, against the checkpoint before it; without it, against the commit the session started from." })
+            c
+        },
+        .StopSession => with_op(on_id([ok(202, .Saves)], .None, [])),
+        .Saves => on_id([ok(200, .Saves)], .None, []),
+        .Export => on_id([ok(202, .ExportStarted)], .Json(.ExportDraft), []),
+        .Discard => on_id([ok(200, .DiscardAnswer)], .Json(.DiscardDraft), [f(409, "ambiguous"), f(409, "changed"), f(409, "busy")]),
+        .DeleteSession => on_id([ok(200, .DeleteAnswer)], .Json(.DeleteDraft), [f(409, "changed"), f(409, "busy")]),
+        .Recover => on_id([ok(200, .RecoverAnswer)], .Json(.RecoverDraft), [f(409, "conflict"), f(500, "unavailable"), f(503, "no_store")]),
+        .ProjectStore => on_id([ok(200, .StoreBytes)], .None, []),
+        .Checkpoints => on_id([ok(200, .CheckpointList)], .None, store_faults()),
+        .Land => with_op(on_id([ok(202, .Landing)], .Json(.LandDraft), join([store_faults(), [f(409, "no_repository"), f(409, "no_change"), f(409, "branch"), f(409, "running"), f(409, "busy")]]))),
+        .Landings => on_id([ok(200, .LandingList)], .None, store_faults()),
+        .SignIn => by_secret([ok(200, .Me)], .SignInDraft, [f(401, "wrong"), f(403, "no_organization")]),
+        .SignOut => plain([ok(200, .Done)], .None, []),
+        .Me => plain([ok(200, .Me)], .None, []),
+        .SwitchOrg => plain([ok(200, .Done)], .Json(.SwitchDraft), []),
+        .ChangePassword => plain([ok(200, .Done)], .Json(.PasswordDraft), [f(403, "wrong_password"), f(503, "busy")]),
+        .UseReset => by_secret([ok(200, .Done)], .ResetDraft, [f(404, "not_found")]),
+        .LookInvitation => by_secret([ok(200, .InvitationLook)], .TokenDraft, [f(404, "not_found")]),
+        .AcceptInvitation => by_secret([ok(201, .Accepted)], .AcceptDraft, [f(404, "not_found"), f(409, "login_taken"), f(410, "spent")]),
+        .GetOrg => plain([ok(200, .Org)], .None, []),
+        .CreateInvitation => plain([ok(201, .Invitation)], .Json(.InvitationDraft), []),
+        .ListInvitations => plain([ok(200, .InvitationList)], .None, []),
+        .RevokeInvitation => on_id([ok(200, .Done)], .None, []),
+        .ChangeRole => on_id([ok(200, .Done)], .Json(.RoleDraft), [f(409, "last_owner")]),
+        .RemoveMember => on_id([ok(200, .Done)], .None, [f(409, "last_owner"), f(409, "only_organization")]),
+        .Leave => plain([ok(200, .Done)], .None, [f(409, "last_owner"), f(409, "only_organization")]),
+        .ResetLink => on_id([ok(201, .Link)], .None, []),
+        .Audit => {
+            let c = plain([ok(200, .AuditPage)], .None, [])
+            c.query.push(Query { name: "after", required: false, kind: "integer", description: "The page after this entry's number." })
+            c
+        },
+        .Departed => plain([ok(200, .Departed)], .None, []),
+        .ShareProject => on_id([ok(200, .Done)], .Json(.ShareDraft), [f(409, "others_sessions")]),
+        .TakeOver => on_id([ok(200, .Done)], .None, []),
+        .ListKeys => plain([ok(200, .KeyList)], .None, []),
+        .CreateKey => plain([ok(201, .Key)], .Json(.KeyDraft), []),
+        .RevokeKey => on_id([ok(200, .Done)], .None, []),
+        .StartApproval => Contract { caller: .Anyone, request: .Json(.ApprovalDraft), answers: [ok(201, .ApprovalStarted)], faults: join([body_faults(), [f(429, "too_many"), f(500, "internal"), f(503, "busy"), f(503, "unavailable")]]) },
+        .PollApproval => Contract { caller: .Anyone, path_id: "id", request: .Json(.PollDraft), answers: [ok(200, .ApprovalState)], faults: join([body_faults(), [f(404, "not_found"), f(429, "too_many"), f(500, "internal"), f(503, "unavailable")]]) },
+        .ApprovePage => Contract {
+            caller: .Anyone,
+            query: [Query { name: "code", required: true, kind: "string", description: "The code the machine shows." }],
+            answers: [Answer { status: 200, reply: .Html }],
+            faults: [f(403, ""), f(404, ""), f(429, ""), f(500, "internal"), f(503, "unavailable")],
+        },
+        .ApproveForm => Contract {
+            caller: .Anyone,
+            request: .Form,
+            answers: [Answer { status: 200, reply: .Html }, Answer { status: 303, reply: .Redirect }],
+            faults: [f(400, ""), f(401, ""), f(403, ""), f(404, ""), f(429, ""), f(500, "internal"), f(503, "unavailable")],
+        },
+        .OperatorOrgs => plain([ok(200, .OperatorOrgList)], .None, []),
+        .OperatorCreateOrg => plain([ok(201, .OrgMade)], .Json(.OrgDraft), []),
+        .OperatorLimit => on_id([ok(200, .Done)], .Json(.LimitDraft), []),
+        .OperatorInviteOwner => on_id([ok(201, .Link)], .None, []),
+        .OperatorPeople => plain([ok(200, .OperatorPeople)], .None, []),
+        .OperatorReset => on_id([ok(201, .Link)], .None, []),
+        .OperatorDisable => on_id([ok(200, .Done)], .None, [f(409, "operator")]),
+        .AnswerRequest => with_op(on_id([ok(200, .AnswerResult)], .Json(.AnswerDraft), [f(409, "not_waiting")])),
+        .ListLogins => plain([ok(200, .LoginList)], .None, []),
+        .ConnectLogin => plain([ok(201, .LoginView)], .Json(.LoginDraft), [f(400, "cannot_refresh"), f(503, "no_logins")]),
+        .RemoveLogin => on_id([ok(200, .LoginList)], .None, []),
+        .ListMachines => plain([ok(200, .MachineList)], .None, []),
+        .ChangeMachine => on_id([ok(200, .MachineChanged)], .Json(.MachineChange), [f(409, "removing")]),
+        .EvictMachine => on_id([ok(200, .MachineChanged)], .None, []),
+        .SessionMachines => on_id([ok(200, .SessionMachines)], .None, []),
+    }
+}
+
+/// Whether route `r` may answer `status` with `body`: a status its contract names, and a body that
+/// reads as what it names for it. `""` when it may, else what is wrong.
+pub fn check_reply(r: Route, status: u16, body: str) -> str {
+    let c = contract(r)
+    for a in c.answers {
+        if a.status != status { continue }
+        match a.reply {
+            .Json(b) => {
+                let off = b.off(body)
+                return if off.is_empty() { "" } else { "${r.pattern()} answered $status with a body that is not ${b.name()}: $off" }
+            },
+            _ => return "",
+        }
+    }
+    let codes: Vec<str> = []
+    for x in c.faults { if x.status == status { codes.push(x.code.clone()) } }
+    if codes.is_empty() { return "${r.pattern()} answered $status, which its contract does not name" }
+    // An HTML page's error has no code.
+    if codes.contains("") { return "" }
+    let off = Body.ErrorBody.off(body)
+    if !off.is_empty() { return "${r.pattern()} answered $status with a body that is not ErrorBody: $off" }
+    let .Ok(e) = try std.json.decode<ErrorBody>(body) else { return "${r.pattern()} answered $status with a body that is not ErrorBody" }
+    if !codes.contains(e.error) { return "${r.pattern()} answered $status with code `${e.error}`, which its contract does not name for it" }
+    ""
+}
+
+/// What in `v` the schema does not allow, at `at`, or "": the shapes the derive writes (`type`,
+/// one or a list with `null`, `properties`, `required`, `items`, `minimum`). A field the schema
+/// does not name is not allowed, so a body of another type that happens to decode is caught.
+pub fn conforms(schema: std.json.Value, v: std.json.Value, at: str) -> str {
+    let types: Vec<str> = []
+    match schema.get_view("type") {
+        .Some(.Str { value }) => types.push(value.clone()),
+        .Some(.List { items }) => { for t in items.view_of() { if t is .Str { value } { types.push(value.clone()) } } },
+        _ => (),
+    }
+    if types.is_empty() { return "" }
+    let kind = match v {
+        .Null => "null",
+        .Bool { .. } => "boolean",
+        .Number { value } => if value.text.contains(".") || value.text.contains("e") || value.text.contains("E") { "number" } else { "integer" },
+        .Str { .. } => "string",
+        .List { .. } => "array",
+        .Object { .. } => "object",
+    }
+    let fits = types.contains(kind) || (kind == "integer" && types.contains("number"))
+    if !fits { return "$at is $kind, not ${std.text.join(types, " or ")}" }
+    match v {
+        .Number { value } => {
+            if schema.get_view("minimum") is .Some(_) && value.text.starts_with("-") { return "$at is below its minimum" }
+        },
+        .List { items } => {
+            if schema.get_view("items") is .Some(each) {
+                let xs = items.view_of()
+                for i in 0u64..xs.len() {
+                    let off = conforms(each, xs[i], "$at[$i]")
+                    if !off.is_empty() { return off }
+                }
+            }
+        },
+        .Object { keys, values } => {
+            let props = schema.get_view("properties")
+            let ks = keys.view_of()
+            let vs = values.view_of()
+            for i in 0u64..ks.len() {
+                let .Some(p) = props else { return "$at has `${ks[i]}`, and its schema names no field" }
+                let .Some(each) = p.get_view(ks[i]) else { return "$at has `${ks[i]}`, which its schema does not name" }
+                let off = conforms(each, vs[i], "$at.${ks[i]}")
+                if !off.is_empty() { return off }
+            }
+            if schema.get_view("required") is .Some(.List { items }) {
+                for r in items.view_of() {
+                    if r is .Str { value } && !ks.any({ k => k == value }) { return "$at lacks `$value`, which its schema requires" }
+                }
+            }
+        },
+        _ => (),
+    }
+    ""
+}
+
+/// What in `text`, as body `b`, its schema does not allow, or "".
+pub fn Body.off(b: Body, text: str) -> str {
+    if !b.reads(text) { return "it does not decode as ${b.name()}" }
+    let .Ok(v) = try std.json.Value.parse(text) else { return "it is not JSON" }
+    conforms(b.schema(), v, b.name())
+}

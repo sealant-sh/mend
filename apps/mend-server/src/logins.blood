@@ -255,7 +255,7 @@ pub fn login_draft(k: LoginKey, owner: str, d: api.LoginDraft, id: str, now_s: u
     if !problem.is_empty() { fail refused(problem) }
     let (_, host) = api.endpoint_problem(d.endpoint)
     let endpoint = if d.endpoint.ends_with("/") { d.endpoint[0..d.endpoint.len() - 1].clone() } else { d.endpoint.clone() }
-    let given = std.Redacted.new(d.secret.trim())
+    let given = std.Redacted.new(d.secret.expose().trim())
     let expires: i64 = 0
     let due: i64 = 0
     let value = if d.kind == "subscription" {
@@ -269,7 +269,7 @@ pub fn login_draft(k: LoginKey, owner: str, d: api.LoginDraft, id: str, now_s: u
     let secret = Secret { kind: d.kind.clone(), value: move value, endpoint }
     let plain = secret.sealable()
     let sealed = seal_login(k, id, owner, d.agent, d.kind, plain.view_of())?
-    store.LoginDraft { id: id.clone(), owner: owner.clone(), agent: d.agent.clone(), kind: d.kind.clone(), sealed, hint: if d.kind == "subscription" { "" } else { hint_of(d.secret) }, endpoint_host: host, expires_in_s: expires, refresh_in_s: due }
+    store.LoginDraft { id: id.clone(), owner: owner.clone(), agent: d.agent.clone(), kind: d.kind.clone(), sealed, hint: if d.kind == "subscription" { "" } else { hint_of(d.secret.expose().trim()) }, endpoint_host: host, expires_in_s: expires, refresh_in_s: due }
 }
 
 /// A Codex `auth.json` with only what Codex's login needs.

@@ -62,10 +62,13 @@ api.a project draft reads from JSON with its repositories optional
 api.a uuid is checked by shape
 api.an event of every kind, as each writer writes it today, reads
 api.an operation id is 8 to 64 bytes of letters, digits, '-' and '_'
+api.check_reply holds an answer to the body its contract names, field by field
 api.drafts are refused with a reason
 api.every route has its own id and comes back from it
+api.every secret a request takes is write-only, and a reply holds one only where it shows it once
 api.pairing codes: as shown, forgiving case and the dash, refusing look-alikes
 api.rows an older server wrote, without the fields added since, read with their defaults
+api.the eight schemas written by hand name what their structs encode, and require what their decodes require
 capture.a mark nothing needs ages as an auto does, and is its hour's newest like one
 capture.a rebuild takes the refused capture's place and folds in the ones after it
 capture.a snap folds into the newest capture unless it is the oldest or a mark, and waits for a repair

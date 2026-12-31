@@ -107,11 +107,12 @@ pub fn endpoint_problem(e: str) -> (str, str) {
 pub fn LoginDraft.problem(d: LoginDraft) -> str {
     let ok = (d.agent == "codex" && (d.kind == "subscription" || d.kind == "api_key")) || (d.agent == "claude" && (d.kind == "token" || d.kind == "api_key"))
     if !ok { return "a login is codex subscription, codex api_key, claude token or claude api_key" }
-    if d.secret.trim().is_empty() { return "the secret is empty" }
-    if d.secret.len() > MAX_SECRET_BYTES { return "the secret is longer than $MAX_SECRET_BYTES bytes" }
+    let secret = d.secret.expose()
+    if secret.trim().is_empty() { return "the secret is empty" }
+    if secret.len() > MAX_SECRET_BYTES { return "the secret is longer than $MAX_SECRET_BYTES bytes" }
     if d.kind != "subscription" {
-        for i in 0u64..d.secret.len() {
-            let b = d.secret.byte(i)
+        for i in 0u64..secret.len() {
+            let b = secret.byte(i)
             if b <= 32 || b >= 127 { return "a key or token has no spaces and only ASCII" }
         }
     }

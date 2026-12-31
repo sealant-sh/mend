@@ -107,6 +107,16 @@ left it" lands six times and finds no multi-pack-index, cruft pack or bitmap. It
 fix. The node's `export` fetches into the person's repository by its own `git` command
 (`apps/mend-node/src/export.blood`) and needs the same two settings.
 
+## The API document is the server's
+
+`docs/api/openapi.json` is the API's document, OpenAPI 3.1, written by `mend-server api-doc` from
+`api.contract` (`docs/blood-api.md`, "The API document"). Clients are built from it, so a change to
+`pkg/api` that it does not carry fails: `gates.py api --server out/mend-server` runs the server
+built in the `checks` job and fails, naming the first line where they part, when the bytes differ.
+Its bytes are the same on every machine. Build the server and run it with `--update`, then commit
+the file with the change. The access walk holds the server to the same document: every answer it
+reads or is refused with, `api.check_reply`.
+
 ## Pure packages are pure
 
 `caps: []` keeps a package from asking for the host, but the compiler accepts an `extern service` in

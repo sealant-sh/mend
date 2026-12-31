@@ -25,7 +25,7 @@ pub struct SignInDraft {
     pub organization: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct OrgRole {
     pub id: str
     pub name: str
@@ -33,7 +33,7 @@ pub struct OrgRole {
 }
 
 /// Who the request is.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Me {
     pub person: str
     pub name: str
@@ -51,7 +51,7 @@ pub struct Me {
     pub origin: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct SwitchDraft { pub organization: str }
 
 @derive(std.Json, Show)
@@ -61,7 +61,7 @@ pub struct PasswordDraft {
     pub new: std.Redacted<str>
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Done {
     pub result: str
     @std.Json(omit_empty)
@@ -77,7 +77,7 @@ pub struct ResetDraft {
 @derive(std.Json, Show)
 pub struct TokenDraft { pub token: std.Redacted<str> }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct InvitationLook {
     pub organization: str
     pub role: str
@@ -99,7 +99,7 @@ pub struct AcceptDraft {
     pub key_name: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Accepted {
     pub person: str
     pub organization: str
@@ -108,7 +108,7 @@ pub struct Accepted {
     pub key: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Member {
     pub person: str
     pub name: str
@@ -118,7 +118,7 @@ pub struct Member {
     pub joined_at: str
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Org {
     pub id: str
     pub name: str
@@ -126,7 +126,7 @@ pub struct Org {
     pub members: Vec<Member>
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct InvitationDraft {
     /// `owner` or `member`.
     pub role: str = "member"
@@ -135,7 +135,7 @@ pub struct InvitationDraft {
     pub note: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Invitation {
     pub id: str
     pub role: str
@@ -152,21 +152,21 @@ pub struct Invitation {
     pub link: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct InvitationList { pub invitations: Vec<Invitation> }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct RoleDraft { pub role: str }
 
 /// A one-time link, shown once.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Link {
     pub token: str
     pub link: str
     pub expires_in_hours: u64
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct AuditEvent {
     pub id: u64
     pub at: str
@@ -178,10 +178,10 @@ pub struct AuditEvent {
     pub detail: str
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct AuditPage { pub events: Vec<AuditEvent> }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Orphan {
     pub id: str
     pub name: str
@@ -189,7 +189,7 @@ pub struct Orphan {
     pub creator_name: str
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct DepartedSession {
     pub person: str
     pub name: str
@@ -202,23 +202,23 @@ pub struct DepartedSession {
     pub on: Vec<str> = []
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Departed {
     pub projects: Vec<Orphan>
     pub sessions: Vec<DepartedSession>
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct ShareDraft { pub shared: bool }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct KeyDraft {
     pub name: str
     /// 0: it never expires. At most 365.
     pub days: u64 = 90
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Key {
     pub id: str
     pub name: str
@@ -232,7 +232,7 @@ pub struct Key {
     pub key: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct KeyList { pub keys: Vec<Key> }
 
 @derive(std.Json, Show)
@@ -251,7 +251,7 @@ pub struct ApprovalDraft {
     @std.Json(omit_empty) pub version: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct ApprovalStarted {
     pub id: str
     pub code: str
@@ -262,10 +262,10 @@ pub struct ApprovalStarted {
 @derive(std.Json, Show)
 pub struct PollDraft { pub poll: std.Redacted<str> }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct ApprovalState { pub state: str }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct OperatorOrg {
     pub id: str
     pub name: str
@@ -277,16 +277,16 @@ pub struct OperatorOrg {
     pub created_at: str
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct OperatorOrgList { pub organizations: Vec<OperatorOrg> }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct OrgDraft {
     pub name: str
     pub days: u64 = 7
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct OrgMade {
     pub id: str
     pub name: str
@@ -295,13 +295,13 @@ pub struct OrgMade {
     pub link: str
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct LimitDraft {
     /// -1 for no limit.
     pub max_open_sessions: i64
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct OperatorPerson {
     pub id: str
     pub name: str
@@ -312,7 +312,7 @@ pub struct OperatorPerson {
     pub disabled: bool
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct OperatorPeople { pub people: Vec<OperatorPerson> }
 
 /// Whether `s` is the hex of 32 bytes.

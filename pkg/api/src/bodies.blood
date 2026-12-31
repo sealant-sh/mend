@@ -2,7 +2,7 @@ namespace api
 
 /// `GET /health`, which needs no key. `version` is the server's, and `node` the id of the node
 /// whose channel is open, or empty when none is.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Health {
     pub ok: bool
     @std.Json(omit_empty) pub version: str = ""
@@ -10,14 +10,14 @@ pub struct Health {
 }
 
 /// Every failure answers with this body.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct ErrorBody {
     /// A short code such as `not_found` or `invalid`.
     pub error: str
     pub message: str
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct ProjectDraft {
     pub name: str
     /// Git URLs, or paths on the node's machine. A session needs its project to have exactly one
@@ -27,7 +27,7 @@ pub struct ProjectDraft {
     pub shared: bool = false
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Project {
     pub id: str
     pub name: str
@@ -36,12 +36,12 @@ pub struct Project {
     pub shared: bool = false
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct ProjectList { pub projects: Vec<Project> }
 
 /// `agent` is `codex` or `claude`. With `approvals` the agent asks the person before it acts;
 /// without, the workspace is the sandbox, and only its questions reach the person.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct SessionDraft {
     pub project_id: str
     pub title: str = ""
@@ -49,7 +49,7 @@ pub struct SessionDraft {
     pub approvals: bool = false
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Session {
     pub id: str
     pub project_id: str
@@ -66,12 +66,12 @@ pub struct Session {
     pub approvals: bool = false
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct SessionList { pub sessions: Vec<Session> }
 
 /// `queued`, `sending`, `running` or `settled`. A settled turn has an `outcome`: `completed`,
 /// `failed` or `interrupted`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Turn {
     pub id: str
     pub ordinal: u64
@@ -86,7 +86,7 @@ pub struct Turn {
     pub first_seq: u64 = 0
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct SessionDetail {
     pub session: Session
     pub turns: Vec<Turn>
@@ -95,11 +95,11 @@ pub struct SessionDetail {
     pub requests: Vec<AgentRequest> = []
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct PromptDraft { pub text: str }
 
 /// A request as `turn.request` says it.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct EventRequest {
     pub id: str
     pub ask: str
@@ -113,14 +113,14 @@ pub struct EventRequest {
 /// What `POST /sessions/{id}/interrupt` did. `result` is `idle` when no turn was open,
 /// `settled` when a queued turn settled without being sent, and `stopping` when the agent is
 /// being asked to stop. `turn_id` names the turn.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct InterruptResult {
     pub result: str
     pub turn_id: Option<str>
 }
 
 /// One chain of a session's saves, as the server holds it.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct ChainSaved {
     /// `repo`, `bulk-<platform>` or `home`.
     pub chain: str
@@ -132,7 +132,7 @@ pub struct ChainSaved {
 }
 
 /// `GET /sessions/{id}/saves`, and the answer to `POST /sessions/{id}/stop`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Saves {
     /// `live`: the work is saved as it goes. `stopping`: a stop asked for a final save and the
     /// workspace has not answered. `saving`: the final save is made and ships. `saved`. `not_saved`.
@@ -170,7 +170,7 @@ pub struct Saves {
 
 /// What saves cost in the store: bytes of packs and manifests, before sealing adds a few bytes
 /// each MiB.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct StoreBytes {
     pub bytes: i64 = 0
     /// Of a session's: what no other session of its project names, which deleting it frees.
@@ -182,7 +182,7 @@ pub struct StoreBytes {
 }
 
 /// One chain whose head a restore could not bring back whole, and how to go on.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Recovery {
     pub chain: str
     /// The head that lost a pack, and how many packs it lacks.
@@ -196,7 +196,7 @@ pub struct Recovery {
 
 /// `POST /sessions/{id}/recover`: on `chain`, go on from `earlier` capture `n`, or `without` the
 /// files that need a lost pack. Without `confirm` nothing changes.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct RecoverDraft {
     pub chain: str
     pub choice: str
@@ -204,7 +204,7 @@ pub struct RecoverDraft {
     @std.Json(omit_empty) pub confirm: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct RecoverAnswer {
     /// `preview` or `chosen`.
     pub result: str
@@ -222,12 +222,12 @@ pub struct RecoverAnswer {
 }
 
 /// `POST /sessions/{id}/delete`. Without `confirm`, nothing changes.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct DeleteDraft {
     @std.Json(omit_empty) pub confirm: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct DeleteAnswer {
     /// `preview`, `deleted`, or `deleting` for a session deleted before.
     pub result: str
@@ -241,7 +241,7 @@ pub struct DeleteAnswer {
 }
 
 /// One workspace of a session on one machine, as the removal ledger holds it.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Workspace {
     pub node: str
     pub workspace: str
@@ -264,14 +264,14 @@ pub struct Workspace {
 /// `POST /sessions/{id}/discard`. `workspace` and `node` name the workspace (empty for the only
 /// one not removed). Without `confirm`, nothing changes: the answer says what would be lost and
 /// the code to confirm with.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct DiscardDraft {
     @std.Json(omit_empty) pub workspace: str = ""
     @std.Json(omit_empty) pub node: str = ""
     @std.Json(omit_empty) pub confirm: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct DiscardAnswer {
     /// `preview` or `discarded`.
     pub result: str
@@ -285,7 +285,7 @@ pub struct DiscardAnswer {
 }
 
 /// A workspace that lost the session's worktree to another while it held work.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct StaleWorkspace {
     pub workspace: str
     /// `not saved · another workspace took over · workspace kept`.
@@ -303,20 +303,20 @@ pub struct StaleWorkspace {
 }
 
 /// `POST /sessions/{id}/export`: which stale workspace to export.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct ExportDraft {
     pub workspace: str
 }
 
 /// What `POST /sessions/{id}/export` started: the branch it goes to.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct ExportStarted {
     pub workspace: str
     pub branch: str
 }
 
 /// One checkpoint: capture `n` of the session's repository, and the commit the server made of it.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Checkpoint {
     pub n: u64
     /// `made`, `making` (its save is registered, the commit is on its way), or `refused`.
@@ -339,7 +339,7 @@ pub struct Checkpoint {
     pub made_at: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct CheckpointList {
     /// The commit the session started from, "" when no workspace said yet.
     pub base: str
@@ -348,14 +348,14 @@ pub struct CheckpointList {
 
 /// `POST /sessions/{id}/land`: to `mend/<name>`; with no name, the branch the last landing went
 /// to, or `mend/s-` and the session's first eight hex digits.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct LandDraft {
     @std.Json(omit_empty)
     pub name: str = ""
 }
 
 /// A landing as a person reads it.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Landing {
     pub id: str
     pub branch: str
@@ -375,11 +375,11 @@ pub struct Landing {
     pub done_at: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct LandingList { pub landings: Vec<Landing> }
 
 /// One question an agent asks, and the answers it offers. `id` is what an answer names.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Question {
     pub id: str
     @std.Json(omit_empty) pub header: str = ""
@@ -391,7 +391,7 @@ pub struct Question {
 /// `question`; `kind` is what it is about, as an item's. `state` is `open` until someone answers,
 /// `answered` until the answer reaches the agent, then `delivered` or `missed`; `closed` when its
 /// turn ended unanswered. Nobody answering by `deadline` (UTC) has the server decline it.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct AgentRequest {
     pub id: str
     pub turn_id: str
@@ -405,7 +405,7 @@ pub struct AgentRequest {
 }
 
 /// One answer to a question, by the question's `id`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct AnswerPair {
     pub question: str
     pub answer: str
@@ -414,7 +414,7 @@ pub struct AnswerPair {
 /// `POST /sessions/{id}/answer`: the session owner's answer to request `request`. An approval
 /// takes `decision`: `accept`, `accept_for_session`, `decline` or `cancel`. Questions take
 /// `answers`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct AnswerDraft {
     pub request: str
     @std.Json(omit_empty) pub decision: str = ""
@@ -423,7 +423,7 @@ pub struct AnswerDraft {
 
 /// What answering did: `answered` when it was taken. A request that no longer waits answers
 /// 409 with what became of it.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct AnswerResult {
     pub state: str
 }
@@ -431,15 +431,13 @@ pub struct AnswerResult {
 /// `POST /logins`: connect a login of the caller's own. `agent` is `codex` or `claude`; `kind`
 /// is `subscription` (Codex's ChatGPT login, `secret` being its `auth.json`), `token` (Claude's
 /// setup token) or `api_key`. A key may name an `endpoint`: an absolute http or https URL with a
-/// host and nothing after its path. The secret is never shown again.
-/// Shows a secret as nothing of it.
-pub fn hidden(_x: str, mut s: str) { s.push("<redacted>") }
-
-@derive(std.Json, Eq, Show)
+/// host and nothing after its path. The secret is never shown again, and is held as one from the
+/// body on (`std.Redacted`). Its schema is written by hand (`secrets.blood`).
+@derive(std.Json, Show)
 pub struct LoginDraft {
     pub agent: str
     pub kind: str
-    @std.Show(show: hidden) pub secret: str
+    pub secret: std.Redacted<str>
     @std.Json(omit_empty) pub endpoint: str = ""
 }
 
@@ -447,7 +445,7 @@ pub struct LoginDraft {
 /// provider's words in `why`. `expires_at` (UTC) is when the copies' access token lapses, for a
 /// subscription; the server refreshes it before then. `refresh_error` is the last refresh's
 /// failure, when it is still being tried.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct LoginView {
     pub agent: str
     pub kind: str
@@ -461,14 +459,14 @@ pub struct LoginView {
     pub connected_at: str
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct LoginList { pub logins: Vec<LoginView> }
 
 /// An item of a turn on its record (`turn.item`): `kind` is `message`, `reasoning`, `command`,
 /// `file_change`, `tool_call`, `plan`, or `other` for one no version of Mend knows, which keeps the
 /// agent's own name for it in `agent_type`. `status` is `started` or `finished`. `cut` says `text`
 /// or `detail` (the agent's own JSON for it) was cut to fit.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct EventItem {
     pub id: str
     pub kind: str
@@ -482,7 +480,7 @@ pub struct EventItem {
 }
 
 /// Tokens a turn used, as its agent counts them.
-@derive(std.Json, Copy, Eq, Show)
+@derive(std.Json, std.JsonSchema, Copy, Eq, Show)
 pub struct Usage {
     pub input: u64 = 0
     pub output: u64 = 0
