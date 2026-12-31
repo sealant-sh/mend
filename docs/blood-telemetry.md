@@ -385,7 +385,7 @@ port has no `/metrics`, and no kind of key opens it (`apps/mend-server/src/metri
   | `request_duration_seconds{route}` | a histogram of how long API requests took, buckets from 10 ms to 60 s |
   | `turns_settled_total{outcome}` | turns a machine settled: `completed`, `failed`, `interrupted`, counted as each settles (a turn stopped before it reached a machine is not) |
   | `turns_queued`, `oldest_queued_seconds` | turns waiting to be sent, and how long the oldest has waited |
-  | `sessions_not_saved`, `oldest_not_saved_seconds` | sessions whose last save failed (`save_state = 'not_saved'`, what the inbox shows as at risk), and how long the oldest has been so; an idle session with its work captured is not one |
+  | `sessions_not_saved`, `oldest_not_saved_seconds` | sessions whose last save failed (`save_state = 'not_saved'`, what the inbox shows as at risk), and how long the oldest has been so, from its first failure however often its node says so again (its `save.settled` event); an idle session with its work captured is not one |
   | `db_connections_in_use`, `_idle`, `_max` | the database pool |
   | `lease_held` | 1 when this server holds the engine lease and has recovered its turns |
   | `event_streams` | event streams open |

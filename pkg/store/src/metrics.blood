@@ -16,8 +16,8 @@ pub struct MetricFacts {
     pub queued: i64 = 0
     pub oldest_queued_s: i64 = 0
     /// Sessions whose last save failed (`save_state = 'not_saved'`, what the inbox shows as at
-    /// risk), and how long ago the oldest of them was last reported so (or its save asked): work
-    /// at risk. A session idle with its work captured, or saving, is not one.
+    /// risk), and how long ago the oldest of them became so, however often its node has said so
+    /// since: work at risk. A session idle with its work captured, or saving, is not one.
     pub not_saved: i64 = 0
     pub oldest_not_saved_s: i64 = 0
 }
@@ -26,6 +26,8 @@ pub fn metric_facts() -> MetricFacts needs { sql.Db } fails { sql.Error } {
     let queued = sql"SELECT count(*)::bigint FROM turns WHERE phase = 'queued'".scalar<i64>()?
     let oldest_queued_s = sql"SELECT coalesce(extract(epoch FROM now() - min(created_at))::bigint, 0) FROM turns WHERE phase = 'queued'".scalar<i64>()?
     let not_saved = sql"SELECT count(*)::bigint FROM sessions WHERE deleted_at IS NULL AND save_state = 'not_saved'".scalar<i64>()?
-    let oldest_not_saved_s = sql"SELECT coalesce(max(extract(epoch FROM now() - coalesce(save_reported_at, save_asked_at, active_at)))::bigint, 0) FROM sessions WHERE deleted_at IS NULL AND save_state = 'not_saved'".scalar<i64>()?
+    // Aged from when it became so: its last `save.settled` of `not_saved`, which a node that keeps
+    // failing and saying so does not write again (`save_reported_at` moves with every report).
+    let oldest_not_saved_s = sql"SELECT coalesce(max(extract(epoch FROM now() - coalesce((SELECT max(e.created_at) FROM session_events e WHERE e.session_id = s.id AND e.kind = 'save.settled' AND e.data->>'state' = 'not_saved'), s.save_asked_at, s.active_at)))::bigint, 0) FROM sessions s WHERE s.deleted_at IS NULL AND s.save_state = 'not_saved'".scalar<i64>()?
     MetricFacts { queued, oldest_queued_s, not_saved, oldest_not_saved_s }
 }

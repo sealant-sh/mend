@@ -1,7 +1,7 @@
 namespace store
 
 @tag("db")
-test "what metrics read of the database: the queue and its oldest, and only sessions whose save failed as work at risk" {
+test "what metrics read of the database: the queue and its oldest, and only sessions whose save failed as work at risk, aged from the first failure" {
     provide { std.sys.Host } {
         let .Some(url) = test_database_url("metric facts") else {
             assert database_unset()
@@ -26,8 +26,13 @@ test "what metrics read of the database: the queue and its oldest, and only sess
                 let _ = sql"UPDATE sessions SET active_at = now() - interval '3 hours' WHERE id = $sid::uuid".exec()?
                 let idle = metric_facts()?
                 assert idle.not_saved == 0 && idle.oldest_not_saved_s == 0
-                // Its last save failed ten minutes ago: at risk, for ten minutes.
-                let _ = sql"UPDATE sessions SET save_state = 'not_saved', save_reported_at = now() - interval '10 minutes' WHERE id = $sid::uuid".exec()?
+                // A stop's save that fails, and fails again twice over ten minutes, its node saying so
+                // each time: at risk since the first, however recently the last came.
+                let ask = p_ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                assert report_save(sid, ask, "not_saved", "the store does not answer", [])? == "not_saved"
+                let _ = sql"UPDATE session_events SET created_at = now() - interval '10 minutes' WHERE session_id = $sid::uuid AND kind = 'save.settled'".exec()?
+                assert report_save(sid, ask, "not_saved", "the store does not answer", [])? == "not_saved"
+                assert report_save(sid, ask, "not_saved", "the store does not answer", [])? == "not_saved"
                 let risk = metric_facts()?
                 assert risk.not_saved == 1 && risk.oldest_not_saved_s >= 600 && risk.oldest_not_saved_s < 700
                 // Saved again, it is not.
