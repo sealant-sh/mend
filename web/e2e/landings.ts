@@ -30,9 +30,10 @@ export const pushed = (pg: Postgres, server: Server, sid: string, branch: string
   );
 
 /** A pull request from landing `landing`, open on GitHub, as a pusher leaves it: not to be read again before tomorrow. */
-export const openPull = (pg: Postgres, server: Server, sid: string, landing: string, number: number) =>
+export const openPull = (pg: Postgres, server: Server, sid: string, landing: string, number: number, more: { readonly methods?: string; readonly head?: string; readonly mergeWhy?: string } = {}) =>
   pg.sql(
     server.db,
-    `WITH made AS (INSERT INTO pull_requests (session_id, landing_id, repository, head, base, title, body, by_id, number, url, state, read_at, not_before)
-     SELECT id, '${landing}', '${REPO}', 'mend/fix-cart', 'main', 'Take the discount off before tax', 'The total took tax on the discount.', owner_id, ${number}, 'https://github.com/acme/checkout/pull/${number}', 'open', now(), now() + interval '1 day' FROM sessions WHERE id = '${sid}' RETURNING id) SELECT id FROM made`,
+    `WITH made AS (INSERT INTO pull_requests (session_id, landing_id, repository, head, base, title, body, by_id, number, url, state, read_at, not_before, methods, head_sha, merge_why)
+     SELECT id, '${landing}', '${REPO}', 'mend/fix-cart', 'main', 'Take the discount off before tax', 'The total took tax on the discount.', owner_id, ${number}, 'https://github.com/acme/checkout/pull/${number}', 'open', now(), now() + interval '1 day',
+       '${more.methods ?? ""}', '${more.head ?? ""}', '${(more.mergeWhy ?? "").replace(/'/g, "''")}' FROM sessions WHERE id = '${sid}' RETURNING id) SELECT id FROM made`,
   );

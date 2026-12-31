@@ -1,0 +1,8 @@
+- main:
+  - tabpanel "Change":
+    - paragraph
+- 'alertdialog "Merge #42 into main?"':
+  - 'heading "Merge #42 into main?" [level=2]'
+  - paragraph: “Take the discount off before tax” goes into main on GitHub, squashed into one commit, as its head 4f1c2d9 was when you looked. Mend can't undo a merge.
+  - button "Cancel"
+  - 'button "Merge #42"'

@@ -45,6 +45,8 @@
             - /url: https://github.com/acme/checkout/pull/42
           - text: Open just now
           - paragraph: mend/fix-cart into main
+          - paragraph: "Its repository allows one way: squash and merge."
+          - 'button "Merge #42…"'
           - group: What it says
       - heading "Landings" [level=3]
       - list:

@@ -119,3 +119,45 @@ export const readPreview = (session: string, landing: string, base: string): Pro
 /** Whose words the server sends in place of a field left empty, by the preview's `from`. */
 export const emptyWords = (from: "commits" | "mend" | null): string =>
   from === "mend" ? "Left empty, Mend's own words are sent." : from === "commits" ? "Left empty, the agent's own words are sent." : "Left empty, the agent's own words are sent, or Mend's when it has none.";
+
+/** A merge method in GitHub's own words, for a choice, and as a phrase, for the confirmation. */
+export const METHODS: Readonly<Record<string, { readonly choice: string; readonly phrase: string }>> = {
+  merge: { choice: "Create a merge commit", phrase: "with a merge commit" },
+  squash: { choice: "Squash and merge", phrase: "squashed into one commit" },
+  rebase: { choice: "Rebase and merge", phrase: "rebased onto it" },
+};
+
+export const methodChoice = (m: string): string => METHODS[m]?.choice ?? m;
+
+export const methodPhrase = (m: string): string => METHODS[m]?.phrase ?? `by ${m}`;
+
+/** A merge that wasn't asked, in words. */
+export const mergeRefusal = (f: Failure): Refusal & { readonly reread: boolean } => {
+  if (f.kind === "unreachable") return { ...unanswered("merge"), reread: false };
+  if (f.kind === "refused") {
+    const git = gitRefusal(f.code);
+    if (git !== null) return { ...git, reread: false };
+    switch (f.code) {
+      // What changed is said once the pull request is read again.
+      case "moved":
+        return { ...plain("The branch moved since you looked.", "Nothing was merged. Look at it again before you merge."), reread: true };
+      case "merge_method":
+        return { ...plain("Choose how to merge it.", sentence(f.message)), reread: true };
+      case "not_open":
+        return { ...plain("It isn't open any more.", sentence(f.message)), reread: true };
+      case "not_github":
+        return { ...plain("Pull requests are merged on GitHub only.", sentence(f.message)), reread: false };
+    }
+    if (f.status >= 500 || f.status === 429) return { ...failureWords(f, "The merge"), fix: null, again: true, reread: false };
+  }
+  return { ...failureWords(f, "The merge"), fix: null, again: false, reread: false };
+};
+
+/** What changed on a pull request read again after a merge was refused as moved: its head, or its base. */
+export const movedWords = (before: PullRequest, now: PullRequest): string => {
+  const was = before.head_sha ?? "";
+  const is = now.head_sha ?? "";
+  if (now.base !== before.base) return `It goes into ${now.base} now, not ${before.base}.`;
+  if (is !== "" && is !== was) return `Its head is ${shortCommit(is)} now, not ${shortCommit(was)} as you saw it.`;
+  return "";
+};

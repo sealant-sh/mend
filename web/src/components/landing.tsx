@@ -1,7 +1,9 @@
 import { InlineAlert } from "@mend/ui/components/banner";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@mend/ui/components/ui/alert-dialog";
 import { Button } from "@mend/ui/components/ui/button";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@mend/ui/components/ui/field";
 import { Input } from "@mend/ui/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@mend/ui/components/ui/radio-group";
 import { Textarea } from "@mend/ui/components/ui/textarea";
 import { keepPreviousData, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -9,9 +11,9 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
 import { newOperation } from "#/api/client.ts";
 import type { Landing, PullRequest } from "#/api/generated.ts";
-import { answerGit, askPullRequest, land, listLandings, listPullRequests } from "#/api/routes.ts";
+import { answerGit, askPullRequest, land, listLandings, listPullRequests, mergePullRequest } from "#/api/routes.ts";
 import { noStore, ReadQueue } from "#/lib/change.ts";
-import { emptyWords, going, landingState, landRefusal, live, pullable, pullRefusal, pullState, readPreview, type Refusal, shortCommit } from "#/lib/landing.ts";
+import { emptyWords, going, landingState, landRefusal, live, mergeRefusal, methodChoice, methodPhrase, movedWords, pullable, pullRefusal, pullState, readPreview, type Refusal, shortCommit } from "#/lib/landing.ts";
 import { failureOf, read } from "#/lib/queries.ts";
 import { since } from "#/lib/time.ts";
 import { failureWords, sentence } from "#/lib/words.ts";
@@ -59,7 +61,7 @@ export function LandingPanel({ session, projectId, mine, refresh }: { readonly s
           <h3 className="text-meta font-medium text-foreground-2">Pull requests</h3>
           <ul className="grid gap-2">
             {prs.map((p) => (
-              <PullItem key={p.id} pull={p} />
+              <PullItem key={p.id} pull={p} session={session} projectId={projectId} mine={mine} onAsked={reread} />
             ))}
           </ul>
         </div>
@@ -351,11 +353,12 @@ function PullForm({ session, projectId, landing, onClose }: { readonly session: 
   );
 }
 
-function PullItem({ pull: p }: { readonly pull: PullRequest }) {
+function PullItem({ pull: p, session, projectId, mine, onAsked }: { readonly pull: PullRequest; readonly session: string; readonly projectId: string; readonly mine: boolean; readonly onAsked: () => void }) {
   const warn = p.state === "refused" || p.state === "failed";
   const number = p.number ?? 0;
   const url = p.url ?? "";
   const why = p.why ?? "";
+  const mergeWhy = p.merge_why ?? "";
   const name = number > 0 ? `#${number} ${p.title}` : p.title;
   return (
     <li className="grid gap-1 rounded-lg border px-3 py-2">
@@ -368,13 +371,19 @@ function PullItem({ pull: p }: { readonly pull: PullRequest }) {
         ) : (
           <span className="text-row text-foreground">{name}</span>
         )}
-        <span className={warn ? "text-meta text-warning" : "text-meta text-foreground-2"}>{pullState(p)}</span>
+        <span className={warn ? "text-meta text-warning" : "text-meta text-foreground-2"}>
+          {pullState(p)}
+          {p.state === "merging" ? " …" : ""}
+        </span>
         <span className="ml-auto text-meta text-foreground-2">{since(p.asked_at)}</span>
       </div>
       <p className="font-mono text-meta text-foreground-2">
         {p.head} into {p.base === "" ? "the default branch" : p.base}
       </p>
+      {/* Why the last merge asked wasn't done: kept until another is asked, whatever GitHub says meanwhile. */}
+      {mergeWhy !== "" && p.state === "open" ? <p className="text-meta text-warning">Not merged: {sentence(mergeWhy)}</p> : null}
       {why !== "" && (warn || live(p)) ? <p className="text-meta text-foreground-2">{sentence(why)}</p> : null}
+      {mine && p.state === "open" ? <MergeControl session={session} projectId={projectId} pull={p} onAsked={onAsked} /> : null}
       {p.body === "" ? null : (
         <details className="text-meta text-foreground-2">
           <summary className="cursor-pointer">What it says</summary>
@@ -384,3 +393,149 @@ function PullItem({ pull: p }: { readonly pull: PullRequest }) {
     </li>
   );
 }
+
+/**
+ * Merging an open pull request on GitHub, the session's owner alone (docs/blood-git-logins.md,
+ * PR 6): only the ways its repository allows (`methods`), never one picked for them when there are
+ * several; with the head they saw (`head_sha`); after a confirmation that names it, its base and
+ * the way, since Mend can't undo a merge. A head that moved since is read again, and said.
+ */
+function MergeControl({ session, projectId, pull: p, onAsked }: { readonly session: string; readonly projectId: string; readonly pull: PullRequest; readonly onAsked: () => void }) {
+  const methods = p.methods ?? [];
+  const head = p.head_sha ?? "";
+  const [chosen, setChosen] = useState<string | null>(null);
+  // What the confirmation shows, copied when it opens: the very pull request, head, base and way
+  // the person reads there are what is sent, whatever a read of the list brings meanwhile.
+  const [shown, setShown] = useState<{ readonly pull: PullRequest; readonly head: string; readonly base: string; readonly method: string } | null>(null);
+  const [op, setOp] = useState<{ readonly key: string; readonly id: string } | null>(null);
+  const [pending, setPending] = useState(false);
+  const [refusal, setRefusal] = useState<(Refusal & { readonly reread: boolean }) | null>(null);
+  // The pull request as it was when a merge was refused as moved: what changed is said once it is read again.
+  const [seen, setSeen] = useState<PullRequest | null>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  // One way allowed needs no choice; none read yet leaves it to the server, which reads them first.
+  // A way chosen that a read of the list no longer allows is no choice.
+  const method = methods.length === 1 ? (methods[0] ?? "") : methods.length === 0 ? "" : chosen !== null && methods.includes(chosen) ? chosen : null;
+  const number = p.number ?? 0;
+  const what = number > 0 ? `#${number}` : "this pull request";
+
+  const merge = async (asked: { readonly pull: PullRequest; readonly head: string; readonly method: string }) => {
+    // The copy the confirmation showed, never the live pull request.
+    const key = `${asked.pull.id}:${asked.method}:${asked.head}`;
+    const opId = op !== null && op.key === key ? op.id : newOperation();
+    setOp({ key, id: opId });
+    setPending(true);
+    setRefusal(null);
+    setSeen(null);
+    const r = await mergePullRequest(session, { pull: asked.pull.id, method: asked.method, head: asked.head }, opId);
+    setPending(false);
+    if (r.ok) {
+      setOp(null);
+      onAsked();
+      return;
+    }
+    const why = mergeRefusal(r.failure);
+    if (!why.again) setOp(null);
+    if (r.failure.kind === "refused" && r.failure.code === "moved") setSeen(asked.pull);
+    setRefusal(why);
+    if (why.reread) onAsked();
+    requestAnimationFrame(() => opener.current?.focus());
+  };
+
+  const changed = seen === null ? "" : movedWords(seen, p);
+  return (
+    <div className="mt-1 grid gap-2 border-t pt-2">
+      {methods.length > 1 ? (
+        <div className="grid gap-1">
+          <p id={`${id}-how`} className="text-meta font-medium text-foreground-2">
+            How to merge it
+          </p>
+          <RadioGroup value={chosen ?? ""} onValueChange={(v) => setChosen(String(v))} aria-labelledby={`${id}-how`}>
+            {methods.map((m) => (
+              <label key={m} className="flex min-h-9 items-center gap-2 text-row text-foreground max-lg:min-h-11">
+                <RadioGroupItem value={m} />
+                {methodChoice(m)}
+              </label>
+            ))}
+          </RadioGroup>
+        </div>
+      ) : methods.length === 1 ? (
+        <p className="text-meta text-foreground-2">Its repository allows one way: {methodChoice(methods[0] ?? "").toLowerCase()}.</p>
+      ) : (
+        <p className="text-meta text-foreground-2">GitHub hasn't said yet which ways its repository allows. Mend reads them before it merges, and asks you to choose if there are several.</p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button ref={opener} variant="outline" size="sm" className="max-lg:h-11" disabled={pending || method === null || head === ""} aria-describedby={method === null ? `${id}-choose` : head === "" ? `${id}-unread` : undefined} onClick={() => method !== null && setShown({ pull: p, head, base: p.base, method })}>
+          {pending ? "Asking GitHub…" : `Merge ${what}…`}
+        </Button>
+        {method === null ? (
+          <span id={`${id}-choose`} className="text-meta text-foreground-2">
+            Choose how first.
+          </span>
+        ) : null}
+        {head === "" ? (
+          <span id={`${id}-unread`} className="text-meta text-foreground-2">
+            Its head hasn't been read from GitHub yet.
+          </span>
+        ) : null}
+      </div>
+      {refusal === null ? null : (
+        <RefusalAlert
+          refusal={changed === "" ? refusal : { ...refusal, detail: `${changed} ${refusal.detail}` }}
+          projectId={projectId}
+          onAllowed={() => setRefusal({ title: "Your login is allowed for this project.", detail: "Merge again.", fix: null, again: false, reread: false })}
+        />
+      )}
+      <AlertDialog
+        open={shown !== null}
+        onOpenChange={(open) => {
+          if (open) return;
+          setShown(null);
+          requestAnimationFrame(() => opener.current?.focus());
+        }}
+      >
+        {shown === null ? null : (
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                Merge {what} into {shown.base}?
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                “{shown.pull.title}” goes into {shown.base} on GitHub{shown.method === "" ? "" : `, ${methodPhrase(shown.method)}`}, as its head {shortCommit(shown.head)} was when you looked. Mend can't undo a merge.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            {/* Changed under the open dialog: what it says is no longer so, and nothing is merged from it. */}
+            {changedSince(shown, p) === "" ? null : (
+              <p role="alert" className="text-row text-warning">
+                {changedSince(shown, p)} Close this and look again.
+              </p>
+            )}
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                disabled={changedSince(shown, p) !== ""}
+                onClick={() => {
+                  const asked = shown;
+                  setShown(null);
+                  void merge(asked);
+                }}
+              >
+                Merge {what}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        )}
+      </AlertDialog>
+    </div>
+  );
+}
+
+/** What changed on a pull request since a confirmation showed it: its state, base or head. */
+const changedSince = (shown: { readonly pull: PullRequest; readonly head: string; readonly base: string }, now: PullRequest): string => {
+  if (now.state !== shown.pull.state) return `It is ${pullState(now).toLowerCase()} now.`;
+  if (now.base !== shown.base) return `It goes into ${now.base} now, not ${shown.base}.`;
+  const head = now.head_sha ?? "";
+  if (head !== shown.head) return `Its head is ${shortCommit(head)} now, not ${shortCommit(shown.head)}.`;
+  return "";
+};

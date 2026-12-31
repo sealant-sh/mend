@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Failure } from "#/api/client.ts";
 import type { Landing, PullRequest } from "#/api/generated.ts";
 
-import { emptyWords, going, LANDED, landingState, landRefusal, live, PULLED, pullable, pullRefusal, pullState } from "./landing.ts";
+import { emptyWords, going, LANDED, landingState, landRefusal, live, mergeRefusal, methodChoice, methodPhrase, movedWords, PULLED, pullable, pullRefusal, pullState } from "./landing.ts";
 
 const refused = (status: number, code: string, message: string): Failure => ({ kind: "refused", status, code, message, retryAfter: null });
 
@@ -99,5 +99,28 @@ describe("what an empty field sends", () => {
     expect(emptyWords("commits")).toBe("Left empty, the agent's own words are sent.");
     expect(emptyWords("mend")).toBe("Left empty, Mend's own words are sent.");
     expect(emptyWords(null)).toContain("or Mend's when it has none");
+  });
+});
+
+describe("a merge's refusals and what changed", () => {
+  it("reads the pull request again on moved, a method to name, or one no longer open", () => {
+    expect(mergeRefusal(refused(409, "moved", "the branch moved since you looked: look again"))).toMatchObject({ title: "The branch moved since you looked.", reread: true });
+    expect(mergeRefusal(refused(409, "merge_method", "this repository allows merge and squash: name one"))).toMatchObject({ title: "Choose how to merge it.", detail: "This repository allows merge and squash: name one.", reread: true });
+    expect(mergeRefusal(refused(409, "not_open", "pull request #42 is closed: only an open one merges")).reread).toBe(true);
+    expect(mergeRefusal(refused(409, "git_login", "connect")).fix).toBe("logins");
+    expect(mergeRefusal({ kind: "unreachable" })).toMatchObject({ again: true, title: "Mend doesn't know whether the merge was asked." });
+  });
+
+  it("says a head or a base that changed since the person looked", () => {
+    const seen = pull({ head_sha: "4f1c2d9e8b7a", base: "main" });
+    expect(movedWords(seen, pull({ head_sha: "9a8b7c6d5e4f", base: "main" }))).toBe("Its head is 9a8b7c6 now, not 4f1c2d9 as you saw it.");
+    expect(movedWords(seen, pull({ head_sha: "4f1c2d9e8b7a", base: "release" }))).toBe("It goes into release now, not main.");
+    expect(movedWords(seen, seen)).toBe("");
+  });
+
+  it("names each way GitHub merges in its own words", () => {
+    expect(methodChoice("squash")).toBe("Squash and merge");
+    expect(methodPhrase("merge")).toBe("with a merge commit");
+    expect(methodChoice("octopus")).toBe("octopus");
   });
 });

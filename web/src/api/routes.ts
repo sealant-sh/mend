@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { Accepted, AcceptDraft, AnswerDraft, AnswerResult, Done, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InvitationLook, LandDraft, Landing, LandingList, LoginDraft, LoginList, LoginView, MarkDraft, Me, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, ResetDraft, Session, SessionDraft, SessionSummary, SignInDraft, Turn, InterruptResult } from "./generated.ts";
+import type { Accepted, AcceptDraft, AnswerDraft, AnswerResult, Done, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InvitationLook, LandDraft, Landing, LandingList, MergeDraft, LoginDraft, LoginList, LoginView, MarkDraft, Me, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, ResetDraft, Session, SessionDraft, SessionSummary, SignInDraft, Turn, InterruptResult } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -80,3 +80,6 @@ export const askPullRequest = (id: string, draft: PullRequestDraft, op: string):
 
 /** `GET /sessions/{id}/pull-requests`: the session's pull requests; the open ones are read again from GitHub when looked at. */
 export const listPullRequests = (id: string): Promise<Result<PullRequestList>> => request("PullRequests", { id });
+
+/** `POST /sessions/{id}/pull-requests/merge`, under operation id `op`: the session's owner merges an open pull request, as its head was when they looked. */
+export const mergePullRequest = (id: string, draft: MergeDraft, op: string): Promise<Result<PullRequest>> => request("MergePullRequest", { id, body: draft, operation: op });
