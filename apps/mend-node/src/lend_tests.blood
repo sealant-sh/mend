@@ -48,3 +48,27 @@ test "a hello waits a quarter of a second for each proxy's word, three seconds f
     assert hello_look_ms(3_000) == 0 && hello_look_ms(60_000) == 0
     assert HELLO_LOOKS_MS + HELLO_LOOK_MS < 10_000
 }
+
+test "with no turn to run, a changed login opens only a workspace held here; one not held here gets it in its proxy alone" {
+    assert idle_login_step(false, true) == IdleLogin.Nothing && idle_login_step(false, false) == IdleLogin.Nothing
+    assert idle_login_step(true, true) == IdleLogin.Open
+    assert idle_login_step(true, false) == IdleLogin.ProxyOnly
+    // Held: a base, or the lease's file; a record that cannot be read counts as held.
+    assert held_from(.Read { based: true }, false) && held_from(.Missing, true) && held_from(.Read { based: false }, true)
+    assert held_from(.Unreadable, false)
+    // A restore or a start that failed leaves a record with no base, and no lease: not held.
+    assert !held_from(.Read { based: false }, false) && !held_from(.Missing, false)
+}
+
+test "an open for a withdrawn login that did not take it out is made again after a minute, doubling to thirty; a replaced one waits for the next turn" {
+    assert login_open_pause_ms(0) == 0 && login_open_pause_ms(1) == 60_000 && login_open_pause_ms(2) == 120_000
+    assert login_open_pause_ms(5) == 960_000 && login_open_pause_ms(6) == 1_800_000 && login_open_pause_ms(40) == 1_800_000
+    // Held, after one failed open: not before the minute, then again.
+    assert idle_login_step(true, true, 1, 59_999) == IdleLogin.Nothing
+    assert idle_login_step(true, true, 1, 60_000) == IdleLogin.Open
+    // Not held: its proxy alone, whatever the opens before.
+    assert idle_login_step(true, false, 3, 0) == IdleLogin.ProxyOnly
+    assert after_login_open(false, true) == LoginOpen.Done && after_login_open(false, false) == LoginOpen.Done
+    assert after_login_open(true, true) == LoginOpen.Again
+    assert after_login_open(true, false) == LoginOpen.GiveUp
+}
