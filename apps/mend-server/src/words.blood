@@ -41,6 +41,7 @@ pub fn words() -> Vec<str> {
         "server.console.load",
         "server.control",
         "server.engine",
+        "turn.queued",
         "server.engine.on_hello",
         "server.engine.run_engine",
         "server.engine.tell",

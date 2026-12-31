@@ -154,6 +154,35 @@ a round's slowest turn is more than twice the well round's slowest and 3 s, when
 memory grows by 64 MiB, when `/metrics` counts nothing lost, or when either program does not say
 what it lost. It prints each round's turn times and both programs' memory.
 
+### What a session's start costs, step by step
+
+A new workspace's start is a span of its own, `start` (target `node.start`), under the trace of the
+turn it is made for. Its steps are spans under it, each as it ran. The steps can overlap or be
+skipped, so `start`'s own duration is the start's, never the steps added up:
+
+| Span | What it covers |
+| :--- | :--- |
+| `start.image` | the image made ready: a `docker pull`, or a microVM's rootfs built, when it is not on the machine; otherwise a look |
+| `start.runtime` | the container or the microVM launched, with its proxy and, for a microVM, its runner |
+| `start.guest` | the guest answering its node |
+| `start.clone` | the repository cloned and the guest told what to save. `outcome` `skipped` when the workspace holds the code already |
+| `start.restore` | the session's saves restored instead: `state` `server` from the store, `local` from another workspace on the node |
+
+A step that fails ends its span in error. Each span says `runtime` (`docker` or `vm`) and
+`session_id`, never a name, a URL or a path.
+
+A Blood span ends in the function that began it. The agent's start runs on, past `start`, so it is
+said by records with `duration_ms`. Each is `state`-coded:
+- `start.agent`: the agent's process started, to its ready;
+- `start.ready`: a new workspace asked for, to its agent ready, the whole start;
+- `turn.first_word`: a prompt given to the agent, to its first word. With a replay agent this
+  leaves out a real agent's own start and the model's answer;
+- `turn.queued` (the server, `server.engine`): a turn queued, to the node told, on the database's
+  clock. This is the server's part: the waits for a login, a machine or Git consent are in it.
+
+The trace e2e (`trace_e2e_tests.blood`) checks that each span reaches the node's collector under
+the client's trace, and that each record is said.
+
 ### What a crash leaves
 
 | How it ended | What the program writes | Who sees it |

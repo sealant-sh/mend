@@ -741,7 +741,7 @@ priv fn measure_resume(name: str, large: bool) -> bool needs { linux.Sys, std.sy
         check(mut failures, outcome == "completed" && text.contains("history: first second"), "the session resumed on node B with its history: $outcome $text")
         let same = in_workspace_b(s.r, b, s.sid, "root", "cd /workspace/repo && find . -type d | wc -l && find . -type f | wc -l")?.stdout.trim().lines()
         check(mut failures, shape.len() == 3 && same.len() == 2 && shape[1] == same[0] && shape[2] == same[1], "node B holds as many directories and files as node A: ${std.text.show(shape)} ${std.text.show(same)}")
-        let ready = number_after(said_line(b.log, "its agent is ready"), "its agent is ready ")
+        let ready = number_after(said_line(b.log, "after its new workspace was asked for"), "its agent is ready ")
         let line = said_line(b.log, "restored ")
         let fetched = number_before(line, " objects,")
         let fetch_ms = number_after(line, "fetched in ")
