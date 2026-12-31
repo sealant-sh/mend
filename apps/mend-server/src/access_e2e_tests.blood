@@ -374,6 +374,8 @@ test "every route, as each of five people by key and by sign-in and as no one: a
                         if want == access.Verdict.Allow { continue }
                         let r = if via == access.Via.Key { send(w.port, p.method, p.path, who.key, "", "", p.body)? } else { send(w.port, p.method, p.path, "", who.cookie, w.origin, p.body)? }
                         let label = "${p.method} ${p.path} as ${who.name} by ${std.text.show(via)}"
+                        let off = api.check_reply(p.route, r.status.to_u16(), r.body)
+                        check(mut failures, off.is_empty(), "$label answers as its contract says: $off")
                         if want == access.Verdict.Hidden {
                             check(mut failures, r.status == 404 && r.body == NOT_FOUND, "$label answers as missing: ${r.status} ${r.body}")
                             counts.insert("hidden", (counts.lookup("hidden") ?? 0) + 1)
@@ -389,22 +391,40 @@ test "every route, as each of five people by key and by sign-in and as no one: a
                 if p.target is .None { continue }
                 let r = send(w.port, p.method, p.path, "", "", "", p.body)?
                 check(mut failures, r.status == 401, "${p.method} ${p.path} with no login: ${r.status} ${r.body}")
+                let off = api.check_reply(p.route, r.status.to_u16(), r.body)
+                check(mut failures, off.is_empty(), "${p.method} ${p.path} with no login answers as its contract says: $off")
                 counts.insert("nobody", (counts.lookup("nobody") ?? 0) + 1)
             }
             let after = snapshot(pool)
             check(mut failures, before == after, "the refusals changed nothing: before $before, after $after")
             // What each may read, they read: every GET that `access` allows answers, as neither
             // missing nor refused.
+            // By key and by sign-in: a read a key may not make is still held to its contract.
             for who in w.people {
-                let a = actor_of_who(who, .Key)
+              for via in [access.Via.Key, access.Via.Browser] {
+                let a = actor_of_who(who, via)
                 for p in probes(w, who) {
                     let .Some(t) = p.target else { continue }
                     let .Some(act) = walk_action(p.route) else { continue }
                     if p.method != "GET" || p.route == api.Route.Events || access.decide(a, act, t) != access.Verdict.Allow { continue }
-                    let r = send(w.port, p.method, p.path, who.key, "", "", "")?
-                    check(mut failures, r.status != 401 && r.status != 403 && r.status != 404, "${p.method} ${p.path} as ${who.name} answers: ${r.status} ${r.body}")
+                    let r = if via == access.Via.Key { send(w.port, p.method, p.path, who.key, "", "", "")? } else { send(w.port, p.method, p.path, "", who.cookie, w.origin, "")? }
+                    check(mut failures, r.status != 401 && r.status != 403 && r.status != 404, "${p.method} ${p.path} as ${who.name} by ${std.text.show(via)} answers: ${r.status} ${r.body}")
+                    // What it answers is what its contract says: the body reads as the type it names.
+                    let off = api.check_reply(p.route, r.status.to_u16(), r.body)
+                    check(mut failures, off.is_empty(), "${p.method} ${p.path} as ${who.name} answers as its contract says: $off")
+                    counts.insert("checked replies", (counts.lookup("checked replies") ?? 0) + 1)
+                    // A list of keys or invitations shows none of their secrets: only making one does.
+                    if p.route == api.Route.ListKeys && r.status == 200 {
+                        let keys = (try std.json.decode<api.KeyList>(r.body)).ok() ?? api.KeyList { keys: [] }
+                        check(mut failures, keys.keys.all({ k => k.key.is_empty() }), "${p.path} as ${who.name} shows no key: ${r.body}")
+                    }
+                    if p.route == api.Route.ListInvitations && r.status == 200 {
+                        let inv = (try std.json.decode<api.InvitationList>(r.body)).ok() ?? api.InvitationList { invitations: [] }
+                        check(mut failures, inv.invitations.all({ i => i.token.is_empty() && i.link.is_empty() }), "${p.path} as ${who.name} shows no invitation's link: ${r.body}")
+                    }
                     counts.insert("allowed reads", (counts.lookup("allowed reads") ?? 0) + 1)
                 }
+              }
             }
             // Lists hold only what each sees.
             for who in w.people {
@@ -420,7 +440,7 @@ test "every route, as each of five people by key and by sign-in and as no one: a
                 }
             }
         }
-        std.sys.Stdio.eprintln("access walk: ${counts.lookup("hidden") ?? 0} hidden, ${counts.lookup("refused") ?? 0} refused, ${counts.lookup("nobody") ?? 0} with no login, ${counts.lookup("allowed reads") ?? 0} allowed reads")
+        std.sys.Stdio.eprintln("access walk: ${counts.lookup("hidden") ?? 0} hidden, ${counts.lookup("refused") ?? 0} refused, ${counts.lookup("nobody") ?? 0} with no login, ${counts.lookup("allowed reads") ?? 0} allowed reads, ${counts.lookup("checked replies") ?? 0} of them held to their contracts")
         let stopped = try stop_server(move srv)
         provide { tls.Disabled } { pool.close() }
         let log = match stopped { .Ok((_, l)) => l, .Err(_) => "" }

@@ -9,11 +9,11 @@ namespace api
 // field every server writes is missing or has the wrong type.
 
 /// `turn.running`, `turn.stopping`: the turn they are of.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct TurnOnly { pub turn_id: str }
 
 /// `turn.queued`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct TurnQueued {
     pub turn_id: str
     pub ordinal: u64
@@ -21,7 +21,7 @@ pub struct TurnQueued {
 }
 
 /// `turn.text`: a piece of the agent's reply.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct TurnText {
     pub turn_id: str
     pub text: str
@@ -29,7 +29,7 @@ pub struct TurnText {
 
 /// `turn.settled`. `outcome` is `completed`, `failed` or `interrupted` today; a newer server's
 /// word is kept as it is.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct TurnSettled {
     pub turn_id: str
     pub outcome: str
@@ -37,21 +37,21 @@ pub struct TurnSettled {
 }
 
 /// `turn.item`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct TurnItem {
     pub turn_id: str
     pub item: EventItem
 }
 
 /// `turn.usage`: the turn's tokens so far, as its agent counts them.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct TurnUsage {
     pub turn_id: str
     pub usage: Usage
 }
 
 /// `turn.request`: the agent waits for the person.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct TurnRequest {
     pub turn_id: str
     pub request: EventRequest
@@ -59,7 +59,7 @@ pub struct TurnRequest {
 
 /// `turn.answer`: an answer was taken, from the owner (`by` `owner`) or from the server when
 /// nobody answered in time (`server`, with `reason`).
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct TurnAnswer {
     pub turn_id: str
     pub request_id: str
@@ -70,7 +70,7 @@ pub struct TurnAnswer {
 }
 
 /// `turn.answered`: the answer reached the agent, or could not.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct TurnAnswered {
     pub turn_id: str
     pub request_id: str = ""
@@ -79,7 +79,7 @@ pub struct TurnAnswered {
 }
 
 /// `turn.request_closed`: the agent no longer waits for the answer.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct RequestClosed {
     pub turn_id: str
     pub request_id: str = ""
@@ -88,32 +88,32 @@ pub struct RequestClosed {
 
 /// `session.waiting`: the session's next turn waits, for a machine or a login. `turn_id` is ""
 /// for a wait of the whole session.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct SessionWaiting {
     pub turn_id: str = ""
     pub reason: str
 }
 
 /// `session.drained`, `session.stopped_no_access`: why the server stopped the session.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct SessionStopped { pub why: str }
 
 /// `session.idle_stop`: stopped with nothing asked of it, by stop `ask`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct SessionIdleStop {
     pub ask: i64
     pub words: str = ""
 }
 
 /// `session.deleted`, by person `by`; `lost` says what went with it.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct SessionDeleted {
     pub by: str
     pub lost: str = ""
 }
 
 /// `login.refused`: the provider refused the login of agent `agent`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct LoginRefused {
     pub turn_id: str = ""
     pub agent: str = ""
@@ -121,7 +121,7 @@ pub struct LoginRefused {
 }
 
 /// `restore.chosen`: after a lost pack, person `by` chose `choice` for chain `chain`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct RestoreChosen {
     pub chain: str
     pub choice: str
@@ -132,7 +132,7 @@ pub struct RestoreChosen {
 }
 
 /// `workspace.removed`: node `node` removed workspace `workspace`, incarnation `inc`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct WorkspaceRemoved {
     pub node: str
     pub workspace: str
@@ -142,7 +142,7 @@ pub struct WorkspaceRemoved {
 }
 
 /// `workspace.discarded`: person `by` discarded what workspace `workspace` held unsaved.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct WorkspaceDiscarded {
     pub node: str
     pub workspace: str
@@ -152,7 +152,7 @@ pub struct WorkspaceDiscarded {
 
 /// `save.settled`: stop `ask`'s final save is over. `state` is `saved` or `not_saved`; `reason`
 /// is written for the person, never what a machine or the store said.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct SaveSettled {
     pub ask: i64
     pub state: str
@@ -160,14 +160,14 @@ pub struct SaveSettled {
 }
 
 /// `checkpoint.made`: checkpoint `n` of the session is commit `commit`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct CheckpointMade {
     pub n: i64
     pub commit: str
 }
 
 /// `landing.started`: landing `landing` of the session goes to `branch`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct LandingStarted {
     pub landing: str
     pub branch: str
@@ -176,7 +176,7 @@ pub struct LandingStarted {
 /// `landing.ended`: landing `landing` is over, once, whichever way it ended. `state` is `pushed`,
 /// `nothing`, `refused` or `failed`; `commit` what was pushed; `reason` is written for the person,
 /// never what git said.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct LandingEnded {
     pub landing: str
     pub branch: str
@@ -186,7 +186,7 @@ pub struct LandingEnded {
 }
 
 /// `workspace.placed`: a workspace of the session was made on node `node`, incarnation `inc`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct WorkspacePlaced {
     pub node: str
     pub workspace: str
@@ -225,14 +225,175 @@ pub enum Event {
 
 /// Every kind this version knows, in the order of `Event`.
 pub fn event_kinds() -> Vec<str> {
-    [
-        "turn.queued", "turn.running", "turn.text", "turn.stopping", "turn.settled", "turn.item",
-        "turn.usage", "turn.request", "turn.answer", "turn.answered", "turn.request_closed",
-        "session.waiting", "session.drained", "session.idle_stop", "session.stopped_no_access",
-        "session.deleted", "login.refused", "restore.chosen", "workspace.removed",
-        "workspace.discarded", "save.settled", "checkpoint.made", "landing.started",
-        "landing.ended", "workspace.placed",
-    ]
+    let out: Vec<str> = []
+    for k in EventKind.all() { out.push(k.name()) }
+    out
+}
+
+/// Every kind this version knows: its name on the record, its data's type, and how it reads. One
+/// place for all three, which `read_event` and the API document (`x-mend-events`) both read.
+@derive(Copy, Eq, Show)
+pub enum EventKind {
+    Queued
+    Running
+    Text
+    Stopping
+    Settled
+    Item
+    TurnUsageOf
+    Request
+    Answer
+    Answered
+    Closed
+    Waiting
+    Drained
+    IdleStop
+    NoAccess
+    Deleted
+    Refused
+    Restore
+    Removed
+    Discarded
+    Saved
+    Checkpoint
+    LandingBegan
+    LandingOver
+    Placed
+}
+
+pub fn EventKind.all() -> Vec<EventKind> {
+    [.Queued, .Running, .Text, .Stopping, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .Placed]
+}
+
+/// The kind as the record names it.
+pub fn EventKind.name(k: EventKind) -> str {
+    match k {
+        .Queued => "turn.queued",
+        .Running => "turn.running",
+        .Text => "turn.text",
+        .Stopping => "turn.stopping",
+        .Settled => "turn.settled",
+        .Item => "turn.item",
+        .TurnUsageOf => "turn.usage",
+        .Request => "turn.request",
+        .Answer => "turn.answer",
+        .Answered => "turn.answered",
+        .Closed => "turn.request_closed",
+        .Waiting => "session.waiting",
+        .Drained => "session.drained",
+        .IdleStop => "session.idle_stop",
+        .NoAccess => "session.stopped_no_access",
+        .Deleted => "session.deleted",
+        .Refused => "login.refused",
+        .Restore => "restore.chosen",
+        .Removed => "workspace.removed",
+        .Discarded => "workspace.discarded",
+        .Saved => "save.settled",
+        .Checkpoint => "checkpoint.made",
+        .LandingBegan => "landing.started",
+        .LandingOver => "landing.ended",
+        .Placed => "workspace.placed",
+    }
+}
+
+/// The schema of the kind's data.
+pub fn EventKind.schema(k: EventKind) -> std.json.Value {
+    match k {
+        .Queued => std.JsonSchema.json_schema<TurnQueued>(),
+        .Running => std.JsonSchema.json_schema<TurnOnly>(),
+        .Text => std.JsonSchema.json_schema<TurnText>(),
+        .Stopping => std.JsonSchema.json_schema<TurnOnly>(),
+        .Settled => std.JsonSchema.json_schema<TurnSettled>(),
+        .Item => std.JsonSchema.json_schema<TurnItem>(),
+        .TurnUsageOf => std.JsonSchema.json_schema<TurnUsage>(),
+        .Request => std.JsonSchema.json_schema<TurnRequest>(),
+        .Answer => std.JsonSchema.json_schema<TurnAnswer>(),
+        .Answered => std.JsonSchema.json_schema<TurnAnswered>(),
+        .Closed => std.JsonSchema.json_schema<RequestClosed>(),
+        .Waiting => std.JsonSchema.json_schema<SessionWaiting>(),
+        .Drained => std.JsonSchema.json_schema<SessionStopped>(),
+        .IdleStop => std.JsonSchema.json_schema<SessionIdleStop>(),
+        .NoAccess => std.JsonSchema.json_schema<SessionStopped>(),
+        .Deleted => std.JsonSchema.json_schema<SessionDeleted>(),
+        .Refused => std.JsonSchema.json_schema<LoginRefused>(),
+        .Restore => std.JsonSchema.json_schema<RestoreChosen>(),
+        .Removed => std.JsonSchema.json_schema<WorkspaceRemoved>(),
+        .Discarded => std.JsonSchema.json_schema<WorkspaceDiscarded>(),
+        .Saved => std.JsonSchema.json_schema<SaveSettled>(),
+        .Checkpoint => std.JsonSchema.json_schema<CheckpointMade>(),
+        .LandingBegan => std.JsonSchema.json_schema<LandingStarted>(),
+        .LandingOver => std.JsonSchema.json_schema<LandingEnded>(),
+        .Placed => std.JsonSchema.json_schema<WorkspacePlaced>(),
+    }
+}
+
+/// The name of the type of the kind's data, as the API document's `components.schemas` holds it.
+pub fn EventKind.type_name(k: EventKind) -> str {
+    match k {
+        .Queued => "TurnQueued",
+        .Running => "TurnOnly",
+        .Text => "TurnText",
+        .Stopping => "TurnOnly",
+        .Settled => "TurnSettled",
+        .Item => "TurnItem",
+        .TurnUsageOf => "TurnUsage",
+        .Request => "TurnRequest",
+        .Answer => "TurnAnswer",
+        .Answered => "TurnAnswered",
+        .Closed => "RequestClosed",
+        .Waiting => "SessionWaiting",
+        .Drained => "SessionStopped",
+        .IdleStop => "SessionIdleStop",
+        .NoAccess => "SessionStopped",
+        .Deleted => "SessionDeleted",
+        .Refused => "LoginRefused",
+        .Restore => "RestoreChosen",
+        .Removed => "WorkspaceRemoved",
+        .Discarded => "WorkspaceDiscarded",
+        .Saved => "SaveSettled",
+        .Checkpoint => "CheckpointMade",
+        .LandingBegan => "LandingStarted",
+        .LandingOver => "LandingEnded",
+        .Placed => "WorkspacePlaced",
+    }
+}
+
+/// Reads `data` as the kind's.
+pub fn EventKind.read(k: EventKind, data: str) -> EventRead {
+    let kind = k.name()
+    match k {
+        .Queued => match try std.json.decode<TurnQueued>(data) { .Ok(v) => .Known(.Queued(v)), .Err(e) => broken(kind, e) },
+        .Running => match try std.json.decode<TurnOnly>(data) { .Ok(v) => .Known(.Running(v)), .Err(e) => broken(kind, e) },
+        .Text => match try std.json.decode<TurnText>(data) { .Ok(v) => .Known(.Text(v)), .Err(e) => broken(kind, e) },
+        .Stopping => match try std.json.decode<TurnOnly>(data) { .Ok(v) => .Known(.Stopping(v)), .Err(e) => broken(kind, e) },
+        .Settled => match try std.json.decode<TurnSettled>(data) { .Ok(v) => .Known(.Settled(v)), .Err(e) => broken(kind, e) },
+        .Item => match try std.json.decode<TurnItem>(data) { .Ok(v) => .Known(.Item(v)), .Err(e) => broken(kind, e) },
+        .TurnUsageOf => match try std.json.decode<TurnUsage>(data) { .Ok(v) => .Known(.TurnUsageOf(v)), .Err(e) => broken(kind, e) },
+        .Request => match try std.json.decode<TurnRequest>(data) { .Ok(v) => .Known(.Request(v)), .Err(e) => broken(kind, e) },
+        .Answer => match try std.json.decode<TurnAnswer>(data) { .Ok(v) => .Known(.Answer(v)), .Err(e) => broken(kind, e) },
+        .Answered => match try std.json.decode<TurnAnswered>(data) { .Ok(v) => .Known(.Answered(v)), .Err(e) => broken(kind, e) },
+        .Closed => match try std.json.decode<RequestClosed>(data) { .Ok(v) => .Known(.Closed(v)), .Err(e) => broken(kind, e) },
+        .Waiting => match try std.json.decode<SessionWaiting>(data) { .Ok(v) => .Known(.Waiting(v)), .Err(e) => broken(kind, e) },
+        .Drained => match try std.json.decode<SessionStopped>(data) { .Ok(v) => .Known(.Drained(v)), .Err(e) => broken(kind, e) },
+        .IdleStop => match try std.json.decode<SessionIdleStop>(data) { .Ok(v) => .Known(.IdleStop(v)), .Err(e) => broken(kind, e) },
+        .NoAccess => match try std.json.decode<SessionStopped>(data) { .Ok(v) => .Known(.NoAccess(v)), .Err(e) => broken(kind, e) },
+        .Deleted => match try std.json.decode<SessionDeleted>(data) { .Ok(v) => .Known(.Deleted(v)), .Err(e) => broken(kind, e) },
+        .Refused => match try std.json.decode<LoginRefused>(data) { .Ok(v) => .Known(.Refused(v)), .Err(e) => broken(kind, e) },
+        .Restore => match try std.json.decode<RestoreChosen>(data) { .Ok(v) => .Known(.Restore(v)), .Err(e) => broken(kind, e) },
+        .Removed => match try std.json.decode<WorkspaceRemoved>(data) { .Ok(v) => .Known(.Removed(v)), .Err(e) => broken(kind, e) },
+        .Discarded => match try std.json.decode<WorkspaceDiscarded>(data) { .Ok(v) => .Known(.Discarded(v)), .Err(e) => broken(kind, e) },
+        .Saved => match try std.json.decode<SaveSettled>(data) { .Ok(v) => .Known(.Saved(v)), .Err(e) => broken(kind, e) },
+        .Checkpoint => match try std.json.decode<CheckpointMade>(data) { .Ok(v) => .Known(.Checkpoint(v)), .Err(e) => broken(kind, e) },
+        .LandingBegan => match try std.json.decode<LandingStarted>(data) { .Ok(v) => .Known(.LandingBegan(v)), .Err(e) => broken(kind, e) },
+        .LandingOver => match try std.json.decode<LandingEnded>(data) { .Ok(v) => .Known(.LandingOver(v)), .Err(e) => broken(kind, e) },
+        .Placed => match try std.json.decode<WorkspacePlaced>(data) { .Ok(v) => .Known(.Placed(v)), .Err(e) => broken(kind, e) },
+    }
+}
+
+/// The kind named `kind`, if this version knows it.
+pub fn event_kind(kind: str) -> Option<EventKind> {
+    for k in EventKind.all() { if k.name() == kind { return .Some(k) } }
+    .None
 }
 
 /// What an event read as.
@@ -253,33 +414,9 @@ priv fn broken(kind: str, e: std.json.Bad) -> EventRead {
 
 /// Reads event `kind` with JSON `data`.
 pub fn read_event(kind: str, data: str) -> EventRead {
-    match kind {
-        "turn.queued" => match try std.json.decode<TurnQueued>(data) { .Ok(v) => .Known(.Queued(v)), .Err(e) => broken(kind, e) },
-        "turn.running" => match try std.json.decode<TurnOnly>(data) { .Ok(v) => .Known(.Running(v)), .Err(e) => broken(kind, e) },
-        "turn.text" => match try std.json.decode<TurnText>(data) { .Ok(v) => .Known(.Text(v)), .Err(e) => broken(kind, e) },
-        "turn.stopping" => match try std.json.decode<TurnOnly>(data) { .Ok(v) => .Known(.Stopping(v)), .Err(e) => broken(kind, e) },
-        "turn.settled" => match try std.json.decode<TurnSettled>(data) { .Ok(v) => .Known(.Settled(v)), .Err(e) => broken(kind, e) },
-        "turn.item" => match try std.json.decode<TurnItem>(data) { .Ok(v) => .Known(.Item(v)), .Err(e) => broken(kind, e) },
-        "turn.usage" => match try std.json.decode<TurnUsage>(data) { .Ok(v) => .Known(.TurnUsageOf(v)), .Err(e) => broken(kind, e) },
-        "turn.request" => match try std.json.decode<TurnRequest>(data) { .Ok(v) => .Known(.Request(v)), .Err(e) => broken(kind, e) },
-        "turn.answer" => match try std.json.decode<TurnAnswer>(data) { .Ok(v) => .Known(.Answer(v)), .Err(e) => broken(kind, e) },
-        "turn.answered" => match try std.json.decode<TurnAnswered>(data) { .Ok(v) => .Known(.Answered(v)), .Err(e) => broken(kind, e) },
-        "turn.request_closed" => match try std.json.decode<RequestClosed>(data) { .Ok(v) => .Known(.Closed(v)), .Err(e) => broken(kind, e) },
-        "session.waiting" => match try std.json.decode<SessionWaiting>(data) { .Ok(v) => .Known(.Waiting(v)), .Err(e) => broken(kind, e) },
-        "session.drained" => match try std.json.decode<SessionStopped>(data) { .Ok(v) => .Known(.Drained(v)), .Err(e) => broken(kind, e) },
-        "session.idle_stop" => match try std.json.decode<SessionIdleStop>(data) { .Ok(v) => .Known(.IdleStop(v)), .Err(e) => broken(kind, e) },
-        "session.stopped_no_access" => match try std.json.decode<SessionStopped>(data) { .Ok(v) => .Known(.NoAccess(v)), .Err(e) => broken(kind, e) },
-        "session.deleted" => match try std.json.decode<SessionDeleted>(data) { .Ok(v) => .Known(.Deleted(v)), .Err(e) => broken(kind, e) },
-        "login.refused" => match try std.json.decode<LoginRefused>(data) { .Ok(v) => .Known(.Refused(v)), .Err(e) => broken(kind, e) },
-        "restore.chosen" => match try std.json.decode<RestoreChosen>(data) { .Ok(v) => .Known(.Restore(v)), .Err(e) => broken(kind, e) },
-        "workspace.removed" => match try std.json.decode<WorkspaceRemoved>(data) { .Ok(v) => .Known(.Removed(v)), .Err(e) => broken(kind, e) },
-        "workspace.discarded" => match try std.json.decode<WorkspaceDiscarded>(data) { .Ok(v) => .Known(.Discarded(v)), .Err(e) => broken(kind, e) },
-        "save.settled" => match try std.json.decode<SaveSettled>(data) { .Ok(v) => .Known(.Saved(v)), .Err(e) => broken(kind, e) },
-        "checkpoint.made" => match try std.json.decode<CheckpointMade>(data) { .Ok(v) => .Known(.Checkpoint(v)), .Err(e) => broken(kind, e) },
-        "landing.started" => match try std.json.decode<LandingStarted>(data) { .Ok(v) => .Known(.LandingBegan(v)), .Err(e) => broken(kind, e) },
-        "landing.ended" => match try std.json.decode<LandingEnded>(data) { .Ok(v) => .Known(.LandingOver(v)), .Err(e) => broken(kind, e) },
-        "workspace.placed" => match try std.json.decode<WorkspacePlaced>(data) { .Ok(v) => .Known(.Placed(v)), .Err(e) => broken(kind, e) },
-        _ => .Unknown { kind: kind.clone() },
+    match event_kind(kind) {
+        .Some(k) => k.read(data),
+        .None => .Unknown { kind: kind.clone() },
     }
 }
 

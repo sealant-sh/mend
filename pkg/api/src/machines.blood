@@ -36,7 +36,7 @@ pub fn normal_code(s: str) -> Option<str> {
 pub const PAIR_ALPHABET: str = "BCDFGHJKLMNPQRSTVWXZ23456789"
 
 /// One machine, for `mend nodes`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Machine {
     pub id: str
     pub name: str
@@ -70,7 +70,7 @@ pub struct Machine {
     pub limited: bool = false
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct MachineList {
     pub machines: Vec<Machine>
     /// This server's version, for comparing.
@@ -80,7 +80,7 @@ pub struct MachineList {
 /// `POST /machines/{id}`: `rename` (with `name`), `drain`, `undrain`, `limit` (with any of
 /// `sessions`, `memory_mib`, `disk_mib`; -1 keeps one), or `forget` (with the `confirm` code its
 /// preview gave). Removing is `POST /machines/{id}/remove`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct MachineChange {
     pub action: str
     @std.Json(omit_empty) pub name: str = ""
@@ -90,7 +90,7 @@ pub struct MachineChange {
     @std.Json(omit_empty) pub confirm: str = ""
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct MachineChanged {
     pub machine: Machine
     /// What happens now, in a person's words.
@@ -102,7 +102,7 @@ pub struct MachineChanged {
 
 /// `GET /sessions/{id}/machines`: which of the machines the person may see could take the
 /// session, and why each other cannot. Another person's machine is never named.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct MachineFit {
     pub id: str
     pub name: str
@@ -113,7 +113,7 @@ pub struct MachineFit {
     pub here: bool = false
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct SessionMachines {
     pub machines: Vec<MachineFit>
     /// In one line: where it runs or would, or why it waits.

@@ -1,0 +1,258 @@
+namespace api
+
+// The API document, OpenAPI 3.1, from `contract`, the bodies' schemas and the events'. Its bytes
+// are the same on every machine: routes in `Route.all()`'s order, schemas in `Body.all()`'s and
+// then the events', every object's keys in the order they are put, and its own printer.
+
+/// The operation's name: the route's.
+pub fn Route.name(r: Route) -> str {
+    let s = std.text.show(r)
+    match try s.rfind(".") { .Ok(i) => s[i + 1..s.len()].clone(), .Err(_) => s }
+}
+
+priv fn obj() -> std.json.ObjectBuilder { std.json.object() }
+
+priv fn s(v: str) -> std.json.Value { .Str { value: v.clone() } }
+
+priv fn yes() -> std.json.Value { .Bool { value: true } }
+
+priv fn ref_to(name: str) -> std.json.Value {
+    let o = obj()
+    o.push("$$ref", s("#/components/schemas/$name"))
+    o.finish()
+}
+
+priv fn list(items: Vec<std.json.Value>) -> std.json.Value {
+    let b = std.buf.new<std.json.Value>()
+    for i in items { b.push(i.clone()) }
+    .List { items: b }
+}
+
+priv fn content(media: str, schema: std.json.Value) -> std.json.Value {
+    let m = obj()
+    m.push("schema", schema)
+    let c = obj()
+    c.push(media, m.finish())
+    c.finish()
+}
+
+priv fn reply_content(r: Reply) -> Option<std.json.Value> {
+    match r {
+        .Json(b) => .Some(content("application/json", ref_to(b.name()))),
+        .Events => .Some(content("text/event-stream", s_schema("string"))),
+        .Diff => .Some(content("text/x-diff", s_schema("string"))),
+        .Html => .Some(content("text/html", s_schema("string"))),
+        .Redirect => .None,
+    }
+}
+
+priv fn s_schema(t: str) -> std.json.Value {
+    let o = obj()
+    o.push("type", s(t))
+    o.finish()
+}
+
+priv fn reason(status: u16) -> str {
+    match status {
+        200 => "OK", 201 => "Created", 202 => "Accepted", 303 => "See Other", 400 => "Bad Request",
+        401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 409 => "Conflict", 410 => "Gone",
+        413 => "Content Too Large", 429 => "Too Many Requests", 500 => "Internal Server Error",
+        503 => "Service Unavailable", _ => "Status $status",
+    }
+}
+
+priv fn operation(r: Route, c: Contract) -> std.json.Value {
+    let op = obj()
+    op.push("operationId", s(r.name()))
+    let params: Vec<std.json.Value> = []
+    if !c.path_id.is_empty() {
+        let p = obj()
+        p.push("name", s(c.path_id))
+        p.push("in", s("path"))
+        p.push("required", yes())
+        p.push("schema", s_schema("string"))
+        params.push(p.finish())
+    }
+    for q in c.query {
+        let p = obj()
+        p.push("name", s(q.name))
+        p.push("in", s("query"))
+        p.push("required", .Bool { value: q.required })
+        p.push("description", s(q.description))
+        p.push("schema", s_schema(q.kind))
+        params.push(p.finish())
+    }
+    for h in c.headers {
+        let p = obj()
+        p.push("name", s(h))
+        p.push("in", s("header"))
+        p.push("required", .Bool { value: false })
+        p.push("schema", s_schema("string"))
+        params.push(p.finish())
+    }
+    if !params.is_empty() { op.push("parameters", list(params)) }
+    match c.request {
+        .None => (),
+        .Json(b) => {
+            let rb = obj()
+            rb.push("required", yes())
+            rb.push("content", content("application/json", ref_to(b.name())))
+            op.push("requestBody", rb.finish())
+        },
+        .Form => {
+            let rb = obj()
+            rb.push("required", yes())
+            rb.push("content", content("application/x-www-form-urlencoded", s_schema("object")))
+            op.push("requestBody", rb.finish())
+        },
+    }
+    let responses = obj()
+    // Every status once, rising: an answer's, then a fault's, the fault's codes said in its description.
+    let statuses: Vec<u16> = []
+    for a in c.answers { if !statuses.contains(a.status) { statuses.push(a.status) } }
+    for x in c.faults { if !statuses.contains(x.status) { statuses.push(x.status) } }
+    statuses.sort()
+    for st in statuses {
+        let resp = obj()
+        let answered: Option<Reply> = .None
+        for a in c.answers { if a.status == st && answered is .None { answered = .Some(a.reply) } }
+        match answered {
+            .Some(reply) => {
+                resp.push("description", s(reason(st)))
+                if reply_content(reply) is .Some(ct) { resp.push("content", ct) }
+            },
+            .None => {
+                let codes: Vec<str> = []
+                for x in c.faults { if x.status == st && !x.code.is_empty() { codes.push(x.code.clone()) } }
+                let html = c.faults.any({ x => x.status == st && x.code.is_empty() })
+                resp.push("description", s(if codes.is_empty() { reason(st) } else { "${reason(st)}: ${std.text.join(codes, ", ")}" }))
+                if !codes.is_empty() {
+                    let ct = obj()
+                    let m = obj()
+                    m.push("schema", ref_to("ErrorBody"))
+                    ct.push("application/json", m.finish())
+                    if html {
+                        let h = obj()
+                        h.push("schema", s_schema("string"))
+                        ct.push("text/html", h.finish())
+                    }
+                    resp.push("content", ct.finish())
+                    let codes_v: Vec<std.json.Value> = []
+                    for code in codes { codes_v.push(s(code)) }
+                    resp.push("x-mend-codes", list(codes_v))
+                } else if html {
+                    resp.push("content", content("text/html", s_schema("string")))
+                }
+            },
+        }
+        responses.push("$st", resp.finish())
+    }
+    op.push("responses", responses.finish())
+    let security: Vec<std.json.Value> = []
+    if c.caller == Caller.Person {
+        let k = obj()
+        k.push("key", list([]))
+        security.push(k.finish())
+        let ck = obj()
+        ck.push("cookie", list([]))
+        security.push(ck.finish())
+    }
+    op.push("security", list(security))
+    op.finish()
+}
+
+/// The API document.
+pub fn openapi() -> str {
+    let doc = obj()
+    doc.push("openapi", s("3.1.0"))
+    let info = obj()
+    info.push("title", s("Mend"))
+    info.push("version", s("1"))
+    info.push("description", s("The API of mend-server, written from `api.contract`. docs/blood-api.md says what a client may count on."))
+    doc.push("info", info.finish())
+    // Paths in the order their first route comes; each path's methods in the order of theirs.
+    let order: Vec<str> = []
+    let ops: Map<str, Vec<(str, std.json.Value)>> = Map.new()
+    for r in Route.all() {
+        let p = r.pattern()
+        if !order.contains(p) { order.push(p.clone()) }
+        let these = ops.lookup(p) ?? []
+        these.push(((if r.method() == "POST" { "post" } else { "get" }), operation(r, contract(r))))
+        ops.insert(p.clone(), these)
+    }
+    let paths = obj()
+    for p in order {
+        let item = obj()
+        for (m, op) in ops.lookup(p) ?? [] { item.push(m, op) }
+        paths.push(p, item.finish())
+    }
+    doc.push("paths", paths.finish())
+    let comps = obj()
+    let schemas = obj()
+    let named: Vec<str> = []
+    for b in Body.all() {
+        schemas.push(b.name(), b.schema())
+        named.push(b.name())
+    }
+    for k in EventKind.all() {
+        if named.contains(k.type_name()) { continue }
+        schemas.push(k.type_name(), k.schema())
+        named.push(k.type_name())
+    }
+    comps.push("schemas", schemas.finish())
+    let sec = obj()
+    let key = obj()
+    key.push("type", s("http"))
+    key.push("scheme", s("bearer"))
+    key.push("description", s("An access key: `Authorization: Bearer mend_…`."))
+    sec.push("key", key.finish())
+    let cookie = obj()
+    cookie.push("type", s("apiKey"))
+    cookie.push("in", s("cookie"))
+    cookie.push("name", s("__Host-mend_session"))
+    cookie.push("description", s("A browser's sign-in (`mend_session` over plain http). A write must come with the server's own `Origin`."))
+    sec.push("cookie", cookie.finish())
+    comps.push("securitySchemes", sec.finish())
+    doc.push("components", comps.finish())
+    let events = obj()
+    for k in EventKind.all() { events.push(k.name(), ref_to(k.type_name())) }
+    doc.push("x-mend-events", events.finish())
+    let out: str = ""
+    pretty(doc.finish(), 0, mut out)
+    out.push("\n")
+    out
+}
+
+/// `v`, two spaces for each level, every key and item on a line of its own.
+priv fn pretty(v: std.json.Value, depth: u64, mut out: str) {
+    let pad = "  ".repeat(depth + 1)
+    let end = "  ".repeat(depth)
+    match v {
+        .Object { keys, values } => {
+            let ks = keys.view_of()
+            let vs = values.view_of()
+            if ks.len() == 0 { out.push("{}"); return }
+            out.push("{\n")
+            for i in 0u64..ks.len() {
+                out.push("$pad${std.json.encode(ks[i])}: ")
+                pretty(vs[i], depth + 1, mut out)
+                if i + 1 < ks.len() { out.push(",") }
+                out.push("\n")
+            }
+            out.push("$end}")
+        },
+        .List { items } => {
+            let xs = items.view_of()
+            if xs.len() == 0 { out.push("[]"); return }
+            out.push("[\n")
+            for i in 0u64..xs.len() {
+                out.push(pad)
+                pretty(xs[i], depth + 1, mut out)
+                if i + 1 < xs.len() { out.push(",") }
+                out.push("\n")
+            }
+            out.push("$end]")
+        },
+        _ => out.push(std.json.Value.encode(v)),
+    }
+}

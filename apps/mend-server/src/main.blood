@@ -14,6 +14,7 @@ pub const USAGE: str = """
       mend-server forget-node --node ID [--yes] [--database-url URL | --database-url-file FILE]
       mend-server store [--database-url URL | --database-url-file FILE]
       mend-server set-password (--person ID | --key-file FILE) [--login NAME] [--database-url URL | --database-url-file FILE] < PASSWORD
+      mend-server api-doc
       mend-server --version
 
     The database URL comes from --database-url, the first line of --database-url-file, or
@@ -37,7 +38,8 @@ pub const USAGE: str = """
     must come from there. Without it, MEND_ORIGIN, else the address the server listens on.
     set-password sets a person's password, and with --login what they sign in as, from the
     first line of standard input, and ends their browser sign-ins. Whoever can reach the
-    server's database can do this, so it asks for no other proof.
+    server's database can do this, so it asks for no other proof. api-doc writes the API's
+    document, OpenAPI 3.1, as docs/api/openapi.json holds it.
 
     """
 
@@ -57,6 +59,8 @@ pub enum Command {
     Store
     /// Sets a person's password from standard input, on the database's word alone.
     SetPassword { person: str, login: str }
+    /// Writes the API document to standard output.
+    ApiDoc
     Version
 }
 
@@ -152,6 +156,9 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             i = 1
         } else if first == "--version" {
             o.command = .Version
+            return o
+        } else if first == "api-doc" {
+            o.command = .ApiDoc
             return o
         }
     }
@@ -290,6 +297,10 @@ priv fn command(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std
             .Version => {
                 std.sys.Stdio.write_out("mend-server $VERSION\n") ?? ()
                 0
+            },
+            .ApiDoc => {
+                let wrote = try std.sys.Stdio.write_out(std.bytes.of_str(api.openapi()).view_of())
+                if wrote is .Ok(_) { 0 } else { 1 }
             },
             .CreatePerson { name } => create_person_command(o.database_url.expose().to_owned(), name, o.secret_file),
             .CreateNode { name } => create_node_command(o.database_url.expose().to_owned(), name, o.secret_file),

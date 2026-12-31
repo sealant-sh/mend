@@ -305,3 +305,34 @@ class Judge(Tree):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class ApiDoc(Tree):
+    def server(self, text):
+        p = self.root / "server.sh"
+        p.write_text("#!/bin/sh\nprintf '%s' " + repr(text) + "\n", encoding="utf-8")
+        p.chmod(0o755)
+        return p
+
+    def test_the_document_the_server_writes_passes(self):
+        doc = '{\n  "openapi": "3.1.0"\n}\n'
+        self.put("docs/api/openapi.json", doc)
+        self.put("pkg/api/src/revision.blood", gates.revision_text(doc.encode()).decode())
+        gates.api_doc(self.server(doc))
+
+    def test_a_revision_that_is_not_the_document_s_hash_fails(self):
+        doc = '{\n  "openapi": "3.1.0"\n}\n'
+        self.put("docs/api/openapi.json", doc)
+        self.put("pkg/api/src/revision.blood", 'namespace api\n\npub const API_REVISION: str = "blood-api-1"\n')
+        self.fails(gates.api_doc, self.server(doc), says=("SHA-256", "--update"))
+
+    def test_another_document_fails_and_names_the_line(self):
+        self.put("docs/api/openapi.json", '{\n  "openapi": "3.1.0"\n}\n')
+        self.fails(gates.api_doc, self.server('{\n  "openapi": "3.2.0"\n}\n'), says=("line 2", "3.2.0", "--update"))
+
+    def test_no_document_fails_and_update_writes_it(self):
+        s = self.server('{}\n')
+        self.fails(gates.api_doc, s, says=("is not the document",))
+        gates.api_doc(s, update=True)
+        gates.api_doc(s)
+

@@ -82,6 +82,9 @@ jobs:
           blood --frozen build mend.server.main -o out/mend-server
           ./out/mend --version
           ./out/mend-server --version
+      # The API document committed is the one this server writes, byte for byte.
+      - name: The API document
+        run: python3 -I tooling/gates/gates.py api --server out/mend-server
       # The CLI against stand-in servers: a redirect after the key was sent, and control
       # sequences that must reach a pipe untouched. A skip fails the job here too.
       - name: CLI against stand-in servers

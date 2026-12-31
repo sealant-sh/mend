@@ -1370,7 +1370,9 @@ priv fn connect(agent: str, api_key: bool, endpoint: str, from_file: str) -> u8 
 }
 
 priv fn connect_send(mut io: Io, at: Endpoint, agent: str, kind: str, secret: std.Redacted<str>, endpoint: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
-    let body = std.json.encode(api.LoginDraft { agent: agent.clone(), kind: kind.clone(), secret: secret.expose().to_owned(), endpoint: endpoint.clone() })
+    // `api.LoginDraft` holds its secret as a `std.Redacted`, which encodes as nothing of it: the
+    // body is written from a wire struct of its own, as the password's are.
+    let body = std.json.encode(LoginWire { agent: agent.clone(), kind: kind.clone(), secret: secret.expose().to_owned(), endpoint: endpoint.clone() })
     let got = try call_json<api.LoginView>(mut io, at, .Post, api.Route.ConnectLogin.pattern(), body, 201)
     match move got {
         .Ok(v) => {
@@ -1432,4 +1434,13 @@ priv fn logins_remove(mut io: Io, at: Endpoint, agent: str) -> u8 needs { std.sy
         },
         .Err(t) => fail t,
     }
+}
+
+/// `POST /logins`'s body as it goes on the wire, its secret as it is.
+@derive(std.Json)
+priv struct LoginWire {
+    agent: str
+    kind: str
+    secret: str
+    @std.Json(omit_empty) endpoint: str = ""
 }

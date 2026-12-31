@@ -736,6 +736,51 @@ def judge(name, label, data, want):
     return f"suite {label}: all {len(ran)} tests on its list ran here and passed; none skipped, refused, cached, missing or unexpected."
 
 
+def revision_text(doc):
+    """`pkg/api/src/revision.blood` for document `doc`: its SHA-256, which a console's build names."""
+    import hashlib
+    return (
+        "namespace api\n\n"
+        "// Written by `gates.py api --update` from `mend-server api-doc`; do not edit. The SHA-256 of\n"
+        "// docs/api/openapi.json, the document a console's build was made from names it.\n"
+        f'pub const API_REVISION: str = "{hashlib.sha256(doc).hexdigest()}"\n'
+    ).encode("utf-8")
+
+
+def api_doc(server, update=False):
+    """The API document `server api-doc` writes is the one committed, byte for byte, and
+    `api.API_REVISION` is its SHA-256."""
+    path = ROOT / "docs" / "api" / "openapi.json"
+    rev = ROOT / "pkg" / "api" / "src" / "revision.blood"
+    r = subprocess.run([str(server), "api-doc"], capture_output=True)
+    if r.returncode != 0:
+        raise Gate(f"api: `{server} api-doc` failed:\n" + indent(r.stderr.decode("utf-8", "replace")))
+    want = r.stdout
+    if update:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(want)
+        rev.parent.mkdir(parents=True, exist_ok=True)
+        rev.write_bytes(revision_text(want))
+        say(f"api: wrote {path.relative_to(ROOT)} and {rev.relative_to(ROOT)}.")
+        return
+    have = path.read_bytes() if path.exists() else b""
+    if have == want:
+        if not rev.exists() or rev.read_bytes() != revision_text(want):
+            raise Gate(f"api: {rev.relative_to(ROOT)} does not hold the document's SHA-256: run with --update, and commit it.")
+        say(f"api: {path.relative_to(ROOT)} is the document the server writes, and {rev.name} its SHA-256.")
+        return
+    old = have.decode("utf-8", "replace").splitlines()
+    new = want.decode("utf-8", "replace").splitlines()
+    first = next((i for i in range(min(len(old), len(new))) if old[i] != new[i]), min(len(old), len(new)))
+    raise Gate(
+        f"api: {path.relative_to(ROOT)} is not the document the server writes: they part at line {first + 1}.\n"
+        f"    committed: {old[first] if first < len(old) else '(the end)'}\n"
+        f"    written:   {new[first] if first < len(new) else '(the end)'}\n"
+        "A change to `pkg/api` changes the document: build the server and run\n"
+        "`python3 -I tooling/gates/gates.py api --server PATH --update`, then commit it."
+    )
+
+
 def indent(text):
     return "\n".join("    " + l for l in text.splitlines())
 
@@ -772,6 +817,9 @@ def main(argv):
     p.add_argument("--label")
     p.add_argument("--timeout", type=int, help="the whole run's limit, in seconds; a backstop that cannot name a test")
     p.add_argument("--test-timeout", type=int, help="no test runs longer than this, in seconds; blood names one that does")
+    p = sub.add_parser("api", help="the committed API document is the one the server writes")
+    p.add_argument("--server", required=True, help="a mend-server built from this tree")
+    p.add_argument("--update", action="store_true")
     p = sub.add_parser("judge", help="check a suite's saved JSON against its list")
     p.add_argument("suite")
     p.add_argument("json_file")
@@ -793,6 +841,8 @@ def main(argv):
             lists(a.suite, a.update)
         elif a.cmd == "run":
             run(a.suite, a.label, a.timeout, a.test_timeout)
+        elif a.cmd == "api":
+            api_doc(a.server, a.update)
         elif a.cmd == "judge":
             want = committed_list(a.suite)
             if want is None:

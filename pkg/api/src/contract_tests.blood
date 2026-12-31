@@ -1,0 +1,76 @@
+namespace api
+
+test "check_reply holds an answer to the body its contract names, field by field" {
+    assert check_reply(.ListKeys, 200, "{\"keys\":[]}") == ""
+    // Another type that happens to decode: a field the schema does not name.
+    assert check_reply(.ListKeys, 200, "{\"result\":\"keys\"}") != ""
+    // A required field missing, a wrong type, deep in a list.
+    assert check_reply(.Me, 200, "{\"person\":\"p\"}") != ""
+    assert check_reply(.ListKeys, 200, "{\"keys\":[{\"id\":1}]}") != ""
+    // A status the contract does not name, and a fault's code it does not name for that status.
+    assert check_reply(.ListKeys, 418, "{}") != ""
+    assert check_reply(.ListKeys, 404, "{\"error\":\"not_found\",\"message\":\"no such resource\"}") == ""
+    assert check_reply(.ListKeys, 404, "{\"error\":\"gone\",\"message\":\"x\"}") != ""
+    // An HTML page's error has no code.
+    assert check_reply(.ApprovePage, 404, "<p>no</p>") == ""
+}
+
+/// A field that holds a secret, by its name.
+priv fn secret_named(name: str) -> bool {
+    name == "password" || name == "token" || name == "secret" || name == "poll" || name == "key" || name == "link" || name.contains("password") || name.contains("token") || name.contains("secret")
+}
+
+/// Every field of `schema`, with its path from `at` and whether it is `writeOnly`.
+priv fn fields_of(schema: std.json.Value, at: str, mut out: Vec<(str, bool)>) {
+    if schema.get_view("properties") is .Some(p) {
+        for name in keys_of(p) {
+            let .Some(each) = p.get_view(name) else { continue }
+            let write_only = each.get_view("writeOnly") is .Some(.Bool { value: true })
+            out.push(("$at.$name", write_only))
+            fields_of(each, "$at.$name", mut out)
+        }
+    }
+    if schema.get_view("items") is .Some(each) { fields_of(each, "$at[]", mut out) }
+}
+
+/// The last name of a field's path.
+priv fn last_name(path: str) -> str {
+    let i = (try path.rfind(".")).unwrap_or(0)
+    path[i + 1..path.len()].clone()
+}
+
+/// The replies that show a secret once: a new key, an invitation's link, a reset link. A list of
+/// them leaves it out (the access walk reads the lists and finds it empty).
+priv fn shown_once() -> Vec<str> {
+    [
+        "Accepted.key", "Key.key", "KeyList.keys[].key",
+        "Invitation.token", "Invitation.link", "InvitationList.invitations[].token", "InvitationList.invitations[].link",
+        "Link.token", "Link.link", "OrgMade.token", "OrgMade.link",
+    ]
+}
+
+test "every secret a request takes is write-only, and a reply holds one only where it shows it once" {
+    let wrong: Vec<str> = []
+    for r in Route.all() {
+        let c = contract(r)
+        if c.request is .Json(b) {
+            let fs: Vec<(str, bool)> = []
+            fields_of(b.schema(), b.name(), mut fs)
+            for (path, write_only) in fs {
+                let last = last_name(path)
+                if secret_named(last) && !write_only { wrong.push("${r.name()} takes $path, a secret, not write-only") }
+            }
+        }
+        for a in c.answers {
+            let .Json(b) = a.reply else { continue }
+            let fs: Vec<(str, bool)> = []
+            fields_of(b.schema(), b.name(), mut fs)
+            for (path, write_only) in fs {
+                let last = last_name(path)
+                if write_only { wrong.push("${r.name()} answers $path, which only a request may hold") }
+                if secret_named(last) && !shown_once().contains(path) { wrong.push("${r.name()} answers $path, a secret, though it shows none once") }
+            }
+        }
+    }
+    assert wrong.is_empty()
+}
