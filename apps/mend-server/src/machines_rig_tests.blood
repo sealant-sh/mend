@@ -69,13 +69,17 @@ priv fn tooling(name: str) -> str needs { std.sys.Process } {
 /// A port nothing listens on now, from a range of the test's own.
 priv fn spare_port() -> u16 needs { std.sys.Net, std.sys.Clock } {
     loop {
-        // Below the kernel's ephemeral ports (32768 on), which outgoing connections hold and a
-        // connect cannot see: Caddy found its port taken by one, and the lab did not start.
+        // Below the kernel's ephemeral ports (32768 on), and free by a bind without SO_REUSEADDR:
+        // that fails on a listener and on an outgoing connection's end alike. A connect saw only
+        // listeners, and Caddy found its port held by a connection, and the lab did not start.
         let p = (20_000 + (now_ns() / 7_919) % 12_000).to_u16()
-        let taken = try std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), p), .Some(std.os.Timespec { sec: 0, nsec: 200_000_000 }))
-        match move taken {
-            .Ok(fd) => std.sys.Net.close_quiet(move fd),
-            .Err(_) => return p,
+        let probe = try std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), p), std.sys.ListenOptions { reuse_addr: false })
+        match move probe {
+            .Ok(fd) => {
+                std.sys.Net.close_quiet(move fd)
+                return p
+            },
+            .Err(_) => {},
         }
     }
 }
@@ -128,23 +132,30 @@ https://mend.test:${l.tls_port} {
 priv fn start_caddy(l: Lab, cert: str) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
     let file = lab_path(l, "Caddyfile")
     std.sys.Fs.write(file, std.bytes.of_str(caddyfile(l, cert)))?
+    // The log goes on across restarts: only what this Caddy writes counts.
+    let earlier = std.sys.Fs.read_text(l.caddy_log) ?? ""
+    let served_before = count_of(earlier, CADDY_SERVES)
+    let taken_before = count_of(earlier, "address already in use")
     let b = start_bg([l.lk.caddy.clone(), "run", "--config", file, "--adapter", "caddyfile"], ["HOME=${l.r.dir}", "XDG_DATA_HOME=${l.r.dir}/caddy-data", "XDG_CONFIG_HOME=${l.r.dir}/caddy-config"], l.caddy_log)?
     let deadline = now_ns() + 30_000_000_000
     loop {
-        let up = try std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), l.tls_port), .Some(std.os.Timespec { sec: 1, nsec: 0 }))
-        match move up {
-            .Ok(fd) => {
-                std.sys.Net.close_quiet(move fd)
-                return b
-            },
-            .Err(_) => {},
-        }
         let said = std.sys.Fs.read_text(l.caddy_log) ?? ""
         let tail = if said.len() > 1_500 { said[said.len() - 1_500..].clone() } else { said }
-        // Another program took the port between `spare_port` and Caddy: it says so, and stops.
-        if said.contains("address already in use") {
+        // Another program took the port between `spare_port` and Caddy: it says so, and stops. A
+        // connect alone would have reached the other program, another lab's Caddy perhaps.
+        if count_of(said, "address already in use") > taken_before {
             kill_bg(b)
             fail std.sys.IoError { kind: .Other { code: 98 }, path: "caddy: $PORT_TAKEN ${l.tls_port}, said: $tail" }
+        }
+        if count_of(said, CADDY_SERVES) > served_before {
+            let up = try std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), l.tls_port), .Some(std.os.Timespec { sec: 1, nsec: 0 }))
+            match move up {
+                .Ok(fd) => {
+                    std.sys.Net.close_quiet(move fd)
+                    return b
+                },
+                .Err(_) => {},
+            }
         }
         if now_ns() > deadline {
             kill_bg(b)
@@ -153,6 +164,9 @@ priv fn start_caddy(l: Lab, cert: str) -> Bg needs { std.sys.Process, std.sys.Fs
         sleep_ms(100)
     }
 }
+
+/// What Caddy writes once it listens with its configuration.
+priv const CADDY_SERVES: str = "serving initial configuration"
 
 /// What `start_caddy` says when its port was taken: the lab starts again on another.
 priv const PORT_TAKEN: str = "another program holds port"
