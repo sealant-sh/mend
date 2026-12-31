@@ -552,11 +552,21 @@ pub struct SessionSummary {
     pub owner_name: str
     /// `codex` or `claude`.
     pub agent: str
-    /// `idle`, `starting`, `running`, `waiting_on_you` (an agent's request), `waiting` (for a
-    /// machine or a login: `waiting_on` says which), `stopping`, `completed`, `failed` or `stopped`.
+    /// `idle`, `starting`, `running`, `waiting_on_you` (an agent's request), `waiting` (for
+    /// something else: `waiting_on` says whom, `waiting_reason` why), `stopping`, `completed`,
+    /// `failed` or `stopped`.
     pub state: str
-    /// `request`, `login`, `machine`, or "".
+    /// Who must act for it to go on: `request` (its owner answers the agent), `login` (its owner
+    /// connects or fixes a login), `git_consent` (its owner answers about a Git login),
+    /// `operator` (whoever runs the server), `machine` (a machine must come or free up), `server`
+    /// (the server is at it; no one acts), `other` (a reason this server does not map: never read
+    /// it as a machine), or "".
     pub waiting_on: str
+    /// Why it waits, as the server's code, the one `session.waiting` carries: `no_machine`,
+    /// `node_silent`, `node_drained`, `removal_holds`, `no_login`, `no_logins_kept`,
+    /// `login_refused`, `git_consent`, `git_probe`, or a newer one. "" for a request, or when it
+    /// does not wait.
+    pub waiting_reason: str
     /// When it was last active, at most `ACTIVITY_SECS` late while a reply streams (UTC).
     pub active_at: str
     pub created_at: str

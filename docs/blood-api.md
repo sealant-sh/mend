@@ -113,6 +113,10 @@ What a list of sessions shows, and how a page keeps it right without reading any
   even coming back with an old cursor), and to everyone who could see it when it is deleted.
   Anyone else hears nothing of a session they cannot see: not that it changed, nor that it
   exists. A member removed, or whose sign-in or key ended, has the stream end at the next look.
+- A waiting summary says who must act (`waiting_on`: `request`, `login` and `git_consent` its owner,
+  `operator` whoever runs the server, `machine` a machine, `server` no one, `other` a reason this
+  server does not map, never read as a machine) and why (`waiting_reason`, `session.waiting`'s
+  code). A page works out "waiting on you" from those and who reads it.
 - `POST /sessions/{id}/mark` marks a session done, or snoozed until a time, for the person only.
 - `Me.single_organization` says a page need not name the organization.
 

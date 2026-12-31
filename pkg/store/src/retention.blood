@@ -575,7 +575,7 @@ priv struct DeleteFacts { turns: i64, settled: i64, open: bool, landing: bool, c
 /// workspace that is written to saves every few seconds, so its owner could never confirm.
 priv fn delete_code(id: str, f: DeleteFacts, ws: [WsRow]) -> str {
     let text = "$id/${f.turns}/${f.settled}"
-    for w in ws { text.push("/${ws_state(w)}") }
+    for w in ws { text.push("/${ws_lost(w)}") }
     let sum = std.crypto.sha256(std.bytes.of_str(text).view_of())
     let head: Vec<u8> = []
     for i in 0u64..3 { head.push(sum[i]) }

@@ -77,7 +77,7 @@ priv fn serve_while(fd: std.os.Fd, move c: Cli, answer: str -> str, mut heads: V
 
 /// `GET /summaries`: the one session `sid`, as the CLI finds a session by the start of its id.
 priv fn summaries_reply(sid: str) -> str {
-    http_reply("200 OK", "", "{\"sessions\":[{\"id\":\"$sid\",\"project_id\":\"p\",\"project_name\":\"web\",\"title\":\"\",\"owner_id\":\"o\",\"owner_name\":\"Ada\",\"agent\":\"codex\",\"state\":\"running\",\"waiting_on\":\"\",\"active_at\":\"\",\"created_at\":\"\",\"last_outcome\":\"\",\"added\":0,\"removed\":0,\"files\":0,\"landing\":\"\",\"save\":\"live\",\"done_at\":\"\",\"snoozed_until\":\"\"}],\"next\":\"\",\"cursor\":\"\"}")
+    http_reply("200 OK", "", "{\"sessions\":[{\"id\":\"$sid\",\"project_id\":\"p\",\"project_name\":\"web\",\"title\":\"\",\"owner_id\":\"o\",\"owner_name\":\"Ada\",\"agent\":\"codex\",\"state\":\"running\",\"waiting_on\":\"\",\"waiting_reason\":\"\",\"active_at\":\"\",\"created_at\":\"\",\"last_outcome\":\"\",\"added\":0,\"removed\":0,\"files\":0,\"landing\":\"\",\"save\":\"live\",\"done_at\":\"\",\"snoozed_until\":\"\"}],\"next\":\"\",\"cursor\":\"\"}")
 }
 
 priv fn http_reply(status: str, headers: str, body: str) -> str {

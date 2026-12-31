@@ -31,6 +31,7 @@ store.a capture registered a day after its upload keeps its manifest, whenever t
 store.a cursor that is not one is refused, and another cluster's is stale
 store.a database migrated past what this program knows is refused, and an older one is migrated
 store.a delete the store refuses is tried again later, and the trash says why
+store.a delete's code holds once a turn's ask closes after the preview, and a discard's does not
 store.a delete's code holds through the record's own events and a status that says what the last one did, and changes with a prompt or a settled turn
 store.a discard is the owner's alone, on what was shown, audited, its asks fenced, and nothing asked after
 store.a discard says what this workspace loses, not what the session's other one saved since
@@ -69,6 +70,7 @@ store.a takeover racing registers and their copies: nothing lands under the old 
 store.a test database holding an event of a known kind no client can read fails as it is dropped
 store.a turn steps through its lease and a restart keeps a turn that was being sent
 store.a turn the server settles closes its requests, open and answered, and no answer waits behind ones whose turn is gone
+store.a waiting summary says who must act and why: an owner, the operator, a machine, the server, or a reason it does not know
 store.after a restore with touches from the future, old cursors are stale and a new one does not send those rows at every look
 store.an empty install's first person is the operator and owns an organization of their own, and the next is neither
 store.an install from before organizations gets one, with every person an owner and the first the operator

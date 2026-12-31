@@ -120,7 +120,7 @@ pub fn summary_of(r: store.SummaryRow) -> api.SessionSummary {
     api.SessionSummary {
         id: r.id.clone(), project_id: r.project_id.clone(), project_name: r.project_name.clone(), title: r.title.clone(),
         owner_id: r.owner_id.clone(), owner_name: r.owner_name.clone(), agent: r.agent.clone(), state: r.state.clone(),
-        waiting_on: r.waiting_on.clone(), active_at: r.active_at.clone(), created_at: r.created_at.clone(),
+        waiting_on: r.waiting_on.clone(), waiting_reason: r.waiting_reason.clone(), active_at: r.active_at.clone(), created_at: r.created_at.clone(),
         last_outcome: r.last_outcome.clone(), added: seq_of(r.added), removed: seq_of(r.removed), files: seq_of(r.files),
         landing: r.landing.clone(), save: r.save.clone(), done_at: r.done_at.clone(), snoozed_until: r.snoozed_until.clone(),
     }

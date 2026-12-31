@@ -394,45 +394,9 @@ pub layer mend.server.Hub.Memory: Hub {
         })
     }
 
-    fn changed(session_id: str) {
-        std.sync.Shared.with_mutex(st, { mut s =>
-            let hit: Vec<u64> = []
-            let lists = true
-            // A session's streams, and every list's feed: a change may be one a summary shows.
-            for flight in s.streams.keys_view() {
-                if s.streams.get_view(flight) is .Some(x) && (x.session_id == session_id || (lists && x.session_id.is_empty())) { hit.push(flight) }
-            }
-            for flight in hit {
-                if s.streams.remove(flight) is .Some(x) {
-                    let mine = x
-                    mine.more = true
-                    mine.gen += 1
-                    s.streams.insert(flight, mine)
-                }
-            }
-        })
-        feeder_bell.store(1, .Release)
-    }
+    fn changed(session_id: str) { mark_behind(st, feeder_bell, session_id, true) }
 
-    fn changed_record(session_id: str) {
-        std.sync.Shared.with_mutex(st, { mut s =>
-            let hit: Vec<u64> = []
-            let lists = false
-            // Its own streams only: no summary shows what changed.
-            for flight in s.streams.keys_view() {
-                if s.streams.get_view(flight) is .Some(x) && (x.session_id == session_id || (lists && x.session_id.is_empty())) { hit.push(flight) }
-            }
-            for flight in hit {
-                if s.streams.remove(flight) is .Some(x) {
-                    let mine = x
-                    mine.more = true
-                    mine.gen += 1
-                    s.streams.insert(flight, mine)
-                }
-            }
-        })
-        feeder_bell.store(1, .Release)
-    }
+    fn changed_record(session_id: str) { mark_behind(st, feeder_bell, session_id, false) }
 
     fn sweep(now_ms: u64) {
         std.sync.Shared.with_mutex(st, { mut s =>
@@ -716,3 +680,23 @@ pub fn sleep_ms(ms: u64) {
 
 /// Milliseconds on the system clock.
 pub fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Marks `session_id`'s streams as possibly behind, and every list's feed too when `lists` (a
+/// change a summary may show), then rings the feeder.
+priv fn mark_behind(st: std.sync.Shared<std.sync.Mutex<HubState>>, bell: std.sync.Atomic<u64>, session_id: str, lists: bool) {
+    std.sync.Shared.with_mutex(st, { mut s =>
+        let hit: Vec<u64> = []
+        for flight in s.streams.keys_view() {
+            if s.streams.get_view(flight) is .Some(x) && (x.session_id == session_id || (lists && x.session_id.is_empty())) { hit.push(flight) }
+        }
+        for flight in hit {
+            if s.streams.remove(flight) is .Some(x) {
+                let mine = x
+                mine.more = true
+                mine.gen += 1
+                s.streams.insert(flight, mine)
+            }
+        }
+    })
+    bell.store(1, .Release)
+}

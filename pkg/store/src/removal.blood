@@ -409,6 +409,13 @@ pub struct DiscardPreview {
     pub code: str
 }
 
+/// What a delete of the session loses of workspace `w`: its save, its removal and its discard.
+/// Not whether an ask is open on it: a turn's ask stays open a moment after the turn settles, until
+/// a status closes it, which changes nothing a delete loses (a running turn is refused as busy).
+pub fn ws_lost(w: WsRow) -> str {
+    "${w.id}:${w.saved}:${w.removal}:${w.discarded}"
+}
+
 /// The code a discard is confirmed with: the row and the version the person was shown, so a
 /// discard confirmed on what was shown before the evidence moved is refused.
 /// What a person's words about workspace `w` depend on: whether its work is saved, whether an ask
@@ -477,6 +484,8 @@ pub enum Discarded {
 /// and what they were told is lost. Nothing is asked of it afterwards.
 pub fn discard(g: access.Grant, id: str, ws: str, code: str) -> Discarded needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.Discard || g.subject() != id { return Discarded.NotFound }
+    // `ws` is the workspace row's id, as `discard_preview` gave it: anything else names none.
+    if !is_uuid_text(ws) { return Discarded.NotFound }
     let owner = g.person()
     let .Some(shown) = workspace_row(ws)? else { return Discarded.NotFound }
     let lost = lost_of(shown)?

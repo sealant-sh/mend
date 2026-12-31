@@ -741,7 +741,8 @@ priv fn sessions(mut io: Io, at: Endpoint, json: bool) -> u8 needs { std.sys.Std
     let rows: Vec<Vec<str>> = [["ID", "PROJECT", "STATE", "CHANGE", "STARTED (UTC)", "TITLE"]]
     for i in 0u64..list.len() {
         let .Some(x) = list.get_view(i) else { continue }
-        let state = if x.waiting_on.is_empty() || x.state == "waiting_on_you" { state_text(x.state) } else { "waiting (${clean_text(x.waiting_on)})" }
+        // Why it waits, by the server's code: whose move it is goes with it.
+        let state = if x.waiting_reason.is_empty() || x.state == "waiting_on_you" { state_text(x.state) } else { "waiting (${clean_text(x.waiting_reason)})" }
         let counted = if x.files == 0 { "-" } else { "+${x.added} -${x.removed} in ${x.files}" }
         // Work at risk shows on the list: its last save failed.
         let change = if x.save != "not_saved" { counted } else if x.files == 0 { "not saved" } else { "$counted, not saved" }

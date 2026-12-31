@@ -30,8 +30,13 @@ pub struct SummaryRow {
     /// `idle`, `starting`, `running`, `waiting_on_you`, `waiting`, `stopping`, `completed`,
     /// `failed` or `stopped`.
     pub state: str
-    /// What it waits on: `request`, `login`, `machine`, or "".
+    /// Who must act for it to go on: `request` (its owner answers the agent), `login` (its owner
+    /// connects or fixes a login), `git_consent` (its owner answers about a Git login),
+    /// `operator` (whoever runs the server), `machine` (a machine must come or free up), `server`
+    /// (the server is at it; no one acts), `other` (a reason this server does not map), or "".
     pub waiting_on: str
+    /// Why, as the server's code (`session.waiting`'s): "" for a request or when it does not wait.
+    pub waiting_reason: str
     pub active_at: str
     pub created_at: str
     /// How its last settled turn ended: `completed`, `failed`, `interrupted`, or "".
@@ -60,6 +65,7 @@ priv struct LookRow {
     agent: str
     state: str
     waiting_on: str
+    waiting_reason: str
     active_at: str
     created_at: str
     last_outcome: str
@@ -86,7 +92,7 @@ priv fn summary_columns() -> str {
     let created = iso("s.created_at")
     let done = iso("m.done_at")
     let snoozed = iso("m.snoozed_until")
-    "s.id::text AS id, s.project_id::text AS project_id, p.name AS project_name, s.title, s.owner_id::text AS owner_id, o.name AS owner_name, s.agent, CASE WHEN ot.phase IS NULL THEN (CASE WHEN lt.outcome IS NULL THEN 'idle' WHEN lt.outcome = 'completed' THEN 'completed' WHEN lt.outcome = 'failed' THEN 'failed' ELSE 'stopped' END) WHEN ot.stop THEN 'stopping' WHEN rq.open THEN 'waiting_on_you' WHEN ot.phase IN ('sending', 'running') THEN 'running' WHEN s.waiting THEN 'waiting' ELSE 'starting' END AS state, CASE WHEN ot.phase IS NOT NULL AND rq.open THEN 'request' WHEN ot.phase IS NOT NULL AND s.waiting AND s.waiting_code IN ('no_login', 'no_logins_kept', 'login_refused') THEN 'login' WHEN ot.phase IS NOT NULL AND s.waiting THEN 'machine' ELSE '' END AS waiting_on, $active AS active_at, $created AS created_at, coalesce(lt.outcome, '') AS last_outcome, coalesce(cp.added, 0)::bigint AS added, coalesce(cp.removed, 0)::bigint AS removed, coalesce(cp.files, 0)::bigint AS files, coalesce(ld.state, '') AS landing, s.save_state AS save, coalesce($done, '') AS done_at, coalesce($snoozed, '') AS snoozed_until"
+    "s.id::text AS id, s.project_id::text AS project_id, p.name AS project_name, s.title, s.owner_id::text AS owner_id, o.name AS owner_name, s.agent, CASE WHEN ot.phase IS NULL THEN (CASE WHEN lt.outcome IS NULL THEN 'idle' WHEN lt.outcome = 'completed' THEN 'completed' WHEN lt.outcome = 'failed' THEN 'failed' ELSE 'stopped' END) WHEN ot.stop THEN 'stopping' WHEN rq.open THEN 'waiting_on_you' WHEN ot.phase IN ('sending', 'running') THEN 'running' WHEN s.waiting THEN 'waiting' ELSE 'starting' END AS state, CASE WHEN ot.phase IS NULL THEN '' WHEN rq.open THEN 'request' WHEN NOT s.waiting THEN '' WHEN s.waiting_code IN ('no_login', 'login_refused') THEN 'login' WHEN s.waiting_code = 'no_logins_kept' THEN 'operator' WHEN s.waiting_code = 'git_consent' THEN 'git_consent' WHEN s.waiting_code IN ('no_machine', 'node_silent', 'node_drained') THEN 'machine' WHEN s.waiting_code IN ('git_probe', 'removal_holds') THEN 'server' ELSE 'other' END AS waiting_on, CASE WHEN ot.phase IS NOT NULL AND NOT rq.open AND s.waiting THEN s.waiting_code ELSE '' END AS waiting_reason, $active AS active_at, $created AS created_at, coalesce(lt.outcome, '') AS last_outcome, coalesce(cp.added, 0)::bigint AS added, coalesce(cp.removed, 0)::bigint AS removed, coalesce(cp.files, 0)::bigint AS files, coalesce(ld.state, '') AS landing, s.save_state AS save, coalesce($done, '') AS done_at, coalesce($snoozed, '') AS snoozed_until"
 }
 
 priv fn summary_from(person: str) -> sql.Query {
@@ -233,7 +239,7 @@ pub fn feed_look(g: access.Grant, cursor: str) -> Looked needs { sql.Db } fails 
             last_k = r.k.clone()
             last_id = r.id.clone()
             if r.sees {
-                shown.push(SummaryRow { id: r.id.clone(), project_id: r.project_id.clone(), project_name: r.project_name.clone(), title: r.title.clone(), owner_id: r.owner_id.clone(), owner_name: r.owner_name.clone(), agent: r.agent.clone(), state: r.state.clone(), waiting_on: r.waiting_on.clone(), active_at: r.active_at.clone(), created_at: r.created_at.clone(), last_outcome: r.last_outcome.clone(), added: r.added, removed: r.removed, files: r.files, landing: r.landing.clone(), save: r.save.clone(), done_at: r.done_at.clone(), snoozed_until: r.snoozed_until.clone() })
+                shown.push(SummaryRow { id: r.id.clone(), project_id: r.project_id.clone(), project_name: r.project_name.clone(), title: r.title.clone(), owner_id: r.owner_id.clone(), owner_name: r.owner_name.clone(), agent: r.agent.clone(), state: r.state.clone(), waiting_on: r.waiting_on.clone(), waiting_reason: r.waiting_reason.clone(), active_at: r.active_at.clone(), created_at: r.created_at.clone(), last_outcome: r.last_outcome.clone(), added: r.added, removed: r.removed, files: r.files, landing: r.landing.clone(), save: r.save.clone(), done_at: r.done_at.clone(), snoozed_until: r.snoozed_until.clone() })
             } else if r.deleted && could_see(tx, person, org, r.id)? {
                 gone.push(r.id.clone())
             } else if r.hidden {
