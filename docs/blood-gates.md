@@ -187,6 +187,15 @@ let k = sh("'${r.k.docker}' exec -u 0 ${d_container_name(r, id)} sh -c 'kill -9 
 The suites that kill nodes, proxies, keepers or servers run in CI, never on someone's desktop
 unless they ask for it.
 
+## Fixed ports below the ephemeral range
+
+The kernel gives outgoing connections ports from 32768 up (`ip_local_port_range`), so a job that
+binds a fixed port there fails now and then with "address already in use": the S3 stand-in on
+39000 did, just after the job had pulled an image. `gates.py ports` fails on a fixed port at or
+above 32768 in the workflow or the tooling (a host's `:port`, `--port`, `-p`, `PORT=`, the
+stand-in's port), unless the line above says why with `# port:`. The stand-ins are on 29000,
+29001 and 29100.
+
 ## Models that prove more
 
 The `verify` models of `pkg/session`, `pkg/capture` and `pkg/removal` now name what they prove:
