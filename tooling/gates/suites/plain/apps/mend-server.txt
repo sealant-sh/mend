@@ -7,6 +7,7 @@ mend.server.a bundle whose base the server lacks is told apart from one git cann
 mend.server.a change by file: statuses, renames, binary files and counts, in git's order
 mend.server.a console that cannot be served says why, and its pages say how to fix it, at 503
 mend.server.a database URL gets another database name
+mend.server.a failure's log is its last lines, saying how many were left out, each record in brief
 mend.server.a file the build does not have is 404 and never cached, whatever its name
 mend.server.a landing's name is a short lowercase one
 mend.server.a list of a change past its bound is refused in words, never shown as a change with no files
