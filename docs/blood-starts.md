@@ -1,0 +1,231 @@
+# What a session's start costs, and what to do about it (Phase 4.3a)
+
+This page measures what a new session's start costs, step by step, in containers and in
+microVMs, and says what is worth doing about each part. It comes before any code, for the
+orchestrator and Yiannis to read. The numbers are CI's (`ubuntu-24.04`, 4 CPUs, 16 GiB) from the
+measuring runs of #2343, which was never merged. The spans they read are #2341's
+(`docs/blood-telemetry.md`, "What a session's start costs, step by step").
+
+## The numbers
+
+Median / worst in ms, ten new sessions of each case, none dropped. The agent is the replay agent:
+its first word leaves out a real agent's own start and the model's answer.
+
+| step | Docker, small repo | Docker, 300 MiB history | microVM, small repo | microVM, 300 MiB history | microVM, root disk built again |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| server: queued to node told | 19 / 28 | 16 / 25 | 24 / 28 | 20 / 28 | 12 / 21 |
+| `start.image` | 15 / 18 | 25 / 71 | 19 / **15784** | 38 / **10501** | **9883 / 10562** |
+| `start.runtime` (container, boot) | 307 / 700 | 76 / 2920 | 233 / 291 | 6 / 376 | 3 / 223 |
+| `start.guest` | 65 / 73 | 113 / 365 | 4 / 9 | 3 / 203 | 3 / 202 |
+| `start.clone` | 34 / 40 | **40075 / 40547** | 55 / 69 | **32395 / 33396** | 36 / 46 |
+| `start.agent` (process to ready) | 15 / 20 | 15 / 20 | 20 / 21 | 18 / 23 | 18 / 18 |
+| `start.ready` (the whole start) | 468 / 854 | 41974 / 42846 | 351 / 16169 | 32809 / 42663 | 10485 / 10844 |
+| client: prompt to first word | 550 / 960 | 42050 / 42953 | 442 / 16275 | 32892 / 42752 | 10548 / 10893 |
+
+A small microVM's worst start, 15.8 s, is its machine's first start: the one that builds the root
+disk. Each case's first start pays it. In the last column every start pays it, because the disk is
+removed before each one.
+
+A session moved to another machine, restored from its saves (ten runs each):
+
+| | Docker | microVM |
+| :--- | ---: | ---: |
+| workspace asked for, to its agent ready | 954 to 1135 | 14109 to 15541 |
+| of it, the restore itself | 471 to 517 | 543 to 577 |
+
+The microVM's 14 s is node B building its root disk. A moved session pays the same first-start
+cost as a new one.
+
+The 300 MiB local-path clone, split (601 pieces of 512 KiB):
+
+| part | Docker | microVM |
+| :--- | ---: | ---: |
+| waiting for git's bundle, on the host | 31054 / 32160 | 29825 / 33929 |
+| its pieces put in the guest | 6352 / 6896 | 1899 / 2120 |
+| git's clone of the bundle, in the guest (almost all `index-pack`) | 3201 / 3268 | 4250 / 4748 |
+
+**The image's pull was not measured.** The pulls read 30 ms each because the layers stayed on the
+machine. What was measured is the image: **367 MiB compressed in 4 layers, 872 MB unpacked**, and
+built from its Dockerfile in about 21 s on CI's network (17.8 s of it apt and the pinned
+downloads). From the size, **an estimate**: a pull takes about 30 s at 100 Mbit/s and 3 s at
+1 Gbit/s, plus unpacking.
+
+What this says:
+
+1. **A warm start is half a second:** 0.47 s in a container and 0.35 s in a microVM, with the
+   first word at 0.55 s and 0.44 s.
+2. **Everyone's first session on a machine waits for the image:** the pull (not measured; tens of
+   seconds on an ordinary link) and, for microVMs, 10 to 16 s building the root disk.
+3. **A large repository waits for its clone.** For a repository on the machine's own disk, most
+   of that is our own making: a bundle made again for every start. A forge's clone is not
+   measured.
+
+So the image comes first, the clone second. Standbys, last, are worth little.
+
+## 1. Nobody waits for the workspace image
+
+### Where the image comes from
+
+Today `mend server start` fails when the image is not there (`apps/mend/src/server.blood:556`),
+and says to `docker build` it from Mend's source, which a person who installs Mend does not have.
+The install already pulls `postgres:18-alpine` from Docker Hub, so a machine with no way to a
+registry cannot install Mend today either.
+
+| | A. The build context ships with the install, built on the machine | B. An image we publish, pulled by digest |
+| :--- | :--- | :--- |
+| What ships | the Dockerfile and its pinned SHA-256s, a few KB | a digest in each release, `ghcr.io/sealant-sh/mend-base@sha256:…`, one index for amd64 and arm64 |
+| Time on the machine | about 21 s on a good link, plus apt's mirror; longer on a slow one | a pull of 367 MiB compressed |
+| Same bits everywhere | no: `apt-get` takes the day's packages, so two machines differ | yes |
+| Who checks it | the Dockerfile checks Codex, the code-mode host and Claude by SHA-256; apt trusts Debian's keys | Docker checks every layer by its digest; the digest is in the release; a signature (cosign, GitHub's OIDC) can say we made it |
+| No way to a registry | still needs Debian's mirrors, GitHub and Claude's release store | `docker load` from an archive shipped beside the release, or an operator's own mirror |
+| An operator's own image (`--image`) | the same, unchanged | the same, unchanged |
+| Both architectures | the Dockerfile has both (`TARGETARCH`) | one index with both |
+
+**My proposal: B**, with A kept as `mend server image build`, for an operator who would rather
+build. Publishing needs Yiannis's yes: where, under which name, and who signs. **Until then: A.**
+The context ships with the install and is built in the background, as below. Nothing changes but
+where the 21 s are spent.
+
+An operator's `--image` is theirs. Mend checks only what it needs (git, a POSIX shell, the user
+`agent`) when it prepares one, and fails the preparation in words that say which is missing.
+
+### Prepared in the background, once per machine
+
+- **The node prepares its image as soon as it starts,** and whenever its image changes:
+  - the pull (B), or the build (A);
+  - for `--runtime vm`, the root disk made from it (`/dev/vdb`, `make_image`) and the boot disk
+    (`/dev/vda`, `boot_disk`).
+
+  This is one preparer task in the node, not a session's. A session that asks meanwhile waits for
+  that same preparation, so a machine makes each image once, however many ask.
+- **It survives an end at any moment** (power, a full disk, a node that restarts):
+  - The disks are already made in a temporary file under a lock and renamed into place.
+  - A pull is Docker's, layer by layer. A build gets a temporary tag that is moved once it is
+    whole.
+  - A node that starts again sweeps what a preparation left (`.tar`, `.ext4` and `.tree-*` files
+    with no lock held) and prepares again. A half-made disk is never at its final name, so it is
+    never used.
+- **It stays out of running sessions' way:**
+  - one preparation at a time, `nice` and `ionice -c3`, and its export and `mke2fs` in a cgroup
+    of low `cpu.weight`;
+  - before it begins it checks for free disk of twice the image and its root disk, and fails in
+    words rather than fill the disk.
+- **The machine says how it stands,** in its status messages and on its row (`api.Machine`): a
+  new `image` field of `preparing` (and what it is doing, with bytes so far), `ready` (the image's
+  digest) or `failed` (why, and when it tries again). `GET /machines` and `mend status` show it,
+  and 4.2a does the page.
+- **A session started early waits, saying so.** The engine places a new session only on a
+  machine whose image is ready. When the only machines that could take it are preparing, the
+  session waits with a new `api.Waiting.ImagePreparing` ("waiting for a machine to get the
+  workspace image ready", `waiting_on` `server`). It goes on by itself when one is ready. When
+  every such machine failed, it says why (`ImageFailed`, the machine's words).
+- **Upgrades prepare first:**
+  - A release that names a new image has each node prepare it while the old one stays.
+  - Running sessions keep theirs: a workspace's record names its image's id.
+  - New workspaces take the new image only once it is ready.
+  - The old one goes when no workspace's record names it.
+- **Retention knows them.** A node keeps its current image and every image a workspace's record
+  names, with their disks. Anything else of its own (by its `sh.mend.*` label, or under its
+  `images/` and `boot/` directories) it removes, a day after it was last named. Each one goes in
+  the node's records and in `/metrics` with its size.
+
+### Tests, in CI (they start and stop nodes)
+
+- A node started on a machine without the image (a registry of the job's own for B, the build
+  for A):
+  - the machine reads `preparing`, then `ready`;
+  - a prompt sent at once waits with `image_preparing`, then completes by itself;
+  - the spans give the pull's real time, the number this page lacks.
+- The node stopped during the pull, during `docker export`, and during `mke2fs`, in turn. Each
+  time a node started again prepares from the start, no half-made disk is ever opened, and the
+  session completes.
+- A preparation that cannot finish (a disk filled by the test, in its own tmpfs) reads `failed`
+  with the words, and a session waits with `image_failed`.
+- An upgrade: the new image prepared beside the old one, a running session untouched, a new one on
+  the new image, and the old image and disks gone once no record names them.
+
+## 2. The clone
+
+### A repository on the machine's own disk: our own waste
+
+30 of the 40 s is `git bundle create --all`, remade at every start. The measuring repository was
+the worst case: loose objects of random bytes, compressed and delta-searched each time, so the
+design should not be built around the 30 s. But a bundle remade for every start is waste whatever
+the repository. Two fixes need no design, and go as one small PR after this page:
+
+- **Copy git's own packs as they are,** the way `clone --local` does, or have `pack-objects`
+  reuse every pack it can, rather than keeping a bundle and its upkeep. Whichever is least,
+  measured on a packed repository of a common shape (a few thousand commits of text, a 100 MB
+  pack) as well as this one.
+- **One stream into the guest,** or bigger pieces, in place of 601 requests that each fork the
+  guest's writer. That is 6.4 s in Docker and 1.9 s in a microVM.
+
+### A forge's repository: not measured
+
+A clone from GitHub or GitLab is git over the workspace's proxy, through neither the bundle nor
+the pieces. It was not measured: the stand-in forge (`gitlend_e2e`'s) needs a test of its own,
+with its network, hosts file, CA in the workspace, egress allow and lent login. That is the next
+measurement, the same 300 MiB over TLS through the proxy, showing our own part of it.
+
+**What a kept copy on the machine would take,** weighed now, built only if that measurement says
+the clone is most of the start:
+
+- **The copy:** one bare mirror per project and repository URL per machine. A workspace clones
+  from it locally, then fetches from the forge through its proxy for what is newer. Its upkeep is
+  a fetch before each clone and a pack now and then, both in the background and `nice`. Its disk
+  is the repository's size per project per machine. Retention removes it when no session of its
+  project has started on the machine for some days.
+- **Safety between people:**
+  - A mirror holds what someone's Git login could read. One person's private repository must
+    never reach another's session through it.
+  - So a workspace may use a mirror only after its session owner's own login has read that
+    repository on the forge for this start: an `ls-remote` through the proxy with the owner's
+    lent login.
+  - The mirror is per project, so it never crosses projects. A session whose owner's login is
+    refused clones from the forge alone, and its turn says so.
+  - A mirror is never written by a workspace: only the node's own fetch writes it.
+
+## 3. Standbys
+
+A standby is a workspace made ahead, with nothing of anyone in it: no login, no Git consent, no
+network policy, no repository. A session takes it once its owner is known. What it can save is
+what happens before any of those are needed:
+- the container or microVM's start: 0.08 to 0.3 s;
+- the guest coming up: up to 0.1 s.
+
+**At 0.35 to 0.5 s for a whole warm start, standbys are not worth having now.** They would add a
+pool to size, keep, refresh when the image or policy moves on, take once and remove whole, for at
+most a third of a second. The waits people see are the image (once per machine) and the clone (per
+repository), and a standby helps with neither unless it holds a repository, which a standby
+shared between people must not.
+
+They are worth asking about again when either is true:
+- a real agent's own start, which the replay agent leaves out, turns out to be seconds and can be
+  done before a session is known;
+- a microVM's boot grows.
+
+## 4. The PRs, in order
+
+1. **The image, prepared in the background (A).**
+   - The node's preparer: once per machine, safe across a crash, bounded, with spans.
+   - The machine's `image` state in `api.Machine`, `GET /machines` and `mend status`.
+   - `api.Waiting.ImagePreparing` and `ImageFailed`, and placement only on a ready machine.
+   - `mend server start` no longer fails without the image.
+   - CI: the tests above, but the upgrade.
+2. **Upgrades and retention of images and disks.** CI: the upgrade test, and nothing left.
+3. **A local repository's clone without the bundle:** git's packs copied, and one stream in.
+   Measured on both shapes before and after.
+4. **The forge's clone, measured** through the stand-in forge over TLS and the proxy.
+5. **A kept mirror,** only if 4 says the clone is most of the start.
+6. **B, the published image,** on Yiannis's yes.
+
+## 5. For Yiannis
+
+- **May we publish the workspace image?**
+  - Proposed: `ghcr.io/sealant-sh/mend-base`, one index for amd64 and arm64, signed by GitHub's
+    OIDC through cosign, its digest written into each release.
+  - Until you say: A, the build context shipped and built on each machine in the background.
+- **microVMs on arm64:** the guest kernel is configured for x86_64 only
+  (`kernel/linux-6.12-microvm.x86_64.config`). Containers work on both. Is arm64 for microVMs
+  wanted before other people use Mend? Meanwhile: x86_64 only, said plainly when a machine is
+  paired.
