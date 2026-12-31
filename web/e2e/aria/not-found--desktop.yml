@@ -1,0 +1,6 @@
+- text: Mend
+- main:
+  - heading "Page not found" [level=1]
+  - text: Nothing is at this address. Check the link, or start again from home.
+  - link "Go home":
+    - /url: /

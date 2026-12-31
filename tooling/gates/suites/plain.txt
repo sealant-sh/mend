@@ -66,9 +66,11 @@ api.check_reply holds an answer to the body its contract names, field by field
 api.drafts are refused with a reason
 api.every route has its own id and comes back from it
 api.every secret a request takes is write-only, and a reply holds one only where it shows it once
+api.no console page or file answers at an API route's path, or the other way round
 api.pairing codes: as shown, forgiving case and the dash, refusing look-alikes
 api.rows an older server wrote, without the fields added since, read with their defaults
 api.the eight schemas written by hand name what their structs encode, and require what their decodes require
+api.the matcher sees an overlap that is there
 capture.a mark nothing needs ages as an auto does, and is its hour's newest like one
 capture.a rebuild takes the refused capture's place and folds in the ones after it
 capture.a snap folds into the newest capture unless it is the oldest or a mark, and waits for a repair
@@ -338,15 +340,22 @@ mend.plain text, newlines, tabs and Unicode pass through
 mend.private files are written whole with mode 0600, and a secret once made is kept
 mend.random bytes in random pieces come out safe and the same as in one piece
 mend.reconnecting waits longer each time and gives up after the deadline
+mend.server.a build larger than the bound is refused before it is all read
+mend.server.a console that cannot be served says why, and its pages say how to fix it, at 503
 mend.server.a database URL gets another database name
+mend.server.a file the build does not have is 404 and never cached, whatever its name
 mend.server.a landing's name is a short lowercase one
+mend.server.a manifest that names a path outside the build, or no index.html, is refused
 mend.server.a route's code is its name in lower case, and every one is a word
+mend.server.a server with no console says how to give it one, at 404
 mend.server.a session whose work is the commit it started from has nothing to land
 mend.server.a session's own machines are named to its owner alone; a colleague and the record get no name and no numbers
 mend.server.a stream is fed from its cursor, once, and a fill that read before a change keeps it behind
+mend.server.a whole build is read, and its page and files are served with their headers
 mend.server.after a landing, an agent that committed on it goes on from its head
 mend.server.after a landing, with the agent's head in it and the tree the same, nothing is new
 mend.server.after a landing, work only in the work tree is committed on the last landing, so it fast-forwards
+mend.server.an Accept-Encoding takes a coding only when it names it without q=0
 mend.server.an access key is 32 random bytes in hex and only its SHA-256 is kept
 mend.server.an agent that committed beside the last landing is joined with it, never rewritten
 mend.server.an unborn HEAD commits the tree on nothing

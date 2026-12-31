@@ -1,0 +1,52 @@
+namespace api
+
+// Whether `pattern` matches the concrete `path`, as the server's router does for the patterns this
+// API uses: literal segments, `{param}` for one segment, `*rest` for the rest (at least one).
+priv fn pattern_matches(pattern: str, path: str) -> bool {
+    let ps = pattern.split("/")
+    let xs = path.split("/")
+    for i in 0u64..ps.len() {
+        let p = ps[i].clone()
+        if p.starts_with("*") { return xs.len() > i && !(xs.get_cloned(i) ?? "").is_empty() }
+        let .Some(x) = xs.get_cloned(i) else { return false }
+        if p.starts_with("{") { if x.is_empty() { return false } } else if p != x { return false }
+    }
+    ps.len() == xs.len()
+}
+
+// A concrete path for `pattern`: each parameter and the rest filled in.
+priv fn example_of(pattern: str) -> str {
+    let out: Vec<str> = []
+    for p in pattern.split("/") {
+        if p.starts_with("{") { out.push("11111111-2222-3333-4444-555555555555") } else if p.starts_with("*") { out.push("a") } else { out.push(p.clone()) }
+    }
+    std.text.join(out, "/")
+}
+
+priv fn api_patterns() -> Vec<str> {
+    let out: Vec<str> = []
+    for r in Route.all() { out.push(r.pattern()) }
+    out
+}
+
+test "no console page or file answers at an API route's path, or the other way round" {
+    let pages = console_pages()
+    pages.push(CONSOLE_ASSETS.clone())
+    let overlaps: Vec<str> = []
+    for c in pages {
+        for a in api_patterns() {
+            if pattern_matches(a, example_of(c)) { overlaps.push("the API route $a answers the console's ${example_of(c)}") }
+            if pattern_matches(c, example_of(a)) { overlaps.push("the console's $c answers the API's ${example_of(a)}") }
+        }
+    }
+    assert overlaps == []
+}
+
+test "the matcher sees an overlap that is there" {
+    // A console page at /sessions/{id} would shadow the API's GetSession: the test above must catch
+    // such a page, or it proves nothing.
+    assert pattern_matches("/sessions/{id}", example_of("/sessions/{id}"))
+    assert pattern_matches("/settings/*rest", "/settings/account")
+    assert !pattern_matches("/settings/*rest", "/settings")
+    assert !pattern_matches("/p/{id}", "/p/x/store")
+}

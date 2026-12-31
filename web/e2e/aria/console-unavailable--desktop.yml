@@ -1,0 +1,7 @@
+- heading "The web console isn't available" [level=1]
+- paragraph: The console's manifest.json is missing, or cannot be read.
+- paragraph: To fix it, build the console from the same commit as the server (pnpm -C web install, then pnpm -C web build), start the server with --web naming the directory that made (web/dist), and restart it. Or use the mend-web archive released with this server.
+- paragraph:
+  - text: Sessions and the
+  - code: mend
+  - text: "command work as usual meanwhile: only the console's pages are missing."

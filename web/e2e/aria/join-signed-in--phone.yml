@@ -1,0 +1,12 @@
+- main:
+  - heading "Join Northwind" [level=1]
+  - paragraph: HOST
+  - paragraph: You're signed in. Join Northwind as an owner to accept the invitation.
+  - term: Signed in as
+  - definition: Ada Lovelace (ada)
+  - term: Organization
+  - definition: Northwind
+  - term: Role
+  - definition: owner
+  - paragraph: Your account stays the same. You can switch between your organizations from the top of the sidebar.
+  - button "Join Northwind"

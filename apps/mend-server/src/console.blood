@@ -1,0 +1,289 @@
+namespace mend.server
+
+// The web console: a build of `web/` that the server reads into memory as it starts (`--web DIR`)
+// and serves from there, on the reactor, touching no disk and no worker. A console that cannot be
+// served (no directory, a missing or broken manifest, a file missing, changed or half copied, a
+// build for another API) never stops the server: it says so in its log, at Error, and its pages
+// say what is wrong and how to fix it. Agents' work does not wait on a web build.
+
+/// The most bytes a console may hold, its compressed copies included.
+pub const CONSOLE_MAX_BYTES: u64 = 16_777_216
+/// The most files a console's manifest may name.
+pub const CONSOLE_MAX_FILES: u64 = 1_024
+/// The largest manifest read.
+pub const CONSOLE_MAX_MANIFEST: u64 = 1_048_576
+/// The manifest's format this server reads.
+pub const CONSOLE_FORMAT: u64 = 1
+/// Where the variable that names the console's directory is read, when `--web` is not given.
+pub const WEB_ENV: str = "MEND_WEB_DIR"
+
+/// The content policy of the console's pages. `'wasm-unsafe-eval'` is for the terminal's
+/// emulator; Trusted Types keep every string out of the page's HTML sinks.
+pub const CONSOLE_CSP: str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+
+/// One file of the console's manifest: its path in the build, its SHA-256 and size, and the
+/// SHA-256 of its Brotli (`<path>.br`) and gzip (`<path>.gz`) copies, "" for none.
+@derive(std.Json, Eq, Show)
+pub struct ConsoleEntry {
+    pub path: str
+    pub sha256: str
+    pub bytes: u64
+    @std.Json(omit_empty) pub br: str = ""
+    @std.Json(omit_empty) pub gz: str = ""
+}
+
+/// `manifest.json` of a console's build: `build` names the build, `api` the revision of the API
+/// it was built for (`api.API_REVISION`).
+@derive(std.Json, Eq, Show)
+pub struct ConsoleManifest {
+    pub format: u64
+    pub build: str
+    pub api: str
+    pub files: Vec<ConsoleEntry>
+}
+
+/// A file the console serves, with its compressed copies (empty for none).
+@derive(Eq, Show)
+pub struct ConsoleFile {
+    pub bytes: Vec<u8>
+    pub br: Vec<u8>
+    pub gz: Vec<u8>
+    pub etag: str
+    pub kind: str
+}
+
+/// What the server can serve of its console.
+@derive(Eq, Show)
+pub enum Console {
+    /// Started with no console: its pages say how to give it one.
+    Off
+    /// The console cannot be served: `why`, for the log, naming the server's paths; `shown`, for
+    /// its pages, which anyone may open, naming no path of the server's; and what to do, `fix`.
+    Broken { why: str, shown: str, fix: str }
+    Ready { build: str, files: Map<str, ConsoleFile> }
+}
+
+priv fn hex_of(p: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(p.len() * 2)
+    for b in p {
+        out.push_byte(digits.byte((b >> 4).to_u64()))
+        out.push_byte(digits.byte((b & 15).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
+/// The SHA-256 of `p`, as lowercase hex.
+pub fn sha256_hex(p: [u8]) -> str {
+    let digest = std.crypto.sha256(p)
+    let out: Vec<u8> = Vec.with_capacity(32)
+    for b in digest { out.push(b) }
+    hex_of(out.view_of())
+}
+
+/// Whether `p` is a path a build may name: relative, of plain names, with no `.` or `..` part.
+pub fn console_path_ok(p: str) -> bool {
+    if p.is_empty() || p.len() > 200 || p.starts_with("/") || p.ends_with("/") { return false }
+    for part in p.split("/") {
+        if part.is_empty() || part.starts_with(".") { return false }
+    }
+    for i in 0u64..p.len() {
+        let b = p.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_' || b == '/'
+        if !ok { return false }
+    }
+    true
+}
+
+/// What to do about a console that is not this server's, as its pages say it.
+pub const REBUILD_FIX: str = "build the console from the same commit as the server (pnpm -C web install, then pnpm -C web build), start the server with --web naming the directory that made (web/dist), and restart it. Or use the mend-web archive released with this server"
+
+/// A console that cannot be served: `log` for the server's log, with its paths; `shown` for the
+/// pages, with the build's own names only.
+priv fn broken(dir: str, log: str, shown: str) -> Console {
+    .Broken { why: "$log (the console in $dir, left as it is)", shown: shown.clone(), fix: REBUILD_FIX }
+}
+
+/// A file of the build at most `max` bytes long, or why not: for the log, and for the page.
+priv fn read_bounded(dir: str, name: str, max: u64) -> Result<Vec<u8>, (str, str)> needs { std.sys.Fs } {
+    let path = std.path.join(dir, name)
+    let got = try std.sys.Fs.read(path)
+    match move got {
+        .Ok(b) => if b.len() > max { .Err(("$path is larger than $max bytes", "$name makes the console larger than $max bytes")) } else { .Ok(b) },
+        .Err(e) => .Err(("$path cannot be read (${std.text.show(e.kind)})", "$name is missing, or cannot be read")),
+    }
+}
+
+/// Reads the console's build in `dir` into memory, checking it whole against its manifest.
+pub fn load_console(dir: str) -> Console needs { std.sys.Fs } {
+    if dir.is_empty() { return .Off }
+    let text = match read_bounded(dir, "manifest.json", CONSOLE_MAX_MANIFEST) {
+        .Ok(b) => b,
+        .Err((log, _)) => return broken(dir, "the console's manifest is missing: $log", "The console's manifest.json is missing, or cannot be read"),
+    }
+    let decoded = try std.json.decode<ConsoleManifest>(std.text.from_utf8_slice(text.view_of()) ?? "")
+    let .Ok(m) = decoded else { return broken(dir, "manifest.json is not a console's manifest", "The console's manifest.json is not a console's manifest") }
+    if m.format != CONSOLE_FORMAT { return broken(dir, "manifest.json is of format ${m.format}, and this server reads format $CONSOLE_FORMAT", "The console's manifest is of format ${m.format}, and this server reads format $CONSOLE_FORMAT") }
+    if m.api != api.API_REVISION {
+        let words = "the console was built for API revision ${m.api}, and this server speaks ${api.API_REVISION}"
+        return broken(dir, words, "The console was built for another version of Mend's API (${m.api}), and this server speaks ${api.API_REVISION}")
+    }
+    if m.files.len() > CONSOLE_MAX_FILES { return broken(dir, "manifest.json names ${m.files.len()} files, more than $CONSOLE_MAX_FILES", "The console's manifest names more than $CONSOLE_MAX_FILES files") }
+    let files: Map<str, ConsoleFile> = Map.new()
+    let total: u64 = 0
+    for e in m.files {
+        // A path that is not a plain name of the build is never shown, on the page or in the log.
+        if !console_path_ok(e.path) || files.contains(e.path) { return broken(dir, "manifest.json names a path the server does not serve", "The console's manifest names a path the server does not serve") }
+        let left = if total >= CONSOLE_MAX_BYTES { 0 } else { CONSOLE_MAX_BYTES - total }
+        let bytes = match read_bounded(dir, e.path, left) {
+            .Ok(b) => b,
+            .Err((log, shown)) => return broken(dir, "the console is not whole: $log", "The console is not whole: $shown"),
+        }
+        if bytes.len() != e.bytes || sha256_hex(bytes.view_of()) != e.sha256 {
+            let words = "the console is not whole: ${e.path} is not the file its manifest names (half copied, or changed after the build)"
+            return broken(dir, words, "The console is not whole: ${e.path} is not the file its manifest names. It was half copied, or changed after the build")
+        }
+        total += bytes.len()
+        let copies: Vec<Vec<u8>> = []
+        for (suffix, want) in [(".br", e.br.clone()), (".gz", e.gz.clone())] {
+            if want.is_empty() {
+                copies.push([])
+                continue
+            }
+            let left2 = if total >= CONSOLE_MAX_BYTES { 0 } else { CONSOLE_MAX_BYTES - total }
+            let c = match read_bounded(dir, "${e.path}$suffix", left2) {
+                .Ok(b) => b,
+                .Err((log, shown)) => return broken(dir, "the console is not whole: $log", "The console is not whole: $shown"),
+            }
+            if sha256_hex(c.view_of()) != want {
+                return broken(dir, "the console is not whole: ${e.path}$suffix is not the file its manifest names", "The console is not whole: ${e.path}$suffix is not the file its manifest names")
+            }
+            total += c.len()
+            copies.push(c)
+        }
+        let gz = copies.pop() ?? []
+        let br = copies.pop() ?? []
+        let kind = std.mime.from_path(e.path) ?? "application/octet-stream"
+        let typed = if kind.starts_with("text/") || kind == "application/javascript" || kind == "application/json" || kind == "image/svg+xml" { "$kind; charset=utf-8" } else { kind }
+        files.insert(e.path.clone(), ConsoleFile { bytes, br, gz, etag: "\"${e.sha256}\"", kind: typed })
+    }
+    if !files.contains("index.html") { return broken(dir, "manifest.json names no index.html", "The console's manifest names no index.html") }
+    .Ready { build: m.build.clone(), files }
+}
+
+/// How the console came up, for the log as the server starts.
+pub fn log_console(c: Console, dir: str) needs { std.Log } {
+    match c {
+        .Off => std.Log.log(.Warn, "server.console", "serving no web console: start the server with --web DIR (or $WEB_ENV) naming a build of web/"),
+        .Broken { why, fix, .. } => std.Log.log(.Error, "server.console", "the web console cannot be served: $why. To fix it, $fix", [.Str(telemetry.ERROR_KIND, "console.broken"), .Str(telemetry.ERROR_PLACE, "server.console.load")]),
+        .Ready { build, files } => std.Log.log(.Info, "server.console", "serving the web console from $dir: build $build, ${files.len()} files"),
+    }
+}
+
+/// Whether a request's `Accept-Encoding` takes `coding`: named, and not with a weight of zero.
+pub fn accepts_coding(header: str, coding: str) -> bool {
+    for part in header.split(",") {
+        let pieces = part.split(";")
+        let name = (pieces.get_cloned(0) ?? "").trim().lower()
+        if name != coding { continue }
+        for param in pieces.slice(1, pieces.len()) {
+            let p = param.replace(" ", "").lower()
+            if !p.starts_with("q=") { continue }
+            let weight = p[2..].clone()
+            let zero = !weight.is_empty() && weight.replace("0", "").replace(".", "").is_empty()
+            if zero { return false }
+        }
+        return true
+    }
+    false
+}
+
+/// Whether `If-None-Match` names `etag`.
+priv fn matches_etag(header: str, etag: str) -> bool {
+    if header.trim() == "*" { return true }
+    for part in header.split(",") {
+        let t = part.trim()
+        let bare = if t.starts_with("W/") { t[2..].clone() } else { t }
+        if bare == etag { return true }
+    }
+    false
+}
+
+/// The headers every reply of the console carries.
+priv fn console_headers(move r: http.Response) -> http.Response {
+    let a = r.with_header("X-Content-Type-Options", "nosniff")
+    let b = a.with_header("Cross-Origin-Resource-Policy", "same-origin")
+    b.with_header("Referrer-Policy", "no-referrer")
+}
+
+/// The headers of a page: the policy, never framed, a window of its own.
+priv fn page_headers(move r: http.Response) -> http.Response {
+    let a = console_headers(r).with_header("Content-Security-Policy", CONSOLE_CSP)
+    let b = a.with_header("X-Frame-Options", "DENY")
+    let c = b.with_header("Cross-Origin-Opener-Policy", "same-origin")
+    c.with_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), bluetooth=()")
+}
+
+/// File `f` for a request with these `Accept-Encoding` and `If-None-Match` headers.
+priv fn file_reply(f: ConsoleFile, accept: str, if_none: str, cache: str) -> http.Response {
+    if !if_none.is_empty() && matches_etag(if_none, f.etag) {
+        return http.Response.empty(304).with_header("ETag", f.etag).with_header("Cache-Control", cache).with_header("Vary", "Accept-Encoding")
+    }
+    let (body, coding) = if !f.br.is_empty() && accepts_coding(accept, "br") { (f.br.clone(), "br") } else if !f.gz.is_empty() && accepts_coding(accept, "gzip") { (f.gz.clone(), "gzip") } else { (f.bytes.clone(), "") }
+    let r = http.Response.bytes(200, body).with_content_type(f.kind).with_header("ETag", f.etag).with_header("Cache-Control", cache).with_header("Vary", "Accept-Encoding")
+    if coding.is_empty() { r } else { r.with_header("Content-Encoding", coding) }
+}
+
+/// The plain page shown where the console would be when it cannot be served.
+priv fn unavailable_page(status: u16, why: str, fix: str) -> http.Response {
+    let body = """
+        <h1>The web console isn't available</h1>
+        <p class="warn">${esc(why)}.</p>
+        <p>To fix it, ${esc(fix)}.</p>
+        <p>Sessions and the <code>mend</code> command work as usual meanwhile: only the console's pages are missing.</p>
+        """
+    match page(status, "Web console unavailable", body) {
+        .Reply(r) => console_headers(r),
+        _ => http.Response.text(status, "The web console isn't available: $why"),
+    }
+}
+
+/// The answer to a page of the console: `index.html`, or the page that says why there is none.
+pub fn console_page(c: Console, req: http.Request) -> http.Response {
+    console_page_for(c, req.header("Accept-Encoding") ?? "", req.header("If-None-Match") ?? "")
+}
+
+/// `console_page` for a request with these `Accept-Encoding` and `If-None-Match` values.
+pub fn console_page_for(c: Console, accept: str, if_none: str) -> http.Response {
+    match c {
+        .Off => unavailable_page(404, "This server was started without its web console", "start it with --web DIR (or $WEB_ENV) naming a build of web/"),
+        .Broken { shown, fix, .. } => unavailable_page(503, shown, fix),
+        .Ready { files, .. } => {
+            let .Some(index) = files.get_view("index.html") else { return unavailable_page(503, "The console has no index.html", REBUILD_FIX) }
+            page_headers(file_reply(index, accept, if_none, "no-cache"))
+        },
+    }
+}
+
+/// The answer to `/assets/<file>`. A file this build does not have is a page of an older or newer
+/// build asking: 404, never another file, so the page can say Mend was updated.
+pub fn console_asset(c: Console, req: http.Request) -> http.Response {
+    console_asset_for(c, req.param(0) ?? "", req.header("Accept-Encoding") ?? "", req.header("If-None-Match") ?? "")
+}
+
+/// `console_asset` for file `name` of `/assets/`, with these header values.
+pub fn console_asset_for(c: Console, name: str, accept: str, if_none: str) -> http.Response {
+    let path = "assets/$name"
+    let missing = console_headers(http.Response.text(404, "This console has no such file: the page that asked may be from another build of Mend. Reload it.").with_header("Cache-Control", "no-store"))
+    let .Ready { files, .. } = c else { return missing }
+    if !console_path_ok(path) { return missing }
+    let .Some(f) = files.get_view(path) else { return missing }
+    console_headers(file_reply(f, accept, if_none, "public, max-age=31536000, immutable"))
+}
+
+/// The router's ids for the console: one for each of its pages (`api.console_pages`), in order,
+/// and one for its files. Clear of the API's, the node's and the store's.
+pub const CONSOLE_PAGE_FIRST: u32 = 141
+pub const CONSOLE_ASSETS_ROUTE: u32 = 140
+
+pub fn is_console_page(id: u32) -> bool { id >= CONSOLE_PAGE_FIRST && id < CONSOLE_PAGE_FIRST + api.console_pages().len().to_u32() }

@@ -1,0 +1,11 @@
+- paragraph: Mend
+- paragraph: HOST
+- main:
+  - heading "This link is not an invitation" [level=1]
+  - paragraph:
+    - text: "Mend doesn't know this invitation. Check that the link was copied whole: it ends with a long code after"
+    - code: /join#
+    - text: .
+  - paragraph: If it was, ask an owner of the organization for a new link. Mend doesn't send email, so they copy the link and send it to you.
+  - link "Sign in":
+    - /url: /sign-in

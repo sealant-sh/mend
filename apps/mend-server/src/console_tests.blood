@@ -1,0 +1,160 @@
+namespace mend.server
+
+// The web console as the server reads and serves it (console.blood), on a file system in memory.
+
+priv fn console_put(path: str, text: str) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/") ?? ()
+    std.sys.Fs.write(path, std.bytes.of_str(text)) ?? ()
+}
+
+priv fn entry_of(path: str, text: str, br: str, gz: str) -> ConsoleEntry {
+    ConsoleEntry {
+        path: path.clone(),
+        sha256: sha256_hex(std.bytes.of_str(text).view_of()),
+        bytes: text.len(),
+        br: if br.is_empty() { "" } else { sha256_hex(std.bytes.of_str(br).view_of()) },
+        gz: if gz.is_empty() { "" } else { sha256_hex(std.bytes.of_str(gz).view_of()) },
+    }
+}
+
+priv const INDEX: str = "<!doctype html><title>Mend</title>"
+priv const APP: str = "console.log('the app')"
+priv const APP_BR: str = "br bytes of the app"
+priv const APP_GZ: str = "gz bytes of the app"
+
+/// A whole build in `dir`: index.html, and one script with both compressed copies.
+priv fn whole_build(dir: str, api_revision: str) needs { std.sys.Fs } {
+    console_put("$dir/index.html", INDEX)
+    console_put("$dir/assets/app-1a2b.js", APP)
+    console_put("$dir/assets/app-1a2b.js.br", APP_BR)
+    console_put("$dir/assets/app-1a2b.js.gz", APP_GZ)
+    let m = ConsoleManifest {
+        format: CONSOLE_FORMAT,
+        build: "test-build",
+        api: api_revision.clone(),
+        files: [entry_of("index.html", INDEX, "", ""), entry_of("assets/app-1a2b.js", APP, APP_BR, APP_GZ)],
+    }
+    console_put("$dir/manifest.json", std.json.encode(m))
+}
+
+priv fn console_body(r: http.Response) -> str { std.text.from_utf8_slice(r.body.as_bytes()) ?? "" }
+
+priv fn console_has(r: http.Response, line: str) -> bool { r.headers.contains("$line\r\n") }
+
+priv fn console_why(c: Console) -> str { if c is .Broken { why, .. } { why.clone() } else { "" } }
+
+priv fn console_shown(c: Console) -> str { if c is .Broken { shown, .. } { shown.clone() } else { "" } }
+
+test "a whole build is read, and its page and files are served with their headers" {
+    provide { std.sys.MemFs } {
+        whole_build("/web", api.API_REVISION)
+        let c = load_console("/web")
+        assert c is .Ready { .. }
+        let page = console_page_for(c, "", "")
+        assert page.status == 200 && console_body(page) == INDEX
+        assert page.content_type.starts_with("text/html")
+        assert console_has(page, "Content-Security-Policy: $CONSOLE_CSP")
+        assert console_has(page, "X-Frame-Options: DENY") && console_has(page, "X-Content-Type-Options: nosniff")
+        assert console_has(page, "Cache-Control: no-cache") && console_has(page, "Cross-Origin-Opener-Policy: same-origin")
+        let plain = console_asset_for(c, "app-1a2b.js", "", "")
+        assert plain.status == 200 && console_body(plain) == APP && !plain.headers.contains("Content-Encoding")
+        assert console_has(plain, "Cache-Control: public, max-age=31536000, immutable") && console_has(plain, "Vary: Accept-Encoding")
+        let br = console_asset_for(c, "app-1a2b.js", "gzip, deflate, br", "")
+        assert console_body(br) == APP_BR && console_has(br, "Content-Encoding: br")
+        let gz = console_asset_for(c, "app-1a2b.js", "gzip, br;q=0", "")
+        assert console_body(gz) == APP_GZ && console_has(gz, "Content-Encoding: gzip")
+        let etag = "\"${sha256_hex(std.bytes.of_str(APP).view_of())}\""
+        let again = console_asset_for(c, "app-1a2b.js", "br", etag)
+        assert again.status == 304 && again.body.is_empty()
+    }
+}
+
+test "a file the build does not have is 404 and never cached, whatever its name" {
+    provide { std.sys.MemFs } {
+        whole_build("/web", api.API_REVISION)
+        let c = load_console("/web")
+        for name in ["app-0000.js", "../manifest.json", "app-1a2b.js/../../index.html", ".hidden", "", "app-1a2b.js.br"] {
+            let r = console_asset_for(c, name, "", "")
+            assert r.status == 404 && console_has(r, "Cache-Control: no-store")
+        }
+    }
+}
+
+test "a console that cannot be served says why, and its pages say how to fix it, at 503" {
+    provide { std.sys.MemFs } {
+        // No directory at all.
+        let gone = load_console("/nowhere")
+        assert console_why(gone).contains("manifest is missing")
+        let p = console_page_for(gone, "", "")
+        assert p.status == 503 && console_body(p).contains("The web console isn't available")
+        // The page names no path of the server's; the log does.
+        assert !console_body(p).contains("/nowhere") && console_why(gone).contains("/nowhere")
+        assert console_shown(gone) == "The console's manifest.json is missing, or cannot be read"
+        assert console_body(p).contains("pnpm -C web build") && console_has(p, "X-Content-Type-Options: nosniff")
+        // Half copied: a file shorter than its manifest says.
+        whole_build("/half", api.API_REVISION)
+        console_put("/half/assets/app-1a2b.js", "console.lo")
+        assert console_why(load_console("/half")).contains("is not whole")
+        // A compressed copy missing.
+        whole_build("/nobr", api.API_REVISION)
+        std.sys.Fs.remove("/nobr/assets/app-1a2b.js.br") ?? ()
+        assert console_why(load_console("/nobr")).contains("app-1a2b.js.br")
+        // Built for another API.
+        whole_build("/old", "blood-api-0")
+        let old = console_why(load_console("/old"))
+        assert old.contains("blood-api-0") && old.contains(api.API_REVISION)
+        // Not a manifest.
+        whole_build("/junk", api.API_REVISION)
+        console_put("/junk/manifest.json", "{\"format\": ")
+        assert console_why(load_console("/junk")).contains("is not a console's manifest")
+        // Its files are never served meanwhile.
+        assert console_asset_for(load_console("/half"), "app-1a2b.js", "", "").status == 404
+    }
+}
+
+test "a manifest that names a path outside the build, or no index.html, is refused" {
+    provide { std.sys.MemFs } {
+        for bad in ["../etc/passwd", "/etc/passwd", "assets/../index.html", ".env", "assets//x.js", "assets/x y.js"] {
+            console_put("/web/index.html", INDEX)
+            let m = ConsoleManifest { format: CONSOLE_FORMAT, build: "b", api: api.API_REVISION, files: [entry_of("index.html", INDEX, "", ""), entry_of(bad, APP, "", "")] }
+            console_put("/web/manifest.json", std.json.encode(m))
+            assert console_why(load_console("/web")).contains("does not serve")
+        }
+        console_put("/bare/assets/app.js", APP)
+        let m = ConsoleManifest { format: CONSOLE_FORMAT, build: "b", api: api.API_REVISION, files: [entry_of("assets/app.js", APP, "", "")] }
+        console_put("/bare/manifest.json", std.json.encode(m))
+        assert console_why(load_console("/bare")).contains("no index.html")
+    }
+}
+
+test "a build larger than the bound is refused before it is all read" {
+    provide { std.sys.MemFs } {
+        let big = std.bytes.Bytes.with_capacity(CONSOLE_MAX_BYTES + 1)
+        for _ in 0u64..(CONSOLE_MAX_BYTES + 1) { big.push_byte('a') }
+        let text = big.to_str() ?? ""
+        console_put("/big/index.html", text)
+        let m = ConsoleManifest { format: CONSOLE_FORMAT, build: "b", api: api.API_REVISION, files: [entry_of("index.html", text, "", "")] }
+        console_put("/big/manifest.json", std.json.encode(m))
+        assert console_why(load_console("/big")).contains("larger than")
+    }
+}
+
+test "a server with no console says how to give it one, at 404" {
+    let c = load_console_off()
+    let p = console_page_for(c, "", "")
+    assert p.status == 404 && console_body(p).contains("--web")
+    assert console_asset_for(c, "app.js", "", "").status == 404
+}
+
+priv fn load_console_off() -> Console { .Off }
+
+test "an Accept-Encoding takes a coding only when it names it without q=0" {
+    assert accepts_coding("gzip, deflate, br", "br")
+    assert accepts_coding("BR;q=0.5", "br")
+    assert !accepts_coding("br;q=0", "br")
+    assert !accepts_coding("br; q=0.000", "br")
+    assert accepts_coding("br;q=0.001", "br")
+    assert !accepts_coding("gzip", "br")
+    assert !accepts_coding("", "gzip")
+    assert accepts_coding("identity, gzip;q=1", "gzip")
+}

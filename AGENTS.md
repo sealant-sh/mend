@@ -133,6 +133,13 @@ rules describe `main` and do not apply here.
   runs one proxy for each workspace, and how the last one ended (`ended.blood`: a trap, out of
   memory from the cgroup's `memory.events`, a signal).
 - `pkg/wait`: waiting in a test for a condition, with a deadline, in place of a fixed sleep.
+- `web/`: the web console, a static TypeScript app (Vite, React, TanStack Router and Query) on the
+  kit copied from `main`'s `packages/ui` into `web/ui` (`scripts/kit.mjs check` lists what differs,
+  each with its reason). `mend-server --web DIR` reads its build whole into memory and serves it
+  (`apps/mend-server/src/console.blood`); a build it cannot serve stops nothing. Its pages answer at
+  `api.console_pages()`, never an API path. `pnpm -C web check` before a commit, and
+  `pnpm -C web e2e` (Playwright against a real server, `MEND_SERVER_BIN`) for the browser suite and
+  every state's picture. `web/README.md`.
 - `tooling/gates`: the gates CI runs beside the tests (`gates.py`, proved by `test_gates.py`): the
   lint baseline, pure packages, long sleeps, the `Check` job, and each suite's list of tests
   (`suites.json`, `suites/`). `docs/blood-gates.md` says what each is for and what to do when it

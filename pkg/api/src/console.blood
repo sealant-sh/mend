@@ -1,0 +1,16 @@
+namespace api
+
+// The web console's side of the API: which revision of the API a console was built for, and the
+// paths its pages answer at, which never name an API route (`console_tests.blood`).
+
+// The revision a console's build names in its manifest is `API_REVISION` (revision.blood): the
+// SHA-256 of the API's document, so a console built for another API is never served.
+
+/// The paths the console's pages answer at. Each is the same page, and the page's own router
+/// decides what it shows. `{id}` and `*rest` are the router's.
+pub fn console_pages() -> Vec<str> {
+    ["/", "/sign-in", "/join", "/reset", "/p/{id}", "/s/{id}", "/settings", "/settings/*rest"]
+}
+
+/// The path the console's files answer at: `/assets/<name>`, `*file` the rest.
+pub const CONSOLE_ASSETS: str = "/assets/*file"

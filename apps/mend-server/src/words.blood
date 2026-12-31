@@ -7,6 +7,7 @@ pub fn words() -> Vec<str> {
     [
         "config.missing",
         "config.store",
+        "console.broken",
         "data.lost",
         "db.error",
         "failed",
@@ -27,6 +28,8 @@ pub fn words() -> Vec<str> {
         "server.captures.answer_capture",
         "server.checkpoints",
         "server.checkpoints.run_checkpointer",
+        "server.console",
+        "server.console.load",
         "server.control",
         "server.engine",
         "server.engine.on_hello",

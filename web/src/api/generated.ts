@@ -1,0 +1,4912 @@
+// Written by `node scripts/client.mjs` from docs/api/openapi.json; do not edit. `pnpm check` fails
+// when it is not what the document makes.
+/* oxlint-disable */
+
+/** The API's revision: the SHA-256 of the document, as pkg/api/src/revision.blood says it. */
+export const API_REVISION = "a51fbeb77a771aa95c57339a7938e7a4ab22174019223ad48f57cac72a559b61";
+
+/** `GET /health`, which needs no key. `version` is the server's, and `node` the id of the node
+ * whose channel is open, or empty when none is. */
+export type Health = {
+  readonly ok: boolean;
+  readonly version?: string;
+  readonly node?: string;
+};
+
+export type ProjectList = {
+  readonly projects: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly repositories: ReadonlyArray<string>;
+    readonly created_at: string;
+    readonly shared?: boolean;
+  }>;
+};
+
+export type ProjectDraft = {
+  readonly name: string;
+  /** Git URLs, or paths on the node's machine. A session needs its project to have exactly one
+   * for now. */
+  readonly repositories?: ReadonlyArray<string>;
+  /** Shared with the organization; private to its creator when not. */
+  readonly shared?: boolean;
+};
+
+export type Project = {
+  readonly id: string;
+  readonly name: string;
+  readonly repositories: ReadonlyArray<string>;
+  readonly created_at: string;
+  readonly shared?: boolean;
+};
+
+export type SessionList = {
+  readonly sessions: ReadonlyArray<{
+    readonly id: string;
+    readonly project_id: string;
+    readonly title: string;
+    /** The sequence number of the session's latest event. A client that has seen it is up to date. */
+    readonly last_seq: number;
+    readonly created_at: string;
+    /** `idle`: no turn is open. `waiting`: a prompt waits for a machine to connect. `running`: a
+     * turn is being run. `stopping`: the person asked to stop it and it has not settled yet. */
+    readonly state?: string;
+    /** What its newest workspace's work is, as `Workspace.label` says: empty before it has one. */
+    readonly workspace?: string;
+    readonly agent?: string;
+    readonly approvals?: boolean;
+  }>;
+};
+
+/** `agent` is `codex` or `claude`. With `approvals` the agent asks the person before it acts;
+ * without, the workspace is the sandbox, and only its questions reach the person. */
+export type SessionDraft = {
+  readonly project_id: string;
+  readonly title?: string;
+  readonly agent?: string;
+  readonly approvals?: boolean;
+};
+
+export type Session = {
+  readonly id: string;
+  readonly project_id: string;
+  readonly title: string;
+  /** The sequence number of the session's latest event. A client that has seen it is up to date. */
+  readonly last_seq: number;
+  readonly created_at: string;
+  /** `idle`: no turn is open. `waiting`: a prompt waits for a machine to connect. `running`: a
+   * turn is being run. `stopping`: the person asked to stop it and it has not settled yet. */
+  readonly state?: string;
+  /** What its newest workspace's work is, as `Workspace.label` says: empty before it has one. */
+  readonly workspace?: string;
+  readonly agent?: string;
+  readonly approvals?: boolean;
+};
+
+export type SessionDetail = {
+  readonly session: {
+    readonly id: string;
+    readonly project_id: string;
+    readonly title: string;
+    /** The sequence number of the session's latest event. A client that has seen it is up to date. */
+    readonly last_seq: number;
+    readonly created_at: string;
+    /** `idle`: no turn is open. `waiting`: a prompt waits for a machine to connect. `running`: a
+     * turn is being run. `stopping`: the person asked to stop it and it has not settled yet. */
+    readonly state?: string;
+    /** What its newest workspace's work is, as `Workspace.label` says: empty before it has one. */
+    readonly workspace?: string;
+    readonly agent?: string;
+    readonly approvals?: boolean;
+  };
+  readonly turns: ReadonlyArray<{
+    readonly id: string;
+    readonly ordinal: number;
+    readonly prompt: string;
+    readonly phase: string;
+    readonly outcome?: string | null;
+    /** The person asked to stop it and it has not settled yet. */
+    readonly stopping: boolean;
+    readonly created_at: string;
+    /** The sequence number of the turn's first event, `turn.queued`. A client that follows this
+     * turn alone asks for the events after `first_seq - 1`. */
+    readonly first_seq?: number;
+  }>;
+  /** What its agent asks of the person and has not had answered, or whose answer has not
+   * reached it yet. */
+  readonly requests?: ReadonlyArray<{
+    readonly id: string;
+    readonly turn_id: string;
+    readonly ask: string;
+    readonly kind: string;
+    readonly title: string;
+    readonly reason?: string;
+    readonly questions?: ReadonlyArray<{
+      readonly id: string;
+      readonly header?: string;
+      readonly text: string;
+      readonly options?: ReadonlyArray<string>;
+    }>;
+    readonly state: string;
+    readonly deadline: string;
+  }>;
+};
+
+export type PromptDraft = {
+  readonly text: string;
+};
+
+/** `queued`, `sending`, `running` or `settled`. A settled turn has an `outcome`: `completed`,
+ * `failed` or `interrupted`. */
+export type Turn = {
+  readonly id: string;
+  readonly ordinal: number;
+  readonly prompt: string;
+  readonly phase: string;
+  readonly outcome?: string | null;
+  /** The person asked to stop it and it has not settled yet. */
+  readonly stopping: boolean;
+  readonly created_at: string;
+  /** The sequence number of the turn's first event, `turn.queued`. A client that follows this
+   * turn alone asks for the events after `first_seq - 1`. */
+  readonly first_seq?: number;
+};
+
+/** What `POST /sessions/{id}/interrupt` did. `result` is `idle` when no turn was open,
+ * `settled` when a queued turn settled without being sent, and `stopping` when the agent is
+ * being asked to stop. `turn_id` names the turn. */
+export type InterruptResult = {
+  readonly result: string;
+  readonly turn_id?: string | null;
+};
+
+/** `GET /sessions/{id}/saves`, and the answer to `POST /sessions/{id}/stop`. */
+export type Saves = {
+  /** `live`: the work is saved as it goes. `stopping`: a stop asked for a final save and the
+   * workspace has not answered. `saving`: the final save is made and ships. `saved`. `not_saved`. */
+  readonly state: string;
+  /** What a person reads: `saved`, `saving`, `saving as it goes`, or
+   * `not saved · <why> · workspace kept`. */
+  readonly label: string;
+  readonly why?: string;
+  /** The workspace is kept, whatever else happens, until its work is saved or discarded. */
+  readonly workspace_kept?: boolean;
+  /** Seconds since the last capture of any chain was registered, -1 when none was. */
+  readonly last_secs?: number;
+  readonly chains?: ReadonlyArray<{
+    /** `repo`, `bulk-<platform>` or `home`. */
+    readonly chain: string;
+    /** Its newest registered capture: its place on the chain, and `auto`, `mark` or `final`. */
+    readonly n: number;
+    readonly kind: string;
+    /** Seconds since it was registered. */
+    readonly secs: number;
+  }>;
+  /** What the session's last restore on a new workspace came to: `restoring`, or `failed`, with
+   * why; empty when there was none or it went well. */
+  readonly restore?: string;
+  readonly restore_why?: string;
+  /** Workspaces that lost the session's worktree to another, with work no chain has. */
+  readonly stale?: ReadonlyArray<{
+    readonly workspace: string;
+    /** `not saved · another workspace took over · workspace kept`. */
+    readonly label: string;
+    /** Captures it holds that no chain has. */
+    readonly unsaved: number;
+    readonly since_secs: number;
+    /** What a person can do: `export`, and later `discard`. */
+    readonly can?: ReadonlyArray<string>;
+    /** Its last export: `asked`, `exported` or `failed`, the branch, its commit and why. */
+    readonly export?: string;
+    readonly branch?: string;
+    readonly commit?: string;
+    readonly export_why?: string;
+  }>;
+  /** Every workspace the session has had on each machine, newest first: computed from the
+   * removal ledger's row, never stored. */
+  readonly workspaces?: ReadonlyArray<{
+    readonly node: string;
+    readonly workspace: string;
+    /** Its incarnation on that machine: a removed one is never taken for the next. */
+    readonly inc: number;
+    /** `kept` (not confirmed saved, so kept), `saving` (an ask is open), `saved` (confirmed, not
+     * removed yet), `removing`, and once removed: `gone` (lost on its own, or its machine was
+     * forgotten), `stopped` (removed after its final save) or `discarded` (by its owner). A
+     * removed label never changes. */
+    readonly label: string;
+    /** What a person reads. */
+    readonly words: string;
+    /** What the owner can do: `discard`, `export`. */
+    readonly can?: ReadonlyArray<string>;
+    readonly discarded_by?: string;
+    readonly discarded_secs?: number;
+    readonly removed_secs?: number;
+  }>;
+  /** When the session stops on its own for being idle, in UTC, and what that does; empty when
+   * it will not now (a turn is queued or running, it is stopped, or the server's idle stop is
+   * off). */
+  readonly idle_at?: string;
+  readonly idle_words?: string;
+  /** What its saves cost in the store. */
+  readonly store?: {
+    readonly bytes?: number;
+    /** Of a session's: what no other session of its project names, which deleting it frees. */
+    readonly only?: number;
+    readonly captures?: number;
+    readonly packs?: number;
+    /** Bytes nothing names any more, still being deleted. */
+    readonly deleting?: number;
+  };
+  /** After a restore that lost a pack: each chain that lost one, and how the owner may go on. */
+  readonly recover?: ReadonlyArray<{
+    readonly chain: string;
+    /** The head that lost a pack, and how many packs it lacks. */
+    readonly n: number;
+    readonly lost: number;
+    /** Earlier captures of the chain that name no lost pack, newest first: `n`, `kind`, `secs` ago. */
+    readonly earlier?: ReadonlyArray<{
+      /** `repo`, `bulk-<platform>` or `home`. */
+      readonly chain: string;
+      /** Its newest registered capture: its place on the chain, and `auto`, `mark` or `final`. */
+      readonly n: number;
+      readonly kind: string;
+      /** Seconds since it was registered. */
+      readonly secs: number;
+    }>;
+    /** What the owner can choose: `earlier`, `without`. */
+    readonly can?: ReadonlyArray<string>;
+  }>;
+  /** What the owner chose after a lost pack, each time, newest last. */
+  readonly chosen?: ReadonlyArray<string>;
+};
+
+/** `POST /sessions/{id}/export`: which stale workspace to export. */
+export type ExportDraft = {
+  readonly workspace: string;
+};
+
+/** What `POST /sessions/{id}/export` started: the branch it goes to. */
+export type ExportStarted = {
+  readonly workspace: string;
+  readonly branch: string;
+};
+
+/** `POST /sessions/{id}/discard`. `workspace` and `node` name the workspace (empty for the only
+ * one not removed). Without `confirm`, nothing changes: the answer says what would be lost and
+ * the code to confirm with. */
+export type DiscardDraft = {
+  readonly workspace?: string;
+  readonly node?: string;
+  readonly confirm?: string;
+};
+
+export type DiscardAnswer = {
+  /** `preview` or `discarded`. */
+  readonly result: string;
+  readonly node: string;
+  readonly workspace: string;
+  readonly label: string;
+  /** What a discard loses, in a person's words. */
+  readonly lost: string;
+  /** The code that confirms it: it changes when the workspace's evidence does. */
+  readonly code?: string;
+};
+
+/** `POST /sessions/{id}/delete`. Without `confirm`, nothing changes. */
+export type DeleteDraft = {
+  readonly confirm?: string;
+};
+
+export type DeleteAnswer = {
+  /** `preview`, `deleted`, or `deleting` for a session deleted before. */
+  readonly result: string;
+  readonly lost: string;
+  readonly code?: string;
+  /** Why it cannot be deleted now, when it cannot. */
+  readonly busy?: string;
+  /** After the deletion: workspaces not removed yet, and saves not deleted yet. */
+  readonly workspaces?: number;
+  readonly captures?: number;
+};
+
+/** `POST /sessions/{id}/recover`: on `chain`, go on from `earlier` capture `n`, or `without` the
+ * files that need a lost pack. Without `confirm` nothing changes. */
+export type RecoverDraft = {
+  readonly chain: string;
+  readonly choice: string;
+  readonly n?: number;
+  readonly confirm?: string;
+};
+
+export type RecoverAnswer = {
+  /** `preview` or `chosen`. */
+  readonly result: string;
+  readonly chain: string;
+  readonly choice: string;
+  /** The capture it goes on from, and the new head made of it. */
+  readonly from: number;
+  readonly n?: number;
+  /** What going on this way loses, in a person's words, and the files named. */
+  readonly lost: string;
+  readonly files?: ReadonlyArray<string>;
+  /** Files that need the lost pack, in all; `files` names at most a thousand. */
+  readonly files_count?: number;
+  readonly code?: string;
+};
+
+/** What saves cost in the store: bytes of packs and manifests, before sealing adds a few bytes
+ * each MiB. */
+export type StoreBytes = {
+  readonly bytes?: number;
+  /** Of a session's: what no other session of its project names, which deleting it frees. */
+  readonly only?: number;
+  readonly captures?: number;
+  readonly packs?: number;
+  /** Bytes nothing names any more, still being deleted. */
+  readonly deleting?: number;
+};
+
+export type CheckpointList = {
+  /** The commit the session started from, "" when no workspace said yet. */
+  readonly base: string;
+  readonly checkpoints: ReadonlyArray<{
+    readonly n: number;
+    /** `made`, `making` (its save is registered, the commit is on its way), or `refused`. */
+    readonly state: string;
+    /** Why it is not made, in a person's words. */
+    readonly why?: string;
+    readonly commit?: string;
+    readonly tree?: string;
+    /** The workspace's HEAD then ("" when it had no commit) and its branch ("" when detached). */
+    readonly head?: string;
+    readonly branch?: string;
+    /** What made it: `turn` (the end of turn `turn`), `landing`, or `final` (a stop's save). */
+    readonly made_by: string;
+    readonly turn?: number;
+    readonly turn_id?: string;
+    /** Files whose clean filter or working-tree encoding the server did not run. */
+    readonly foreign_count?: number;
+    readonly foreign?: ReadonlyArray<string>;
+    readonly notes?: ReadonlyArray<string>;
+    readonly made_at?: string;
+  }>;
+};
+
+/** `POST /sessions/{id}/land`: to `mend/<name>`; with no name, the branch the last landing went
+ * to, or `mend/s-` and the session's first eight hex digits. */
+export type LandDraft = {
+  readonly name?: string;
+};
+
+/** A landing as a person reads it. */
+export type Landing = {
+  readonly id: string;
+  readonly branch: string;
+  /** `marking`, `deriving`, `committing`, `pushing` while it goes on; then `pushed`,
+   * `nothing`, `refused` or `failed`. */
+  readonly state: string;
+  /** What it is doing, or what it came to, in a person's words. */
+  readonly words: string;
+  readonly why?: string;
+  readonly checkpoint?: number;
+  readonly commit?: string;
+  /** Mend wrote `commit` for the work left uncommitted. */
+  readonly mend_commit?: boolean;
+  /** The project's repository, as the project names it. */
+  readonly repository?: string;
+  readonly asked_at: string;
+  readonly done_at?: string;
+};
+
+export type LandingList = {
+  readonly landings: ReadonlyArray<{
+    readonly id: string;
+    readonly branch: string;
+    /** `marking`, `deriving`, `committing`, `pushing` while it goes on; then `pushed`,
+     * `nothing`, `refused` or `failed`. */
+    readonly state: string;
+    /** What it is doing, or what it came to, in a person's words. */
+    readonly words: string;
+    readonly why?: string;
+    readonly checkpoint?: number;
+    readonly commit?: string;
+    /** Mend wrote `commit` for the work left uncommitted. */
+    readonly mend_commit?: boolean;
+    /** The project's repository, as the project names it. */
+    readonly repository?: string;
+    readonly asked_at: string;
+    readonly done_at?: string;
+  }>;
+};
+
+/** `POST /sessions/{id}/answer`: the session owner's answer to request `request`. An approval
+ * takes `decision`: `accept`, `accept_for_session`, `decline` or `cancel`. Questions take
+ * `answers`. */
+export type AnswerDraft = {
+  readonly request: string;
+  readonly decision?: string;
+  readonly answers?: ReadonlyArray<{
+    readonly question: string;
+    readonly answer: string;
+  }>;
+};
+
+/** What answering did: `answered` when it was taken. A request that no longer waits answers
+ * 409 with what became of it. */
+export type AnswerResult = {
+  readonly state: string;
+};
+
+export type SignInDraft = {
+  readonly login: string;
+  readonly password: string;
+  /** The organization to act in; "" for the last one, or the first joined. */
+  readonly organization?: string;
+};
+
+/** Who the request is. */
+export type Me = {
+  readonly person: string;
+  readonly name: string;
+  readonly login?: string;
+  readonly organization: string;
+  readonly organization_name: string;
+  readonly role: string;
+  readonly operator: boolean;
+  /** `key` or `browser`. */
+  readonly via: string;
+  readonly organizations?: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly role: string;
+  }>;
+  /** Where browsers reach the server: a request with a sign-in cookie must say it came from here. */
+  readonly origin?: string;
+};
+
+export type Done = {
+  readonly result: string;
+  readonly detail?: string;
+};
+
+export type SwitchDraft = {
+  readonly organization: string;
+};
+
+export type PasswordDraft = {
+  /** The current one; "" when the account has none yet. */
+  readonly old?: string;
+  readonly new: string;
+};
+
+export type ResetDraft = {
+  readonly token: string;
+  readonly password: string;
+};
+
+export type TokenDraft = {
+  readonly token: string;
+};
+
+export type InvitationLook = {
+  readonly organization: string;
+  readonly role: string;
+  /** `open`, `accepted`, `revoked` or `expired`. */
+  readonly state: string;
+};
+
+export type AcceptDraft = {
+  readonly token: string;
+  /** For a new account: its name, login and password. Signed in, leave them out. */
+  readonly name?: string;
+  readonly login?: string;
+  readonly password?: string;
+  /** With a name, a key for this machine is made and shown once. */
+  readonly key_name?: string;
+};
+
+export type Accepted = {
+  readonly person: string;
+  readonly organization: string;
+  readonly role: string;
+  readonly key?: string;
+};
+
+export type Org = {
+  readonly id: string;
+  readonly name: string;
+  readonly role: string;
+  readonly members: ReadonlyArray<{
+    readonly person: string;
+    readonly name: string;
+    readonly login?: string;
+    readonly role: string;
+    readonly joined_at: string;
+  }>;
+};
+
+export type InvitationDraft = {
+  /** `owner` or `member`. */
+  readonly role?: string;
+  readonly days?: number;
+  readonly note?: string;
+};
+
+export type Invitation = {
+  readonly id: string;
+  readonly role: string;
+  readonly state: string;
+  readonly note?: string;
+  readonly created_at: string;
+  readonly expires_at: string;
+  readonly by: string;
+  /** The link's secret, shown once when it is made. */
+  readonly token?: string;
+  readonly link?: string;
+};
+
+export type InvitationList = {
+  readonly invitations: ReadonlyArray<{
+    readonly id: string;
+    readonly role: string;
+    readonly state: string;
+    readonly note?: string;
+    readonly created_at: string;
+    readonly expires_at: string;
+    readonly by: string;
+    /** The link's secret, shown once when it is made. */
+    readonly token?: string;
+    readonly link?: string;
+  }>;
+};
+
+export type RoleDraft = {
+  readonly role: string;
+};
+
+/** A one-time link, shown once. */
+export type Link = {
+  readonly token: string;
+  readonly link: string;
+  readonly expires_in_hours: number;
+};
+
+export type AuditPage = {
+  readonly events: ReadonlyArray<{
+    readonly id: number;
+    readonly at: string;
+    readonly actor: string;
+    readonly actor_name: string;
+    readonly action: string;
+    readonly subject: string;
+    /** JSON: names and ids, never a secret. */
+    readonly detail: string;
+  }>;
+};
+
+export type Departed = {
+  readonly projects: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly creator: string;
+    readonly creator_name: string;
+  }>;
+  readonly sessions: ReadonlyArray<{
+    readonly person: string;
+    readonly name: string;
+    readonly session: string;
+    /** Whether its work is saved: `saved`, or how far its stop has got. */
+    readonly save: string;
+    readonly why?: string;
+    /** The machines that still hold a workspace of it. */
+    readonly on?: ReadonlyArray<string>;
+  }>;
+};
+
+export type ShareDraft = {
+  readonly shared: boolean;
+};
+
+export type KeyList = {
+  readonly keys: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly organization: string;
+    readonly created_at: string;
+    readonly expires_at?: string;
+    readonly state: string;
+    /** The key itself, shown once when it is made. */
+    readonly key?: string;
+  }>;
+};
+
+export type KeyDraft = {
+  readonly name: string;
+  /** 0: it never expires. At most 365. */
+  readonly days?: number;
+};
+
+export type Key = {
+  readonly id: string;
+  readonly name: string;
+  readonly organization: string;
+  readonly created_at: string;
+  readonly expires_at?: string;
+  readonly state: string;
+  /** The key itself, shown once when it is made. */
+  readonly key?: string;
+};
+
+export type OperatorOrgList = {
+  readonly organizations: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly members: number;
+    readonly owners: number;
+    readonly open_sessions: number;
+    /** -1 when it has no limit. */
+    readonly max_open_sessions: number;
+    readonly created_at: string;
+  }>;
+};
+
+export type OrgDraft = {
+  readonly name: string;
+  readonly days?: number;
+};
+
+export type OrgMade = {
+  readonly id: string;
+  readonly name: string;
+  /** The first owner's invitation, shown once. */
+  readonly token: string;
+  readonly link: string;
+};
+
+export type LimitDraft = {
+  /** -1 for no limit. */
+  readonly max_open_sessions: number;
+};
+
+export type OperatorPeople = {
+  readonly people: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly login?: string;
+    readonly organizations: number;
+    readonly operator: boolean;
+    readonly disabled: boolean;
+  }>;
+};
+
+export type ApprovalDraft = {
+  /** What the machine calls itself, for the person to recognise. */
+  readonly machine: string;
+  /** The SHA-256 of the key it made and keeps, in hex. */
+  readonly key_sha256: string;
+  /** The secret it asks after the approval with. */
+  readonly poll: string;
+  /** `login`, for `mend login`'s key, or `machine`, for pairing a machine that runs workspaces, whose key is then its node token. */
+  readonly kind?: string;
+  /** For a machine: its platform and its mend-node's version, as it says them. */
+  readonly platform?: string;
+  readonly version?: string;
+};
+
+export type ApprovalStarted = {
+  readonly id: string;
+  readonly code: string;
+  readonly url: string;
+  readonly expires_in_secs: number;
+};
+
+export type PollDraft = {
+  readonly poll: string;
+};
+
+export type ApprovalState = {
+  readonly state: string;
+};
+
+export type LoginList = {
+  readonly logins: ReadonlyArray<{
+    readonly agent: string;
+    readonly kind: string;
+    readonly hint?: string;
+    readonly endpoint_host?: string;
+    readonly state: string;
+    readonly why?: string;
+    readonly expires_at?: string;
+    readonly refreshed_at?: string;
+    readonly refresh_error?: string;
+    readonly connected_at: string;
+  }>;
+};
+
+export type LoginDraft = {
+  readonly agent: string;
+  readonly kind: string;
+  readonly secret: string;
+  readonly endpoint?: string;
+};
+
+/** A login as its person sees it, never its secret. `state` is `ok` or `refused`, with the
+ * provider's words in `why`. `expires_at` (UTC) is when the copies' access token lapses, for a
+ * subscription; the server refreshes it before then. `refresh_error` is the last refresh's
+ * failure, when it is still being tried. */
+export type LoginView = {
+  readonly agent: string;
+  readonly kind: string;
+  readonly hint?: string;
+  readonly endpoint_host?: string;
+  readonly state: string;
+  readonly why?: string;
+  readonly expires_at?: string;
+  readonly refreshed_at?: string;
+  readonly refresh_error?: string;
+  readonly connected_at: string;
+};
+
+export type MachineList = {
+  readonly machines: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    /** `organization`, or `person` with `owner` its owner's name. */
+    readonly whose: string;
+    readonly owner?: string;
+    /** `connected`, `away`, `drained`, `removing` or `never` (paired, never heard). */
+    readonly state: string;
+    /** Seconds since this server last heard it, -1 for never; where it heard it from. */
+    readonly seen_secs?: number;
+    readonly addr?: string;
+    /** What the machine said of itself. */
+    readonly version?: string;
+    readonly platform?: string;
+    /** Its own slots, and the person's limit (0 for none). */
+    readonly slots?: number;
+    readonly max_sessions?: number;
+    readonly min_memory_mib?: number;
+    readonly min_disk_mib?: number;
+    /** Free memory and disk it last said it has, and how many seconds ago; -1 for never. */
+    readonly free_memory_mib?: number;
+    readonly free_disk_mib?: number;
+    readonly reported_secs?: number;
+    /** Sessions placed on it, and of those, with a turn open. */
+    readonly sessions?: number;
+    readonly running?: number;
+    /** The server's version and the machine's differ in a way that stops it: what to do. */
+    readonly version_problem?: string;
+    /** Another member's own machine, as an owner sees it: only what it is, whose, and when it was
+     * last heard. Its person's alone to manage; an owner may remove it. */
+    readonly limited?: boolean;
+  }>;
+  /** This server's version, for comparing. */
+  readonly server_version?: string;
+};
+
+/** `POST /machines/{id}`: `rename` (with `name`), `drain`, `undrain`, `limit` (with any of
+ * `sessions`, `memory_mib`, `disk_mib`; -1 keeps one), or `forget` (with the `confirm` code its
+ * preview gave). Removing is `POST /machines/{id}/remove`. */
+export type MachineChange = {
+  readonly action: string;
+  readonly name?: string;
+  readonly sessions?: number;
+  readonly memory_mib?: number;
+  readonly disk_mib?: number;
+  readonly confirm?: string;
+};
+
+export type MachineChanged = {
+  /** One machine, for `mend nodes`. */
+  readonly machine: {
+    readonly id: string;
+    readonly name: string;
+    /** `organization`, or `person` with `owner` its owner's name. */
+    readonly whose: string;
+    readonly owner?: string;
+    /** `connected`, `away`, `drained`, `removing` or `never` (paired, never heard). */
+    readonly state: string;
+    /** Seconds since this server last heard it, -1 for never; where it heard it from. */
+    readonly seen_secs?: number;
+    readonly addr?: string;
+    /** What the machine said of itself. */
+    readonly version?: string;
+    readonly platform?: string;
+    /** Its own slots, and the person's limit (0 for none). */
+    readonly slots?: number;
+    readonly max_sessions?: number;
+    readonly min_memory_mib?: number;
+    readonly min_disk_mib?: number;
+    /** Free memory and disk it last said it has, and how many seconds ago; -1 for never. */
+    readonly free_memory_mib?: number;
+    readonly free_disk_mib?: number;
+    readonly reported_secs?: number;
+    /** Sessions placed on it, and of those, with a turn open. */
+    readonly sessions?: number;
+    readonly running?: number;
+    /** The server's version and the machine's differ in a way that stops it: what to do. */
+    readonly version_problem?: string;
+    /** Another member's own machine, as an owner sees it: only what it is, whose, and when it was
+     * last heard. Its person's alone to manage; an owner may remove it. */
+    readonly limited?: boolean;
+  };
+  /** What happens now, in a person's words. */
+  readonly said: string;
+  /** For `forget` without its code: what is lost, and the code. */
+  readonly lost?: ReadonlyArray<string>;
+  readonly code?: string;
+};
+
+export type SessionMachines = {
+  readonly machines: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly connected: boolean;
+    /** "" when it can take it. */
+    readonly why_not?: string;
+    /** The session runs there now. */
+    readonly here?: boolean;
+  }>;
+  /** In one line: where it runs or would, or why it waits. */
+  readonly said: string;
+};
+
+/** Every failure answers with this body. */
+export type ErrorBody = {
+  /** A short code such as `not_found` or `invalid`. */
+  readonly error: string;
+  readonly message: string;
+};
+
+/** `turn.queued`. */
+export type TurnQueued = {
+  readonly turn_id: string;
+  readonly ordinal: number;
+  readonly prompt: string;
+};
+
+/** `turn.running`, `turn.stopping`: the turn they are of. */
+export type TurnOnly = {
+  readonly turn_id: string;
+};
+
+/** `turn.text`: a piece of the agent's reply. */
+export type TurnText = {
+  readonly turn_id: string;
+  readonly text: string;
+};
+
+/** `turn.settled`. `outcome` is `completed`, `failed` or `interrupted` today; a newer server's
+ * word is kept as it is. */
+export type TurnSettled = {
+  readonly turn_id: string;
+  readonly outcome: string;
+  readonly reason?: string;
+};
+
+/** `turn.item`. */
+export type TurnItem = {
+  readonly turn_id: string;
+  /** An item of a turn on its record (`turn.item`): `kind` is `message`, `reasoning`, `command`,
+   * `file_change`, `tool_call`, `plan`, or `other` for one no version of Mend knows, which keeps the
+   * agent's own name for it in `agent_type`. `status` is `started` or `finished`. `cut` says `text`
+   * or `detail` (the agent's own JSON for it) was cut to fit. */
+  readonly item: {
+    readonly id: string;
+    readonly kind: string;
+    readonly status: string;
+    readonly agent_type?: string;
+    readonly title?: string;
+    readonly text?: string;
+    readonly failed?: boolean;
+    readonly cut?: boolean;
+    readonly detail?: string;
+  };
+};
+
+/** `turn.usage`: the turn's tokens so far, as its agent counts them. */
+export type TurnUsage = {
+  readonly turn_id: string;
+  /** Tokens a turn used, as its agent counts them. */
+  readonly usage: {
+    readonly input?: number;
+    readonly output?: number;
+    readonly cached?: number;
+    readonly reasoning?: number;
+  };
+};
+
+/** `turn.request`: the agent waits for the person. */
+export type TurnRequest = {
+  readonly turn_id: string;
+  /** A request as `turn.request` says it. */
+  readonly request: {
+    readonly id: string;
+    readonly ask: string;
+    readonly kind: string;
+    readonly title: string;
+    readonly reason?: string;
+    readonly questions?: ReadonlyArray<{
+      readonly id: string;
+      readonly header?: string;
+      readonly text: string;
+      readonly options?: ReadonlyArray<string>;
+    }>;
+    readonly deadline?: string;
+  };
+};
+
+/** `turn.answer`: an answer was taken, from the owner (`by` `owner`) or from the server when
+ * nobody answered in time (`server`, with `reason`). */
+export type TurnAnswer = {
+  readonly turn_id: string;
+  readonly request_id: string;
+  readonly decision?: string;
+  readonly answers?: ReadonlyArray<{
+    readonly question: string;
+    readonly answer: string;
+  }>;
+  readonly by?: string;
+  readonly reason?: string;
+};
+
+/** `turn.answered`: the answer reached the agent, or could not. */
+export type TurnAnswered = {
+  readonly turn_id: string;
+  readonly request_id?: string;
+  readonly delivered: boolean;
+  readonly reason?: string;
+};
+
+/** `turn.request_closed`: the agent no longer waits for the answer. */
+export type RequestClosed = {
+  readonly turn_id: string;
+  readonly request_id?: string;
+  readonly reason?: string;
+};
+
+/** `session.waiting`: the session's next turn waits, for a machine or a login. `turn_id` is ""
+ * for a wait of the whole session. */
+export type SessionWaiting = {
+  readonly turn_id?: string;
+  readonly reason: string;
+};
+
+/** `session.drained`, `session.stopped_no_access`: why the server stopped the session. */
+export type SessionStopped = {
+  readonly why: string;
+};
+
+/** `session.idle_stop`: stopped with nothing asked of it, by stop `ask`. */
+export type SessionIdleStop = {
+  readonly ask: number;
+  readonly words?: string;
+};
+
+/** `session.deleted`, by person `by`; `lost` says what went with it. */
+export type SessionDeleted = {
+  readonly by: string;
+  readonly lost?: string;
+};
+
+/** `login.refused`: the provider refused the login of agent `agent`. */
+export type LoginRefused = {
+  readonly turn_id?: string;
+  readonly agent?: string;
+  readonly reason: string;
+};
+
+/** `restore.chosen`: after a lost pack, person `by` chose `choice` for chain `chain`. */
+export type RestoreChosen = {
+  readonly chain: string;
+  readonly choice: string;
+  readonly from?: number;
+  readonly n?: number;
+  readonly by?: string;
+  readonly lost?: string;
+};
+
+/** `workspace.removed`: node `node` removed workspace `workspace`, incarnation `inc`. */
+export type WorkspaceRemoved = {
+  readonly node: string;
+  readonly workspace: string;
+  readonly inc?: number;
+  readonly label?: string;
+  readonly forgotten?: boolean;
+};
+
+/** `workspace.discarded`: person `by` discarded what workspace `workspace` held unsaved. */
+export type WorkspaceDiscarded = {
+  readonly node: string;
+  readonly workspace: string;
+  readonly by?: string;
+  readonly lost?: string;
+};
+
+/** `save.settled`: stop `ask`'s final save is over. `state` is `saved` or `not_saved`; `reason`
+ * is written for the person, never what a machine or the store said. */
+export type SaveSettled = {
+  readonly ask: number;
+  readonly state: string;
+  readonly reason?: string;
+};
+
+/** `checkpoint.made`: checkpoint `n` of the session is commit `commit`. */
+export type CheckpointMade = {
+  readonly n: number;
+  readonly commit: string;
+};
+
+/** `landing.started`: landing `landing` of the session goes to `branch`. */
+export type LandingStarted = {
+  readonly landing: string;
+  readonly branch: string;
+};
+
+/** `landing.ended`: landing `landing` is over, once, whichever way it ended. `state` is `pushed`,
+ * `nothing`, `refused` or `failed`; `commit` what was pushed; `reason` is written for the person,
+ * never what git said. */
+export type LandingEnded = {
+  readonly landing: string;
+  readonly branch: string;
+  readonly state: string;
+  readonly commit?: string;
+  readonly reason?: string;
+};
+
+/** `workspace.placed`: a workspace of the session was made on node `node`, incarnation `inc`. */
+export type WorkspacePlaced = {
+  readonly node: string;
+  readonly workspace: string;
+  readonly inc?: number;
+};
+
+/** Each body's schema, as the client checks an answer against it (`conforms`). */
+export const SCHEMAS: Readonly<Record<string, import("./conforms.ts").Schema>> = {"Health":{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"version":{"type":"string"},"node":{"type":"string"}}},"ProjectList":{"type":"object","required":["projects"],"properties":{"projects":{"type":"array","items":{"type":"object","required":["id","name","repositories","created_at"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"repositories":{"type":"array","items":{"type":"string"}},"created_at":{"type":"string"},"shared":{"type":"boolean"}}}}}},"ProjectDraft":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"repositories":{"type":"array","items":{"type":"string"}},"shared":{"type":"boolean"}}},"Project":{"type":"object","required":["id","name","repositories","created_at"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"repositories":{"type":"array","items":{"type":"string"}},"created_at":{"type":"string"},"shared":{"type":"boolean"}}},"SessionList":{"type":"object","required":["sessions"],"properties":{"sessions":{"type":"array","items":{"type":"object","required":["id","project_id","title","last_seq","created_at"],"properties":{"id":{"type":"string"},"project_id":{"type":"string"},"title":{"type":"string"},"last_seq":{"type":"integer"},"created_at":{"type":"string"},"state":{"type":"string"},"workspace":{"type":"string"},"agent":{"type":"string"},"approvals":{"type":"boolean"}}}}}},"SessionDraft":{"type":"object","required":["project_id"],"properties":{"project_id":{"type":"string"},"title":{"type":"string"},"agent":{"type":"string"},"approvals":{"type":"boolean"}}},"Session":{"type":"object","required":["id","project_id","title","last_seq","created_at"],"properties":{"id":{"type":"string"},"project_id":{"type":"string"},"title":{"type":"string"},"last_seq":{"type":"integer"},"created_at":{"type":"string"},"state":{"type":"string"},"workspace":{"type":"string"},"agent":{"type":"string"},"approvals":{"type":"boolean"}}},"SessionDetail":{"type":"object","required":["session","turns"],"properties":{"session":{"type":"object","required":["id","project_id","title","last_seq","created_at"],"properties":{"id":{"type":"string"},"project_id":{"type":"string"},"title":{"type":"string"},"last_seq":{"type":"integer"},"created_at":{"type":"string"},"state":{"type":"string"},"workspace":{"type":"string"},"agent":{"type":"string"},"approvals":{"type":"boolean"}}},"turns":{"type":"array","items":{"type":"object","required":["id","ordinal","prompt","phase","stopping","created_at"],"properties":{"id":{"type":"string"},"ordinal":{"type":"integer"},"prompt":{"type":"string"},"phase":{"type":"string"},"outcome":{"type":["string","null"]},"stopping":{"type":"boolean"},"created_at":{"type":"string"},"first_seq":{"type":"integer"}}}},"requests":{"type":"array","items":{"type":"object","required":["id","turn_id","ask","kind","title","state","deadline"],"properties":{"id":{"type":"string"},"turn_id":{"type":"string"},"ask":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},"reason":{"type":"string"},"questions":{"type":"array","items":{"type":"object","required":["id","text"],"properties":{"id":{"type":"string"},"header":{"type":"string"},"text":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}}}},"state":{"type":"string"},"deadline":{"type":"string"}}}}}},"PromptDraft":{"type":"object","required":["text"],"properties":{"text":{"type":"string"}}},"Turn":{"type":"object","required":["id","ordinal","prompt","phase","stopping","created_at"],"properties":{"id":{"type":"string"},"ordinal":{"type":"integer"},"prompt":{"type":"string"},"phase":{"type":"string"},"outcome":{"type":["string","null"]},"stopping":{"type":"boolean"},"created_at":{"type":"string"},"first_seq":{"type":"integer"}}},"InterruptResult":{"type":"object","required":["result"],"properties":{"result":{"type":"string"},"turn_id":{"type":["string","null"]}}},"Saves":{"type":"object","required":["state","label"],"properties":{"state":{"type":"string"},"label":{"type":"string"},"why":{"type":"string"},"workspace_kept":{"type":"boolean"},"last_secs":{"type":"integer"},"chains":{"type":"array","items":{"type":"object","required":["chain","n","kind","secs"],"properties":{"chain":{"type":"string"},"n":{"type":"integer"},"kind":{"type":"string"},"secs":{"type":"integer"}}}},"restore":{"type":"string"},"restore_why":{"type":"string"},"stale":{"type":"array","items":{"type":"object","required":["workspace","label","unsaved","since_secs"],"properties":{"workspace":{"type":"string"},"label":{"type":"string"},"unsaved":{"type":"integer"},"since_secs":{"type":"integer"},"can":{"type":"array","items":{"type":"string"}},"export":{"type":"string"},"branch":{"type":"string"},"commit":{"type":"string"},"export_why":{"type":"string"}}}},"workspaces":{"type":"array","items":{"type":"object","required":["node","workspace","inc","label","words"],"properties":{"node":{"type":"string"},"workspace":{"type":"string"},"inc":{"type":"integer"},"label":{"type":"string"},"words":{"type":"string"},"can":{"type":"array","items":{"type":"string"}},"discarded_by":{"type":"string"},"discarded_secs":{"type":"integer"},"removed_secs":{"type":"integer"}}}},"idle_at":{"type":"string"},"idle_words":{"type":"string"},"store":{"type":"object","properties":{"bytes":{"type":"integer"},"only":{"type":"integer"},"captures":{"type":"integer"},"packs":{"type":"integer"},"deleting":{"type":"integer"}}},"recover":{"type":"array","items":{"type":"object","required":["chain","n","lost"],"properties":{"chain":{"type":"string"},"n":{"type":"integer"},"lost":{"type":"integer"},"earlier":{"type":"array","items":{"type":"object","required":["chain","n","kind","secs"],"properties":{"chain":{"type":"string"},"n":{"type":"integer"},"kind":{"type":"string"},"secs":{"type":"integer"}}}},"can":{"type":"array","items":{"type":"string"}}}}},"chosen":{"type":"array","items":{"type":"string"}}}},"ExportDraft":{"type":"object","required":["workspace"],"properties":{"workspace":{"type":"string"}}},"ExportStarted":{"type":"object","required":["workspace","branch"],"properties":{"workspace":{"type":"string"},"branch":{"type":"string"}}},"DiscardDraft":{"type":"object","properties":{"workspace":{"type":"string"},"node":{"type":"string"},"confirm":{"type":"string"}}},"DiscardAnswer":{"type":"object","required":["result","node","workspace","label","lost"],"properties":{"result":{"type":"string"},"node":{"type":"string"},"workspace":{"type":"string"},"label":{"type":"string"},"lost":{"type":"string"},"code":{"type":"string"}}},"DeleteDraft":{"type":"object","properties":{"confirm":{"type":"string"}}},"DeleteAnswer":{"type":"object","required":["result","lost"],"properties":{"result":{"type":"string"},"lost":{"type":"string"},"code":{"type":"string"},"busy":{"type":"string"},"workspaces":{"type":"integer"},"captures":{"type":"integer"}}},"RecoverDraft":{"type":"object","required":["chain","choice"],"properties":{"chain":{"type":"string"},"choice":{"type":"string"},"n":{"type":"integer"},"confirm":{"type":"string"}}},"RecoverAnswer":{"type":"object","required":["result","chain","choice","from","lost"],"properties":{"result":{"type":"string"},"chain":{"type":"string"},"choice":{"type":"string"},"from":{"type":"integer"},"n":{"type":"integer"},"lost":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"files_count":{"type":"integer"},"code":{"type":"string"}}},"StoreBytes":{"type":"object","properties":{"bytes":{"type":"integer"},"only":{"type":"integer"},"captures":{"type":"integer"},"packs":{"type":"integer"},"deleting":{"type":"integer"}}},"CheckpointList":{"type":"object","required":["base","checkpoints"],"properties":{"base":{"type":"string"},"checkpoints":{"type":"array","items":{"type":"object","required":["n","state","made_by"],"properties":{"n":{"type":"integer"},"state":{"type":"string"},"why":{"type":"string"},"commit":{"type":"string"},"tree":{"type":"string"},"head":{"type":"string"},"branch":{"type":"string"},"made_by":{"type":"string"},"turn":{"type":"integer"},"turn_id":{"type":"string"},"foreign_count":{"type":"integer"},"foreign":{"type":"array","items":{"type":"string"}},"notes":{"type":"array","items":{"type":"string"}},"made_at":{"type":"string"}}}}}},"LandDraft":{"type":"object","properties":{"name":{"type":"string"}}},"Landing":{"type":"object","required":["id","branch","state","words","asked_at"],"properties":{"id":{"type":"string"},"branch":{"type":"string"},"state":{"type":"string"},"words":{"type":"string"},"why":{"type":"string"},"checkpoint":{"type":"integer"},"commit":{"type":"string"},"mend_commit":{"type":"boolean"},"repository":{"type":"string"},"asked_at":{"type":"string"},"done_at":{"type":"string"}}},"LandingList":{"type":"object","required":["landings"],"properties":{"landings":{"type":"array","items":{"type":"object","required":["id","branch","state","words","asked_at"],"properties":{"id":{"type":"string"},"branch":{"type":"string"},"state":{"type":"string"},"words":{"type":"string"},"why":{"type":"string"},"checkpoint":{"type":"integer"},"commit":{"type":"string"},"mend_commit":{"type":"boolean"},"repository":{"type":"string"},"asked_at":{"type":"string"},"done_at":{"type":"string"}}}}}},"AnswerDraft":{"type":"object","required":["request"],"properties":{"request":{"type":"string"},"decision":{"type":"string"},"answers":{"type":"array","items":{"type":"object","required":["question","answer"],"properties":{"question":{"type":"string"},"answer":{"type":"string"}}}}}},"AnswerResult":{"type":"object","required":["state"],"properties":{"state":{"type":"string"}}},"SignInDraft":{"type":"object","required":["login","password"],"properties":{"login":{"type":"string"},"password":{"type":"string"},"organization":{"type":"string"}}},"Me":{"type":"object","required":["person","name","organization","organization_name","role","operator","via"],"properties":{"person":{"type":"string"},"name":{"type":"string"},"login":{"type":"string"},"organization":{"type":"string"},"organization_name":{"type":"string"},"role":{"type":"string"},"operator":{"type":"boolean"},"via":{"type":"string"},"organizations":{"type":"array","items":{"type":"object","required":["id","name","role"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"role":{"type":"string"}}}},"origin":{"type":"string"}}},"Done":{"type":"object","required":["result"],"properties":{"result":{"type":"string"},"detail":{"type":"string"}}},"SwitchDraft":{"type":"object","required":["organization"],"properties":{"organization":{"type":"string"}}},"PasswordDraft":{"type":"object","required":["new"],"properties":{"old":{"type":"string"},"new":{"type":"string"}}},"ResetDraft":{"type":"object","required":["token","password"],"properties":{"token":{"type":"string"},"password":{"type":"string"}}},"TokenDraft":{"type":"object","required":["token"],"properties":{"token":{"type":"string"}}},"InvitationLook":{"type":"object","required":["organization","role","state"],"properties":{"organization":{"type":"string"},"role":{"type":"string"},"state":{"type":"string"}}},"AcceptDraft":{"type":"object","required":["token"],"properties":{"token":{"type":"string"},"name":{"type":"string"},"login":{"type":"string"},"password":{"type":"string"},"key_name":{"type":"string"}}},"Accepted":{"type":"object","required":["person","organization","role"],"properties":{"person":{"type":"string"},"organization":{"type":"string"},"role":{"type":"string"},"key":{"type":"string"}}},"Org":{"type":"object","required":["id","name","role","members"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"role":{"type":"string"},"members":{"type":"array","items":{"type":"object","required":["person","name","role","joined_at"],"properties":{"person":{"type":"string"},"name":{"type":"string"},"login":{"type":"string"},"role":{"type":"string"},"joined_at":{"type":"string"}}}}}},"InvitationDraft":{"type":"object","properties":{"role":{"type":"string"},"days":{"type":"integer"},"note":{"type":"string"}}},"Invitation":{"type":"object","required":["id","role","state","created_at","expires_at","by"],"properties":{"id":{"type":"string"},"role":{"type":"string"},"state":{"type":"string"},"note":{"type":"string"},"created_at":{"type":"string"},"expires_at":{"type":"string"},"by":{"type":"string"},"token":{"type":"string"},"link":{"type":"string"}}},"InvitationList":{"type":"object","required":["invitations"],"properties":{"invitations":{"type":"array","items":{"type":"object","required":["id","role","state","created_at","expires_at","by"],"properties":{"id":{"type":"string"},"role":{"type":"string"},"state":{"type":"string"},"note":{"type":"string"},"created_at":{"type":"string"},"expires_at":{"type":"string"},"by":{"type":"string"},"token":{"type":"string"},"link":{"type":"string"}}}}}},"RoleDraft":{"type":"object","required":["role"],"properties":{"role":{"type":"string"}}},"Link":{"type":"object","required":["token","link","expires_in_hours"],"properties":{"token":{"type":"string"},"link":{"type":"string"},"expires_in_hours":{"type":"integer"}}},"AuditPage":{"type":"object","required":["events"],"properties":{"events":{"type":"array","items":{"type":"object","required":["id","at","actor","actor_name","action","subject","detail"],"properties":{"id":{"type":"integer"},"at":{"type":"string"},"actor":{"type":"string"},"actor_name":{"type":"string"},"action":{"type":"string"},"subject":{"type":"string"},"detail":{"type":"string"}}}}}},"Departed":{"type":"object","required":["projects","sessions"],"properties":{"projects":{"type":"array","items":{"type":"object","required":["id","name","creator","creator_name"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"creator":{"type":"string"},"creator_name":{"type":"string"}}}},"sessions":{"type":"array","items":{"type":"object","required":["person","name","session","save"],"properties":{"person":{"type":"string"},"name":{"type":"string"},"session":{"type":"string"},"save":{"type":"string"},"why":{"type":"string"},"on":{"type":"array","items":{"type":"string"}}}}}}},"ShareDraft":{"type":"object","required":["shared"],"properties":{"shared":{"type":"boolean"}}},"KeyList":{"type":"object","required":["keys"],"properties":{"keys":{"type":"array","items":{"type":"object","required":["id","name","organization","created_at","state"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"organization":{"type":"string"},"created_at":{"type":"string"},"expires_at":{"type":"string"},"state":{"type":"string"},"key":{"type":"string"}}}}}},"KeyDraft":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"days":{"type":"integer"}}},"Key":{"type":"object","required":["id","name","organization","created_at","state"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"organization":{"type":"string"},"created_at":{"type":"string"},"expires_at":{"type":"string"},"state":{"type":"string"},"key":{"type":"string"}}},"OperatorOrgList":{"type":"object","required":["organizations"],"properties":{"organizations":{"type":"array","items":{"type":"object","required":["id","name","members","owners","open_sessions","max_open_sessions","created_at"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"members":{"type":"integer"},"owners":{"type":"integer"},"open_sessions":{"type":"integer"},"max_open_sessions":{"type":"integer"},"created_at":{"type":"string"}}}}}},"OrgDraft":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"days":{"type":"integer"}}},"OrgMade":{"type":"object","required":["id","name","token","link"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"token":{"type":"string"},"link":{"type":"string"}}},"LimitDraft":{"type":"object","required":["max_open_sessions"],"properties":{"max_open_sessions":{"type":"integer"}}},"OperatorPeople":{"type":"object","required":["people"],"properties":{"people":{"type":"array","items":{"type":"object","required":["id","name","organizations","operator","disabled"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"login":{"type":"string"},"organizations":{"type":"integer"},"operator":{"type":"boolean"},"disabled":{"type":"boolean"}}}}}},"ApprovalDraft":{"type":"object","required":["machine","key_sha256","poll"],"properties":{"machine":{"type":"string"},"key_sha256":{"type":"string"},"poll":{"type":"string"},"kind":{"type":"string"},"platform":{"type":"string"},"version":{"type":"string"}}},"ApprovalStarted":{"type":"object","required":["id","code","url","expires_in_secs"],"properties":{"id":{"type":"string"},"code":{"type":"string"},"url":{"type":"string"},"expires_in_secs":{"type":"integer"}}},"PollDraft":{"type":"object","required":["poll"],"properties":{"poll":{"type":"string"}}},"ApprovalState":{"type":"object","required":["state"],"properties":{"state":{"type":"string"}}},"LoginList":{"type":"object","required":["logins"],"properties":{"logins":{"type":"array","items":{"type":"object","required":["agent","kind","state","connected_at"],"properties":{"agent":{"type":"string"},"kind":{"type":"string"},"hint":{"type":"string"},"endpoint_host":{"type":"string"},"state":{"type":"string"},"why":{"type":"string"},"expires_at":{"type":"string"},"refreshed_at":{"type":"string"},"refresh_error":{"type":"string"},"connected_at":{"type":"string"}}}}}},"LoginDraft":{"type":"object","required":["agent","kind","secret"],"properties":{"agent":{"type":"string"},"kind":{"type":"string"},"secret":{"type":"string"},"endpoint":{"type":"string"}}},"LoginView":{"type":"object","required":["agent","kind","state","connected_at"],"properties":{"agent":{"type":"string"},"kind":{"type":"string"},"hint":{"type":"string"},"endpoint_host":{"type":"string"},"state":{"type":"string"},"why":{"type":"string"},"expires_at":{"type":"string"},"refreshed_at":{"type":"string"},"refresh_error":{"type":"string"},"connected_at":{"type":"string"}}},"MachineList":{"type":"object","required":["machines"],"properties":{"machines":{"type":"array","items":{"type":"object","required":["id","name","whose","state"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"whose":{"type":"string"},"owner":{"type":"string"},"state":{"type":"string"},"seen_secs":{"type":"integer"},"addr":{"type":"string"},"version":{"type":"string"},"platform":{"type":"string"},"slots":{"type":"integer"},"max_sessions":{"type":"integer"},"min_memory_mib":{"type":"integer"},"min_disk_mib":{"type":"integer"},"free_memory_mib":{"type":"integer"},"free_disk_mib":{"type":"integer"},"reported_secs":{"type":"integer"},"sessions":{"type":"integer"},"running":{"type":"integer"},"version_problem":{"type":"string"},"limited":{"type":"boolean"}}}},"server_version":{"type":"string"}}},"MachineChange":{"type":"object","required":["action"],"properties":{"action":{"type":"string"},"name":{"type":"string"},"sessions":{"type":"integer"},"memory_mib":{"type":"integer"},"disk_mib":{"type":"integer"},"confirm":{"type":"string"}}},"MachineChanged":{"type":"object","required":["machine","said"],"properties":{"machine":{"type":"object","required":["id","name","whose","state"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"whose":{"type":"string"},"owner":{"type":"string"},"state":{"type":"string"},"seen_secs":{"type":"integer"},"addr":{"type":"string"},"version":{"type":"string"},"platform":{"type":"string"},"slots":{"type":"integer"},"max_sessions":{"type":"integer"},"min_memory_mib":{"type":"integer"},"min_disk_mib":{"type":"integer"},"free_memory_mib":{"type":"integer"},"free_disk_mib":{"type":"integer"},"reported_secs":{"type":"integer"},"sessions":{"type":"integer"},"running":{"type":"integer"},"version_problem":{"type":"string"},"limited":{"type":"boolean"}}},"said":{"type":"string"},"lost":{"type":"array","items":{"type":"string"}},"code":{"type":"string"}}},"SessionMachines":{"type":"object","required":["machines","said"],"properties":{"machines":{"type":"array","items":{"type":"object","required":["id","name","connected"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"connected":{"type":"boolean"},"why_not":{"type":"string"},"here":{"type":"boolean"}}}},"said":{"type":"string"}}},"ErrorBody":{"type":"object","required":["error","message"],"properties":{"error":{"type":"string"},"message":{"type":"string"}}},"TurnQueued":{"type":"object","required":["turn_id","ordinal","prompt"],"properties":{"turn_id":{"type":"string"},"ordinal":{"type":"integer"},"prompt":{"type":"string"}}},"TurnOnly":{"type":"object","required":["turn_id"],"properties":{"turn_id":{"type":"string"}}},"TurnText":{"type":"object","required":["turn_id","text"],"properties":{"turn_id":{"type":"string"},"text":{"type":"string"}}},"TurnSettled":{"type":"object","required":["turn_id","outcome"],"properties":{"turn_id":{"type":"string"},"outcome":{"type":"string"},"reason":{"type":"string"}}},"TurnItem":{"type":"object","required":["turn_id","item"],"properties":{"turn_id":{"type":"string"},"item":{"type":"object","required":["id","kind","status"],"properties":{"id":{"type":"string"},"kind":{"type":"string"},"status":{"type":"string"},"agent_type":{"type":"string"},"title":{"type":"string"},"text":{"type":"string"},"failed":{"type":"boolean"},"cut":{"type":"boolean"},"detail":{"type":"string"}}}}},"TurnUsage":{"type":"object","required":["turn_id","usage"],"properties":{"turn_id":{"type":"string"},"usage":{"type":"object","properties":{"input":{"type":"integer"},"output":{"type":"integer"},"cached":{"type":"integer"},"reasoning":{"type":"integer"}}}}},"TurnRequest":{"type":"object","required":["turn_id","request"],"properties":{"turn_id":{"type":"string"},"request":{"type":"object","required":["id","ask","kind","title"],"properties":{"id":{"type":"string"},"ask":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},"reason":{"type":"string"},"questions":{"type":"array","items":{"type":"object","required":["id","text"],"properties":{"id":{"type":"string"},"header":{"type":"string"},"text":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}}}},"deadline":{"type":"string"}}}}},"TurnAnswer":{"type":"object","required":["turn_id","request_id"],"properties":{"turn_id":{"type":"string"},"request_id":{"type":"string"},"decision":{"type":"string"},"answers":{"type":"array","items":{"type":"object","required":["question","answer"],"properties":{"question":{"type":"string"},"answer":{"type":"string"}}}},"by":{"type":"string"},"reason":{"type":"string"}}},"TurnAnswered":{"type":"object","required":["turn_id","delivered"],"properties":{"turn_id":{"type":"string"},"request_id":{"type":"string"},"delivered":{"type":"boolean"},"reason":{"type":"string"}}},"RequestClosed":{"type":"object","required":["turn_id"],"properties":{"turn_id":{"type":"string"},"request_id":{"type":"string"},"reason":{"type":"string"}}},"SessionWaiting":{"type":"object","required":["reason"],"properties":{"turn_id":{"type":"string"},"reason":{"type":"string"}}},"SessionStopped":{"type":"object","required":["why"],"properties":{"why":{"type":"string"}}},"SessionIdleStop":{"type":"object","required":["ask"],"properties":{"ask":{"type":"integer"},"words":{"type":"string"}}},"SessionDeleted":{"type":"object","required":["by"],"properties":{"by":{"type":"string"},"lost":{"type":"string"}}},"LoginRefused":{"type":"object","required":["reason"],"properties":{"turn_id":{"type":"string"},"agent":{"type":"string"},"reason":{"type":"string"}}},"RestoreChosen":{"type":"object","required":["chain","choice"],"properties":{"chain":{"type":"string"},"choice":{"type":"string"},"from":{"type":"integer"},"n":{"type":"integer"},"by":{"type":"string"},"lost":{"type":"string"}}},"WorkspaceRemoved":{"type":"object","required":["node","workspace"],"properties":{"node":{"type":"string"},"workspace":{"type":"string"},"inc":{"type":"integer"},"label":{"type":"string"},"forgotten":{"type":"boolean"}}},"WorkspaceDiscarded":{"type":"object","required":["node","workspace"],"properties":{"node":{"type":"string"},"workspace":{"type":"string"},"by":{"type":"string"},"lost":{"type":"string"}}},"SaveSettled":{"type":"object","required":["ask","state"],"properties":{"ask":{"type":"integer"},"state":{"type":"string"},"reason":{"type":"string"}}},"CheckpointMade":{"type":"object","required":["n","commit"],"properties":{"n":{"type":"integer"},"commit":{"type":"string"}}},"LandingStarted":{"type":"object","required":["landing","branch"],"properties":{"landing":{"type":"string"},"branch":{"type":"string"}}},"LandingEnded":{"type":"object","required":["landing","branch","state"],"properties":{"landing":{"type":"string"},"branch":{"type":"string"},"state":{"type":"string"},"commit":{"type":"string"},"reason":{"type":"string"}}},"WorkspacePlaced":{"type":"object","required":["node","workspace"],"properties":{"node":{"type":"string"},"workspace":{"type":"string"},"inc":{"type":"integer"}}}};
+
+/** Every operation of the API, by its id: method, path, parameters, body and answers by status. */
+export const OPERATIONS = {
+ "Health": {
+  "id": "Health",
+  "method": "GET",
+  "path": "/health",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Health"
+   }
+  }
+ },
+ "ListProjects": {
+  "id": "ListProjects",
+  "method": "GET",
+  "path": "/projects",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "ProjectList"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "CreateProject": {
+  "id": "CreateProject",
+  "method": "POST",
+  "path": "/projects",
+  "body": "ProjectDraft",
+  "params": [],
+  "answers": {
+   "201": {
+    "kind": "json",
+    "schema": "Project"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "ListSessions": {
+  "id": "ListSessions",
+  "method": "GET",
+  "path": "/sessions",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "SessionList"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "CreateSession": {
+  "id": "CreateSession",
+  "method": "POST",
+  "path": "/sessions",
+  "body": "SessionDraft",
+  "params": [
+   {
+    "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   }
+  ],
+  "answers": {
+   "201": {
+    "kind": "json",
+    "schema": "Session"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "operation_reused"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "GetSession": {
+  "id": "GetSession",
+  "method": "GET",
+  "path": "/sessions/{id}",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "SessionDetail"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "SendPrompt": {
+  "id": "SendPrompt",
+  "method": "POST",
+  "path": "/sessions/{id}/prompts",
+  "body": "PromptDraft",
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   },
+   {
+    "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   }
+  ],
+  "answers": {
+   "202": {
+    "kind": "json",
+    "schema": "Turn"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "operation_reused"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "Interrupt": {
+  "id": "Interrupt",
+  "method": "POST",
+  "path": "/sessions/{id}/interrupt",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   },
+   {
+    "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "InterruptResult"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "operation_reused"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "Events": {
+  "id": "Events",
+  "method": "GET",
+  "path": "/sessions/{id}/events",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   },
+   {
+    "name": "Last-Event-ID",
+    "in": "header",
+    "required": false
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "text/event-stream"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "Diff": {
+  "id": "Diff",
+  "method": "GET",
+  "path": "/sessions/{id}/diff",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   },
+   {
+    "name": "turn",
+    "in": "query",
+    "required": false
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "text/x-diff"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found",
+     "no_checkpoint"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "running",
+     "refused",
+     "no_base"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable",
+     "making",
+     "busy",
+     "too_slow",
+     "no_store"
+    ]
+   }
+  }
+ },
+ "StopSession": {
+  "id": "StopSession",
+  "method": "POST",
+  "path": "/sessions/{id}/stop",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   },
+   {
+    "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   }
+  ],
+  "answers": {
+   "202": {
+    "kind": "json",
+    "schema": "Saves"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "operation_reused"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "Saves": {
+  "id": "Saves",
+  "method": "GET",
+  "path": "/sessions/{id}/saves",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Saves"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "Export": {
+  "id": "Export",
+  "method": "POST",
+  "path": "/sessions/{id}/export",
+  "body": "ExportDraft",
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "202": {
+    "kind": "json",
+    "schema": "ExportStarted"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "Discard": {
+  "id": "Discard",
+  "method": "POST",
+  "path": "/sessions/{id}/discard",
+  "body": "DiscardDraft",
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "DiscardAnswer"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "ambiguous",
+     "changed",
+     "busy"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "DeleteSession": {
+  "id": "DeleteSession",
+  "method": "POST",
+  "path": "/sessions/{id}/delete",
+  "body": "DeleteDraft",
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "DeleteAnswer"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "changed",
+     "busy"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "Recover": {
+  "id": "Recover",
+  "method": "POST",
+  "path": "/sessions/{id}/recover",
+  "body": "RecoverDraft",
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "RecoverAnswer"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "conflict"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal",
+     "unavailable"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable",
+     "no_store"
+    ]
+   }
+  }
+ },
+ "ProjectStore": {
+  "id": "ProjectStore",
+  "method": "GET",
+  "path": "/projects/{id}/store",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "StoreBytes"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "Checkpoints": {
+  "id": "Checkpoints",
+  "method": "GET",
+  "path": "/sessions/{id}/checkpoints",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "CheckpointList"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable",
+     "no_store"
+    ]
+   }
+  }
+ },
+ "Land": {
+  "id": "Land",
+  "method": "POST",
+  "path": "/sessions/{id}/land",
+  "body": "LandDraft",
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   },
+   {
+    "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   }
+  ],
+  "answers": {
+   "202": {
+    "kind": "json",
+    "schema": "Landing"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "no_repository",
+     "no_change",
+     "branch",
+     "running",
+     "busy",
+     "operation_reused"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable",
+     "no_store"
+    ]
+   }
+  }
+ },
+ "Landings": {
+  "id": "Landings",
+  "method": "GET",
+  "path": "/sessions/{id}/landings",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "LandingList"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable",
+     "no_store"
+    ]
+   }
+  }
+ },
+ "SignIn": {
+  "id": "SignIn",
+  "method": "POST",
+  "path": "/auth/sign-in",
+  "body": "SignInDraft",
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Me"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "wrong"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden",
+     "no_organization"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "429": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "slowed"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "busy",
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "SignOut": {
+  "id": "SignOut",
+  "method": "POST",
+  "path": "/auth/sign-out",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "Me": {
+  "id": "Me",
+  "method": "GET",
+  "path": "/auth/me",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Me"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "SwitchOrg": {
+  "id": "SwitchOrg",
+  "method": "POST",
+  "path": "/auth/switch",
+  "body": "SwitchDraft",
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "ChangePassword": {
+  "id": "ChangePassword",
+  "method": "POST",
+  "path": "/auth/password",
+  "body": "PasswordDraft",
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden",
+     "wrong_password"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable",
+     "busy"
+    ]
+   }
+  }
+ },
+ "UseReset": {
+  "id": "UseReset",
+  "method": "POST",
+  "path": "/auth/reset",
+  "body": "ResetDraft",
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "429": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "slowed"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "busy",
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "LookInvitation": {
+  "id": "LookInvitation",
+  "method": "POST",
+  "path": "/invitations/look",
+  "body": "TokenDraft",
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "InvitationLook"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "429": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "slowed"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "busy",
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "AcceptInvitation": {
+  "id": "AcceptInvitation",
+  "method": "POST",
+  "path": "/invitations/accept",
+  "body": "AcceptDraft",
+  "params": [],
+  "answers": {
+   "201": {
+    "kind": "json",
+    "schema": "Accepted"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "login_taken"
+    ]
+   },
+   "410": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "spent"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "429": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "slowed"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "busy",
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "GetOrg": {
+  "id": "GetOrg",
+  "method": "GET",
+  "path": "/org",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Org"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "CreateInvitation": {
+  "id": "CreateInvitation",
+  "method": "POST",
+  "path": "/org/invitations",
+  "body": "InvitationDraft",
+  "params": [],
+  "answers": {
+   "201": {
+    "kind": "json",
+    "schema": "Invitation"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "ListInvitations": {
+  "id": "ListInvitations",
+  "method": "GET",
+  "path": "/org/invitations",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "InvitationList"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "RevokeInvitation": {
+  "id": "RevokeInvitation",
+  "method": "POST",
+  "path": "/org/invitations/{id}/revoke",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "ChangeRole": {
+  "id": "ChangeRole",
+  "method": "POST",
+  "path": "/org/members/{id}/role",
+  "body": "RoleDraft",
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "last_owner"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "RemoveMember": {
+  "id": "RemoveMember",
+  "method": "POST",
+  "path": "/org/members/{id}/remove",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "last_owner",
+     "only_organization"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "Leave": {
+  "id": "Leave",
+  "method": "POST",
+  "path": "/org/leave",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "last_owner",
+     "only_organization"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "ResetLink": {
+  "id": "ResetLink",
+  "method": "POST",
+  "path": "/org/members/{id}/reset",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "201": {
+    "kind": "json",
+    "schema": "Link"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "Audit": {
+  "id": "Audit",
+  "method": "GET",
+  "path": "/org/audit",
+  "body": null,
+  "params": [
+   {
+    "name": "after",
+    "in": "query",
+    "required": false
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "AuditPage"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "Departed": {
+  "id": "Departed",
+  "method": "GET",
+  "path": "/org/departed",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Departed"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "ShareProject": {
+  "id": "ShareProject",
+  "method": "POST",
+  "path": "/projects/{id}/share",
+  "body": "ShareDraft",
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "others_sessions"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "TakeOver": {
+  "id": "TakeOver",
+  "method": "POST",
+  "path": "/projects/{id}/take-over",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "ListKeys": {
+  "id": "ListKeys",
+  "method": "GET",
+  "path": "/keys",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "KeyList"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "CreateKey": {
+  "id": "CreateKey",
+  "method": "POST",
+  "path": "/keys",
+  "body": "KeyDraft",
+  "params": [],
+  "answers": {
+   "201": {
+    "kind": "json",
+    "schema": "Key"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "RevokeKey": {
+  "id": "RevokeKey",
+  "method": "POST",
+  "path": "/keys/{id}/revoke",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "StartApproval": {
+  "id": "StartApproval",
+  "method": "POST",
+  "path": "/auth/approvals",
+  "body": "ApprovalDraft",
+  "params": [],
+  "answers": {
+   "201": {
+    "kind": "json",
+    "schema": "ApprovalStarted"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "429": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_many"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "busy",
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "PollApproval": {
+  "id": "PollApproval",
+  "method": "POST",
+  "path": "/auth/approvals/{id}/poll",
+  "body": "PollDraft",
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "ApprovalState"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "429": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_many"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "ApprovePage": {
+  "id": "ApprovePage",
+  "method": "GET",
+  "path": "/approve",
+  "body": null,
+  "params": [
+   {
+    "name": "code",
+    "in": "query",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "text/html"
+   },
+   "403": {
+    "kind": "text/html"
+   },
+   "404": {
+    "kind": "text/html"
+   },
+   "429": {
+    "kind": "text/html"
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "ApproveForm": {
+  "id": "ApproveForm",
+  "method": "POST",
+  "path": "/approve",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "text/html"
+   },
+   "303": {
+    "kind": "empty"
+   },
+   "400": {
+    "kind": "text/html"
+   },
+   "401": {
+    "kind": "text/html"
+   },
+   "403": {
+    "kind": "text/html"
+   },
+   "404": {
+    "kind": "text/html"
+   },
+   "429": {
+    "kind": "text/html"
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "OperatorOrgs": {
+  "id": "OperatorOrgs",
+  "method": "GET",
+  "path": "/operator/organizations",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "OperatorOrgList"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "OperatorCreateOrg": {
+  "id": "OperatorCreateOrg",
+  "method": "POST",
+  "path": "/operator/organizations",
+  "body": "OrgDraft",
+  "params": [],
+  "answers": {
+   "201": {
+    "kind": "json",
+    "schema": "OrgMade"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "OperatorLimit": {
+  "id": "OperatorLimit",
+  "method": "POST",
+  "path": "/operator/organizations/{id}/limit",
+  "body": "LimitDraft",
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "OperatorInviteOwner": {
+  "id": "OperatorInviteOwner",
+  "method": "POST",
+  "path": "/operator/organizations/{id}/invite",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "201": {
+    "kind": "json",
+    "schema": "Link"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "OperatorPeople": {
+  "id": "OperatorPeople",
+  "method": "GET",
+  "path": "/operator/people",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "OperatorPeople"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "OperatorReset": {
+  "id": "OperatorReset",
+  "method": "POST",
+  "path": "/operator/people/{id}/reset",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "201": {
+    "kind": "json",
+    "schema": "Link"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "OperatorDisable": {
+  "id": "OperatorDisable",
+  "method": "POST",
+  "path": "/operator/people/{id}/disable",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "operator"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "AnswerRequest": {
+  "id": "AnswerRequest",
+  "method": "POST",
+  "path": "/sessions/{id}/answer",
+  "body": "AnswerDraft",
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   },
+   {
+    "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "AnswerResult"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_waiting",
+     "operation_reused"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "ListLogins": {
+  "id": "ListLogins",
+  "method": "GET",
+  "path": "/logins",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "LoginList"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "ConnectLogin": {
+  "id": "ConnectLogin",
+  "method": "POST",
+  "path": "/logins",
+  "body": "LoginDraft",
+  "params": [],
+  "answers": {
+   "201": {
+    "kind": "json",
+    "schema": "LoginView"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid",
+     "cannot_refresh"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable",
+     "no_logins"
+    ]
+   }
+  }
+ },
+ "RemoveLogin": {
+  "id": "RemoveLogin",
+  "method": "POST",
+  "path": "/logins/{id}/remove",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "LoginList"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "ListMachines": {
+  "id": "ListMachines",
+  "method": "GET",
+  "path": "/machines",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "MachineList"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "ChangeMachine": {
+  "id": "ChangeMachine",
+  "method": "POST",
+  "path": "/machines/{id}",
+  "body": "MachineChange",
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "MachineChanged"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "removing"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "EvictMachine": {
+  "id": "EvictMachine",
+  "method": "POST",
+  "path": "/machines/{id}/remove",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "MachineChanged"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "SessionMachines": {
+  "id": "SessionMachines",
+  "method": "GET",
+  "path": "/sessions/{id}/machines",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "SessionMachines"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ }
+} as const;
+
+export type OperationId = keyof typeof OPERATIONS;
+
+/** Each operation's JSON request body, for those that take one. */
+export interface Bodies {
+  readonly CreateProject: ProjectDraft;
+  readonly CreateSession: SessionDraft;
+  readonly SendPrompt: PromptDraft;
+  readonly Export: ExportDraft;
+  readonly Discard: DiscardDraft;
+  readonly DeleteSession: DeleteDraft;
+  readonly Recover: RecoverDraft;
+  readonly Land: LandDraft;
+  readonly SignIn: SignInDraft;
+  readonly SwitchOrg: SwitchDraft;
+  readonly ChangePassword: PasswordDraft;
+  readonly UseReset: ResetDraft;
+  readonly LookInvitation: TokenDraft;
+  readonly AcceptInvitation: AcceptDraft;
+  readonly CreateInvitation: InvitationDraft;
+  readonly ChangeRole: RoleDraft;
+  readonly ShareProject: ShareDraft;
+  readonly CreateKey: KeyDraft;
+  readonly StartApproval: ApprovalDraft;
+  readonly PollApproval: PollDraft;
+  readonly OperatorCreateOrg: OrgDraft;
+  readonly OperatorLimit: LimitDraft;
+  readonly AnswerRequest: AnswerDraft;
+  readonly ConnectLogin: LoginDraft;
+  readonly ChangeMachine: MachineChange;
+}
+
+/** Each operation's JSON answer on success, for those that answer JSON. */
+export interface Answers {
+  readonly Health: Health;
+  readonly ListProjects: ProjectList;
+  readonly CreateProject: Project;
+  readonly ListSessions: SessionList;
+  readonly CreateSession: Session;
+  readonly GetSession: SessionDetail;
+  readonly SendPrompt: Turn;
+  readonly Interrupt: InterruptResult;
+  readonly StopSession: Saves;
+  readonly Saves: Saves;
+  readonly Export: ExportStarted;
+  readonly Discard: DiscardAnswer;
+  readonly DeleteSession: DeleteAnswer;
+  readonly Recover: RecoverAnswer;
+  readonly ProjectStore: StoreBytes;
+  readonly Checkpoints: CheckpointList;
+  readonly Land: Landing;
+  readonly Landings: LandingList;
+  readonly SignIn: Me;
+  readonly SignOut: Done;
+  readonly Me: Me;
+  readonly SwitchOrg: Done;
+  readonly ChangePassword: Done;
+  readonly UseReset: Done;
+  readonly LookInvitation: InvitationLook;
+  readonly AcceptInvitation: Accepted;
+  readonly GetOrg: Org;
+  readonly CreateInvitation: Invitation;
+  readonly ListInvitations: InvitationList;
+  readonly RevokeInvitation: Done;
+  readonly ChangeRole: Done;
+  readonly RemoveMember: Done;
+  readonly Leave: Done;
+  readonly ResetLink: Link;
+  readonly Audit: AuditPage;
+  readonly Departed: Departed;
+  readonly ShareProject: Done;
+  readonly TakeOver: Done;
+  readonly ListKeys: KeyList;
+  readonly CreateKey: Key;
+  readonly RevokeKey: Done;
+  readonly StartApproval: ApprovalStarted;
+  readonly PollApproval: ApprovalState;
+  readonly OperatorOrgs: OperatorOrgList;
+  readonly OperatorCreateOrg: OrgMade;
+  readonly OperatorLimit: Done;
+  readonly OperatorInviteOwner: Link;
+  readonly OperatorPeople: OperatorPeople;
+  readonly OperatorReset: Link;
+  readonly OperatorDisable: Done;
+  readonly AnswerRequest: AnswerResult;
+  readonly ListLogins: LoginList;
+  readonly ConnectLogin: LoginView;
+  readonly RemoveLogin: LoginList;
+  readonly ListMachines: MachineList;
+  readonly ChangeMachine: MachineChanged;
+  readonly EvictMachine: MachineChanged;
+  readonly SessionMachines: SessionMachines;
+}
+
+/** Each event kind this version knows, and the schema of its data (`api.read_event`). */
+export const EVENTS = {
+ "turn.queued": "TurnQueued",
+ "turn.running": "TurnOnly",
+ "turn.text": "TurnText",
+ "turn.stopping": "TurnOnly",
+ "turn.settled": "TurnSettled",
+ "turn.item": "TurnItem",
+ "turn.usage": "TurnUsage",
+ "turn.request": "TurnRequest",
+ "turn.answer": "TurnAnswer",
+ "turn.answered": "TurnAnswered",
+ "turn.request_closed": "RequestClosed",
+ "session.waiting": "SessionWaiting",
+ "session.drained": "SessionStopped",
+ "session.idle_stop": "SessionIdleStop",
+ "session.stopped_no_access": "SessionStopped",
+ "session.deleted": "SessionDeleted",
+ "login.refused": "LoginRefused",
+ "restore.chosen": "RestoreChosen",
+ "workspace.removed": "WorkspaceRemoved",
+ "workspace.discarded": "WorkspaceDiscarded",
+ "save.settled": "SaveSettled",
+ "checkpoint.made": "CheckpointMade",
+ "landing.started": "LandingStarted",
+ "landing.ended": "LandingEnded",
+ "workspace.placed": "WorkspacePlaced"
+} as const;
+
+export type EventKind = keyof typeof EVENTS;
+
+/** Each known kind's data. */
+export interface EventData {
+  readonly "turn.queued": TurnQueued;
+  readonly "turn.running": TurnOnly;
+  readonly "turn.text": TurnText;
+  readonly "turn.stopping": TurnOnly;
+  readonly "turn.settled": TurnSettled;
+  readonly "turn.item": TurnItem;
+  readonly "turn.usage": TurnUsage;
+  readonly "turn.request": TurnRequest;
+  readonly "turn.answer": TurnAnswer;
+  readonly "turn.answered": TurnAnswered;
+  readonly "turn.request_closed": RequestClosed;
+  readonly "session.waiting": SessionWaiting;
+  readonly "session.drained": SessionStopped;
+  readonly "session.idle_stop": SessionIdleStop;
+  readonly "session.stopped_no_access": SessionStopped;
+  readonly "session.deleted": SessionDeleted;
+  readonly "login.refused": LoginRefused;
+  readonly "restore.chosen": RestoreChosen;
+  readonly "workspace.removed": WorkspaceRemoved;
+  readonly "workspace.discarded": WorkspaceDiscarded;
+  readonly "save.settled": SaveSettled;
+  readonly "checkpoint.made": CheckpointMade;
+  readonly "landing.started": LandingStarted;
+  readonly "landing.ended": LandingEnded;
+  readonly "workspace.placed": WorkspacePlaced;
+}
