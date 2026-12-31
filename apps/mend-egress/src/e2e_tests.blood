@@ -440,7 +440,7 @@ priv fn ports_policy(r: Rig, mode: str) -> str needs { std.sys.Fs } {
 
 @tag("egress")
 test "transparent TCP to a port the policy names is read for TLS: its secret goes in, a server that speaks first is heard, and what is not TLS passes whole" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("TLS on the policy's ports") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -516,7 +516,7 @@ test "transparent TCP to a port the policy names is read for TLS: its secret goe
 
 @tag("egress")
 test "under restricted access a port the policy names opens nothing new" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("restricted TLS on the policy's ports") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
