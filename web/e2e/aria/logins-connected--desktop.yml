@@ -38,7 +38,7 @@
     - heading "Git logins" [level=2]
     - paragraph: A token for each forge you clone from. Mend asks the forge whose each token is before it keeps it, then lends it to your sessions' proxies, so a private repository clones and no workspace holds the token. In a project someone else made, Mend asks you first.
     - paragraph: GitHub
-    - text: "octo-cat on github.com, a token ending 1a2b, connected just now. It lapses on 30 Jun 2027. Its scopes: repo, read:org."
+    - text: "octo-cat on github.com, a token ending 1a2b, connected just now. It lapses on DAY. Its scopes: repo, read:org."
     - button "Remove GitHub…": Remove…
     - button "Replace GitHub…": Replace…
     - paragraph: GitLab at git.example.com
