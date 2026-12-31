@@ -1,7 +1,7 @@
 namespace store
 
 /// Pull requests on GitHub from a session's landings (docs/blood-git-logins.md, PR 5). Migrations
-/// 15 and 16 are the trace's (#2320) and an export to a URL's (#2323).
+/// 15, 16 and 17 are the trace's (#2320), the record's (#2321) and an export to a URL's (#2323).
 pub const M0018_PULL_REQUESTS: str = r#"
 CREATE TABLE pull_requests (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -25,6 +25,9 @@ CREATE TABLE pull_requests (
     -- when someone looks, at most once a minute.
     read_at timestamptz,
     looked_at timestamptz,
+    -- Nothing is asked of GitHub for it before this: a rate limit's own time, or a while after
+    -- GitHub could not be reached.
+    not_before timestamptz,
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 -- One asked or open pull request for a session's branch into a base: a closed or merged one is

@@ -11,7 +11,8 @@ priv fn gh_pulls(f: LendForge) -> str needs { std.sys.Fs } { std.sys.Fs.read_tex
 /// Sets pull request `number` on the stand-in GitHub to `state`, merged or not, as a person
 /// there would.
 priv fn gh_set(f: LendForge, number: u64, state: str, merged: bool) -> bool needs { std.sys.Process } {
-    let at = if merged { "\"2026-12-31T12:00:00Z\"" } else { "None" }
+    // Single quotes only: the script goes inside the shell's double quotes.
+    let at = if merged { "'2026-12-31T12:00:00Z'" } else { "None" }
     let py = "import json,sys; p=sys.argv[1]; d=json.load(open(p)); [x.update(state='$state', merged_at=$at) for x in d if x['number']==$number]; json.dump(d, open(p,'w'))"
     let got = try sh_run("python3 -I -c \"$py\" '${f.dir}/pulls.json'")
     got is .Ok(o) && o.status == (std.sys.Exit.Code { code: 0 })
@@ -97,7 +98,8 @@ test "a pull request on GitHub from a landing: made once with the commit's words
         check(mut failures, wait_said(server_log, "listening on http://127.0.0.1:$port", 1, 60_000), "the server started")
         let b64 = lend_basic().replace("Basic ", "")
         let ran: Option<()> = try {
-            let base = "https://forge.test:${f.https}/smart"
+            // Where GitHub keeps a repository: by owner and name alone.
+            let base = "https://forge.test:${f.https}"
             connect_test_login(port, r.key, "codex")?
             let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
             check(mut failures, g.status == 201, "Ada connects her Git login: ${g.status} ${g.body}")

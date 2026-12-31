@@ -35,7 +35,7 @@ test "the requests name the repository, the branch and the base, encoded, and ca
 
 test "the repository's answer gives its default branch and the ways it may be merged" {
     let body = r#"{"id":1296269,"name":"app","full_name":"octo-org/app","private":true,"default_branch":"trunk","allow_rebase_merge":false,"allow_squash_merge":true,"allow_merge_commit":false}"#
-    assert read_repo(200, [], std.bytes.of_str(body)) == .Ok(RepoFacts2 { default_branch: "trunk", merge_commit: false, squash: true, rebase: false })
+    assert read_repo(200, [], std.bytes.of_str(body)) == .Ok(GhRepoFacts { default_branch: "trunk", merge_commit: false, squash: true, rebase: false })
     assert read_repo(200, [], std.bytes.of_str("{}")) is .Err(_)
     assert read_repo(200, [], std.bytes.of_str("not json")) is .Err(_)
     assert read_repo(404, [], std.bytes.of_str(r#"{"message":"Not Found"}"#)) == .Err(Said { words: "GitHub says there is no such repository, or your Git login cannot see it", again: false, detail: "404" })
@@ -80,6 +80,26 @@ test "a refusal says why in words of its own, never the answer's body" {
     assert gh_refusal(403, [], body).words.contains("may not make pull requests")
     assert gh_refusal(502, [], body).again
     for status in [401u16, 403, 404, 422, 500] { assert !gh_refusal(status, [], body).words.contains("ghp_x") }
+    // A repository that moved has the push's words, and is not tried again.
+    let moved = gh_refusal(301, [("Location", "https://api.github.com/repositories/1")], body)
+    assert moved.words.contains("has moved") && !moved.again
+}
+
+test "a rate limit is waited out as GitHub asks, within the floor and the ceiling" {
+    let now: i64 = 1_800_000_000
+    let body = std.bytes.of_str("{}")
+    // Retry-After first, then x-ratelimit-reset, then a minute.
+    assert wait_secs(gh_refusal(429, [("Retry-After", "120")], body), now) == 120
+    assert wait_secs(gh_refusal(403, [("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "${now + 600}")], body), now) == 601
+    assert wait_secs(gh_refusal(403, [], std.bytes.of_str(r#"{"message":"You have exceeded a secondary rate limit."}"#)), now) == LIMITED_SECS
+    // Never less than the floor, never more than the ceiling, whatever GitHub says.
+    assert wait_secs(gh_refusal(429, [("Retry-After", "0")], body), now) == WAIT_FLOOR_SECS
+    assert wait_secs(gh_refusal(403, [("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "${now - 50}")], body), now) == WAIT_FLOOR_SECS
+    assert wait_secs(gh_refusal(403, [("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "${now + 86_400}")], body), now) == WAIT_CEILING_SECS
+    assert wait_secs(gh_refusal(429, [("Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT")], body), now) == LIMITED_SECS
+    // GitHub out of reach is no rate limit: the floor.
+    assert !gh_refusal(502, [], body).limited
+    assert wait_secs(gh_refusal(502, [], body), now) == WAIT_FLOOR_SECS
 }
 
 test "a pull request's title and body come from the landing commit's message alone" {

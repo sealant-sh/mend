@@ -92,9 +92,9 @@ pub struct Pull {
     pub head_sha: str
 }
 
-/// What a repository allows.
+/// What a GitHub repository says of itself: its default branch and the merge methods it allows.
 @derive(Eq, Show)
-pub struct RepoFacts2 {
+pub struct GhRepoFacts {
     pub default_branch: str
     pub merge_commit: bool
     pub squash: bool
@@ -102,13 +102,45 @@ pub struct RepoFacts2 {
 }
 
 /// Why the forge did not do what was asked, in a person's words, and whether trying again later
-/// may do it (`again`): a rate limit, the forge out of reach, an answer that is not one.
+/// may do it (`again`): a rate limit, the forge out of reach, an answer that is not one. When
+/// `again`, `words` say only what happened: the caller says when it is tried again.
 @derive(Eq, Show)
 pub struct Said {
     pub words: str
     pub again: bool
     /// What it was, for the server's log alone.
     pub detail: str = ""
+    /// A rate limit: GitHub asks that nothing more is asked with the login until it passes.
+    pub limited: bool = false
+    /// The seconds `Retry-After` asks to wait, or -1 when it says none.
+    pub retry_after: i64 = -1
+    /// When `x-ratelimit-reset` says the limit ends, in seconds since 1970, or 0 when it says none.
+    pub reset_at: i64 = 0
+}
+
+/// The least a pull request waits before it is asked again, and the most: a rate limit's own
+/// time is kept within these.
+pub const WAIT_FLOOR_SECS: i64 = 30
+pub const WAIT_CEILING_SECS: i64 = 3_600
+/// How long a rate limit that names no time is waited out: GitHub's documentation asks for at
+/// least a minute.
+pub const LIMITED_SECS: i64 = 60
+
+/// How long to wait before asking again after `s`, at `now_secs` (seconds since 1970): a rate
+/// limit's `Retry-After`, else until its `x-ratelimit-reset`, else a minute; anything else the
+/// floor. Always within the floor and the ceiling.
+pub fn wait_secs(s: Said, now_secs: i64) -> i64 {
+    let want = if !s.limited { WAIT_FLOOR_SECS }
+        else if s.retry_after >= 0 { s.retry_after }
+        else if s.reset_at > 0 { s.reset_at - now_secs + 1 }
+        else { LIMITED_SECS }
+    std.num.max(WAIT_FLOOR_SECS, std.num.min(WAIT_CEILING_SECS, want))
+}
+
+priv fn secs_of(v: str) -> i64 {
+    if v.is_empty() || v.len() > 18 { return -1 }
+    for c in std.bytes.of_str(v).view_of() { if c < 48 || c > 57 { return -1 } }
+    (std.num.parse_u64(v) ?? return -1).to_i64()
 }
 
 @derive(std.Json)
@@ -154,12 +186,18 @@ priv fn hdr(headers: Vec<(str, str)>, name: str) -> str {
 pub fn gh_refusal(status: u16, headers: Vec<(str, str)>, body: [u8]) -> Said {
     let text = egress.ascii_lower(std.text.from_utf8_lossy(body[0..std.num.min(body.len(), 4_096)]))
     if status == 401 { return Said { words: "GitHub refused your Git login: connect it again (mend connect github)", again: false, detail: "401" } }
+    if status == 301 || status == 302 || status == 307 || status == 308 {
+        return Said { words: "GitHub says the repository has moved; Mend follows no redirect with your login. Change the project's repository to where it is now", again: false, detail: "moved ($status)" }
+    }
     let limited = hdr(headers, "x-ratelimit-remaining") == "0" || !hdr(headers, "retry-after").is_empty() || text.contains("rate limit")
-    if (status == 403 || status == 429) && limited { return Said { words: "GitHub is limiting your requests: the server tries again in a while", again: true, detail: "rate limited ($status)" } }
+    if (status == 403 || status == 429) && limited {
+        let reset = secs_of(hdr(headers, "x-ratelimit-reset"))
+        return Said { words: "GitHub is limiting your requests", again: true, detail: "rate limited ($status)", limited: true, retry_after: secs_of(hdr(headers, "retry-after")), reset_at: if reset > 0 { reset } else { 0 } }
+    }
     if status == 403 && !hdr(headers, "x-github-sso").is_empty() { return Said { words: "the repository's organization asks for single sign-on: authorize your token for it on GitHub, then ask again", again: false, detail: "403 sso" } }
     if status == 403 { return Said { words: "your Git login may not make pull requests in this repository: connect a token with pull request access", again: false, detail: "403" } }
     if status == 404 { return Said { words: "GitHub says there is no such repository, or your Git login cannot see it", again: false, detail: "404" } }
-    if status >= 500 || status == 0 { return Said { words: "GitHub did not answer in time: the server tries again in a while", again: true, detail: "answered $status" } }
+    if status >= 500 || status == 0 { return Said { words: "GitHub did not answer in time", again: true, detail: "answered $status" } }
     Said { words: "GitHub refused it", again: false, detail: "answered $status" }
 }
 
@@ -171,14 +209,14 @@ priv fn pull_of(j: GhPullJson) -> Option<Pull> {
 }
 
 /// The repository's answer.
-pub fn read_repo(status: u16, headers: Vec<(str, str)>, body: [u8]) -> Result<RepoFacts2, Said> {
+pub fn read_repo(status: u16, headers: Vec<(str, str)>, body: [u8]) -> Result<GhRepoFacts, Said> {
     if status != 200 { return .Err(gh_refusal(status, headers, body)) }
     if body.len() > ANSWER_MAX { return .Err(Said { words: "GitHub's answer was too long", again: true, detail: "past ANSWER_MAX" }) }
     let text = std.text.from_utf8_lossy(body)
     let v: Option<GhRepoJson> = try std.json.decode<GhRepoJson>(text)
     let .Some(j) = v else { return .Err(Said { words: "GitHub's answer could not be read", again: true, detail: "not a repository" }) }
     if j.default_branch.is_empty() { return .Err(Said { words: "GitHub's answer could not be read", again: true, detail: "no default_branch" }) }
-    .Ok(RepoFacts2 { default_branch: j.default_branch.clone(), merge_commit: j.allow_merge_commit, squash: j.allow_squash_merge, rebase: j.allow_rebase_merge })
+    .Ok(GhRepoFacts { default_branch: j.default_branch.clone(), merge_commit: j.allow_merge_commit, squash: j.allow_squash_merge, rebase: j.allow_rebase_merge })
 }
 
 /// The open pull requests' answer: the open ones it names, and nothing that is not one.

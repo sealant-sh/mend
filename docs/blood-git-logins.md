@@ -68,8 +68,13 @@ a landing's push is (`push_decision`: 409 `git_login`, `git_consent`, `git_witho
   `pull_request.changed` in the same transaction.
 - **Only an open one is the one there.** One asked or open for the session's branch into a base
   is the one there (a unique index on those rows), so asking again, or a server started again,
-  never makes a second. A closed or merged one never is: the session works on, lands to the same
-  branch, and a new ask makes a new pull request.
+  never makes a second. One asked into the default branch, before GitHub said which that is, is
+  the one there for any base, and any is the one there for an ask into the default branch, so
+  `mend pr` and `mend pr --base main` moments apart are one. Should two live rows meet anyway when
+  GitHub's answer names the base, the open one is the one there and the other is settled as it
+  (`refused`, with its number, saying so), never a second live row or a database error. A closed
+  or merged one is never the one there: the session works on, lands to the same branch, and a
+  new ask makes a new pull request.
 - **Find before make**, on GitHub too: the open pull requests from the branch into the base are
   read first (`GET /repos/{o}/{r}/pulls?state=open&head=o:branch&base=b`), and one is made only
   if there are none. A 422 "A pull request already exists" reads them again.
@@ -82,8 +87,17 @@ a landing's push is (`push_decision`: 409 `git_login`, `git_consent`, `git_witho
   state, saying when it was read and why it is not read again.
 - **GitHub's answers** (`pkg/forge`, `pulls.blood`): 401, 403 (single sign-on, a rate limit,
   primary or secondary, or no access), 404, 422 (one open already, no commits between, no such
-  base) and the rest each have words of their own; no answer's body is shown. One that may come
-  to something later (a rate limit, GitHub out of reach) waits 30 seconds, saying why.
+  base), a repository that moved (301, the push's words) and the rest each have words of their
+  own; no answer's body is shown.
+- **Waiting as GitHub asks.** A row keeps a time before which nothing is asked of GitHub for it
+  (`not_before`). A rate limit waits for `Retry-After`, else until `x-ratelimit-reset`, else a
+  minute, always between 30 seconds and an hour (`forge.wait_secs`), and holds every live pull
+  request of the same asker as long, for the limit is their login's. GitHub out of reach, an
+  answer that does not read, or a step the server's own store could not keep waits 30 seconds.
+  Each says why and when it is tried again, and reading open ones waits the same way.
+- **An ask ends.** One still asked after an hour of trying fails at its next try, saying what
+  the last try met and to ask again; a rate limit's own time is waited out first, for the row is
+  not tried before it.
 - **The same guard and login handling** as a check: GitHub's API is reached through `objstore`
   under the address guard, with the login opened from its seal for the request alone.
 
@@ -103,13 +117,20 @@ knowledge of GitHub rather than its documentation:
 
 ### Tests
 
-- `pkg/forge` `pulls_tests` (7): the repository from its URL; the requests (encoded, the login in
+- `pkg/forge` `pulls_tests` (8): the repository from its URL; the requests (encoded, the login in
   its header alone); the repository's answer; only open pull requests are found, and a merged one
   reads merged; making one (made, open already, nothing to pull, no such base, the rest); every
-  refusal in its own words, never the body; the title and body from the commit message alone.
-- `pkg/store` `pullrequests_tests` (`db`): asked once while one is asked or open; someone else may
-  not ask; each step once, with its event; read again only once someone looked and the bound has
-  passed; a closed one lets a new one be asked; one that must wait is not tried again at once.
+  refusal in its own words, never the body, and a moved repository in the push's; a rate limit
+  waited out from `Retry-After`, `x-ratelimit-reset` or neither, within the floor and the
+  ceiling; the title and body from the commit message alone.
+- `pkg/store` `pullrequests_tests` (`db`, 2): asked once while one is asked or open; someone else
+  may not ask; each step once, with its event; read again only once someone looked and the bound
+  has passed; a closed one lets a new one be asked; one that must wait is not tried before its
+  time. And `mend pr` with `mend pr --base main` moments apart, either way about, are one; rows
+  that meet anyway are settled as the open one, with its event, never an error; a rate limit holds
+  every live pull request of the asker; an ask's age.
+- `apps/mend-server` `pulls_tests`: a wait in words; and (`db`) a step the store cannot keep
+  waits, says so and leaves a `db.error` record, and is not due again at once.
 - `gitpull_e2e_tests` (`db`) against the stand-in: none before a landing; asked under an operation
   id, the same answer again; open on GitHub as #1, titled from the landing commit, with nothing of
   the session's words or the server; asked again, the open one found; closed on GitHub, read so,

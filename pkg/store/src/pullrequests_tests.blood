@@ -47,12 +47,64 @@ test "a pull request is asked once for a branch while one is asked or open, step
                 assert pull_step(p.id, "open", "closed", 7, "https://github.com/octo-org/app/pull/7", "main", "", "closed")?
                 let .Asked(p2) = p_ask_pull(ada, sid, l.id, "mend/x", "main")? else { fail sql.Error.Decode }
                 assert p2.id != p.id
-                // One that must wait (a rate limit) is not tried again at once.
-                pull_waits(p2.id, "GitHub is limiting your requests")?
+                // One that must wait (a rate limit) is not tried again before its time.
+                pull_waits(p2.id, "GitHub is limiting your requests: tried again in 2 minutes", 120, true)?
                 assert due_pulls(60)?.is_empty()
-                let _ = sql"UPDATE pull_requests SET updated_at = now() - interval '1 minute' WHERE id = ${p2.id}::uuid".exec()?
+                let _ = sql"UPDATE pull_requests SET not_before = now() - interval '1 second' WHERE id = ${p2.id}::uuid".exec()?
                 assert due_pulls(60)?.len() == 1
                 assert pulls_of(sid)?.len() == 2
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "two asks of one branch moments apart, into the default branch and into it by name, are one pull request, and a row that would be a second is settled as the one there" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("pull requests that meet") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let .Started(l) = p_start_landing(sid, ada, "mend/x", false, 1_700_000_000, 0)? else { fail sql.Error.Decode }
+                assert landing_step(l.id, "marking", "pushing", "", 0, 0, "c".repeat(40), true)?
+                assert landing_step(l.id, "pushing", "pushed", "", 0, 0, "c".repeat(40), true)?
+                // `mend pr`, then `mend pr --base main` before GitHub said which branch is the
+                // default: the second is the first.
+                let .Asked(p) = p_ask_pull(ada, sid, l.id, "mend/x", "")? else { fail sql.Error.Decode }
+                assert p_ask_pull(ada, sid, l.id, "mend/x", "main")? is .There(_)
+                // The other way about, too.
+                let .Asked(q) = p_ask_pull(ada, sid, l.id, "mend/y", "main")? else { fail sql.Error.Decode }
+                assert p_ask_pull(ada, sid, l.id, "mend/y", "")? is .There(_)
+                // Rows that meet anyway (made here by hand): the one GitHub made opens and the other,
+                // only asked, is settled as it; one made after is settled as the open one. Never a
+                // second live row, and never a database error.
+                let _ = sql"INSERT INTO pull_requests (session_id, landing_id, repository, head, base, title, body, by_id) VALUES ($sid::uuid, ${l.id}::uuid, 'https://github.com/octo-org/app.git', 'mend/x', 'release', 't', 'b', $ada::uuid)".exec()?
+                let .Some(dup) = sql"SELECT id::text FROM pull_requests WHERE head = 'mend/x' AND base = 'release'".scalar_opt<str>()? else { fail sql.Error.Decode }
+                assert pull_step(p.id, "asked", "open", 4, "https://github.com/octo-org/app/pull/4", "release", "", "open")?
+                let settled = pull_of(sid, dup)? ?? fail sql.Error.NotFound
+                assert settled.state == "refused" && settled.number == 4 && settled.why.contains("is there already: #4")
+                assert (pull_of(sid, p.id)? ?? fail sql.Error.NotFound).state == "open"
+                let _ = sql"INSERT INTO pull_requests (session_id, landing_id, repository, head, base, title, body, by_id, state) VALUES ($sid::uuid, ${l.id}::uuid, 'https://github.com/octo-org/app.git', 'mend/x', '', 't', 'b', $ada::uuid, 'asked')".exec()?
+                let .Some(late) = sql"SELECT id::text FROM pull_requests WHERE head = 'mend/x' AND base = '' AND state = 'asked'".scalar_opt<str>()? else { fail sql.Error.Decode }
+                assert pull_step(late, "asked", "open", 4, "https://github.com/octo-org/app/pull/4", "release", "", "open")?
+                let late_row = pull_of(sid, late)? ?? fail sql.Error.NotFound
+                assert late_row.state == "refused" && late_row.number == 4
+                assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'pull_request.changed' AND data->>'state' = 'refused'".scalar<i64>()? == 2
+                // A rate limit is the login's: every live pull request of whoever asked waits.
+                pull_waits(q.id, "GitHub is limiting your requests", 600, true)?
+                let held = sql"SELECT count(*)::bigint FROM pull_requests WHERE by_id = $ada::uuid AND state IN ('asked', 'open') AND not_before > now() + interval '9 minutes'".scalar<i64>()?
+                assert held == 2
+                assert due_pulls(0)?.is_empty()
+                // Asked long ago: its age is there for the pusher to give up on it.
+                let _ = sql"UPDATE pull_requests SET asked_at = now() - interval '2 hours' WHERE id = ${q.id}::uuid".exec()?
+                assert (pull_of(sid, q.id)? ?? fail sql.Error.NotFound).asked_secs >= 7_200
             }
         }
         provide { tls.Disabled } { pool.close() }

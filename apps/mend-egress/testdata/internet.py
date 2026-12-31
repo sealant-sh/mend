@@ -28,6 +28,8 @@ A UDP echo listens too, on the port ports.json calls "udp".
                     the branch has no commits the base lacks), and one by its number. They are
                     kept in DIR/pulls.json, which a test edits to merge or close one as GitHub
                     would.
+  /private/R.git/... and /open/R.git/...: the same as /smart/private/... and /smart/open/...,
+                    where GitHub keeps a repository (`/<owner>/<name>.git`)
   /smart/...        smart HTTP by `git http-backend` over DIR/smart, as a forge serves it:
                     a repository under smart/private/ answers 401 unless Authorization is Basic
                     with the password in DIR/smart-token; receive-pack is on, so a push that
@@ -178,6 +180,11 @@ async def serve_http(reader, writer, scheme):
                 continue
             if path.startswith("/smart/"):
                 await smart(writer, method, target, headers, body_in)
+                continue
+            # The same repositories where GitHub keeps them, /<owner>/<repo>.git, for the pull
+            # requests' tests: a GitHub URL names a repository by owner and name alone.
+            if path.startswith(("/private/", "/open/")) and ".git/" in path:
+                await smart(writer, method, "/smart" + target, headers, body_in)
                 continue
             if path.startswith("/git/"):
                 fp = os.path.normpath(os.path.join(DIR, "git", path[5:]))
