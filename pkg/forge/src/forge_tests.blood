@@ -58,6 +58,11 @@ test "an answer is read for whose the token is, its scopes and when it lapses, o
     assert read_user(gh, 401, [], none.view_of()) == .Refused
     assert read_user(gh, 403, [], none.view_of()) == .Refused
     assert read_user(gh, 403, [("X-RateLimit-Remaining", "0")], none.view_of()) is .Unknown { .. }
+    // GitHub's secondary rate limit: a 403 with Retry-After, requests left or not.
+    assert read_user(gh, 403, [("Retry-After", "60"), ("X-RateLimit-Remaining", "4999")], none.view_of()) is .Unknown { .. }
+    // An organization enforcing SSO: the token is fine, and waits for approval on GitHub.
+    assert read_user(gh, 403, [("X-GitHub-SSO", "required; url=https://github.com/orgs/acme/sso?authorization_request=x")], none.view_of()) == .NeedsSso
+    assert read_user(gl, 403, [("X-GitHub-SSO", "required")], none.view_of()) == .Refused
     for status in [429u16, 404, 500, 502, 301, 204] {
         std.test.assert_eq("status $status", read_user(gh, status, [], ok.view_of()) is .Unknown { .. }, true)
     }

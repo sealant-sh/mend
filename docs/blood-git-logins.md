@@ -57,7 +57,8 @@ A person connects a GitHub or GitLab personal access token: `mend connect github
 for github.com or gitlab.com, or `--host` a forge of one's own (`gitlab.example.com`, with
 `:PORT` when not 443). `mend logins` lists them beside the agent logins, and `mend logins remove
 github [--host H]` forgets one. Routes: `GET /git-logins`, `POST /git-logins`,
-`POST /git-logins/{host}/remove`. Nothing lends a Git login to a workspace yet: 1c does.
+`POST /git-logins/{host}/remove`, which answers the logins that remain. Nothing lends a Git login
+to a workspace yet: 1c does, and until then the CLI says the login is kept for private clones.
 
 - **One for each host and person** (`git_logins`, migration 12): a new one replaces the old, at a
   new version from the logins' one sequence (`agent_login_versions`), so whatever a proxy is lent
@@ -67,8 +68,12 @@ github [--host H]` forgets one. Routes: `GET /git-logins`, `POST /git-logins`,
   `Authorization: Bearer`, GitLab's `GET /api/v4/user` with `PRIVATE-TOKEN`. It keeps the account
   the forge names, the token's last four characters, its scopes (`X-OAuth-Scopes`, a GitHub classic
   token's) and its expiry (`github-authentication-token-expiration`). A 401, or a 403 that is not
-  a spent rate limit, is the forge's no: refused, nothing kept. `pkg/forge` builds the request and
-  reads the answer, pure.
+  a rate limit, is the forge's no: refused, nothing kept. A rate limit is no word on the token:
+  the primary one (`x-ratelimit-remaining: 0`) and GitHub's secondary one, a 403 with
+  `Retry-After` that may come with requests left, read as "could not check". A 403 with
+  `X-GitHub-SSO` is an organization that enforces single sign-on and has not approved the token:
+  the token is fine, so it is said in its own words, with how to approve it on GitHub.
+  `pkg/forge` builds the request and reads the answer, pure.
 - **Sealed at rest** with AES-256-GCM under a key of its own from the master key ("mend git logins
   1", apart from agent logins'), with the login's id, owner, forge and host as associated data.
   The token is a `std.Redacted` from the request body to the one header it goes out in; the API
@@ -76,9 +81,11 @@ github [--host H]` forgets one. Routes: `GET /git-logins`, `POST /git-logins`,
 - **The same rule as agent logins**: one's own, by key or by sign-in. The routes ask
   `ConnectLogin`, `ListLogins` and `RemoveLogin`, which `pkg/access` already decides for oneself
   alone.
-- **At most two checks at once**, each bounded to 10 s: a check holds an API worker while the
-  forge answers, so a third is told to try again in a second (503, `Retry-After: 1`), and a forge
-  that never answers holds two workers at most.
+- **One check at a time for each person, and two in all**, each bounded to 10 s, released by a
+  `defer`. A check holds an API worker while the forge answers; the server has four, and password
+  hashes may hold two, so two in all leaves the rest free. One more is told to try again in a
+  second (503, `Retry-After: 1`). A member who names a slow host again and again holds one worker,
+  not both.
 
 ### The server is not a way into its own network
 
@@ -99,6 +106,13 @@ a host where nothing answers, a TLS that does not verify, a redirect and an answ
 forge's all read the same (502 `unchecked`: "the server could not check the token with HOST:
 nothing there answered as GitHub does…"). What it was goes to the server's log, with
 `error.kind` `forge.unchecked`.
+
+What timing still says: a name refused by the guard answers at once, and one where nothing
+listens can take up to the check's 10 s. So a member can tell, from how long the answer took,
+whether a name resolves to an address inside the operator's network. They learn no more: nothing
+there is connected to, so no port or service can be mapped, and the address itself is never said.
+Padding every failure to the same time would hold an API worker for 10 s on each refusal, which
+makes the workers easier to tie up than the name is worth hiding; it is not done.
 
 The proxy has had the same guard since Phase 2 (`git_e2e_tests`, 1a). For the server's own pushes
 (PR 4), git connects by itself: the guard will resolve and check the address, then pin git to it
@@ -124,8 +138,10 @@ with `http.curloptResolve`, proved on the oldest git supported and with no secon
     its own header; none is in any table, answer or line of the server's log.
   - The forge by a name the operator did not give is never asked. A closed port, a page that is
     not an API and a redirect read as the refused address does. Address literals and paths are
-    refused as places. Three slow checks at once: two run, the third gets 503. With the guard
-    planted off, the refused name's check went through (201): the test failed at eight points.
+    refused as places. GitHub's secondary rate limit reads as "could not check"; SSO is said in its
+    own words. Slow checks run one for each person and two in all: Ada's and Bob's run, Ada's
+    second and Carol's get 503, and the slots are given back. With the guard planted off, the
+    refused name's check went through (201): the test failed at eight points.
 - `apps/mend` args: `connect github|gitlab [--host]` and `logins remove`.
 
 ### Not covered by 1b

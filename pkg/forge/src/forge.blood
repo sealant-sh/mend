@@ -102,6 +102,10 @@ pub enum Checked {
     Good { account: str, scopes: str, expires_at: str }
     /// The forge said no.
     Refused
+    /// GitHub took the token, but an organization of the person's enforces SAML single sign-on
+    /// and the token is not approved for it yet (`X-GitHub-SSO`): the person approves it on
+    /// GitHub.
+    NeedsSso
     /// It could not be told: `detail` is for the server's log, never a person.
     Unknown { detail: str }
 }
@@ -163,8 +167,11 @@ pub fn github_expiry(v: str) -> str {
 pub fn read_user(p: Place, status: u16, headers: Vec<(str, str)>, body: [u8]) -> Checked {
     if status == 401 { return .Refused }
     if status == 403 {
-        // A spent rate limit is no word on the token.
+        // A spent rate limit, primary or secondary (which says `Retry-After`, and may come with
+        // requests left), is no word on the token.
         if header_of(headers, "x-ratelimit-remaining") == "0" { return .Unknown { detail: "rate limited (403, x-ratelimit-remaining 0)" } }
+        if !header_of(headers, "retry-after").is_empty() { return .Unknown { detail: "rate limited (403 with Retry-After)" } }
+        if p.kind == .GitHub && !header_of(headers, "x-github-sso").is_empty() { return .NeedsSso }
         return .Refused
     }
     if status == 429 { return .Unknown { detail: "rate limited (429)" } }

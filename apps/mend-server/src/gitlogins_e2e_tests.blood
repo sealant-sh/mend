@@ -12,6 +12,8 @@ priv const REVOKED: str = "ghp_madeup_revoked_0004_gitlogins"
 priv const SLOW: str = "ghp_madeup_slow_0005_gitlogins"
 priv const GARBAGE: str = "ghp_madeup_garbage_0006_gitlogins"
 priv const REDIRECT: str = "ghp_madeup_redirect_0007_gitlogins"
+priv const SSO: str = "ghp_madeup_sso_0008_gitlogins"
+priv const LIMITED: str = "ghp_madeup_limited_0009_gitlogins"
 
 /// The stand-in forge: its directory, its process and its port.
 priv struct Forge {
@@ -45,7 +47,7 @@ priv fn forge_dir() -> str needs { std.sys.Process, std.sys.Fs, ossl.Sys } fails
         std.sys.Fs.write(std.path.join(dir, "tls/$name.key"), std.bytes.of_str(k))?
     }
     ca.free()
-    let tokens = "{\"$GOOD_GH\": \"good\", \"$GOOD_GL\": \"good\", \"$SECOND_GH\": \"good\", \"$SLOW\": \"slow\", \"$GARBAGE\": \"garbage\", \"$REDIRECT\": \"redirect\"}"
+    let tokens = "{\"$GOOD_GH\": \"good\", \"$GOOD_GL\": \"good\", \"$SECOND_GH\": \"good\", \"$SLOW\": \"slow\", \"$GARBAGE\": \"garbage\", \"$REDIRECT\": \"redirect\", \"$SSO\": \"sso\", \"$LIMITED\": \"limited\"}"
     std.sys.Fs.write(std.path.join(dir, "tokens.json"), std.bytes.of_str(tokens))?
     dir
 }
@@ -160,7 +162,7 @@ test "a Git login is checked with its forge, sealed, shown as whose it is, repla
             check(mut failures, by_cookie.status == 200 && by_cookie.body.contains("\"host\":\"$gh\""), "Ada's list by her sign-in: ${by_cookie.status}")
             // She removes the GitLab one.
             let gone = call(w.port, "POST", "/git-logins/$gl/remove", ada.key, "{}")?
-            check(mut failures, gone.status == 200, "removed: ${gone.status} ${gone.body}")
+            check(mut failures, gone.status == 200 && gone.body.contains("\"host\":\"$gh\"") && !gone.body.contains("\"host\":\"$gl\""), "removed, and the answer is what is left: ${gone.status} ${gone.body}")
             let again = call(w.port, "POST", "/git-logins/$gl/remove", ada.key, "{}")?
             check(mut failures, again.status == 404, "removed once: ${again.status}")
             let after = call(w.port, "GET", "/git-logins", ada.key, "")?
@@ -193,9 +195,9 @@ test "a Git login is checked with its forge, sealed, shown as whose it is, repla
 
 @tag("db")
 @tag("access")
-test "the server checks a Git login only with a forge on the public internet or one its operator names, every failure reads the same, and two checks run at once at most" {
+test "the server checks a Git login only with a forge on the public internet or one its operator names, every failure reads the same, and checks run one for each person and two at once at most" {
     provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
-        let name = "the server checks a Git login only with a forge on the public internet or one its operator names, every failure reads the same, and two checks run at once at most"
+        let name = "the server checks a Git login only with a forge on the public internet or one its operator names, every failure reads the same, and checks run one for each person and two at once at most"
         let failures: Vec<str> = []
         if needs_server(name).is_none() {
             assert server_unset()
@@ -231,11 +233,16 @@ test "the server checks a Git login only with a forge on the public internet or 
             let shut = call(w.port, "POST", "/git-logins", ada.key, connect_body("github", "forge.localhost:$closed", GOOD_GH))?
             let page = call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, GARBAGE))?
             let moved = call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, REDIRECT))?
+            let limited = call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, LIMITED))?
             let words = json_field(g.body, "message").replace(guarded, "HOST")
             check(mut failures, words.contains("could not check the token with HOST"), "the words: $words")
-            for (label, reply, host) in [("nothing answers", shut, "forge.localhost:$closed"), ("not a forge", page, gh.clone()), ("a redirect", moved, gh.clone())] {
+            for (label, reply, host) in [("nothing answers", shut, "forge.localhost:$closed"), ("not a forge", page, gh.clone()), ("a redirect", moved, gh.clone()), ("a secondary rate limit", limited, gh.clone())] {
                 check(mut failures, reply.status == 502 && json_field(reply.body, "message").replace(host, "HOST") == words, "$label reads as the refused address does: ${reply.status} ${reply.body}")
             }
+            // An organization enforcing SSO: the token is fine and waits for approval on GitHub,
+            // which is said in its own words.
+            let sso = call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, SSO))?
+            check(mut failures, sso.status == 400 && json_field(sso.body, "error") == "sso" && json_field(sso.body, "message").contains("single sign-on"), "SSO is said as such: ${sso.status} ${sso.body}")
             let kept = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(rig.pool) } { (try sql"SELECT count(*)::bigint FROM git_logins".scalar<i64>()).ok() ?? -1 }
             check(mut failures, kept == 0, "none of them was kept: $kept")
             // An address literal or a host with a path is not a forge's place at all.
@@ -243,20 +250,26 @@ test "the server checks a Git login only with a forge on the public internet or 
                 let b = call(w.port, "POST", "/git-logins", ada.key, connect_body("github", bad, GOOD_GH))?
                 check(mut failures, b.status == 400, "$bad is refused as a place: ${b.status} ${b.body}")
             }
-            // Three slow checks at once: two run, the third is told to try again in a second.
+            // Slow checks: one for each person at a time, and two in all. Ada's and Bob's run; Ada's
+            // second and Carol's are told to try again in a second.
+            let bob = person(w, "Bob")
+            let carol = person(w, "Carol")
             let statuses: Vec<u64> = []
             scope {
                 let a = fork { (try call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, SLOW))).ok().map({ move r => r.status }) ?? 0 }
-                let b = fork { (try call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, SLOW))).ok().map({ move r => r.status }) ?? 0 }
+                let b = fork { (try call(w.port, "POST", "/git-logins", bob.key, connect_body("github", gh, SLOW))).ok().map({ move r => r.status }) ?? 0 }
                 // Once both are with the forge.
                 let deadline = now_ns() + 10_000_000_000
                 while lines_with(forge_seen(f), "Bearer $SLOW") < 2 && now_ns() < deadline { sleep_ms(20) }
-                let third = (try call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, SLOW))).ok().map({ move r => r.status }) ?? 0
-                statuses.push(third)
+                statuses.push((try call(w.port, "POST", "/git-logins", ada.key, connect_body("github", gh, SLOW))).ok().map({ move r => r.status }) ?? 0)
+                statuses.push((try call(w.port, "POST", "/git-logins", carol.key, connect_body("github", gh, SLOW))).ok().map({ move r => r.status }) ?? 0)
                 statuses.push(std.tasks.Task.join_ok(move a))
                 statuses.push(std.tasks.Task.join_ok(move b))
             }
-            check(mut failures, statuses == [503, 201, 201], "two checks at once, the third told to wait: $statuses")
+            check(mut failures, statuses == [503, 503, 201, 201], "one check each, two in all: Ada's second, then Carol's, told to wait: $statuses")
+            // Once they are done, each person checks again.
+            let after = call(w.port, "POST", "/git-logins", carol.key, connect_body("github", gh, GOOD_GH))?
+            check(mut failures, after.status == 201, "the slots were given back: ${after.status} ${after.body}")
             end_forge(f)
         }
         let log = close_access_rig(move rig)

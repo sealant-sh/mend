@@ -73,13 +73,16 @@ pub fn git_logins_of(g: access.Grant) -> Vec<GitLoginRow> needs { sql.Db } fails
     sql"${sql.frag(select)} WHERE g.owner_id = $owner::uuid ORDER BY g.host".query_as<GitLoginRow>()?
 }
 
-/// Removes `g`'s person's Git login for `host` (`RemoveLogin`). Returns whether there was one.
-pub fn remove_git_login(g: access.Grant, host: str) -> bool needs { sql.Db } fails { sql.Error } {
-    if g.action() != access.Action.RemoveLogin { return false }
+/// Removes `g`'s person's Git login for `host` (`RemoveLogin`). Returns the logins that remain,
+/// or `None` when there was none to remove.
+pub fn remove_git_login(g: access.Grant, host: str) -> Option<Vec<GitLoginRow>> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.RemoveLogin { return .None }
     let owner = g.person()
     sql.tx({ mut tx =>
-        if !hold(tx, g)? { return false }
+        if !hold(tx, g)? { return .None }
         let n = tx.exec(sql"DELETE FROM git_logins WHERE owner_id = $owner::uuid AND host = $host")?
-        n > 0
+        if n == 0 { return .None }
+        let select = git_login_select()
+        .Some(tx.query_as<GitLoginRow>(sql"${sql.frag(select)} WHERE g.owner_id = $owner::uuid ORDER BY g.host")?)
     })?
 }

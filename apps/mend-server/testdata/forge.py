@@ -11,6 +11,8 @@ tokens.json: {"<token>": "<what it does>"}, read again for every request. What a
   slow       the same, after three seconds
   garbage    200 with a page that is not JSON
   redirect   302 to another host
+  sso        403 with X-GitHub-SSO, as GitHub answers for an organization that enforces SSO
+  limited    403 with Retry-After and requests left: GitHub's secondary rate limit
   anything else, or no token: 401
 
 It writes DIR/port once it listens, and DIR/seen.log: one line for each request, with the path,
@@ -77,6 +79,10 @@ class Forge(http.server.BaseHTTPRequestHandler):
             return self.answer(200, "<html>a page, not an API</html>", [("Content-Type", "text/html")])
         if what == "redirect":
             return self.answer(302, "", [("Location", "https://elsewhere.example/user")])
+        if what == "sso":
+            return self.answer(403, '{"message":"Resource protected by organization SAML enforcement."}', [("X-GitHub-SSO", "required; url=https://forge.localhost/orgs/acme/sso?authorization_request=made-up")])
+        if what == "limited":
+            return self.answer(403, '{"message":"You have exceeded a secondary rate limit."}', [("Retry-After", "60"), ("X-RateLimit-Remaining", "4990")])
         if what != "good":
             return self.answer(401, '{"message":"Bad credentials"}', [("Content-Type", "application/json")])
         if gitlab:

@@ -1408,7 +1408,7 @@ priv fn git_connect_send(mut io: Io, at: Endpoint, forge_name: str, token: std.R
     match move got {
         .Ok(v) => {
             let lapses = if v.expires_at.is_empty() { "" } else { ", until ${when(v.expires_at)}" }
-            say("connected your ${forge_words(v.forge)} login at ${clean_text(v.host)}, as ${clean_text(v.account)} (token ····${clean_text(v.hint)}$lapses), in place of any you had there. Your sessions' Git requests use it, through their proxy: no workspace holds it.")
+            say("connected your ${forge_words(v.forge)} login at ${clean_text(v.host)}, as ${clean_text(v.account)} (token ····${clean_text(v.hint)}$lapses), in place of any you had there. Mend keeps it for private clones, which come next: then your sessions' Git requests use it through their proxy, and no workspace holds it.")
             0
         },
         .Err(t) => {

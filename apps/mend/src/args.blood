@@ -665,8 +665,9 @@ pub fn help_for(topic: str) -> Option<str> {
             mend connect github and mend connect gitlab take a personal access token, typed
             without showing it or from standard input, for github.com or gitlab.com, or the
             forge at --host (gitlab.example.com, with :PORT when not 443). The server checks it
-            with the forge first, and keeps whose account it is. Workspaces never hold it: their
-            proxy adds it to Git's requests.
+            with the forge first, and keeps whose account it is. It is kept for private clones,
+            which come next: then their proxy adds it to your sessions' Git requests, and no
+            workspace holds it.
 
             """,
         "logins" => """

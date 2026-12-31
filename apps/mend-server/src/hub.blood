@@ -65,8 +65,8 @@ priv struct HubState {
     diffs: u64 = 0
     /// Password hashes being worked out now.
     hashes: u64 = 0
-    /// Git logins being checked with their forge now.
-    forges: u64 = 0
+    /// The people whose Git login is being checked with its forge now: one each.
+    forging: Set<str> = Set.new()
     /// How the browser reaches this server, for cookies and the origin check.
     web: Web = Web {}
     /// For tests: what the disk store does to its next puts (`MEND_SERVER_TEST_STORE_FAULTS`),
@@ -203,10 +203,10 @@ pub shareable service Hub {
     /// A password hash may start: fewer than `slots` run. Give it back with `hash_end`.
     fn hash_begin(slots: u64) -> bool
     fn hash_end()
-    /// A Git login's check with its forge may start: fewer than `slots` run. Pair with
-    /// `forge_end`.
-    fn forge_begin(slots: u64) -> bool
-    fn forge_end()
+    /// `person`'s Git login may be checked with its forge: they have no check running, and fewer
+    /// than `slots` run in all. Pair with `forge_end`.
+    fn forge_begin(person: str, slots: u64) -> bool
+    fn forge_end(person: str)
     fn set_web(w: Web)
     fn web() -> Web
     /// For tests: the faults the disk store plays, one put each, in order.
@@ -453,16 +453,16 @@ pub layer mend.server.Hub.Memory: Hub {
         std.sync.Shared.with_mutex(st, { mut s => if s.hashes > 0 { s.hashes -= 1 } })
     }
 
-    fn forge_begin(slots: u64) -> bool {
+    fn forge_begin(person: str, slots: u64) -> bool {
         std.sync.Shared.with_mutex(st, { mut s =>
-            if s.forges >= slots { return false }
-            s.forges += 1
+            if s.forging.len() >= slots || s.forging.contains(person) { return false }
+            let _ = s.forging.insert(person.clone())
             true
         })
     }
 
-    fn forge_end() {
-        std.sync.Shared.with_mutex(st, { mut s => if s.forges > 0 { s.forges -= 1 } })
+    fn forge_end(person: str) {
+        std.sync.Shared.with_mutex(st, { mut s => let _ = s.forging.remove(person) })
     }
 
     fn set_web(w: Web) { std.sync.Shared.with_mutex(st, { mut s => s.web = w.clone() }) }
