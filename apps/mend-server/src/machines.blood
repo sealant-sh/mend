@@ -221,7 +221,9 @@ pub fn session_fits(id: str) -> Vec<SeenFit> needs { sql.Db, Hub } fails { sql.E
 /// In one line, for `viewer`, where a session runs or could, or why no machine can take it.
 /// Machines the session's owner may not see are counted, never named; the owner's own machines
 /// are named only to the owner ("" names none, for the session's record).
-pub fn fits_said(fits: Vec<SeenFit>, viewer: str) -> str {
+/// `steady` leaves out every number (memory and disk free, sessions run), for words written on a
+/// session's record, which must not change by themselves.
+pub fn fits_said(fits: Vec<SeenFit>, viewer: str, steady: bool = false) -> str {
     let can: Vec<str> = []
     let cannot: Vec<str> = []
     let hidden: u64 = 0
@@ -236,7 +238,7 @@ pub fn fits_said(fits: Vec<SeenFit>, viewer: str) -> str {
             if f.why.is_empty() { can.push("one of its owner's own machines") } else { cannot.push("one of its owner's own machines: ${coarse(f)}") }
             continue
         }
-        if f.why.is_empty() { can.push(f.name.clone()) } else { cannot.push("${f.name}: ${f.why}") }
+        if f.why.is_empty() { can.push(f.name.clone()) } else { cannot.push("${f.name}: ${if steady { coarse(f) } else { f.why.clone() }}") }
     }
     if !can.is_empty() { return "it can run on ${std.text.join(can, ", ")}" }
     let others = if hidden == 0 { "" } else if hidden == 1 { "; 1 other machine is another person's or organization's" } else { "; $hidden other machines are other people's or organizations'" }

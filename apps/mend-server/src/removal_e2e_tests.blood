@@ -203,7 +203,8 @@ priv fn removal_killed(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.
         // one is told apart by its container, volumes and processes.
         let left = still_there(s.r, identity, vols)
         check(mut failures, left.is_empty(), "nothing of the removed workspace is left:\n$left")
-        check(mut failures, count_of(std.sys.Fs.read_text(s.node_log) ?? "", "removed (incarnation 1,") == 1, "the node removed it once")
+        // The node tells the server before it writes its own line: the line is waited for.
+        check(mut failures, wait_said(s.node_log, "removed (incarnation 1,", 1, 60_000), "the node says it removed it")
         check(mut failures, removed_events(s.r, s.sid) == 1, "the server recorded one removal")
         // The prompt that waited runs in a new workspace restored from the final save.
         let (text, outcome) = settled_text(s, t)
@@ -213,6 +214,9 @@ priv fn removal_killed(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.
         let after = in_workspace(s.r, s.sid, "root", RESUME_LISTING)?
         let missing = missing_lines(before.stdout, after.stdout)
         check(mut failures, missing.is_empty(), "the new workspace has every file; missing:\n${std.text.join(missing, "\n")}")
+        // Counted last, once the new workspace has run its turn: a second removal of the first
+        // would be in the log by now.
+        check(mut failures, count_of(std.sys.Fs.read_text(s.node_log) ?? "", "removed (incarnation 1,") == 1, "the node removed it once")
     }
     let _ = try std.sys.Fs.remove(hold_path)
     check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
@@ -630,8 +634,9 @@ priv fn removed_before_idle(name: str) -> bool needs { std.sys.Net, std.sys.Dns,
         let secs = (now_ns() - started) / 1_000_000_000
         std.sys.Stdio.eprintln("removed before idle: purged ${if gone { "" } else { "not " }}within ${secs} s of the delete, with a slot idle time of 600 s")
         check(mut failures, gone, "the deleted session is purged within a minute, though its slot would keep it for ten")
-        let said = std.sys.Fs.read_text(s.node_log) ?? ""
-        check(mut failures, said.contains("workspace ${store.workspace_name(s.sid)}: removed"), "the node removed its workspace")
+        // The node tells the server before it writes its own line, and the purge follows the server's
+        // word: the line is waited for, not read at once.
+        check(mut failures, wait_said(s.node_log, "workspace ${store.workspace_name(s.sid)}: removed", 1, 60_000), "the node removed its workspace")
     }
     check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
     end_saving(s, srv, node, failures)

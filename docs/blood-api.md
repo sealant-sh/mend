@@ -60,3 +60,12 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
   as it is.
 - The server reads a stream's events at most 256 and at most 1 MiB at a time, cut in the query;
   one event larger than that comes alone and whole.
+- What changes besides turns is on the record too, each written in the transaction that changed
+  it, once: `save.settled` (a stop's final save saved or not), `checkpoint.made`,
+  `landing.started` and `landing.ended` (however the landing ended: the server's own steps, the
+  node's word on its mark, or a machine that was lost), and `workspace.placed`. Their reasons are
+  the server's words for each state; what a machine, the store or git said stays on the thing's
+  own route (`mend saves`, `mend land`).
+- `session.waiting` is written when the words a session waits with change, and only then,
+  compared in the UPDATE itself. The words never hold what changes by itself, such as a count or a
+  time.

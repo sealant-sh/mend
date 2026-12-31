@@ -117,6 +117,8 @@ priv fn live_or_new(tx: sql.Tx, session: str, node: str) -> WsRow needs { sql.Db
     if tx.query_opt<WsRow>(sql"${sql.frag(select)} WHERE session_id = $session::uuid AND node_id = $node AND removal <> 'removed' FOR UPDATE")? is .Some(w) { return w }
     let name = workspace_name(session)
     let id = tx.scalar<str>(sql"INSERT INTO workspaces (session_id, node_id, name, inc) SELECT $session::uuid, $node, $name, coalesce(max(inc), 0) + 1 FROM workspaces WHERE session_id = $session::uuid AND node_id = $node RETURNING id::text")?
+    let inc = tx.scalar<i64>(sql"SELECT inc::bigint FROM workspaces WHERE id = $id::uuid")?
+    let _ = append_event(tx, session, "", "workspace.placed", sql"jsonb_build_object('node', $node::text, 'workspace', $name::text, 'inc', $inc::bigint)")?
     tx.query_one<WsRow>(sql"${sql.frag(select)} WHERE id = $id::uuid FOR UPDATE")?
 }
 
@@ -409,8 +411,16 @@ pub struct DiscardPreview {
 
 /// The code a discard is confirmed with: the row and the version the person was shown, so a
 /// discard confirmed on what was shown before the evidence moved is refused.
+/// What a person's words about workspace `w` depend on: whether its work is saved, whether an ask
+/// of it is open, its removal and its discard. Not its version, which every status moves, a
+/// status that says what the last one said too.
+pub fn ws_state(w: WsRow) -> str {
+    "${w.id}:${w.saved}:${w.row().asked()}:${w.removal}:${w.discarded}"
+}
+
+/// The code a discard of `w` is confirmed with: it changes when what discarding it loses does.
 pub fn discard_code(w: WsRow) -> str {
-    let sum = std.crypto.sha256(std.bytes.of_str("${w.id}/${w.version}").view_of())
+    let sum = std.crypto.sha256(std.bytes.of_str(ws_state(w)).view_of())
     let head: Vec<u8> = []
     for i in 0u64..3 { head.push(sum[i]) }
     std.text.to_hex(head)

@@ -13,8 +13,11 @@ mend.server.a second server on the same database refuses to start while the firs
 mend.server.a server started while a dead one's lease is still being freed waits for it
 mend.server.a server whose lease connection dies stops at once
 mend.server.a session that waits for its login says why as a code: no logins kept, a drained machine, no login
+mend.server.a session's wait follows its reason through every machine leaving and coming back, and a prompt sent again after an interrupt is said again
+mend.server.a session's wait is one record for each change of reason and one event for each change of words, however often the engine looks
 mend.server.a stream of large events, cut by bytes into batches, gets each one once, in order, and one larger than a batch whole
 mend.server.a stream that reconnects while events commit gets each one once, in order
+mend.server.a wait whose write fails is said at the next look, not taken for said
 mend.server.another person's key gets 404 on every session route, the same as a missing session
 mend.server.health answers at once while API requests wait on a locked table
 mend.server.mend-server forget-node says what is lost, changes nothing without --yes, and with it the node's token opens nothing
@@ -25,14 +28,17 @@ store.GetSession reads the session, its turns and its requests in one snapshot: 
 store.a capture registered a day after its upload keeps its manifest, whenever the deletes of that upload come
 store.a database migrated past what this program knows is refused, and an older one is migrated
 store.a delete the store refuses is tried again later, and the trash says why
+store.a delete's code holds through the record's own events and a status that says what the last one did, and changes with a prompt or a settled turn
 store.a discard is the owner's alone, on what was shown, audited, its asks fenced, and nothing asked after
 store.a discard says what this workspace loses, not what the session's other one saved since
 store.a doom that comes between a register's check and its commit sends the register back to its plan, and the pack comes back as its next generation
 store.a grant taken before its person was removed does nothing after
 store.a key revoked, or a sign-in ended, after its grant was taken does nothing after
+store.a landing the server ends while the node's word on its mark comes is ended once, and never brought back
 store.a mark or final save of the repository is a checkpoint from its register, needed until it is made, and only then
 store.a move settles what the old node may have, the lease goes only to the node the session is on, and each node's log counts alone
 store.a node forgotten by the server's owner: what it held reads gone, its token opens nothing, and its sessions may move
+store.a node's word on a mark that comes while another connection ends the landing does nothing, both ways
 store.a person's stop settles the prompts queued before it, so the session does not start again by itself, and one sent after it runs
 store.a prompt, an interrupt, a stop and a new session under an operation id act once, and the id answers as they did
 store.a refusal keeps no operation id, an answer sent again is the first, and a deleted session's ids go with it
@@ -42,11 +48,13 @@ store.a register writes only the spans that changed, and commits only on live pa
 store.a reset link stops working once its maker could no longer give it, or the password changed
 store.a session goes back to the node that still holds its worktree when the node it moved to never took it
 store.a session's events read in pages cut by bytes in the query: each once, in order, and one larger than a page alone
+store.a session's wait is written when its words change and only then, a hundred looks or two at once alike
 store.a stop and a prompt at the same time: the prompt is stopped only when it came first, and then the session stops
 store.a stop asked again while its first final save ships is saved once every chain lands
 store.a stop asks the final save and stops the open turn at once, so a prompt sent just after it is not stopped by it
 store.a stop is saved by its own final captures, wherever a rebuild puts them, and never by an earlier stop's
 store.a stop's save is saved only once every head the final save named is on its chain
+store.a stop's save, a checkpoint, a landing and a workspace are on the record once each, in the server's own words
 store.a takeover racing registers and their copies: nothing lands under the old epoch after the heads it read
 store.a test database holding an event of a known kind no client can read fails as it is dropped
 store.a turn steps through its lease and a restart keeps a turn that was being sent

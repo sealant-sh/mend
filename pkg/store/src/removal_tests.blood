@@ -198,8 +198,13 @@ test "a discard is the owner's alone, on what was shown, audited, its asks fence
                 assert p_discard(ada, sid, p.id, p.code)? == Discarded.Busy
                 let _ = p_request_stop(ada, sid)?
                 let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'interrupted' WHERE session_id = $sid::uuid".exec()?
-                // The evidence moved since it was shown: shown again.
+                // A status that says what the last one said changes nothing it loses: the code holds.
                 assert record_status(st(sid, "n1", 1, false, 0, 1))? is .Some(_)
+                assert (p_discard_preview(ada, sid, "", "")? ?? fail sql.Error.NotFound).code == p.code
+                // One that says its work is saved now changes what it loses: shown again.
+                let _ = sql"UPDATE sessions SET save_state = 'saved' WHERE id = $sid::uuid".exec()?
+                assert record_status(st(sid, "n1", 1, true, 0, 2))? is .Some(_)
+                assert row_of(sid, "n1")?.saved
                 assert p_discard(ada, sid, p.id, p.code)? == Discarded.Changed
                 let p2 = p_discard_preview(ada, sid, "", "")? ?? fail sql.Error.NotFound
                 assert p_discard(ada, sid, p2.id, p2.code)? is .Done { .. }
@@ -219,9 +224,9 @@ test "a discard is the owner's alone, on what was shown, audited, its asks fence
                 assert asked.removals[0].basis == "discarded" && asked.fences.is_empty()
                 assert report_removed(sid, "n1", 1, asked.removals[0].token, .Acted)?
                 assert removal.label(row_of(sid, "n1")?.row()) == removal.Label.Discarded
-                // The record says who and when, and that it was removed.
+                // The record says where it was made, who discarded it and when, and that it was removed.
                 let kinds = sql"SELECT kind FROM session_events WHERE session_id = $sid::uuid AND kind LIKE 'workspace.%' ORDER BY seq".query_as<KindRow>()?
-                assert kinds.len() == 2 && kinds[0].kind == "workspace.discarded" && kinds[1].kind == "workspace.removed"
+                assert kinds.len() == 3 && kinds[0].kind == "workspace.placed" && kinds[1].kind == "workspace.discarded" && kinds[2].kind == "workspace.removed"
             }
         }
         provide { tls.Disabled } { pool.close() }

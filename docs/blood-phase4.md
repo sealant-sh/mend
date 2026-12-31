@@ -105,7 +105,8 @@ second, once a, b and c are merged, takes each fault below and shows it failing 
   know goes on; one it knows and cannot read stops, without moving its cursor first. Saves,
   checkpoints, landings and workspaces changing are events, written in the transaction that changed
   them. A read is bounded in bytes as well as rows. Types, reading them and the bound: done (`docs/blood-api.md`,
-  "Events"); the new events and the waiting words written again come next.
+  "Events"). The new events and the waiting words, written again only when they change (migration
+  11): done.
 - Every route asks `pkg/access`, checked by a test that lists the routes, if a has not done it.
 - Each `silent_try_discard` in the server and the node is fixed where it hides a lost fact, and the
   rest are marked with their reason. One is the node's `noop_ask`, which says "the server hears it is
@@ -176,8 +177,8 @@ he uses today's Mend for each day.
 - Each PR passes `Check` (`docs/blood-gates.md`): no new discard without a reason, no long sleep
   without one, every test on its suite's list run and passed.
 - Migrations are numbered here, so that threads do not meet: 7 is access, 8 machines, 9 agents and
-  logins, 10 operation ids (4.1e), 11 the trace on turns and jobs (4.1d), 12 the waiting words and
-  their events (4.1e), 13 Git logins and policy, 14 several repositories, 15 standbys.
+  logins, 10 operation ids (4.1e), 11 the waiting words and their events (4.1e), 12 the trace on
+  turns and jobs (4.1d), 13 Git logins and policy, 14 several repositories, 15 standbys.
 - `people` is the account and `projects.organization_id` the tenant, both access's. A machine has an
   `organization_id` and, when it is one person's, an `owner_id`. A login has an `owner_id`. Until
   access lands, the other two threads use the one person there is, and join in the PR that merges

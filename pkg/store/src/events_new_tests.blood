@@ -1,0 +1,310 @@
+namespace store
+
+// What a session's record says of its waits, saves, checkpoints, landings and workspaces, on
+// Postgres. Tagged `db`: they need MEND_TEST_DATABASE_URL.
+
+priv fn kinds_of(sid: str, kind: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = $kind".scalar<i64>()?
+}
+
+priv fn last_data(sid: str, kind: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT data::text FROM session_events WHERE session_id = $sid::uuid AND kind = $kind ORDER BY seq DESC LIMIT 1".scalar<str>()?
+}
+
+priv fn says_waiting(sid: str, n: u64, why: str) -> u64 needs { sql.Db } fails { sql.Error } {
+    let said: u64 = 0
+    for _ in 0u64..n { if mark_waiting_why(sid, why)? { said += 1 } }
+    said
+}
+
+@tag("db")
+test "a session's wait is written when its words change and only then, a hundred looks or two at once alike" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("waiting words") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            let sid = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (_, sid, _) = a_session()?
+                // A hundred looks with nothing changed: one event.
+                assert says_waiting(sid, 100, "the prompt waits: no machine can run it now (a: it is full)")? == 1
+                assert kinds_of(sid, "session.waiting")? == 1
+                // The words change: said again, once.
+                assert says_waiting(sid, 100, "the prompt waits: it can run on a")? == 1
+                assert kinds_of(sid, "session.waiting")? == 2
+                // Back to the first words: they changed, so they are said.
+                assert mark_waiting_why(sid, "the prompt waits: no machine can run it now (a: it is full)")?
+                // A wait for a machine of the turn, then cleared: the next wait is said again.
+                assert mark_waiting(sid, "")?
+                assert !mark_waiting(sid, "")?
+                clear_waiting(sid)?
+                assert mark_waiting(sid, "")?
+                assert kinds_of(sid, "session.waiting")? == 5
+                sid
+            }
+            // Two looks at once, fifty each, with new words: one event between them.
+            let both = scope {
+                let a = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try says_waiting(sid, 50, "the prompt waits for your Claude login")).unwrap_or(99) } }
+                let b = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try says_waiting(sid, 50, "the prompt waits for your Claude login")).unwrap_or(99) } }
+                std.tasks.Task.join_ok(move a) + std.tasks.Task.join_ok(move b)
+            }
+            assert both == 1
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                assert kinds_of(sid, "session.waiting")? == 6
+                // A session waiting when migration 11 ran had no words: the next look says them.
+                let _ = sql"UPDATE sessions SET waiting = true, waiting_why = '' WHERE id = $sid::uuid".exec()?
+                assert mark_waiting_why(sid, "the prompt waits for your Claude login")?
+                assert kinds_of(sid, "session.waiting")? == 7
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a stop's save, a checkpoint, a landing and a workspace are on the record once each, in the server's own words" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("record events") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, w) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                // A workspace made on n1: placed once, however often it is asked of.
+                let _ = open_ask(sid, "n1", "turn", "t1")?
+                let _ = open_ask(sid, "n1", "turn", "t2")?
+                assert kinds_of(sid, "workspace.placed")? == 1
+                assert last_data(sid, "workspace.placed")?.contains("\"node\": \"n1\"")
+                // A stop whose save fails, with what a store said: the record has the server's words.
+                let ask = p_ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                let raw = "PUT https://bucket.example/p/1: 403 <Error><Code>AccessDenied</Code></Error>"
+                let _ = report_save(sid, ask, "not_saved", raw, [])?
+                let _ = report_save(sid, ask, "not_saved", raw, [])?
+                assert kinds_of(sid, "save.settled")? == 1
+                let said = last_data(sid, "save.settled")?
+                assert said.contains("\"state\": \"not_saved\"") && !said.contains("AccessDenied") && !said.contains("bucket")
+                // A checkpoint made twice: on the record once.
+                let _ = sql.tx({ mut tx => add_checkpoint(tx, w, 3)? })?
+                let m = Made { algo: "sha1", commit: "0123456789abcdef0123456789abcdef01234567", tree: "t", head: "h", branch: "refs/heads/x", foreign_count: 0, foreign_paths: "", notes: "" }
+                checkpoint_made(w, 3, m)?
+                checkpoint_made(w, 3, m)?
+                assert kinds_of(sid, "checkpoint.made")? == 1
+                assert last_data(sid, "checkpoint.made")?.contains("0123456789abcdef")
+                // A landing started, then ended by the server's own step, twice from the same
+                // state: started once, ended once, in its words, not git's.
+                let .Started(l1) = p_start_landing(sid, ada, "mend/one", false, 0, 0)? else { fail sql.Error.NotFound }
+                assert kinds_of(sid, "landing.started")? == 1
+                let git_said = "To /srv/repos/p.git\n ! [rejected] mend/one -> mend/one (non-fast-forward)"
+                assert landing_step(l1.id, "marking", "failed", git_said, 0, 0, "", false)?
+                assert !landing_step(l1.id, "marking", "failed", git_said, 0, 0, "", false)?
+                assert kinds_of(sid, "landing.ended")? == 1
+                let ended = last_data(sid, "landing.ended")?
+                assert ended.contains("\"state\": \"failed\"") && !ended.contains("rejected") && !ended.contains("/srv")
+                // One the node ends, saying it made no checkpoint: ended once.
+                let .Started(l2) = p_start_landing(sid, ada, "mend/two", false, 0, 0)? else { fail sql.Error.NotFound }
+                assert landing_marked(sid, "n1", l2.seq, 0, "the guest said: ENOSPC")?
+                assert !landing_marked(sid, "n1", l2.seq, 0, "the guest said: ENOSPC")?
+                assert kinds_of(sid, "landing.ended")? == 2
+                assert !last_data(sid, "landing.ended")?.contains("ENOSPC")
+                // One that lands: its commit is said.
+                let .Started(l3) = p_start_landing(sid, ada, "mend/three", false, 0, 0)? else { fail sql.Error.NotFound }
+                assert landing_step(l3.id, "marking", "pushing", "", 3, 3, "c0ffee", false)?
+                assert kinds_of(sid, "landing.ended")? == 2
+                assert landing_step(l3.id, "pushing", "pushed", "", 3, 3, "c0ffee", false)?
+                assert kinds_of(sid, "landing.ended")? == 3
+                assert last_data(sid, "landing.ended")?.contains("\"commit\": \"c0ffee\"")
+                // A session with a landing under way is not deleted: no landing outlives its
+                // session without an end on the record.
+                let .Started(_) = p_start_landing(sid, ada, "mend/four", false, 0, 0)? else { fail sql.Error.NotFound }
+                let preview = p_delete_preview(ada, sid)? ?? fail sql.Error.NotFound
+                assert !preview.busy.is_empty()
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a landing the server ends while the node's word on its mark comes is ended once, and never brought back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("landing races") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 6)?
+        let checked = try {
+            let (ada, sid) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                (ada, sid)
+            }
+            let bad: Vec<str> = []
+            // Each way: the node says it made no checkpoint (it ends the landing too), or names
+            // one (it moves the landing on). The server's step ends it for a mark that took too long.
+            for round in 0u64..40 {
+                let mark_n: i64 = if round % 2 == 0 { 0 } else { 3 }
+                let l = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                    let .Started(l) = p_start_landing(sid, ada, "mend/r$round", true, 0, 0)? else { fail sql.Error.NotFound }
+                    l
+                }
+                let (stepped, marked) = scope {
+                    let a = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try landing_step(l.id, "marking", "failed", "the workspace did not say what it saved in time", 0, 0, "", false)).unwrap_or(false) } }
+                    let b = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try landing_marked(sid, "n1", l.seq, mark_n, "no checkpoint")).unwrap_or(false) } }
+                    (std.tasks.Task.join_ok(move a), std.tasks.Task.join_ok(move b))
+                }
+                provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                    let lid = l.id.clone()
+                    let ends = sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'landing.ended' AND data->>'landing' = $lid".scalar<i64>()?
+                    let state = sql"SELECT state FROM landings WHERE id = $lid::uuid".scalar<str>()?
+                    // One of the two moved it; the other found nothing to do.
+                    if stepped == marked { bad.push("round $round: both or neither moved it ($stepped)") }
+                    if state == "failed" && ends != 1 { bad.push("round $round: failed with $ends ends") }
+                    if state == "deriving" && (ends != 0 || stepped) { bad.push("round $round: deriving with $ends ends, stepped $stepped") }
+                    // The next round's landing needs this one over.
+                    let _ = sql"UPDATE landings SET state = 'failed', done_at = now() WHERE id = $lid::uuid AND state = 'deriving'".exec()?
+                }
+            }
+            assert bad.is_empty()
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+/// Waits, at most `ms`, until a connection to this database waits for a lock.
+priv fn until_blocked(ms: u64) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let deadline = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        let n = sql"SELECT count(*)::bigint FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'".scalar<i64>()?
+        if n > 0 { return true }
+        if std.sys.Clock.now() > deadline { return false }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+/// Ends landing `lid` in a transaction held until another connection waits for its row, as a
+/// step of the server's would that took longer than the node's word.
+priv fn end_holding(lid: str) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let _ = tx.exec(sql"UPDATE landings SET state = 'failed', why = 'it took too long', done_at = now() WHERE id = $lid::uuid AND state = 'marking'")?
+        until_blocked(20_000)?
+    })?
+}
+
+/// Waits, at most `ms`, until another connection holds a write lock on `landings`.
+priv fn until_held(ms: u64) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let deadline = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        let n = sql"SELECT count(*)::bigint FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname = 'landings' AND l.mode = 'RowExclusiveLock' AND l.granted AND l.pid <> pg_backend_pid()".scalar<i64>()?
+        if n > 0 { return true }
+        if std.sys.Clock.now() > deadline { return false }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a node's word on a mark that comes while another connection ends the landing does nothing, both ways" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("landing late word") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 6)?
+        let checked = try {
+            let (ada, sid) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                (ada, sid)
+            }
+            // The node says no checkpoint (it would end the landing), then names one (it would move
+            // it on): each while another connection holds the landing's row, ending it.
+            for mark_n in [0i64, 3] {
+                let l = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                    let .Started(l) = p_start_landing(sid, ada, "mend/late$mark_n", true, 0, 0)? else { fail sql.Error.NotFound }
+                    l
+                }
+                let lid = l.id.clone()
+                let (held, said) = scope {
+                    let ender = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try end_holding(lid)).unwrap_or(false) } }
+                    let late = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                        let _ = (try until_held(20_000)).unwrap_or(false)
+                        (try landing_marked(sid, "n1", l.seq, mark_n, "no checkpoint")).unwrap_or(true)
+                    } }
+                    (std.tasks.Task.join_ok(move ender), std.tasks.Task.join_ok(move late))
+                }
+                provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                    assert held
+                    // The late word found the landing over: nothing moved, no end said by it.
+                    assert !said
+                    assert sql"SELECT state FROM landings WHERE id = $lid::uuid".scalar<str>()? == "failed"
+                    assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'landing.ended' AND data->>'landing' = $lid".scalar<i64>()? == 0
+                }
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a delete's code holds through the record's own events and a status that says what the last one did, and changes with a prompt or a settled turn" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("delete code") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, w) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                let .Opened { inc, .. } = open_ask(sid, "n1", "turn", "t1")? else { fail sql.Error.NotFound }
+                let shown = p_delete_preview(ada, sid)? ?? fail sql.Error.NotFound
+                // Each of the record's new events, as its writer writes it, after the owner read
+                // what the delete loses.
+                let _ = sql.tx({ mut tx => add_checkpoint(tx, w, 2)? })?
+                checkpoint_made(w, 2, Made { algo: "sha1", commit: "0123456789abcdef0123456789abcdef01234567", tree: "t", head: "h", branch: "refs/heads/x", foreign_count: 0, foreign_paths: "", notes: "" })?
+                assert mark_waiting_why(sid, "the prompt waits for your Codex login")?
+                let .Started(l) = p_start_landing(sid, ada, "mend/x", true, 0, 0)? else { fail sql.Error.NotFound }
+                assert landing_step(l.id, "marking", "failed", "took too long", 0, 0, "", false)?
+                let ask = p_ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                let _ = report_save(sid, ask, "not_saved", "the store refused it", [])?
+                // A status of the workspace that says what the last one said: its version moves.
+                let before = sql"SELECT version FROM workspaces WHERE session_id = $sid::uuid".scalar<i64>()?
+                let _ = record_status(StatusIn { session: sid.clone(), node: "n1", inc: inc.to_i64(), saved: false, taken: 0, seq: 1 })?
+                assert sql"SELECT version FROM workspaces WHERE session_id = $sid::uuid".scalar<i64>()? > before
+                let moved = sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind IN ('checkpoint.made', 'session.waiting', 'landing.ended', 'save.settled')".scalar<i64>()?
+                assert moved == 4
+                assert p_delete_session(ada, sid, shown.code)? == Deleted.Done
+                // A prompt after the preview changes what is lost: shown again.
+                let (_, s2, _) = second_session()?
+                let bob = sql"SELECT owner_id::text FROM sessions WHERE id = $s2::uuid".scalar<str>()?
+                let shown2 = p_delete_preview(bob, s2)? ?? fail sql.Error.NotFound
+                let t = p_queue_prompt(bob, s2, "one")? ?? fail sql.Error.NotFound
+                assert p_delete_session(bob, s2, shown2.code)? == Deleted.Changed
+                // So does that turn settling.
+                let shown3 = p_delete_preview(bob, s2)? ?? fail sql.Error.NotFound
+                assert p_request_stop(bob, s2)? == .Some(StopResult.Settled { turn_id: t.id.clone() })
+                assert p_delete_session(bob, s2, shown3.code)? == Deleted.Changed
+                let shown4 = p_delete_preview(bob, s2)? ?? fail sql.Error.NotFound
+                assert p_delete_session(bob, s2, shown4.code)? == Deleted.Done
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

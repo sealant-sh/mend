@@ -167,6 +167,7 @@ pub fn stop_open_turn(tx: sql.Tx, session_id: str) -> Option<StopResult> needs {
         if next == t { return .Some(StopResult.Stopping { turn_id: id }) }
         write_turn(tx, id, next)?
         if next.phase is .Settled { .. } {
+            forget_waiting(tx, session_id)?
             let _ = append_event(tx, session_id, id, "turn.settled", settled_data(id, .Interrupted, "stopped before it was sent"))?
             .Some(StopResult.Settled { turn_id: id })
         } else {
@@ -186,6 +187,7 @@ pub fn settle_queued(tx: sql.Tx, session_id: str, why: str) needs { sql.Db } fai
         let .Some(next) = t.request_stop() else { continue }
         if !(next.phase is .Settled { .. }) { continue }
         write_turn(tx, id, next)?
+        forget_waiting(tx, session_id)?
         let _ = append_event(tx, session_id, id, "turn.settled", settled_data(id, .Interrupted, why))?
     }
 }

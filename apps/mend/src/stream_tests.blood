@@ -143,7 +143,7 @@ test "items, usage, requests and answers of the followed turn are seen, and a ki
     assert f.take(ev(7, "turn.hologram", r#"{"turn_id":"t1"}"#)) == Seen.Unknown { kind: "turn.hologram", first: true }
     assert f.take(ev(8, "login.refused", r#"{"turn_id":"t1","agent":"claude","reason":"401"}"#)) == Seen.LoginRefused { reason: "401" }
     // Another unknown kind, and the same again: skipped, the cursor past them, said only once.
-    assert f.take(ev(9, "checkpoint.made", r#"{"n":1}"#)) == Seen.Unknown { kind: "checkpoint.made", first: false }
+    assert f.take(ev(9, "review.asked", r#"{"n":1}"#)) == Seen.Unknown { kind: "review.asked", first: false }
     assert f.take(ev(10, "turn.hologram", "not even json")) == Seen.Unknown { kind: "turn.hologram", first: false }
     assert f.last_seq == 10
     // A known kind a newer server added to, with a word this mend does not know: read as it is.
@@ -153,5 +153,12 @@ test "items, usage, requests and answers of the followed turn are seen, and a ki
 test "a wait of the whole session, for a login, is the followed turn's wait" {
     let f = Follow { session_id: "s", turn_id: "t1", last_seq: 0 }
     assert f.take(ev(1, "session.waiting", r#"{"reason":"the prompt waits for your Claude login"}"#)) == Seen.Waiting { reason: "the prompt waits for your Claude login" }
-    assert f.take(ev(2, "session.waiting", r#"{"reason":"again"}"#)) == Seen.Other
+    // The same words again: quiet.
+    assert f.take(ev(2, "session.waiting", r#"{"reason":"the prompt waits for your Claude login"}"#)) == Seen.Other
+    // Other words: said, then quiet when they come again, and quiet after a reconnect sends both.
+    assert f.take(ev(3, "session.waiting", r#"{"turn_id":"t1","reason":"no machine is connected; the prompt waits until one is"}"#)) == Seen.Waiting { reason: "no machine is connected; the prompt waits until one is" }
+    assert f.take(ev(4, "session.waiting", r#"{"reason":"no machine is connected; the prompt waits until one is"}"#)) == Seen.Other
+    assert f.take(ev(3, "session.waiting", r#"{"turn_id":"t1","reason":"no machine is connected; the prompt waits until one is"}"#)) == Seen.Old
+    // Another turn's wait is not this one's.
+    assert f.take(ev(5, "session.waiting", r#"{"turn_id":"t0","reason":"something else"}"#)) == Seen.Other
 }

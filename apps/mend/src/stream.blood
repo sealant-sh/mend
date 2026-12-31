@@ -219,7 +219,7 @@ pub enum Seen {
     Running
     Text { text: str }
     Stopping
-    /// The prompt waits: for a machine, or for a login. Said once per turn.
+    /// The prompt waits: for a machine, or for a login. Said again whenever the words change.
     Waiting { reason: str }
     Settled { outcome: str, reason: str }
     /// What the agent did besides its reply: a command, a change, a tool, a plan, reasoning, or
@@ -251,8 +251,9 @@ pub struct Follow {
     pub last_seq: u64
     /// The outcome, once the turn settled.
     pub outcome: Option<str> = .None
-    /// The turn's wait for a machine was already reported.
-    pub waited: bool = false
+    /// The words of the last wait shown, so a wait whose words changed is said and the same
+    /// words again are not.
+    pub waited: str = ""
     /// The turn's tokens, as its agent last counted them.
     pub usage: Option<api.Usage> = .None
     /// That the server is newer than this mend was said already.
@@ -277,8 +278,9 @@ pub fn Follow.take(mut f: Follow, e: SseEvent) -> Seen {
     f.last_seq = seq
     // A wait of the whole session (for a login, say) is the followed turn's too.
     if ev is .Waiting(w) && (w.turn_id.is_empty() || w.turn_id == f.turn_id) {
-        if f.waited { return .Other }
-        f.waited = true
+        // Each new reason is said; the same words again, from another look or a reconnect, are not.
+        if f.waited == w.reason { return .Other }
+        f.waited = w.reason.clone()
         return .Waiting { reason: w.reason.clone() }
     }
     if ev.turn_id() != f.turn_id { return .Other }
