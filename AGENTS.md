@@ -66,7 +66,9 @@ rules describe `main` and do not apply here.
   `retention.blood` holds `capture.retain` and `capture.PackState` to it: the spans that say which
   packs each capture names, the project's guard a register and a doom meet on (taken after those
   three), the trash, pins, the idle stop and a session's deletion; `machines.blood`: pairings,
-  guesses, whose each machine is, its limits, drain and removal, and tokens replaced.
+  guesses, whose each machine is, its limits, drain and removal, and tokens replaced. `summaries.blood`:
+  what a list of sessions shows and the feed that keeps it right, by triggers on the columns it
+  reads and a cursor that keeps a snapshot (`docs/blood-api.md`, "Session summaries").
 - `pkg/capture`: the capture queue and the server's chain, pure, with their model; what is kept
   (`retain.blood`: `retain` and `PackState`, with the guard's model in `guard_tests.blood`).
   `pkg/removal`: when a workspace may be removed, the same way. `docs/blood-capture.md` is Phase 3's design, and

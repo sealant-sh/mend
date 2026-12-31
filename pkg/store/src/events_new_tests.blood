@@ -308,3 +308,41 @@ test "a delete's code holds through the record's own events and a status that sa
         checked?
     }
 }
+
+@tag("db")
+test "a delete's code holds once a turn's ask closes after the preview, and a discard's does not" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("delete code and asks") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                let .Opened { inc, ask, .. } = open_ask(sid, "n1", "turn", "t1")? else { fail sql.Error.NotFound }
+                // What a delete loses, read while the turn's ask is still open on the row.
+                let shown = p_delete_preview(ada, sid)? ?? fail sql.Error.NotFound
+                let ws = sql"SELECT name FROM workspaces WHERE session_id = $sid::uuid".scalar<str>()?
+                let discard_shown = p_discard_preview(ada, sid, ws, "n1")? ?? fail sql.Error.NotFound
+                // The guest takes it: a status closes it.
+                let _ = record_status(StatusIn { session: sid.clone(), node: "n1", inc: inc.to_i64(), saved: false, taken: ask, seq: 1 })?
+                assert !(workspace_row(sql"SELECT id::text FROM workspaces WHERE session_id = $sid::uuid".scalar<str>()?)? ?? fail sql.Error.NotFound).row().asked()
+                // A discard was shown work under way: what it loses now is another code, and the
+                // discard by the code shown is refused, as the route makes it (by the preview's id).
+                let discard_now = p_discard_preview(ada, sid, ws, "n1")? ?? fail sql.Error.NotFound
+                assert discard_now.code != discard_shown.code
+                assert p_discard(ada, sid, discard_shown.id, discard_shown.code)? == Discarded.Changed
+                // A name where the row's id belongs names no workspace: refused, never a database error.
+                assert p_discard(ada, sid, ws, discard_now.code)? == Discarded.NotFound
+                // What a delete loses did not change: its code holds.
+                assert p_delete_preview(ada, sid)?.map { move p => p.code } == .Some(shown.code.clone())
+                assert p_delete_session(ada, sid, shown.code)? == Deleted.Done
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

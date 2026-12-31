@@ -287,12 +287,16 @@ pub fn make_checkpoint(k: Keeping, r: Repos, d: store.DueRow) -> Derived needs {
                     if has.ok() { let _ = gitrepo.update_ref(r.git, dir, base_ref, c.base_commit, "") }
                 }
             }
+            // What its change against the session's start holds, for the session's summary.
+            let base = match store.change_by_id(d.session_id)? { .Some(c) => c.base_commit.clone(), .None => "" }
+            let (added, removed, files) = change_counts(r.git, dir, base, commit)
             let (whole, ranges, store_ms, db_ms) = std.sync.Shared.with_mutex(reads, { mut c => (c.whole, c.ranges, c.store_ns / 1_000_000, c.db_ns / 1_000_000) })
             std.Log.log(.Info, "server.checkpoints", "checkpoint ${d.n} of worktree ${d.worktree_id}: $commit in ${now_ms() - t0} ms, the store read $whole packs whole and $ranges ranges in $store_ms ms, the database said where in $db_ms ms (${std.text.show(dv.stats)})", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
             .Made(store.Made {
                 algo: algo.name(), commit, tree: gitdata.hex(dv.tree.view_of()), head: gitdata.hex(dv.head.view_of()),
                 branch: std.text.from_utf8_lossy(dv.branch.view_of()), foreign_count: dv.foreign_count.to_i64(),
                 foreign_paths: std.text.join(dv.foreign, "\n"), notes: std.text.join(dv.notes, "\n"), repo: name,
+                added, removed, files,
             })
         },
     }
@@ -526,4 +530,35 @@ pub fn answer_change(route: api.Route, req: http.Request, g: access.Grant, id: s
 /// HEAD at the session's first checkpoint made.
 priv fn first_head(id: str) -> str needs { sql.Db } fails { sql.Error } {
     sql"SELECT coalesce((SELECT k.head_id FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $id::uuid AND k.state = 'made' ORDER BY k.n LIMIT 1), '')".scalar<str>()?
+}
+
+/// Lines added and removed, and files changed, from `base` (the session's start; "" for none, the
+/// empty tree) to `commit`, by `git diff --numstat`. A binary file counts as a file and no lines.
+/// What git cannot say counts as nothing: the summary's numbers, never a checkpoint's failure.
+pub fn change_counts(g: gitrepo.Git, dir: str, base: str, commit: str) -> (i64, i64, i64) needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    // With no start, against the empty tree, of whichever hash the repository uses.
+    let from = if base.is_empty() {
+        let e = gitrepo.run(g, dir, ["hash-object", "-t", "tree", "--stdin"], "", 4_096, [])
+        if !e.ok() { return (0, 0, 0) }
+        std.text.from_utf8_lossy(e.out.view_of()).trim()
+    } else { base.clone() }
+    let r = gitrepo.run(g, dir, ["diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "--end-of-options", from, commit.clone(), "--"], "", 16_777_216, [])
+    if !r.ok() { return (0, 0, 0) }
+    count_numstat(std.text.from_utf8_lossy(r.out.view_of()))
+}
+
+/// The sums of `git diff --numstat`'s lines: added, removed, and how many files.
+pub fn count_numstat(text: str) -> (i64, i64, i64) {
+    let added: i64 = 0
+    let removed: i64 = 0
+    let files: i64 = 0
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let cols = line.split("\t")
+        if cols.len() < 3 { continue }
+        files += 1
+        if (try std.num.parse_i64(cols[0])).ok() is .Some(a) { added += a }
+        if (try std.num.parse_i64(cols[1])).ok() is .Some(b) { removed += b }
+    }
+    (added, removed, files)
 }

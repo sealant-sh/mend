@@ -149,44 +149,54 @@ priv struct MemberHeld {
 /// with their credential live, read with their rows locked for share, so a removal, a revoke or a
 /// sign-out that commits first wins and one that comes after waits for this to commit; and
 /// `decide` still allows with the facts read now. Call it after taking the subject's own lock.
-pub fn hold(tx: sql.Tx, g: access.Grant) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn hold(tx: sql.Tx, g: access.Grant) -> bool needs { sql.Db } fails { sql.Error } { decide_again(tx, g, true)? }
+
+/// `hold`'s decision with the facts as they are now, taking no lock: for a read that writes
+/// nothing after it (a look at the feed), so it holds nothing, and neither takes a transaction
+/// id nor marks a row.
+pub fn still_allowed(tx: sql.Tx, g: access.Grant) -> bool needs { sql.Db } fails { sql.Error } { decide_again(tx, g, false)? }
+
+priv fn decide_again(tx: sql.Tx, g: access.Grant, lock: bool) -> bool needs { sql.Db } fails { sql.Error } {
+    let share_mp = sql.frag(if lock { "FOR SHARE OF m, p" } else { "" })
+    let share = sql.frag(if lock { "FOR SHARE" } else { "" })
     let a = g.actor()
     let person = a.person.clone()
     let org = a.org.clone()
     if !is_uuid_text(person) || !is_uuid_text(org) { return false }
-    let .Some(row) = tx.query_opt<MemberHeld>(sql"SELECT m.role, p.operator FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = $org::uuid AND m.person_id = $person::uuid AND p.disabled_at IS NULL FOR SHARE OF m, p")? else { return false }
+    let .Some(row) = tx.query_opt<MemberHeld>(sql"SELECT m.role, p.operator FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = $org::uuid AND m.person_id = $person::uuid AND p.disabled_at IS NULL ${share_mp}")? else { return false }
     let cred = a.credential.clone()
     if cred.starts_with("key:") {
         let id: str = cred[4..].clone()
         if !is_uuid_text(id) { return false }
-        let live = tx.scalar_opt<str>(sql"SELECT id::text FROM access_keys WHERE id = $id::uuid AND person_id = $person::uuid AND organization_id = $org::uuid AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) FOR SHARE")?
+        let live = tx.scalar_opt<str>(sql"SELECT id::text FROM access_keys WHERE id = $id::uuid AND person_id = $person::uuid AND organization_id = $org::uuid AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) ${share}")?
         if live.is_none() { return false }
     } else if cred.starts_with("web:") {
         let id: str = cred[4..].clone()
         if !is_uuid_text(id) { return false }
-        let live = tx.scalar_opt<str>(sql"SELECT id::text FROM web_sessions WHERE id = $id::uuid AND person_id = $person::uuid AND organization_id = $org::uuid AND ended_at IS NULL AND expires_at > now() FOR SHARE")?
+        let live = tx.scalar_opt<str>(sql"SELECT id::text FROM web_sessions WHERE id = $id::uuid AND person_id = $person::uuid AND organization_id = $org::uuid AND ended_at IS NULL AND expires_at > now() ${share}")?
         if live.is_none() { return false }
     } else if !cred.is_empty() {
         return false
     }
     let now = access.Actor { person: person.clone(), org: org.clone(), role: role_of(row.role), operator: row.operator, via: a.via, credential: cred.clone() }
-    let t = target_in(tx, now, g.action(), g.subject())?
+    let t = target_in(tx, now, g.action(), g.subject(), lock)?
     access.still(g, now, t)
 }
 
 /// `target_of`, read in `tx`.
-priv fn target_in(tx: sql.Tx, a: access.Actor, act: access.Action, subject: str) -> access.Target needs { sql.Db } fails { sql.Error } {
+priv fn target_in(tx: sql.Tx, a: access.Actor, act: access.Action, subject: str, lock: bool) -> access.Target needs { sql.Db } fails { sql.Error } {
+    let share_p = sql.frag(if lock { "FOR SHARE OF p" } else { "" })
     match act.kind() {
         .Session => {
             if !is_uuid_text(subject) { return access.Target.Session { org: "", creator: "", shared: false, owner: "" } }
-            match tx.query_opt<SessionFacts>(sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, s.owner_id::text AS owner FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $subject::uuid FOR SHARE OF p")? {
+            match tx.query_opt<SessionFacts>(sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, s.owner_id::text AS owner FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $subject::uuid ${share_p}")? {
                 .Some(f) => access.Target.Session { org: f.org, creator: f.creator, shared: f.shared, owner: f.owner },
                 .None => access.Target.Session { org: "", creator: "", shared: false, owner: "" },
             }
         },
         .Project => {
             if !is_uuid_text(subject) { return access.Target.Project { org: "", creator: "", shared: false, creator_member: false } }
-            match tx.query_opt<ProjectFacts>(sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, EXISTS (SELECT 1 FROM memberships m JOIN people x ON x.id = m.person_id WHERE m.organization_id = p.organization_id AND m.person_id = p.owner_id AND x.disabled_at IS NULL) AS creator_member FROM projects p WHERE p.id = $subject::uuid FOR SHARE OF p")? {
+            match tx.query_opt<ProjectFacts>(sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, EXISTS (SELECT 1 FROM memberships m JOIN people x ON x.id = m.person_id WHERE m.organization_id = p.organization_id AND m.person_id = p.owner_id AND x.disabled_at IS NULL) AS creator_member FROM projects p WHERE p.id = $subject::uuid ${share_p}")? {
                 .Some(f) => access.Target.Project { org: f.org, creator: f.creator, shared: f.shared, creator_member: f.creator_member },
                 .None => access.Target.Project { org: "", creator: "", shared: false, creator_member: false },
             }
@@ -207,7 +217,7 @@ priv fn target_in(tx: sql.Tx, a: access.Actor, act: access.Action, subject: str)
             if subject.is_empty() { return access.Target.Machine { org: a.org.clone(), owner: a.person.clone() } }
             if subject == "organization" { return access.Target.Machine { org: a.org.clone(), owner: "" } }
             if !is_uuid_text(subject) { return access.Target.Machine { org: "", owner: "" } }
-            match tx.query_opt<MachineFacts>(sql"SELECT coalesce(organization_id::text, '') AS org, coalesce(owner_id::text, '') AS owner FROM nodes WHERE id = $subject::uuid AND revoked_at IS NULL FOR SHARE")? {
+            match tx.query_opt<MachineFacts>(sql"SELECT coalesce(organization_id::text, '') AS org, coalesce(owner_id::text, '') AS owner FROM nodes WHERE id = $subject::uuid AND revoked_at IS NULL ${sql.frag(if lock { "FOR SHARE" } else { "" })}")? {
                 .Some(f) => access.Target.Machine { org: f.org, owner: f.owner },
                 .None => access.Target.Machine { org: "", owner: "" },
             }

@@ -1,0 +1,116 @@
+namespace store
+
+/// What a session list shows, and how a page follows it (`docs/blood-api.md`, "Session
+/// summaries"). The number is whichever came next when it merged: 12 and 13 are 4.2b's Git
+/// logins and consents.
+pub const M0014_SUMMARIES: str = r#"
+-- The transaction that last changed what a summary of the session shows, and when it was last
+-- active. A feed reads the rows touched at or after its cursor, the oldest transaction still
+-- running when it last read, so one that commits late is never missed.
+ALTER TABLE sessions ADD COLUMN touched_xid xid8 NOT NULL DEFAULT pg_current_xact_id();
+-- The transaction that made it: a project hidden after it was made tells those who saw it by the
+-- project that it is gone; one made after, they never saw, and hear nothing of.
+ALTER TABLE sessions ADD COLUMN created_xid xid8 NOT NULL DEFAULT pg_current_xact_id();
+ALTER TABLE sessions ADD COLUMN activity_at timestamptz NOT NULL DEFAULT now();
+-- Why its next turn waits, as a code (`login_reasons()`, `node_silent`, `no_machine`, ...).
+ALTER TABLE sessions ADD COLUMN waiting_code text NOT NULL DEFAULT '';
+CREATE INDEX sessions_touched ON sessions (touched_xid);
+-- A project's touch finds its sessions by this.
+CREATE INDEX sessions_project ON sessions (project_id);
+UPDATE sessions SET activity_at = active_at;
+
+-- What a checkpoint's change against the session's start holds, counted when it is made.
+ALTER TABLE checkpoints ADD COLUMN added bigint NOT NULL DEFAULT 0 CHECK (added >= 0);
+ALTER TABLE checkpoints ADD COLUMN removed bigint NOT NULL DEFAULT 0 CHECK (removed >= 0);
+ALTER TABLE checkpoints ADD COLUMN files bigint NOT NULL DEFAULT 0 CHECK (files >= 0);
+
+-- A person's own marks on a session in their inbox: done, or snoozed until a time.
+CREATE TABLE session_marks (
+    person_id uuid NOT NULL REFERENCES people (id) ON DELETE CASCADE,
+    session_id uuid NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    done_at timestamptz,
+    snoozed_until timestamptz,
+    touched_xid xid8 NOT NULL DEFAULT pg_current_xact_id(),
+    PRIMARY KEY (person_id, session_id)
+);
+CREATE INDEX session_marks_touched ON session_marks (touched_xid);
+
+-- Every write that changes what a summary shows moves its session's `touched_xid`, whoever writes
+-- it and however its SQL was built: the database keeps the rule, not a list of writers. A
+-- reply's pieces change none of these columns, so a turn's busiest writes touch nothing here
+-- (`append_event` moves `activity_at` itself, at most every 15 s): each trigger names the columns
+-- it watches (`UPDATE OF`), so a write that sets none of them, as an event's does, never reaches
+-- one. `summaries_tests.blood`
+-- checks that each column a summary reads is one of these, or says why not.
+CREATE FUNCTION summary_touch() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.touched_xid := pg_current_xact_id();
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER sessions_summary BEFORE UPDATE OF title, agent, waiting, waiting_code, deleted_at, project_id, owner_id, save_state ON sessions FOR EACH ROW
+    WHEN (OLD.title IS DISTINCT FROM NEW.title OR OLD.agent IS DISTINCT FROM NEW.agent
+        OR OLD.waiting IS DISTINCT FROM NEW.waiting OR OLD.waiting_code IS DISTINCT FROM NEW.waiting_code
+        OR OLD.deleted_at IS DISTINCT FROM NEW.deleted_at OR OLD.project_id IS DISTINCT FROM NEW.project_id
+        OR OLD.owner_id IS DISTINCT FROM NEW.owner_id OR OLD.save_state IS DISTINCT FROM NEW.save_state)
+    EXECUTE FUNCTION summary_touch();
+
+CREATE FUNCTION summary_touch_session() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        UPDATE sessions SET touched_xid = pg_current_xact_id() WHERE id = OLD.session_id;
+    ELSE
+        UPDATE sessions SET touched_xid = pg_current_xact_id() WHERE id = NEW.session_id;
+    END IF;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER turns_summary_rows AFTER INSERT OR DELETE ON turns FOR EACH ROW EXECUTE FUNCTION summary_touch_session();
+CREATE TRIGGER turns_summary AFTER UPDATE OF phase, stop, outcome ON turns FOR EACH ROW
+    WHEN (OLD.phase IS DISTINCT FROM NEW.phase OR OLD.stop IS DISTINCT FROM NEW.stop OR OLD.outcome IS DISTINCT FROM NEW.outcome)
+    EXECUTE FUNCTION summary_touch_session();
+CREATE TRIGGER agent_requests_summary_rows AFTER INSERT OR DELETE ON agent_requests FOR EACH ROW EXECUTE FUNCTION summary_touch_session();
+CREATE TRIGGER agent_requests_summary AFTER UPDATE OF state ON agent_requests FOR EACH ROW
+    WHEN (OLD.state IS DISTINCT FROM NEW.state) EXECUTE FUNCTION summary_touch_session();
+CREATE TRIGGER landings_summary_rows AFTER INSERT OR DELETE ON landings FOR EACH ROW EXECUTE FUNCTION summary_touch_session();
+CREATE TRIGGER landings_summary AFTER UPDATE OF state ON landings FOR EACH ROW
+    WHEN (OLD.state IS DISTINCT FROM NEW.state) EXECUTE FUNCTION summary_touch_session();
+
+CREATE FUNCTION summary_touch_worktree() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        UPDATE sessions SET touched_xid = pg_current_xact_id() WHERE id = (SELECT session_id FROM worktrees WHERE id = OLD.worktree_id);
+    ELSE
+        UPDATE sessions SET touched_xid = pg_current_xact_id() WHERE id = (SELECT session_id FROM worktrees WHERE id = NEW.worktree_id);
+    END IF;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER checkpoints_summary_rows AFTER INSERT OR DELETE ON checkpoints FOR EACH ROW EXECUTE FUNCTION summary_touch_worktree();
+CREATE TRIGGER checkpoints_summary AFTER UPDATE OF state, n, added, removed, files ON checkpoints FOR EACH ROW
+    WHEN (OLD.state IS DISTINCT FROM NEW.state OR OLD.n IS DISTINCT FROM NEW.n OR OLD.added IS DISTINCT FROM NEW.added
+        OR OLD.removed IS DISTINCT FROM NEW.removed OR OLD.files IS DISTINCT FROM NEW.files)
+    EXECUTE FUNCTION summary_touch_worktree();
+
+-- A project's and a person's rows keep their own touches, which a feed's key reads with the
+-- session's: a rename, a project shared or taken over, moves one row, never its sessions'. A
+-- writer of a session's things holds the session and then reads its project and owner (`hold`),
+-- so a write that took the project and then its sessions would wait on it the other way round.
+-- `hidden_xid`: the transaction that last made the project private, so a feed tells those who
+-- saw its sessions by it that they are gone, and no one else anything.
+ALTER TABLE projects ADD COLUMN touched_xid xid8 NOT NULL DEFAULT '0';
+ALTER TABLE projects ADD COLUMN hidden_xid xid8 NOT NULL DEFAULT '0';
+ALTER TABLE people ADD COLUMN touched_xid xid8 NOT NULL DEFAULT '0';
+CREATE TRIGGER projects_summary BEFORE UPDATE OF name ON projects FOR EACH ROW
+    WHEN (OLD.name IS DISTINCT FROM NEW.name) EXECUTE FUNCTION summary_touch();
+CREATE TRIGGER people_summary BEFORE UPDATE OF name ON people FOR EACH ROW
+    WHEN (OLD.name IS DISTINCT FROM NEW.name) EXECUTE FUNCTION summary_touch();
+
+-- The server's own facts: `generation` rises when a restore brought back rows touched by
+-- transactions this cluster has not reached, so a cursor from before names another one.
+CREATE TABLE server_state (
+    one boolean PRIMARY KEY DEFAULT true CHECK (one),
+    generation bigint NOT NULL DEFAULT 1
+);
+INSERT INTO server_state DEFAULT VALUES;
+"#

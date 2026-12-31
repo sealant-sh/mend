@@ -1,0 +1,428 @@
+namespace store
+
+// Session summaries and the feed that keeps a list of them right (`docs/blood-api.md`, "Session
+// summaries"). A summary reads no content: no event, no prompt, no reply, no diff.
+//
+// A session's `touched_xid` is the transaction that last changed what its summary shows: the
+// triggers of migration 14 move it at every write of a column a summary reads, `append_event` at
+// every event but a reply's pieces (and for those, at most every `ACTIVITY_SECS`), and
+// a project's and a person's rows their own (`set_shared`, `take_over`, a rename), so a change of
+// many sessions takes no session row. A feed's cursor keeps the snapshot its
+// last span read in: a look reads the rows touched by a transaction that snapshot could not see
+// (one at or after its `xmax`, or one running then), so one that commits late is never missed,
+// a row is sent again only when it changed or its transaction was running, and one sent twice is
+// an upsert. A look sends at most `FEED_PAGE` rows; a span of more goes on from the last it sent,
+// keeping its first look's snapshot. A cursor also names the cluster and the server's
+// `generation`, so one from before a restore is refused, not read.
+
+/// The most rows one look of the feed sends.
+pub const FEED_PAGE: i64 = 500
+
+@derive(sql.Row, Eq, Show)
+pub struct SummaryRow {
+    pub id: str
+    pub project_id: str
+    pub project_name: str
+    pub title: str
+    pub owner_id: str
+    pub owner_name: str
+    pub agent: str
+    /// `idle`, `starting`, `running`, `waiting_on_you`, `waiting`, `stopping`, `completed`,
+    /// `failed` or `stopped`.
+    pub state: str
+    /// Who must act for it to go on: `request` (its owner answers the agent), `login` (its owner
+    /// connects or fixes a login), `git_consent` (its owner answers about a Git login),
+    /// `operator` (whoever runs the server), `machine` (a machine must come or free up), `server`
+    /// (the server is at it; no one acts), `other` (a reason this server does not map), or "".
+    pub waiting_on: str
+    /// Why, as the server's code (`session.waiting`'s): "" for a request or when it does not wait.
+    pub waiting_reason: str
+    pub active_at: str
+    pub created_at: str
+    /// How its last settled turn ended: `completed`, `failed`, `interrupted`, or "".
+    pub last_outcome: str
+    pub added: i64
+    pub removed: i64
+    pub files: i64
+    /// Its last landing's state, or "".
+    pub landing: str
+    /// `sessions.save_state`: `not_saved` when its last save failed.
+    pub save: str
+    /// The person's own marks on it.
+    pub done_at: str
+    pub snoozed_until: str
+}
+
+/// A row of a look: the summary, and what the look makes of it.
+@derive(sql.Row, Eq, Show)
+priv struct LookRow {
+    id: str
+    project_id: str
+    project_name: str
+    title: str
+    owner_id: str
+    owner_name: str
+    agent: str
+    state: str
+    waiting_on: str
+    waiting_reason: str
+    active_at: str
+    created_at: str
+    last_outcome: str
+    added: i64
+    removed: i64
+    files: i64
+    landing: str
+    save: str
+    done_at: str
+    snoozed_until: str
+    /// The person sees it now; it is deleted; it was hidden from them in this look's span.
+    sees: bool
+    deleted: bool
+    hidden: bool
+    /// Its key in the feed's order: the latest of its touches, and its id.
+    k: str
+}
+
+/// The columns of a summary, from `s` (sessions), `p` (its project), `o` (its owner) and `m` (the
+/// person's marks). Each lateral reads only the columns it names: phases, outcomes, a request's
+/// state, a checkpoint's counts, a landing's state.
+priv fn summary_columns() -> str {
+    let active = iso("s.activity_at")
+    let created = iso("s.created_at")
+    let done = iso("m.done_at")
+    let snoozed = iso("m.snoozed_until")
+    "s.id::text AS id, s.project_id::text AS project_id, p.name AS project_name, s.title, s.owner_id::text AS owner_id, o.name AS owner_name, s.agent, CASE WHEN ot.phase IS NULL THEN (CASE WHEN lt.outcome IS NULL THEN 'idle' WHEN lt.outcome = 'completed' THEN 'completed' WHEN lt.outcome = 'failed' THEN 'failed' ELSE 'stopped' END) WHEN ot.stop THEN 'stopping' WHEN rq.open THEN 'waiting_on_you' WHEN ot.phase IN ('sending', 'running') THEN 'running' WHEN s.waiting THEN 'waiting' ELSE 'starting' END AS state, CASE WHEN ot.phase IS NULL THEN '' WHEN rq.open THEN 'request' WHEN NOT s.waiting THEN '' WHEN s.waiting_code IN ('no_login', 'login_refused') THEN 'login' WHEN s.waiting_code = 'no_logins_kept' THEN 'operator' WHEN s.waiting_code = 'git_consent' THEN 'git_consent' WHEN s.waiting_code IN ('no_machine', 'node_silent', 'node_drained') THEN 'machine' WHEN s.waiting_code IN ('git_probe', 'removal_holds') THEN 'server' ELSE 'other' END AS waiting_on, CASE WHEN ot.phase IS NOT NULL AND NOT rq.open AND s.waiting THEN s.waiting_code ELSE '' END AS waiting_reason, $active AS active_at, $created AS created_at, coalesce(lt.outcome, '') AS last_outcome, coalesce(cp.added, 0)::bigint AS added, coalesce(cp.removed, 0)::bigint AS removed, coalesce(cp.files, 0)::bigint AS files, coalesce(ld.state, '') AS landing, s.save_state AS save, coalesce($done, '') AS done_at, coalesce($snoozed, '') AS snoozed_until"
+}
+
+priv fn summary_from(person: str) -> sql.Query {
+    sql"${sql.frag(summary_from_text())}$person::uuid"
+}
+
+/// The joins a summary reads, ending where the person is bound.
+priv fn summary_from_text() -> str {
+    "FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people o ON o.id = s.owner_id LEFT JOIN LATERAL (SELECT t.phase, t.stop FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled' ORDER BY t.ordinal LIMIT 1) ot ON true LEFT JOIN LATERAL (SELECT t.outcome FROM turns t WHERE t.session_id = s.id AND t.phase = 'settled' ORDER BY t.ordinal DESC LIMIT 1) lt ON true LEFT JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM agent_requests r WHERE r.session_id = s.id AND r.state = 'open') AS open) rq ON true LEFT JOIN LATERAL (SELECT c.added, c.removed, c.files FROM checkpoints c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id AND c.state = 'made' ORDER BY c.n DESC LIMIT 1) cp ON true LEFT JOIN LATERAL (SELECT l.state FROM landings l WHERE l.session_id = s.id ORDER BY l.seq DESC LIMIT 1) ld ON true LEFT JOIN session_marks m ON m.session_id = s.id AND m.person_id = "
+}
+
+/// A page of the list: the summaries, the id to go on after, and the feed's cursor from before
+/// it was read.
+@derive(Eq, Show)
+pub struct SummaryPage {
+    pub rows: Vec<SummaryRow>
+    pub next: str
+    pub cursor: str
+}
+
+/// The sessions `g`'s person sees (`ListSessions`), newest first, `limit` of them after session
+/// `after` ("" for the first page), with the feed's cursor taken before they were read: a page
+/// that follows the feed from it misses nothing that changed since.
+pub fn list_summaries(g: access.Grant, after: str, limit: i64) -> Option<SummaryPage> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ListSessions { return .None }
+    let person = g.person()
+    let sees = sees_session_sql(person, g.org())
+    let cols = summary_columns()
+    let from = summary_from(person)
+    let n = std.num.max(1, std.num.min(limit, FEED_PAGE))
+    let look = n + 1
+    sql.tx({ mut tx =>
+        let _ = tx.exec(sql"SET LOCAL jit = off")?
+        let cursor = fresh_cursor(tx)?
+        let rows = if after.is_empty() {
+            tx.query_as<SummaryRow>(sql"SELECT ${sql.frag(cols)} $from WHERE ${sees} AND s.deleted_at IS NULL ORDER BY s.created_at DESC, s.id DESC LIMIT $look")?
+        } else {
+            if !is_uuid_text(after) { return .Some(SummaryPage { rows: [], next: "", cursor }) }
+            tx.query_as<SummaryRow>(sql"SELECT ${sql.frag(cols)} $from WHERE ${sees} AND s.deleted_at IS NULL AND (s.created_at, s.id) < (SELECT a.created_at, a.id FROM sessions a WHERE a.id = $after::uuid) ORDER BY s.created_at DESC, s.id DESC LIMIT $look")?
+        }
+        let more = rows.len().to_i64() > n
+        let out: Vec<SummaryRow> = []
+        for r in rows { if out.len().to_i64() < n { out.push(r.clone()) } }
+        let next = if more && !out.is_empty() { out[out.len() - 1].id.clone() } else { "" }
+        .Some(SummaryPage { rows: out, next, cursor })
+    })?
+}
+
+/// What a feed's look found: summaries to show or change, sessions gone from the person's sight,
+/// and the cursor to look from next.
+@derive(Eq, Show)
+pub struct FeedLook {
+    pub rows: Vec<SummaryRow>
+    pub gone: Vec<str>
+    pub cursor: str
+    /// The look was a full page: more wait in its span.
+    pub more: bool
+}
+
+/// What a look at the feed came to.
+@derive(Eq, Show)
+pub enum Looked {
+    Found(FeedLook)
+    /// The cursor is not one of this database's, or is from before a restore: read the list again.
+    Stale
+    /// The person is no longer a member, or their sign-in or key ended: the stream ends.
+    Refused
+}
+
+/// What a cursor a client sent is.
+@derive(Eq, Show)
+pub enum CursorIs {
+    Good
+    /// Not a cursor at all.
+    Malformed
+    /// Another cluster's, or from before a restore: read the list again.
+    Stale
+}
+
+/// Whether `text` is a cursor this server can follow a feed from.
+pub fn cursor_is(text: str) -> CursorIs needs { sql.Db } fails { sql.Error } {
+    let .Some(c) = parse_cursor(text) else { return .Malformed }
+    sql.tx({ mut tx =>
+        let here = cursor_of(tx)?
+        if c.cluster != here.cluster || c.generation != here.generation { CursorIs.Stale } else { CursorIs.Good }
+    })?
+}
+
+/// A look at the feed of `g`'s person (`ListSessions`) from `cursor`.
+/// A row's key in the feed's order: the latest of its own touches, its project's (a name, sharing,
+/// hiding, a take-over), its owner's (a name), and the person's mark's.
+priv fn feed_key_text() -> str { "greatest(s.touched_xid, p.touched_xid, p.hidden_xid, o.touched_xid, coalesce(m.touched_xid, '0'::xid8))" }
+
+/// A look's query: the rows of `person`'s organization changed since `c.seen`, after `c`'s place
+/// in its span, at most `look` of them.
+priv fn look_sql(person: str, org: str, c: Cursor, look: i64) -> sql.Query {
+    let sees = sees_session_sql(person, org)
+    let cols = summary_columns()
+    let from = summary_from(person)
+    let key = sql.frag(feed_key_text())
+    let changed = changed_sql(c.seen, person)
+    // Hidden since the reader's snapshot, and made before it was hidden: they could have seen it.
+    let unseen_hidden = "(${unseen_sql("p.hidden_xid", c.seen)} AND s.created_xid < p.hidden_xid)"
+    let ak = c.after_k.clone()
+    let aid = c.after_id.clone()
+    // Only rows of the person's organization: a touched row of another says nothing to them. Of
+    // those, a row they see is shown; one they could see by its project and is deleted, or was
+    // hidden from them since the last span, is gone; any other is not mentioned at all.
+    // The changed ones first, then each one's summary by its id (`LIMIT 1` keeps the planner from
+    // joining every session first): a look costs what changed, not how many sessions there are.
+    sql"WITH c AS MATERIALIZED ($changed) SELECT x.* FROM c CROSS JOIN LATERAL (SELECT ${sql.frag(cols)}, (${sees} AND s.deleted_at IS NULL) AS sees, s.deleted_at IS NOT NULL AS deleted, ${sql.frag(unseen_hidden)} AS hidden, ${key}::text AS k $from WHERE s.id = c.id AND p.organization_id = $org::uuid LIMIT 1) x WHERE (x.k::xid8, x.id::uuid) > ($ak::xid8, $aid::uuid) ORDER BY x.k::xid8, x.id::uuid LIMIT $look"
+}
+
+pub fn feed_look(g: access.Grant, cursor: str) -> Looked needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ListSessions { return .Stale }
+    let person = g.person()
+    let org = g.org()
+    let page = FEED_PAGE
+    let look = page + 1
+    sql.tx({ mut tx =>
+        // A look reads a few rows by their keys; compiling it (`jit`, for a plan the planner
+        // costs at every session) took fifteen times as long as running it.
+        let _ = tx.exec(sql"SET LOCAL jit = off")?
+        let here = cursor_of(tx)?
+        let .Some(c) = parse_cursor(cursor) else { return .Stale }
+        if c.cluster != here.cluster || c.generation != here.generation { return .Stale }
+        // Decided again with the facts as they are now, as every look is: a removal or a revoke
+        // that committed ends the stream here, whatever else ends it first. A look writes
+        // nothing, so it locks nothing either (`still_allowed`, not `hold`).
+        if !still_allowed(tx, g)? { return .Refused }
+        // The snapshot this look reads in, taken first: a span's first look keeps it, and the
+        // next span reads what it could not see.
+        let now = snapshot_of(tx)?
+        let span = if c.span.xmax.is_empty() { now } else { c.span.clone() }
+        let rows = tx.query_as<LookRow>(look_sql(person, org, c, look))?
+        let shown: Vec<SummaryRow> = []
+        let gone: Vec<str> = []
+        let sent: i64 = 0
+        let last_k = ""
+        let last_id = ""
+        for r in rows {
+            if sent >= page { break }
+            sent += 1
+            last_k = r.k.clone()
+            last_id = r.id.clone()
+            if r.sees {
+                shown.push(SummaryRow { id: r.id.clone(), project_id: r.project_id.clone(), project_name: r.project_name.clone(), title: r.title.clone(), owner_id: r.owner_id.clone(), owner_name: r.owner_name.clone(), agent: r.agent.clone(), state: r.state.clone(), waiting_on: r.waiting_on.clone(), waiting_reason: r.waiting_reason.clone(), active_at: r.active_at.clone(), created_at: r.created_at.clone(), last_outcome: r.last_outcome.clone(), added: r.added, removed: r.removed, files: r.files, landing: r.landing.clone(), save: r.save.clone(), done_at: r.done_at.clone(), snoozed_until: r.snoozed_until.clone() })
+            } else if r.deleted && could_see(tx, person, org, r.id)? {
+                gone.push(r.id.clone())
+            } else if r.hidden {
+                gone.push(r.id.clone())
+            }
+        }
+        // A full page goes on after its last row, keeping its span's snapshot; a shorter one ends
+        // the span, whose snapshot is what the next one reads past. Rows that committed while the
+        // span paged are past that snapshot, so the next span reads them, at most once again.
+        let more = rows.len().to_i64() > page
+        let next = if more {
+            Cursor { cluster: here.cluster.clone(), generation: here.generation, seen: c.seen.clone(), span, after_k: last_k, after_id: last_id }
+        } else {
+            Cursor { cluster: here.cluster.clone(), generation: here.generation, seen: span, span: Snapshot { xmax: "", xip: [] }, after_k: "0", after_id: NO_ID }
+        }
+        .Found(FeedLook { rows: shown, gone, cursor: next.text(), more })
+    })?
+}
+
+/// Whether `person` of `org` could see session `id` by its project, as it is now: for a deleted
+/// one, whether to tell them it is gone.
+priv fn could_see(tx: sql.Tx, person: str, org: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let sees = sees_session_sql(person, org)
+    tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $id::uuid AND ${sees})")?
+}
+
+/// `g`'s person (`ReadSession`) marks session `id` done, or not, and snoozed until `until` (UTC,
+/// RFC 3339; "" for not). `None` when there is no such session they see.
+pub fn mark_session(g: access.Grant, id: str, done: bool, until: str) -> Option<SummaryRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ReadSession || g.subject() != id { return .None }
+    let person = g.person()
+    let sees = sees_session_sql(person, g.org())
+    let cols = summary_columns()
+    let from = summary_from(person)
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND deleted_at IS NULL FOR UPDATE")? else { return .None }
+        if !hold(tx, g)? { return .None }
+        let _ = tx.exec(sql"INSERT INTO session_marks (person_id, session_id, done_at, snoozed_until) VALUES ($person::uuid, $id::uuid, CASE WHEN $done THEN now() END, nullif($until, '')::timestamptz) ON CONFLICT (person_id, session_id) DO UPDATE SET done_at = CASE WHEN $done THEN coalesce(session_marks.done_at, now()) END, snoozed_until = nullif($until, '')::timestamptz, touched_xid = pg_current_xact_id()")?
+        tx.query_opt<SummaryRow>(sql"SELECT ${sql.frag(cols)} $from WHERE s.id = $id::uuid AND ${sees}")?
+    })?
+}
+
+/// A snapshot, as a cursor keeps it: the first transaction it could not see (`xmax`) and those
+/// before it still running (`xip`). With more running than `MAX_XIP`, only the oldest is kept,
+/// as `xmax`: the next span then reads more again, never less.
+@derive(Eq, Show)
+priv struct Snapshot {
+    xmax: str
+    xip: Vec<str>
+}
+
+priv const MAX_XIP: u64 = 64
+
+/// A feed's cursor: the cluster and generation it is of, the snapshot whose unseen rows it reads
+/// (`seen`), and while a span pages, that span's own snapshot and the last row a look of it sent.
+@derive(Eq, Show)
+priv struct Cursor {
+    cluster: str
+    generation: i64
+    seen: Snapshot
+    span: Snapshot
+    after_k: str
+    after_id: str
+}
+
+priv const NO_ID: str = "00000000-0000-0000-0000-000000000000"
+
+priv fn Snapshot.text(n: Snapshot) -> str {
+    if n.xip.is_empty() { n.xmax.clone() } else { "${n.xmax}-${std.text.join(n.xip, "-")}" }
+}
+
+priv fn Cursor.text(c: Cursor) -> str {
+    "v1.${c.cluster}.${c.generation}.${c.seen.text()}.${c.span.text()}.${c.after_k}.${if c.after_id == NO_ID { "" } else { c.after_id }}"
+}
+
+priv fn digits(s: str) -> bool {
+    if s.is_empty() || s.len() > 20 { return false }
+    for i in 0u64..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
+
+/// A snapshot from its text; "" is none, when `empty_ok`.
+priv fn parse_snapshot(text: str, empty_ok: bool) -> Option<Snapshot> {
+    if text.is_empty() { return if empty_ok { .Some(Snapshot { xmax: "", xip: [] }) } else { .None } }
+    let parts = text.split("-")
+    if parts.len() > MAX_XIP + 1 { return .None }
+    for p in parts { if !digits(p) { return .None } }
+    let xip: Vec<str> = []
+    for i in 1u64..parts.len() { xip.push(parts[i].clone()) }
+    .Some(Snapshot { xmax: parts[0].clone(), xip })
+}
+
+priv fn parse_cursor(text: str) -> Option<Cursor> {
+    let parts = text.split(".")
+    if parts.len() != 7 || parts[0] != "v1" { return .None }
+    let generation_got: Option<i64> = try std.num.parse_i64(parts[2])
+    let .Some(generation) = generation_got else { return .None }
+    if parts[1].is_empty() || parts[1].len() > 40 { return .None }
+    let .Some(seen) = parse_snapshot(parts[3], false) else { return .None }
+    let .Some(span) = parse_snapshot(parts[4], true) else { return .None }
+    if !digits(parts[5]) { return .None }
+    let after_id = if parts[6].is_empty() { NO_ID } else { parts[6].clone() }
+    if !is_uuid_text(after_id) { return .None }
+    // Within a span only: a cursor that has gone on after a row has the span it is in.
+    if span.xmax.is_empty() && (parts[5] != "0" || after_id != NO_ID) { return .None }
+    .Some(Cursor { cluster: parts[1].clone(), generation, seen, span, after_k: parts[5].clone(), after_id })
+}
+
+/// The SQL that `xid` (an expression) is a transaction `seen` could not see: at or after its
+/// `xmax`, or one it saw running. Its numbers were checked as digits when the cursor was read.
+priv fn unseen_sql(xid: str, seen: Snapshot) -> str {
+    let running = if seen.xip.is_empty() { "" } else { " OR $xid = ANY ('{${std.text.join(seen.xip, ",")}}'::xid8[])" }
+    "($xid >= '${seen.xmax}'::xid8$running)"
+}
+
+/// The ids of the sessions any of whose touches `seen` could not see, each found by its own
+/// index: a session's, its project's (a name, sharing, hiding, a take-over), its owner's, or a
+/// mark of `person`'s. Each touch is asked on its own: the latest of them may be one `seen` saw
+/// while an older one was still running.
+priv fn changed_sql(seen: Snapshot, person: str) -> sql.Query {
+    let st = unseen_sql("touched_xid", seen)
+    let pt = unseen_sql("p.touched_xid", seen)
+    let ph = unseen_sql("p.hidden_xid", seen)
+    let ot = unseen_sql("o.touched_xid", seen)
+    sql"SELECT id FROM sessions WHERE ${sql.frag(st)} UNION SELECT s.id FROM projects p JOIN sessions s ON s.project_id = p.id WHERE ${sql.frag(pt)} OR ${sql.frag(ph)} UNION SELECT s.id FROM people o JOIN sessions s ON s.owner_id = o.id WHERE ${sql.frag(ot)} UNION SELECT session_id FROM session_marks WHERE person_id = $person::uuid AND ${sql.frag(st)}"
+}
+
+/// The parts of one snapshot, read in one statement.
+@derive(sql.Row)
+priv struct SnapshotRow {
+    xmin: str
+    xmax: str
+    running: i64
+    xip: str
+}
+
+/// The snapshot of a statement run now, as a cursor keeps it.
+priv fn snapshot_of(tx: sql.Tx) -> Snapshot needs { sql.Db } fails { sql.Error } {
+    let r = tx.query_one<SnapshotRow>(sql"SELECT pg_snapshot_xmin(n)::text AS xmin, pg_snapshot_xmax(n)::text AS xmax, (SELECT count(*) FROM pg_snapshot_xip(n))::bigint AS running, coalesce((SELECT string_agg(x::text, '-' ORDER BY x) FROM pg_snapshot_xip(n) x), '') AS xip FROM pg_current_snapshot() n")?
+    if r.running.to_u64() > MAX_XIP { return Snapshot { xmax: r.xmin.clone(), xip: [] } }
+    Snapshot { xmax: r.xmax.clone(), xip: if r.xip.is_empty() { [] } else { r.xip.split("-") } }
+}
+
+/// Which cluster this is and the server's generation, in `tx`.
+priv fn cursor_of(tx: sql.Tx) -> Cursor needs { sql.Db } fails { sql.Error } {
+    let generation = tx.scalar<i64>(sql"SELECT generation FROM server_state")?
+    let none = Snapshot { xmax: "", xip: [] }
+    Cursor { cluster: cluster_id(tx)?, generation, seen: none.clone(), span: none, after_k: "0", after_id: NO_ID }
+}
+
+/// The cluster's own id (`pg_control_system`). A server that refuses it to this role gives its
+/// start time instead, so cursors go stale at each of its restarts and a page reads its list
+/// again: slower, never wrong.
+priv fn cluster_id(tx: sql.Tx) -> str needs { sql.Db } fails { sql.Error } {
+    tx.scalar<str>(sql"SELECT CASE WHEN has_function_privilege('pg_control_system()', 'EXECUTE') THEN (SELECT 'c' || system_identifier::text FROM pg_control_system()) ELSE 't' || extract(epoch FROM pg_postmaster_start_time())::bigint::text END")?
+}
+
+/// A cursor from now, in `tx`, before anything is read in it: a list read after it, and a feed
+/// followed from it, miss nothing.
+priv fn fresh_cursor(tx: sql.Tx) -> str needs { sql.Db } fails { sql.Error } {
+    let here = cursor_of(tx)?
+    Cursor { cluster: here.cluster.clone(), generation: here.generation, seen: snapshot_of(tx)?, span: Snapshot { xmax: "", xip: [] }, after_k: "0", after_id: NO_ID }.text()
+}
+
+/// At the server's start: rows touched by transactions this cluster has not reached are from
+/// another one (a dump restored into a new cluster), so they are touched now and the generation
+/// rises: every page reads its list again, once, and no row is sent at every look. Returns
+/// whether it found any.
+pub fn settle_restored() -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let _ = tx.scalar<i64>(sql"SELECT generation FROM server_state FOR UPDATE")?
+        // Before the engine and the routes run, so it takes rows in whatever order it finds them.
+        let a = tx.exec(sql"UPDATE sessions SET touched_xid = least(touched_xid, pg_current_xact_id()), created_xid = least(created_xid, pg_current_xact_id()) WHERE touched_xid > pg_current_xact_id() OR created_xid > pg_current_xact_id()")?
+        let b = tx.exec(sql"UPDATE projects SET touched_xid = least(touched_xid, pg_current_xact_id()), hidden_xid = least(hidden_xid, pg_current_xact_id()) WHERE touched_xid > pg_current_xact_id() OR hidden_xid > pg_current_xact_id()")?
+        let c = tx.exec(sql"UPDATE session_marks SET touched_xid = pg_current_xact_id() WHERE touched_xid > pg_current_xact_id()")?
+        let d = tx.exec(sql"UPDATE people SET touched_xid = pg_current_xact_id() WHERE touched_xid > pg_current_xact_id()")?
+        if a + b + c + d == 0 { return false }
+        let _ = tx.exec(sql"UPDATE server_state SET generation = generation + 1")?
+        true
+    })?
+}
+
+/// How many organizations the server has: with one, a page need not name it.
+pub fn org_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*)::bigint FROM organizations".scalar<i64>()?
+}

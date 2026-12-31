@@ -236,8 +236,8 @@ jobs:
           docker build -t mend-base:ci images/base
       - name: S3 stores of the job's own, over TLS and over plain HTTP
         run: |
-          tooling/s3-standin.sh mend-ci-s3 39000 "$RUNNER_TEMP/s3.env" tls
-          tooling/s3-standin.sh mend-ci-s3-plain 39001 "$RUNNER_TEMP/s3-plain.env"
+          tooling/s3-standin.sh mend-ci-s3 29000 "$RUNNER_TEMP/s3.env" tls
+          tooling/s3-standin.sh mend-ci-s3-plain 29001 "$RUNNER_TEMP/s3-plain.env"
       - name: Saves on the server's disk and in S3
         shell: bash
         env:
@@ -304,7 +304,7 @@ jobs:
           blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
           docker build -t mend-base:ci images/base
       - name: An S3 store of the job's own
-        run: tooling/s3-standin.sh mend-ci-s3 39000 "$RUNNER_TEMP/s3.env"
+        run: tooling/s3-standin.sh mend-ci-s3 29000 "$RUNNER_TEMP/s3.env"
       - name: Work resumes on another node, on the server's disk and in S3
         shell: bash
         env:
@@ -368,7 +368,7 @@ jobs:
           blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
           docker build -t mend-base:ci images/base
       - name: An S3 store of the job's own
-        run: tooling/s3-standin.sh mend-ci-s3 39100 "$RUNNER_TEMP/s3.env"
+        run: tooling/s3-standin.sh mend-ci-s3 29100 "$RUNNER_TEMP/s3.env"
       - name: Claude Code and the logins, and the suites again with Claude
         shell: bash
         env:

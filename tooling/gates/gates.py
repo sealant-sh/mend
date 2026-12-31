@@ -498,6 +498,49 @@ must stay (inside a container or a microVM, whose pids are its own; a script's o
     say(f"kills: every signal in tests is through testkill, to a held child, or says why; {marked} with `{KILL}`.")
 
 
+# --- ports -----------------------------------------------------------------------------------
+
+PORT = "port:"
+# The kernel gives outgoing connections ports from 32768 up (`ip_local_port_range`), so a fixed
+# port there can be held by any connection a moment before a job binds it.
+EPHEMERAL = 32768
+PORT_RE = re.compile(r"(?:(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]):|--port[= ]|\s-p\s+(?:127\.0\.0\.1:)?|PORT=|s3-standin\.sh\s+\S+\s+)(\d{4,5})\b")
+
+
+def port_files():
+    for p in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        yield p.relative_to(ROOT).as_posix()
+    for p in sorted((ROOT / "tooling").rglob("*")):
+        rel = p.relative_to(ROOT).as_posix()
+        if p.is_file() and rel.endswith((".sh", ".py", ".yml")) and not rel.startswith("tooling/gates/"):
+            yield rel
+
+
+def ports():
+    """No fixed listening port at or above 32768 in the workflow or the tooling, unless the line
+    says why with `port:`."""
+    found = []
+    for rel in port_files():
+        for i, text in enumerate(source_lines(rel), 1):
+            if text.lstrip().startswith("#"):
+                continue
+            for m in PORT_RE.finditer(text):
+                if int(m.group(1)) < EPHEMERAL:
+                    continue
+                lines = source_lines(rel)
+                why = PORT in text or (i > 1 and PORT in lines[i - 2] and lines[i - 2].lstrip().startswith("#"))
+                if not why:
+                    found.append(f"  {rel}:{i}: port {m.group(1)}\n      {norm(text)}")
+    if found:
+        raise Gate(f"ports: {len(found)} fixed ports at or above {EPHEMERAL}:\n" + "\n".join(found) + f"""
+
+The kernel gives outgoing connections ports from {EPHEMERAL} up, so a job that binds one there
+fails now and then with "address already in use" (a pull, a probe, anything held it a moment
+before). Use one below {EPHEMERAL} that nothing else here uses, or 0 and read the one given. One that
+must stay says why on the line above: `# {PORT} ...`.""")
+    say(f"ports: no fixed port at or above {EPHEMERAL} in the workflow or the tooling.")
+
+
 # --- workflow ---------------------------------------------------------------------------------
 
 
@@ -881,7 +924,7 @@ def indent(text):
 
 def static():
     failed = []
-    for step in (lint, purity, waits, kills, workflow, lists):
+    for step in (lint, purity, waits, kills, ports, workflow, lists):
         try:
             step()
         except Gate as g:
@@ -902,6 +945,7 @@ def main(argv):
     p.add_argument("--update", action="store_true")
     sub.add_parser("workflow")
     sub.add_parser("kills")
+    sub.add_parser("ports")
     p = sub.add_parser("needs")
     p.add_argument("needs_json", nargs="?")
     p = sub.add_parser("lists")
@@ -932,6 +976,8 @@ def main(argv):
             workflow()
         elif a.cmd == "kills":
             kills()
+        elif a.cmd == "ports":
+            ports()
         elif a.cmd == "needs":
             needs_ok(a.needs_json if a.needs_json is not None else os.environ.get("NEEDS", ""))
         elif a.cmd == "lists":

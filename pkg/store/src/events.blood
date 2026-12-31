@@ -12,9 +12,22 @@ pub struct EventRow {
 /// builds the event's JSON, such as `jsonb_build_object(..)`. Bumping `last_seq` locks the session
 /// row until `tx` ends, so a later event can only commit after this one: a reader that sees
 /// sequence number `n` has already been able to see everything before it.
+///
+/// It moves the session's summary (`touched_xid`, `activity_at`) when `kind` changes what a
+/// summary shows. A piece of the agent's reply, its usage or an item changes only when it was last
+/// active, so those move it at most every `ACTIVITY_SECS`: a reply streamed in many pieces pushes
+/// a summary to the pages that follow the list a few times a minute, not many times a second.
 pub fn append_event(tx: sql.Tx, session_id: str, turn_id: str, kind: str, data: sql.Query) -> i64 needs { sql.Db } fails { sql.Error } {
-    tx.scalar<i64>(sql"WITH s AS (UPDATE sessions SET last_seq = last_seq + 1 WHERE id = $session_id::uuid RETURNING id, last_seq) INSERT INTO session_events (session_id, seq, kind, turn_id, data) SELECT s.id, s.last_seq, $kind, nullif($turn_id, '')::uuid, $data FROM s RETURNING seq")?
+    let shows = summary_shows(kind)
+    let secs = ACTIVITY_SECS
+    tx.scalar<i64>(sql"WITH s AS (UPDATE sessions SET last_seq = last_seq + 1, touched_xid = CASE WHEN $shows OR activity_at < now() - make_interval(secs => $secs) THEN pg_current_xact_id() ELSE touched_xid END, activity_at = CASE WHEN $shows OR activity_at < now() - make_interval(secs => $secs) THEN now() ELSE activity_at END WHERE id = $session_id::uuid RETURNING id, last_seq) INSERT INTO session_events (session_id, seq, kind, turn_id, data) SELECT s.id, s.last_seq, $kind, nullif($turn_id, '')::uuid, $data FROM s RETURNING seq")?
 }
+
+/// How often a session's activity alone moves its summary.
+pub const ACTIVITY_SECS: i64 = 15
+
+/// Whether an event of `kind` changes what a session's summary shows.
+pub fn summary_shows(kind: str) -> bool { kind != "turn.text" && kind != "turn.usage" && kind != "turn.item" }
 
 /// Up to `limit` events of `session_id` after sequence number `after`, in order.
 pub fn events_after(session_id: str, after: i64, limit: i64) -> Vec<EventRow> needs { sql.Db } fails { sql.Error } {

@@ -114,7 +114,9 @@ fix. The node's `export` fetches into the person's repository by its own `git` c
 `pkg/api` that it does not carry fails: `gates.py api --server out/mend-server` runs the server
 built in the `checks` job and fails, naming the first line where they part, when the bytes differ.
 Its bytes are the same on every machine. Build the server and run it with `--update`, then commit
-the file with the change. The access walk holds the server to the same document: every answer it
+the file with the change. `pkg/api/src/revision.blood`, the document's SHA-256, is written with it.
+Two PRs that change `pkg/api` both change these files: after a rebase or a merge, regenerate both
+with `--update`, never merge them by hand. The access walk holds the server to the same document: every answer it
 reads or is refused with, `api.check_reply`.
 
 ## Pure packages are pure
@@ -184,6 +186,15 @@ let k = sh("'${r.k.docker}' exec -u 0 ${d_container_name(r, id)} sh -c 'kill -9 
 
 The suites that kill nodes, proxies, keepers or servers run in CI, never on someone's desktop
 unless they ask for it.
+
+## Fixed ports below the ephemeral range
+
+The kernel gives outgoing connections ports from 32768 up (`ip_local_port_range`), so a job that
+binds a fixed port there fails now and then with "address already in use": the S3 stand-in on
+39000 did, just after the job had pulled an image. `gates.py ports` fails on a fixed port at or
+above 32768 in the workflow or the tooling (a host's `:port`, `--port`, `-p`, `PORT=`, the
+stand-in's port), unless the line above says why with `# port:`. The stand-ins are on 29000,
+29001 and 29100.
 
 ## Models that prove more
 

@@ -1,0 +1,96 @@
+namespace mend.server
+
+// The list's feed as its streams carry it: frames from the feeder's looks, as the person who
+// opened each stream, asked again at every look.
+
+/// A grant as `person`'s own sign-in.
+priv fn signed(person: str, act: access.Action, subject: str) -> access.Grant needs { sql.Db } fails { sql.Error } {
+    let a = store.actor_of_person(person)? ?? fail sql.Error.NotFound
+    a.via = access.Via.Browser
+    store.ask(a, act, subject)?.ok() ?? fail sql.Error.NotFound
+}
+
+/// Everything stream `flight` holds now, or `None` when it has ended.
+priv fn drained(flight: u64) -> Option<str> needs { Hub, std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    loop {
+        match Hub.take(flight, mut out, 1 << 20, now_ms()) {
+            .Wrote { more } => if !more { break },
+            .Empty => break,
+            .Gone => return .None,
+        }
+    }
+    .Some(out.to_str() ?? "")
+}
+
+/// Runs the feeder for longer than a list waits between looks (`FEED_LOOK_MS`), as `run_feeder`
+/// would, ticking as it ticks.
+priv fn feed_all() needs { sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
+    let until = now_ms() + FEED_LOOK_MS * 2 + 200
+    while now_ms() < until {
+        let _ = feed_once()?
+        sleep_ms(FEEDER_TICK_MS)
+    }
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a member's feed carries no byte of another's private session running a whole turn, and ends when they are removed" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+        let .Some(url) = store.test_database_url("summary feed streams") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?.id
+                let _ = store.create_invitation(signed(ada, .Invite, "")?, .Member, 7, "", Vec.filled<u8>(32, 2))? ?? fail sql.Error.NotFound
+                let .Joined { person: carol, .. } = store.accept_invitation_new(Vec.filled<u8>(32, 2), "Carol", "carol", "$$scrypt$$test", .Some(Vec.filled<u8>(32, 3)), "laptop")? else { fail sql.Error.NotFound }
+                // Ada's project is her own: Carol, in her organization, does not see it.
+                let p = store.create_project(store.grant_as(ada, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["/tmp/none"], false)? ?? fail sql.Error.NotFound
+                let sid = (store.create_session(store.grant_as(ada, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "")? ?? fail sql.Error.NotFound).id
+                let ada_actor = store.actor_of_person(ada)? ?? fail sql.Error.NotFound
+                let carol_actor = store.actor_of_person(carol)? ?? fail sql.Error.NotFound
+                let ada_list = store.list_summaries(store.grant_as(ada, .ListSessions, "")? ?? fail sql.Error.NotFound, "", 100)? ?? fail sql.Error.NotFound
+                let carol_list = store.list_summaries(store.grant_as(carol, .ListSessions, "")? ?? fail sql.Error.NotFound, "", 100)? ?? fail sql.Error.NotFound
+                let ada_feed = Hub.open_feed(1, 1, ada_list.cursor, now_ms(), ada_actor) ?? 0
+                let carol_feed = Hub.open_feed(2, 1, carol_list.cursor, now_ms(), carol_actor) ?? 0
+                feed_all()?
+                let before = (drained(ada_feed) ?? "gone", drained(carol_feed) ?? "gone")
+                // A whole turn of Ada's, with its reply's pieces.
+                let t = store.queue_prompt(store.grant_as(ada, .Steer, sid)? ?? fail sql.Error.NotFound, sid, "a private prompt")? ?? fail sql.Error.NotFound
+                Hub.changed(sid)
+                feed_all()?
+                let k = store.step_turn(t.id, 0, .Claim)? ?? fail sql.Error.NotFound
+                let _ = store.step_turn(t.id, k.epoch, .Send)? ?? fail sql.Error.NotFound
+                let entries: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 1, turn: t.id.clone(), body: .Taken }]
+                for i in 0u64..30 { entries.push(nodeproto.Entry { pos: 2 + i, turn: t.id.clone(), body: .Text { text: "a private reply $i" } }) }
+                entries.push(nodeproto.Entry { pos: 32, turn: t.id.clone(), body: .Ended { outcome: .Completed, reason: "" } })
+                let _ = store.apply_entries(sid, "", entries)? ?? fail sql.Error.NotFound
+                Hub.changed(sid)
+                feed_all()?
+                let ada_bytes = drained(ada_feed) ?? "gone"
+                let carol_bytes = drained(carol_feed) ?? "gone"
+                // Carol is removed: her stream ends at the feeder's next look.
+                let removed = store.remove_member(signed(ada, .RemoveMember, carol)?)?
+                Hub.changed(sid)
+                feed_all()?
+                let after = drained(carol_feed)
+                (before, ada_bytes, carol_bytes, removed is .Removed { .. }, after, sid)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let ((ada_before, carol_before), ada_bytes, carol_bytes, removed, after, sid) = got?
+        assert ada_before == "" && carol_before == ""
+        assert carol_bytes == ""
+        assert ada_bytes.contains("event: session.summary\nid: v1.") && ada_bytes.contains(sid) && ada_bytes.contains("\"state\":\"completed\"")
+        assert !ada_bytes.contains("private reply") && !ada_bytes.contains("private prompt")
+        assert removed && after is .None
+    }
+}

@@ -1,0 +1,129 @@
+namespace store
+
+// How fast one session's record takes events, with the summary's index on `touched_xid`: what
+// the console's summaries cost the busiest writer. Tagged `db` and `measure`.
+
+@tag("db")
+@tag("measure")
+@timeout(ms: 300_000)
+test "measured: events appended to one session a second, text and the rest" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("events a second") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 2)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (_, sid, _) = a_session()?
+                let n: u64 = 8_000
+                // The same appends three ways, in turns, so the machine's load falls on all three
+                // alike: as before the summary, as now, and touching the summary at every event.
+                // Commits are not waited on, so what is measured is the work, not the disk.
+                let ms: Vec<u64> = [0, 0, 0, 0]
+                for round in 0u64..4 {
+                    for way in 0u64..4 {
+                        // Before the summary there were no triggers either.
+                        if way == 0 || way == 3 { let _ = sql"ALTER TABLE sessions DISABLE TRIGGER USER".exec()? }
+                        let t0 = std.sys.Clock.now()
+                        for i in 0u64..n / 4 {
+                            let kind = if i % 10 == 9 { "turn.running" } else { "turn.text" }
+                            let _ = sql.tx({ mut tx =>
+                                let _ = tx.exec(sql"SET LOCAL synchronous_commit = off")?
+                                if way == 1 || way == 3 { let _ = append_event(tx, sid, "", kind, sql"jsonb_build_object('turn_id', '00000000-0000-4000-8000-000000000000', 'text', 'x')")? }
+                                else if way == 0 { let _ = tx.scalar<i64>(sql"WITH s AS (UPDATE sessions SET last_seq = last_seq + 1 WHERE id = $sid::uuid RETURNING id, last_seq) INSERT INTO session_events (session_id, seq, kind, data) SELECT s.id, s.last_seq, $kind, jsonb_build_object('turn_id', '00000000-0000-4000-8000-000000000000', 'text', 'x') FROM s RETURNING seq")? }
+                                else { let _ = tx.scalar<i64>(sql"WITH s AS (UPDATE sessions SET last_seq = last_seq + 1, touched_xid = pg_current_xact_id(), activity_at = now() WHERE id = $sid::uuid RETURNING id, last_seq) INSERT INTO session_events (session_id, seq, kind, data) SELECT s.id, s.last_seq, $kind, jsonb_build_object('turn_id', '00000000-0000-4000-8000-000000000000', 'text', 'x') FROM s RETURNING seq")? }
+                            })?
+                        }
+                        ms[way] = ms[way] + (std.sys.Clock.now() - t0) / 1_000_000
+                        if way == 0 || way == 3 { let _ = sql"ALTER TABLE sessions ENABLE TRIGGER USER".exec()? }
+                    }
+                    let _ = round
+                }
+                let names: Vec<str> = ["without the summary or its triggers", "with them, as built", "touching it at every event", "as built, its triggers off"]
+                for way in 0u64..4 { std.sys.Stdio.eprintln("events a second, ${names[way]}: ${n * 1_000 / std.num.max(ms[way], 1)} ($n in ${ms[way]} ms)") }
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+/// Milliseconds since `t0`, as a decimal with one place.
+priv fn ms_since(t0: u64) -> str needs { std.sys.Clock } {
+    let tenths = (std.sys.Clock.now() - t0) / 100_000
+    "${tenths / 10}.${tenths % 10}"
+}
+
+@tag("db")
+@tag("measure")
+@timeout(ms: 600_000)
+test "measured: a look at the feed with 10,000 sessions, 20 pages open, and through a long transaction" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("feed look cost") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (_, carol, _, sid) = two_people()?
+                let _ = sql"INSERT INTO sessions SELECT (jsonb_populate_record(NULL::sessions, to_jsonb(s) || jsonb_build_object('id', gen_random_uuid(), 'title', 'n' || g, 'created_at', now() - g * interval '1 second'))).* FROM sessions s, generate_series(1, 9999) g WHERE s.id = ${sid}::uuid".exec()?
+                let _ = sql"ANALYZE".exec()?
+                let total = sql"SELECT count(*)::bigint FROM sessions".scalar<i64>()?
+                assert total == 10_000
+                let first = listed(carol, "", 100)?
+                assert first.rows.len() == 100
+                // 20 pages open, each looking after one session changed, 50 times.
+                let cursors: Vec<str> = []
+                for _ in 0u64..20 { cursors.push(first.cursor.clone()) }
+                let t0 = std.sys.Clock.now()
+                let looks: u64 = 0
+                for round in 0u64..50 {
+                    let _ = sql"UPDATE sessions SET title = ${"r$round"} WHERE id = ${sid}::uuid".exec()?
+                    for i in 0u64..20 {
+                        let l = look(carol, cursors[i])?
+                        assert l.rows.len() == 1
+                        cursors[i] = l.cursor.clone()
+                        looks += 1
+                    }
+                }
+                let one = (std.sys.Clock.now() - t0) / 1_000 / looks
+                std.sys.Stdio.eprintln("a look, 10,000 sessions, one changed: $one us on average over $looks looks (20 pages, 50 changes)")
+                // An idle look: nothing changed.
+                let t1 = std.sys.Clock.now()
+                for i in 0u64..20 { assert look(carol, cursors[i])?.rows.is_empty() }
+                std.sys.Stdio.eprintln("20 idle looks: ${ms_since(t1)} ms")
+                // A long transaction runs while every session changes: the pages page through
+                // them, 500 at a time, and once through, are quiet.
+                let at = cursors[0].clone()
+                let (pages, sent, quiet) = sql.tx({ mut tx =>
+                    let _ = tx.exec(sql"SELECT pg_current_xact_id()")?
+                    let _ = sql"UPDATE sessions SET title = title || '.'".exec()?
+                    let t2 = std.sys.Clock.now()
+                    let pages: u64 = 0
+                    let sent: u64 = 0
+                    loop {
+                        let l = look(carol, at)?
+                        pages += 1
+                        sent += l.rows.len()
+                        assert l.rows.len() <= 500
+                        at = l.cursor.clone()
+                        if !l.more { break }
+                    }
+                    std.sys.Stdio.eprintln("through a long transaction: $sent rows in $pages looks, ${ms_since(t2)} ms")
+                    let t3 = std.sys.Clock.now()
+                    let quiet = look(carol, at)?.rows.len()
+                    std.sys.Stdio.eprintln("the next look while it still runs: $quiet rows, ${ms_since(t3)} ms")
+                    (pages, sent, quiet)
+                })?
+                assert sent == 10_000 && pages == 20 && quiet == 0
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

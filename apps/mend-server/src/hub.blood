@@ -10,11 +10,16 @@ pub const PULL_CHUNK: u64 = 65_536
 pub const KEEPALIVE_MS: u64 = 15_000
 /// A stream the reactor has not pulled for this long, with frames waiting, is dropped.
 pub const STALE_MS: u64 = 120_000
+/// The least time between two looks at one list's feed, unless the last was a full page.
+pub const FEED_LOOK_MS: u64 = 500
 
 /// One open event stream. Its frames come only from the session record, in order, so `cursor`
 /// is the sequence number of the last frame queued: the next one queued is `cursor + 1`.
 priv struct Stream {
+    /// The session whose record it streams, or "" for a list's feed (`/summaries/feed`).
     session_id: str
+    /// A feed's cursor: where its next look starts (`store.feed_look`).
+    feed: str = ""
     conn: u64
     request: u64
     cursor: i64
@@ -26,6 +31,9 @@ priv struct Stream {
     gen: u64
     pulled_ms: u64
     fed_ms: u64
+    /// A feed is not looked at again before this, so a busy server's lists cost what a person
+    /// can see change, not what its sessions write (`FEED_LOOK_MS`).
+    due_ms: u64 = 0
     /// Who opened it, as their request was signed: it ends when they may no longer read it.
     who: access.Actor
 }
@@ -99,9 +107,12 @@ pub const MAX_WAITING_NODES: u64 = 16
 @derive(Eq, Show)
 pub struct Want {
     pub flight: u64
+    /// "" for a list's feed, which `feed` and `who` say how to fill.
     pub session_id: str
     pub after: i64
     pub gen: u64
+    pub feed: str = ""
+    pub who: access.Actor
 }
 
 @derive(Copy, Eq, Show)
@@ -119,6 +130,10 @@ pub shareable service Hub {
     /// Opens a stream of `session_id` after sequence number `after`, for `who`. `None` when too many
     /// are open.
     fn open(conn: u64, request: u64, session_id: str, after: i64, now_ms: u64, who: access.Actor) -> Option<u64>
+    /// Opens a list's feed from `cursor`, for `who`. `None` when too many streams are open.
+    fn open_feed(conn: u64, request: u64, cursor: str, now_ms: u64, who: access.Actor) -> Option<u64>
+    /// Queues a feed's `frames`, and the cursor its next look starts at.
+    fn fill_feed(flight: u64, gen: u64, frames: str, cursor: str, complete: bool, now_ms: u64)
     /// Ends every stream of `person` (in `org`, or any when ""), or of `credential` when it is not
     /// "": access to what they read ended. Returns how many.
     fn end_access(person: str, org: str, credential: str) -> u64
@@ -133,12 +148,17 @@ pub shareable service Hub {
     /// The response of `request` on `conn` ended.
     fn close(conn: u64, request: u64)
     /// Streams that may be behind and have room.
-    fn wants() -> Vec<Want>
+    /// Streams that may be behind and have room, and are due at `now_ms`.
+    fn wants(now_ms: u64) -> Vec<Want>
     /// Queues `frames`, which run from after the stream's cursor to `last`. `complete` says the
     /// read reached the end of the record as of `gen`.
     fn fill(flight: u64, gen: u64, frames: str, last: i64, complete: bool, now_ms: u64)
-    /// New events of `session_id` committed.
+    /// New events of `session_id` committed, and perhaps what its summary shows: its streams and
+    /// every list's feed may be behind.
     fn changed(session_id: str)
+    /// New events of `session_id` committed that no summary shows (a reply's pieces, items,
+    /// usage): only its own streams may be behind. A list catches its activity at the next sweep.
+    fn changed_record(session_id: str)
     /// Marks every stream as possibly behind, queues keepalives, and drops stale streams.
     fn sweep(now_ms: u64)
     fn stream_count() -> u64
@@ -246,6 +266,35 @@ pub layer mend.server.Hub.Memory: Hub {
         opened
     }
 
+    fn open_feed(conn: u64, request: u64, cursor: str, now_ms: u64, who: access.Actor) -> Option<u64> {
+        let opened = std.sync.Shared.with_mutex(st, { mut s =>
+            if s.streams.len() >= MAX_STREAMS { return .None }
+            let flight = s.next_flight
+            s.next_flight += 1
+            s.streams.insert(flight, Stream {
+                session_id: "", feed: cursor.clone(), conn, request, cursor: 0, buf: std.bytes.Bytes.new(),
+                more: true, gen: 1, pulled_ms: now_ms, fed_ms: now_ms, who: who.clone(),
+            })
+            .Some(flight)
+        })
+        feeder_bell.store(1, .Release)
+        opened
+    }
+
+    fn fill_feed(flight: u64, gen: u64, frames: str, cursor: str, complete: bool, now_ms: u64) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let .Some(stream) = s.streams.remove(flight) else { return }
+            let mine = stream
+            mine.buf.push_str(frames)
+            if !frames.is_empty() { mine.fed_ms = now_ms }
+            mine.feed = cursor.clone()
+            // A full page goes on at once; a span read to its end waits its turn.
+            if complete { mine.due_ms = now_ms + FEED_LOOK_MS }
+            if complete && mine.gen == gen { mine.more = false }
+            s.streams.insert(flight, mine)
+        })
+    }
+
     fn take(flight: u64, mut out: std.bytes.Bytes, max: u64, now_ms: u64) -> Take {
         let (taken, refill) = std.sync.Shared.with_mutex(st, { mut s =>
             let .Some(stream) = s.streams.remove(flight) else { return (Take.Gone, false) }
@@ -318,12 +367,12 @@ pub layer mend.server.Hub.Memory: Hub {
 
     fn ended() -> bool { ended_bell.swap(0, .AcqRel) != 0 }
 
-    fn wants() -> Vec<Want> {
+    fn wants(now_ms: u64) -> Vec<Want> {
         std.sync.Shared.with_mutex(st, { mut s =>
             let out: Vec<Want> = []
             for flight in s.streams.keys_view() {
-                if s.streams.get_view(flight) is .Some(x) && x.more && x.buf.len() < STREAM_HIGH_WATER {
-                    out.push(Want { flight, session_id: x.session_id.clone(), after: x.cursor, gen: x.gen })
+                if s.streams.get_view(flight) is .Some(x) && x.more && x.buf.len() < STREAM_HIGH_WATER && x.due_ms <= now_ms {
+                    out.push(Want { flight, session_id: x.session_id.clone(), after: x.cursor, gen: x.gen, feed: x.feed.clone(), who: x.who.clone() })
                 }
             }
             out
@@ -345,23 +394,9 @@ pub layer mend.server.Hub.Memory: Hub {
         })
     }
 
-    fn changed(session_id: str) {
-        std.sync.Shared.with_mutex(st, { mut s =>
-            let hit: Vec<u64> = []
-            for flight in s.streams.keys_view() {
-                if s.streams.get_view(flight) is .Some(x) && x.session_id == session_id { hit.push(flight) }
-            }
-            for flight in hit {
-                if s.streams.remove(flight) is .Some(x) {
-                    let mine = x
-                    mine.more = true
-                    mine.gen += 1
-                    s.streams.insert(flight, mine)
-                }
-            }
-        })
-        feeder_bell.store(1, .Release)
-    }
+    fn changed(session_id: str) { mark_behind(st, feeder_bell, session_id, true) }
+
+    fn changed_record(session_id: str) { mark_behind(st, feeder_bell, session_id, false) }
 
     fn sweep(now_ms: u64) {
         std.sync.Shared.with_mutex(st, { mut s =>
@@ -645,3 +680,23 @@ pub fn sleep_ms(ms: u64) {
 
 /// Milliseconds on the system clock.
 pub fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Marks `session_id`'s streams as possibly behind, and every list's feed too when `lists` (a
+/// change a summary may show), then rings the feeder.
+priv fn mark_behind(st: std.sync.Shared<std.sync.Mutex<HubState>>, bell: std.sync.Atomic<u64>, session_id: str, lists: bool) {
+    std.sync.Shared.with_mutex(st, { mut s =>
+        let hit: Vec<u64> = []
+        for flight in s.streams.keys_view() {
+            if s.streams.get_view(flight) is .Some(x) && (x.session_id == session_id || (lists && x.session_id.is_empty())) { hit.push(flight) }
+        }
+        for flight in hit {
+            if s.streams.remove(flight) is .Some(x) {
+                let mine = x
+                mine.more = true
+                mine.gen += 1
+                s.streams.insert(flight, mine)
+            }
+        }
+    })
+    bell.store(1, .Release)
+}

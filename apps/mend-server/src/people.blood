@@ -288,7 +288,7 @@ pub fn me_of(a: access.Actor) -> api.Me needs { sql.Db, Hub } fails { sql.Error 
     let acct = store.account_of(a.person)? ?? store.AccountRow { id: a.person.clone(), name: "", login: "", password_hash: "", operator: false }
     let orgs: Vec<api.OrgRole> = []
     for m in store.memberships_of(a.person)? { orgs.push(api.OrgRole { id: m.org.clone(), name: m.name.clone(), role: m.role.clone() }) }
-    api.Me { person: a.person.clone(), name: acct.name.clone(), login: acct.login.clone(), organization: a.org.clone(), organization_name: store.org_name(a.org)?, role: store.role_name(a.role), operator: a.operator, via: if a.via == access.Via.Key { "key" } else { "browser" }, organizations: orgs, origin: link_base() }
+    api.Me { person: a.person.clone(), name: acct.name.clone(), login: acct.login.clone(), organization: a.org.clone(), organization_name: store.org_name(a.org)?, role: store.role_name(a.role), operator: a.operator, via: if a.via == access.Via.Key { "key" } else { "browser" }, organizations: orgs, origin: link_base(), single_organization: store.org_count()? == 1 }
 }
 
 /// What a login and password came to.

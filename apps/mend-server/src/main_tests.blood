@@ -85,15 +85,15 @@ test "a stream is fed from its cursor, once, and a fill that read before a chang
     provide { Hub.Memory } {
         let flight = Hub.open(7, 1, "s", 3, 0, access.Actor { person: "p", org: "o", role: access.Role.Member }) ?? 0
         assert flight != 0
-        let wants = Hub.wants()
-        assert wants == [Want { flight, session_id: "s", after: 3, gen: 1 }]
+        let wants = Hub.wants(0)
+        assert wants == [Want { flight, session_id: "s", after: 3, gen: 1, who: access.Actor { person: "p", org: "o", role: access.Role.Member } }]
         // An event commits after the feeder read but before it filled.
         Hub.changed("s")
         Hub.fill(flight, 1, "id: 4\n\n", 4, true, 0)
-        let again = Hub.wants()
+        let again = Hub.wants(0)
         assert again.len() == 1 && again.get_view(0) is .Some(w) && w.after == 4 && w.gen == 2
         Hub.fill(flight, 2, "id: 5\n\n", 5, true, 0)
-        assert Hub.wants().is_empty()
+        assert Hub.wants(0).is_empty()
         // A fill that ends at or before the cursor adds nothing.
         Hub.fill(flight, 2, "id: 5\n\n", 5, true, 0)
         let out = std.bytes.Bytes.new()

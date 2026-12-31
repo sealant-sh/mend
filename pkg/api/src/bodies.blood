@@ -539,3 +539,70 @@ pub struct Usage {
     pub cached: u64 = 0
     pub reasoning: u64 = 0
 }
+
+/// A session as a list shows it: what it is, where it has got to, what it waits on and what its
+/// change holds, and nothing of its content (`GET /summaries`).
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct SessionSummary {
+    pub id: str
+    pub project_id: str
+    pub project_name: str
+    pub title: str
+    pub owner_id: str
+    pub owner_name: str
+    /// `codex` or `claude`.
+    pub agent: str
+    /// `idle`, `starting`, `running`, `waiting_on_you` (an agent's request), `waiting` (for
+    /// something else: `waiting_on` says whom, `waiting_reason` why), `stopping`, `completed`,
+    /// `failed` or `stopped`.
+    pub state: str
+    /// Who must act for it to go on: `request` (its owner answers the agent), `login` (its owner
+    /// connects or fixes a login), `git_consent` (its owner answers about a Git login),
+    /// `operator` (whoever runs the server), `machine` (a machine must come or free up), `server`
+    /// (the server is at it; no one acts), `other` (a reason this server does not map: never read
+    /// it as a machine), or "".
+    pub waiting_on: str
+    /// Why it waits, as the server's code, the one `session.waiting` carries: `no_machine`,
+    /// `node_silent`, `node_drained`, `removal_holds`, `no_login`, `no_logins_kept`,
+    /// `login_refused`, `git_consent`, `git_probe`, or a newer one. "" for a request, or when it
+    /// does not wait.
+    pub waiting_reason: str
+    /// When it was last active, at most `ACTIVITY_SECS` late while a reply streams (UTC).
+    pub active_at: str
+    pub created_at: str
+    /// How its last settled turn ended: `completed`, `failed`, `interrupted`, or "".
+    pub last_outcome: str
+    /// Its change against where it started, at its newest checkpoint: lines and files.
+    pub added: u64
+    pub removed: u64
+    pub files: u64
+    /// Its last landing's state, or "".
+    pub landing: str
+    /// Where its work's save stands: `live`, `stopping`, `saving`, `saved`, or `not_saved` (its
+    /// last save failed: work is at risk until a save succeeds).
+    pub save: str
+    /// The person's own marks: when they marked it done, and until when it is snoozed (UTC), or "".
+    pub done_at: str
+    pub snoozed_until: str
+}
+
+/// A page of summaries. `next`, when not "", is the id to ask after for the next page. `cursor`
+/// was taken before the page was read: follow `GET /summaries/feed` from the first page's.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct SummaryList {
+    pub sessions: Vec<SessionSummary>
+    pub next: str
+    pub cursor: str
+}
+
+/// `session.gone` on the feed: the person can no longer see the session (deleted, or its project
+/// made private).
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct SessionGone { pub id: str }
+
+/// `POST /sessions/{id}/mark`: done or not, and snoozed until a time (UTC, RFC 3339) or not.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct MarkDraft {
+    pub done: bool = false
+    @std.Json(omit_empty) pub snoozed_until: str = ""
+}

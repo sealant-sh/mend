@@ -42,6 +42,7 @@ priv fn reply_content(r: Reply) -> Option<std.json.Value> {
         .Events => .Some(content("text/event-stream", s_schema("string"))),
         .Diff => .Some(content("text/x-diff", s_schema("string"))),
         .Html => .Some(content("text/html", s_schema("string"))),
+        .Feed => .Some(content("text/event-stream", s_schema("string"))),
         .Redirect => .None,
     }
 }
@@ -217,6 +218,10 @@ pub fn openapi() -> str {
     let events = obj()
     for k in EventKind.all() { events.push(k.name(), ref_to(k.type_name())) }
     doc.push("x-mend-events", events.finish())
+    let feed = obj()
+    feed.push("session.summary", ref_to("SessionSummary"))
+    feed.push("session.gone", ref_to("SessionGone"))
+    doc.push("x-mend-feed", feed.finish())
     let out: str = ""
     pretty(doc.finish(), 0, mut out)
     out.push("\n")

@@ -1,0 +1,86 @@
+namespace mend.server
+
+// What a session's stream waits for while lists are open: each round, ten sessions stream text,
+// the engine wakes what it wakes, and the feeder runs once, paced as `run_feeder` paces it.
+// Tagged `db` and `measure`.
+
+@tag("db")
+@tag("measure")
+@timeout(ms: 600_000)
+test "measured: a feeder round with 20 lists open while 10 sessions stream text" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+        let .Some(url) = store.test_database_url("feeder with lists") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?.id
+                let p = store.create_project(store.grant_as(ada, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["/tmp/none"], false)? ?? fail sql.Error.NotFound
+                let sids: Vec<str> = []
+                let turns: Vec<str> = []
+                for i in 0u64..10 {
+                    let sid = (store.create_session(store.grant_as(ada, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "s$i")? ?? fail sql.Error.NotFound).id
+                    let t = store.queue_prompt(store.grant_as(ada, .Steer, sid)? ?? fail sql.Error.NotFound, sid, "go")? ?? fail sql.Error.NotFound
+                    let k = store.step_turn(t.id, 0, .Claim)? ?? fail sql.Error.NotFound
+                    let _ = store.step_turn(t.id, k.epoch, .Send)? ?? fail sql.Error.NotFound
+                    let taken: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 1, turn: t.id.clone(), body: .Taken }]
+                    let _ = store.apply_entries(sid, "", taken)? ?? fail sql.Error.NotFound
+                    sids.push(sid.clone())
+                    turns.push(t.id.clone())
+                }
+                let actor = store.actor_of_person(ada)? ?? fail sql.Error.NotFound
+                let list = store.list_summaries(store.grant_as(ada, .ListSessions, "")? ?? fail sql.Error.NotFound, "", 100)? ?? fail sql.Error.NotFound
+                for i in 0u64..20 { let _ = Hub.open_feed(1_000 + i, 1, list.cursor, now_ms(), actor) ?? 0 }
+                let streams: Vec<u64> = []
+                for i in 0u64..10 { streams.push(Hub.open(2_000 + i, 1, sids[i], 0, now_ms(), actor) ?? 0) }
+                for _ in 0u64..10 { let _ = feed_once()? }
+                let pos: u64 = 2
+                let rounds: u64 = 100
+                let total_us: u64 = 0
+                let worst_us: u64 = 0
+                let list_looks: u64 = 0
+                let next_sweep = now_ms() + SWEEP_MS
+                for _ in 0u64..rounds {
+                    for i in 0u64..10 {
+                        let entries: Vec<nodeproto.Entry> = []
+                        for j in 0u64..5 { entries.push(nodeproto.Entry { pos: pos + j, turn: turns[i].clone(), body: .Text { text: "piece $j" } }) }
+                        let _ = store.apply_entries(sids[i], "", entries)? ?? fail sql.Error.NotFound
+                        wake_after_entries(sids[i], ["text", "text", "text", "text", "text"])
+                    }
+                    pos += 5
+                    if now_ms() >= next_sweep {
+                        Hub.sweep(now_ms())
+                        next_sweep = now_ms() + SWEEP_MS
+                    }
+                    for w in Hub.wants(now_ms()) { if w.session_id.is_empty() { list_looks += 1 } }
+                    let t0 = std.sys.Clock.now()
+                    let _ = feed_once()?
+                    let us = (std.sys.Clock.now() - t0) / 1_000
+                    total_us += us
+                    if us > worst_us { worst_us = us }
+                    // wait: the feeder's own tick between rounds, as `run_feeder` sleeps it.
+                    sleep_ms(FEEDER_TICK_MS)
+                }
+                // Every session's stream has every piece.
+                let complete: u64 = 0
+                for f in streams {
+                    let out = std.bytes.Bytes.new()
+                    loop { if Hub.take(f, mut out, 1 << 22, now_ms()) != (Take.Wrote { more: true }) { break } }
+                    if count_of(out.to_str() ?? "", "event: turn.text") == rounds * 5 { complete += 1 }
+                }
+                std.sys.Stdio.eprintln("a feeder round, 20 lists, 10 sessions streaming: ${total_us / rounds} us on average, $worst_us us at worst, lists due $list_looks times in $rounds rounds; $complete of 10 streams whole")
+                complete
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        assert got? == 10
+    }
+}
+

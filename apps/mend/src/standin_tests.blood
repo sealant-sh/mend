@@ -75,6 +75,11 @@ priv fn serve_while(fd: std.os.Fd, move c: Cli, answer: str -> str, mut heads: V
     finish_cli(move mine, 10_000)?
 }
 
+/// `GET /summaries`: the one session `sid`, as the CLI finds a session by the start of its id.
+priv fn summaries_reply(sid: str) -> str {
+    http_reply("200 OK", "", "{\"sessions\":[{\"id\":\"$sid\",\"project_id\":\"p\",\"project_name\":\"web\",\"title\":\"\",\"owner_id\":\"o\",\"owner_name\":\"Ada\",\"agent\":\"codex\",\"state\":\"running\",\"waiting_on\":\"\",\"waiting_reason\":\"\",\"active_at\":\"\",\"created_at\":\"\",\"last_outcome\":\"\",\"added\":0,\"removed\":0,\"files\":0,\"landing\":\"\",\"save\":\"live\",\"done_at\":\"\",\"snoozed_until\":\"\"}],\"next\":\"\",\"cursor\":\"\"}")
+}
+
 priv fn http_reply(status: str, headers: str, body: str) -> str {
     "HTTP/1.1 $status\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n$headers\r\n$body"
 }
@@ -177,7 +182,7 @@ test "a reply full of control sequences reaches a pipe as it was sent" {
                 } else if head.starts_with("GET /sessions/$sid ") {
                     http_reply("200 OK", "", "{\"session\":{\"id\":\"$sid\",\"project_id\":\"p\",\"title\":\"\",\"last_seq\":5,\"created_at\":\"\"},\"turns\":[{\"id\":\"t\",\"ordinal\":1,\"prompt\":\"x\",\"phase\":\"settled\",\"outcome\":\"completed\",\"stopping\":false,\"created_at\":\"\"}]}")
                 } else {
-                    http_reply("200 OK", "", "{\"sessions\":[{\"id\":\"$sid\",\"project_id\":\"p\",\"title\":\"\",\"last_seq\":5,\"created_at\":\"\"}]}")
+                    summaries_reply(sid)
                 }
             }, mut heads)?
         }
@@ -190,7 +195,7 @@ test "a reply full of control sequences reaches a pipe as it was sent" {
             },
             .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
         }
-        check(mut failures, heads.len() == 3, "three requests reached the stand-in: ${heads.len()}")
+        check(mut failures, heads.len() == 4, "four requests reached the stand-in (the list, the session found, the session, its events): ${heads.len()}")
         for h in heads { check(mut failures, h.contains("Authorization: Bearer $TEST_KEY\r\n"), "each request carried the key") }
         assert check_all(failures)
     }
@@ -250,8 +255,10 @@ test "a stop whose answer is lost is sent again under the same operation id, and
                     stops += 1
                     // The first is acted on, and its answer lost with the connection.
                     if stops == 1 { "" } else { http_reply("200 OK", "", "{\"result\":\"stopping\",\"turn_id\":\"t\"}") }
+                } else if head.starts_with("GET /sessions/$sid ") {
+                    http_reply("200 OK", "", "{\"session\":{\"id\":\"$sid\",\"project_id\":\"p\",\"title\":\"\",\"last_seq\":5,\"created_at\":\"\"},\"turns\":[{\"id\":\"t\",\"ordinal\":1,\"prompt\":\"x\",\"phase\":\"running\",\"outcome\":\"\",\"stopping\":false,\"created_at\":\"\"}]}")
                 } else {
-                    http_reply("200 OK", "", "{\"sessions\":[{\"id\":\"$sid\",\"project_id\":\"p\",\"title\":\"\",\"last_seq\":5,\"created_at\":\"\"}]}")
+                    summaries_reply(sid)
                 }
             }, mut heads)?
         }
@@ -294,7 +301,7 @@ priv fn attach_against(cli: str, root: str, args: Vec<str>, events: str, mut fai
             } else if head.starts_with("GET /sessions/$sid ") {
                 http_reply("200 OK", "", "{\"session\":{\"id\":\"$sid\",\"project_id\":\"p\",\"title\":\"\",\"last_seq\":9,\"created_at\":\"\"},\"turns\":[{\"id\":\"t\",\"ordinal\":1,\"prompt\":\"x\",\"phase\":\"running\",\"outcome\":\"\",\"stopping\":false,\"created_at\":\"\"}]}")
             } else {
-                http_reply("200 OK", "", "{\"sessions\":[{\"id\":\"$sid\",\"project_id\":\"p\",\"title\":\"\",\"last_seq\":9,\"created_at\":\"\"}]}")
+                summaries_reply(sid)
             }
         }, mut heads)?
     }

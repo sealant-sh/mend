@@ -191,6 +191,21 @@ priv fn bk_keeper(proxy: u64) needs { linux.Sys, std.sys.Fs } {
         gates.kills()
 
 
+class Ports(Tree):
+    def test_a_fixed_port_in_the_ephemeral_range_fails_and_one_below_or_with_a_reason_passes(self):
+        self.put(".github/workflows/blood.yml", "jobs:\n  a:\n    steps:\n      - run: tooling/s3-standin.sh mend-ci-s3 39000 out.env tls\n")
+        self.fails(gates.ports, says=(".github/workflows/blood.yml:4", "port 39000", "address already in use"))
+        self.put(".github/workflows/blood.yml", "jobs:\n  a:\n    steps:\n      - run: tooling/s3-standin.sh mend-ci-s3 29000 out.env tls\n")
+        gates.ports()
+        self.put("tooling/x.sh", "#!/bin/sh\ncurl http://127.0.0.1:45000/\n")
+        self.fails(gates.ports, says=("tooling/x.sh:2",))
+        self.put("tooling/x.sh", "#!/bin/sh\n# port: the stand-in asks the kernel for it and writes it here\ncurl http://127.0.0.1:45000/\n")
+        gates.ports()
+        # Big numbers that are not ports are not this gate's.
+        self.put("tooling/x.sh", "#!/bin/sh\nMEND_SAVES_OUTAGE_MS=60000 read 65536\n")
+        gates.ports()
+
+
 class Purity(Tree):
     def pkg(self, rel, manifest, files):
         self.put(f"{rel}/package.blood", manifest)

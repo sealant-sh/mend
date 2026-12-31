@@ -78,6 +78,10 @@ pub struct Made {
     pub notes: str
     /// The server's repository it is in, as a directory name under its repositories.
     pub repo: str = ""
+    /// What its change against the session's start holds: lines added, removed, and files.
+    pub added: i64 = 0
+    pub removed: i64 = 0
+    pub files: i64 = 0
 }
 
 /// Checkpoint `n` of worktree `w` is made: its commit, and its capture is needed no more.
@@ -87,7 +91,8 @@ pub fn checkpoint_made(w: str, n: i64, m: Made) needs { sql.Db } fails { sql.Err
         let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
         let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE id = $w::uuid FOR UPDATE")?
         let (algo, commit, tree, head, branch, fc, fp, notes, repo) = (m.algo.clone(), m.commit.clone(), m.tree.clone(), m.head.clone(), m.branch.clone(), m.foreign_count, m.foreign_paths.clone(), m.notes.clone(), m.repo.clone())
-        let made = tx.exec(sql"UPDATE checkpoints SET state = 'made', why = '', algo = $algo, commit_id = $commit, tree_id = $tree, head_id = $head, branch = $branch, foreign_count = $fc, foreign_paths = $fp, notes = $notes, repo = $repo, made_at = now() WHERE worktree_id = $w::uuid AND n = $n AND state <> 'made'")?
+        let (added, removed, files) = (m.added, m.removed, m.files)
+        let made = tx.exec(sql"UPDATE checkpoints SET state = 'made', why = '', algo = $algo, commit_id = $commit, tree_id = $tree, head_id = $head, branch = $branch, foreign_count = $fc, foreign_paths = $fp, notes = $notes, repo = $repo, added = $added, removed = $removed, files = $files, made_at = now() WHERE worktree_id = $w::uuid AND n = $n AND state <> 'made'")?
         if made == 1 { let _ = append_event(tx, sid, "", "checkpoint.made", sql"jsonb_build_object('n', $n::bigint, 'commit', $commit::text)")? }
         let _ = tx.exec(sql"DELETE FROM capture_needs WHERE worktree_id = $w::uuid AND chain = 'repo' AND n = $n AND why = 'checkpoint'")?
     })?

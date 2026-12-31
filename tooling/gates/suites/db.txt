@@ -5,6 +5,7 @@ mend.a person logs in, adds a project, sends prompts and lists sessions, and err
 mend.a server killed in the middle of a reply and restarted: the turn goes on, and the CLI resumes and prints each piece once
 mend.a server that stays away: the CLI gives up after its deadline with a clear message and exits 3
 mend.server.a Git login lent to the workspace's proxy: a private clone holds no token, someone else's project asks first and says nothing to others, a public one asks nothing, LFS is said, and a removed login is taken back
+mend.server.a member's feed carries no byte of another's private session running a whole turn, and ends when they are removed
 mend.server.a person's key cannot open the node channel, and a node token gets 401 on the API
 mend.server.a prompt waits for a machine, runs on the node, and the next one reaches the same Codex thread
 mend.server.a put to the disk store is refused on its head, before its body, unless its token, its length and its framing are right
@@ -27,19 +28,26 @@ mend.server.two sessions at once: one whose agent never answers does not hold up
 mend.server.with two slots, five sessions all run; a third waits for a free slot; an idle session comes back to the same Codex
 store.GetSession reads the session, its turns and its requests in one snapshot: no turn shown is newer than the cursor
 store.a capture registered a day after its upload keeps its manifest, whenever the deletes of that upload come
+store.a cursor that is not one is refused, and another cluster's is stale
 store.a database migrated past what this program knows is refused, and an older one is migrated
 store.a delete the store refuses is tried again later, and the trash says why
+store.a delete's code holds once a turn's ask closes after the preview, and a discard's does not
 store.a delete's code holds through the record's own events and a status that says what the last one did, and changes with a prompt or a settled turn
 store.a discard is the owner's alone, on what was shown, audited, its asks fenced, and nothing asked after
 store.a discard says what this workspace loses, not what the session's other one saved since
 store.a doom that comes between a register's check and its commit sends the register back to its plan, and the pack comes back as its next generation
+store.a feed never misses a change whose transaction commits after a later one's
 store.a grant taken before its person was removed does nothing after
 store.a key revoked, or a sign-in ended, after its grant was taken does nothing after
 store.a landing the server ends while the node's word on its mark comes is ended once, and never brought back
+store.a list pages newest first, and a feed from its cursor sends each change after it once, and a reply's pieces not at all
+store.a look takes no lock and leaves no mark on the rows it decides by
 store.a mark or final save of the repository is a checkpoint from its register, needed until it is made, and only then
+store.a member following the feed is told nothing of another's private session running a whole turn
 store.a move settles what the old node may have, the lease goes only to the node the session is on, and each node's log counts alone
 store.a node forgotten by the server's owner: what it held reads gone, its token opens nothing, and its sessions may move
 store.a node's word on a mark that comes while another connection ends the landing does nothing, both ways
+store.a page back from a closed laptop is told only of sessions it could have seen; a project made private twice moves nothing the second time
 store.a person's stop settles the prompts queued before it, so the session does not start again by itself, and one sent after it runs
 store.a prompt, an interrupt, a stop and a new session under an operation id act once, and the id answers as they did
 store.a refusal keeps no operation id, an answer sent again is the first, and a deleted session's ids go with it
@@ -48,6 +56,7 @@ store.a register that fails half way changes nothing, and its retry lands
 store.a register writes only the spans that changed, and commits only on live packs read under the guard
 store.a reset link stops working once its maker could no longer give it, or the password changed
 store.a session goes back to the node that still holds its worktree when the node it moved to never took it
+store.a session is gone to those who saw it by its project when it is made private or deleted, and to no one else
 store.a session's events read in pages cut by bytes in the query: each once, in order, and one larger than a page alone
 store.a session's wait is written when its words change and only then, a hundred looks or two at once alike
 store.a stop and a prompt at the same time: the prompt is stopped only when it came first, and then the session stops
@@ -56,10 +65,13 @@ store.a stop asks the final save and stops the open turn at once, so a prompt se
 store.a stop is saved by its own final captures, wherever a rebuild puts them, and never by an earlier stop's
 store.a stop's save is saved only once every head the final save named is on its chain
 store.a stop's save, a checkpoint, a landing and a workspace are on the record once each, in the server's own words
+store.a summary reads no content: no event, prompt, reply, diff, request text or reason
 store.a takeover racing registers and their copies: nothing lands under the old epoch after the heads it read
 store.a test database holding an event of a known kind no client can read fails as it is dropped
 store.a turn steps through its lease and a restart keeps a turn that was being sent
 store.a turn the server settles closes its requests, open and answered, and no answer waits behind ones whose turn is gone
+store.a waiting summary says who must act and why: an owner, the operator, a machine, the server, or a reason it does not know
+store.after a restore with touches from the future, old cursors are stale and a new one does not send those rows at every look
 store.an empty install's first person is the operator and owns an organization of their own, and the next is neither
 store.an install from before organizations gets one, with every person an owner and the first the operator
 store.an organization's limit holds when sessions are started at once
@@ -70,6 +82,7 @@ store.checked packs, walked directories and project keys are kept by project
 store.deleting a session: its owner alone, on the code of what they were shown, its workspaces discarded on the ledger, and nothing of it left once they are removed
 store.eight prompts sent at once under one operation id make one turn, and every one is answered with it
 store.events appended at once from many tasks get every sequence number once
+store.every column a summary reads moves its session's key in the feed when written, however the write is built
 store.machines: a token is replaced without losing the machine, and one whose owner left is drained and cut off after the hour
 store.machines: who sees which, and who manages which: the organization's, one's own, another member's as an owner sees it, and as a member does not
 store.never removed: unsaved, an ask open, a refused removal, and a workspace that lost its worktree goes at once once saved
@@ -81,6 +94,7 @@ store.pairing: two approvals of one code at once make one machine, the approver'
 store.random histories of sessions sharing packs: every kept capture still names only live packs after each pass
 store.registers of two sessions and two retention passes at once never leave a kept capture naming a pack that is not live
 store.registers, takeovers, moves, reports, asks, statuses and removals of one session never wait on each other for good
+store.renames of a person and a project that touch many sessions race turns, landings and checkpoints on them without a deadlock
 store.retention keeps today's rule, deletes only what no capture of any session names, and each generation once
 store.someone else's project, session and turns read as missing
 store.someone removed from their last organization joins again with the account they had
@@ -92,3 +106,4 @@ store.the lease: the first holder takes it, keeps its epoch, and another takes i
 store.the migrations make every table, apply once and stay recorded
 store.the store's ledger writers take the model's every step, from every state of the small space
 store.the store's ledger writers take the model's steps along seeded walks at the full bounds
+store.while a long transaction runs, a change is sent once, not at every look
