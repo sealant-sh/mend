@@ -147,3 +147,11 @@ priv fn end_pid(pid: str, it: testkill.Its) needs { std.sys.Fs, std.sys.Process 
     let n = std.num.parse_u64(pid) ?? 0
     if n > 0 { let _ = testkill.kill_unpinned(n, it, 15) }
 }
+
+test "a failed push keeps what the forge said on its remote: lines, bounded, and no other line" {
+    let err = "To https://forge.test/acme/app.git\nremote: error: GH006: Protected branch update failed for refs/heads/mend/x.\nremote: \nremote: error: Changes must be made through a pull request.\n ! [remote rejected] mend/x -> mend/x (protected branch hook declined)\nerror: failed to push some refs to 'https://forge.test/acme/app.git'"
+    assert remote_lines(err) == "remote: error: GH006: Protected branch update failed for refs/heads/mend/x.\nremote: error: Changes must be made through a pull request."
+    assert remote_lines("error: failed to push some refs") == ""
+    let many = std.text.join(Vec.filled(50, "remote: x"), "\n")
+    assert remote_lines(many).lines().len() == 20
+}

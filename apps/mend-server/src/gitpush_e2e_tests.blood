@@ -6,7 +6,7 @@ namespace mend.server
 // alone, so git can reach it only at the address the guard pinned). The server is started with
 // git's tracing on, which its git must not take.
 
-priv fn push_server(r: Rig, f: LendForge, port: u16, log: str) -> Bg needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+priv fn push_server(r: Rig, f: LendForge, port: u16, log: str) -> Bg needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     start_bg(
         [r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--store", rig_path(r, "store"), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()],
         ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_MARK_WAIT_SECS=60",
@@ -59,7 +59,7 @@ priv fn worked(r: Rig, port: u16, key: str, project: str, what: str, mut failure
     let seen = read_until_settled(port, key, sid, t, 300_000)?
     let (_, outcome) = turn_text(seen.view_of(), t)
     check(mut failures, outcome == "completed", "the turn in $what completed: $outcome")
-    let made = in_workspace(r, sid, "agent", "cd /workspace/repo && printf '$what\\n' > landed.txt")?
+    let made = in_workspace(r, sid, "agent", "cd /workspace/repo && printf '%s\\n' '${what.replace("'", "")}' > landed.txt")?
     check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the work in $what is made: ${made.stderr}")
     sid
 }
@@ -67,7 +67,7 @@ priv fn worked(r: Rig, port: u16, key: str, project: str, what: str, mut failure
 @tag("db")
 @timeout(ms: 1_800_000)
 test "a landing pushes with the person's Git login: pinned, never forced, once when cut off, asked first in another's project, refused in the forge's words, and no part of the login in any word" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let name = "a landing pushes with the person's Git login: pinned, never forced, once when cut off, asked first in another's project, refused in the forge's words, and no part of the login in any word"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()

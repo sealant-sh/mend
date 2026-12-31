@@ -55,9 +55,15 @@ pub fn push(g: Git, target: str, server: str, refname: str, branch: str, login: 
         if r.ok() { return .Pushed }
         if diverged(out) || diverged(err) { return .Diverged { why: last_line(err, out) } }
         let words = Ran { code: r.code, err: err.clone() }
-        // A rejection the forge's hook said (`[remote rejected]`), with its reason.
+        // A rejection the forge's hook said (`[remote rejected]`), and what the forge said on its
+        // `remote:` lines, where GitHub and GitLab say why: git's last line alone loses it.
         let rejected = out.lines().find { l => l.starts_with("!") }
-        return .Failed { why: match rejected { .Some(l) => "git push to $target: ${l.trim()}\n${words.why()}", .None => "git push to $target: ${words.why()}" } }
+        let said = remote_lines(err)
+        let head = match rejected { .Some(l) => "git push to $target: ${l.trim()}", .None => "git push to $target:" }
+        let parts: Vec<str> = [head]
+        if !said.is_empty() { parts.push(said) }
+        parts.push(words.why())
+        return .Failed { why: std.text.join(parts, "\n") }
     }
     // A path: the project's own repository takes the commit from the server's, with its objects
     // checked, and no hook of either run.
@@ -75,6 +81,20 @@ pub fn push(g: Git, target: str, server: str, refname: str, branch: str, login: 
     }
     if diverged(r.err) { return .Diverged { why: r.why() } }
     .Failed { why: "git fetch into $target: ${r.why()}" }
+}
+
+/// What the forge said on git's `remote:` lines, at most 20 of them and 2,000 bytes.
+pub fn remote_lines(err: str) -> str {
+    let kept: Vec<str> = []
+    let size: u64 = 0
+    for l in err.lines() {
+        let t = l.trim()
+        if !t.starts_with("remote:") || t == "remote:" { continue }
+        if kept.len() >= 20 || size + t.len() > 2_000 { break }
+        size += t.len()
+        kept.push(t.clone())
+    }
+    std.text.join(kept, "\n")
 }
 
 priv fn last_line(err: str, out: str) -> str {

@@ -105,3 +105,10 @@ test "a refusal the forge explains plainly has its own words, and the rest say w
     }
     assert without_names("to https://github.com/acme/archived.git/ and 'https://x/y'", "") == "to <url> and '<url>'"
 }
+
+test "the forge's reason on its remote: lines is read, as a failed push keeps them" {
+    let why = "git push to https://forge.test/smart/private/protected.git: !\trefs/mend/landed/s/5:refs/heads/mend/guarded\t[remote rejected] (pre-receive hook declined)\nremote: error: GH006: Protected branch update failed for refs/heads/mend/guarded.\nerror: failed to push some refs"
+    assert push_refusal(why, "mend/guarded").map({ move w => w.contains("protects that branch") }) == .Some(true)
+    // Without the remote: lines, a hook's refusal says nothing the forge's words can read.
+    assert push_refusal("git push to https://forge.test/a.git: ! [remote rejected] (pre-receive hook declined)", "mend/guarded") == .None
+}

@@ -266,11 +266,13 @@ forge.a token is 8 to 4,096 visible characters, and only its last four are ever 
 forge.an answer is read for whose the token is, its scopes and when it lapses, or as no word on it
 forge.git's words keep no part of a login: the token, its Basic form, its base64, or whatever follows Authorization:
 forge.the check sends the token in the forge's own header, and nowhere else
+forge.the forge's reason on its remote: lines is read, as a failed push keeps them
 forge.the proxy's header is Basic with the user each forge takes for a token
 gitdata.a pattern made to take exponential time is cut off by its budget
 gitdata.fuzz: no bytes make a ref, config, index, ignore, attributes, loose or pack parser trap
 gitdata.line endings convert as git's convert.c converts them
 gitdata.names fsck refuses, in every spelling git checks
+gitrepo.a failed push keeps what the forge said on its remote: lines, bounded, and no other line
 gitrepo.only what git says of the objects refuses a checkpoint; the machine's own failures are tried again
 guest.a container's programs are sent to the forwarder in both spellings, and one may choose another proxy
 guest.a fold planned before the oldest was taken is dropped, never folded into what ships

@@ -158,6 +158,17 @@ priv fn waits_for(seen: [Seen], marker: str) -> bool {
     false
 }
 
+/// What a person reads of a session's detail: its title, state, workspace and agent, each turn's
+/// prompt, phase and outcome, and what its agent asks; never its ids, times or counts.
+priv fn words_of_session(body: str) -> str {
+    let v: Option<api.SessionDetail> = try std.json.decode<api.SessionDetail>(body)
+    let .Some(d) = v else { return "not a session's detail: $body" }
+    let out: Vec<str> = [d.session.title.clone(), d.session.state.clone(), d.session.workspace.clone(), d.session.agent.clone()]
+    for t in d.turns { out.push("${t.prompt} ${t.phase} ${t.outcome ?? ""}") }
+    for q in d.requests { out.push(std.json.encode(q)) }
+    std.text.join(out, " | ")
+}
+
 /// The audit rows of `action`, as text.
 priv fn audit_rows(db_url: str, action: str) -> str needs { ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let .Ok(cfg) = try store.pg_config(db_url) else { return "" }
@@ -345,8 +356,11 @@ test "a Git login lent to the workspace's proxy: a private clone holds no token,
             // What Bob reads of her session says nothing of the repository.
             let seen_by_bob = call(port, "GET", "/sessions/$in_bobs", bob_key, "")?
             check(mut failures, seen_by_bob.status == 200, "Bob reads her session in his project: ${seen_by_bob.status}")
+            // The words a person reads of it, not its ids, times and counts, where three digits turn
+            // up by chance.
+            let bob_words = words_of_session(seen_by_bob.body)
             for word in ["private", "not found", "exist", "401", "404", "denied"] {
-                check(mut failures, !seen_by_bob.body.contains(word), "nothing in what Bob reads says $word")
+                check(mut failures, !bob_words.contains(word), "nothing in what Bob reads says $word: $bob_words")
             }
             check(mut failures, forge_lines(f, "auth=$basic").len() == before, "her login was used for nothing of Bob's projects")
             let with_login = false
@@ -399,14 +413,24 @@ test "a Git login lent to the workspace's proxy: a private clone holds no token,
             // She removes her login: the workspaces' proxies give it back, and fetches go with none.
             let gone = call(port, "POST", "/git-logins/forge.test:${f.https}/remove", r.key, "{}")?
             check(mut failures, gone.status == 200, "her Git login is removed: ${gone.status}")
-            let deadline = now_ns() + 30_000_000_000
+            // A fetch in flight when the proxy takes the login back is cut, and may fail before it
+            // reaches the forge: what is waited for is a fetch that reached the forge with no login.
+            // From then on, none goes with it.
+            let removed_at = now_ns()
+            let deadline = removed_at + 30_000_000_000
             let refused = false
-            while !refused && now_ns() < deadline {
+            let without_at: u64 = 0
+            while without_at == 0 && now_ns() < deadline {
                 let tried = try in_workspace(r, own_sid, "agent", "git -C /workspace/repo fetch -q origin")
                 refused = tried is .Ok(o) && o.status != (std.sys.Exit.Code { code: 0 })
-                if !refused { sleep_ms(500) }
+                let refs = forge_lines(f, "/smart/private/app.git/info/refs")
+                if refused && refs.len() > 0 && refs[refs.len() - 1].contains("auth=-") { without_at = refs.len() } else { sleep_ms(500) }
             }
-            check(mut failures, refused, "a fetch in her workspace fails once the login is taken back")
+            check(mut failures, refused && without_at > 0, "a fetch in her workspace reaches the forge with no login, and fails, once the login is taken back")
+            std.sys.Stdio.eprintln("the login was taken back in ${(now_ns() - removed_at) / 1_000_000} ms")
+            let _ = try in_workspace(r, own_sid, "agent", "git -C /workspace/repo fetch -q origin")
+            let after = forge_lines(f, "/smart/private/app.git/info/refs")
+            for i in without_at..after.len() { check(mut failures, after[i].contains("auth=-"), "no fetch after that went with her login: ${after[i]}") }
             let last = forge_lines(f, "/smart/private/app.git/info/refs")
             check(mut failures, last.len() > 0 && last[last.len() - 1].contains("auth=-"), "the last fetch went with no login")
         }
