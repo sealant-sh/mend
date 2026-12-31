@@ -14,6 +14,9 @@ ALTER TABLE stale_workspaces ADD COLUMN export_by uuid REFERENCES people (id) ON
 -- What the node said it sent, checked against the file before anything reads it.
 ALTER TABLE stale_workspaces ADD COLUMN export_bytes bigint NOT NULL DEFAULT 0 CHECK (export_bytes >= 0);
 ALTER TABLE stale_workspaces ADD COLUMN export_sha256 text NOT NULL DEFAULT '' CHECK (length(export_sha256) <= 64);
--- When it was asked: one the node never sends ends by itself after a while.
+-- When it was asked, and when the last part of its bundle arrived: one whose node sends nothing
+-- for a while ends by itself, counted from the last part (from the asking before any), so a slow
+-- upload that keeps going is never ended for being slow.
 ALTER TABLE stale_workspaces ADD COLUMN export_asked_at timestamptz;
+ALTER TABLE stale_workspaces ADD COLUMN export_part_at timestamptz;
 "#

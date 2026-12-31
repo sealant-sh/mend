@@ -18,10 +18,10 @@ pub const EXPORT_SEND_SECS: i64 = 1_800
 /// The room a part must leave on the server's disk: a part that would leave less is refused.
 pub const EXPORT_DISK_KEEP: u64 = 2_147_483_648
 
-/// What a person reads of an export its node did not send within `secs`.
+/// What a person reads of an export whose node sent nothing for `secs`.
 pub fn expired_words(secs: i64) -> str {
     let when = if secs >= 120 { "${secs / 60} minutes" } else { "$secs seconds" }
-    "the machine that holds the workspace did not send its work within $when, so nothing was exported: ask again once the machine answers (mend saves shows whether it does)"
+    "the machine that holds the workspace sent nothing of its work for $when, so nothing was exported: ask again once the machine answers (mend saves shows whether it does)"
 }
 pub const EXPORT_TORN_WORDS: str = "the workspace's work did not reach the server whole, so nothing was exported: ask again"
 
@@ -87,6 +87,7 @@ pub fn take_export_part(r: Repos, node: str, session: str, ask: u64, offset: u64
         std.Log.log(.Error, "server.exports", "cannot write a part of export $ask of session $session: ${std.text.show(e.kind)}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.exports.take_export_part")])
         return export_refuse(503, "unavailable", "the server could not keep the part; try again")
     }
+    store.export_part_came(session, node, ask.to_i64())?
     .Reply(http.Response.json(200, nodeproto.SaveState { state: "taken" }))
 }
 

@@ -119,7 +119,7 @@ test "a stale workspace's work is exported to the forge with the asker's Git log
             let asked = call(port, "POST", "/sessions/${s.sid}/export", r.key, "{\"workspace\":\"$ws\"}")?
             check(mut failures, asked.status == 202, "the export is asked: ${asked.status} ${asked.body}")
             let expired = export_ends(port, r.key, s.sid, ws, ["failed", "exported", "refused"], 180_000)
-            check(mut failures, expired is .Some(w) && w.export == "failed" && w.export_why.contains("did not send its work within 40 seconds") && w.export_why.contains("ask again"), "an export its machine never sends ends by itself: ${std.text.show(expired)}")
+            check(mut failures, expired is .Some(w) && w.export == "failed" && w.export_why.contains("sent nothing of its work for 40 seconds") && w.export_why.contains("ask again"), "an export its machine never sends ends by itself: ${std.text.show(expired)}")
             // Back, and asked again: the bundle reaches the server in parts and is pushed with
             // her login.
             cut_back(cut)

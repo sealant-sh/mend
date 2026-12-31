@@ -83,9 +83,11 @@ as it pushes a landing: with the Git login of the person who asked, decided when
   reads. `refs/mend/exported/...` and `refs/mend/upstream/...` are deleted once the export has
   ended: nothing reads them then. A session's deletion takes both with the rest of its refs
   (`sweep_repo` removes `refs/mend/<kind>/<session>/...` of a session that is gone).
-- **One that never finishes.** An export whose node never sends it ends by itself after 30
-  minutes (`EXPORT_SEND_SECS`, read at each sweep), in words that say to ask again once the machine
-  answers.
+- **One that never finishes.** An export whose node sends nothing for 30 minutes ends by itself
+  (`EXPORT_SEND_SECS`, read at each sweep), in words that say to ask again once the machine
+  answers. The 30 minutes count from the last part that arrived (from the asking before any): a
+  gibibyte at home on a slow line takes longer than that, and an upload that keeps going is never
+  ended for being slow.
 - **States** (`api.StaleWorkspace.export`): `asked`, `uploaded` (the server has the work and pushes
   it), `exported`, `refused`, `failed`. `mend saves` and `mend export` read them.
 
@@ -96,7 +98,9 @@ as it pushes a landing: with the Git login of the person who asked, decided when
   the expiry's words; a file's digest read in pieces; on real git (`git`), a bundle whose base the
   server lacks and no forge gives fails in the plain words, and with its base is taken in whole.
 - `pkg/store` `placement_tests` (`db`): an upload only from the node that holds the workspace, once;
-  the exports a person has under way; settling once; the expiry only of old ones.
+  the exports a person has under way; settling once; the expiry only of old ones, counted from the
+  last part: asked long ago with a part just now is not ended, and a part from another node or for
+  another ask counts for nothing.
 - `gitexport_e2e_tests` (`db`, `gitexport`; CI's resume job), on the real server, two nodes, a
   store and the stand-in forge: node A cut off, the session moves to node B, and node A's workspace
   is stale. Asked while node A is cut off, the export ends by itself in words; asked again, the

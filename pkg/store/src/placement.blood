@@ -259,7 +259,7 @@ pub fn ask_export(g: access.Grant, id: str, workspace: str) -> Option<(i64, str)
         let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return .None }
         if !hold(tx, g)? { return .None }
         let by = g.person()
-        let .Some(ask) = tx.scalar_opt<i64>(sql"UPDATE stale_workspaces SET export_ask = (SELECT coalesce(max(export_ask), 0) + 1 FROM stale_workspaces WHERE session_id = $id::uuid), export_state = 'asked', export_why = '', export_by = $by::uuid, export_bytes = 0, export_sha256 = '', export_asked_at = now() WHERE session_id = $id::uuid AND workspace = $workspace RETURNING export_ask")? else { return .None }
+        let .Some(ask) = tx.scalar_opt<i64>(sql"UPDATE stale_workspaces SET export_ask = (SELECT coalesce(max(export_ask), 0) + 1 FROM stale_workspaces WHERE session_id = $id::uuid), export_state = 'asked', export_why = '', export_by = $by::uuid, export_bytes = 0, export_sha256 = '', export_asked_at = now(), export_part_at = NULL WHERE session_id = $id::uuid AND workspace = $workspace RETURNING export_ask")? else { return .None }
         let branch = export_branch(id, ask)
         let _ = tx.exec(sql"UPDATE stale_workspaces SET export_branch = $branch WHERE session_id = $id::uuid AND workspace = $workspace")?
         .Some((ask, branch))
@@ -299,6 +299,12 @@ pub fn export_sending(id: str, node: str, ask: i64) -> Option<str> needs { sql.D
     sql"SELECT workspace FROM stale_workspaces WHERE session_id = $id::uuid AND node_id = $node AND export_ask = $ask AND export_state = 'asked'".scalar_opt<str>()?
 }
 
+/// A part of export `ask`'s bundle arrived from node `node` now: its wait counts from here.
+pub fn export_part_came(id: str, node: str, ask: i64) needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return }
+    let _ = sql"UPDATE stale_workspaces SET export_part_at = now() WHERE session_id = $id::uuid AND node_id = $node AND export_ask = $ask AND export_state = 'asked'".exec()?
+}
+
 /// The node's word that it sent export `ask`'s bundle whole: `bytes` long, its SHA-256 `sha256`,
 /// making `commit`. The server pushes it next.
 pub fn report_uploaded(id: str, node: str, workspace: str, ask: i64, commit: str, bytes: i64, sha256: str) -> bool needs { sql.Db } fails { sql.Error } {
@@ -334,9 +340,11 @@ pub fn settle_export(e: UploadedExport, state: str, commit: str, why: str) -> bo
     n == 1
 }
 
-/// Exports asked more than `secs` ago whose node never sent them, ended in `why`: those it ended.
+/// Exports whose node has sent nothing for `secs`, counted from the last part that arrived (from
+/// the asking before any), ended in `why`: those it ended. A slow upload that keeps going is never
+/// ended for being slow.
 pub fn expire_exports(secs: i64, why: str) -> Vec<ExportAsk> needs { sql.Db } fails { sql.Error } {
-    sql"UPDATE stale_workspaces SET export_state = 'failed', export_why = $why WHERE export_state = 'asked' AND export_asked_at IS NOT NULL AND export_asked_at < now() - make_interval(secs => $secs::bigint) RETURNING session_id::text AS session_id, node_id, workspace, export_ask AS ask, export_branch AS branch".query_as<ExportAsk>()?
+    sql"UPDATE stale_workspaces SET export_state = 'failed', export_why = $why WHERE export_state = 'asked' AND export_asked_at IS NOT NULL AND coalesce(export_part_at, export_asked_at) < now() - make_interval(secs => $secs::bigint) RETURNING session_id::text AS session_id, node_id, workspace, export_ask AS ask, export_branch AS branch".query_as<ExportAsk>()?
 }
 
 /// The exports whose bundle may still be read: asked or uploaded. Any other bundle file the

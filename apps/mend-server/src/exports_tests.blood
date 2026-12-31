@@ -24,8 +24,8 @@ test "a part of an export's bundle is written only whole, within the bound, and 
 }
 
 test "an export its node never sends ends in words a person can act on" {
-    assert expired_words(EXPORT_SEND_SECS).contains("within 30 minutes") && expired_words(EXPORT_SEND_SECS).contains("ask again")
-    assert expired_words(20).contains("within 20 seconds")
+    assert expired_words(EXPORT_SEND_SECS).contains("for 30 minutes") && expired_words(EXPORT_SEND_SECS).contains("ask again")
+    assert expired_words(20).contains("for 20 seconds")
 }
 
 test "df's answer gives the bytes free, and anything else gives none" {

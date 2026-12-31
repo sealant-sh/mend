@@ -94,6 +94,14 @@ test "a move settles what the old node may have, the lease goes only to the node
                 let (ask3, _) = p_ask_export(ada, sid, "s-a")? ?? fail sql.Error.NotFound
                 assert expire_exports(1_800, "too late")?.is_empty()
                 let _ = sql"UPDATE stale_workspaces SET export_asked_at = now() - interval '2 hours' WHERE session_id = $sid::uuid".exec()?
+                // Asked long ago, but a part came just now: a slow upload that keeps going is not
+                // ended. Only another node's part, or another ask's, changes nothing.
+                export_part_came(sid, "n2", ask3)?
+                export_part_came(sid, "n1", ask3 + 1)?
+                export_part_came(sid, "n1", ask3)?
+                assert expire_exports(1_800, "too late")?.is_empty()
+                // Its last part long ago, too: it ends.
+                let _ = sql"UPDATE stale_workspaces SET export_part_at = now() - interval '40 minutes' WHERE session_id = $sid::uuid".exec()?
                 let ended = expire_exports(1_800, "too late")?
                 assert ended.len() == 1 && ended[0].ask == ask3
                 assert stale_of(sid)?[0].export_state == "failed" && stale_of(sid)?[0].export_why == "too late"
