@@ -1023,6 +1023,11 @@ const WIDTHS = [
 const normalize = (aria: string): string =>
   aria
     .replace(/127\.0\.0\.1:\d+/g, "HOST")
+    // Every day and clock time: a server stamps them with the day the test ran, so a picture
+    // taken before midnight fails after it. Where the words are the point, a unit test proves
+    // them on a fixed day (src/lib/dates.test.ts, lib.test.ts).
+    .replace(/\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?: \d{4})?\b/g, "DAY")
+    .replace(/\b\d{1,2}:\d{2}\b/g, "TIME")
     // A password field's value is in the snapshot, though the page shows dots: the rig's made-up
     // ones differ each run.
     .replace(/rig-[0-9a-f]+/g, "PASSWORD")

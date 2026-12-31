@@ -35,17 +35,17 @@
         - columnheader "Who sees it"
         - columnheader "Added"
     - rowgroup:
-      - row "checkout /srv/repos/checkout Private 31 Dec 2026":
+      - row "checkout /srv/repos/checkout Private DAY":
         - cell "checkout":
           - link "checkout":
             - /url: /p/UUID
         - cell "/srv/repos/checkout"
         - cell "Private"
-        - cell "31 Dec 2026"
-      - row "billing https://git.example.com/acme/billing.git Shared 31 Dec 2026":
+        - cell "DAY"
+      - row "billing https://git.example.com/acme/billing.git Shared DAY":
         - cell "billing":
           - link "billing":
             - /url: /p/UUID
         - cell "https://git.example.com/acme/billing.git"
         - cell "Shared"
-        - cell "31 Dec 2026"
+        - cell "DAY"

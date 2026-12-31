@@ -3,7 +3,7 @@
     - paragraph: Saved a minute ago, but a workspace kept on mac-mini may hold work that isn't saved.
 - alertdialog "Discard the work left on mac-mini?":
   - heading "Discard the work left on mac-mini?" [level=2]
-  - paragraph: "What this workspace on mac-mini did after its last save, at 14:05 UTC, is nowhere else: discarding it loses that for good. Any commits, branches or stashes made in it since go with it, as nothing pushed them anywhere Mend keeps. The session's saves, and its branch, stay as they are."
+  - paragraph: "What this workspace on mac-mini did after its last save, at TIME UTC, is nowhere else: discarding it loses that for good. Any commits, branches or stashes made in it since go with it, as nothing pushed them anywhere Mend keeps. The session's saves, and its branch, stay as they are."
   - group:
     - text: Type discard to lose it
     - textbox "Type discard to lose it"

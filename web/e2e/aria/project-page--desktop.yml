@@ -30,7 +30,7 @@
     - paragraph: Repository
     - text: /srv/repos/checkout
     - paragraph: Added
-    - text: 31 Dec 2026
+    - text: DAY
   - region "Who sees it":
     - heading "Who sees it" [level=2]
     - paragraph: Shared with everyone in the organization
