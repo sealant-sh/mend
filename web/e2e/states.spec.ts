@@ -581,7 +581,7 @@ const STATES: ReadonlyArray<State> = [
       const { sid } = await githubSession(server, ada);
       pg.sql(server.db, `INSERT INTO landings (session_id, by_id, branch, named, state, why, when_secs, asked_at, done_at) SELECT id, owner_id, 'mend/try-tax', true, 'refused', 'mend/try-tax is protected on github.com: push to another branch', 1767171600, now() - interval '2 hours', now() - interval '2 hours' FROM sessions WHERE id = '${sid}'`);
       const landing = pushed(pg, server, sid, "mend/fix-cart");
-      openPull(pg, server, sid, landing, 42);
+      openPull(pg, server, sid, landing, 42, { methods: "squash", head: "4f1c2d9e8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e" });
       await signIn(page, server, ada);
       await page.goto(`${server.url}/s/${sid}`);
       await page.getByRole("tab", { name: /Change/ }).click();
@@ -603,6 +603,35 @@ const STATES: ReadonlyArray<State> = [
       await form.getByLabel("Title").fill("Take the discount off before tax");
       await form.getByRole("button", { name: "Ask GitHub for it" }).click();
       await expect(form.getByRole("alert")).toContainText("Connect a Git login first.");
+    },
+  },
+  {
+    name: "session-pull-merge",
+    says: "An open pull request its owner may merge, two ways allowed, its last merge refused by GitHub",
+    keepsChanges: true,
+    reach: async ({ page, server, ada, pg }) => {
+      const { sid } = await githubSession(server, ada);
+      const landing = pushed(pg, server, sid, "mend/fix-cart");
+      openPull(pg, server, sid, landing, 42, { methods: "merge,squash", head: "4f1c2d9e8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e", mergeWhy: 'GitHub won\'t merge it yet: Required status check "ci" is expected.' });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: /Change/ }).click();
+      await expect(page.getByText(/Not merged: GitHub won't merge it yet/)).toBeVisible();
+    },
+  },
+  {
+    name: "session-pull-merge-confirm",
+    says: "The confirmation before a merge: the pull request, its base, the way and the head",
+    keepsChanges: true,
+    reach: async ({ page, server, ada, pg }) => {
+      const { sid } = await githubSession(server, ada);
+      const landing = pushed(pg, server, sid, "mend/fix-cart");
+      openPull(pg, server, sid, landing, 42, { methods: "squash", head: "4f1c2d9e8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e" });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: /Change/ }).click();
+      await page.getByRole("button", { name: "Merge #42…" }).click();
+      await expect(page.getByRole("alertdialog", { name: "Merge #42 into main?" })).toBeVisible();
     },
   },
   {

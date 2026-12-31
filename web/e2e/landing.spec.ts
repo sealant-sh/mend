@@ -202,6 +202,8 @@ test("a pull request that changes comes into the open page, and someone else rea
   const pull = openPull(pg, server, sid, landing, 7);
   appendEvent(pg, server, sid, "", "pull_request.changed", { pull_request: pull, state: "open", head: "mend/fix-cart", base: "main", number: 7, url: "https://github.com/acme/checkout/pull/7" });
   await expect(panel.getByRole("link", { name: /#7 Take the discount off before tax/ })).toBeVisible();
+  // Merging is the owner's alone.
+  await expect(panel.getByRole("button", { name: /Merge #7/ })).toHaveCount(0);
   await expect(panel).toContainText("mend/fix-cart into main");
   await panel.getByText("What it says").click();
   await expect(panel).toContainText("The total took tax on the discount.");
