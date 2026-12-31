@@ -28,7 +28,7 @@ the package sources and docs.
 | A static musl build of a small program is under 200 KB and runs in Alpine and Debian. | The guest daemon is one static binary that fits any image. |
 | A trap in any handler ends the whole server process with status 101. | Untrusted input is parsed with failures, never indexing or bare `+`. The server recovers from a kill at any instant, and guests, runners and proxies are separate processes that outlive it. |
 | `http` has a worker pool, an SSE hub, WebSocket hand-off and frame codecs. `sql.pg` has a pool. | Requests that touch Postgres run on workers. We write a small WebSocket session loop, not a server. |
-| `std.crypto` and `tls` are unaudited. | Caddy terminates public TLS. Sealing secrets and the egress proxy's TLS use OpenSSL 3 through `crypto.openssl` and `tls.openssl`. |
+| `std.crypto` and `tls` are unaudited. | Caddy terminates public TLS. Sealing secrets and the egress proxy's TLS use OpenSSL 3 through our own `pkg/ossl`. |
 | `std` wraps epoll, eventfd, Unix sockets and processes, but not vsock, TAP or mounts. `pty` is a package. | One small package, `linux`, holds those calls. |
 | Cloud Hypervisor v54 boots our kernel with our jail flags in under 0.3 s, up to the search for init. | It is the first microVM monitor. |
 
