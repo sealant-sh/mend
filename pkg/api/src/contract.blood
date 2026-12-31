@@ -191,7 +191,8 @@ priv fn route_contract(r: Route) -> Contract {
         .ResetLink => on_id([ok(201, .Link)], .None, []),
         .Audit => {
             let c = plain([ok(200, .AuditPage)], .None, [])
-            c.query.push(Query { name: "after", required: false, kind: "integer", description: "The page after this entry's number." })
+            c.query.push(Query { name: "after", required: false, kind: "integer", description: "The page after this entry's number, oldest first." })
+            c.query.push(Query { name: "before", required: false, kind: "integer", description: "The page before this entry's number, newest first; 0 for the newest." })
             c
         },
         .Departed => plain([ok(200, .Departed)], .None, []),

@@ -1,0 +1,145 @@
+namespace api
+
+/// What an audit row records (docs/blood-access.md, "The audit log"): the one place the codes
+/// live. `store.audit` takes one, so an action no one listed does not compile; the API document
+/// lists every code (`x-mend-audit`), so a client knows at build time which it has words for. Rows
+/// written before a code was renamed keep theirs: a client reads a code it does not know as it is.
+@derive(Eq, Show)
+pub enum AuditAction {
+    /// The operator made an organization.
+    OrganizationCreated
+    /// The operator set how many sessions an organization may have open at once.
+    OrganizationLimitSet
+    /// An owner (or the operator) made an invitation.
+    InvitationCreated
+    /// An owner revoked an invitation.
+    InvitationRevoked
+    /// Someone joined by an invitation.
+    InvitationAccepted
+    /// A person became a member.
+    MemberAdded
+    /// A member's role changed.
+    MemberRoleChanged
+    /// An owner removed a member.
+    MemberRemoved
+    /// A member left.
+    MemberLeft
+    /// An owner gave a member a reset link.
+    MemberPasswordResetIssued
+    /// The operator gave an account a reset link.
+    RecoveryPasswordResetIssued
+    /// An account's password changed.
+    AccountPasswordChanged
+    /// The operator disabled an account.
+    AccountDisabled
+    /// An access key was made.
+    AccessKeyCreated
+    /// An access key was revoked.
+    AccessKeyRevoked
+    /// A project was shared, or made private.
+    ProjectVisibilityChanged
+    /// An owner took over a departed member's project.
+    ProjectTakenOver
+    /// An owner changed a project's network policy.
+    ProjectNetworkChanged
+    /// A person answered whether their Git login may be used for a project.
+    GitLoginConsented
+    /// A session was stopped because its owner lost access.
+    SessionStoppedNoAccess
+    /// A machine was paired.
+    MachinePaired
+    /// A machine was renamed.
+    MachineRenamed
+    /// A machine was drained.
+    MachineDrained
+    /// A drained machine takes work again.
+    MachineUndrained
+    /// A machine's limits changed.
+    MachineLimited
+    /// A machine was written off.
+    MachineForgotten
+    /// A machine was removed: drained, its workspaces removed, then cut off.
+    MachineRemoved
+    /// A machine was cut off, its owner having left the organization.
+    MachineCutOff
+}
+
+pub fn AuditAction.all() -> Vec<AuditAction> {
+    [.OrganizationCreated, .OrganizationLimitSet, .InvitationCreated, .InvitationRevoked, .InvitationAccepted, .MemberAdded, .MemberRoleChanged, .MemberRemoved, .MemberLeft, .MemberPasswordResetIssued, .RecoveryPasswordResetIssued, .AccountPasswordChanged, .AccountDisabled, .AccessKeyCreated, .AccessKeyRevoked, .ProjectVisibilityChanged, .ProjectTakenOver, .ProjectNetworkChanged, .GitLoginConsented, .SessionStoppedNoAccess, .MachinePaired, .MachineRenamed, .MachineDrained, .MachineUndrained, .MachineLimited, .MachineForgotten, .MachineRemoved, .MachineCutOff]
+}
+
+/// The code an audit row holds, and `AuditEvent.action` says.
+pub fn AuditAction.code(a: AuditAction) -> str {
+    match a {
+        .OrganizationCreated => "organization.created",
+        .OrganizationLimitSet => "organization.limit_set",
+        .InvitationCreated => "invitation.created",
+        .InvitationRevoked => "invitation.revoked",
+        .InvitationAccepted => "invitation.accepted",
+        .MemberAdded => "member.added",
+        .MemberRoleChanged => "member.role_changed",
+        .MemberRemoved => "member.removed",
+        .MemberLeft => "member.left",
+        .MemberPasswordResetIssued => "member.password_reset_issued",
+        .RecoveryPasswordResetIssued => "recovery.password_reset_issued",
+        .AccountPasswordChanged => "account.password_changed",
+        .AccountDisabled => "account.disabled",
+        .AccessKeyCreated => "access_key.created",
+        .AccessKeyRevoked => "access_key.revoked",
+        .ProjectVisibilityChanged => "project.visibility_changed",
+        .ProjectTakenOver => "project.taken_over",
+        .ProjectNetworkChanged => "project.network_changed",
+        .GitLoginConsented => "git_login.consented",
+        .SessionStoppedNoAccess => "session.stopped_no_access",
+        .MachinePaired => "machine.paired",
+        .MachineRenamed => "machine.renamed",
+        .MachineDrained => "machine.drained",
+        .MachineUndrained => "machine.undrained",
+        .MachineLimited => "machine.limited",
+        .MachineForgotten => "machine.forgotten",
+        .MachineRemoved => "machine.removed",
+        .MachineCutOff => "machine.cut_off",
+    }
+}
+
+/// What an audit row's `subject` is an id of, so its name can be read beside it.
+@derive(Eq, Show)
+pub enum AuditSubject {
+    Person
+    Key
+    Machine
+    Project
+    /// A session: its owner is named.
+    SessionOwner
+    Organization
+    /// An invitation, which has no name.
+    Invitation
+}
+
+pub fn AuditAction.subject(a: AuditAction) -> AuditSubject {
+    match a {
+        .OrganizationCreated | .OrganizationLimitSet => .Organization,
+        .InvitationCreated | .InvitationRevoked | .InvitationAccepted => .Invitation,
+        .MemberAdded | .MemberRoleChanged | .MemberRemoved | .MemberLeft | .MemberPasswordResetIssued | .RecoveryPasswordResetIssued | .AccountPasswordChanged | .AccountDisabled => .Person,
+        .AccessKeyCreated | .AccessKeyRevoked => .Key,
+        .ProjectVisibilityChanged | .ProjectTakenOver | .ProjectNetworkChanged | .GitLoginConsented => .Project,
+        .SessionStoppedNoAccess => .SessionOwner,
+        .MachinePaired | .MachineRenamed | .MachineDrained | .MachineUndrained | .MachineLimited | .MachineForgotten | .MachineRemoved | .MachineCutOff => .Machine,
+    }
+}
+
+/// The action an audit row's code names, or none for a code this version does not know (an older
+/// row's): its subject is then not named.
+pub fn AuditAction.of(code: str) -> Option<AuditAction> {
+    for a in AuditAction.all() {
+        if a.code() == code { return .Some(a) }
+    }
+    .None
+}
+
+/// Every code an audit row holds, in `AuditAction.all()`'s order.
+pub fn audit_codes() -> Vec<str> {
+    let out: Vec<str> = []
+    for a in AuditAction.all() { out.push(a.code()) }
+    out
+}

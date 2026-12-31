@@ -121,7 +121,7 @@ pub fn put_git_answers(g: access.Grant, answer: str, answers: Vec<GitAnswer>) ->
         // which an owner who does not see the project must not read there.
         if kept > 0 {
             let org = g.org()
-            audit(tx, org, person, "git_login.consented", project, sql"jsonb_build_object('answer', $answer::text, 'repositories', $kept::bigint)")?
+            audit(tx, org, person, api.AuditAction.GitLoginConsented, project, sql"jsonb_build_object('answer', $answer::text, 'repositories', $kept::bigint)")?
         }
         .Some(urls)
     })?

@@ -86,6 +86,7 @@ store.renames of a person and a project that touch many sessions race turns, lan
 store.retention keeps today's rule, deletes only what no capture of any session names, and each generation once
 store.someone else's project, session and turns read as missing
 store.someone removed from their last organization joins again with the account they had
+store.the audit log pages newest first with no gap or repeat, and names a removed member and a project only its readers see
 store.the conformance catches a write_ws that leaves next_token, and a fence that leaves the asks it closed
 store.the derive cache keeps many rows in a few statements, an empty value and a key given twice among them
 store.the idle stop: due after its time with nothing asked, stops as a person's stop, and a prompt as it begins is never lost

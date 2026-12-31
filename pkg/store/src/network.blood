@@ -49,7 +49,7 @@ pub fn set_network(g: access.Grant, mode: str, hosts: str, host_count: i64, expe
         if now != expected { return NetworkSet.Stale { now } }
         let next = now + 1
         let _ = tx.exec(sql"INSERT INTO network_policies (project_id, mode, hosts, revision, changed_by, changed_at) VALUES ($id::uuid, $mode, $hosts::jsonb, $next, $by::uuid, now()) ON CONFLICT (project_id) DO UPDATE SET mode = EXCLUDED.mode, hosts = EXCLUDED.hosts, revision = EXCLUDED.revision, changed_by = EXCLUDED.changed_by, changed_at = EXCLUDED.changed_at")?
-        audit(tx, org, by, "project.network_changed", id, sql"jsonb_build_object('mode', $mode::text, 'hosts', $host_count::bigint, 'from', $now::bigint, 'revision', $next::bigint)")?
+        audit(tx, org, by, api.AuditAction.ProjectNetworkChanged, id, sql"jsonb_build_object('mode', $mode::text, 'hosts', $host_count::bigint, 'from', $now::bigint, 'revision', $next::bigint)")?
         let changed = iso("n.changed_at")
         let row = tx.query_opt<NetworkRow>(sql"SELECT n.project_id::text AS project, n.mode, n.hosts::text AS hosts, n.revision, coalesce(n.changed_by::text, '') AS changed_by, ${sql.frag(changed)} AS changed_at FROM network_policies n WHERE n.project_id = $id::uuid")? ?? return NetworkSet.NotFound
         NetworkSet.Set { row }

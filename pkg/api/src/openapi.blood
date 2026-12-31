@@ -233,6 +233,11 @@ pub fn openapi() -> str {
     for o in waiting_on_all() { on_v.push(s(o)) }
     waiting.push("waiting_on", list(on_v))
     doc.push("x-mend-waiting", waiting.finish())
+    // Every code an audit row holds, from `api.AuditAction`: a client knows which it has words for,
+    // and reads one it does not know (a newer server's, or an older row's) as it is.
+    let audit_v: Vec<std.json.Value> = []
+    for c in audit_codes() { audit_v.push(s(c)) }
+    doc.push("x-mend-audit", list(audit_v))
     let out: str = ""
     pretty(doc.finish(), 0, mut out)
     out.push("\n")

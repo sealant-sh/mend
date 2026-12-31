@@ -271,3 +271,63 @@ test "a reset link stops working once its maker could no longer give it, or the 
     }
 }
 
+
+@tag("db")
+test "the audit log pages newest first with no gap or repeat, and names a removed member and a project only its readers see" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("the audit log pages newest first with no gap or repeat") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, org, _) = two_people()?
+                let private = p_create_project(carol, "secret", ["/tmp/secret"])?.id
+                let shared = p_create_project(ada, "shop", ["/tmp/shop"])?.id
+                let _ = sql"UPDATE projects SET shared = true WHERE id = $shared::uuid".exec()?
+                let _ = sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) VALUES ($org::uuid, $ada::uuid, 'project.visibility_changed', $private, '{}'::jsonb), ($org::uuid, $ada::uuid, 'project.visibility_changed', $shared, '{}'::jsonb)".exec()?
+                // More rows than two pages.
+                let _ = sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) SELECT $org::uuid, $ada::uuid, 'invitation.revoked', '', '{}'::jsonb FROM generate_series(1, 450)".exec()?
+                let .Some(ga) = grant_as(ada, .RemoveMember, carol)? else { fail sql.Error.NotFound }
+                let .Removed { .. } = remove_member(ga)? else { fail sql.Error.NotFound }
+                let g = grant_as(ada, .ReadAudit, "")? ?? fail sql.Error.NotFound
+                let all = sql"SELECT count(*)::bigint FROM audit_events WHERE organization_id = $org::uuid".scalar<i64>()?
+                let newest = sql"SELECT max(id) FROM audit_events WHERE organization_id = $org::uuid".scalar<i64>()?
+                // Newest first, 200 at a time, each page from where the last ended.
+                let seen: Vec<i64> = []
+                let before: i64 = 0
+                while true {
+                    let page = audit_of(g, 0, .Some(before), 200)?
+                    if page.is_empty() { break }
+                    for r in page { seen.push(r.id) }
+                    before = seen[seen.len() - 1]
+                }
+                assert seen.len().to_i64() == all && seen[0] == newest
+                for k in 1u64..seen.len() { assert seen[k] < seen[k - 1] }
+                // The removal, first, names whom it removed though she is gone. Ada, who did it, has
+                // no login: her login is "", and named as a subject she is "Ada", never "".
+                let first = audit_of(g, 0, .Some(0), 1)?[0].clone()
+                assert first.action == "member.removed" && first.subject_name() == "Carol (carol)" && first.actor == ada && first.actor_login == ""
+                let _ = sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) VALUES ($org::uuid, $carol::uuid, 'member.password_reset_issued', $ada, '{}'::jsonb)".exec()?
+                let about_ada = audit_of(g, 0, .Some(0), 1)?[0].clone()
+                assert about_ada.subject_name() == "Ada" && about_ada.actor_name == "Carol" && about_ada.actor_login == "carol"
+                // A project is named only to who sees it: Ada sees the shared one, not Carol's private one.
+                let projects = sql"SELECT id FROM audit_events WHERE action = 'project.visibility_changed' ORDER BY id".query_as<IdNum>()?
+                let rows = audit_of(g, projects[0].id - 1, .None, 2)?
+                assert rows[0].subject == private && rows[0].subject_name() == ""
+                assert rows[1].subject == shared && rows[1].subject_name() == "shop"
+                // `after`, for `mend audit`, is as it was: oldest first.
+                let oldest = audit_of(g, 0, .None, 3)?
+                assert oldest[0].id < oldest[1].id && oldest[1].id < oldest[2].id
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

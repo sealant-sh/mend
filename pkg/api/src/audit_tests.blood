@@ -1,0 +1,31 @@
+namespace api
+
+test "every audit code is its own, a noun and a past tense in lower case, and the document lists each" {
+    let codes = audit_codes()
+    let seen: Vec<str> = []
+    for c in codes {
+        assert !seen.contains(c)
+        seen.push(c.clone())
+        let parts = c.split(".")
+        assert parts.len() == 2
+        for p in parts {
+            assert !p.is_empty()
+            for ch in p.chars() { assert (ch >= 'a' && ch <= 'z') || ch == '_' }
+        }
+    }
+    assert codes.len() == AuditAction.all().len()
+    assert AuditAction.MemberRoleChanged.code() == "member.role_changed"
+    // The API document carries them, in this order, for a client to know which it has words for.
+    let doc = openapi()
+    let listed = doc.find("\"x-mend-audit\"")?
+    let after: str = doc[listed..].clone()
+    for c in codes { assert after.contains("\"$c\"") }
+}
+
+test "every audit code reads back as its action, and one this version does not know as none" {
+    for a in AuditAction.all() { assert AuditAction.of(a.code()) == .Some(a) }
+    assert AuditAction.of("member.teleported") is .None
+    assert AuditAction.MemberRemoved.subject() == AuditSubject.Person
+    assert AuditAction.SessionStoppedNoAccess.subject() == AuditSubject.SessionOwner
+    assert AuditAction.InvitationCreated.subject() == AuditSubject.Invitation
+}

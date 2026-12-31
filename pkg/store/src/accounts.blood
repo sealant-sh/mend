@@ -10,10 +10,11 @@ pub const WEB_MAX_SECS: i64 = 30 * 86_400
 
 /// Writes one audit row in `tx`. `org` is "" for what is the operator's alone; `detail` holds
 /// names and ids, never a secret.
-pub fn audit(tx: sql.Tx, org: str, actor: str, action: str, subject: str, detail: sql.Query) needs { sql.Db } fails { sql.Error } {
+pub fn audit(tx: sql.Tx, org: str, actor: str, action: api.AuditAction, subject: str, detail: sql.Query) needs { sql.Db } fails { sql.Error } {
+    let code = action.code()
     let o: Option<str> = if org.is_empty() { .None } else { .Some(org.clone()) }
     let who: Option<str> = if actor.is_empty() { .None } else { .Some(actor.clone()) }
-    let _ = tx.exec(sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) VALUES ($o::uuid, $who::uuid, $action, $subject, ${detail})")?
+    let _ = tx.exec(sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) VALUES ($o::uuid, $who::uuid, $code, $subject, ${detail})")?
 }
 
 @derive(sql.Row, Eq, Show)
@@ -68,7 +69,7 @@ pub fn set_password_in(tx: sql.Tx, person: str, hash: str, keep: str, by: str, w
     let k: Option<str> = if is_uuid_text(keep) { .Some(keep.clone()) } else { .None }
     let ended = tx.query_as<EndedSignIn>(sql"UPDATE web_sessions SET ended_at = now(), ended_why = 'password' WHERE person_id = $person::uuid AND ended_at IS NULL AND ($k::uuid IS NULL OR id <> $k::uuid) RETURNING id::text AS id")?
     let orgs = tx.query_as<IdRow>(sql"SELECT organization_id::text AS id FROM memberships WHERE person_id = $person::uuid")?
-    for o in orgs { audit(tx, o.id, by, "account.password_changed", person, sql"jsonb_build_object('why', $why::text, 'sign_ins_ended', ${ended.len().to_i64()}::bigint)")? }
+    for o in orgs { audit(tx, o.id, by, api.AuditAction.AccountPasswordChanged, person, sql"jsonb_build_object('why', $why::text, 'sign_ins_ended', ${ended.len().to_i64()}::bigint)")? }
     let out: Vec<str> = []
     for e in ended { out.push("web:${e.id}") }
     out

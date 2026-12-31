@@ -14,6 +14,8 @@ api.an event of every kind, as each writer writes it today, reads
 api.an operation id is 8 to 64 bytes of letters, digits, '-' and '_'
 api.check_reply holds an answer to the body its contract names, field by field
 api.drafts are refused with a reason
+api.every audit code is its own, a noun and a past tense in lower case, and the document lists each
+api.every audit code reads back as its action, and one this version does not know as none
 api.every route has its own id and comes back from it
 api.every secret a request takes is write-only, and a reply holds one only where it shows it once
 api.every waiting code is its own, and each says who must act with a word the summary says

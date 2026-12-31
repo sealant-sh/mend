@@ -181,9 +181,12 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
         },
         .Audit => {
             let after = std.num.parse_u64(query_param(req, "after")) ?? 0
+            // `before`, newest first: the console's pages; `after`, oldest first: `mend audit`'s.
+            let said = query_param(req, "before")
+            let before: Option<i64> = if said.is_empty() { .None } else { .Some((std.num.parse_u64(said) ?? 0).to_i64()) }
             let out: Vec<api.AuditEvent> = []
-            for e in store.audit_of(g, after.to_i64(), 200)? {
-                out.push(api.AuditEvent { id: e.id.to_u64(), at: e.at.clone(), actor: e.actor.clone(), actor_name: e.actor_name.clone(), action: e.action.clone(), subject: e.subject.clone(), detail: e.detail.clone() })
+            for e in store.audit_of(g, after.to_i64(), before, 200)? {
+                out.push(api.AuditEvent { id: e.id.to_u64(), at: e.at.clone(), actor: e.actor.clone(), actor_name: e.actor_name.clone(), actor_login: e.actor_login.clone(), action: e.action.clone(), subject: e.subject.clone(), subject_name: e.subject_name(), detail: e.detail.clone() })
             }
             json_reply(200, api.AuditPage { events: out })
         },

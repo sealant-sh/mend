@@ -7,3 +7,4 @@ store.a discard says what is lost in a person's words: one time for every part, 
 store.a node's words on its image are kept to 400 bytes, cut at a character's start
 store.a part is named as a person knows it, two kinds of build files told apart by their platform
 store.a recover says the files it leaves out, the save it goes back to, and nothing of chains or captures
+store.every audit action listed is written by some change of the store's, and every one written is listed

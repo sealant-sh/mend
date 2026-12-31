@@ -87,7 +87,7 @@ pub fn decide_machine_approval(g: access.Grant, code: str, approve: bool, name: 
         let owner: Option<str> = if shared { .None } else { .Some(person.clone()) }
         let node = tx.scalar<str>(sql"INSERT INTO nodes (name, token_sha256, organization_id, owner_id, paired_by, platform, version) VALUES ($named, ${a.key}, $org::uuid, $owner::uuid, $person::uuid, ${a.platform}, ${a.version}) RETURNING id::text")?
         let _ = tx.exec(sql"UPDATE approvals SET state = 'approved', person_id = $person::uuid, organization_id = $org::uuid, decided_at = now(), node_id = $node::uuid WHERE id = $aid::uuid")?
-        audit(tx, org, person, "machine.paired", node, sql"jsonb_build_object('name', $named::text, 'whose', ${if shared { "organization" } else { "person" }}::text)")?
+        audit(tx, org, person, api.AuditAction.MachinePaired, node, sql"jsonb_build_object('name', $named::text, 'whose', ${if shared { "organization" } else { "person" }}::text)")?
         .Some(("approved", node))
     })?
 }
@@ -178,7 +178,7 @@ pub fn rename_machine(g: access.Grant, name: str) -> bool needs { sql.Db } fails
         if g.action() != access.Action.ManageMachine || !hold_machine(tx, g)? { return false }
         if tx.exec(sql"UPDATE nodes SET name = $name WHERE id = $id::uuid")? != 1 { return false }
         let person = g.person()
-        audit(tx, g.org(), person, "machine.renamed", id, sql"jsonb_build_object('name', $name::text)")?
+        audit(tx, g.org(), person, api.AuditAction.MachineRenamed, id, sql"jsonb_build_object('name', $name::text)")?
         true
     })?
 }
@@ -194,7 +194,7 @@ pub fn drain_machine(g: access.Grant, on: bool) -> bool needs { sql.Db } fails {
             tx.exec(sql"UPDATE nodes SET drained_at = NULL WHERE id = $id::uuid AND removing_at IS NULL")?
         }
         if n != 1 { return false }
-        audit(tx, g.org(), g.person(), if on { "machine.drained" } else { "machine.undrained" }, id, sql"jsonb_build_object()")?
+        audit(tx, g.org(), g.person(), if on { api.AuditAction.MachineDrained } else { api.AuditAction.MachineUndrained }, id, sql"jsonb_build_object()")?
         true
     })?
 }
@@ -208,7 +208,7 @@ pub fn limit_machine(g: access.Grant, sessions: Option<i64>, memory_mib: Option<
         let mem: i64 = memory_mib ?? -1
         let disk: i64 = disk_mib ?? -1
         if tx.exec(sql"UPDATE nodes SET max_sessions = CASE WHEN $s < 0 THEN max_sessions ELSE $s::integer END, min_memory_mib = CASE WHEN $mem < 0 THEN min_memory_mib ELSE $mem END, min_disk_mib = CASE WHEN $disk < 0 THEN min_disk_mib ELSE $disk END WHERE id = $id::uuid")? != 1 { return false }
-        audit(tx, g.org(), g.person(), "machine.limited", id, sql"jsonb_build_object('sessions', $s::bigint, 'memory_mib', $mem::bigint, 'disk_mib', $disk::bigint)")?
+        audit(tx, g.org(), g.person(), api.AuditAction.MachineLimited, id, sql"jsonb_build_object('sessions', $s::bigint, 'memory_mib', $mem::bigint, 'disk_mib', $disk::bigint)")?
         true
     })?
 }
@@ -221,7 +221,7 @@ pub fn forget_machine(g: access.Grant, lost: i64) -> Option<u64> needs { sql.Db 
     let held = sql.tx({ mut tx =>
         if g.action() != access.Action.ManageMachine || !hold_machine(tx, g)? { return false }
         if tx.exec(sql"UPDATE nodes SET revoked_at = coalesce(revoked_at, now()), forgotten_at = coalesce(forgotten_at, now()) WHERE id = $id::uuid")? != 1 { return false }
-        audit(tx, g.org(), g.person(), "machine.forgotten", id, sql"jsonb_build_object('workspaces_lost', $lost::bigint)")?
+        audit(tx, g.org(), g.person(), api.AuditAction.MachineForgotten, id, sql"jsonb_build_object('workspaces_lost', $lost::bigint)")?
         true
     })?
     if !held { return .None }
@@ -238,7 +238,7 @@ pub fn remove_machine(g: access.Grant) -> bool needs { sql.Db } fails { sql.Erro
         let n = tx.exec(sql"UPDATE nodes SET removing_at = coalesce(removing_at, now()), drained_at = coalesce(drained_at, now()) WHERE id = $id::uuid")?
         let org = g.org()
         let person = g.person()
-        audit(tx, org, person, "machine.removed", id, sql"jsonb_build_object('by', $person::text)")?
+        audit(tx, org, person, api.AuditAction.MachineRemoved, id, sql"jsonb_build_object('by', $person::text)")?
         n == 1
     })?
 }
@@ -258,7 +258,7 @@ pub fn cut_off_left(leave_secs: i64) -> Vec<str> needs { sql.Db } fails { sql.Er
     sql.tx({ mut tx =>
         let out: Vec<str> = []
         for r in move tx.query_as<LeftRow>(sql"UPDATE nodes n SET revoked_at = now() WHERE n.owner_left_at IS NOT NULL AND n.owner_left_at <= now() - make_interval(secs => $leave_secs) AND n.revoked_at IS NULL RETURNING n.id::text AS node_id, coalesce(n.organization_id::text, '') AS org, coalesce(n.owner_id::text, '') AS owner")? {
-            audit(tx, r.org, "", "machine.cut_off", r.node_id, sql"jsonb_build_object('owner', ${r.owner}::text, 'why', 'its owner left the organization')")?
+            audit(tx, r.org, "", api.AuditAction.MachineCutOff, r.node_id, sql"jsonb_build_object('owner', ${r.owner}::text, 'why', 'its owner left the organization')")?
             out.push(r.node_id.clone())
         }
         out
