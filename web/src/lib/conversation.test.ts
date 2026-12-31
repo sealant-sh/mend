@@ -103,6 +103,25 @@ describe("a conversation folded from its record", () => {
     ]);
     expect(c.entries.map((e) => (e.kind === "note" ? e.note.words : e.id))).toEqual(["It moved to another machine, n-b.", "Landed on mend/x."]);
   });
+
+  it("says what became of a pull request on GitHub, with a warning when it was not made", () => {
+    seq = 0;
+    const pr = { pull_request: "p", head: "mend/first", base: "main" };
+    const c = all([
+      ev("pull_request.changed", { ...pr, state: "open", number: 12, url: "https://github.com/o/r/pull/12" }),
+      ev("pull_request.changed", { ...pr, state: "merged", number: 12 }),
+      ev("pull_request.changed", { ...pr, state: "closed", number: 13 }),
+      ev("pull_request.changed", { ...pr, state: "refused", number: 0, reason: "the branch has no commits that main does not have" }),
+      ev("pull_request.changed", { ...pr, state: "failed", reason: "it could not be made in an hour of trying; the last try: GitHub did not answer in time" }),
+    ]);
+    expect(c.entries.map((e) => (e.kind === "note" ? `${e.note.tone}: ${e.note.words}` : e.id))).toEqual([
+      "plain: Pull request #12 is open: mend/first into main.",
+      "plain: Pull request #12 was merged.",
+      "plain: Pull request #13 was closed without merging.",
+      "warning: The branch has no commits that main does not have.",
+      "warning: It could not be made in an hour of trying; the last try: GitHub did not answer in time.",
+    ]);
+  });
 });
 
 describe("what became of a request, in words", () => {
