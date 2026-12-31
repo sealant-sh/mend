@@ -23,7 +23,7 @@ pub const GIT_PROBE_WORDS: str = "the prompt waits while the server looks whethe
 pub struct GitNow {
     pub lends: Vec<(store.GitLoginRow, Vec<forge.RepoUrl>)>
     pub key: str
-    pub reason: str = ""
+    pub reason: Option<api.Waiting> = .None
     pub words: str = ""
 }
 
@@ -72,8 +72,8 @@ pub fn git_now(session_id: str) -> GitNow needs { sql.Db } fails { sql.Error } {
     }
     keys.sort()
     let key = std.text.join(keys, ",")
-    if !ask_host.is_empty() { return GitNow { lends, key, reason: "git_consent", words: git_consent_words(ask_host) } }
-    if probe { return GitNow { lends, key, reason: "git_probe", words: GIT_PROBE_WORDS } }
+    if !ask_host.is_empty() { return GitNow { lends, key, reason: .Some(.GitConsent), words: git_consent_words(ask_host) } }
+    if probe { return GitNow { lends, key, reason: .Some(.GitProbe), words: GIT_PROBE_WORDS } }
     GitNow { lends, key }
 }
 
@@ -104,12 +104,12 @@ pub fn open_lends(k: LoginKey, session_id: str, now: GitNow) -> Vec<nodeproto.Gi
 /// Gives the node on channel `i` what session `session_id`'s owner lends its workspace now, when
 /// the channel holds something else. Returns whether the session may run, with the reason and
 /// words it waits with when not. A server that keeps no logins lends none, and waits for nothing.
-priv fn ensure_git(mut e: Engine, i: u64, session_id: str) -> (bool, str, str) needs { std.Log, sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
-    if e.replay { return (true, "", "") }
-    let .Some(k) = e.login_key.clone() else { return (true, "", "") }
+priv fn ensure_git(mut e: Engine, i: u64, session_id: str) -> (bool, str, Option<api.Waiting>) needs { std.Log, sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
+    if e.replay { return (true, "", .None) }
+    let .Some(k) = e.login_key.clone() else { return (true, "", .None) }
     if machine_drained(e, e.links[i].node) {
         withdraw_git(mut e, i, session_id)?
-        return (true, "", "")
+        return (true, "", .None)
     }
     let now = git_now(session_id)?
     let held = e.links[i].git.lookup(session_id) ?? ""
@@ -122,7 +122,7 @@ priv fn ensure_git(mut e: Engine, i: u64, session_id: str) -> (bool, str, str) n
         e.links[i].git.insert(session_id.clone(), now.key.clone())
         std.Log.log(.Info, "server.gitlend", if n == 0 { "the session's workspace holds no Git login" } else { "the session's workspace is lent $n Git login(s)" }, [.Str(telemetry.SESSION_ID, session_id), .Int(telemetry.REVISION, version.to_i64())])
     }
-    if now.reason.is_empty() { (true, "", "") } else { (false, now.words.clone(), now.reason.clone()) }
+    if now.reason is .Some(w) { (false, now.words.clone(), .Some(w)) } else { (true, "", .None) }
 }
 
 /// Takes back from the node on channel `i` every Git login lent for session `session_id`.

@@ -122,4 +122,4 @@ pub fn route_codes() -> Vec<str> {
 }
 
 /// Why `ensure_login` lets a session wait, as the codes it returns.
-pub fn login_reasons() -> Vec<str> { ["no_logins_kept", "node_drained", "no_login", "login_refused", "git_consent", "git_probe"] }
+pub fn login_reasons() -> Vec<str> { api.waiting_codes() }

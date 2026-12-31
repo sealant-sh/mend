@@ -27,6 +27,9 @@ pub enum RestoreFault {
     Damaged { chain: str, n: u64, keys: Vec<str> }
     /// The store or the server could not be reached, or the guest refused: try again later.
     Later { why: str }
+    /// The store did not give this node an object now: the page is asked for again, with fresh
+    /// URLs, within the restore's wait (`restore_wait_ms`); what was put stays.
+    StoreNow { why: str }
     /// The workspace's own disk is full.
     Full
 }
@@ -36,6 +39,7 @@ pub fn RestoreFault.words(f: RestoreFault) -> str {
         .Lost { chain, n, keys } => "the store no longer has ${keys.len()} packs of $chain capture $n",
         .Damaged { chain, n, keys } => "${keys.len()} packs of $chain capture $n are damaged in the store",
         .Later { why } => why.clone(),
+        .StoreNow { why } => why.clone(),
         .Full => "the new workspace's disk is full",
     }
 }
@@ -66,6 +70,9 @@ priv enum Got {
     Lost
     Damaged
     Failed { why: str }
+    /// The store did not give it now: an error on the way, or an answer other than 200 (an URL
+    /// past its time included). The page is asked for again, with fresh URLs.
+    StoreNow { why: str }
 }
 
 /// Reads one object from the store and opens it: its plain bytes, found to be its key's.
@@ -89,10 +96,10 @@ priv fn fetch_one(reach: Reach, f: nodeproto.Fetch) -> Got needs { ossl.Sys, std
     let got = try objstore.fetch("GET", u, [], [], sealed + objstore.ERROR_PAGE_MAX, ms)
     let r = match move got {
         .Ok(r) => r,
-        .Err(e) => return .Failed { why: "reading ${f.key} from the store: ${std.text.show(e)}" },
+        .Err(e) => return .StoreNow { why: "reading ${f.key} from the store: ${std.text.show(e)}" },
     }
     if r.status == 404 { return .Lost }
-    if r.status != 200 { return .Failed { why: "the store answered ${r.status} for ${f.key}" } }
+    if r.status != 200 { return .StoreNow { why: "the store answered ${r.status} for ${f.key}" } }
     if r.body.len() != sealed { return .Damaged }
     let plain = try capture.vault.open_with_key(dk.view_of(), r.body.view_of(), max)
     let .Ok(bytes) = plain else { return .Damaged }
@@ -177,6 +184,7 @@ priv fn fetch_all(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, chain: s
                 .Lost => lost.push(f.key.clone()),
                 .Damaged => damaged.push(f.key.clone()),
                 .Failed { why } => if fault.is_none() { fault = .Some(.Later { why: why.clone() }) },
+                .StoreNow { why } => if fault.is_none() { fault = .Some(.StoreNow { why: why.clone() }) },
                 .Bytes(b) => {
                     if fault.is_some() { continue }
                     let sp: guestproto.Space = if f.space == "packs" { .Packs } else { .Manifests }
@@ -208,32 +216,51 @@ priv fn fetch_all(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, chain: s
 /// (`busy`). Past it the restore stops as `Later`, saying so.
 pub const RESTORE_WAIT_MS: u64 = 600_000
 
+/// The restore's wait for a store that does not give its objects now: `RESTORE_WAIT_MS`, or a
+/// shorter one for tests (`MEND_NODE_TEST_RESTORE_WAIT_MS`).
+pub fn restore_wait_ms() -> u64 needs { std.sys.Env } {
+    std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_RESTORE_WAIT_MS") ?? "") ?? RESTORE_WAIT_MS
+}
+
 /// How long to wait before asking again for a page the server answered `status` and `why` to,
-/// `waited_ms` after it first said its store was slow (the requests and the waits both); `None` when the answer is not one to ask again after. The
+/// `waited_ms` after it first said its store was slow (the requests and the waits both), with the
+/// restore waiting `max_ms` in all; `None` when the answer is not one to ask again after. The
 /// server keeps what it read of the store, so each try goes further than the last.
-pub fn restore_again(status: u16, why: str, waited_ms: u64) -> Option<u64> {
+pub fn restore_again(status: u16, why: str, waited_ms: u64, max_ms: u64) -> Option<u64> {
     if status != 503 { return .None }
     // The store did not give it now: slow past the budget, not answering, or the server busy with
     // the store for others. Anything else (lost, a refusal, the server's own fault) stops it.
     let now_only = ["store_slow", "store_unavailable", "busy"]
     if !(now_only.any { c => why.contains("\"error\":\"$c\"") }) { return .None }
-    if waited_ms >= RESTORE_WAIT_MS { return .None }
-    // 2 s, doubling, at most 30 s: a store that stalls for a minute is asked a few times.
+    wait_again(waited_ms, max_ms)
+}
+
+/// The wait before the next ask, `waited_ms` into a restore's wait of `max_ms`: 2 s, doubling, at
+/// most 30 s, so a store that stalls for a minute is asked a few times; `None` once it is spent.
+pub fn wait_again(waited_ms: u64, max_ms: u64) -> Option<u64> {
+    if waited_ms >= max_ms { return .None }
     let wait: u64 = 2_000
     let spent: u64 = 0
     while spent + wait <= waited_ms {
         spent += wait
         wait = std.num.min(wait * 2, 30_000)
     }
-    .Some(std.num.min(wait, RESTORE_WAIT_MS - waited_ms))
+    .Some(std.num.min(wait, max_ms - waited_ms))
 }
 
+/// Whether to tell the server, and through it the person, that the restore waits for the store:
+/// once its first ask again failed too, or it has waited 5 s, so a store that misses one answer
+/// says nothing.
+pub fn say_waiting(asks: u64, waited_ms: u64) -> bool { asks >= 2 || waited_ms >= 5_000 }
+
 /// Every object of one chain's capture, as the server names them, put in the guest's store.
-priv fn fetch_chain(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, session: str, workspace: str, h: nodeproto.ChainHead, mut done: Fetched) needs { std.Log, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { RestoreFault } {
+priv fn fetch_chain(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, session: str, workspace: str, h: nodeproto.ChainHead, max: u64, mut done: Fetched) needs { std.Log, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { RestoreFault } {
     let from: u64 = 0
-    // When the server first said its store was slow for this chain: the 10 minutes count from
-    // there, the requests' own time with the waits.
+    // When the store first did not give this chain's page or objects: the restore's wait counts
+    // from there, the requests' own time with the waits, and starts again when a page is fetched.
     let slow_since: u64 = 0
+    let asks: u64 = 0
+    let told = false
     loop {
         let ask = nodeproto.RestoreAsk { session: session.clone(), workspace: workspace.clone(), chain: h.chain.clone(), n: h.n, from }
         let planned = try post_json<nodeproto.RestoreAsk, nodeproto.RestoreChain>(reach, "/node/restore", ask, 300_000)
@@ -244,23 +271,51 @@ priv fn fetch_chain(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, sessio
                 // A store that is slow fails nothing: the page is asked for again, and goes on from
                 // what the server read the last time.
                 if slow_since == 0 { slow_since = now_ms() }
-                if restore_again(a.status, a.why, now_ms() - slow_since) is .Some(ms) {
+                if restore_again(a.status, a.why, now_ms() - slow_since, max) is .Some(ms) {
                     let said = if a.why.contains("\"store_unavailable\"") { "did not answer it" } else if a.why.contains("\"busy\"") { "is busy with others" } else { "is slow" }
                     std.Log.log(.Info, "node.restore", "session $session: the server's store $said for ${h.chain}; asking again in ${ms / 1_000} s", [.Str(telemetry.SESSION_ID, session), .Int(telemetry.DURATION_MS, ms.to_i64())])
+                    asks += 1
+                    if !told && say_waiting(asks, now_ms() - slow_since) {
+                        say_restore(reach, session, workspace, "store_slow", .None)
+                        told = true
+                    }
                     restore_sleep(ms)
                     continue
                 }
                 fail RestoreFault.Later { why: "the server's restore of ${h.chain}: ${a.status} ${a.why}" }
             },
         }
-        // A page came: the restore moved on, and a later slow page counts its 10 minutes anew.
-        slow_since = 0
         if plan.id != h.id { fail RestoreFault.Later { why: "the server's ${h.chain} moved on while it was restored" } }
         if !plan.lost.is_empty() { fail RestoreFault.Lost { chain: h.chain.clone(), n: h.n, keys: plan.lost.clone() } }
         let fetches = plan.packs.clone()
         // The manifest last: the guest finds every pack it names there before it.
         if !plan.more { fetches.push(plan.manifest.clone()) }
-        fetch_all(reach, mut c, h.chain, h.n, fetches, mut done)?
+        let fetched = try fetch_all(reach, mut c, h.chain, h.n, fetches, mut done)
+        match fetched {
+            .Ok(()) => {},
+            // The store did not give this node an object now: the same page is asked for again,
+            // with fresh URLs, and what was put is skipped.
+            .Err(.StoreNow { why }) => {
+                if slow_since == 0 { slow_since = now_ms() }
+                let .Some(ms) = wait_again(now_ms() - slow_since, max) else { fail RestoreFault.Later { why: "the store did not give its objects for ${max / 1_000} s: $why" } }
+                std.Log.log(.Info, "node.restore", "session $session: the store did not give ${h.chain}'s objects: $why; asking again in ${ms / 1_000} s", [.Str(telemetry.SESSION_ID, session), .Int(telemetry.DURATION_MS, ms.to_i64())])
+                asks += 1
+                if !told && say_waiting(asks, now_ms() - slow_since) {
+                    say_restore(reach, session, workspace, "store_slow", .None)
+                    told = true
+                }
+                restore_sleep(ms)
+                continue
+            },
+            .Err(f) => fail f,
+        }
+        // A page came whole: the restore moved on, and a later wait for the store counts anew.
+        slow_since = 0
+        asks = 0
+        if told {
+            say_restore(reach, session, workspace, "restoring", .None)
+            told = false
+        }
         if !plan.more { return }
         from += plan.packs.len()
     }
@@ -303,7 +358,7 @@ pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, s
     for round in 0u64..4 {
         for h in heads {
             if fetched.lookup(h.chain) == .Some(h.id.clone()) { continue }
-            let r = try fetch_chain(reach, mut c, session, workspace, h, mut done)
+            let r = try fetch_chain(reach, mut c, session, workspace, h, cfg.restore_wait_ms, mut done)
             if r is .Err(f) {
                 std.Log.log(.Info, "node.restore", "session $session: restore: ${f.words()}", [.Str(telemetry.SESSION_ID, session)])
                 say_restore(reach, session, workspace, "failed", .Some(f.clone()))

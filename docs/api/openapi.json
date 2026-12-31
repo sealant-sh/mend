@@ -12488,7 +12488,7 @@
                 },
                 "waiting_reason": {
                   "type": "string",
-                  "description": "Why it waits, as the server's code, the one `session.waiting` carries: `no_machine`,\n`node_silent`, `node_drained`, `removal_holds`, `no_login`, `no_logins_kept`,\n`login_refused`, `git_consent`, `git_probe`, or a newer one. \"\" for a request, or when it\ndoes not wait."
+                  "description": "Why it waits, as the server's code, the one `session.waiting` carries: `no_machine`,\n`node_silent`, `node_drained`, `removal_holds`, `no_login`, `no_logins_kept`,\n`login_refused`, `git_consent`, `git_probe`, `store_slow` (its restore waits for the store to\ngive back its files; the session reads `waiting` then, though its turn was sent), or a\nnewer one. \"\" for a request, or when it does not wait."
                 },
                 "active_at": {
                   "type": "string",
@@ -12609,7 +12609,7 @@
           },
           "waiting_reason": {
             "type": "string",
-            "description": "Why it waits, as the server's code, the one `session.waiting` carries: `no_machine`,\n`node_silent`, `node_drained`, `removal_holds`, `no_login`, `no_logins_kept`,\n`login_refused`, `git_consent`, `git_probe`, or a newer one. \"\" for a request, or when it\ndoes not wait."
+            "description": "Why it waits, as the server's code, the one `session.waiting` carries: `no_machine`,\n`node_silent`, `node_drained`, `removal_holds`, `no_login`, `no_logins_kept`,\n`login_refused`, `git_consent`, `git_probe`, `store_slow` (its restore waits for the store to\ngive back its files; the session reads `waiting` then, though its turn was sent), or a\nnewer one. \"\" for a request, or when it does not wait."
           },
           "active_at": {
             "type": "string",
@@ -13568,5 +13568,28 @@
     "session.gone": {
       "$ref": "#/components/schemas/SessionGone"
     }
+  },
+  "x-mend-waiting": {
+    "waiting_reason": [
+      "no_login",
+      "login_refused",
+      "no_logins_kept",
+      "git_consent",
+      "no_machine",
+      "node_silent",
+      "node_drained",
+      "git_probe",
+      "removal_holds",
+      "store_slow"
+    ],
+    "waiting_on": [
+      "request",
+      "login",
+      "operator",
+      "git_consent",
+      "machine",
+      "server",
+      "other"
+    ]
   }
 }

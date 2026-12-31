@@ -579,7 +579,11 @@ test "a restore the store cannot give says why, takes nothing and runs no agent,
             check(mut failures, wait_shipped(s.r, s.sid, since, 300_000), "node A shipped the work")
             let (holder_a, epoch_a) = holder_of(s.r, s.sid)
             kill_machine_a(s.r, node, s.sid)
-            nb = .Some(bg_node_b(s.r, b, s.port)?)
+            // A restore waits for a store that does not give its objects (`MEND_NODE_TEST_RESTORE_WAIT_MS`):
+            // none here, so the store out of reach below fails the turn at once, as it does past the
+            // wait. The store's faults are counted by reads, which the node's parallel fetches take
+            // a varying number of, so a wait of more would not end where the test could say.
+            nb = .Some(bg_node_b_with(s.r, b, s.port, ["MEND_NODE_TEST_RESTORE_WAIT_MS=0"])?)
             let packs = store_packs(s)
             check(mut failures, packs.len() >= 3, "the store holds packs: ${packs.len()}")
             let keep = rig_path(s.r, "packs-kept")
@@ -846,6 +850,58 @@ test "a takeover killed on the new node and on the server, and the old node back
         end_b(s.r, b)
         let a_proc = na ?? node
         end_saving(s, srv, a_proc, failures)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@tag("resume")
+@timeout(ms: 2_400_000)
+test "a restore whose store misses five of node B's reads asks again, says the session waits for the store, and goes on" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "a restore whose store misses five of node B's reads asks again"
+        let failures: Vec<str> = []
+        // The store's reads, as the nodes make them: two, then five that do not answer, then all.
+        // A try reads at most RESTORE_PARALLEL (4) at once, so at least two tries miss, which says
+        // the session waits, and every miss falls in the first chain, which asks until a try meets
+        // none: the wait is said once.
+        let .Some((s, srv, node)) = saving(name, ["MEND_SERVER_TEST_STORE_GET_FAULTS=ok*2,down*5"], [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let made_b: Option<NodeB> = try node_b(s.r)
+        let .Some(b) = made_b else {
+            end_saving(s, srv, node, ["node B could not be made"])
+            assert false
+            return
+        }
+        let nb: Option<Bg> = .None
+        let ran: Option<()> = try {
+            if s.store == "s3" {
+                std.sys.Stdio.eprintln("SKIPPED (not passed): the store's faults are the disk store's; run this test without MEND_TEST_SAVES_STORE=s3")
+                failures.push("the disk store is needed")
+                fail std.sys.IoError { kind: .Other { code: 0 }, path: "s3" }
+            }
+            check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered once")
+            kill_machine_a(s.r, node, s.sid)
+            nb = .Some(bg_node_b(s.r, b, s.port)?)
+            let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+            let (text, outcome) = settled_text(s, t)
+            check(mut failures, outcome == "completed" && text.contains("history: first"), "the restore asked again for what the store missed, and the turn ran with its history: $outcome $text")
+            check(mut failures, wait_said(b.log, "the store did not give", 1, 10_000), "node B said the store did not give its objects, and asked again")
+            check(mut failures, !(std.sys.Fs.read_text(b.log) ?? "").contains("the restore stopped"), "the restore never stopped")
+            // The second miss said the session waits for the store, once, and the restore's end
+            // ended the wait.
+            let waits = db_num(s.r, "SELECT count(*)::bigint FROM session_events WHERE session_id = '${s.sid}'::uuid AND kind = 'session.waiting' AND data->>'reason' = '$STORE_WAIT_WORDS'")
+            check(mut failures, waits == 1, "the session said once that it waits for the store: $waits")
+            check(mut failures, db_text(s.r, "SELECT waiting_code FROM sessions WHERE id = '${s.sid}'::uuid") == "", "and no longer waits once the restore went on")
+        }
+        check(mut failures, ran.is_some() || !failures.is_empty(), "ran without errors")
+        if nb is .Some(x) { kill_bg(x) }
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
+        end_b(s.r, b)
+        end_saving(s, srv, node, failures)
         assert report(failures)
     }
 }

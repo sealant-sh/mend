@@ -358,17 +358,17 @@ priv fn no_login_words(agent: str) -> str {
 /// node it runs on is given it.
 /// Whether session `session_id` may run on channel `i` now, with the words its person sees when
 /// not, and why as a code (`login_reasons`), decided where the words are made.
-priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: str) -> (bool, str, str) needs { std.Log, sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
+priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: str) -> (bool, str, Option<api.Waiting>) needs { std.Log, sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
     // Replay agents reach no provider: an empty login, and nothing of anyone's.
     if e.replay {
         if e.links[i].logins.lookup(session_id) != .Some("replay") {
             tell(mut e, i, .Login { session: session_id.clone(), agent: agent.clone(), version: 0, files: [], env: [], args: [], brokered: [], refused: "" })
             e.links[i].logins.insert(session_id.clone(), "replay")
         }
-        return (true, "", "")
+        return (true, "", .None)
     }
     let .Some(k) = e.login_key.clone() else {
-        return (false, "the prompt waits: this server keeps no logins; start it with --store-key-file", "no_logins_kept")
+        return (false, "the prompt waits: this server keeps no logins; start it with --store-key-file", .Some(.NoLoginsKept))
     }
     // A drained machine (drained by its person, being removed, or its owner left the
     // organization) is lent no login, and gives back what it holds: its sessions are saved and
@@ -376,7 +376,7 @@ priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: 
     let node = e.links[i].node.clone()
     if machine_drained(e, node) {
         withdraw_login(mut e, i, session_id, agent, "the machine it ran on is drained: the session goes on on another machine")?
-        return (false, "the prompt waits: the machine it ran on is drained, and it goes on on another", "node_drained")
+        return (false, "the prompt waits: the machine it ran on is drained, and it goes on on another", .Some(.NodeDrained))
     }
     // The owner's own login, while they are a member where the session is.
     let _ = owner
@@ -388,7 +388,7 @@ priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: 
             tell(mut e, i, .Login { session: session_id.clone(), agent: agent.clone(), version: store.next_login_version()?, files: [], env: [], args: [], brokered: [], refused: words.clone() })
             e.links[i].logins.insert(session_id.clone(), "none")
         }
-        return (false, words, "no_login")
+        return (false, words, .Some(.NoLogin))
     }
     let key = "${r.version}/${r.state}"
     let placed = placement(k, r, session_id, wall_s(), wall_text())
@@ -401,7 +401,7 @@ priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: 
         tell(mut e, i, m)
         e.links[i].logins.insert(session_id.clone(), key)
     }
-    (usable, words, if usable { "" } else { "login_refused" })
+    (usable, words, if usable { .None } else { .Some(.LoginRefused) })
 }
 
 /// Whether machine `node` takes no new work: drained by its person, being removed, or its owner
@@ -645,20 +645,20 @@ priv fn placed(mut e: Engine, session_id: str, turn: str, current: str, mut load
         .Wait { left_ms } => {
             // No count of the seconds left: the words would change every look.
             let _ = left_ms
-            say_waiting(mut e, session_id, turn, "node_silent", "the machine running this session is not answering; it is waited for a while, then the session moves to another machine")?
+            say_waiting(mut e, session_id, turn, .NodeSilent, "the machine running this session is not answering; it is waited for a while, then the session moves to another machine")?
             ""
         },
         .Leaving => {
             // Its machine is drained, or not the session's: its workspace there is saved, stopped
             // and removed (`drain_stops`), and then it moves.
-            say_waiting(mut e, session_id, turn, "node_drained", "the machine this session ran on is drained: its work there is being saved, and the prompt goes on on another machine once it is")?
+            say_waiting(mut e, session_id, turn, .NodeDrained, "the machine this session ran on is drained: its work there is being saved, and the prompt goes on on another machine once it is")?
             ""
         },
         .Nowhere => {
             if !e.links.is_empty() {
                 let keeps = !stale.is_empty() && stale.any({ x => x != current })
                 let why = if keeps { "no machine can take this session now: the ones connected keep a workspace of it that lost its work to another; export it (mend export), and the session waits for another machine" } else { "the prompt waits: ${fits_said(session_fits(session_id)?, "", true)}" }
-                say_waiting(mut e, session_id, turn, "no_machine", why)?
+                say_waiting(mut e, session_id, turn, .NoMachine, why)?
             }
             ""
         },
@@ -868,7 +868,7 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
     for row in move store.ready_turns(16)? {
         if e.active.contains(row.id) { continue }
         if !connected {
-            say_waiting(mut e, row.session_id, row.id, "no_machine", store.NO_MACHINE_WORDS)?
+            say_waiting(mut e, row.session_id, row.id, .NoMachine, store.NO_MACHINE_WORDS)?
             continue
         }
         let node = placed(mut e, row.session_id, row.id, row.node, mut loads)?
@@ -876,14 +876,14 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         // No turn is sent without its owner's own login: it waits, with words.
         let (usable, words, reason) = ensure_login(mut e, i, row.session_id, row.owner, row.agent)?
         if !usable {
-            say_waiting(mut e, row.session_id, row.id, reason, words)?
+            say_waiting(mut e, row.session_id, row.id, reason ?? api.Waiting.NoLogin, words)?
             continue
         }
         // Nor before its Git logins are with the workspace's proxy, and its owner said whether
         // theirs may be used where it is not plainly theirs to use.
         let (git_ok, git_words, git_reason) = ensure_git(mut e, i, row.session_id)?
         if !git_ok {
-            say_waiting(mut e, row.session_id, row.id, git_reason, git_words)?
+            say_waiting(mut e, row.session_id, row.id, git_reason ?? api.Waiting.GitProbe, git_words)?
             continue
         }
         // The turn's ask, opened on the workspace's row before anything is sent: a workspace being
@@ -891,7 +891,7 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         let (inc, ask) = match store.open_ask(row.session_id, node, "turn", row.id)? {
             .Opened { inc, ask, .. } => (inc, ask),
             .Waits { why } => {
-                say_waiting(mut e, row.session_id, row.id, "removal_holds", "the prompt waits: $why")?
+                say_waiting(mut e, row.session_id, row.id, .RemovalHolds, "the prompt waits: $why")?
                 continue
             },
             .NoSession => continue,
@@ -1148,7 +1148,9 @@ priv struct Said {
 /// or the words differ from what this engine said last, and there only when they differ from the
 /// record's own; in the log once for each change of turn or reason. Every wait goes through here,
 /// so what the engine remembers is what the record says.
-priv fn say_waiting(mut e: Engine, sid: str, turn: str, reason: str, why: str) needs { sql.Db, Hub, std.Log } fails { sql.Error } {
+priv fn say_waiting(mut e: Engine, sid: str, turn: str, waiting: api.Waiting, why: str) needs { sql.Db, Hub, std.Log } fails { sql.Error } {
+    // Only a code of `api.Waiting`: the one list the summary and the API document read.
+    let reason = waiting.code()
     let now = Said { turn: turn.clone(), reason: reason.clone(), words: why.clone() }
     let before = e.waiting_said.lookup(sid)
     if before is .Some(b) && b == now { return }

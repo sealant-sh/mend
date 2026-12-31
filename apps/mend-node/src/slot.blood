@@ -82,6 +82,9 @@ pub enum Up {
 @derive(Eq, Show)
 pub struct Serve {
     pub ctx: Ctx
+    /// How long a restore waits for a store that does not give its objects now
+    /// (`restore_wait_ms`: `RESTORE_WAIT_MS`, or `MEND_NODE_TEST_RESTORE_WAIT_MS`).
+    pub restore_wait_ms: u64 = RESTORE_WAIT_MS
     pub image: str
     pub user: str
     /// The command that runs `codex app-server` in the workspace.

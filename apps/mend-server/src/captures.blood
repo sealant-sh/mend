@@ -268,8 +268,10 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
         },
         RESTORED_ROUTE => {
             let .Some(word) = body_of<nodeproto.RestoredWord>(req) else { return refuse(400, "invalid", "a restored body") }
-            if word.state != "restoring" && word.state != "restored" && word.state != "failed" { return refuse(400, "invalid", "a state") }
-            let state = if word.state == "restored" { "" } else { word.state.clone() }
+            if word.state != "restoring" && word.state != "restored" && word.state != "failed" && word.state != STORE_SLOW { return refuse(400, "invalid", "a state") }
+            // `store_slow`: the restore waits for the store to give back its files, which the
+            // session says while it lasts; it is still restoring.
+            let state = if word.state == "restored" { "" } else if word.state == STORE_SLOW { "restoring" } else { word.state.clone() }
             // A pack the node found missing is lost only once the store says so too: a node's
             // word alone marks nothing. Then nothing takes it as stored, and the owner may choose
             // how to go on (`recover.blood`).
@@ -285,7 +287,12 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             }
             let why = restore_words(word)
             let said = store.report_restore(word.session, node, state, why)?
-            if said { Hub.changed(word.session) }
+            if said {
+                // Said once when it starts waiting, in words that never change while it does (no
+                // time): the page works out how long. Any other word ends the wait.
+                if word.state == STORE_SLOW { let _ = store.mark_waiting_for(word.session, "", STORE_WAIT_WORDS, api.Waiting.StoreSlow.code())? } else { store.clear_waiting_of(word.session, api.Waiting.StoreSlow.code())? }
+                Hub.changed(word.session)
+            }
             node_reply(200, nodeproto.SaveState { state: if said { "noted" } else { "elsewhere" } })
         },
         STALE_ROUTE => {
