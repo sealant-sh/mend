@@ -4,11 +4,14 @@ namespace mend.server
 // which packs the store has, a restore page's seals, the look at packs a restore found missing,
 // and a recover's walk. Each has a slot of this kind, and a time budget checked between its
 // store calls, so a store that stalls holds `STORE_SLOTS` workers at most and never the ones a
-// sign-in needs (`API_WORKERS`). A budget that runs out records nothing half-done, and its answer
-// says the store is slow: the work is not lost, and the one who asked asks again.
+// sign-in needs (`API_WORKERS`). A budget that runs out records nothing half-done, and each try
+// after it goes further than the last, so work a healthy store is slow for still finishes: a plan
+// stops looking and offers the packs it did not look at (a put to a name the store holds is 412);
+// a restore page ends at the last pack read, keeping each seal; a recover's walk keeps what it
+// read (`WALKED_MAX`) and says how far it got, and the CLI asks again while it moves on.
 //
-// One call is bounded by `objstore`'s own deadline for it (a HEAD 30 s, a range 120 s, a whole
-// object 300 s), so a budget can be overrun by one call, never by more.
+// Each read is cut to what is left of its budget (`objstore.Objects.until_ms`), so a store that
+// stalls is never waited on past it.
 
 /// The store's slow calls on API workers at once, and how many of them may be recovers' walks: a
 /// walk reads up to a million objects, so one person's recover never takes the lot.
@@ -24,6 +27,11 @@ pub const RESTORE_BUDGET_MS: u64 = 120_000
 pub const LOST_BUDGET_MS: u64 = 10_000
 /// A recover's walk: the CLI waits 60 s for an answer.
 pub const RECOVER_BUDGET_MS: u64 = 30_000
+
+/// What recovers' walks keep of the objects they read, in memory: at most this many bytes, each
+/// for an hour, so a walk that needs several budgets finishes over several tries.
+pub const WALKED_MAX: u64 = 268_435_456
+pub const WALKED_TTL_NS: u64 = 3_600_000_000_000
 
 /// The code of an answer whose budget ran out.
 pub const STORE_SLOW: str = "store_slow"

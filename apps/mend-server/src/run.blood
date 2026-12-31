@@ -324,6 +324,7 @@ priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std
     // For tests, URLs that expire sooner.
     let secs = std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_URL_SECONDS") ?? "") ?? objstore.URL_SECONDS
     let slow = std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_SLOW_CHECK_MS") ?? "") ?? 0
+    let walk_reads = std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_WALK_READS") ?? "") ?? 0
     // The server's own repositories: where --repos (or MEND_SERVER_REPOS) says; else beside a
     // store on disk, or, with S3, beside the store's key file, which is the server's own too. A
     // server that keeps saves always makes checkpoints.
@@ -343,7 +344,7 @@ priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std
     // Checkpoints run the server's git: MEND_SERVER_GIT names it, or it is found on PATH.
     let path = std.sys.Env.var("PATH") ?? ""
     let repos = Repos { dir: repos_dir.clone(), git: gitrepo.Git { program: std.sys.Env.var("MEND_SERVER_GIT") ?? "git", path: if path.is_empty() { "/usr/local/bin:/usr/bin:/bin" } else { path }, scratch: std.path.join(repos_dir, "tmp") } }
-    .Ok(.Some(Keeping { objects: objstore.Objects { backend, token_secret: secret, url_seconds: secs }, master, slow_check_ms: slow, repos: .Some(repos) }))
+    .Ok(.Some(Keeping { objects: objstore.Objects { backend, token_secret: secret, url_seconds: secs }, master, slow_check_ms: slow, walk_reads, repos: .Some(repos) }))
 }
 
 /// Runs the server: migrations, the engine lease, recovery, then the API, the feeder and the

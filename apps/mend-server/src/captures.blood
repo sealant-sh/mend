@@ -22,6 +22,9 @@ pub struct Keeping {
     pub repos: Option<Repos> = .None
     /// For tests: how long each build chain's check waits before it starts.
     pub slow_check_ms: u64 = 0
+    /// For tests: the most objects one try of a recover's walk reads from the store before its
+    /// budget is taken as spent (`MEND_SERVER_TEST_WALK_READS`); 0 for no such bound.
+    pub walk_reads: u64 = 0
 }
 
 /// Checks of the repository's and the home's captures running at once, in all and of one
@@ -625,9 +628,9 @@ pub fn workspace_view(w: store.WsRow, save: store.SaveRow, stale: [store.StaleRo
 }
 
 /// The puts of a plan: each object the store does not have yet, with a URL to put it at. Its
-/// budget is checked before each look at the store; one that runs out answers `store_slow` with
-/// nothing put, and the node asks again. The uploads it noted stay noted: a note says only that
-/// a put may come, and the next plan notes them again.
+/// budget is checked before each look at the store; past it, every pack not looked at yet is
+/// offered too, so a first save of many packs is planned at once on a slow store, never answered
+/// `store_slow` for ever.
 priv fn plan_puts(keep: Keeping, w: store.WorktreeRow, ask: nodeproto.PlanAsk, states: Map<Vec<u8>, capture.PackState>, budget: Budget) -> Result<Vec<nodeproto.Put>, http.Outcome> needs { sql.Db, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
     let k = keep.within(budget)
     let puts: Vec<nodeproto.Put> = []
@@ -651,12 +654,11 @@ priv fn plan_puts(keep: Keeping, w: store.WorktreeRow, ask: nodeproto.PlanAsk, s
         // A pack the store has already is not put again: its bytes are checked at register. A
         // manifest is small, and a put to its taken name is answered 412, which the node counts as
         // put: it costs no request to the store here.
-        if space == .Packs {
-            if budget.spent() { return .Err(refuse(503, STORE_SLOW, slow_words("looking at which packs the store has"))) }
-            let had = try k.objects.size_at(w.project_id, space, key, gen)
-            if had.is_ok() { continue }
-            // A look the budget cut short says nothing of the pack.
-            if budget.spent() { return .Err(refuse(503, STORE_SLOW, slow_words("looking at which packs the store has"))) }
+        // Once the budget is spent it stops looking, and offers the rest: a put to a name the store
+        // holds is answered 412 and leaves the one there (`objects_tests`), which the node counts
+        // as put. A few packs are offered again; the plan always comes back.
+        if space == .Packs && !budget.spent() {
+            if (try k.objects.size_at(w.project_id, space, key, gen)).is_ok() { continue }
         }
         let .Some(url) = (try k.objects.put_url_at(w.project_id, space, key, capture.vault.sealed_size(o.size), gen)).ok() else { return .Err(refuse(503, "unavailable", "the store cannot sign a URL")) }
         puts.push(nodeproto.Put { space: o.space.clone(), key: o.key.clone(), url })

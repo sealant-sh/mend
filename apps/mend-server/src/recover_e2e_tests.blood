@@ -7,6 +7,23 @@ namespace mend.server
 // the CLI, as a person types it, how to go on. What the second workspace then holds is compared
 // with what the first held by `find` and `sha256sum`.
 
+/// Each try of a walk of `chain` the server's log says: the objects it read in all, those from the
+/// store, and whether it stopped at its budget.
+priv fn walk_tries(log: str, chain: str) -> Vec<(u64, u64, bool)> needs { std.sys.Fs } {
+    let out: Vec<(u64, u64, bool)> = []
+    let marker = "the walk of $chain capture "
+    for l in (std.sys.Fs.read_text(log) ?? "").lines() {
+        let at = (try l.find(marker)).ok() ?? continue
+        let rest: str = l[at + marker.len()..l.len()].clone()
+        let words = rest.split(" ")
+        // "N read A objects, B of them from the store[, and stopped]"
+        let a = std.num.parse_u64(words.get_cloned(2) ?? "") ?? continue
+        let b = std.num.parse_u64((words.get_cloned(4) ?? "").replace(",", "")) ?? continue
+        out.push((a, b, rest.contains("and stopped")))
+    }
+    out
+}
+
 /// A chunk pack of `chain` first named by capture `first` and still named by the head, and named by
 /// no other chain: losing it loses file contents of that chain alone, and no directory. (A pack of
 /// one small chunk whose bytes are in two chains has one key, and is both chains'.)
@@ -148,8 +165,12 @@ priv fn lost_beyond(before: str, after: str, named: Vec<str>) -> Vec<str> {
 /// why; the owner chooses by the CLI; node B then restores what the choice says.
 priv fn lost_pack(name: str, case: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
-    // Its git from PATH: the checkpoint after the choice is made, and checked.
-    let .Some((s, srv, node)) = saving(name, ["MEND_SERVER_RETENTION_TICK_MS=250", "PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], [], mut failures) else { return node_unset() }
+    // Its git from PATH: the checkpoint after the choice is made, and checked. In the head case a
+    // walk reads at most 2 objects from the store a try, as a store slow enough to spend its budget
+    // would: the walk needs several tries, each going on from the last.
+    let env: Vec<str> = ["MEND_SERVER_RETENTION_TICK_MS=250", "PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"]
+    if case == "head" { env.push("MEND_SERVER_TEST_WALK_READS=2") }
+    let .Some((s, srv, node)) = saving(name, env, [], mut failures) else { return node_unset() }
     let made_b: Option<NodeB> = try node_b(s.r)
     let .Some(b) = made_b else {
         end_saving(s, srv, node, ["node B could not be made"])
@@ -230,6 +251,20 @@ priv fn lost_pack(name: str, case: str) -> bool needs { linux.Sys, std.sys.Net, 
             let code = code_in(preview.stdout)
             let chosen = sh_run("$at recover ${s.sid} $chain $choice --confirm $code")?
             check(mut failures, chosen.status == (std.sys.Exit.Code { code: 0 }) && chosen.stdout.contains("goes on from"), "with its code the choice is made: ${chosen.stdout}${chosen.stderr}")
+            if case == "head" {
+                // The preview took several tries, the CLI asking again by itself, each reading at
+                // most 2 objects from the store; the confirming walk read what the tries kept.
+                check(mut failures, preview.stderr.contains("asking again"), "the CLI asked again while the walk moved: ${preview.stderr}")
+                let tries = walk_tries(s.server_log, chain)
+                let stopped: u64 = 0
+                for (_, fetched, cut) in tries {
+                    if cut { stopped += 1 }
+                    check(mut failures, fetched <= 2, "a try read at most 2 objects from the store: ${std.text.show(tries)}")
+                }
+                check(mut failures, stopped >= 2, "the walk needed several tries: ${std.text.show(tries)}")
+                let last = tries.get_cloned(tries.len() - 1) ?? (0, 0, true)
+                check(mut failures, !last.2 && last.1 < last.0, "the confirming walk finished, reading fewer objects from the store than it walked: ${std.text.show(tries)}")
+            }
             let after_choice = saves_body(s.port, s.r.key, s.sid)
             check(mut failures, after_choice.contains("\"chosen\":[\"$chain:"), "the choice is recorded: $after_choice")
             check(mut failures, db_num(s.r, "SELECT count(*)::bigint FROM session_events WHERE session_id = '${s.sid}'::uuid AND kind = 'restore.chosen'") == 1, "and on the session's record")

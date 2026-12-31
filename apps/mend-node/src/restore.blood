@@ -209,7 +209,7 @@ priv fn fetch_all(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, chain: s
 pub const RESTORE_WAIT_MS: u64 = 600_000
 
 /// How long to wait before asking again for a page the server answered `status` and `why` to,
-/// having waited `waited_ms` already; `None` when the answer is not one to ask again after. The
+/// `waited_ms` after it first said its store was slow (the requests and the waits both); `None` when the answer is not one to ask again after. The
 /// server keeps what it read of the store, so each try goes further than the last.
 pub fn restore_again(status: u16, why: str, waited_ms: u64) -> Option<u64> {
     if status != 503 { return .None }
@@ -228,7 +228,9 @@ pub fn restore_again(status: u16, why: str, waited_ms: u64) -> Option<u64> {
 /// Every object of one chain's capture, as the server names them, put in the guest's store.
 priv fn fetch_chain(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, session: str, workspace: str, h: nodeproto.ChainHead, mut done: Fetched) needs { std.Log, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { RestoreFault } {
     let from: u64 = 0
-    let waited: u64 = 0
+    // When the server first said its store was slow for this chain: the 10 minutes count from
+    // there, the requests' own time with the waits.
+    let slow_since: u64 = 0
     loop {
         let ask = nodeproto.RestoreAsk { session: session.clone(), workspace: workspace.clone(), chain: h.chain.clone(), n: h.n, from }
         let planned = try post_json<nodeproto.RestoreAsk, nodeproto.RestoreChain>(reach, "/node/restore", ask, 300_000)
@@ -238,15 +240,17 @@ priv fn fetch_chain(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, sessio
                 if a.status == 410 { fail RestoreFault.Lost { chain: h.chain.clone(), n: h.n, keys: [h.id.clone()] } }
                 // A store that is slow fails nothing: the page is asked for again, and goes on from
                 // what the server read the last time.
-                if restore_again(a.status, a.why, waited) is .Some(ms) {
+                if slow_since == 0 { slow_since = now_ms() }
+                if restore_again(a.status, a.why, now_ms() - slow_since) is .Some(ms) {
                     std.Log.log(.Info, "node.restore", "session $session: the server's store is slow for ${h.chain}; asking again in ${ms / 1_000} s", [.Str(telemetry.SESSION_ID, session), .Int(telemetry.DURATION_MS, ms.to_i64())])
                     restore_sleep(ms)
-                    waited += ms
                     continue
                 }
                 fail RestoreFault.Later { why: "the server's restore of ${h.chain}: ${a.status} ${a.why}" }
             },
         }
+        // A page came: the restore moved on, and a later slow page counts its 10 minutes anew.
+        slow_since = 0
         if plan.id != h.id { fail RestoreFault.Later { why: "the server's ${h.chain} moved on while it was restored" } }
         if !plan.lost.is_empty() { fail RestoreFault.Lost { chain: h.chain.clone(), n: h.n, keys: plan.lost.clone() } }
         let fetches = plan.packs.clone()

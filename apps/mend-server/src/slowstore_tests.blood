@@ -50,7 +50,7 @@ priv fn plan_body(sid: str, epoch: i64, i: u64) -> str {
 @tag("db")
 @tag("slowstore")
 @timeout(ms: 2_400_000)
-test "a store that answers nothing holds at most the store's slots: sign-in still works, plans answer store_slow in time, and a restore past its budget goes on once the store answers" {
+test "a store that answers nothing holds at most the store's slots: sign-in still works, plans come back in time, and a restore past its budget goes on once the store answers" {
     provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys, std.tasks.PoolTasks } {
         let name = "a store that answers nothing holds at most the store's slots"
         let failures: Vec<str> = []
@@ -109,13 +109,18 @@ test "a store that answers nothing holds at most the store's slots: sign-in stil
             check(mut failures, probe.0 == 503 && probe.1.contains("\"error\":\"busy\""), "with every store slot held another plan is busy at once: ${probe.0} ${probe.1}")
             check(mut failures, signed == 401, "a sign-in is answered while the store holds its slots: $signed")
             check(mut failures, listed == 200, "the API answers while the store holds its slots: $listed")
-            // Node A may be shipping too, and hold a slot of its own: one of these is then busy.
-            let slow: u64 = 0
+            // Past its budget a plan stops looking and offers the pack: a put to a name the store
+            // holds is answered 412. Node A may be shipping too, and hold a slot of its own: one of
+            // these is then busy.
+            let offered: u64 = 0
+            // The server reaches the store through the proxy, or nothing here stalls: its URLs say so.
+            let through = ":${px.port}/"
             for p in plans {
-                if p.1.contains("\"error\":\"store_slow\"") { slow += 1 }
-                check(mut failures, p.0 == 503 && (p.1.contains("\"error\":\"store_slow\"") || p.1.contains("\"error\":\"busy\"")), "a plan whose looks ran past their budget says the store is slow: ${p.0} ${p.1}")
+                if p.0 == 200 { check(mut failures, p.1.contains(through), "the server reaches the store through the proxy on port ${px.port}: ${p.1}") }
+                if p.0 == 200 && p.1.contains("\"puts\":[{") { offered += 1 }
+                check(mut failures, (p.0 == 200 && p.1.contains("\"puts\":[{")) || (p.0 == 503 && p.1.contains("\"error\":\"busy\"")), "a plan whose looks ran past their budget offers the pack: ${p.0} ${p.1}")
             }
-            check(mut failures, slow >= 1, "the plans that held the slots said the store is slow: $slow")
+            check(mut failures, offered >= 1, "the plans that held the slots each came back with the pack to put: $offered")
             check(mut failures, spent_ms < 60_000, "every plan answered before the node's 60 s: $spent_ms ms")
             // Node A's machine dies; node B restores while the store still answers nothing. The
             // restore's page runs past its budget, the node asks again, and once the store answers

@@ -1169,7 +1169,7 @@ priv fn session_delete(mut io: Io, at: Endpoint, wanted: str, confirm: str, json
 priv fn recover(mut io: Io, at: Endpoint, wanted: str, chain: str, choice: str, n: u64, confirm: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     let path = api.Route.Recover.path_for(session.id)
-    let shown = call_json<api.RecoverAnswer>(mut io, at, .Post, path, std.json.encode(api.RecoverDraft { chain: chain.clone(), choice: choice.clone(), n }), 200)?
+    let shown = recover_call(mut io, at, path, api.RecoverDraft { chain: chain.clone(), choice: choice.clone(), n })?
     let code = if !confirm.is_empty() { confirm.clone() } else {
         let lead = "going on this way loses ${clean_text(shown.lost)}"
         let named = ""
@@ -1190,9 +1190,37 @@ priv fn recover(mut io: Io, at: Endpoint, wanted: str, chain: str, choice: str, 
         }
         shown.code.clone()
     }
-    let done = call_json<api.RecoverAnswer>(mut io, at, .Post, path, std.json.encode(api.RecoverDraft { chain: chain.clone(), choice: choice.clone(), n, confirm: code }), 200)?
+    let done = recover_call(mut io, at, path, api.RecoverDraft { chain: chain.clone(), choice: choice.clone(), n, confirm: code })?
     if json { out_text("${std.json.encode(done)}\n") } else { out_text("session $short goes on from ${clean_text(chain)} capture ${done.n}; the next prompt restores it\n") }
     0
+}
+
+/// How many times `mend recover` asks again while the server's store is slow, each a second
+/// after the last answer: the server keeps what each try read, so each goes further.
+pub const RECOVER_TRIES: u64 = 120
+
+/// One recover asked of the server, asked again while its store is slow (`store_slow`) or busy and
+/// the walk moves on: an answer the same as the last says it did not, and stops.
+priv fn recover_call(mut io: Io, at: Endpoint, path: str, draft: api.RecoverDraft) -> api.RecoverAnswer needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let body = std.json.encode(draft)
+    let last = ""
+    let tries: u64 = 0
+    loop {
+        tries += 1
+        let r = call(mut io, at, .Post, path, body)?
+        if r.status == 200 { return std.json.decode<api.RecoverAnswer>(r.body) catch { _ => fail Trouble.Garbled } }
+        let t = trouble_of(r)
+        let (status, code, message) = match t {
+            .Status { status, code, message } => (status, code.clone(), message.clone()),
+            _ => fail t,
+        }
+        let again = status == 503 && (code == "store_slow" || code == "busy")
+        // A walk that read nothing more than the last try is not moving: said, and stopped.
+        if !again || tries >= RECOVER_TRIES || (code == "store_slow" && message == last) { fail Trouble.Status { status, code, message } }
+        say("${clean_text(message)}; asking again")
+        last = message
+        io.sleep(1_000)?
+    }
 }
 
 /// `mend project store`: what a project's saves cost in the store.
