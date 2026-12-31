@@ -1,0 +1,195 @@
+namespace session
+
+// Operation ids, explored. Three requests under one id reach the server at any moment, each on
+// a handler of its own: the client's first, its retry of the same request after the answer was
+// lost, and another request a client sent under the same id. A handler reads what is kept under
+// the id (`decide`), and one that may act opens a transaction, may be refused there (its grant no
+// longer stands, a landing is under way), claims the id, acts and commits. A claim waits for
+// another handler's claim of the same id to commit, and then finds it: Postgres's
+// `INSERT .. ON CONFLICT DO NOTHING`, after which the handler reads again. No id acts twice, a
+// retry is answered as the first was, a request never has another's answer, and only a request
+// that took effect is kept.
+
+@derive(Copy, Eq, Hash, Show)
+priv enum OpReply {
+    Did { result: u8 }
+    Again { result: u8 }
+    Reused
+    Refused
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum OpPhase {
+    Idle
+    InTx
+    Claimed
+    Done { reply: OpReply }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct OpWorld {
+    h0: OpPhase
+    h1: OpPhase
+    h2: OpPhase
+    /// What is kept under the id, committed: a fingerprint and the result, a handler's number.
+    kept: bool
+    kept_fp: u8
+    kept_result: u8
+    /// The handler (by number, from 1) whose claim is not committed yet, or 0.
+    claim: u8
+    effects: u8
+    refusals: u8
+}
+
+@derive(Copy, Eq, Hash)
+priv enum OpAct {
+    Read { h: u8 }
+    Refuse { h: u8 }
+    Claim { h: u8 }
+    Commit { h: u8 }
+}
+
+@derive(Copy)
+priv struct OpModel {
+    /// A server that keeps the id but not the fingerprint: any request under it is the first.
+    id_only: bool = false
+    /// A server that reads what is kept and then acts, with no claim in its transaction.
+    no_claim: bool = false
+    /// A server that keeps the id of a request it refused.
+    keep_refusals: bool = false
+}
+
+/// The fingerprint of handler `h`'s request: the first two send the same request, the third
+/// another.
+priv fn fp_of(h: u8) -> u8 { if h == 2 { 2 } else { 1 } }
+
+priv fn phase_of(s: OpWorld, h: u8) -> OpPhase {
+    match h { 0 => s.h0, 1 => s.h1, _ => s.h2 }
+}
+
+priv fn with_phase(s: OpWorld, h: u8, p: OpPhase) -> OpWorld {
+    let n = s
+    match h { 0 => n.h0 = p, 1 => n.h1 = p, _ => n.h2 = p }
+    n
+}
+
+impl verify.Named<OpAct> for OpModel {
+    fn action_name(_m: OpModel, a: OpAct) -> str {
+        match a {
+            .Read { h } => "handler $h reads the id",
+            .Refuse { h } => "handler $h is refused",
+            .Claim { h } => "handler $h claims the id",
+            .Commit { h } => "handler $h acts and commits",
+        }
+    }
+}
+
+impl verify.Model<OpWorld, OpAct> for OpModel {
+    fn init(_m: OpModel, mut out: Vec<OpWorld>) {
+        out.push(OpWorld { h0: .Idle, h1: .Idle, h2: .Idle, kept: false, kept_fp: 0, kept_result: 0, claim: 0, effects: 0, refusals: 0 })
+    }
+
+    fn actions(_m: OpModel, _s: OpWorld, mut out: Vec<OpAct>) {
+        for h in 0u8..3 {
+            out.push(.Read { h })
+            out.push(.Refuse { h })
+            out.push(.Claim { h })
+            out.push(.Commit { h })
+        }
+    }
+
+    fn step(m: OpModel, s: OpWorld, a: OpAct) -> Option<OpWorld> {
+        match a {
+            .Read { h } => {
+                if phase_of(s, h) != OpPhase.Idle { return .None }
+                let held: Option<Vec<u8>> = if !s.kept { .None } else if m.id_only { .Some([fp_of(h)]) } else { .Some([s.kept_fp]) }
+                let next = match decide(held, [fp_of(h)]) {
+                    .New => OpPhase.InTx,
+                    .Again => OpPhase.Done { reply: .Again { result: s.kept_result } },
+                    .Reused => OpPhase.Done { reply: .Reused },
+                }
+                .Some(with_phase(s, h, next))
+            },
+            .Refuse { h } => {
+                // At most one refusal, anywhere: enough to see what one leaves behind.
+                if phase_of(s, h) != OpPhase.InTx || s.refusals >= 1 { return .None }
+                let n = with_phase(s, h, .Done { reply: .Refused })
+                n.refusals += 1
+                if m.keep_refusals && !s.kept {
+                    n.kept = true
+                    n.kept_fp = fp_of(h)
+                    n.kept_result = 0
+                }
+                .Some(n)
+            },
+            .Claim { h } => {
+                if phase_of(s, h) != OpPhase.InTx { return .None }
+                if m.no_claim { return .Some(with_phase(s, h, .Claimed)) }
+                // Another's claim not yet committed: this one waits.
+                if s.claim != 0 { return .None }
+                // Another's committed: nothing is inserted, the transaction ends, and the handler
+                // reads again.
+                if s.kept { return .Some(with_phase(s, h, .Idle)) }
+                let n = with_phase(s, h, .Claimed)
+                n.claim = h + 1
+                .Some(n)
+            },
+            .Commit { h } => {
+                if phase_of(s, h) != OpPhase.Claimed { return .None }
+                let n = with_phase(s, h, .Done { reply: .Did { result: h + 1 } })
+                n.effects += 1
+                n.kept = true
+                n.kept_fp = fp_of(h)
+                n.kept_result = h + 1
+                n.claim = 0
+                .Some(n)
+            },
+        }
+    }
+
+    fn check(_m: OpModel, s: OpWorld, mut broken: Vec<verify.FailureId>) {
+        if s.effects > 1 { broken.push(verify.FailureId.invariant("state", .Custom("an operation acted twice"))) }
+        if s.kept && s.effects == 0 { broken.push(verify.FailureId.invariant("state", .Custom("a refused request was kept"))) }
+        for h in 0u8..3 {
+            let .Done { reply } = phase_of(s, h) else { continue }
+            let answered = match reply { .Did { result } => result, .Again { result } => result, _ => 0 }
+            // A result is the number of the handler that acted: its request is that handler's.
+            if answered != 0 && fp_of(answered - 1) != fp_of(h) {
+                broken.push(verify.FailureId.invariant("state", .Custom("a request had another's answer")))
+            }
+        }
+        // The first and its retry, both answered: the same answer.
+        let a0 = match s.h0 { .Done { reply: .Did { result } } => result, .Done { reply: .Again { result } } => result, _ => 0 }
+        let a1 = match s.h1 { .Done { reply: .Did { result } } => result, .Done { reply: .Again { result } } => result, _ => 0 }
+        if a0 != 0 && a1 != 0 && a0 != a1 { broken.push(verify.FailureId.invariant("state", .Custom("a retry was answered otherwise"))) }
+    }
+}
+
+test "an operation acts once, its retry has its answer, and another request under its id is refused" {
+    verify.spec<OpModel, OpWorld, OpAct>(OpModel {}).try_explore(.{ name: "operation" }).verdict.assert_proved()
+}
+
+/// A planted bug, explored with every check on: it must break the invariant it was planted for.
+priv fn op_caught(mutant: str, m: OpModel, what: str) needs { std.test.Asserts } {
+    let p = verify.spec<OpModel, OpWorld, OpAct>(m).try_explore(.{ name: "operation" }).verdict
+    verify.breaks(mutant, p, .{ op: .Some("state"), kind: .Some(.Custom(what.clone())) }).assert_caught()
+}
+
+test "the model catches a server that keeps the id without the request's fingerprint" {
+    op_caught("id_only", OpModel { id_only: true }, "a request had another's answer")
+}
+
+test "the model catches a server that reads the id and acts with no claim in its transaction" {
+    op_caught("no_claim", OpModel { no_claim: true }, "an operation acted twice")
+}
+
+test "the model catches a server that keeps the id of a request it refused" {
+    op_caught("keep_refusals", OpModel { keep_refusals: true }, "a refused request was kept")
+}
+
+test "decide: nothing kept is new, the same fingerprint is again, another is reused" {
+    assert decide(.None, [1, 2]) == OpSeen.New
+    assert decide(.Some([1, 2]), [1, 2]) == OpSeen.Again
+    assert decide(.Some([1, 2]), [1, 3]) == OpSeen.Reused
+    assert decide(.Some([]), [1]) == OpSeen.Reused
+}

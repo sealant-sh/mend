@@ -98,7 +98,7 @@ priv fn run(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.
 
 /// Runs a command that needs the saved login.
 /// `secret` is a login `mend connect` read, for `ConnectReady`; empty otherwise.
-priv fn with_login(cmd: Cmd, secret: std.Redacted<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Process } {
+priv fn with_login(cmd: Cmd, secret: std.Redacted<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Process, std.sys.Random } {
     let saved = try {
         let dir = config_dir()?
         load_login(dir)?
@@ -384,7 +384,7 @@ pub fn find_session(mut io: Io, at: Endpoint, wanted: str) -> (api.Session, str)
 
 /// `mend codex`.
 /// `mend codex` and `mend claude`.
-priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, agent: str, approvals: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, agent: str, approvals: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let projects = list_projects(mut io, at)?
     let project = match pick_project(projects, wanted) {
         .One { index } => projects.get_cloned(index) ?? fail done(1),
@@ -418,7 +418,7 @@ priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, ag
     // From here the server changes things, so a first Ctrl-C waits to hear what it did.
     io.hold = true
     let draft = api.SessionDraft { project_id: project.id.clone(), title: title_from_prompt(prompt, api.MAX_NAME_BYTES), agent: agent.clone(), approvals }
-    let session = call_json<api.Session>(mut io, at, .Post, api.Route.CreateSession.pattern(), std.json.encode(draft), 201)?
+    let session = call_json<api.Session>(mut io, at.with_operation()?, .Post, api.Route.CreateSession.pattern(), std.json.encode(draft), 201)?
     let short = short_ids([session.id.clone()]).get_cloned(0) ?? ""
     let who = if agent == "claude" { "Claude" } else { "Codex" }
     let asks = if approvals { ", which asks before it acts" } else { "" }
@@ -427,7 +427,7 @@ priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, ag
 }
 
 /// `mend send`.
-priv fn send(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+priv fn send(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     io.hold = true
     send_and_follow(mut io, at, session, short, prompt, json)?
@@ -435,10 +435,10 @@ priv fn send(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool) -> 
 
 /// Sends `prompt` to `session`, then follows the turn it made. `session.last_seq` was read
 /// before the prompt went, so every event of the new turn comes after it.
-priv fn send_and_follow(mut io: Io, at: Endpoint, session: api.Session, short: str, prompt: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+priv fn send_and_follow(mut io: Io, at: Endpoint, session: api.Session, short: str, prompt: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let path = api.Route.SendPrompt.path_for(session.id)
     let body = std.json.encode(api.PromptDraft { text: prompt.clone() })
-    let sent = try call_json<api.Turn>(mut io, at, .Post, path, body, 202)
+    let sent = try call_json<api.Turn>(mut io, at.with_operation()?, .Post, path, body, 202)
     let turn = match move sent {
         .Ok(t) => t,
         .Err(.Interrupted) => {
@@ -476,10 +476,10 @@ priv fn attach(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { 
 }
 
 /// `mend stop`.
-priv fn stop(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+priv fn stop(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     io.hold = true
-    let r = call_json<api.InterruptResult>(mut io, at, .Post, api.Route.Interrupt.path_for(session.id), "", 200)?
+    let r = call_json<api.InterruptResult>(mut io, at.with_operation()?, .Post, api.Route.Interrupt.path_for(session.id), "", 200)?
     io.hold = false
     if json {
         out_text("${std.json.encode(StopLine { session_id: session.id.clone(), result: r.result.clone(), turn_id: r.turn_id.clone() })}\n")
@@ -565,10 +565,10 @@ priv fn export(mut io: Io, at: Endpoint, wanted: str, workspace: str, json: bool
 }
 
 /// `mend stop --save`.
-priv fn stop_save(mut io: Io, at: Endpoint, wanted: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+priv fn stop_save(mut io: Io, at: Endpoint, wanted: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     io.hold = true
-    let first = call_json<api.Saves>(mut io, at, .Post, api.Route.StopSession.path_for(session.id), "", 202)?
+    let first = call_json<api.Saves>(mut io, at.with_operation()?, .Post, api.Route.StopSession.path_for(session.id), "", 202)?
     io.hold = false
     let s = first
     if wait {
@@ -660,11 +660,11 @@ priv fn checkpoints(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 nee
 priv const LAND_WAIT_MS: u64 = 600_000
 
 /// `mend land`.
-priv fn land(mut io: Io, at: Endpoint, wanted: str, name: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+priv fn land(mut io: Io, at: Endpoint, wanted: str, name: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     let body = std.json.encode(api.LandDraft { name: name.clone() })
     io.hold = true
-    let started = call_json<api.Landing>(mut io, at, .Post, api.Route.Land.path_for(session.id), body, 202)?
+    let started = call_json<api.Landing>(mut io, at.with_operation()?, .Post, api.Route.Land.path_for(session.id), body, 202)?
     io.hold = false
     if !json { say("landing session $short to ${clean_text(started.branch)} of ${clean_text(started.repository)}") }
     if !wait {
@@ -1239,7 +1239,7 @@ priv struct ApprovalWire { machine: str, key_sha256: str, poll: str }
 @derive(std.Json)
 priv struct PollWire { poll: str }
 /// `mend answer`: the person's answer to what the session's agent asks.
-priv fn answer(mut io: Io, at: Endpoint, wanted: str, request: str, decision: str, answers: Vec<str>, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+priv fn answer(mut io: Io, at: Endpoint, wanted: str, request: str, decision: str, answers: Vec<str>, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     let detail = call_json<api.SessionDetail>(mut io, at, .Get, api.Route.GetSession.path_for(session.id), "", 200)?
     let open: Vec<api.AgentRequest> = []
@@ -1267,7 +1267,7 @@ priv fn answer(mut io: Io, at: Endpoint, wanted: str, request: str, decision: st
         for i in 0..answers.len() { pairs.push(api.AnswerPair { question: r.questions[i].id.clone(), answer: answers[i].clone() }) }
     }
     let body = std.json.encode(api.AnswerDraft { request: r.id.clone(), decision: decision.clone(), answers: pairs })
-    let got = try call_json<api.AnswerResult>(mut io, at, .Post, api.Route.AnswerRequest.path_for(session.id), body, 200)
+    let got = try call_json<api.AnswerResult>(mut io, at.with_operation()?, .Post, api.Route.AnswerRequest.path_for(session.id), body, 200)
     match move got {
         .Ok(a) => {
             if json { out_text("${std.json.encode(a)}\n") } else { say("answered; it reaches the agent of session $short as soon as its machine takes it. mend attach $short follows the turn.") }

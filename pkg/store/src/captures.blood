@@ -496,7 +496,8 @@ pub fn ask_save(g: access.Grant, id: str) -> Option<i64> needs { sql.Db } fails 
 /// Why a session stops, and what goes with the final save and the open turn's stop.
 @derive(Eq, Show)
 pub enum StopWhy {
-    /// A person stopped it.
+    /// A person stopped it: the prompts they queued before it never run, or the session would
+    /// start again by itself once the turn the agent has ends.
     Person
     /// The machine it runs on is drained: the turn is stopped only when the agent has it, and a
     /// prompt that waits goes on on another machine.
@@ -520,7 +521,7 @@ pub fn stop_in(tx: sql.Tx, id: str, why: StopWhy) -> Option<Stopped> needs { sql
     let stop_turn = match why { .Drained { running } => running, _ => true }
     let turn = if stop_turn { stop_open_turn(tx, id)? ?? StopResult.Idle } else { StopResult.Idle }
     match why {
-        .Person => {},
+        .Person => settle_queued(tx, id, "you stopped the session before it ran")?,
         .Drained { .. } => { let _ = append_event(tx, id, "", "session.drained", sql"jsonb_build_object('why', 'the machine it runs on is drained: its work is saved and it stops, and its next prompt goes on on another machine')")? },
         .NoAccess => {
             settle_queued(tx, id, "its owner no longer has access")?
@@ -532,12 +533,15 @@ pub fn stop_in(tx: sql.Tx, id: str, why: StopWhy) -> Option<Stopped> needs { sql
 
 /// A person's stop of session `id`, for `g` (`StopSession`): `stop_in`, under the session's lock,
 /// decided again there. `None` when there is no such session or the grant no longer stands.
-pub fn stop_session(g: access.Grant, id: str) -> Option<Stopped> needs { sql.Db } fails { sql.Error } {
+pub fn stop_session(g: access.Grant, id: str, op: Option<Op> = .None) -> Option<Stopped> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.StopSession || g.subject() != id { return .None }
     sql.tx({ mut tx =>
         let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return .None }
         if !hold(tx, g)? { return .None }
-        stop_in(tx, id, .Person)?
+        if !claim_op(tx, g.person(), op, id)? { return .None }
+        let stopped = stop_in(tx, id, .Person)?
+        keep_op(tx, g.person(), op, id, sql"'{}'::jsonb")?
+        stopped
     })?
 }
 

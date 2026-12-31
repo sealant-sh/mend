@@ -359,11 +359,16 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
                 .Ok(g) => g,
                 .Err(refused) => return refused,
             }
+            let op = match move op_of(req, route, draft.project_id) { .Ok(o) => o, .Err(r) => return r }
+            match move op_step(g, op.clone())? { .Act => (), .Refuse(r) => return r, .Again(m) => return session_again(actor, m)? }
             let .Some(repos) = store.project_repository_count(g, draft.project_id)? else { return not_found() }
             if repos != 1 {
                 return error_reply(400, "invalid", "a session needs a project with exactly one repository for now, and this project has $repos")
             }
-            let .Some(made) = store.create_session(g, draft.project_id, draft.title, draft.agent, draft.approvals)? else { return not_found() }
+            let .Some(made) = store.create_session(g, draft.project_id, draft.title, draft.agent, draft.approvals, op.clone())? else {
+                // Another request under the same id may have made it first.
+                match move op_step(g, op)? { .Again(m) => return session_again(actor, m)?, _ => return not_found() }
+            }
             json_reply(201, session_of(move made))
         },
         .GetSession => {
@@ -389,13 +394,18 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             // The session's owner alone (`decide`): the gate refused anyone else, 403 to one who
             // sees the session, 404 to anyone else.
             let .Some(g) = g else { return not_found() }
-            match store.answer_request(g, id, draft.request, draft.decision, answers, "owner")? {
+            let op = match move op_of(req, route, id) { .Ok(o) => o, .Err(r) => return r }
+            match move op_step(g, op.clone())? { .Act => (), .Refuse(r) => return r, .Again(_) => return json_reply(200, api.AnswerResult { state: "answered" }) }
+            match store.answer_request(g, id, draft.request, draft.decision, answers, "owner", op.clone())? {
                 .Taken => {
                     Hub.changed(id)
                     Hub.kick()
                     json_reply(200, api.AnswerResult { state: "answered" })
                 },
-                .NotFound => error_reply(404, "not_found", "the session has no such request"),
+                .NotFound => match move op_step(g, op)? {
+                    .Again(_) => json_reply(200, api.AnswerResult { state: "answered" }),
+                    _ => error_reply(404, "not_found", "the session has no such request"),
+                },
                 .Gone { state, why } => error_reply(409, "not_waiting", if why.is_empty() { "the request no longer waits for an answer: it is $state" } else { "the request no longer waits for an answer: it is $state ($why)" }),
             }
         },
@@ -407,14 +417,22 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             let problem = draft.problem()
             if !problem.is_empty() { return error_reply(400, "invalid", problem) }
             let .Some(g) = g else { return not_found() }
-            let .Some(turn) = store.queue_prompt(g, id, draft.text)? else { return not_found() }
+            let op = match move op_of(req, route, id) { .Ok(o) => o, .Err(r) => return r }
+            match move op_step(g, op.clone())? { .Act => (), .Refuse(r) => return r, .Again(m) => return prompt_again(id, m)? }
+            let .Some(turn) = store.queue_prompt(g, id, draft.text, op.clone())? else {
+                match move op_step(g, op)? { .Again(m) => return prompt_again(id, m)?, _ => return not_found() }
+            }
             Hub.changed(id)
             Hub.kick()
             json_reply(202, turn_of(move turn))
         },
         .Interrupt => {
             let .Some(g) = g else { return not_found() }
-            let .Some(result) = store.request_stop(g, id)? else { return not_found() }
+            let op = match move op_of(req, route, id) { .Ok(o) => o, .Err(r) => return r }
+            match move op_step(g, op.clone())? { .Act => (), .Refuse(r) => return r, .Again(m) => return interrupt_again(m) }
+            let .Some(result) = store.request_stop(g, id, op.clone())? else {
+                match move op_step(g, op)? { .Again(m) => return interrupt_again(m), _ => return not_found() }
+            }
             Hub.changed(id)
             Hub.kick()
             let body = match move result {
@@ -426,14 +444,16 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
         },
         .StopSession => {
             let .Some(g) = g else { return not_found() }
+            let op = match move op_of(req, route, id) { .Ok(o) => o, .Err(r) => return r }
+            match move op_step(g, op.clone())? { .Act => (), .Refuse(r) => return r, .Again(_) => return stop_answer(actor, id)? }
             // The final save and the stop of the turn the agent has, if any, in one transaction: a
             // final save stops every process, and no prompt comes between the two.
-            let .Some(_) = store.stop_session(g, id)? else { return not_found() }
+            let .Some(_) = store.stop_session(g, id, op.clone())? else {
+                match move op_step(g, op)? { .Again(_) => return stop_answer(actor, id)?, _ => return not_found() }
+            }
             Hub.changed(id)
             Hub.kick()
-            // An owner who stops a session they cannot read is told only that it stops.
-            let read: Option<api.Saves> = match store.ask(actor, access.Action.ReadSession, id)? { .Ok(r) => saves_now(r, id)?, .Err(_) => .None }
-            json_reply(202, read ?? api.Saves { state: "stopping", label: "saving" })
+            stop_answer(actor, id)?
         },
         .Saves => {
             let .Some(g) = g else { return not_found() }

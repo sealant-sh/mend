@@ -1,0 +1,90 @@
+namespace mend.server
+
+// Operation ids at the routes (docs/blood-api.md, "Operation ids"). A route asks access first,
+// and only then reads what is kept under the id (`store.replay`): a request someone may not make
+// learns nothing of anyone's ids. One sent again is answered from the ids of what it made, read
+// now; one that took effect under another request's id is refused.
+
+/// What the first request under an operation id made.
+@derive(std.Json, Eq, Show)
+pub struct OpMade {
+    pub turn: str = ""
+    pub result: str = ""
+    pub session: str = ""
+    pub landing: str = ""
+    pub request: str = ""
+}
+
+/// The operation id on `req`, for `route` acting on `subject`, with the request's fingerprint:
+/// SHA-256 of the route, the subject and the body. `None` when it has none.
+pub fn op_of(req: http.Request, route: api.Route, subject: str) -> Result<Option<store.Op>, http.Outcome> {
+    let .Some(id) = req.header(api.OPERATION_HEADER) else { return .Ok(.None) }
+    if !api.operation_ok(id) {
+        return .Err(error_reply(400, "invalid", "the ${api.OPERATION_HEADER} header is not an operation id: 8 to ${api.MAX_OPERATION_BYTES} letters, digits, '-' and '_'"))
+    }
+    let b = std.bytes.of_str("${route.id()}\n$subject\n")
+    b.push_bytes(req.body_bytes())
+    let digest = std.crypto.sha256(b.view_of())
+    let fp: Vec<u8> = Vec.with_capacity(32)
+    for x in digest { fp.push(x) }
+    .Ok(.Some(store.Op { id: id.clone(), route: route.pattern(), fingerprint: fp }))
+}
+
+/// The refusal of a request under an operation id another request took effect under.
+pub fn op_reused() -> http.Outcome {
+    error_reply(409, "operation_reused", "this operation id was used for another request: send this one under an id of its own")
+}
+
+/// What to do with a request under an operation id.
+pub enum OpStep {
+    /// Act: nothing took effect under the id, or the request has none.
+    Act
+    /// Answer as the first request under the id was, from what it made.
+    Again(OpMade)
+    /// Refuse it.
+    Refuse(http.Outcome)
+}
+
+/// What to do with a request whose operation is `op`, for `g`, which access allowed.
+pub fn op_step(g: access.Grant, op: Option<store.Op>) -> OpStep needs { sql.Db } fails { sql.Error } {
+    let .Some(o) = op else { return .Act }
+    match store.replay(g, o)? {
+        .New => .Act,
+        .Reused => .Refuse(op_reused()),
+        // Never read as nothing made: the server wrote it, so one it cannot read is its fault.
+        .Again { result } => {
+            let made = std.json.decode<OpMade>(result) catch { std.json.Bad { .. } => return .Refuse(error_reply(500, "internal", "what this operation made cannot be read")) }
+            .Again(made)
+        },
+    }
+}
+
+/// A new session's answer again: the session as it is now, to its maker.
+pub fn session_again(actor: access.Actor, m: OpMade) -> http.Outcome needs { sql.Db } fails { sql.Error } {
+    let .Ok(g) = store.ask(actor, access.Action.ReadSession, m.session)? else { return not_found() }
+    let .Some(s) = store.get_session(g, m.session)? else { return not_found() }
+    json_reply(201, session_of(move s))
+}
+
+/// A prompt's answer again: its turn as it is now.
+pub fn prompt_again(session_id: str, m: OpMade) -> http.Outcome needs { sql.Db } fails { sql.Error } {
+    let .Some(t) = store.turn_by_id(session_id, m.turn)? else { return not_found() }
+    json_reply(202, turn_of(move t))
+}
+
+/// An interrupt's answer again: what it found, so one sent again never stops the next turn.
+pub fn interrupt_again(m: OpMade) -> http.Outcome {
+    json_reply(200, api.InterruptResult { result: m.result.clone(), turn_id: if m.turn.is_empty() { .None } else { .Some(m.turn.clone()) } })
+}
+
+/// A stop's answer: the session's saves now, or, to an owner who cannot read it, that it stops.
+pub fn stop_answer(actor: access.Actor, id: str) -> http.Outcome needs { sql.Db, Hub } fails { sql.Error } {
+    let read: Option<api.Saves> = match store.ask(actor, access.Action.ReadSession, id)? { .Ok(r) => saves_now(r, id)?, .Err(_) => .None }
+    json_reply(202, read ?? api.Saves { state: "stopping", label: "saving" })
+}
+
+/// A landing's answer again: the landing as it is now.
+pub fn landing_again(m: OpMade, repo: str) -> http.Outcome needs { sql.Db } fails { sql.Error } {
+    let .Some(l) = store.landing(m.landing)? else { return not_found() }
+    json_reply(202, landing_view(l, repo))
+}

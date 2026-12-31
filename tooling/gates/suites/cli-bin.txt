@@ -1,4 +1,5 @@
 # The tests suite `cli-bin` runs: the built CLI against stand-in servers
 # Written by `gates.py lists --update cli-bin`; read by `gates.py run cli-bin`.
 mend.a reply full of control sequences reaches a pipe as it was sent
+mend.a stop whose answer is lost is sent again under the same operation id, and nothing else carries one
 mend.the key is never sent on to where a redirect points

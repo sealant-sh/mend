@@ -1,0 +1,203 @@
+namespace store
+
+// Operation ids on Postgres. Tagged `db`: they need MEND_TEST_DATABASE_URL.
+
+priv fn an_op(id: str, b: u8) -> Op {
+    Op { id: id.clone(), route: "/test", fingerprint: Vec.filled<u8>(32, b) }
+}
+
+priv fn turns_of(sid: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*)::bigint FROM turns WHERE session_id = $sid::uuid".scalar<i64>()?
+}
+
+priv fn kept_ops() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*)::bigint FROM operations".scalar<i64>()?
+}
+
+priv fn replay_as(person: str, act: access.Action, subject: str, op: Op) -> Replay needs { sql.Db } fails { sql.Error } {
+    let g = grant_as(person, act, subject)? ?? fail sql.Error.NotFound
+    replay(g, op)?
+}
+
+@tag("db")
+test "a prompt, an interrupt, a stop and a new session under an operation id act once, and the id answers as they did" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("operations") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                // A prompt: kept with the turn it made, never the prompt.
+                let p1 = an_op("prompt-0001", 1)
+                assert replay_as(ada, .Steer, sid, p1.clone())? == Replay.New
+                let g = grant_as(ada, .Steer, sid)? ?? fail sql.Error.NotFound
+                let t = queue_prompt(g, sid, "a secret prompt", .Some(p1.clone()))? ?? fail sql.Error.NotFound
+                let again = replay_as(ada, .Steer, sid, p1.clone())?
+                assert again == Replay.Again { result: "{\"turn\": \"${t.id}\"}" }
+                let held = sql"SELECT result::text || route FROM operations".scalar<str>()?
+                assert !held.contains("secret")
+                // Sent again past a reply that was lost, before the replay read it: nothing more.
+                assert queue_prompt(g, sid, "a secret prompt", .Some(p1.clone()))? is .None
+                assert turns_of(sid)? == 1
+                // The same id with another request is refused.
+                assert replay_as(ada, .Steer, sid, an_op("prompt-0001", 2))? == Replay.Reused
+                // Without an id, as today.
+                let _ = queue_prompt(g, sid, "two")? ?? fail sql.Error.NotFound
+                assert turns_of(sid)? == 2
+
+                // An interrupt that found the first turn queued settles it, and the same one sent
+                // again finds what the first found: it never stops the next turn.
+                let i1 = an_op("interrupt-1", 3)
+                let gi = grant_as(ada, .Steer, sid)? ?? fail sql.Error.NotFound
+                assert request_stop(gi, sid, .Some(i1.clone()))? == .Some(StopResult.Settled { turn_id: t.id.clone() })
+                assert request_stop(gi, sid, .Some(i1.clone()))? is .None
+                assert replay_as(ada, .Steer, sid, i1.clone())? == Replay.Again { result: "{\"turn\": \"${t.id}\", \"result\": \"settled\"}" }
+                let open = sql"SELECT count(*)::bigint FROM turns WHERE session_id = $sid::uuid AND phase <> 'settled'".scalar<i64>()?
+                assert open == 1
+
+                // A stop: once.
+                let s1 = an_op("stop-000001", 4)
+                let gs = grant_as(ada, .StopSession, sid)? ?? fail sql.Error.NotFound
+                let first = stop_session(gs, sid, .Some(s1.clone()))? ?? fail sql.Error.NotFound
+                assert stop_session(gs, sid, .Some(s1.clone()))? is .None
+                let asks = sql"SELECT save_ask FROM sessions WHERE id = $sid::uuid".scalar<i64>()?
+                assert asks == first.ask
+
+                // A new session: once, and its id kept.
+                let project = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                let c1 = an_op("create-0001", 5)
+                let gc = grant_as(ada, .CreateSession, project)? ?? fail sql.Error.NotFound
+                let made = create_session(gc, project, "", "codex", false, .Some(c1.clone()))? ?? fail sql.Error.NotFound
+                assert create_session(gc, project, "", "codex", false, .Some(c1.clone()))? is .None
+                let sessions = sql"SELECT count(*)::bigint FROM sessions".scalar<i64>()?
+                assert sessions == 2
+                assert replay_as(ada, .CreateSession, project, c1.clone())? == Replay.Again { result: "{\"session\": \"${made.id}\"}" }
+
+                // Another person's ids are their own: the same id is new to them.
+                let bob = create_person("Bob", key_of(2), "")?
+                let bp = p_create_project(bob.id, "api", ["/tmp/repo"])?
+                assert replay_as(bob.id, .CreateSession, bp.id, c1.clone())? == Replay.New
+
+                // Past their days, ids are forgotten: the request is a new one.
+                let _ = sql"UPDATE operations SET made_at = now() - interval '8 days' WHERE id = 'prompt-0001'".exec()?
+                assert replay_as(ada, .Steer, sid, p1.clone())? == Replay.New
+                assert sweep_operations(100)? == 1
+                assert kept_ops()? == 3
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a refusal keeps no operation id, an answer sent again is the first, and a deleted session's ids go with it" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("operations refused") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                let t1 = sending_turn(ada, sid, "one")?
+                let e1: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 1, turn: t1.clone(), body: .Taken }, asked(t1, 2, "1/n:a")]
+                let _ = apply_entries(sid, "n1", e1)? ?? fail sql.Error.NotFound
+                // No such request: refused, and nothing kept.
+                let a0 = an_op("answer-0000", 6)
+                let ga = grant_as(ada, .AnswerRequest, sid)? ?? fail sql.Error.NotFound
+                assert answer_request(ga, sid, "1/n:none", "accept", [], "owner", .Some(a0.clone()))? == Answering.NotFound
+                assert kept_ops()? == 0
+                // An answer, then the same answer again: the first, not "no longer waits".
+                let a1 = an_op("answer-0001", 7)
+                assert answer_request(ga, sid, "1/n:a", "accept", [], "owner", .Some(a1.clone()))? == Answering.Taken
+                assert replay_as(ada, .AnswerRequest, sid, a1.clone())? == Replay.Again { result: "{\"request\": \"1/n:a\"}" }
+                // Without the id, the second is told the request no longer waits, and nothing is kept.
+                let a2 = an_op("answer-0002", 8)
+                assert answer_request(ga, sid, "1/n:a", "accept", [], "owner", .Some(a2.clone()))? is .Gone { .. }
+                assert kept_ops()? == 1
+                // A landing refused because another is under way keeps nothing either.
+                let gl = grant_as(ada, .Land, sid)? ?? fail sql.Error.NotFound
+                let l1 = an_op("landing-001", 9)
+                assert start_landing(gl, sid, "mend/one", false, 0, 0, .Some(l1.clone()))? is .Started(_)
+                let l2 = an_op("landing-002", 10)
+                assert start_landing(gl, sid, "mend/two", false, 0, 0, .Some(l2.clone()))? is .Busy(_)
+                assert kept_ops()? == 2
+                assert replay_as(ada, .Land, sid, l2.clone())? == Replay.New
+                // The session is deleted: its ids go.
+                let _ = sql"UPDATE landings SET state = 'failed' WHERE session_id = $sid::uuid".exec()?
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'interrupted' WHERE session_id = $sid::uuid".exec()?
+                let _ = sql"UPDATE agent_requests SET state = 'closed' WHERE session_id = $sid::uuid".exec()?
+                let preview = p_delete_preview(ada, sid)? ?? fail sql.Error.NotFound
+                assert p_delete_session(ada, sid, preview.code)? == Deleted.Done
+                assert kept_ops()? == 0
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "eight prompts sent at once under one operation id make one turn, and every one is answered with it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("operations at once") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 9)?
+        let checked = try {
+            let (ada, sid) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                (ada, sid)
+            }
+            let op = an_op("at-once-001", 11)
+            // Each as a route does: read the id, act if new, and read again if the act found it.
+            let answers = scope {
+                let tasks: Vec<std.tasks.Task<str, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<str, std.tasks.NoError>>()
+                for _ in 0u8..8 {
+                    tasks.push_linear(fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try route_prompt(ada, sid, op.clone())).unwrap_or("failed") } })
+                }
+                let out: Vec<str> = []
+                Vec.drain_with(move tasks) { move t => out.push(std.tasks.Task.join_ok(move t)) }
+                out
+            }
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                assert turns_of(sid)? == 1
+                let only = sql"SELECT id::text FROM turns WHERE session_id = $sid::uuid".scalar<str>()?
+                for a in answers { assert a == only }
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+/// A prompt as the route sends it under `op`: the turn it is answered with.
+priv fn route_prompt(person: str, sid: str, op: Op) -> str needs { sql.Db } fails { sql.Error } {
+    let g = grant_as(person, .Steer, sid)? ?? fail sql.Error.NotFound
+    match replay(g, op.clone())? {
+        .Again { result } => return turn_in(result),
+        .Reused => return "reused",
+        .New => (),
+    }
+    match queue_prompt(g, sid, "go", .Some(op.clone()))? {
+        .Some(t) => t.id.clone(),
+        .None => match replay(g, op.clone())? { .Again { result } => turn_in(result), _ => "lost" },
+    }
+}
+
+@derive(std.Json)
+priv struct TurnMade { turn: str }
+
+priv fn turn_in(result: str) -> str {
+    (std.json.decode<TurnMade>(result) ?? TurnMade { turn: "garbled" }).turn.clone()
+}

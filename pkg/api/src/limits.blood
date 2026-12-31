@@ -11,3 +11,19 @@ pub const MAX_NAME_BYTES: u64 = 200
 pub const MAX_URL_BYTES: u64 = 2_048
 /// The most repositories one project may list when it is created.
 pub const MAX_REPOSITORIES: u64 = 16
+
+/// The header a request names its operation id in (docs/blood-api.md, "Operation ids").
+pub const OPERATION_HEADER: str = "Mend-Operation"
+/// The longest operation id.
+pub const MAX_OPERATION_BYTES: u64 = 64
+
+/// Whether `id` is an operation id: 8 to 64 bytes of letters, digits, '-' and '_'.
+pub fn operation_ok(id: str) -> bool {
+    if id.len() < 8 || id.len() > MAX_OPERATION_BYTES { return false }
+    for i in 0u64..id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if !ok { return false }
+    }
+    true
+}

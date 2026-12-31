@@ -153,7 +153,12 @@ test "pairing: two approvals of one code at once make one machine, the approver'
                     let _ = sql"DELETE FROM approvals_said".exec()?
                     // Last round's code, approved, is spent: freed for this round's machine.
                     let _ = sql"DELETE FROM approvals WHERE node_id IS NULL".exec()?
-                    let _ = sql"UPDATE approvals SET code = upper(left(md5(random()::text), 4)) || '-0000' WHERE node_id IS NOT NULL".exec()?
+                    // Only the row still holding this round's code is renamed, to a code of the round's
+                    // own: no two rounds' can be equal on the UNIQUE column. Random codes for every past
+                    // row collided in about one run in sixty.
+                    let spent = code_of(0)
+                    let renamed = "${if round < 10 { "000" } else { "00" }}$round-0000"
+                    let _ = sql"UPDATE approvals SET code = $renamed WHERE node_id IS NOT NULL AND code = $spent".exec()?
                     assert ask_machine(0, 100 + round, 150 + round)?.is_some()
                 }
                 let jobs: Vec<u64> = [0, 1]

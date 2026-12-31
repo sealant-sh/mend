@@ -105,12 +105,13 @@ priv fn settled_data(turn_id: str, outcome: session.Outcome, reason: str) -> sql
 
 /// Queues `text` as the next turn of session `session_id`, with its `turn.queued` event, for `g`
 /// (`Steer`). `None` when there is no such session or the grant no longer stands.
-pub fn queue_prompt(g: access.Grant, session_id: str, text: str) -> Option<TurnRow> needs { sql.Db } fails { sql.Error } {
+pub fn queue_prompt(g: access.Grant, session_id: str, text: str, op: Option<Op> = .None) -> Option<TurnRow> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.Steer || g.subject() != session_id { return .None }
     sql.tx({ mut tx =>
         let locked = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid AND deleted_at IS NULL FOR UPDATE")?
         if locked is .None { return .None }
         if !hold(tx, g)? { return .None }
+        if !claim_op(tx, g.person(), op, session_id)? { return .None }
         touch(tx, session_id)?
         // A new prompt is the person working on: a stop's save is over, and the node lets the
         // workspace's processes go on before it runs the turn.
@@ -119,6 +120,7 @@ pub fn queue_prompt(g: access.Grant, session_id: str, text: str) -> Option<TurnR
         let id = tx.scalar<str>(sql"INSERT INTO turns (session_id, ordinal, prompt, phase) VALUES ($session_id::uuid, $ordinal, $text, 'queued') RETURNING id::text")?
         let first = append_event(tx, session_id, id, "turn.queued", sql"jsonb_build_object('turn_id', $id::text, 'ordinal', $ordinal::bigint, 'prompt', $text::text)")?
         let _ = tx.exec(sql"UPDATE turns SET first_seq = $first WHERE id = $id::uuid")?
+        keep_op(tx, g.person(), op, session_id, sql"jsonb_build_object('turn', $id::text)")?
         let select = turn_select()
         .Some(tx.query_one<TurnRow>(sql"${sql.frag(select)} WHERE t.id = $id::uuid")?)
     })?
@@ -137,14 +139,18 @@ pub enum StopResult {
 
 /// Asks to stop the oldest open turn of session `session_id`, for `g` (`Steer` to interrupt, or
 /// `StopSession`). `None` when there is no such session or the grant no longer stands.
-pub fn request_stop(g: access.Grant, session_id: str) -> Option<StopResult> needs { sql.Db } fails { sql.Error } {
+pub fn request_stop(g: access.Grant, session_id: str, op: Option<Op> = .None) -> Option<StopResult> needs { sql.Db } fails { sql.Error } {
     let act = g.action()
     if (act != access.Action.Steer && act != access.Action.StopSession) || g.subject() != session_id { return .None }
     sql.tx({ mut tx =>
         let locked = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid FOR UPDATE")?
         if locked is .None { return .None }
         if !hold(tx, g)? { return .None }
-        stop_open_turn(tx, session_id)?
+        if !claim_op(tx, g.person(), op, session_id)? { return .None }
+        let .Some(r) = stop_open_turn(tx, session_id)? else { return .None }
+        let (kind, turn) = match r { .Idle => ("idle", ""), .Settled { turn_id } => ("settled", turn_id.clone()), .Stopping { turn_id } => ("stopping", turn_id.clone()) }
+        keep_op(tx, g.person(), op, session_id, sql"jsonb_build_object('result', $kind::text, 'turn', $turn::text)")?
+        .Some(r)
     })?
 }
 
@@ -290,4 +296,10 @@ pub fn stopping(ids: Vec<str>) -> Vec<str> needs { sql.Db } fails { sql.Error } 
     let out: Vec<str> = []
     for r in move rows { out.push(r.id) }
     out
+}
+
+/// Turn `id` of session `session_id`.
+pub fn turn_by_id(session_id: str, id: str) -> Option<TurnRow> needs { sql.Db } fails { sql.Error } {
+    let select = turn_select()
+    sql"${sql.frag(select)} WHERE t.id = $id::uuid AND t.session_id = $session_id::uuid".query_opt<TurnRow>()?
 }

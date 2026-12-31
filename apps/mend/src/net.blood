@@ -43,7 +43,21 @@ pub struct Endpoint {
     /// wants such a request to come from. Both "" otherwise.
     pub cookie: std.Redacted<str> = std.Redacted.new("")
     pub origin: str = ""
+    /// The operation id the request carries ("" for none): a command that changes something
+    /// makes one, and sends it again with each retry, so the server acts on it once.
+    pub operation: str = ""
 }
+
+/// `at`, with an operation id of its own (docs/blood-api.md, "Operation ids").
+pub fn Endpoint.with_operation(at: Endpoint) -> Endpoint needs { std.sys.Random } fails { Trouble } {
+    let raw = std.sys.Random.bytes(16) catch { _ => fail Trouble.Unreachable { why: "there is no randomness for an operation id" } }
+    Endpoint { server: at.server.clone(), key: at.key.clone(), cookie: at.cookie.clone(), origin: at.origin.clone(), operation: "mend-${std.enc.hex_str(raw.view_of())}" }
+}
+
+/// How many times a request under an operation id is sent when the server cannot be reached or
+/// the connection breaks before its answer, and how long it waits before each retry.
+pub const OPERATION_TRIES: u64 = 3
+pub const OPERATION_RETRY_MS: u64 = 1_000
 
 @derive(Copy, Eq, Show)
 pub enum Verb { Get, Post }
@@ -235,6 +249,7 @@ priv fn request_bytes(at: Endpoint, verb: Verb, path: str, body: str, last_event
         out.push_str("Cookie: ${at.cookie.expose()}\r\nOrigin: ${at.origin}\r\n")
     }
     if last_event_id > 0 { out.push_str("Last-Event-ID: $last_event_id\r\n") }
+    if !at.operation.is_empty() { out.push_str("${api.OPERATION_HEADER}: ${at.operation}\r\n") }
     if verb == .Get && path.ends_with("/events") {
         out.push_str("Accept: text/event-stream\r\n")
     } else {
@@ -324,6 +339,24 @@ pub fn call(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str) -> Reply
 
 /// `call`, with the body as the bytes the server sent: a diff may hold any bytes.
 pub fn call_raw(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str) -> (u16, std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    // Without an operation id, once: the server might act twice.
+    if at.operation.is_empty() { return call_once(mut io, at, verb, path, body)? }
+    let tries: u64 = 0
+    loop {
+        tries += 1
+        match try call_once(mut io, at, verb, path, body) {
+            .Ok(got) => return got,
+            .Err(.Unreachable { why }) => {
+                if tries >= OPERATION_TRIES { fail Trouble.Unreachable { why } }
+                io.sleep(OPERATION_RETRY_MS * tries)?
+            },
+            .Err(other) => fail other,
+        }
+    }
+}
+
+/// `call_raw`, sent once.
+priv fn call_once(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str) -> (u16, std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
     let deadline = now_ms() + REQUEST_MS
     let fd = dial(mut io, at.server)?
     let got = try {
