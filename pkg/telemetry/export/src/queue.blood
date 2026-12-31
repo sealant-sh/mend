@@ -106,6 +106,8 @@ pub fn Queue.new(capacity: u64, errors_wanted: bool, move words: telemetry.Vocab
 pub fn Queue.of(c: Config) -> Queue {
     let ws: Vec<str> = c.codes.clone()
     ws.push(c.service.clone())
+    // The target `Losses.check` says what the export lost under.
+    ws.push("telemetry.export")
     Queue { on: c.enabled(), sample: otel.SampleRule.ratio(c.sample_ratio), ..Queue.new(c.capacity, c.sentry.is_some(), telemetry.Vocabulary.of(ws)) }
 }
 

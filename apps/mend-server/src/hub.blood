@@ -104,6 +104,8 @@ pub struct Tallies {
     /// When retention last looked, on the system clock (0 for never), and what its looks dropped.
     pub retention_ms: u64 = 0
     pub retention_dropped: u64 = 0
+    /// What the export queue and its worker counted, as the server last read it.
+    pub export: telemetry.export.Counts = telemetry.export.Counts {}
     /// Whether this server holds the engine lease and has recovered its turns.
     pub lease: bool = false
     /// API requests a worker is answering now.
@@ -198,6 +200,8 @@ pub shareable service Hub {
     fn note_duration(route: str, micros: u64)
     /// Retention looked at `now_ms`, and dropped `dropped` captures.
     fn note_retention(now_ms: u64, dropped: u64)
+    /// The export queue's counts now.
+    fn note_export(c: telemetry.export.Counts)
     /// The engine holds the lease and has recovered its turns, or no longer does.
     fn set_lease(held: bool)
     /// A worker began (`1`) or finished (`-1`) answering an API request.
@@ -494,6 +498,8 @@ pub layer mend.server.Hub.Memory: Hub {
             s.tallies.retention_dropped += dropped
         })
     }
+
+    fn note_export(c: telemetry.export.Counts) { std.sync.Shared.with_mutex(st, { mut s => s.tallies.export = c.clone() }) }
 
     fn set_lease(held: bool) { std.sync.Shared.with_mutex(st, { mut s => s.tallies.lease = held }) }
 

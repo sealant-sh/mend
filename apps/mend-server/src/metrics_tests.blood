@@ -10,6 +10,7 @@ test "the metrics page counts by route code, status class and outcome, never an 
         retention_dropped: 7,
         lease: true,
         busy: 3,
+        export: telemetry.export.Counts { queued_logs: 40, dropped_logs: 3, failed_spans: 2 },
     }
     let f = store.MetricFacts { queued: 2, oldest_queued_s: 41, not_saved: 1, oldest_not_saved_s: 600 }
     let page = metrics_page(Scrape { tallies: t, facts: f, pool_in_use: 2, pool_idle: 3, pool_max: 16, streams: 4, nodes: 1, slots: slot_rows([("diff", 2), ("hash", 0)]), workers: 18, now_ms: 1_090_000 })?
@@ -46,6 +47,9 @@ test "the metrics page counts by route code, status class and outcome, never an 
         "mend_server_request_duration_seconds_bucket{route=\"send_prompt\",le=\"+Inf\"} 2",
         "mend_server_request_duration_seconds_sum{route=\"send_prompt\"} 1.504",
         "mend_server_request_duration_seconds_count{route=\"send_prompt\"} 2",
+        "mend_telemetry_queued_total{signal=\"logs\"} 40",
+        "mend_telemetry_dropped_total{signal=\"logs\"} 3",
+        "mend_telemetry_failed_total{signal=\"spans\"} 2",
     ] {
         if !page.contains(want) { missing.push(want.clone()) }
     }

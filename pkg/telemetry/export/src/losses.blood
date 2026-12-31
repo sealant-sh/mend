@@ -1,0 +1,49 @@
+namespace telemetry.export
+
+// What the export lost, said where the program says everything else. The worker never logs (what
+// it said would come back to the queue it is sending), so a collector that is dead, refusing or
+// too slow would lose records with no word of it but a count that could not reach it. A program
+// calls `Losses.check` on a beat of its own: while records are lost, a Warn record says how many,
+// at most once in `LOSSES_EVERY_MS`, on standard error and in the queue (where it may be lost too,
+// and counted).
+
+/// The least time between two words of losses.
+pub const LOSSES_EVERY_MS: u64 = 10_000
+
+/// The records lost of `c`: dropped because the queue was full, and failed because their request
+/// did, or was not tried while its destination was backed off.
+pub fn lost_dropped(c: Counts) -> u64 { c.dropped_logs + c.dropped_spans + c.dropped_errors }
+pub fn lost_failed(c: Counts) -> u64 { c.failed_logs + c.failed_spans + c.failed_errors }
+
+/// What to say of the losses between `last` and `now`, the counts when it last spoke and now;
+/// `.None` when nothing more was lost. `why` is the queue's last failed request, as a code.
+pub fn losses_word(last: Counts, now: Counts, why: str) -> Option<str> {
+    let d = lost_dropped(now).saturating_sub(lost_dropped(last))
+    let f = lost_failed(now).saturating_sub(lost_failed(last))
+    if d == 0 && f == 0 { return .None }
+    let last_failed = if why.is_empty() { "" } else { "; the last failed request: $why" }
+    .Some("telemetry export lost ${d + f} records: $d dropped because its queue was full, $f not taken by the collector or Sentry$last_failed; ${lost_dropped(now) + lost_failed(now)} since the program started")
+}
+
+/// Where a program's word of losses stands.
+pub struct Losses {
+    priv last: Counts = Counts {}
+    priv said_ms: u64 = 0
+    /// How many times it has spoken.
+    pub said: u64 = 0
+}
+
+/// Nothing said yet.
+pub fn Losses.new() -> Losses { Losses {} }
+
+/// Says what `q` lost since it last spoke, if anything was and `LOSSES_EVERY_MS` has gone by.
+/// `now_ms` is a monotonic clock in milliseconds.
+pub fn Losses.check(mut l: Losses, q: Queue, now_ms: u64) needs { std.Log } {
+    if l.said > 0 && now_ms < l.said_ms + LOSSES_EVERY_MS { return }
+    let c = q.counts()
+    let .Some(words) = losses_word(l.last, c, q.last_error()) else { return }
+    std.Log.log(.Warn, "telemetry.export", words, [.Uint(telemetry.COUNT, lost_dropped(c) + lost_failed(c))])
+    l.last = c
+    l.said_ms = now_ms
+    l.said += 1
+}

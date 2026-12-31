@@ -347,7 +347,7 @@ priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std
 
 /// Runs the server: migrations, the engine lease, recovery, then the API, the feeder and the
 /// engine until SIGINT or SIGTERM.
-pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
+pub fn serve(o: Options, q: telemetry.export.Queue) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
     if o.database_url.expose().is_empty() {
         std.Log.log(.Error, "server", "no database URL: pass --database-url or set $DATABASE_ENV", [.Str(telemetry.ERROR_KIND, "config.missing"), .Str(telemetry.ERROR_PLACE, "server.serve")])
         return 2
@@ -584,6 +584,7 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
             let t_pusher3 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_pusher(pool, handle, r, cfg, logins.clone()) } }
             let t_prober = fork { if logins is .Some(k) { run_prober(pool, handle, k.forges) } }
             let t_scraper = fork { run_scraper(pool, handle, o.metrics_port) }
+            let t_losses = fork { run_export_beat(q, handle) }
             let store_secret: Vec<u8> = match keep.clone() { .Some(k) => k.objects.token_secret.clone(), .None => [] }
             let served = run_front(move srv, wpool, signals, store_secret, console)
             handle.shutdown()
@@ -600,6 +601,7 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
             std.tasks.Task.join_ok(move t_pusher3)
             std.tasks.Task.join_ok(move t_prober)
             std.tasks.Task.join_ok(move t_scraper)
+            std.tasks.Task.join_ok(move t_losses)
             std.tasks.Task.join_ok(move t_refresher)
             wpool.close()
             std.tasks.Task.join_ok(move t_workers)
