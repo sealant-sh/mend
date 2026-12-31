@@ -116,7 +116,7 @@ priv fn project_keys(k: Keeping, project: str) -> Option<(Vec<u8>, Vec<u8>)> nee
 }
 
 /// Answers a node's request about saves, or a put to the disk store.
-pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Keeping>) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Keeping>) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     if meta.route_id == STORE_ROUTE {
         let .Some(k) = keep.clone() else { return refuse(503, "no_store", "this server keeps no saves: start it with --store") }
         let token = req.param(0) ?? ""
@@ -176,7 +176,7 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             }
             match given {
                 .Held { epoch, heads, taken } => {
-                    if taken { log_capture("worktree ${w.id} given to $holder under epoch $epoch") }
+                    if taken { std.Log.log(.Info, "server.captures", "worktree ${w.id} given to $holder under epoch $epoch", [.Str(telemetry.WORKTREE_ID, w.id)]) }
                     let recipient = match keep.clone() {
                         .Some(k) => {
                             let .Some((public, _)) = project_keys(k, w.project_id)? else { return refuse(503, "unavailable", "the project's key cannot be opened") }
@@ -291,7 +291,7 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
                             let .Some(key) = capture.format.Key.parse(h) else { continue }
                             let .Live { gen } = store.pack_state(wt.project_id, key.b.to_vec())? else { continue }
                             if (try k.objects.size_at(wt.project_id, .Packs, key, gen)) == .Err(objstore.StoreFault.Missing) {
-                                if store.mark_lost(wt.project_id, key.b.to_vec(), gen)? { log_capture("pack ${key.hex()} of project ${wt.project_id} is lost: the store does not have it") }
+                                if store.mark_lost(wt.project_id, key.b.to_vec(), gen)? { std.Log.log(.Error, "server.captures", "pack ${key.hex()} of project ${wt.project_id} is lost: the store does not have it", [.Str(telemetry.PROJECT_ID, wt.project_id), .Str(telemetry.ERROR_KIND, "data.lost"), .Str(telemetry.ERROR_PLACE, "server.captures.answer_capture")]) }
                             }
                         }
                     }
@@ -391,11 +391,13 @@ priv fn answer_name(a: capture.Answer) -> str {
 
 priv fn kind_name(k: capture.format.CaptureKind) -> str { match k { .Auto => "auto", .Mark => "mark", .Final => "final" } }
 
-priv fn log_capture(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: $line") }
 
 /// The register itself: the manifest read through the project's key, the answer that stands
 /// without the objects looked at, then the check, then the compare-and-set.
-priv fn register_capture(k: Keeping, w: store.WorktreeRow, chain: str, epoch: u32, id: capture.format.Key) -> nodeproto.RegisterAnswer needs { sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+priv fn register_capture(k: Keeping, w: store.WorktreeRow, chain: str, epoch: u32, id: capture.format.Key) -> nodeproto.RegisterAnswer needs { std.Log, sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    let sp = std.Log.span_at(.Debug, "server.captures", .None, "save", [.Str(telemetry.WORKTREE_ID, w.id), .Str(telemetry.PROJECT_ID, w.project_id)])
+    defer sp.end()
+    errdefer sp.mark_error()
     let .Some((public, private)) = project_keys(k, w.project_id)? else { return nodeproto.RegisterAnswer { answer: "again", why: "the project's key cannot be opened" } }
     let reader = objstore.SealedReader { objects: k.objects.clone(), project: w.project_id.clone(), public, private }
     let read = provide { objstore.SealedStore(reader) } { try capture.check.manifest(id) }
@@ -452,7 +454,7 @@ priv fn register_capture(k: Keeping, w: store.WorktreeRow, chain: str, epoch: u3
             let got = store.register(r, true, "")?
             if !got.again.is_empty() { return nodeproto.RegisterAnswer { answer: "again", why: got.again } }
             if got.answer == capture.Answer.Taken {
-                log_capture("registered ${chain} ${m.n} of worktree ${w.id}")
+                std.Log.log(.Info, "server.captures", "registered ${chain} ${m.n} of worktree ${w.id}", [.Str(telemetry.WORKTREE_ID, w.id)])
                 // What a restore derives each object's key from, read now while the register is
                 // fresh: a restore then asks the store for nothing but the objects themselves.
                 keep_seals(k, w, chain, m.n, id, m.packs, gens)?
@@ -460,13 +462,13 @@ priv fn register_capture(k: Keeping, w: store.WorktreeRow, chain: str, epoch: u3
             nodeproto.RegisterAnswer { answer: answer_name(got.answer) }
         },
         .Refused { why, damaged } => {
-            log_capture("refused ${chain} ${m.n} of worktree ${w.id}: $why")
+            std.Log.log(.Warn, "server.captures", "refused ${chain} ${m.n} of worktree ${w.id}: $why", [.Str(telemetry.WORKTREE_ID, w.id)])
             // A pack the store holds that is not its key's is removed, so the rebuild can put it
             // again. One a check found good never is: a registered capture may name it.
             for p in damaged {
                 let gen = gens.lookup(p.b.to_vec()) ?? 0
                 if !store.pack_checked(w.project_id, p.b.to_vec())? && k.objects.delete(w.project_id, .Packs, p, gen) == objstore.Deleted.Gone {
-                    log_capture("removed pack ${p.hex()} of project ${w.project_id}: it is not its key's")
+                    std.Log.log(.Info, "server.captures", "removed pack ${p.hex()} of project ${w.project_id}: it is not its key's", [.Str(telemetry.PROJECT_ID, w.project_id)])
                 }
             }
             let got = store.register(r, false, why)?

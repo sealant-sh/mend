@@ -57,7 +57,9 @@ priv fn http_code(e: objstore.HttpError) -> str {
 }
 
 /// Sends `body` to `d`, no later than `deadline_ns`. Whether it was taken; a failure backs `d`
-/// off and is noted on `q`.
+/// off and is noted on `q`. A request whose kept connection broke under it (the far end closed
+/// it as it was used) is sent once more on a new one: a collector takes a batch twice rather than
+/// none (OTLP is at least once), and Sentry keeps one event of an `event_id`.
 priv fn send(q: Queue, mut d: Dest, body: [u8], deadline_ns: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
     let now = std.sys.Clock.now()
     if !d.on || now < d.retry_at_ns { return false }
@@ -65,31 +67,50 @@ priv fn send(q: Queue, mut d: Dest, body: [u8], deadline_ns: u64) -> bool needs 
     let ms = std.num.min(d.timeout_ms, left_ms)
     if ms == 0 { return false }
     let u0 = try objstore.parse_url(d.url)
-    let .Ok(u) = u0 else { return fail_dest(q, mut d, "bad_url") }
+    let .Ok(u) = u0 else { return fail_dest(q, mut d, "bad_url", 0) }
     let url = objstore.Url { dial: objstore.Dial { ca_file: d.ca_file.clone(), ..u.dial }, ..u }
     let hs: Vec<(str, str)> = []
     for (k, v) in d.headers { hs.push((k.clone(), v.expose().to_owned())) }
     let got = try objstore.fetch("POST", url, hs, body, ANSWER_MAX, ms)
-    match got {
+    let again = got is .Err(.Broken { .. })
+    let answer = if again {
+        let fresh = objstore.Url { dial: objstore.Dial { reuse: false, ..url.dial }, ..url }
+        let left2 = deadline_ns.saturating_sub(std.sys.Clock.now()) / 1_000_000
+        if left2 == 0 { got } else { try objstore.fetch("POST", fresh, hs, body, ANSWER_MAX, std.num.min(d.timeout_ms, left2)) }
+    } else { got }
+    match answer {
         .Ok(r) => {
             if r.status >= 200 && r.status < 300 {
                 d.backoff.reset_at(std.sys.Clock.now())
                 d.retry_at_ns = 0
                 true
             } else {
-                fail_dest(q, mut d, "status_${r.status}")
+                let hint = if r.status == 429 || r.status == 503 { retry_after_ns(r.header("Retry-After") ?? "") } else { 0 }
+                fail_dest(q, mut d, "status_${r.status}", hint)
             }
         },
-        .Err(e) => fail_dest(q, mut d, http_code(e)),
+        .Err(e) => fail_dest(q, mut d, http_code(e), 0),
     }
 }
 
-priv fn fail_dest(q: Queue, mut d: Dest, why: str) -> bool needs { std.sys.Clock } {
+/// The most a destination's `Retry-After` holds it back.
+pub const RETRY_AFTER_MAX_S: u64 = 300
+
+/// A `Retry-After` of whole seconds, as nanoseconds, at most `RETRY_AFTER_MAX_S`; 0 for none or
+/// for a date, which is not followed.
+pub fn retry_after_ns(v: str) -> u64 {
+    let s = std.num.parse_u64(v.trim()) ?? 0
+    std.num.min(s, RETRY_AFTER_MAX_S) * 1_000_000_000
+}
+
+priv fn fail_dest(q: Queue, mut d: Dest, why: str, hint_ns: u64) -> bool needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
-    d.retry_at_ns = match d.backoff.step(now, now, .None) {
+    let backed = match d.backoff.step(now, now, .None) {
         .Continue { next_at_ns, .. } => next_at_ns,
         .Done => now + 30_000_000_000,
     }
+    // A destination that says when to come back is not asked before then.
+    d.retry_at_ns = std.num.max(backed, now + hint_ns)
     note_failure(q, "${d.what}:$why")
     count(q) { mut c => c.failed_requests += 1 }
     false
@@ -131,7 +152,44 @@ priv struct Dests {
 
 priv fn off(what: str) -> Dest { Dest { on: false, ..dest("", [], "", 0, what) } }
 
-priv fn flush(q: Queue, c: Config, resource: otel.Resource, mut ds: Dests, mut b: Batch, deadline_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, ossl.Sys } {
+/// Errors of one kind and place within a window: the first is sent, the rest counted, and when the
+/// window is over one more envelope says how many there were.
+priv struct Repeat {
+    priv since_ns: u64
+    priv more: u64
+    priv first: ErrorItem
+}
+
+/// The most kinds and places held at once; past it an error is sent without being counted.
+pub const REPEATS_MAX: u64 = 512
+
+priv fn origin_of(c: Config) -> Origin {
+    match c.sentry {
+        .Some(x) => Origin { service: c.service.clone(), version: c.version.clone(), environment: x.environment.clone(), release: x.release.clone() },
+        .None => Origin { service: c.service.clone(), version: c.version.clone() },
+    }
+}
+
+priv fn repeat_key(e: ErrorItem) -> str { "${e.kind}|${e.place}|${e.target}" }
+
+/// Sends what `r` holds of windows that are over: one envelope each that says how many more came.
+priv fn send_repeats(q: Queue, c: Config, mut ds: Dests, mut r: Map<str, Repeat>, from: Origin, deadline_ns: u64, all: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, ossl.Sys } {
+    let now = std.sys.Clock.now()
+    let window = std.num.max(c.repeat_window_ms, 1) * 1_000_000
+    let over: Vec<str> = []
+    r.for_each { k, x => if all || now >= x.since_ns + window { over.push(k.clone()) } }
+    for k in over {
+        let .Some(x) = r.remove(k) else { continue }
+        if x.more == 0 { continue }
+        let e = x.first.clone()
+        e.fields.retain { f => f.key != telemetry.COUNT }
+        e.fields.push(log.OwnedField.uint(telemetry.COUNT, x.more))
+        let ok = ds.sentry.on && send(q, mut ds.sentry, envelope(event_id(), from, e), deadline_ns)
+        count(q) { mut n => if ok { n.sent_errors += 1 } else { n.failed_errors += 1 } }
+    }
+}
+
+priv fn flush(q: Queue, c: Config, resource: otel.Resource, mut ds: Dests, mut b: Batch, mut repeats: Map<str, Repeat>, deadline_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, ossl.Sys } {
     let nl = b.logs.len()
     if nl > 0 {
         let ok = ds.logs.on && send(q, mut ds.logs, encode_logs(resource, b.logs), deadline_ns)
@@ -144,15 +202,24 @@ priv fn flush(q: Queue, c: Config, resource: otel.Resource, mut ds: Dests, mut b
         count(q) { mut k => if ok { k.sent_spans += ns } else { k.failed_spans += ns } }
         b.spans.clear()
     }
-    let from = match c.sentry {
-        .Some(x) => Origin { service: c.service.clone(), version: c.version.clone(), environment: x.environment.clone(), release: x.release.clone() },
-        .None => Origin { service: c.service.clone(), version: c.version.clone() },
-    }
+    let from = origin_of(c)
     for e in b.errors {
+        let key = repeat_key(e)
+        if repeats.get_view(key) is .Some(_) {
+            if repeats.remove(key) is .Some(x) {
+                let y = x
+                y.more += 1
+                repeats.insert(key.clone(), move y)
+            }
+            count(q) { mut k => k.repeated_errors += 1 }
+            continue
+        }
         let ok = ds.sentry.on && send(q, mut ds.sentry, envelope(event_id(), from, e), deadline_ns)
         count(q) { mut k => if ok { k.sent_errors += 1 } else { k.failed_errors += 1 } }
+        if repeats.len() < REPEATS_MAX { repeats.insert(key, Repeat { since_ns: std.sys.Clock.now(), more: 0, first: e.clone() }) }
     }
     b.errors.clear()
+    send_repeats(q, c, mut ds, mut repeats, from, deadline_ns, false)
 }
 
 priv fn send_counts(q: Queue, resource: otel.Resource, mut ds: Dests, start: u64, deadline_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
@@ -168,6 +235,8 @@ priv fn send_counts(q: Queue, resource: otel.Resource, mut ds: Dests, start: u64
 /// Sends what `q` holds to where `c` says, until `q` is shut down; then sends what is left, for at
 /// most `SHUTDOWN_MS`, and returns. Run it on a thread of its own (`with_worker`).
 pub fn run(q: Queue, c: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, ossl.Sys } {
+    // With nothing to send to, it returns at once: the queue then takes nothing.
+    if !c.enabled() { return }
     let resource = resource_of(c.service, c.version)
     let ds = Dests {
         logs: match c.otlp { .Some(o) => otlp_dest(o, "/v1/logs", "application/x-protobuf", "otlp.logs"), .None => off("otlp.logs") },
@@ -181,6 +250,7 @@ pub fn run(q: Queue, c: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Clock
     let metrics_ns = std.num.max(c.metrics_ms, 1) * 1_000_000
     let batch_n = std.num.max(c.batch, 1)
     let b = Batch {}
+    let repeats: Map<str, Repeat> = Map.new()
     let flush_at = std.sys.Clock.now() + flush_ns
     let metrics_at = std.sys.Clock.now() + metrics_ns
     let shutdown_at: u64 = 0
@@ -199,14 +269,17 @@ pub fn run(q: Queue, c: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Clock
         if closed && shutdown_at == 0 { shutdown_at = now2 + SHUTDOWN_MS * 1_000_000 }
         let deadline = if shutdown_at != 0 { shutdown_at } else { now2 + 60_000_000_000 }
         if full(b, batch_n) || now2 >= flush_at || closed {
-            flush(q, c, resource, mut ds, mut b, deadline)
+            flush(q, c, resource, mut ds, mut b, mut repeats, deadline)
             flush_at = std.sys.Clock.now() + flush_ns
         }
         if std.sys.Clock.now() >= metrics_at || (closed && q.len() == 0) {
             send_counts(q, resource, mut ds, start, deadline)
             metrics_at = std.sys.Clock.now() + metrics_ns
         }
-        if closed && q.len() == 0 { break }
+        if closed && q.len() == 0 {
+            send_repeats(q, c, mut ds, mut repeats, origin_of(c), deadline, true)
+            break
+        }
         if shutdown_at != 0 && std.sys.Clock.now() >= shutdown_at {
             // Past the deadline: what is left is counted as failed and dropped.
             while take_now(q) is .Some(item) {

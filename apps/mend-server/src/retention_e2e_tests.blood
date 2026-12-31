@@ -255,7 +255,7 @@ priv fn retention_settled(r: Rig, sid: str, ms: u64) -> bool needs { std.sys.Net
 
 /// What the store's rows say that no kept capture may see: a capture naming a pack that is not
 /// live, or a live pack whose generation the disk store does not hold.
-priv fn store_holes(r: Rig, where: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs } {
+priv fn store_holes(r: Rig, where: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let named = db_num(r, "SELECT count(*)::bigint FROM capture_spans s JOIN capture_packs p ON p.id = s.pack WHERE p.state <> 'live'")
     if named != 0 { return "$named spans name a pack that is not live" }
     if where == "s3" { return "" }
@@ -460,7 +460,7 @@ test "retention killed at every step and frozen, against a store that is slow, r
 }
 
 /// The built CLI as the rig's owner, logged in, or "" without one (which the test fails on).
-priv fn cli_at(r: Rig, port: u16, mut failures: Vec<str>) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn cli_at(r: Rig, port: u16, mut failures: Vec<str>) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
     if cli.is_empty() {
         std.sys.Stdio.eprintln("SKIPPED (not passed): this runs the built CLI; set MEND_CLI_BIN")

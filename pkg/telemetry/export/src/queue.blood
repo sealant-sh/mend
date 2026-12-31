@@ -63,6 +63,11 @@ pub struct Counts {
     pub failed_logs: u64 = 0
     pub failed_spans: u64 = 0
     pub failed_errors: u64 = 0
+    /// Errors not sent because one of the same kind and place was within its window: the window's
+    /// last envelope says how many.
+    pub repeated_errors: u64 = 0
+    /// Spans not kept because their trace is not sampled.
+    pub unsampled_spans: u64 = 0
     /// Requests that failed, of all kinds.
     pub failed_requests: u64 = 0
     /// Metric exports a collector took.
@@ -78,6 +83,7 @@ pub struct Queue {
     /// Whether anything is exported: when not, the queue takes nothing and counts nothing.
     priv on: bool
     priv words: telemetry.Vocabulary
+    priv sample: otel.SampleRule = otel.SampleRule.always_on()
     priv last_error: std.sync.Shared<std.sync.Mutex<str>>
 }
 
@@ -100,7 +106,7 @@ pub fn Queue.new(capacity: u64, errors_wanted: bool, move words: telemetry.Vocab
 pub fn Queue.of(c: Config) -> Queue {
     let ws: Vec<str> = c.codes.clone()
     ws.push(c.service.clone())
-    Queue { on: c.enabled(), ..Queue.new(c.capacity, c.sentry.is_some(), telemetry.Vocabulary.of(ws)) }
+    Queue { on: c.enabled(), sample: otel.SampleRule.ratio(c.sample_ratio), ..Queue.new(c.capacity, c.sentry.is_some(), telemetry.Vocabulary.of(ws)) }
 }
 
 pub fn Queue.capacity(q: Queue) -> u64 { q.cap }

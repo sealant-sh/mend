@@ -15,7 +15,12 @@ pub const TURN_ID: str = "turn_id"
 pub const NODE_ID: str = "node_id"
 pub const WORKSPACE_ID: str = "workspace_id"
 pub const CAPTURE_ID: str = "capture_id"
+pub const WORKTREE_ID: str = "worktree_id"
+pub const LANDING_ID: str = "landing_id"
+pub const LOGIN_ID: str = "login_id"
 pub const REQUEST_ID: str = "request_id"
+/// An API route, as a code: `get_session`.
+pub const ROUTE: str = "route"
 pub const JOB_ID: str = "job_id"
 /// What went wrong, as a code the program chose: `io.not_found`, `store.refused`.
 pub const ERROR_KIND: str = "error.kind"

@@ -123,7 +123,7 @@ priv fn registers_while(pool: sql.pg.Pool, w: str, stop: std.sync.Atomic<bool>) 
 
 priv fn delay_connections(file: str) -> u64 needs { std.sys.Fs } { std.num.parse_u64((std.sys.Fs.read_text(file) ?? "0").trim()) ?? 0 }
 
-priv fn measure_retention(name: str) -> bool needs { Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
+priv fn measure_retention(name: str) -> bool needs { std.Log, Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
     let .Some(url) = store.test_database_url(name) else { return store.database_unset() }
     let s3 = (std.sys.Env.var("MEND_TEST_SAVES_STORE") ?? "") == "s3"
     let failures: Vec<str> = []
@@ -143,7 +143,7 @@ priv fn measure_retention(name: str) -> bool needs { Hub, std.sys.Net, std.sys.D
     report(failures)
 }
 
-priv fn measured_run(pool: sql.pg.Pool, s3: bool, mut failures: Vec<str>) -> bool needs { Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ossl.Sys, czstd.Sys } fails { std.sys.IoError, sql.Error } {
+priv fn measured_run(pool: sql.pg.Pool, s3: bool, mut failures: Vec<str>) -> bool needs { std.Log, Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ossl.Sys, czstd.Sys } fails { std.sys.IoError, sql.Error } {
         let dir = (sh_run("mktemp -d")?).stdout.trim()
         let _ = sh_run("mkdir -m 0700 '$dir/store'")?
         let count_file = "$dir/connections"
@@ -245,7 +245,7 @@ priv fn measured_run(pool: sql.pg.Pool, s3: bool, mut failures: Vec<str>) -> boo
 @tag("measure")
 @timeout(ms: 3_600_000)
 test "measured: retention over a project of 1,000 captures and 10,000 packs" {
-    provide { std.sys.Host, std.tasks.PoolTasks, ossl.Sys, czstd.Sys, Hub.Memory } {
+    provide { std.sys.Host, std.tasks.PoolTasks, ossl.Sys, czstd.Sys, Hub.Memory, std.Log.Null } {
         assert measure_retention("measured: retention over a project of 1,000 captures and 10,000 packs")
     }
 }

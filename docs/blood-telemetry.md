@@ -240,22 +240,66 @@ Not covered by this PR: Sentry's own Relay reading the envelopes (`check_envelop
 real OOM kill; the guest's late-loop record (a turn of 250 ms or more), which no test makes happen;
 the runner's `runner.log` and a Docker guest's log, which nothing bounds yet.
 
-## For PR 2
+## PR 2, in three
 
-- The server and the node on `std.Log`, records asserted from `log.Ring.Buffer` where tests grep
-  standard error; each provides `telemetry.export`, with its `Vocabulary` of targets, kinds, places
-  and reasons.
-- `traceparent` through the API, the turn and job rows, `nodeproto`, `guestproto`, and what starts a
-  runner or a proxy; sampling decided at the server.
-- Metrics of each stage, with a monotonic clock: for a request, a job and a turn, the time to be let
-  in, waiting and running, and an outcome of ok, failed or interrupted; how late the server's loop
-  is; `/metrics` on this machine only, `/healthz`, `/readyz`.
-- The node reports how a guest, a proxy or a runner ended (above), and bounds the logs it does not
-  yet bound.
-- `std.Redacted` for every token, password, key, DSN and signed URL in the server, the node and the
-  CLI; `Options` in `apps/mend-server/src/main.blood` derives `Show` over a plain `database_url`.
-- `run_front` in `apps/mend-server/src/run.blood` turns every socket and route failure into
-  `false`: log its kind and place there.
+### 2a: the server
+
+Done in `blood-p4-telemetry-2`:
+
+- `mend-server` writes records, with each line's words as they were, so what a person or a test
+  looked for is still there: in the `msg` of a JSON line, or after the target on a terminal. What a
+  person runs (`create-person`, `create-node`, `forget-node`, `store`, `set-password`) still prints
+  text for them. Targets: `server`, `server.engine`, `server.request`, `server.captures`,
+  `server.checkpoints`, `server.landing`, `server.refresher`, `server.remover`, `server.retention`,
+  `server.feeder`. A record names its session, turn, node, worktree, project, landing or login by
+  id where its line does; names, paths and git's words stay in the message.
+- Spans: `request` (each API request on a worker, with its `route` and `request_id`) and `save` (a
+  capture's registration), both at Debug, so they are exported but kept off standard error unless
+  `BLOOD_LOG` asks; `landing` (one step of a landing) and `refresh` (one login's refresh) at Info.
+  `Export` sits last in `provide`, closest to the body, so it sees a Debug span the filter drops. A
+  turn's sending and settling are records with its ids; its span across the server, the node and
+  the guest comes with 2b's trace. The remover runs every second and has no span: its record says
+  when it issued a removal.
+- Why a session waits: each time the engine marks one waiting, a record says so, with its
+  `session_id`, the words the person sees, and a `reason`: `node_silent`, `node_drained`,
+  `no_machine`, `no_login` or `removal_holds`.
+- Why a machine dropped off: `node … connected` and `node … disconnected: <why>`, each with its
+  `node_id`.
+- `telemetry.export` in the server's `main`, off until `OTEL_EXPORTER_OTLP_ENDPOINT` or
+  `SENTRY_DSN`, its vocabulary the server's `words()` and every route's code. A wrong DSN or
+  endpoint stops the server at its start, saying which variable.
+- Sampling, `MEND_TRACE_SAMPLE` (0 to 1, default 1): a span is kept when its context says sampled
+  and its trace's id falls in the share (`otel.SampleRule.ratio`). Every program with the same
+  share keeps the same traces, so a trace is kept or dropped whole. `mend.telemetry` counts the
+  spans not kept.
+- `Options.database_url` is a `std.Redacted<str>`: `Show` prints `<redacted>`.
+- `run_front` logs its failure's kind and place.
+- The exporter, from the review of PR 1: a 429 or 503's `Retry-After` (seconds, at most 300) holds
+  its destination back that long; an error of one kind and place is sent once in a minute
+  (`repeat_window_ms`), then once more with `count`, how many followed; a request on a kept
+  connection that broke as it was used is sent once more on a new one.
+
+### 2b: the node, the keeper and the trace
+
+- `mend-node` on `std.Log`, with its export.
+- `traceparent` from the CLI's request through the API, the turn and job rows (migration 11;
+  4.1e's operation ids take 10), `nodeproto`, `guestproto`, and what starts a runner or a proxy. A
+  client's `traceparent` is a stranger's input: only an authenticated request's is read, and only
+  its ids, never its sampling flag or `tracestate`.
+- The node reports how a guest, a proxy or a runner ended (`exit.blood`), out of memory read from the
+  cgroup's `memory.events`; the keeper reports the server and the node.
+- `runner.log` and a Docker guest's log bounded.
+- The proxy stops at the write that failed, not the next tick.
+- `mend server logs`, and the tail a failed `mend server start` prints, render records as text,
+  pass through what is not JSON, and take `--json`.
+
+### 2c: what to scrape
+
+- `/metrics`, on a loopback listener of its own: requests, turns by outcome, the oldest unsaved
+  work, the queue, the pool, the lease, streams, nodes connected, refreshes, retention's last look
+  and what it dropped. Labels never hold an id or a name.
+- `/healthz` (the process is alive) and `/readyz` (the database answers and it holds the lease).
+  Today's `/health` stays.
 - `lexicon: true` in `blood-lint.json`, once no other PR has the files open (below).
 
 ### `blood-lint.json`

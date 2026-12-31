@@ -41,10 +41,10 @@ pub struct Refresher {
 }
 
 /// For tests: at `point`, says so in the file `r.hold` names and waits a minute.
-priv fn hold_at(r: Refresher, point: str) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn hold_at(r: Refresher, point: str) needs { std.Log, std.sys.Fs } {
     if !r.hold.starts_with("$point:") { return }
     let file = r.hold[point.len() + 1..r.hold.len()].clone()
-    said("holding $point the refresh, as MEND_SERVER_TEST_REFRESH_HOLD says")
+    std.Log.log(.Warn, "server.refresher", "holding $point the refresh, as MEND_SERVER_TEST_REFRESH_HOLD says")
     let _ = try std.sys.Fs.write(file, std.bytes.of_str("$point\n")) // discard: a test hook; the test waits for this file and fails on its own when it never comes
     let flag = std.sync.WaitFlag.new()
     let _ = flag.wait_timeout(60_000_000_000)
@@ -72,13 +72,12 @@ pub fn retry_after_s(failures: u64, seed: u64) -> i64 {
 /// OAuth errors it read, never a person's. Anything else is tried again.
 priv const REFUSALS: [str; 6] = ["refresh_token_reused", "refresh_token_expired", "refresh_token_invalidated", "invalid_grant", "already used", "token_revoked"]
 
-priv fn said(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: $line") }
 
 /// Removes a refresh's directory once what it held is kept or given up. One that cannot be removed
 /// is said: the next refresh of the login reads it first, and keeps it only when it is newer than
 /// the kept login.
-priv fn clear(home: str) needs { std.sys.Fs, std.sys.Stdio } {
-    std.sys.Fs.remove_tree(home) catch { e => said("cannot remove the refresh directory ${home} (${std.text.show(e.kind)}); the next refresh of its login reads it first") }
+priv fn clear(home: str) needs { std.Log, std.sys.Fs } {
+    std.sys.Fs.remove_tree(home) catch { e => std.Log.log(.Error, "server.refresher", "cannot remove the refresh directory ${home} (${std.text.show(e.kind)}); the next refresh of its login reads it first", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.refresher.clear")]) }
 }
 
 /// Why this server cannot refresh a Codex subscription, "" when it can: the program it runs
@@ -198,7 +197,7 @@ priv fn newer_in(home: str, stored: str) -> Option<(str, CodexTokens)> needs { s
 }
 
 /// Keeps login `row`'s refreshed `auth`, sealed, with a new version.
-priv fn keep_refreshed(k: LoginKey, r: Refresher, row: store.LoginRow, auth: str, t: CodexTokens) -> Kept needs { sql.Db, ossl.Sys, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+priv fn keep_refreshed(k: LoginKey, r: Refresher, row: store.LoginRow, auth: str, t: CodexTokens) -> Kept needs { std.Log, sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
     let narrowed = (try narrow_codex(auth)).ok() ?? return .NotNow
     let secret = Secret { kind: "subscription", value: std.Redacted.new(narrowed.clone()) }
     let sealed = (try seal_login(k, row.id, row.owner_id, row.agent, row.kind, secret.sealable().view_of())).ok() ?? return .NotNow
@@ -219,10 +218,10 @@ priv fn keep_refreshed(k: LoginKey, r: Refresher, row: store.LoginRow, auth: str
                 .None => false,
             }
             if !same {
-                said("the refreshed Codex login ${row.id} did not read back as it was kept; its refresh is kept on disk and tried again")
+                std.Log.log(.Warn, "server.refresher", "the refreshed Codex login ${row.id} did not read back as it was kept; its refresh is kept on disk and tried again", [.Str(telemetry.LOGIN_ID, row.id)])
                 return .NotNow
             }
-            said("refreshed the Codex login ${row.id} of ${row.owner_id}: version $v")
+            std.Log.log(.Info, "server.refresher", "refreshed the Codex login ${row.id} of ${row.owner_id}: version $v", [.Str(telemetry.LOGIN_ID, row.id)])
             .Kept
         },
         // Removed, or connected again, meanwhile: what was refreshed is no one's now, and its
@@ -232,7 +231,10 @@ priv fn keep_refreshed(k: LoginKey, r: Refresher, row: store.LoginRow, auth: str
 }
 
 /// Refreshes login `row`, which `r.holder` holds.
-pub fn refresh_one(k: LoginKey, r: Refresher, row: store.LoginRow) needs { sql.Db, ossl.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+pub fn refresh_one(k: LoginKey, r: Refresher, row: store.LoginRow) needs { std.Log, sql.Db, ossl.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { sql.Error } {
+    let sp = std.Log.span_at(.Info, "server.refresher", .None, "refresh", [.Str(telemetry.LOGIN_ID, row.id)])
+    defer sp.end()
+    errdefer sp.mark_error()
     let opened = try open_login(k, row)
     let stored = match move opened {
         .Ok(p) => {
@@ -256,7 +258,7 @@ pub fn refresh_one(k: LoginKey, r: Refresher, row: store.LoginRow) needs { sql.D
     }
     // What a refresh before left: kept first, since its refresh token is the live one.
     if newer_in(home, stored) is .Some((auth, t)) {
-        said("the login ${row.id} was refreshed by a server that stopped before it kept it; keeping that refresh")
+        std.Log.log(.Info, "server.refresher", "the login ${row.id} was refreshed by a server that stopped before it kept it; keeping that refresh", [.Str(telemetry.LOGIN_ID, row.id)])
         match keep_refreshed(k, r, row, auth, t)? {
             .Kept | .Gone => clear(home),
             .NotNow => store.release_refresh(row.id, r.holder)?,
@@ -289,27 +291,27 @@ pub fn refresh_one(k: LoginKey, r: Refresher, row: store.LoginRow) needs { sql.D
     let refusal = false
     for w in REFUSALS { if words.contains(w) { refusal = true } }
     let again = retry_after_s(row.refresh_failures.to_u64(), row.version.to_u64())
-    if refusal { said("the provider refused to refresh the Codex login ${row.id}: $words") }
+    if refusal { std.Log.log(.Warn, "server.refresher", "the provider refused to refresh the Codex login ${row.id}: $words", [.Str(telemetry.LOGIN_ID, row.id)]) }
     store.refresh_failed(row.id, r.holder, words, refusal, again)?
 }
 
 /// Removes each refresh directory whose login is no longer kept.
-priv fn sweep_gone(r: Refresher) needs { sql.Db, std.sys.Fs, std.sys.Stdio } fails { sql.Error } {
+priv fn sweep_gone(r: Refresher) needs { std.Log, sql.Db, std.sys.Fs } fails { sql.Error } {
     for n in std.sys.Fs.list(r.dir) ?? [] {
         let name = n.name.clone()
         if store.login_exists(name)? { continue }
-        said("removing the refresh directory of login $name, which is no longer kept")
+        std.Log.log(.Warn, "server.refresher", "removing the refresh directory of login $name, which is no longer kept")
         clear(std.path.join(r.dir, name))
     }
 }
 
 /// The refresher's thread: one due login at a time, until the server stops.
-pub fn run_refresher(pool: sql.pg.Pool, handle: http.ServerHandle, k: LoginKey, r: Refresher) needs { Hub, ossl.Sys, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub fn run_refresher(pool: sql.pg.Pool, handle: http.ServerHandle, k: LoginKey, r: Refresher) needs { std.Log, Hub, ossl.Sys, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let made = try std.sys.Fs.create_dir_mode(r.dir, 0o700)
-    if made is .Err(e) && e.kind != .Exists { said("the refresher cannot make ${r.dir}: ${std.text.show(e.kind)}") }
+    if made is .Err(e) && e.kind != .Exists { std.Log.log(.Error, "server.refresher", "the refresher cannot make ${r.dir}: ${std.text.show(e.kind)}", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.refresher.run_refresher")]) }
     // A directory whose login is gone holds a login of no one's in the clear: it goes at start.
     let swept = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sweep_gone(r) }
-    if swept is .Err(e) { said("the refresher could not look for directories of logins that are gone: ${std.text.show(e)}") }
+    if swept is .Err(e) { std.Log.log(.Error, "server.refresher", "the refresher could not look for directories of logins that are gone: ${std.text.show(e)}", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.refresher.run_refresher")]) }
     let flag = std.sync.WaitFlag.new()
     while !(handle.is_done() || handle.is_stopping()) {
         let worked = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
@@ -328,7 +330,7 @@ pub fn run_refresher(pool: sql.pg.Pool, handle: http.ServerHandle, k: LoginKey, 
         match worked {
             .Ok(true) => continue,
             .Ok(false) => {},
-            .Err(e) => said("the refresher could not reach the database: ${std.text.show(e)}"),
+            .Err(e) => std.Log.log(.Error, "server.refresher", "the refresher could not reach the database: ${std.text.show(e)}", [.Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "server.refresher.run_refresher")]),
         }
         // In short waits, so a server that stops is not held up by this thread.
         let until = std.sys.Clock.now() + r.tick_ms * 1_000_000

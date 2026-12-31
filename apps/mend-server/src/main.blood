@@ -60,12 +60,13 @@ pub enum Command {
     Version
 }
 
-@derive(Eq, Show)
+@derive(Show)
 pub struct Options {
     pub command: Command = .Serve
     pub listen_addr: u32 = http.LOOPBACK
     pub listen_port: u16 = 8470
-    pub database_url: str = ""
+    /// Held so that `Show` and every record print `<redacted>` for it: it holds the password.
+    pub database_url: std.Redacted<str> = std.Redacted.new("")
     pub database_url_file: str = ""
     /// For `create-person` and `create-node`: the file the key or token is read from.
     pub secret_file: str = ""
@@ -173,8 +174,8 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             o.listen_addr = addr
             o.listen_port = port
         } else if flag == "--database-url" && o.database_url_file.is_empty() {
-            o.database_url = value.to_owned()
-        } else if flag == "--database-url-file" && o.database_url.is_empty() {
+            o.database_url = std.Redacted.new(value.to_owned())
+        } else if flag == "--database-url-file" && o.database_url.expose().is_empty() {
             o.database_url_file = value.to_owned()
         } else if flag == "--store" && o.command is .Serve {
             o.store = value.to_owned()
@@ -246,19 +247,54 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("mend-server: cannot read the database URL from ${o.database_url_file}")
                 return 1
             }
-            o.database_url = url
+            o.database_url = std.Redacted.new(url)
         }
-        if o.database_url.is_empty() { o.database_url = std.sys.Env.var(DATABASE_ENV) ?? "" }
+        if o.database_url.expose().is_empty() { o.database_url = std.Redacted.new(std.sys.Env.var(DATABASE_ENV) ?? "") }
+        let t = telemetry.Setup.from_env("mend-server", VERSION)
+        // Only the server exports: the other commands are run by a person, who reads them.
+        let c: telemetry.export.Config = if o.command is .Serve {
+            match try telemetry.export.Config.from_env("mend-server", VERSION) {
+                .Ok(c) => c,
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("mend-server: ${e.why}")
+                    return 2
+                },
+            }
+        } else {
+            telemetry.export.Config { service: "mend-server", version: VERSION }
+        }
+        c.codes = words()
+        c.codes.append_move(route_codes())
+        let q = telemetry.export.Queue.of(c)
+        let code = provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()), telemetry.export.Export(q, c.min_level) } {
+            // The worker sends what the queue holds; it never logs, so nothing it does comes back.
+            scope {
+                let worker = fork { telemetry.export.run(q, c) }
+                defer {
+                    q.shutdown()
+                    let _ = std.tasks.Task.join(move worker)
+                }
+                command(o)
+            }
+        }
+        q.close()
+        code
+    }
+}
+
+/// Runs the command `o` names.
+priv fn command(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
+    {
         match o.command {
             .Version => {
                 std.sys.Stdio.write_out("mend-server $VERSION\n") ?? ()
                 0
             },
-            .CreatePerson { name } => create_person_command(o.database_url, name, o.secret_file),
-            .CreateNode { name } => create_node_command(o.database_url, name, o.secret_file),
-            .ForgetNode { node, yes } => forget_node_command(o.database_url, node, yes),
-            .Store => store_command(o.database_url),
-            .SetPassword { person, login } => set_password_command(o.database_url, person, o.secret_file, login),
+            .CreatePerson { name } => create_person_command(o.database_url.expose().to_owned(), name, o.secret_file),
+            .CreateNode { name } => create_node_command(o.database_url.expose().to_owned(), name, o.secret_file),
+            .ForgetNode { node, yes } => forget_node_command(o.database_url.expose().to_owned(), node, yes),
+            .Store => store_command(o.database_url.expose().to_owned()),
+            .SetPassword { person, login } => set_password_command(o.database_url.expose().to_owned(), person, o.secret_file, login),
             .Serve => serve(o),
         }
     }

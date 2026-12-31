@@ -135,7 +135,6 @@ priv struct Engine {
 /// How often the server writes down that it heard the nodes connected.
 pub const SEEN_MS: u64 = 10_000
 
-priv fn log(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: $line") }
 
 priv fn net_recv(raw: i32, mut into: std.bytes.Bytes, max: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
     let fd = std.os.from_raw(raw)
@@ -166,19 +165,19 @@ priv fn link_of(e: Engine, node: str) -> Option<u64> {
 }
 
 /// Closes channel `i`. Its node reconnects, and every turn it has is told again on the next one.
-priv fn drop_link(mut e: Engine, i: u64, why: str) needs { std.sys.Net, std.sys.Stdio, std.sys.Clock } {
+priv fn drop_link(mut e: Engine, i: u64, why: str) needs { std.Log, std.sys.Net } {
     if i >= e.links.len() { return }
     let gone = e.links.remove(i) ?? return
     std.sys.Net.close_quiet(std.os.from_raw(gone.raw))
     let who = if gone.name.is_empty() { "a node" } else { "node ${gone.name}" }
-    log("$who disconnected: $why")
+    std.Log.log(.Warn, "server.engine", "$who disconnected: $why", [.Str(telemetry.NODE_ID, gone.node)])
     if gone.hello && !gone.replaced {
         e.seen.insert(gone.node.clone(), gone.heard_ms)
         untell(mut e, gone.node)
     }
 }
 
-priv fn drop_all(mut e: Engine, why: str) needs { std.sys.Net, std.sys.Stdio, std.sys.Clock } {
+priv fn drop_all(mut e: Engine, why: str) needs { std.Log, std.sys.Net } {
     while e.links.len() > 0 { drop_link(mut e, e.links.len() - 1, why) }
 }
 
@@ -199,11 +198,11 @@ priv fn untell(mut e: Engine, node: str) {
 }
 
 /// Queues `m` for channel `i`.
-priv fn tell(mut e: Engine, i: u64, m: nodeproto.ToNode) needs { std.sys.Stdio, std.sys.Clock } {
+priv fn tell(mut e: Engine, i: u64, m: nodeproto.ToNode) needs { std.Log, std.sys.Clock } {
     if i >= e.links.len() { return }
     let body = nodeproto.encode_to_node(m)
     e.links[i].said_ms = now_ms()
-    wire.put(mut e.links[i].out, body.view_of(), nodeproto.MAX_FRAME) catch { wire.TooLarge { len, .. } => log("a message of $len bytes for a node is over the frame limit; not sent") }
+    wire.put(mut e.links[i].out, body.view_of(), nodeproto.MAX_FRAME) catch { wire.TooLarge { len, .. } => std.Log.log(.Error, "server.engine", "a message of $len bytes for a node is over the frame limit; not sent", [.Str(telemetry.ERROR_KIND, "wire.too_large"), .Str(telemetry.ERROR_PLACE, "server.engine.tell")]) }
 }
 
 /// Writes what channel `i`'s socket takes now. Returns why the channel must close, or "".
@@ -282,7 +281,7 @@ priv fn recover(mut e: Engine) -> u64 needs { sql.Db, Hub } fails { sql.Error } 
 
 /// A node said hello on channel `i`: welcome it, tell it what the server has of each of its logs,
 /// that a session it had runs elsewhere now, and give or ask about every turn of it again.
-priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, program: str, platform: str, slots: u64) needs { sql.Db, Hub, std.sys.Stdio, std.sys.Clock } fails { sql.Error } {
+priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, program: str, platform: str, slots: u64) needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
     let node = e.links[i].node.clone()
     // The name this server knows it by, not the one it gave.
     let name = match e.machines.get_view(node) { .Some(m) => m.name.clone(), .None => said.clone() }
@@ -303,7 +302,7 @@ priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, p
     e.links[i].name = name.clone()
     e.links[i].said = said.clone()
     e.seen.insert(node.clone(), now_ms())
-    log("node $name ($node) connected")
+    std.Log.log(.Info, "server.engine", "node $name ($node) connected", [.Str(telemetry.NODE_ID, node)])
     tell(mut e, i, .Welcome { version: nodeproto.VERSION, server: VERSION, name: name.clone() })
     let ids: Vec<str> = []
     for m in marks { ids.push(m.session.clone()) }
@@ -315,7 +314,7 @@ priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, p
     for p in move store.placements(ids)? {
         if p.node_id != node && p.holder.starts_with("$node/") {
             if store.move_back(p.id, node)? {
-                log("session ${p.id} went back to node $name, which still holds its work")
+                std.Log.log(.Info, "server.engine", "session ${p.id} went back to node $name, which still holds its work", [.Str(telemetry.SESSION_ID, p.id)])
                 Hub.changed(p.id)
                 drop_turns_of(mut e, p.id)
             }
@@ -334,7 +333,7 @@ priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, p
         // A session the server does not have is acknowledged as it is, so the node stops sending it.
         let upto: u64 = if stored < 0 { m.last } else { stored.to_u64() }
         if stored >= 0 && upto > m.last {
-            log("node $name has fewer entries for session ${m.session} than the server (${m.last} of $upto); its log was lost")
+            std.Log.log(.Error, "server.engine", "node $name has fewer entries for session ${m.session} than the server (${m.last} of $upto); its log was lost", [.Str(telemetry.SESSION_ID, m.session), .Str(telemetry.ERROR_KIND, "data.lost"), .Str(telemetry.ERROR_PLACE, "server.engine.on_hello")])
         }
         tell(mut e, i, .Ack { session: m.session.clone(), upto })
     }
@@ -350,7 +349,7 @@ priv fn no_login_words(agent: str) -> str {
 /// channel was not given that version. Returns whether the session has a login it can run on, and
 /// the words it waits with when not. A session runs only on its owner's own login, and only the
 /// node it runs on is given it.
-priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: str) -> (bool, str) needs { sql.Db, ossl.Sys, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: str) -> (bool, str) needs { std.Log, sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
     // Replay agents reach no provider: an empty login, and nothing of anyone's.
     if e.replay {
         if e.links[i].logins.lookup(session_id) != .Some("replay") {
@@ -405,7 +404,7 @@ priv fn machine_drained(e: Engine, node: str) -> bool {
 /// Takes back from the node on channel `i` the login it was lent for session `session_id`, at a
 /// version of its own above any its workspace holds: a copy is blanked, a brokered secret leaves
 /// the workspace's proxy. Nothing when it holds none.
-priv fn withdraw_login(mut e: Engine, i: u64, session_id: str, agent: str, why: str) needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+priv fn withdraw_login(mut e: Engine, i: u64, session_id: str, agent: str, why: str) needs { std.Log, sql.Db, std.sys.Clock } fails { sql.Error } {
     let held = e.links[i].logins.lookup(session_id) ?? "none"
     if held == "none" || held == "replay" { return }
     tell(mut e, i, .Login { session: session_id.clone(), agent: agent.clone(), version: store.next_login_version()?, files: [], env: [], args: [], brokered: [], refused: why.clone() })
@@ -420,7 +419,7 @@ priv fn drop_turns_of(mut e: Engine, id: str) {
 }
 
 /// Stores entries of a node's log and acknowledges them.
-priv fn on_entries(mut e: Engine, i: u64, session_id: str, entries: Vec<nodeproto.Entry>) needs { sql.Db, Hub, std.sys.Stdio, std.sys.Clock } fails { sql.Error, Broke } {
+priv fn on_entries(mut e: Engine, i: u64, session_id: str, entries: Vec<nodeproto.Entry>) needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error, Broke } {
     let last: u64 = 0
     for x in entries { last = x.pos }
     let node = e.links[i].node.clone()
@@ -443,6 +442,7 @@ priv fn on_entries(mut e: Engine, i: u64, session_id: str, entries: Vec<nodeprot
         }
     }
     for id in a.settled { let _ = e.active.remove(id) }
+    for id in a.settled { std.Log.log(.Info, "server.engine", "turn $id settled", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.TURN_ID, id), .Str(telemetry.NODE_ID, node)]) }
     Hub.changed(session_id)
 }
 
@@ -465,7 +465,7 @@ priv fn on_know(mut e: Engine, i: u64, turn: str, known: bool) needs { sql.Db, H
     e.active.insert(turn.clone(), mine)
 }
 
-priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { sql.Db, Hub, std.sys.Stdio, std.sys.Net, std.sys.Clock } fails { sql.Error, Broke } {
+priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error, Broke } {
     if m.problem() is .Some(why) { fail Broke { why: "a message with a bad $why" } }
     match m {
         .Hello { node, sessions, program, platform, slots, .. } => {
@@ -489,7 +489,7 @@ priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { sql.Db,
 }
 
 /// Handles every whole frame channel `i` holds. Returns why the channel must close, or "".
-priv fn take_frames(mut e: Engine, i: u64) -> str needs { sql.Db, Hub, std.sys.Stdio, std.sys.Net, std.sys.Clock } fails { sql.Error } {
+priv fn take_frames(mut e: Engine, i: u64) -> str needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
     loop {
         if e.links[i].replaced { return "" }
         let next = try e.links[i].dec.next()
@@ -574,7 +574,7 @@ priv struct Loads {
 
 /// Where session `session_id`, on node `current`, runs now: the node to give its turns to, or ""
 /// while it waits. A move settles every turn its old node may have, and says so on the record.
-priv fn placed(mut e: Engine, session_id: str, current: str, mut loads: Loads) -> str needs { sql.Db, Hub, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+priv fn placed(mut e: Engine, session_id: str, current: str, mut loads: Loads) -> str needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
     // Connected, and the install's machine with nothing that stops it: it stays, with no query.
     // Any other is weighed whole: drained, or one person's, or another organization's.
     if link_of(e, current) is .Some(_) {
@@ -597,7 +597,7 @@ priv fn placed(mut e: Engine, session_id: str, current: str, mut loads: Loads) -
             let to = ids[j].clone()
             let reason = store.moved_reason(store.last_saved_secs(session_id)?)
             let .Some(settled) = store.move_session(session_id, current, to, reason)? else { return "" }
-            if !current.is_empty() { log("session $session_id moved from node $current to node $to: ${settled.len()} turns settled") }
+            if !current.is_empty() { std.Log.log(.Info, "server.engine", "session $session_id moved from node $current to node $to: ${settled.len()} turns settled", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.NODE_ID, current)]) }
             for t in settled { let _ = e.active.remove(t) }
             let _ = e.waiting_said.remove(session_id)
             loads.of.insert(to.clone(), (loads.of.lookup(to) ?? 0) + 1)
@@ -608,6 +608,7 @@ priv fn placed(mut e: Engine, session_id: str, current: str, mut loads: Loads) -
             if e.waiting_said.insert(session_id.clone()) {
                 let why = "the machine running this session is not answering; it is waited for ${(left_ms + 999) / 1_000} s more, then the session moves to another machine"
                 if store.mark_waiting_why(session_id, why)? { Hub.changed(session_id) }
+                std.Log.log(.Info, "server.engine", "session ${session_id} waits: ${why}", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.REASON, "node_silent")])
             }
             ""
         },
@@ -617,6 +618,7 @@ priv fn placed(mut e: Engine, session_id: str, current: str, mut loads: Loads) -
             if e.waiting_said.insert(session_id.clone()) {
                 let why = "the machine this session ran on is drained: its work there is being saved, and the prompt goes on on another machine once it is"
                 if store.mark_waiting_why(session_id, why)? { Hub.changed(session_id) }
+                std.Log.log(.Info, "server.engine", "session ${session_id} waits: ${why}", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.REASON, "node_drained")])
             }
             ""
         },
@@ -625,6 +627,7 @@ priv fn placed(mut e: Engine, session_id: str, current: str, mut loads: Loads) -
                 let keeps = !stale.is_empty() && stale.any({ x => x != current })
                 let why = if keeps { "no machine can take this session now: the ones connected keep a workspace of it that lost its work to another; export it (mend export), and the session waits for another machine" } else { "the prompt waits: ${fits_said(session_fits(session_id)?, "")}" }
                 if store.mark_waiting_why(session_id, why)? { Hub.changed(session_id) }
+                std.Log.log(.Info, "server.engine", "session ${session_id} waits: ${why}", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.REASON, "no_machine")])
             }
             ""
         },
@@ -634,7 +637,7 @@ priv fn placed(mut e: Engine, session_id: str, current: str, mut loads: Loads) -
 /// Gives the nodes what they need: turns not given on their current channels, questions about
 /// turns they may have lost, stops, exports, and the next prompt of each idle session. A session
 /// whose node is away waits for it, for the lease's time, and then moves.
-priv fn tend(mut e: Engine) needs { sql.Db, Hub, ossl.Sys, std.sys.Stdio, std.sys.Clock } fails { sql.Error } {
+priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Clock } fails { sql.Error } {
     if !e.active.is_empty() {
         let ids: Vec<str> = []
         for id in e.active.keys_view() { ids.push(id.clone()) }
@@ -791,6 +794,7 @@ priv fn tend(mut e: Engine) needs { sql.Db, Hub, ossl.Sys, std.sys.Stdio, std.sy
                         .Opened { inc, ask, .. } => {
                             mine.inc = inc
                             mine.ask = ask
+                            std.Log.log(.Info, "server.engine", "turn $id sent again to node ${mine.node}", [.Str(telemetry.SESSION_ID, mine.session_id), .Str(telemetry.TURN_ID, id), .Str(telemetry.NODE_ID, mine.node)])
                             tell(mut e, i, .Run { session: mine.session_id.clone(), turn: id.clone(), prompt: mine.prompt.clone(), repo: mine.repo.clone(), thread: mine.thread.clone(), inc, ask, agent: mine.agent.clone(), approvals: mine.approvals })
                         },
                         _ => {
@@ -823,6 +827,7 @@ priv fn tend(mut e: Engine) needs { sql.Db, Hub, ossl.Sys, std.sys.Stdio, std.sy
         if !usable {
             if e.waiting_said.insert(row.session_id.clone()) {
                 if store.mark_waiting_why(row.session_id, words)? { Hub.changed(row.session_id) }
+                std.Log.log(.Info, "server.engine", "session ${row.session_id} waits: ${words}", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.REASON, "no_login")])
             }
             continue
         }
@@ -833,6 +838,7 @@ priv fn tend(mut e: Engine) needs { sql.Db, Hub, ossl.Sys, std.sys.Stdio, std.sy
             .Waits { why } => {
                 if e.waiting_said.insert(row.session_id.clone()) {
                     if store.mark_waiting_why(row.session_id, "the prompt waits: $why")? { Hub.changed(row.session_id) }
+                    std.Log.log(.Info, "server.engine", "session ${row.session_id} waits: the prompt waits: $why", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.REASON, "removal_holds")])
                 }
                 continue
             },
@@ -844,6 +850,7 @@ priv fn tend(mut e: Engine) needs { sql.Db, Hub, ossl.Sys, std.sys.Stdio, std.sy
         let _ = e.waiting_said.remove(row.session_id)
         // The thread as the database has it now: a move just before may not be in the row.
         let thread = store.thread_of(row.session_id)?
+        std.Log.log(.Info, "server.engine", "turn ${row.id} sent to node $node", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.TURN_ID, row.id), .Str(telemetry.NODE_ID, node)])
         tell(mut e, i, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone(), thread: thread.clone(), inc, ask, agent: row.agent.clone(), approvals: row.approvals })
         e.active.insert(row.id.clone(), Active {
             session_id: row.session_id.clone(), epoch: c.epoch, phase: .Sending, stop: false,
@@ -894,7 +901,7 @@ priv fn shown_nodes(e: Engine) -> str {
 
 /// Runs the engine until the server stops. Between ticks it checks the lease; a server that has
 /// lost it stops at once, so two engines never run.
-pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.ServerHandle, login_key: Option<LoginKey> = .None, request_wait_s: i64 = store.REQUEST_WAIT_S, replay: bool = false, leave_secs: i64 = store.OWNER_LEAVE_SECS) -> u8 needs { Hub, ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.ServerHandle, login_key: Option<LoginKey> = .None, request_wait_s: i64 = store.REQUEST_WAIT_S, replay: bool = false, leave_secs: i64 = store.OWNER_LEAVE_SECS) -> u8 needs { std.Log, Hub, ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Set.new(), login_key: login_key.clone(), request_wait_s, replay, leave_secs }
     let recovered = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
         try {
@@ -902,9 +909,9 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
         }
     }
     match recovered {
-        .Ok(n) => if n > 0 { log("recovered $n open turns") },
+        .Ok(n) => if n > 0 { std.Log.log(.Info, "server.engine", "recovered $n open turns") },
         .Err(err) => {
-            log("could not recover open turns: database error ${std.text.show(err)}")
+            std.Log.log(.Error, "server.engine", "could not recover open turns: database error ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.engine.run_engine")])
             return 1
         },
     }
@@ -938,7 +945,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
         if now >= next_check {
             let checked = try control.check()
             if checked is .Err(why) {
-                log("lost the engine lease (${std.text.show(why)}); stopping")
+                std.Log.log(.Error, "server.engine", "lost the engine lease (${std.text.show(why)}); stopping", [.Str(telemetry.ERROR_KIND, "lease.lost"), .Str(telemetry.ERROR_PLACE, "server.engine.run_engine")])
                 drop_all(mut e, "the server lost its lease")
                 handle.shutdown()
                 return 1
@@ -950,13 +957,13 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
             let reloaded = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 try {
                     for (node, hash) in Hub.take_tokens_shown() {
-                        if store.confirm_token(node, hash)? { log("node $node showed its new token: the one it replaced opens nothing now") }
+                        if store.confirm_token(node, hash)? { std.Log.log(.Info, "server.engine", "node $node showed its new token: the one it replaced opens nothing now", [.Str(telemetry.NODE_ID, node)]) }
                     }
-                    for gone in store.finish_removals(leave)? { log("node ${gone.node_id} was removed (${gone.why()}): its token opens nothing now") }
+                    for gone in store.finish_removals(leave)? { std.Log.log(.Info, "server.engine", "node ${gone.node_id} was removed (${gone.why()}): its token opens nothing now", [.Str(telemetry.NODE_ID, gone.node_id)]) }
                     // A machine whose owner is no longer a member of its organization takes no new
                     // work and saves what it runs; an hour later its token opens nothing.
-                    for left in store.note_owners_left()? { log("node $left: its owner is no longer a member of its organization; it is drained, and cut off in an hour") }
-                    for cut in store.cut_off_left(leave)? { log("node $cut: its owner left its organization over the leave time ago; its token opens nothing now") }
+                    for left in store.note_owners_left()? { std.Log.log(.Warn, "server.engine", "node $left: its owner is no longer a member of its organization; it is drained, and cut off in an hour", [.Str(telemetry.NODE_ID, left)]) }
+                    for cut in store.cut_off_left(leave)? { std.Log.log(.Info, "server.engine", "node $cut: its owner left its organization over the leave time ago; its token opens nothing now", [.Str(telemetry.NODE_ID, cut)]) }
                     store.engine_machines()?
                 }
             }
@@ -1011,7 +1018,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
                 .Err(err) => {
                     // A failed write is not applied: the node sends the entries again after it
                     // reconnects, from what the server acknowledged.
-                    log("node message failed: ${std.text.show(err)}")
+                    std.Log.log(.Error, "server.engine", "node message failed: ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "server.engine.run_engine")])
                     lost_track = true
                     "its message could not be applied"
                 },
@@ -1039,7 +1046,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
             if e.links[r].replaced {
                 let old = e.links.remove(r) ?? break
                 std.sys.Net.close_quiet(std.os.from_raw(old.raw))
-                log("node ${old.name} opened a new channel; the old one is closed")
+                std.Log.log(.Info, "server.engine", "node ${old.name} opened a new channel; the old one is closed")
                 continue
             }
             r += 1
@@ -1054,7 +1061,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
             }
         }
         if ran is .Err(err) {
-            log("engine tick failed: database error ${std.text.show(err)}")
+            std.Log.log(.Error, "server.engine", "engine tick failed: database error ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.engine.run_engine")])
             lost_track = true
             sleep_ms(500)
         }

@@ -29,9 +29,9 @@ pub struct LandCfg {
     pub mark_wait: i64 = MARK_WAIT_SECS
 }
 
-priv fn die_here(cfg: LandCfg, point: str) needs { std.sys.Stdio, std.sys.Process } {
+priv fn die_here(cfg: LandCfg, point: str) needs { std.Log, std.sys.Process } {
     if cfg.die_at == point {
-        std.sys.Stdio.eprintln("mend-server: the test asks the server to die at '$point'")
+        std.Log.log(.Warn, "server.landing", "the test asks the server to die at '$point'")
         std.sys.Process.exit(9)
     }
 }
@@ -125,7 +125,10 @@ pub fn may_still_land(person: str, session: str) -> bool needs { sql.Db } fails 
 }
 
 /// Moves landing `l` on as far as it can now.
-pub fn step_landing(k: Keeping, r: Repos, cfg: LandCfg, l: store.LandingRow) needs { sql.Db, Hub, gitrepo.Logins, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+pub fn step_landing(k: Keeping, r: Repos, cfg: LandCfg, l: store.LandingRow) needs { std.Log, sql.Db, Hub, gitrepo.Logins, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let sp = std.Log.span_at(.Info, "server.landing", .None, "landing", [.Str(telemetry.LANDING_ID, l.id), .Str(telemetry.SESSION_ID, l.session_id)])
+    defer sp.end()
+    errdefer sp.mark_error()
     let .Some(c) = store.change_by_id(l.session_id)? else { return }
     // A job asks too: whoever asked for the landing must still be allowed it at every step, so a
     // person removed, or no longer the session's owner, lands nothing.
@@ -204,7 +207,7 @@ pub fn plan_landing(t: str, h: str, l: str, tree_h: str, tree_l: str, h_in_l: bo
     Plan.Commit([l.clone(), h.clone()])
 }
 
-priv fn commit_landing(r: Repos, cfg: LandCfg, c: store.ChangeOf, l: store.LandingRow) needs { sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+priv fn commit_landing(r: Repos, cfg: LandCfg, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return }
     if cp.foreign_count > 0 {
         let paths = std.text.join(lines_of(cp.foreign_paths), ", ")
@@ -276,7 +279,7 @@ priv fn fail_commit(l: store.LandingRow, why: str) -> bool needs { sql.Db } fail
     store.landing_step(l.id, "committing", "failed", why, l.mark_n, l.checkpoint_n, "", false)?
 }
 
-priv fn push_landing(r: Repos, cfg: LandCfg, c: store.ChangeOf, l: store.LandingRow) needs { sql.Db, Hub, gitrepo.Logins, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+priv fn push_landing(r: Repos, cfg: LandCfg, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, gitrepo.Logins, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return }
     let dir = repo_of_checkpoint(r, c.project_id, cp)
     let refname = "refs/mend/landed/${l.session_id}/${l.seq}"
@@ -288,16 +291,16 @@ priv fn push_landing(r: Repos, cfg: LandCfg, c: store.ChangeOf, l: store.Landing
     }
     die_here(cfg, "pushed")
     let _ = store.landing_step(l.id, "pushing", to, why, l.mark_n, l.checkpoint_n, l.commit_id, l.mend_commit)?
-    std.sys.Stdio.eprintln("mend-server: landing ${l.id} of session ${l.session_id}: $to ${l.branch} ${l.commit_id} $why")
+    std.Log.log(.Info, "server.landing", "landing ${l.id} of session ${l.session_id}: $to ${l.branch} ${l.commit_id} $why", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id)])
     Hub.changed(l.session_id)
 }
 
 /// One look: every landing under way, moved on.
-pub fn lander_once(k: Keeping, r: Repos, cfg: LandCfg) needs { sql.Db, Hub, gitrepo.Logins, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+pub fn lander_once(k: Keeping, r: Repos, cfg: LandCfg) needs { std.Log, sql.Db, Hub, gitrepo.Logins, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     for l in store.open_landings()? { step_landing(k, r, cfg, l)? }
 }
 
-pub fn run_lander(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping, r: Repos, cfg: LandCfg) needs { Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+pub fn run_lander(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping, r: Repos, cfg: LandCfg) needs { std.Log, Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Process } {
     loop {
         if handle.is_done() || handle.is_stopping() { return }
         // For tests, a git server of their own that takes any push (MEND_SERVER_TEST_OPEN_LOGINS).
@@ -306,7 +309,7 @@ pub fn run_lander(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping, r: R
         } else {
             provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool), gitrepo.Logins.None } { try lander_once(k, r, cfg) }
         }
-        if ran is .Err(e) { std.sys.Stdio.eprintln("mend-server: the lander failed: database error ${std.text.show(e)}") }
+        if ran is .Err(e) { std.Log.log(.Error, "server.landing", "the lander failed: database error ${std.text.show(e)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.landing.run_lander")]) }
         sleep_ms(LANDER_TICK_MS)
     }
 }

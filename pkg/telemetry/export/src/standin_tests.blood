@@ -168,7 +168,8 @@ test "logs, spans, metrics and errors reach a collector and Sentry over TLS, and
             if check.status != (std.sys.Exit.Code { code: 0 }) || !check.stdout.contains("store.refused") { fails.push("an envelope is not valid: ${check.stderr}") }
             if counts.sent_logs != planted().len() * 20 { fails.push("logs sent: ${counts.sent_logs} of ${planted().len() * 20}") }
             if counts.sent_spans != planted().len() { fails.push("spans sent: ${counts.sent_spans}") }
-            if counts.sent_errors != planted().len() { fails.push("errors sent: ${counts.sent_errors}") }
+            // One kind and place: the first is sent, then one more saying how many followed.
+            if counts.sent_errors != 2 || counts.repeated_errors != planted().len() - 1 { fails.push("errors sent: ${counts.sent_errors}, repeated ${counts.repeated_errors}") }
             if counts.dropped_logs + counts.failed_logs != 0 { fails.push("logs lost: ${std.text.show(counts)}") }
         } else {
             fails.push("a stand-in did not start")
@@ -414,5 +415,143 @@ test "promtool reads the exporter's counts as valid Prometheus text" {
         let _ = st_sh("rm -rf ${st_quote(root)}")
         if r.status != (std.sys.Exit.Code { code: 0 }) { std.sys.Stdio.eprintln("promtool: ${r.stdout}${r.stderr}") }
         assert r.status == (std.sys.Exit.Code { code: 0 })
+    }
+}
+
+/// How many requests `s` read on `path`.
+priv fn requests_on(s: Standin, path: str) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    let n: u64 = 0
+    for (p, _, _) in requests(s) { if p == path { n += 1 } }
+    n
+}
+
+@tag("telemetry")
+@timeout(ms: 120_000)
+test "a collector that answers 429 with Retry-After is not asked again before then" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let root = st_sh("mktemp -d /tmp/mend-telemetry.XXXXXX").stdout.trim()
+        let .Some(ca) = st_ca(root) else { assert false; return }
+        let otelc = open_standin(root, "collector", ca)
+        ca.free()
+        let fails: Vec<str> = []
+        if otelc is .Some(o) {
+            set_mode(o, "busy")
+            let c = Config { service: "mend-test", version: "0.1.0", otlp: .Some(Otlp { base: "https://localhost:${o.port}", headers: [], ca_file: "$root/ca.pem", timeout_ms: 2_000 }), flush_ms: 50, metrics_ms: 600_000, codes: ["turn.step"] }
+            let q = Queue.of(c)
+            let asked_early: u64 = 0
+            provide { std.Log.Null, Export(q, .Info) } {
+                with_worker<()>(q, c, { =>
+                    // Records all the time for 1.5 s: a batch due every 50 ms, and the collector
+                    // asked once, since it said to wait 2 s.
+                    let until = st_now_ms() + 1_500
+                    while st_now_ms() < until {
+                        std.Log.log(.Info, "turn.step", "a record", [.Uint(telemetry.COUNT, 1)])
+                        st_pause_ms(10)
+                    }
+                    asked_early = requests_on(o, "/v1/logs")
+                    // After it, the next batch is asked again.
+                    set_mode(o, "ok")
+                    let back = st_now_ms() + 10_000
+                    while st_now_ms() < back && requests_on(o, "/v1/logs") < 2 {
+                        std.Log.log(.Info, "turn.step", "a record", [.Uint(telemetry.COUNT, 2)])
+                        st_pause_ms(20)
+                    }
+                })
+            }
+            let k = q.counts()
+            q.close()
+            if asked_early != 1 { fails.push("the collector was asked $asked_early times while it said to wait") }
+            if requests_on(o, "/v1/logs") < 2 { fails.push("it was not asked again once the wait was over") }
+            if k.sent_logs == 0 { fails.push("nothing was taken after the wait: ${std.text.show(k)}") }
+            if q_failed(k) == 0 { fails.push("the 429 was not counted") }
+            stop_standin(o)
+        } else {
+            fails.push("the stand-in did not start")
+        }
+        let _ = st_sh("rm -rf ${st_quote(root)}")
+        for f in fails { std.sys.Stdio.eprintln("FAIL $f") }
+        assert fails.is_empty()
+    }
+}
+
+priv fn q_failed(c: Counts) -> u64 { c.failed_requests }
+
+@tag("telemetry")
+@timeout(ms: 120_000)
+test "an error repeated is sent once, then once more saying how many followed" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let root = st_sh("mktemp -d /tmp/mend-telemetry.XXXXXX").stdout.trim()
+        let .Some(ca) = st_ca(root) else { assert false; return }
+        let sentry = open_standin(root, "sentry", ca)
+        ca.free()
+        let fails: Vec<str> = []
+        if sentry is .Some(s) {
+            let c = Config { service: "mend-test", version: "0.1.0", sentry: .Some(Sentry { url: "https://localhost:${s.port}/api/42/envelope/", key: std.Redacted.new("sentrypublickey0001"), ca_file: "$root/ca.pem", timeout_ms: 2_000 }), flush_ms: 50, repeat_window_ms: 500, codes: ["planted", "store.refused", "guest.saver.write"] }
+            let q = Queue.of(c)
+            provide { std.Log.Null, Export(q, .Info) } {
+                with_worker<()>(q, c, { =>
+                    for _ in 0u64..100 { std.Log.log(.Error, "planted", "the same failure", [.Str(telemetry.ERROR_KIND, "store.refused"), .Str(telemetry.ERROR_PLACE, "guest.saver.write")]) }
+                    // Past the window, which ends the count.
+                    let until = st_now_ms() + 10_000
+                    while st_now_ms() < until && requests_on(s, "/api/42/envelope/") < 2 { st_pause_ms(20) }
+                })
+            }
+            let k = q.counts()
+            q.close()
+            let envs = requests(s)
+            if envs.len() != 2 { fails.push("${envs.len()} envelopes reached Sentry, not 2") }
+            if envs.len() == 2 {
+                let first = std.text.from_utf8_lossy(envs[0].2.view_of())
+                let last = std.text.from_utf8_lossy(envs[1].2.view_of())
+                if first.contains("\"count\"") { fails.push("the first envelope has a count: $first") }
+                if !last.contains("\"count\":99") { fails.push("the second does not say 99 followed: $last") }
+                if !last.contains("\"fingerprint\":[\"mend-test\",\"store.refused\",\"guest.saver.write\"]") { fails.push("the second is not grouped with the first: $last") }
+            }
+            if k.repeated_errors != 99 { fails.push("repeated: ${k.repeated_errors}") }
+            stop_standin(s)
+        } else {
+            fails.push("the stand-in did not start")
+        }
+        let _ = st_sh("rm -rf ${st_quote(root)}")
+        for f in fails { std.sys.Stdio.eprintln("FAIL $f") }
+        assert fails.is_empty()
+    }
+}
+
+@tag("telemetry")
+@timeout(ms: 120_000)
+test "a batch on a kept connection the collector closes as it is used is sent on a new one" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let root = st_sh("mktemp -d /tmp/mend-telemetry.XXXXXX").stdout.trim()
+        let .Some(ca) = st_ca(root) else { assert false; return }
+        let otelc = open_standin(root, "collector", ca)
+        ca.free()
+        let fails: Vec<str> = []
+        if otelc is .Some(o) {
+            set_mode(o, "drop")
+            let c = Config { service: "mend-test", version: "0.1.0", otlp: .Some(Otlp { base: "https://localhost:${o.port}", headers: [], ca_file: "$root/ca.pem", timeout_ms: 2_000 }), flush_ms: 50, metrics_ms: 600_000, codes: ["turn.step"] }
+            let q = Queue.of(c)
+            provide { std.Log.Null, Export(q, .Info) } {
+                with_worker<()>(q, c, { =>
+                    // Ten batches, each after the last was taken, so each finds a kept connection.
+                    for i in 0u64..10 {
+                        std.Log.log(.Info, "turn.step", "a record", [.Uint(telemetry.COUNT, i)])
+                        let until = st_now_ms() + 10_000
+                        while st_now_ms() < until && requests_on(o, "/v1/logs") < i + 1 { st_pause_ms(10) }
+                    }
+                })
+            }
+            let k = q.counts()
+            q.close()
+            let dropped = std.num.parse_u64((std.sys.Fs.read_text("${o.dir}/dropped") ?? "0").trim()) ?? 0
+            if dropped == 0 { fails.push("no kept connection was closed: the test proved nothing") }
+            if k.sent_logs != 10 || k.failed_logs != 0 { fails.push("records lost: ${std.text.show(k)}") }
+            stop_standin(o)
+        } else {
+            fails.push("the stand-in did not start")
+        }
+        let _ = st_sh("rm -rf ${st_quote(root)}")
+        for f in fails { std.sys.Stdio.eprintln("FAIL $f") }
+        assert fails.is_empty()
     }
 }
