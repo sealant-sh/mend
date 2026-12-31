@@ -552,11 +552,11 @@ test "a server that stays away: the CLI gives up after its deadline with a clear
 
 /// Holds every write to `turns`, so a prompt the CLI sends waits until the lock goes.
 priv fn lock_turns(config: pg.Config) -> pg.Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
-    let c = pg.connect(config)?
+    let c = provide { tls.Disabled, crypto.Unaudited } { pg.connect(config)? }
     // Reads still pass, so the CLI can find its session first.
-    let locked = try c.simple_query("BEGIN; LOCK TABLE turns IN EXCLUSIVE MODE")
+    let locked = provide { tls.Disabled } { try c.simple_query("BEGIN; LOCK TABLE turns IN EXCLUSIVE MODE") }
     if locked is .Err(e) {
-        c.close()
+        provide { tls.Disabled } { c.close() }
         fail e
     }
     c
@@ -564,10 +564,10 @@ priv fn lock_turns(config: pg.Config) -> pg.Conn needs { std.sys.Net, std.sys.Dn
 
 /// Whether a prompt the CLI sent is waiting on the lock: `queue_prompt` inserts the turn.
 priv fn prompt_waiting(config: pg.Config) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    let opened = try pg.connect(config)
+    let opened = provide { tls.Disabled, crypto.Unaudited } { try pg.connect(config) }
     let .Ok(c) = opened else { return false }
-    let res = try c.simple_query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%INSERT INTO turns%'")
-    c.close()
+    let res = provide { tls.Disabled } { try c.simple_query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%INSERT INTO turns%'") }
+    provide { tls.Disabled } { c.close() }
     let n: u64 = 0
     if res is .Ok(results) {
         for r in results { n += r.rows.len() }
@@ -586,8 +586,8 @@ priv fn until_prompt_waits(mut c: Cli, config: pg.Config, ms: u64) -> bool needs
 }
 
 priv fn unlock(move c: pg.Conn) needs { std.sys.Net, std.sys.Poll } {
-    let _ = try c.simple_query("ROLLBACK")
-    c.close()
+    provide { tls.Disabled } { let _ = try c.simple_query("ROLLBACK") }
+    provide { tls.Disabled } { c.close() }
 }
 
 /// Sends a prompt to `short` while `turns` is locked, presses Ctrl-C once or twice, and returns
@@ -616,7 +616,7 @@ priv fn ctrl_c_while_sending(cli: str, env: Vec<str>, config: pg.Config, short: 
 }
 
 /// Ends the lock's transaction but keeps the connection.
-priv fn unlock_now(mut c: pg.Conn) needs { std.sys.Net, std.sys.Poll } { let _ = try c.simple_query("ROLLBACK") }
+priv fn unlock_now(mut c: pg.Conn) needs { std.sys.Net, std.sys.Poll } { provide { tls.Disabled } { let _ = try c.simple_query("ROLLBACK") } }
 
 @tag("db")
 @timeout(ms: 900_000)

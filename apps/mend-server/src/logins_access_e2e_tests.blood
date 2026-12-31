@@ -56,7 +56,7 @@ test "a member removed from the organization: her logins stop at once, the copy 
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
         let ran = try {
             let origin = "http://127.0.0.1:$port"
-            let found: Option<access.Actor> = provide { sql.pg.Pooled(pool) } { (try store.actor_for_key(key_hash(r.key))).ok() ?? .None }
+            let found: Option<access.Actor> = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try store.actor_for_key(key_hash(r.key))).ok() ?? .None }
             let ada = found.map({ move a => a.person }) ?? ""
             check(mut failures, set_password_of(pool, ada, "ada", PASSWORD_ADA), "Ada's password is set")
             let ada_cookie = sign_in_as(port, origin, "ada", PASSWORD_ADA)?
@@ -136,7 +136,7 @@ test "a member removed from the organization: her logins stop at once, the copy 
             check(mut failures, !provider_said(pdir).contains("rt-carol-1"), "Carol's never reached the provider: ${provider_said(pdir)}")
             check(mut failures, db_num(r, "SELECT count(*)::bigint FROM agent_logins WHERE owner_id = '$carol'::uuid AND refreshed_at IS NULL AND refresh_holder IS NULL") == 2, "nor was it claimed")
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         kill_bg(node)
         kill_bg(srv)
         kill_bg(provider_bg)

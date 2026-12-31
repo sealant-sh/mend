@@ -42,7 +42,7 @@ test "pairing: a code approved once makes one machine with the machine's own tok
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let ada = person("Ada", 1)?
                 let a = signed_in(ada)?
@@ -74,7 +74,7 @@ test "pairing: a code approved once makes one machine with the machine's own tok
                 assert node_for_token(key_of(32))? is .None
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -89,7 +89,7 @@ test "pairing: a person's guesses at full speed stop at the limit, and everyone'
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let eve = person("Eve", 1)?
                 let ada = person("Ada", 2)?
@@ -107,7 +107,7 @@ test "pairing: a person's guesses at full speed stop at the limit, and everyone'
                 assert guess_wait(ada)? > 0
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -115,7 +115,7 @@ test "pairing: a person's guesses at full speed stop at the limit, and everyone'
 
 /// One of two people approving the same code at once.
 priv fn approver(pool: sql.pg.Pool, g: access.Grant, k: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
-    let r = provide { sql.pg.Pooled(pool) } { try decide_machine_approval(g, code_of(0), true, "by$k") }
+    let r = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try decide_machine_approval(g, code_of(0), true, "by$k") }
     let said = match r {
         .Ok(.Some((state, _))) => state,
         .Ok(.None) => "missing",
@@ -123,7 +123,7 @@ priv fn approver(pool: sql.pg.Pool, g: access.Grant, k: u64) needs { std.sys.Net
     }
     // The test's own record of what each said: kept whatever the load, or said why not.
     for attempt in 0u64..20 {
-        let kept = provide { sql.pg.Pooled(pool) } { try sql"INSERT INTO approvals_said (said) VALUES ($said)".exec() }
+        let kept = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sql"INSERT INTO approvals_said (said) VALUES ($said)".exec() }
         match kept {
             .Ok(_) => return,
             .Err(e) => if attempt == 19 { std.sys.Stdio.eprintln("could not record an approval: ${std.text.show(e)}") },
@@ -141,7 +141,7 @@ test "pairing: two approvals of one code at once make one machine, the approver'
         }
         let (base, name, pool) = scratch_pool(url, 8)?
         let checked = try {
-            let (ga, gb) = provide { sql.pg.Pooled(pool) } {
+            let (ga, gb) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let _ = sql"CREATE TABLE approvals_said (said text)".exec()?
                 let ada = person("Ada", 1)?
@@ -149,7 +149,7 @@ test "pairing: two approvals of one code at once make one machine, the approver'
                 (grant(signed_in(ada)?, access.Action.PairMachine, "")?, grant(signed_in(bob)?, access.Action.PairMachine, "")?)
             }
             for round in 0u8..20 {
-                provide { sql.pg.Pooled(pool) } {
+                provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                     let _ = sql"DELETE FROM approvals_said".exec()?
                     // Last round's code, approved, is spent: freed for this round's machine.
                     let _ = sql"DELETE FROM approvals WHERE node_id IS NULL".exec()?
@@ -158,7 +158,7 @@ test "pairing: two approvals of one code at once make one machine, the approver'
                 }
                 let jobs: Vec<u64> = [0, 1]
                 std.tasks.par_for(jobs) { k => approver(pool, if k == 0 { ga.clone() } else { gb.clone() }, k) }
-                provide { sql.pg.Pooled(pool) } {
+                provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                     let approved = sql"SELECT count(*)::bigint FROM approvals_said WHERE said = 'approved'".scalar<i64>()?
                     let missing = sql"SELECT count(*)::bigint FROM approvals_said WHERE said = 'missing'".scalar<i64>()?
                     if approved != 1 || missing != 1 { std.sys.Stdio.eprintln("round $round: $approved approved, $missing missing") }
@@ -170,7 +170,7 @@ test "pairing: two approvals of one code at once make one machine, the approver'
                 }
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -192,7 +192,7 @@ test "machines: who sees which, and who manages which: the organization's, one's
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let ada = person("Ada", 1)?
                 let carol = person("Carol", 2)?
@@ -261,7 +261,7 @@ test "machines: who sees which, and who manages which: the organization's, one's
                 assert node_for_token(key_of(72))? is .None
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -276,7 +276,7 @@ test "machines: a token is replaced without losing the machine, and one whose ow
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let ada = person("Ada", 1)?
                 let carol = person("Carol", 2)?
@@ -330,7 +330,7 @@ test "machines: a token is replaced without losing the machine, and one whose ow
                 assert node_for_token(key_of(14))? is .None
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }

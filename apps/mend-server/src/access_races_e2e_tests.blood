@@ -26,7 +26,7 @@ priv fn open_access_rig(name: str, extra: Vec<str>, mut failures: Vec<str>) -> O
     let srv = match move started {
         .Ok(s) => s,
         .Err(e) => {
-            pool.close()
+            provide { tls.Disabled } { pool.close() }
             store.drop_scratch(base, db)?
             fail e
         },
@@ -37,7 +37,7 @@ priv fn open_access_rig(name: str, extra: Vec<str>, mut failures: Vec<str>) -> O
         .Ok(w) => .Some(AccessRig { base, db, pool, srv, w }),
         .Err(e) => {
             let _ = try stop_server(move srv)
-            pool.close()
+            provide { tls.Disabled } { pool.close() }
             store.drop_scratch(base, db)?
             fail e
         },
@@ -48,18 +48,18 @@ priv fn open_access_rig(name: str, extra: Vec<str>, mut failures: Vec<str>) -> O
 priv fn close_access_rig(move r: AccessRig) -> str needs { std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let AccessRig { base, db, pool, srv, w: _ } = move r
     let stopped = try stop_server(move srv)
-    pool.close()
+    provide { tls.Disabled } { pool.close() }
     let _ = try store.drop_scratch(base, db)
     match stopped { .Ok((_, log)) => log, .Err(_) => "" }
 }
 
 /// Runs `sql` on the rig's database, for what a test must set up behind the server's back.
 priv fn exec_sql(pool: sql.pg.Pool, q: sql.Query) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    provide { sql.pg.Pooled(pool) } { (try q.exec()).is_ok() }
+    provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try q.exec()).is_ok() }
 }
 
 priv fn scalar_text(pool: sql.pg.Pool, q: sql.Query) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    provide { sql.pg.Pooled(pool) } { (try q.scalar<str>()).ok() ?? "" }
+    provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try q.scalar<str>()).ok() ?? "" }
 }
 
 priv fn person(w: World, name: str) -> Who {
@@ -647,10 +647,10 @@ test "no password, cookie, key or link is in any table, event, audit row, error 
             let bad = call(w.port, "POST", "/invitations/accept", "", "{\"token\":\"${secrets[secrets.len() - 3]}\",\"name\":\"\",\"login\":\"BAD LOGIN\",\"password\":\"x\"}")?
             check(mut failures, !bad.body.contains(secrets[secrets.len() - 3]), "a refused acceptance does not echo the token")
             // Every table, read as text, holds none of them.
-            let tables: Vec<str> = provide { sql.pg.Pooled(rig.pool) } { (try sql"SELECT table_name::text AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'".query_as<NameRow>()).ok().map({ move rows => { let o: Vec<str> = []; for r in rows { o.push(r.name.clone()) }; o } }) ?? [] }
+            let tables: Vec<str> = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(rig.pool) } { (try sql"SELECT table_name::text AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'".query_as<NameRow>()).ok().map({ move rows => { let o: Vec<str> = []; for r in rows { o.push(r.name.clone()) }; o } }) ?? [] }
             check(mut failures, tables.len() > 30, "the tables are read: ${tables.len()}")
             for t in tables {
-                let dump = provide { sql.pg.Pooled(rig.pool) } { (try sql"SELECT coalesce(string_agg(x::text, E'\n'), '') FROM ${sql.frag("\"$t\"")} x".scalar<str>()).ok() ?? "" }
+                let dump = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(rig.pool) } { (try sql"SELECT coalesce(string_agg(x::text, E'\n'), '') FROM ${sql.frag("\"$t\"")} x".scalar<str>()).ok() ?? "" }
                 for s in secrets { if s.len() >= 10 && dump.contains(s) { failures.push("table $t holds a secret") } }
             }
         }

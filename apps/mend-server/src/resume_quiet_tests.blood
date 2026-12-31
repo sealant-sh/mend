@@ -81,14 +81,14 @@ test "a machine that falls silent with its connections open loses the session, a
 priv fn forget_code(r: Rig, sid: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let done: Option<()> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
-        let ran = provide { sql.pg.Pooled(pool) } {
+        let ran = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             try {
                 let _ = sql"DELETE FROM captures c USING worktrees w WHERE w.id = c.worktree_id AND w.session_id = $sid::uuid AND c.chain <> 'home'".exec()?
                 let _ = sql"DELETE FROM capture_spans s USING worktrees w WHERE w.id = s.worktree_id AND w.session_id = $sid::uuid AND s.chain <> 'home'".exec()?
                 let _ = sql"UPDATE worktrees SET heads = (SELECT jsonb_agg(h) FROM jsonb_array_elements(heads) h WHERE h->>'chain' = 'home') WHERE session_id = $sid::uuid".exec()?
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         ran?
     }
     if done.is_some() { "" } else { "the database refused" }

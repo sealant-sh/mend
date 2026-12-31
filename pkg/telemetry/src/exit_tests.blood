@@ -1,7 +1,7 @@
 namespace telemetry
 
 // The standard error of a real program built with Blood 0.0.26 that trapped, its secret held in a
-// `std.Redacted` and in a `Vec<str>` it indexed past its end.
+// `std.Redacted` and in a `Vec<str>` it indexed past its end. One built with 0.0.28 writes the same.
 priv const BOUNDS: str = """
 blood trap: bounds_check in traptest:traptest.pick at trap.blood:3: index 5 out of bounds for len 1
 backtrace:

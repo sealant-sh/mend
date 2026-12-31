@@ -85,14 +85,14 @@ priv fn raw_holds(r: Rig, sid: str, where: str, marker: str) -> (u64, bool, str)
     let got: Option<(u64, bool, str)> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
         let found = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let h = sql"SELECT project_id::text AS project_id, heads::text AS heads FROM worktrees WHERE session_id = $sid::uuid".query_one<HeadsRow>()?
                 let pid = h.project_id.clone()
                 let packs = sql"SELECT key, size FROM capture_packs WHERE project_id = $pid::uuid".query_as<PackRow>()?
                 (h, packs)
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         let (h, packs) = found?
         let objects = objstore.Objects { backend: if where == "s3" { .S3 { s3: s3_env() } } else { .Disk { dir: where.clone() } }, token_secret: [] }
         let needle = std.bytes.of_str(marker)
@@ -148,14 +148,14 @@ priv fn restore_registered(r: Rig, sid: str, where: str, out: str, master_file: 
         let base = store.pg_config(r.db_url)?
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(base))?
         let found = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let h = sql"SELECT project_id::text AS project_id, heads::text AS heads FROM worktrees WHERE session_id = $sid::uuid".query_one<HeadsRow>()?
                 let pid = h.project_id.clone()
                 let k = sql"SELECT public, sealed FROM project_keys WHERE project_id = $pid::uuid".query_one<KeyRow>()?
                 (h, k)
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         let (h, k) = found?
         let master = store.unhex((std.sys.Fs.read_text(master_file)?).trim())
         let private = capture.vault.open_private(master.view_of(), h.project_id, k.sealed.view_of()) catch { capture.vault.Refused { .. } => return "the project's key does not open under the master key" }

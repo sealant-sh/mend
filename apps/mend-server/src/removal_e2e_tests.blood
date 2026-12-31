@@ -146,8 +146,8 @@ priv fn pid_of(b: Bg) -> u64 { b.pid }
 priv fn removed_events(r: Rig, sid: str) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let got: Option<i64> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
-        let n = provide { sql.pg.Pooled(pool) } { try sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'workspace.removed'".scalar<i64>() }
-        pool.close()
+        let n = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'workspace.removed'".scalar<i64>() }
+        provide { tls.Disabled } { pool.close() }
         n?
     }
     got ?? -1
@@ -528,8 +528,8 @@ priv struct NodeState { id: str, revoked: bool, forgotten: bool }
 priv fn nodes_of(url: str) -> Vec<NodeState> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let got: Option<Vec<NodeState>> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(url)?))?
-        let rows = provide { sql.pg.Pooled(pool) } { try sql"SELECT id::text AS id, revoked_at IS NOT NULL AS revoked, forgotten_at IS NOT NULL AS forgotten FROM nodes".query_as<NodeState>() }
-        pool.close()
+        let rows = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sql"SELECT id::text AS id, revoked_at IS NOT NULL AS revoked, forgotten_at IS NOT NULL AS forgotten FROM nodes".query_as<NodeState>() }
+        provide { tls.Disabled } { pool.close() }
         rows?
     }
     got ?? []

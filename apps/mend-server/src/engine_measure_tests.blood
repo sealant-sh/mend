@@ -26,7 +26,7 @@ test "measured: the engine's tick with a hundred machines and a thousand session
         let config = store.create_scratch(base, db)?
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
               let inner = try {
                 let _ = store.migrate()?
                 let people: Vec<str> = []
@@ -112,7 +112,7 @@ test "measured: the engine's tick with a hundred machines and a thousand session
               inner?
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         store.drop_scratch(base, db)?
         checked?
     }

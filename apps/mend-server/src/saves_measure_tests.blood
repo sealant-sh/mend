@@ -113,14 +113,14 @@ priv fn head_packs(r: Rig, sid: str, where: str, master_file: str, chain: str) -
     let got: Option<u64> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
         let found = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let h = sql"SELECT project_id::text AS project_id, heads::text AS heads FROM worktrees WHERE session_id = $sid::uuid".query_one<HeadsRow>()?
                 let pid = h.project_id.clone()
                 let k = sql"SELECT public, sealed FROM project_keys WHERE project_id = $pid::uuid".query_one<KeyRow>()?
                 (h, k)
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         let (h, k) = found?
         let master = store.unhex((std.sys.Fs.read_text(master_file)?).trim())
         let private = capture.vault.open_private(master.view_of(), h.project_id, k.sealed.view_of()) catch { capture.vault.Refused { .. } => return 0 }

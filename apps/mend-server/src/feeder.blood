@@ -76,7 +76,7 @@ pub fn run_feeder(pool: sql.pg.Pool, handle: http.ServerHandle) needs { Hub, std
         if handle.is_done() { return }
         let now = now_ms()
         if now >= next_recheck {
-            let checked = provide { sql.pg.Pooled(pool) } { try recheck_streams() }
+            let checked = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try recheck_streams() }
             if checked is .Err(err) { std.sys.Stdio.eprintln("mend-server: checking streams' access failed: database error ${std.text.show(err)}") }
             next_recheck = now + RECHECK_MS
         }
@@ -87,7 +87,7 @@ pub fn run_feeder(pool: sql.pg.Pool, handle: http.ServerHandle) needs { Hub, std
             next_sweep = now + SWEEP_MS
             handle.wake()
         }
-        let fed = provide { sql.pg.Pooled(pool) } { try feed_once() }
+        let fed = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try feed_once() }
         match fed {
             .Ok(true) => handle.wake(),
             .Ok(false) => (),

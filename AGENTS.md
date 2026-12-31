@@ -185,7 +185,7 @@ why with `// discard:`, and a sleep of a second or more in a test says why with 
   `std.crypto.Secret`). Nothing is added to what may leave without a change to
   `pkg/telemetry/src/allow.blood` and its tests.
 - Blood's own crypto and TLS are unaudited. Put TLS in front with a reverse proxy, and use OpenSSL
-  through `crypto.openssl` for real secrets.
+  through `pkg/ossl` for real secrets (Blood 0.0.28 replaced `crypto.openssl` with `crypto.awslc`).
 
 Changes land by PR into `blood`, squash-merged once `Check` passes: the one job that
 needs every other job in `.github/workflows/blood.yml`.

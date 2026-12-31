@@ -129,12 +129,12 @@ priv fn wait_server(move s: Server, ms: u64) -> (std.sys.Exit, str) needs { std.
 /// Ends every connection to database `db` that holds a server's lease, as an operator or a
 /// network fault might. Returns how many it ended.
 priv fn end_lease_connection(base: pg.Config, db: str) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    let connected = try pg.connect(base)
+    let connected = provide { tls.Disabled, crypto.Unaudited } { try pg.connect(base) }
     let .Ok(c) = connected else { return 0 }
     let name = pg.quote_literal(db) ?? "''"
     let app = pg.quote_literal(store.CONTROL_APPLICATION) ?? "''"
-    let res = try c.simple_query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $name AND application_name = $app")
-    c.close()
+    let res = provide { tls.Disabled } { try c.simple_query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $name AND application_name = $app") }
+    provide { tls.Disabled } { c.close() }
     let n: u64 = 0
     if res is .Ok(results) {
         for r in results { n += r.rows.len() }

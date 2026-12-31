@@ -2,11 +2,11 @@
 # Installs the pinned Blood release into $1 (default ~/.local/blood), checked by SHA-256.
 # A new version changes `ver`, both sums and `toolchain` in workspace.blood.
 set -eu
-ver=0.0.26
+ver=0.0.28
 dir=${1:-$HOME/.local/blood}
 case "$(uname -sm)" in
-  "Linux x86_64") host=linux-x86_64 sum=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 ;;
-  "Linux aarch64") host=linux-arm64 sum=5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870 ;;
+  "Linux x86_64") host=linux-x86_64 sum=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
+  "Linux aarch64") host=linux-arm64 sum=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;;
   *) echo "no pinned Blood for $(uname -sm)" >&2; exit 1 ;;
 esac
 if [ -e "$dir" ]; then echo "$dir already exists" >&2; exit 1; fi

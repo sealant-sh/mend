@@ -161,7 +161,7 @@ pub layer mend.server.Front(store_secret: Vec<u8>): http.Exchange needs { Hub, s
 /// `sql.Db` over the shared pool, because `sql.Db` itself cannot cross threads.
 pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Option<LoginKey>): http.WorkerHandler needs { Hub, ossl.Sys, czstd.Sys, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        provide { sql.pg.Pooled(pool) } {
+        provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             let answered = if is_machine_node_route(meta.route_id) { try answer_machine_node(meta, req) } else if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else if meta.route_id == api.Route.Recover.id() { try answer_recover(req, keep.clone()) } else if is_change_route(meta.route_id) { try answer_change_route(meta, req, keep.clone()) } else if is_login_route(meta.route_id) { try answer_logins(meta, req, logins.clone()) } else { try answer(meta, req) }
             match answered {
                 .Ok(o) => o,

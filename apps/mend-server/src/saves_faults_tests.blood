@@ -133,13 +133,13 @@ priv fn stops_of(r: Rig, sid: str) -> str needs { std.sys.Net, std.sys.Dns, std.
     let got: Option<str> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
         let found = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let rows = sql"SELECT c.chain, c.n, c.kind, c.stop FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = $sid::uuid ORDER BY c.chain, c.n".query_as<StopRow>()?
                 let sess = sql"SELECT 'ask ' || save_ask || ', first ' || save_first || ', heads ' || save_heads::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
                 "captures ${std.text.show(rows)}; the session: $sess"
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         found?
     }
     got ?? "the database could not be read"
@@ -148,8 +148,8 @@ priv fn stops_of(r: Rig, sid: str) -> str needs { std.sys.Net, std.sys.Dns, std.
 priv fn refusals(r: Rig) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let got: Option<i64> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
-        let n = try { provide { sql.pg.Pooled(pool) } { sql"SELECT count(*)::bigint FROM capture_refusals".scalar<i64>()? } }
-        pool.close()
+        let n = try { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { sql"SELECT count(*)::bigint FROM capture_refusals".scalar<i64>()? } }
+        provide { tls.Disabled } { pool.close() }
         n?
     }
     got ?? -1
@@ -343,14 +343,14 @@ priv fn take_over(r: Rig, sid: str) -> Option<(str, store.Lease, u64)> needs { s
     let got: Option<(str, store.Lease, u64)> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
         let taken = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let w = store.worktree_of(sid)? ?? fail sql.Error.NotFound
                 let l = store.take_lease(w.id, "other-node/other-workspace", true)?
                 let before = store.captures_of(w.id)?.len()
                 (w.id, l, before)
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         taken?
     }
     got
@@ -359,8 +359,8 @@ priv fn take_over(r: Rig, sid: str) -> Option<(str, store.Lease, u64)> needs { s
 priv fn captures_count(r: Rig, wid: str) -> Option<u64> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let got: Option<u64> = try {
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
-        let n = try { provide { sql.pg.Pooled(pool) } { store.captures_of(wid)?.len() } }
-        pool.close()
+        let n = try { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.captures_of(wid)?.len() } }
+        provide { tls.Disabled } { pool.close() }
         n?
     }
     got

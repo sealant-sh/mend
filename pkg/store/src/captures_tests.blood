@@ -42,7 +42,7 @@ test "the lease: the first holder takes it, keeps its epoch, and another takes i
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (_, sid, w) = a_session()?
                 assert worktree_of(sid)?.map { move x => x.id } == .Some(w.clone())
                 let first = take_lease(w, "n1/a", false)?
@@ -59,7 +59,7 @@ test "the lease: the first holder takes it, keeps its epoch, and another takes i
                 assert precheck(reg(w, "repo", 1, 2, 2, 1))? == .LeaseLost
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -74,7 +74,7 @@ test "a register is the chain's compare-and-set: taken, held on a repeat, wrong 
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (_, _, w) = a_session()?
                 let _ = take_lease(w, "n1/a", false)?
                 assert register(reg(w, "repo", 1, 1, 1, 0), true, "")?.answer == .Taken
@@ -108,7 +108,7 @@ test "a register is the chain's compare-and-set: taken, held on a repeat, wrong 
                 ]
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -123,7 +123,7 @@ test "a register that fails half way changes nothing, and its retry lands" {
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (_, _, w) = a_session()?
                 let _ = take_lease(w, "n1/a", false)?
                 // The database fails after the head moved and before the history is written.
@@ -138,7 +138,7 @@ test "a register that fails half way changes nothing, and its retry lands" {
                 assert register(reg(w, "repo", 1, 1, 1, 0), true, "")?.answer == .Held
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -148,7 +148,7 @@ test "a register that fails half way changes nothing, and its retry lands" {
 /// on the one before (`base` for the first), until its lease is lost. Several run at once over the
 /// same captures, as copies of one register would.
 priv fn shipper(pool: sql.pg.Pool, w: str, epoch: u32, first: u64, count: u64, base: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    provide { sql.pg.Pooled(pool) } {
+    provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
         let i: u64 = 0
         let tries: u64 = 0
         while i < count && tries < 10_000 {
@@ -184,7 +184,7 @@ priv struct SeenRow { epoch: i64, heads: str }
 priv fn taker(pool: sql.pg.Pool, w: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let flag = std.sync.WaitFlag.new()
     let _ = flag.wait_timeout(3_000_000)
-    provide { sql.pg.Pooled(pool) } {
+    provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
         let got = try take_lease(w, "n2/b", true)
         if got is .Ok(.Held { epoch, heads, .. }) {
             let e = epoch.to_i64()
@@ -204,7 +204,7 @@ test "a takeover racing registers and their copies: nothing lands under the old 
         let rounds: u64 = std.num.parse_u64(std.sys.Env.var("MEND_LEASE_RACE_ROUNDS") ?? "8") ?? 8
         let (base, name, pool) = scratch_pool(url, 12)?
         let checked = try {
-            let w0 = provide { sql.pg.Pooled(pool) } {
+            let w0 = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let _ = sql"CREATE TABLE take_seen (epoch bigint, heads text)".exec()?
                 let ada = create_person("Ada", key_of(1), "")?
@@ -212,7 +212,7 @@ test "a takeover racing registers and their copies: nothing lands under the old 
                 project.id
             }
             for round in 0..rounds {
-                let w = provide { sql.pg.Pooled(pool) } {
+                let w = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                     let s = p_create_session(ada_of(w0)?, w0, "r$round")? ?? fail sql.Error.NotFound
                     let wt = worktree_of(s.id)? ?? fail sql.Error.NotFound
                     let _ = take_lease(wt.id, "n1/a", false)?
@@ -221,7 +221,7 @@ test "a takeover racing registers and their copies: nothing lands under the old 
                 // Four copies of one shipper and the takeover, at once.
                 let jobs: Vec<u64> = [0, 1, 2, 3, 4]
                 std.tasks.par_for(jobs) { j => if j == 4 { taker(pool, w) } else { shipper(pool, w, 1, 1, 60, 0) } }
-                provide { sql.pg.Pooled(pool) } {
+                provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                     let seen = sql"SELECT epoch, heads FROM take_seen".query_as<SeenRow>()?
                     let _ = sql"DELETE FROM take_seen".exec()?
                     assert seen.len() == 1
@@ -241,7 +241,7 @@ test "a takeover racing registers and their copies: nothing lands under the old 
                     assert rows.len().to_i64() == n_take
                 }
                 // The new holder continues the chain from what it read.
-                provide { sql.pg.Pooled(pool) } {
+                provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                     let wt = worktree(w)? ?? fail sql.Error.NotFound
                     let n_now = if wt.head_list().get_view(0) is .Some(h) { h.n } else { 0 }
                     let parent = if n_now == 0 { [] } else { k(n_now) }
@@ -250,7 +250,7 @@ test "a takeover racing registers and their copies: nothing lands under the old 
                 }
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -269,7 +269,7 @@ test "a stop's save is saved only once every head the final save named is on its
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, sid, w) = a_session()?
                 let _ = take_lease(w, "n1/a", false)?
                 assert (p_save_of(ada, sid)? ?? fail sql.Error.NotFound).state == "live"
@@ -307,7 +307,7 @@ test "a stop's save is saved only once every head the final save named is on its
                 assert p_save_of(sid, sid)? is .None
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -322,7 +322,7 @@ test "checked packs, walked directories and project keys are kept by project" {
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, _, _) = a_session()?
                 let p1 = sql"SELECT id::text FROM projects LIMIT 1".scalar<str>()?
                 let p2 = p_create_project(ada, "other", ["/tmp/x"])?.id
@@ -356,7 +356,7 @@ test "checked packs, walked directories and project keys are kept by project" {
                 assert a == b && a.public == k(7)
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -371,7 +371,7 @@ test "a stop is saved by its own final captures, wherever a rebuild puts them, a
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, sid, w) = a_session()?
                 let _ = take_lease(w, "n1/a", false)?
                 // A first stop, then a prompt: the person works on, and stops again.
@@ -396,7 +396,7 @@ test "a stop is saved by its own final captures, wherever a rebuild puts them, a
                 assert (p_save_of(ada, sid)? ?? fail sql.Error.NotFound).state == "saved"
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -411,7 +411,7 @@ test "a stop asked again while its first final save ships is saved once every ch
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, sid, w) = a_session()?
                 let _ = take_lease(w, "n1/a", false)?
                 let heads: Vec<HeadJson> = [
@@ -434,7 +434,7 @@ test "a stop asked again while its first final save ships is saved once every ch
                 assert (p_save_of(ada, sid)? ?? fail sql.Error.NotFound).state == "saved"
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }

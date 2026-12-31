@@ -12,6 +12,9 @@ Package {
         Dep { name: "removal", caps: [] }
         Dep { name: "access", caps: [] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        // Postgres without TLS (`tls.Disabled`), and SCRAM through Blood's own crypto, as before 0.0.27.
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "crypto", source: .Blood, caps: [] }
     ]
     test_deps: [Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }]
 }

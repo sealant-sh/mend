@@ -84,7 +84,7 @@ test "a register writes only the spans that changed, and commits only on live pa
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (_, _, w) = a_session()?
                 let p = project_of(w)?
                 let _ = take_lease(w, "n1/a", false)?
@@ -112,7 +112,7 @@ test "a register writes only the spans that changed, and commits only on live pa
                 assert broken_spans()? == 0
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -127,7 +127,7 @@ test "retention keeps today's rule, deletes only what no capture of any session 
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, _, w) = a_session()?
                 let p = project_of(w)?
                 let (_, w2) = another_session(ada, p)?
@@ -187,7 +187,7 @@ test "retention keeps today's rule, deletes only what no capture of any session 
                 assert broken_spans()? == 0
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -202,7 +202,7 @@ test "a doom that comes between a register's check and its commit sends the regi
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, _, w) = a_session()?
                 let p = project_of(w)?
                 let (_, w2) = another_session(ada, p)?
@@ -239,7 +239,7 @@ test "a doom that comes between a register's check and its commit sends the regi
                 assert pack_state(p, pk(2))?.plan() == capture.Plan.Wait
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -251,7 +251,7 @@ priv struct Flip { n: i64 }
 /// One writer of the race: `rounds` registers of session `w`'s chain naming pack 1 (`k` even), or
 /// retention passes that drop everything and doom (`k` odd). Failures go to `race_failed`.
 priv fn racer(pool: sql.pg.Pool, w: str, k: u64, rounds: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    let _ = provide { sql.pg.Pooled(pool) } {
+    let _ = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
         try {
             for i in 0..rounds {
                 if k % 2 == 0 {
@@ -302,7 +302,7 @@ test "registers of two sessions and two retention passes at once never leave a k
         }
         let (base, name, pool) = scratch_pool(url, 8)?
         let checked = try {
-            let (w1, w2) = provide { sql.pg.Pooled(pool) } {
+            let (w1, w2) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, _, w) = a_session()?
                 let p = project_of(w)?
                 let (_, w2) = another_session(ada, p)?
@@ -313,7 +313,7 @@ test "registers of two sessions and two retention passes at once never leave a k
             }
             let jobs: Vec<u64> = [0, 1, 2, 3]
             std.tasks.par_for(jobs) { k => racer(pool, if k < 2 { w1 } else { w2 }, k, 40) }
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 for f in move sql"SELECT why FROM race_failed".query_as<RaceWhy>()? { std.sys.Stdio.eprintln("guard race: ${f.why}") }
                 assert sql"SELECT count(*)::bigint FROM race_failed".scalar<i64>()? == 0
                 // Both sessions registered, and retention deleted things meanwhile.
@@ -321,7 +321,7 @@ test "registers of two sessions and two retention passes at once never leave a k
                 assert broken_spans()? == 0
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -336,7 +336,7 @@ test "an upload whose register never came goes after a day, as a doomed pack, an
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (_, _, w) = a_session()?
                 let p = project_of(w)?
                 note_upload(p, "packs", pk(7), 0)?
@@ -355,7 +355,7 @@ test "an upload whose register never came goes after a day, as a doomed pack, an
                 assert pack_state(p, pk(7))?.plan() == capture.Plan.Put { gen: 1 }
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -370,7 +370,7 @@ test "a delete the store refuses is tried again later, and the trash says why" {
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (_, _, w) = a_session()?
                 let p = project_of(w)?
                 note_upload(p, "manifests", mk(1), 0)?
@@ -389,7 +389,7 @@ test "a delete the store refuses is tried again later, and the trash says why" {
                 assert trash_state()?.waiting == 0
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -404,7 +404,7 @@ test "the idle stop: due after its time with nothing asked, stops as a person's 
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, sid, _) = a_session()?
                 let _ = open_ask(sid, "n1", "turn", "first")?
                 // A day has not passed.
@@ -444,7 +444,7 @@ test "the idle stop: due after its time with nothing asked, stops as a person's 
                 assert !idle_due(86_400, 10)?.contains(sid2)
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -459,7 +459,7 @@ test "deleting a session: its owner alone, on the code of what they were shown, 
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, sid, w) = held_session("n1")?
                 let p = project_of(w)?
                 good(p, [1, 2])?
@@ -531,7 +531,7 @@ test "deleting a session: its owner alone, on the code of what they were shown, 
                 assert kept_ns(w2, "repo")? == [1]
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -560,7 +560,7 @@ test "random histories of sessions sharing packs: every kept capture still names
         let seed: u64 = 0x5eed_2026_1230
         std.sys.Stdio.eprintln("random histories: seed $seed")
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, _, w0) = a_session()?
                 let p = project_of(w0)?
                 let ws: Vec<str> = [w0]
@@ -622,7 +622,7 @@ test "random histories of sessions sharing packs: every kept capture still names
                 assert named_gone == 0
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -637,7 +637,7 @@ test "another project's pack of the same key is never doomed, trashed or counted
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, _, w) = a_session()?
                 let p = project_of(w)?
                 let other = p_create_project(ada, "other", ["/tmp/other"])?
@@ -664,7 +664,7 @@ test "another project's pack of the same key is never doomed, trashed or counted
                 assert project_size(other.id)?.packs == 3 && project_size(other.id)?.deleting == 0
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -690,7 +690,7 @@ test "a capture registered a day after its upload keeps its manifest, whenever t
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (_, sid, w) = a_session()?
                 let p = project_of(w)?
                 let _ = take_lease(w, "n1/ws", false)?
@@ -734,7 +734,7 @@ test "a capture registered a day after its upload keeps its manifest, whenever t
                 let _ = sid
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
