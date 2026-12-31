@@ -63,22 +63,33 @@ pub fn push_git_ok(text: str) -> bool {
     major > PUSH_GIT_FLOOR.0 || (major == PUSH_GIT_FLOOR.0 && minor >= PUSH_GIT_FLOOR.1)
 }
 
-/// The entry of `http.curloptResolve` that pins `url`'s host to the address the guard checked.
-pub fn resolve_entry(url: RepoUrl, ip: str) -> str {
-    let addr = if ip.contains(":") { "[$ip]" } else { ip.clone() }
-    "${url.host}:${url.port}:$addr"
+/// The entry of `http.curloptResolve` that pins `url`'s host to the addresses the guard checked,
+/// every one of them, so one dead address of a forge does not fail the push.
+pub fn resolve_entry(url: RepoUrl, ips: Vec<str>) -> str {
+    let addrs: Vec<str> = []
+    for ip in ips { addrs.push(if ip.contains(":") { "[$ip]" } else { ip.clone() }) }
+    "${url.host}:${url.port}:${std.text.join(addrs, ",")}"
 }
 
+/// How slow a push may be before git gives it up: under `LOW_SPEED_BYTES` a second for
+/// `LOW_SPEED_SECS`. A forge that takes the push and then says nothing ends it in a minute, not at
+/// git's ten-minute bound.
+pub const LOW_SPEED_BYTES: u64 = 1
+pub const LOW_SPEED_SECS: u64 = 60
+
 /// The git config a push to `url` runs with, as (key, value): the login's header for that host
-/// alone, the host pinned to `ip`, no redirect followed, no credential helper or proxy, the
-/// certificate checked (against `ca_file` when one is named). `auth` is `basic_auth`'s.
-pub fn push_config(url: RepoUrl, auth: str, ip: str, ca_file: str) -> Vec<(str, str)> {
+/// alone, the host pinned to `ips`, no redirect followed, no credential helper or proxy, the
+/// certificate checked (against `ca_file` when one is named), and a stalled transfer given up.
+/// `auth` is `basic_auth`'s.
+pub fn push_config(url: RepoUrl, auth: str, ips: Vec<str>, ca_file: str) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = [
         ("http.followRedirects", "false"),
         ("credential.helper", ""),
         ("http.proxy", ""),
         ("http.sslVerify", "true"),
-        ("http.curloptResolve", resolve_entry(url, ip)),
+        ("http.lowSpeedLimit", "$LOW_SPEED_BYTES"),
+        ("http.lowSpeedTime", "$LOW_SPEED_SECS"),
+        ("http.curloptResolve", resolve_entry(url, ips)),
         ("http.https://${url.authority()}/.extraHeader", "Authorization: $auth"),
     ]
     if !ca_file.is_empty() { out.push(("http.sslCAInfo", ca_file.clone())) }
@@ -120,20 +131,46 @@ pub fn scrub(text: str, hidden: Vec<str>) -> str {
     std.text.join(lines, "\n")
 }
 
+/// `text` with every URL in it and the branch `branch` taken out: what is left is what git and
+/// the forge said, not the names a person chose, which may hold any word.
+pub fn without_names(text: str, branch: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let lower = egress.ascii_lower(text)
+    let i: u64 = 0
+    while i < text.len() {
+        if lower[i..text.len()].starts_with("https://") || lower[i..text.len()].starts_with("http://") {
+            // A URL runs to the next space or quote.
+            while i < text.len() {
+                let b = text.byte(i)
+                if b == ' ' || b == '\'' || b == '"' || b == '\n' || b == '\t' { break }
+                i += 1
+            }
+            out.push_str("<url>")
+            continue
+        }
+        out.push_byte(text.byte(i))
+        i += 1
+    }
+    let t = out.to_str() ?? ""
+    if branch.len() >= 2 { t.replace(branch, "<branch>") } else { t }
+}
+
 /// The words for a push the forge refused and said why, plainly enough to pass on; `None` for
-/// the rest, which say what git said. `text` is git's words, scrubbed.
-pub fn push_refusal(text: str) -> Option<str> {
-    let t = egress.ascii_lower(text)
-    if t.contains("saml") || t.contains("single sign-on") || t.contains(" sso") {
+/// the rest, which say what git said. `text` is git's words, scrubbed, of a push to `branch`. It
+/// matches the forges' own phrases, in what is left once the URLs and the branch are taken out:
+/// a repository called `archived-notes` or a branch `mend/redirect-fix` says nothing.
+pub fn push_refusal(text: str, branch: str) -> Option<str> {
+    let t = egress.ascii_lower(without_names(text, branch))
+    if t.contains("saml sso") || t.contains("saml enforcement") {
         return .Some("the forge's organization asks for single sign-on: authorize your token for it there, then land again")
     }
-    if t.contains("archived") {
+    if t.contains("repository was archived") || t.contains("archived project") || t.contains("project is archived") {
         return .Some("the repository is archived on the forge, so it takes no push")
     }
-    if t.contains("protected branch") || t.contains("gh006") || t.contains("gh013") {
+    if t.contains("protected branch") || t.contains("error: gh006") || t.contains("error: gh013") {
         return .Some("the forge protects that branch: land under another name (--as NAME), or change the branch's rule on the forge")
     }
-    if t.contains("unable to update url base from redirection") || t.contains("repository moved") || t.contains("redirect") {
+    if t.contains("unable to update url base from redirection") || t.contains("this repository moved") {
         return .Some("the forge says the repository has moved; Mend follows no redirect with your login. Change the project's repository to where it is now")
     }
     if t.contains("write access to repository not granted") || t.contains("not allowed to push") || (t.contains("permission to") && t.contains("denied")) || t.contains("error: 403") {

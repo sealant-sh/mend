@@ -41,17 +41,20 @@ test "a push to a URL needs git 2.37 or newer, which pins the address" {
 test "a push's config carries the header for its host alone, pins the address and follows no redirect, all through the environment" {
     let .Some(u) = repo_url("https://forge.test:8443/acme/app.git") else { assert false; return }
     let auth = basic_auth(.GitHub, "ghp_madeup")
-    assert resolve_entry(u, "198.51.100.7") == "forge.test:8443:198.51.100.7"
-    assert resolve_entry(u, "2001:db8::7") == "forge.test:8443:[2001:db8::7]"
-    let c = push_config(u, auth, "198.51.100.7", "")
+    assert resolve_entry(u, ["198.51.100.7"]) == "forge.test:8443:198.51.100.7"
+    assert resolve_entry(u, ["2001:db8::7"]) == "forge.test:8443:[2001:db8::7]"
+    // Every address the guard allowed, so one dead one does not fail the push.
+    assert resolve_entry(u, ["198.51.100.7", "198.51.100.8", "2001:db8::7"]) == "forge.test:8443:198.51.100.7,198.51.100.8,[2001:db8::7]"
+    let c = push_config(u, auth, ["198.51.100.7"], "")
     assert c.contains(("http.followRedirects", "false")) && c.contains(("credential.helper", "")) && c.contains(("http.proxy", "")) && c.contains(("http.sslVerify", "true"))
     assert c.contains(("http.curloptResolve", "forge.test:8443:198.51.100.7"))
+    assert c.contains(("http.lowSpeedLimit", "1")) && c.contains(("http.lowSpeedTime", "60"))
     assert c.contains(("http.https://forge.test:8443/.extraHeader", "Authorization: $auth"))
     assert !c.find { x => x.0 == "http.sslCAInfo" }.is_some()
-    assert push_config(u, auth, "198.51.100.7", "/etc/mend/forge-ca.pem").contains(("http.sslCAInfo", "/etc/mend/forge-ca.pem"))
+    assert push_config(u, auth, ["198.51.100.7"], "/etc/mend/forge-ca.pem").contains(("http.sslCAInfo", "/etc/mend/forge-ca.pem"))
     let env = config_env(c)
     assert env[0] == "GIT_ALLOW_PROTOCOL=https" && env[1] == "GIT_CONFIG_COUNT=${c.len()}"
-    assert env.contains("GIT_CONFIG_KEY_5=http.https://forge.test:8443/.extraHeader") && env.contains("GIT_CONFIG_VALUE_5=Authorization: $auth")
+    assert env.contains("GIT_CONFIG_KEY_7=http.https://forge.test:8443/.extraHeader") && env.contains("GIT_CONFIG_VALUE_7=Authorization: $auth")
     assert env.len() == 2 + 2 * c.len()
 }
 
@@ -84,9 +87,21 @@ test "a refusal the forge explains plainly has its own words, and the rest say w
         ("remote: Invalid username or password.\nfatal: Authentication failed for 'https://github.com/a/b.git/'", "connect it again"),
     ]
     for (text, words) in cases {
-        let got = push_refusal(text)
+        let got = push_refusal(text, "mend/x")
         std.test.assert_eq(text, got.map({ move w => w.contains(words) }), .Some(true))
     }
-    assert push_refusal("fatal: unable to access 'https://forge.test/a/b.git/': Could not resolve host") == .None
-    assert push_refusal("error: RPC failed; curl 56 Recv failure: Connection reset by peer") == .None
+    assert push_refusal("fatal: unable to access 'https://forge.test/a/b.git/': Could not resolve host", "mend/x") == .None
+    assert push_refusal("error: RPC failed; curl 56 Recv failure: Connection reset by peer", "mend/x") == .None
+    // The names a person chose say nothing: a repository or a branch named after a refusal, in a
+    // push that failed for another reason, says what git said.
+    for (text, branch) in [
+        ("git push to https://github.com/acme/archived-notes.git: fatal: unable to access 'https://github.com/acme/archived-notes.git/': Operation timed out after 60000 milliseconds", "mend/x"),
+        ("git push to https://github.com/acme/saml-sso-docs.git: fatal: unable to access 'https://github.com/acme/saml-sso-docs.git/': Failed to connect", "mend/x"),
+        ("git push to https://github.com/acme/redirect.git: ! [remote rejected] mend/redirect-fix -> mend/redirect-fix (failure)\nerror: failed to push some refs", "mend/redirect-fix"),
+        ("! [remote rejected] mend/protected-branch-update -> mend/protected-branch-update (failure)", "mend/protected-branch-update"),
+        ("git push to https://gh006.example/a/b.git: fatal: early EOF", "mend/x"),
+    ] {
+        std.test.assert_eq(text, push_refusal(text, branch), .None)
+    }
+    assert without_names("to https://github.com/acme/archived.git/ and 'https://x/y'", "") == "to <url> and '<url>'"
 }

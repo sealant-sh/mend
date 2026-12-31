@@ -84,11 +84,17 @@ priv fn last_line(err: str, out: str) -> str {
     if e.is_empty() { "the branch has commits this landing does not" } else { e.lines()[e.lines().len() - 1].clone() }
 }
 
+/// How long asking a forge where a branch is may take: a forge that says nothing is not waited
+/// on for git's whole bound.
+pub const LS_REMOTE_MS: u64 = 30_000
+
 /// The commit `refs/heads/<branch>` of `target` is at, "" when it has none or cannot be asked.
 pub fn branch_at(g: Git, target: str, branch: str, login: Result<Login, str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
     if is_url(target) {
         let login = match login { .Ok(l) => l, .Err(_) => return "" }
-        let r = run(g, "/", ["ls-remote", "--", target.clone(), "refs/heads/$branch"], "", 65_536, login.env.expose().view_of())
+        let quick = g
+        quick.timeout_ms = std.num.min(g.timeout_ms, LS_REMOTE_MS)
+        let r = run(quick, "/", ["ls-remote", "--", target.clone(), "refs/heads/$branch"], "", 65_536, login.env.expose().view_of())
         if !r.ok() { return "" }
         let t = std.text.from_utf8_lossy(r.out.view_of())
         let parts = t.trim().split("\t")

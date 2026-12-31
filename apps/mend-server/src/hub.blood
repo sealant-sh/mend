@@ -75,6 +75,8 @@ priv struct HubState {
     hashes: u64 = 0
     /// The people whose Git login is being checked with its forge now: one each.
     forging: Set<str> = Set.new()
+    /// The landings being pushed to a forge now: each by one pusher.
+    pushing: Set<str> = Set.new()
     /// How the browser reaches this server, for cookies and the origin check.
     web: Web = Web {}
     /// For tests: what the disk store does to its next puts (`MEND_SERVER_TEST_STORE_FAULTS`),
@@ -227,6 +229,10 @@ pub shareable service Hub {
     /// than `slots` run in all. Pair with `forge_end`.
     fn forge_begin(person: str, slots: u64) -> bool
     fn forge_end(person: str)
+    /// Landing `id` may be pushed to its forge: no pusher has it, and fewer than `slots` push.
+    /// Pair with `push_end`.
+    fn push_begin(id: str, slots: u64) -> bool
+    fn push_end(id: str)
     fn set_web(w: Web)
     fn web() -> Web
     /// For tests: the faults the disk store plays, one put each, in order.
@@ -498,6 +504,18 @@ pub layer mend.server.Hub.Memory: Hub {
 
     fn forge_end(person: str) {
         std.sync.Shared.with_mutex(st, { mut s => let _ = s.forging.remove(person) })
+    }
+
+    fn push_begin(id: str, slots: u64) -> bool {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.pushing.len() >= slots || s.pushing.contains(id) { return false }
+            let _ = s.pushing.insert(id.clone())
+            true
+        })
+    }
+
+    fn push_end(id: str) {
+        std.sync.Shared.with_mutex(st, { mut s => let _ = s.pushing.remove(id) })
     }
 
     fn set_web(w: Web) { std.sync.Shared.with_mutex(st, { mut s => s.web = w.clone() }) }

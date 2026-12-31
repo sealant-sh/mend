@@ -84,10 +84,10 @@ test "what git and the forge said of a failed push keeps no part of the login, a
     let token = PUSH_TOKEN
     let auth = forge.basic_auth(.GitHub, token)
     let said = gitrepo.hide("remote: push denied: you sent Authorization: $auth and the token $token\nfatal: unable to access 'https://forge.test/a.git/': The requested URL returned error: 403", std.Redacted.new(forge.hidden_parts(token, auth)))
-    let (state, words) = push_failed_words(said)
+    let (state, words) = push_failed_words(said, "mend/x")
     assert state == "refused" && words.contains("not push to it")
     assert !words.contains(token) && !said.contains(token) && !said.contains(auth) && !said.contains(auth[6..auth.len()])
-    let (s2, w2) = push_failed_words("fatal: unable to access 'https://forge.test/a.git/': Recv failure: Connection reset by peer\nAuthorization: Basic Zm9v")
+    let (s2, w2) = push_failed_words("fatal: unable to access 'https://forge.test/a.git/': Recv failure: Connection reset by peer\nAuthorization: Basic Zm9v", "mend/x")
     assert s2 == "failed" && w2.contains("Connection reset") && !w2.contains("Zm9v")
 }
 

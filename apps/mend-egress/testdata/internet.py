@@ -28,7 +28,8 @@ A UDP echo listens too, on the port ports.json calls "udp".
                     with a 403 whose text/plain body (which git prints) says the Authorization
                     it got and the token in it. While DIR/smart-hold exists, a push's answer is
                     held once git has taken it, with DIR/smart-held written: a push cut off after
-                    it landed.
+                    it landed. The file may name a path the push's must start with (one
+                    repository's); empty, it holds every push.
 """
 
 import asyncio
@@ -252,7 +253,13 @@ async def smart(writer, method, target, headers, body_in):
     proc = await asyncio.create_subprocess_exec("git", "http-backend", env=env, stdin=asyncio.subprocess.PIPE,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     out, _ = await proc.communicate(body_in)
-    if method == "POST" and path.endswith("/git-receive-pack") and os.path.exists(os.path.join(DIR, "smart-hold")):
+    hold_for = None
+    try:
+        with open(os.path.join(DIR, "smart-hold")) as f:
+            hold_for = f.read().strip()
+    except OSError:
+        pass
+    if method == "POST" and path.endswith("/git-receive-pack") and hold_for is not None and path.startswith(hold_for):
         with open(os.path.join(DIR, "smart-held"), "w") as f:
             f.write("held\n")
         for _ in range(1200):

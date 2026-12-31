@@ -148,11 +148,27 @@ test "a landing pushes with the person's Git login: pinned, never forced, once w
             check(mut failures, moved is .Some(l) && l.state == "refused" && l.why.contains("never forced"), "a branch that moved refuses it: ${std.text.show(moved)}")
             check(mut failures, forge_ref(f, "private/app", "refs/heads/mend/first") == team, "the branch stays at the teammate's commit")
 
-            // Cut off: the forge holds its answer once the push landed, and the server is killed
-            // (its own process, by the pid it was started with). Started again, it asks the forge
-            // first and finds its commit there: one push, and the landing pushed.
+            // Bob, who will land in a project of his own while Ada's push is held.
+            let me = call(port, "GET", "/auth/me", r.key, "")?
+            check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")
+            let origin = "http://127.0.0.1:$port"
+            let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            let inv = send(port, "POST", "/org/invitations", "", cookie, origin, r#"{"role":"member"}"#)?
+            let (_, _, bob_key) = accept_new(port, json_field(inv.body, "token"), "Bob", "bob", "bob's long password for git")?
+            connect_test_login(port, bob_key, "codex")?
+            let bg = call(port, "POST", "/git-logins", bob_key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, bg.status == 201, "Bob connects his Git login: ${bg.status} ${bg.body}")
+            let pub_url = "$base/open/pub.git"
+            let bob_own = project_on(port, bob_key, "bob-own", pub_url, mut failures)?
+            let in_bob_own = worked(r, port, bob_key, bob_own, "Bob's own project", mut failures)?
+
+            // Cut off: the forge holds its answer once Ada's push landed. Meanwhile Bob's landing,
+            // to another repository, is pushed by another pusher: a forge that says nothing holds
+            // up only its own landing. Then the server is killed (its own process, by the pid it
+            // was started with). Started again, it asks the forge first and finds her commit
+            // there: one push, and the landing pushed.
             let hold = std.path.join(f.dir, "smart-hold")
-            std.sys.Fs.write(hold, std.bytes.of_str("hold\n"))?
+            std.sys.Fs.write(hold, std.bytes.of_str("/smart/private/app.git\n"))?
             let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'held\\n' >> landed.txt")?
             let before_held = forge_lines(f, "/smart/private/app.git/git-receive-pack").len()
             let asked = land_as(port, r.key, sid, "held")?
@@ -160,6 +176,18 @@ test "a landing pushes with the person's Git login: pinned, never forced, once w
             let deadline = now_ns() + 300_000_000_000
             while !(std.sys.Fs.exists(std.path.join(f.dir, "smart-held")) ?? false) && now_ns() < deadline { sleep_ms(100) }
             check(mut failures, std.sys.Fs.exists(std.path.join(f.dir, "smart-held")) ?? false, "the forge took the push and holds its answer")
+            let held_at = now_ns()
+            let bobs_land = land_and_wait(port, bob_key, in_bob_own, "bob", mut failures)?
+            check(mut failures, bobs_land is .Some(l) && l.state == "pushed", "Bob's landing is pushed while Ada's is held: ${std.text.show(bobs_land)}")
+            // A held push gives up after a minute of nothing (http.lowSpeedTime): hers is still
+            // being pushed only if his took less than that.
+            let took_s = (now_ns() - held_at) / 1_000_000_000
+            let held_now: Option<api.Landing> = try std.json.decode<api.Landing>(asked.body)
+            if took_s >= 50 { std.sys.Stdio.eprintln("Bob's landing took $took_s s, past the held push's minute: whether hers was still held is not checked") }
+            if held_now is .Some(l) && took_s < 50 {
+                let list = call(port, "GET", "/sessions/$sid/landings", r.key, "")?
+                check(mut failures, list.body.contains("\"id\":\"${l.id}\"") && list.body.contains("\"state\":\"pushing\""), "and Ada's is still being pushed: ${list.body}")
+            }
             kill_bg(srv)
             std.sys.Fs.remove(hold)?
             srv = push_server(r, f, port, server_log)?
@@ -189,13 +217,6 @@ test "a landing pushes with the person's Git login: pinned, never forced, once w
 
             // Bob's project on a public repository: her session clones it with no login, and her
             // landing there asks her first; `allow` pushes, `without` refuses.
-            let me = call(port, "GET", "/auth/me", r.key, "")?
-            check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")
-            let origin = "http://127.0.0.1:$port"
-            let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
-            let inv = send(port, "POST", "/org/invitations", "", cookie, origin, r#"{"role":"member"}"#)?
-            let (_, _, bob_key) = accept_new(port, json_field(inv.body, "token"), "Bob", "bob", "bob's long password for git")?
-            let pub_url = "$base/open/pub.git"
             let bobs = project_on(port, bob_key, "bobs", pub_url, mut failures)?
             let in_bobs = worked(r, port, r.key, bobs, "Bob's project", mut failures)?
             let ask = land_as(port, r.key, in_bobs, "ask")?

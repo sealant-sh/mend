@@ -88,18 +88,20 @@ pub fn push_login(k: LoginKey, git: gitrepo.Git, d: PushDecision, session: str) 
     }
     let kind = forge.Kind.parse(row.forge) ?? .GitHub
     let auth = forge.basic_auth(kind, token.expose())
-    let env = forge.config_env(forge.push_config(u, auth, open[0].text(), k.forges.ca_file))
+    let pinned: Vec<str> = []
+    for ip in open { pinned.push(ip.text()) }
+    let env = forge.config_env(forge.push_config(u, auth, pinned, k.forges.ca_file))
     let plain: str = token.expose().to_owned()
     let hidden = forge.hidden_parts(plain, auth)
-    std.Log.log(.Info, "server.gitpush", "pushing to ${u.text()} with a Git login, pinned to ${open[0].text()}", [.Str(telemetry.SESSION_ID, session)])
+    std.Log.log(.Info, "server.gitpush", "pushing to ${u.text()} with a Git login, pinned to ${std.text.join(pinned, ", ")}", [.Str(telemetry.SESSION_ID, session)])
     .Ok(gitrepo.Login { env: std.Redacted.new(env), hidden: std.Redacted.new(hidden) })
 }
 
-/// The words of a push to a URL that did not go: the forge's own reason where it says one
-/// plainly, otherwise what git said, with nothing of a login in either.
-pub fn push_failed_words(why: str) -> (str, str) {
+/// The words of a push to a URL, to `branch`, that did not go: the forge's own reason where it
+/// says one plainly, otherwise what git said, with nothing of a login in either.
+pub fn push_failed_words(why: str, branch: str) -> (str, str) {
     let clean = forge.scrub(why, [])
-    match forge.push_refusal(clean) {
+    match forge.push_refusal(clean, branch) {
         .Some(w) => ("refused", w),
         .None => ("failed", clean),
     }

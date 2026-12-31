@@ -86,10 +86,19 @@ landing, who need not be the session's owner in a later phase.
   or `GIT_CURL_VERBOSE` the server was started with reaches it.
 - **Pinned to the address the guard checked**: the server resolves the host once, as for a check
   (`--forge-host`, the test's hosts file), refuses an address off the public internet in the
-  same words as a check, and pins git to it with `http.curloptResolve`. A git older than 2.37 has
+  same words as a check, and pins git to every address it allowed with `http.curloptResolve`
+  (one dead address of a forge fails nothing). A git older than 2.37 has
   no such setting and would ignore it without a word, looking the name up again past the guard:
   a push to a URL is refused below it, in words for the operator.
 - **Pushed to the URL as normalized**, as 1c matches it.
+- **Bounded**: asking the forge where a branch is (`ls-remote`) takes at most 30 s, and a push
+  whose transfer is under a byte a second for a minute (`http.lowSpeedLimit`/`lowSpeedTime`) is
+  given up, well inside git's ten minutes: a forge that takes a push and says nothing costs its
+  own landing a minute, not half an hour.
+- **Off the lander**: the lander marks, commits and pushes to paths; a push to a URL is taken by
+  one of three pushers (`run_pusher`, `PUSHERS`), each landing by one pusher at a time
+  (`Hub.push_begin`). Anyone may name a forge that never answers in their own project; it holds
+  up one pusher, and everyone else's landings go on.
 
 ### What anyone reads of it
 
@@ -98,7 +107,10 @@ them: git's words lose the token, its Basic form and its base64 (`gitrepo.hide`)
 follows an `Authorization:` on a line (`forge.scrub`). A refusal the forge says plainly has words
 of its own (`forge.push_refusal`): a protected branch, a token without write access, single
 sign-on not authorized, an archived repository, one that moved (no redirect is followed), one
-not found, a login refused. The rest say what git said, scrubbed.
+not found, a login refused. It matches the forges' own phrases in what is left once every URL
+and the branch are taken out (`forge.without_names`): a repository called `archived-notes` or a
+branch `mend/redirect-fix` whose push timed out says what git said, not that it is archived or
+moved. The rest say what git said, scrubbed.
 
 ### Cut off
 
@@ -110,8 +122,9 @@ that failed is called failed only once the forge says its commit is not there.
 ### Tests
 
 - `pkg/forge` `push_tests` (5): the plan against its table; git's version and the floor; the
-  config (the header for its host alone, the pin, no redirect) and its environment; the scrub;
-  the forge's refusals in their own words, and the rest not.
+  config (the header for its host alone, every address pinned, no redirect, a stall given up) and
+  its environment; the scrub; the forge's refusals in their own words, and the rest not, among
+  them repositories and branches named after a refusal.
 - `apps/mend-server` `gitpush_tests` (3): an address the guard refuses is refused before git runs,
   in words that do not say it; the same name let through is pinned to it, with the login in the
   environment alone and nothing of it shown; a git older than 2.37 is refused; git's words of a
@@ -121,8 +134,10 @@ that failed is called failed only once the forge says its commit is not there.
   - Ada's own project on a private repository lands as `mend/first` with her login, at the
     address the guard read (git itself cannot resolve `forge.test`); `main` never moves.
   - A teammate's commit on the branch: the next landing to it is refused, never forced.
-  - The forge holds its answer once a push landed and the server is killed; started again, the
-    landing is pushed and the forge took one push for it, not two.
+  - The forge holds its answer once Ada's push landed. Meanwhile Bob's landing in a project of his
+    own is pushed by another pusher (and hers is still being pushed, when his took under the held
+    push's minute). Then the server is killed; started again, her landing is pushed and the forge
+    took one push for it, not two.
   - A forge that echoes the login back in its refusal: the landing says the forge's reason, and
     nothing of the login.
   - A branch the forge protects is refused in its own words.

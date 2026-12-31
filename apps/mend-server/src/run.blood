@@ -570,6 +570,10 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
             let t_checkpointer2 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, 0) } }
             let t_checkpointer3 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, 0) } }
             let t_lander = fork { if keep is .Some(k) && k.repos is .Some(r) { run_lander(pool, handle, k, r, cfg, logins.clone()) } }
+            // Pushes to forges, off the lander: a forge that says nothing holds up one of them.
+            let t_pusher = fork { if keep is .Some(k) && k.repos is .Some(r) { run_pusher(pool, handle, r, cfg, logins.clone()) } }
+            let t_pusher2 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_pusher(pool, handle, r, cfg, logins.clone()) } }
+            let t_pusher3 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_pusher(pool, handle, r, cfg, logins.clone()) } }
             let t_prober = fork { if logins is .Some(k) { run_prober(pool, handle, k.forges) } }
             let store_secret: Vec<u8> = match keep.clone() { .Some(k) => k.objects.token_secret.clone(), .None => [] }
             let served = run_front(move srv, wpool, signals, store_secret, console)
@@ -582,6 +586,9 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
             std.tasks.Task.join_ok(move t_checkpointer2)
             std.tasks.Task.join_ok(move t_checkpointer3)
             std.tasks.Task.join_ok(move t_lander)
+            std.tasks.Task.join_ok(move t_pusher)
+            std.tasks.Task.join_ok(move t_pusher2)
+            std.tasks.Task.join_ok(move t_pusher3)
             std.tasks.Task.join_ok(move t_prober)
             std.tasks.Task.join_ok(move t_refresher)
             wpool.close()
