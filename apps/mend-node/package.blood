@@ -15,6 +15,7 @@ Package {
         Dep { name: "vmm.ch", caps: [.Process, .Fs, .Clock], allow_ffi: true }
         Dep { name: "vmm.marrow", caps: [.Process, .Fs, .Clock], allow_ffi: true }
         Dep { name: "linux", caps: [], allow_ffi: true }
+        Dep { name: "stdwrite", caps: [.Stdio], allow_ffi: true }
         Dep { name: "egress.node", caps: [.Fs, .Process, .Clock], allow_ffi: true }
         Dep { name: "session", caps: [] }
         Dep { name: "egress", caps: [] }

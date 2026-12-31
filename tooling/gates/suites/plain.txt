@@ -469,6 +469,8 @@ session.the model catches a session that waits for a word that never comes
 session.the model catches each planted bug by the invariant it breaks
 session.the same with three machines of one organization
 session.the table catches a placer that takes any connected machine when none fits
+stdwrite.1 MB through a non-blocking pipe whose reader is slow arrives whole, byte for byte
+stdwrite.a write to a descriptor that is not open fails, and says which
 store.a database URL that asks for TLS is refused and others never use it
 telemetry.a code leaves only when it is one of the program's own words
 telemetry.a key not on the list never leaves, whatever its value
