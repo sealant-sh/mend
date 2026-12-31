@@ -111,6 +111,10 @@ pub struct Serve {
     /// For tests (`MEND_NODE_TEST_PREPARE_HOLD_MS`): how long the image's preparation holds before
     /// it says ready, so a test sees a session wait for it whatever Docker's cache has. 0 elsewhere.
     pub prepare_hold_ms: u64 = 0
+    /// How long an image of its own no one names is kept, and how often the node looks
+    /// (`keep.blood`): a day and an hour, or for tests `MEND_NODE_TEST_IMAGE_GRACE_MS`.
+    pub image_grace_ms: u64 = IMAGE_GRACE_MS
+    pub keep_every_ms: u64 = KEEP_EVERY_MS
     /// This `serve` start's id: what the node's word on its image (`image.json`) is written under.
     pub start: str = ""
     /// How long a session with nothing to do keeps its slot.

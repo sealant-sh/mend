@@ -58,7 +58,9 @@ rules describe `main` and do not apply here.
   a session that comes meanwhile waits for it. It says how its image stands (`nodeproto.Image`), the
   server keeps it on the machine's row (migration 22) and places a new session only on a machine
   whose image is ready (`session.Fit.ImagePreparing`, `ImageFailed`), saying so
-  (`api.Waiting.ImagePreparing`); `mend nodes` and `mend server status` show it. `docs/blood-starts.md`. `words.blood`: its codes that may leave; each of
+  (`api.Waiting.ImagePreparing`); `mend nodes` and `mend server status` show it. It keeps its current image and every image a
+  workspace names, and forgets any other of its own a day after it was last named (`keep.blood`).
+  `docs/blood-starts.md`. `words.blood`: its codes that may leave; each of
   `serve`'s tasks provides its own export layer (`serve.blood` says why).
 - `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output,
   and saves the workspace into a store on its own disk (`saver.blood`, `saves.blood`, `watch.blood`),

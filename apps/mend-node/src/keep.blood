@@ -1,0 +1,143 @@
+namespace node
+
+// Which of its own workspace images a node keeps (docs/blood-starts.md, "Retention knows them"):
+// its current image, and every image a workspace's record names; for microVMs, the root disk each
+// was built over. Anything else of its own (a base tag, `mend-base:ctx-*`, or a root disk it built)
+// goes a day after it was last named, once the node's own preparation is done. Nothing that is not
+// its own is ever touched: `mend-base:dev`, an operator's image. When each was last named is kept
+// in `<root>/images-named.json`, so a node that restarts does not start the day again.
+
+/// When an image of the node's own was last named.
+@derive(std.Json, Eq, Show)
+pub struct NamedAt {
+    pub reference: str
+    pub at_ms: u64
+}
+
+/// How long an image of its own no one names is kept.
+pub const IMAGE_GRACE_MS: u64 = 86_400_000
+
+/// How often the node looks.
+pub const KEEP_EVERY_MS: u64 = 3_600_000
+
+/// Which of `own` to forget at `now`: those this node named once (`seen`) and `named` does not name
+/// now, last named `grace_ms` ago or more. One this node never named is never forgotten: base tags
+/// belong to the whole Docker, and another node's current image is one this node never named. And
+/// when each is last named, for next time: only images still here are kept in it. Pure.
+pub fn images_to_forget(own: Vec<runtime.OwnImage>, named: Vec<str>, seen: Vec<NamedAt>, now: u64, grace_ms: u64 = IMAGE_GRACE_MS) -> (Vec<runtime.OwnImage>, Vec<NamedAt>) {
+    let forget: Vec<runtime.OwnImage> = []
+    let next: Vec<NamedAt> = []
+    for o in own {
+        if named.contains(o.reference) {
+            if !next.any({ n => n.reference == o.reference }) { next.push(NamedAt { reference: o.reference.clone(), at_ms: now }) }
+            continue
+        }
+        let last = seen.find({ n => n.reference == o.reference })
+        match last {
+            // Never named by this node: another node's on the same Docker, or one it does not know.
+            // Never touched, and not kept in its times.
+            .None => {},
+            .Some(l) => {
+                if now >= l.at_ms + grace_ms { forget.push(o.clone()) } else if !next.any({ n => n.reference == o.reference }) { next.push(l.clone()) }
+            },
+        }
+    }
+    (forget, next)
+}
+
+pub fn named_path(root: str) -> str { std.path.join(root, "images-named.json") }
+
+/// One workspace's record, as the look read it.
+@derive(Eq, Show)
+pub enum RecordRead {
+    /// Read: the image it names ("" for none).
+    Named { image: str }
+    /// There, and it cannot be read (or whether it is there cannot be told).
+    Unreadable { id: str }
+}
+
+/// The images named now, from the node's own and every workspace's record: `.Err` with the first
+/// record that could not be read, when one could not, since its image may be one a workspace still
+/// needs. Pure.
+pub fn named_from(current: str, records: Vec<RecordRead>) -> Result<Vec<str>, str> {
+    let out: Vec<str> = [current.clone()]
+    for r in records {
+        match r {
+            .Named { image } => if !image.is_empty() && !out.contains(image) { out.push(image.clone()) },
+            .Unreadable { id } => return .Err(id.clone()),
+        }
+    }
+    .Ok(out)
+}
+
+/// Every workspace's record under the node's root, as read now: `.Err` when the list itself cannot
+/// be read. A directory with no record names nothing.
+priv fn records_now(cfg: Serve) -> Result<Vec<RecordRead>, str> needs { std.sys.Fs } {
+    let base = std.path.join(cfg.ctx.root, "workspaces")
+    let there = try std.sys.Fs.exists(base)
+    match there {
+        .Ok(false) => return .Ok([]),
+        .Err(_) => return .Err("the workspaces under ${cfg.ctx.root}"),
+        .Ok(true) => {},
+    }
+    let listed = try std.sys.Fs.list(base)
+    let .Ok(entries) = listed else { return .Err("the workspaces under ${cfg.ctx.root}") }
+    let out: Vec<RecordRead> = []
+    for e in entries {
+        let dir = std.path.join(base, e.name)
+        match try std.sys.Fs.exists(std.path.join(dir, "workspace.json")) {
+            .Ok(false) => continue,
+            .Err(_) => { out.push(.Unreadable { id: e.name.clone() }); continue },
+            .Ok(true) => {},
+        }
+        match try load_workspace(dir) {
+            .Ok(.Some(r)) => out.push(.Named { image: r.image.clone() }),
+            _ => out.push(.Unreadable { id: e.name.clone() }),
+        }
+    }
+    .Ok(out)
+}
+
+/// One look: once this start's image is ready, what a making left half way is swept, and each
+/// image of its own no one named for a day is forgotten, said in a record each.
+pub fn keep_images(cfg: Serve, now: u64) needs { std.Log, runtime.Runtime, std.sys.Fs } {
+    let st = load_image_state(cfg.ctx.root)
+    if !(st is .Some(x) && x.start == cfg.start && x.state == "ready") { return }
+    let swept = (try runtime.Runtime.sweep_leftovers()).ok() ?? 0
+    if swept > 0 { std.Log.log(.Info, "node.keep", "swept $swept things an image's making left half way", [.Uint(telemetry.COUNT, swept)]) }
+    let .Some(own) = (try runtime.Runtime.own_images()).ok() else { return }
+    let seen: Vec<NamedAt> = (try std.json.decode<Vec<NamedAt>>(std.sys.Fs.read_text(named_path(cfg.ctx.root)) ?? "[]")).ok() ?? []
+    // Every record read, or nothing forgotten this look: an image a record names is never removed,
+    // and one that cannot be read may name it.
+    let records = records_now(cfg)
+    let named = match records { .Ok(rs) => named_from(cfg.image, rs), .Err(what) => Result<Vec<str>, str>.Err(what) }
+    let .Ok(names) = named else {
+        std.Log.log(.Warn, "node.keep", "forgets no image this time: ${named.err() ?? ""} cannot be read, and may name one a workspace needs", [.Str(telemetry.STATE, "unread")])
+        return
+    }
+    let (forget, next) = images_to_forget(own, names, seen, now, cfg.image_grace_ms)
+    for o in forget {
+        let gone = (try runtime.Runtime.forget_image(o)).ok() ?? false
+        if gone {
+            std.Log.log(.Info, "node.keep", "forgot the workspace image ${o.reference} (${o.bytes / 1_048_576} MiB of root disk): no workspace named it for a day", [.Str(telemetry.STATE, "forgotten"), .Uint(telemetry.BYTES, o.bytes)])
+        } else {
+            // Still in use by a workspace the runtime knows: kept, and its day starts again.
+            next.push(NamedAt { reference: o.reference.clone(), at_ms: now })
+        }
+    }
+    let wrote = try std.sys.Fs.write_atomic(named_path(cfg.ctx.root), std.bytes.of_str(std.json.encode(next)).view_of())
+    if wrote is .Err(e) { std.Log.log(.Warn, "node.keep", "cannot keep when each image was last named in ${named_path(cfg.ctx.root)}: ${std.text.show(e.kind)}") }
+}
+
+/// Looks every `KEEP_EVERY_MS`, and a minute after the start, until `stop` closes.
+pub fn keep_images_loop(cfg: Serve, stop: std.sync.Channel<u8>) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs } {
+    let wait = std.num.min(60_000u64, cfg.keep_every_ms)
+    loop {
+        match move stop.recv_timeout(wait * 1_000_000) {
+            .Err(.Timeout) => {},
+            _ => return,
+        }
+        keep_images(cfg, now_ms())
+        wait = cfg.keep_every_ms
+    }
+}

@@ -40,6 +40,9 @@ priv fn wait_waiting_reason(port: u16, key: str, sid: str, code: str, ms: u64) -
     }
 }
 
+/// Whether Docker holds `image` here.
+priv fn image_here(image: str) -> bool needs { std.sys.Process } { sh_out("docker image inspect --format ok '$image' 2>/dev/null") == "ok" }
+
 @tag("db")
 @timeout(ms: 1_800_000)
 test "a node without its image prepares it in the background, and a prompt sent at once waits for it and completes" {
@@ -277,6 +280,71 @@ test "a machine whose image could not be prepared is passed over: a new session 
         if nb is .Ok(n) { kill_bg(n) }
         kill_bg(srv)
         if !failures.is_empty() { std.sys.Stdio.eprintln("node A said:\n${std.sys.Fs.read_text(rig_path(r, "node-a.log")) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@timeout(ms: 1_800_000)
+test "an image of the node's own that no workspace names any more is forgotten after its grace, and one a workspace names, or not the node's own, is kept" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "an image of the node's own that no workspace names any more is forgotten after its grace, and one a workspace names, or not the node's own, is kept"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        // A base-shaped tag of this test's own, on the job's image: no other test uses it.
+        let own = "mend-base:ctx-0000000000000000"
+        let _ = sh_out("docker tag '${kit.image}' '$own'")
+        // And one this node never names, as another node's current image on the same Docker.
+        let others = "mend-base:ctx-1111111111111111"
+        let _ = sh_out("docker tag '${kit.image}' '$others'")
+        let k = kit.clone()
+        k.image = own.clone()
+        let r = new_rig(k)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let first = try bg_node_with(r, port, rig_path(r, "node1.log"), [], [])
+        let later: Option<Bg> = .None
+        let ran = try {
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let t = prompt(port, r.key, sid, "start", mut failures)?
+            let (_, o) = turn_text(read_until_settled(port, r.key, sid, t, 600_000)?.view_of(), t)
+            check(mut failures, o == "completed", "the turn completed on the node's own image: $o")
+            if first is .Ok(n) { kill_bg(n) }
+            // The node now on the job's image, with a grace of 3 s: the workspace still names the old.
+            let k2 = r.kit.clone()
+            k2.image = kit.image.clone()
+            let moved = Rig { kit: k2, db: r.db.clone(), db_url: r.db_url.clone(), key: r.key.clone(), dir: r.dir.clone() }
+            let second = bg_node_with(moved, port, rig_path(r, "node2.log"), [], ["MEND_NODE_TEST_IMAGE_GRACE_MS=3000"])?
+            let named_by = now_ns() + 20_000_000_000
+            while now_ns() < named_by { sleep_ms(1_000) } // wait: the node looks every 2 s; 20 s of looks, with the workspace naming it, must keep it
+            check(mut failures, image_here(own), "an image a workspace names is kept past its grace")
+            kill_bg(second)
+            // The workspace removed: nothing names it now.
+            let ws = "s-${sid.replace("-", "")}"
+            let rm: Option<std.sys.Output> = try std.sys.Process.run(node_tool(r, ["rm", "--discard-unsaved", ws.clone()]))
+            check(mut failures, rm.is_some(), "the workspace was removed")
+            later = .Some(bg_node_with(moved, port, rig_path(r, "node3.log"), [], ["MEND_NODE_TEST_IMAGE_GRACE_MS=3000"])?)
+            let deadline = now_ns() + 120_000_000_000
+            while image_here(own) && now_ns() < deadline { sleep_ms(500) }
+            check(mut failures, !image_here(own), "the image no workspace names was forgotten after its grace")
+            check(mut failures, wait_said(rig_path(r, "node3.log"), "forgot the workspace image $own", 1, 10_000), "the node said it forgot it")
+            check(mut failures, image_here(kit.image), "the job's own image, not the node's, is kept")
+            check(mut failures, image_here(others), "a base tag this node never named (another node's) is kept")
+        }
+        check(mut failures, ran.is_ok() && first.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if later is .Some(n) { kill_bg(n) }
+        kill_bg(srv)
+        let _ = sh_out("docker image rm '$own' '$others' >/dev/null 2>&1; true")
+        if !failures.is_empty() { std.sys.Stdio.eprintln("the last node said:\n${std.sys.Fs.read_text(rig_path(r, "node3.log")) ?? ""}") }
         end_rig(r)
         assert report(failures)
     }

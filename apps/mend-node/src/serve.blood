@@ -905,6 +905,9 @@ priv fn serve_slots(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve,
         }
         let every = cfg.ctx.tend_ms
         let tender = fork { exported_tend(q, level, stop, every) }
+        // The image's preparation, then which images are kept, on one task: the keeper looks only
+        // once this start's image is ready. (A fourth fork in this scope is refused by Blood
+        // 0.0.28's lowering, `UseUninit`, though `blood check` accepts it.)
         let preparer = fork { exported_prepare(q, level, cfg, stop) }
         provide { telemetry.export.Export(q, level) } { run_link(cfg, srv, token_file, inboxes, up, forgot) }
         for i in 0..slots { std.sync.Channel.close(inboxes[i]) }
@@ -944,7 +947,10 @@ priv fn exported_slot(q: telemetry.export.Queue, level: std.log.Level, cfg: Serv
 }
 
 priv fn exported_prepare(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve, stop: std.sync.Channel<u8>) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs, linux.Sys } {
-    provide { telemetry.export.Export(q, level) } { prepare_image_loop(cfg, stop) }
+    provide { telemetry.export.Export(q, level) } {
+        prepare_image_loop(cfg, stop)
+        keep_images_loop(cfg, stop)
+    }
 }
 
 priv fn exported_tend(q: telemetry.export.Queue, level: std.log.Level, stop: std.sync.Channel<u8>, every: u64) needs { std.Log, runtime.Runtime, std.sys.Clock } {
