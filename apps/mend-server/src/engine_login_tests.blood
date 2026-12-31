@@ -20,7 +20,7 @@ test "a session that waits for its login says why as a code: no logins kept, a d
         let got = try {
             provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = store.migrate()?
-                let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new(), waiting_reason: Map.new() }
+                let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new() }
                 let l = new_link(-1, "m1", "", now_ms())
                 l.hello = true
                 e.links.push(l)
@@ -71,19 +71,19 @@ test "a session's wait is one record for each change of reason and one event for
                 let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?
                 let p = store.create_project(store.grant_as(ada.id, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["/tmp/none"], false)? ?? fail sql.Error.NotFound
                 let sid = (store.create_session(store.grant_as(ada.id, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "")? ?? fail sql.Error.NotFound).id
-                let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new(), waiting_reason: Map.new() }
+                let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new() }
                 // A hundred looks with nothing changed.
-                for _ in 0u64..100 { say_waiting(mut e, sid, "no_machine", "the prompt waits: no machine can run it now (box: it is full)")? }
+                for _ in 0u64..100 { say_waiting(mut e, sid, "", "no_machine", "the prompt waits: no machine can run it now (box: it is full)")? }
                 let first = (waits_of(sid)?, buf.snapshot().len())
                 // The words change, for the same reason: an event, no record.
-                for _ in 0u64..100 { say_waiting(mut e, sid, "no_machine", "the prompt waits: no machine can run it now (box: it is drained)")? }
+                for _ in 0u64..100 { say_waiting(mut e, sid, "", "no_machine", "the prompt waits: no machine can run it now (box: it is drained)")? }
                 let words = (waits_of(sid)?, buf.snapshot().len())
                 // The reason changes: one of each.
-                for _ in 0u64..100 { say_waiting(mut e, sid, "no_login", "the prompt waits for your Codex login")? }
+                for _ in 0u64..100 { say_waiting(mut e, sid, "", "no_login", "the prompt waits for your Codex login")? }
                 let reason = (waits_of(sid)?, buf.snapshot().len())
                 // A server started again knows nothing it said: the same wait is a record, never an event.
-                let again = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new(), waiting_reason: Map.new() }
-                say_waiting(mut again, sid, "no_login", "the prompt waits for your Codex login")?
+                let again = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new() }
+                say_waiting(mut again, sid, "", "no_login", "the prompt waits for your Codex login")?
                 let restarted = (waits_of(sid)?, buf.snapshot().len())
                 (first, words, reason, restarted)
             }
@@ -97,5 +97,57 @@ test "a session's wait is one record for each change of reason and one event for
         assert restarted == (3, 3)
         let recs = buf.snapshot()
         assert recs[0].target == "server.engine" && recs[1].fields.any({ f => f.key == telemetry.REASON && f.value is .Str(v) && v == "no_login" })
+    }
+}
+
+/// The words session `sid` waits with on its record now.
+priv fn words_of(sid: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT waiting_why FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a session's wait follows its reason through every machine leaving and coming back, and a prompt sent again after an interrupt is said again" {
+    let buf = log.Ring.Buffer.new(256)
+    defer buf.close()
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null, log.Ring(buf) } {
+        let .Some(url) = store.test_database_url("waiting turns") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let login = "the prompt waits for your Codex login: connect it with mend connect codex"
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?
+                let p = store.create_project(store.grant_as(ada.id, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["/tmp/none"], false)? ?? fail sql.Error.NotFound
+                let sid = (store.create_session(store.grant_as(ada.id, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "")? ?? fail sql.Error.NotFound).id
+                let t1 = (store.queue_prompt(store.grant_as(ada.id, .Steer, sid)? ?? fail sql.Error.NotFound, sid, "one")? ?? fail sql.Error.NotFound).id
+                let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new() }
+                // It waits for a login; every machine goes, and it waits for one, as the engine says
+                // it with none connected; one comes back, and the login is still missing.
+                say_waiting(mut e, sid, t1, "no_login", login)?
+                say_waiting(mut e, sid, t1, "no_machine", store.NO_MACHINE_WORDS)?
+                say_waiting(mut e, sid, t1, "no_login", login)?
+                let back = words_of(sid)?
+                // Interrupted while it waits, then a prompt again, waiting for the same reason.
+                let _ = store.request_stop(store.grant_as(ada.id, .Steer, sid)? ?? fail sql.Error.NotFound, sid)?
+                let t2 = (store.queue_prompt(store.grant_as(ada.id, .Steer, sid)? ?? fail sql.Error.NotFound, sid, "two")? ?? fail sql.Error.NotFound).id
+                say_waiting(mut e, sid, t2, "no_login", login)?
+                let turns = sql"SELECT string_agg(coalesce(data->>'turn_id', ''), ',' ORDER BY seq) FROM session_events WHERE session_id = $sid::uuid AND kind = 'session.waiting'".scalar<str>()?
+                (back, turns, t1, t2, buf.snapshot().len())
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let (back, turns, t1, t2, records) = got?
+        assert back == login
+        // Four waits on the record: login, no machine, login again (turn one), login (turn two).
+        assert turns == "$t1,$t1,$t1,$t2"
+        assert records == 4
     }
 }

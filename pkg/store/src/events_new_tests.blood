@@ -132,3 +132,129 @@ test "a stop's save, a checkpoint, a landing and a workspace are on the record o
         checked?
     }
 }
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a landing the server ends while the node's word on its mark comes is ended once, and never brought back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("landing races") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 6)?
+        let checked = try {
+            let (ada, sid) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                (ada, sid)
+            }
+            let bad: Vec<str> = []
+            // Each way: the node says it made no checkpoint (it ends the landing too), or names
+            // one (it moves the landing on). The server's step ends it for a mark that took too long.
+            for round in 0u64..40 {
+                let mark_n: i64 = if round % 2 == 0 { 0 } else { 3 }
+                let l = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                    let .Started(l) = p_start_landing(sid, ada, "mend/r$round", true, 0, 0)? else { fail sql.Error.NotFound }
+                    l
+                }
+                let (stepped, marked) = scope {
+                    let a = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try landing_step(l.id, "marking", "failed", "the workspace did not say what it saved in time", 0, 0, "", false)).unwrap_or(false) } }
+                    let b = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try landing_marked(sid, "n1", l.seq, mark_n, "no checkpoint")).unwrap_or(false) } }
+                    (std.tasks.Task.join_ok(move a), std.tasks.Task.join_ok(move b))
+                }
+                provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                    let lid = l.id.clone()
+                    let ends = sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'landing.ended' AND data->>'landing' = $lid".scalar<i64>()?
+                    let state = sql"SELECT state FROM landings WHERE id = $lid::uuid".scalar<str>()?
+                    // One of the two moved it; the other found nothing to do.
+                    if stepped == marked { bad.push("round $round: both or neither moved it ($stepped)") }
+                    if state == "failed" && ends != 1 { bad.push("round $round: failed with $ends ends") }
+                    if state == "deriving" && (ends != 0 || stepped) { bad.push("round $round: deriving with $ends ends, stepped $stepped") }
+                    // The next round's landing needs this one over.
+                    let _ = sql"UPDATE landings SET state = 'failed', done_at = now() WHERE id = $lid::uuid AND state = 'deriving'".exec()?
+                }
+            }
+            assert bad.is_empty()
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+/// Waits, at most `ms`, until a connection to this database waits for a lock.
+priv fn until_blocked(ms: u64) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let deadline = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        let n = sql"SELECT count(*)::bigint FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'".scalar<i64>()?
+        if n > 0 { return true }
+        if std.sys.Clock.now() > deadline { return false }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+/// Ends landing `lid` in a transaction held until another connection waits for its row, as a
+/// step of the server's would that took longer than the node's word.
+priv fn end_holding(lid: str) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let _ = tx.exec(sql"UPDATE landings SET state = 'failed', why = 'it took too long', done_at = now() WHERE id = $lid::uuid AND state = 'marking'")?
+        until_blocked(20_000)?
+    })?
+}
+
+/// Waits, at most `ms`, until another connection holds a write lock on `landings`.
+priv fn until_held(ms: u64) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let deadline = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        let n = sql"SELECT count(*)::bigint FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname = 'landings' AND l.mode = 'RowExclusiveLock' AND l.granted AND l.pid <> pg_backend_pid()".scalar<i64>()?
+        if n > 0 { return true }
+        if std.sys.Clock.now() > deadline { return false }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a node's word on a mark that comes while another connection ends the landing does nothing, both ways" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("landing late word") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 6)?
+        let checked = try {
+            let (ada, sid) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                (ada, sid)
+            }
+            // The node says no checkpoint (it would end the landing), then names one (it would move
+            // it on): each while another connection holds the landing's row, ending it.
+            for mark_n in [0i64, 3] {
+                let l = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                    let .Started(l) = p_start_landing(sid, ada, "mend/late$mark_n", true, 0, 0)? else { fail sql.Error.NotFound }
+                    l
+                }
+                let lid = l.id.clone()
+                let (held, said) = scope {
+                    let ender = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try end_holding(lid)).unwrap_or(false) } }
+                    let late = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                        let _ = (try until_held(20_000)).unwrap_or(false)
+                        (try landing_marked(sid, "n1", l.seq, mark_n, "no checkpoint")).unwrap_or(true)
+                    } }
+                    (std.tasks.Task.join_ok(move ender), std.tasks.Task.join_ok(move late))
+                }
+                provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                    assert held
+                    // The late word found the landing over: nothing moved, no end said by it.
+                    assert !said
+                    assert sql"SELECT state FROM landings WHERE id = $lid::uuid".scalar<str>()? == "failed"
+                    assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'landing.ended' AND data->>'landing' = $lid".scalar<i64>()? == 0
+                }
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

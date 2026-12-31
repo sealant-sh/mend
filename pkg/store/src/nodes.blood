@@ -235,10 +235,19 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>, 
     })?
 }
 
+/// What a turn waits with when no machine is connected at all.
+pub const NO_MACHINE_WORDS: str = "no machine is connected; the prompt waits until one is"
+
 /// Says on the session record that turn `turn_id` waits for a machine. Returns whether it said
 /// so now: only when the words it waits with change.
 pub fn mark_waiting(session_id: str, turn_id: str) -> bool needs { sql.Db } fails { sql.Error } {
-    waiting_said(session_id, turn_id, "no machine is connected; the prompt waits until one is")?
+    waiting_said(session_id, turn_id, NO_MACHINE_WORDS)?
+}
+
+/// Says on the session record that turn `turn_id` (or the session, "") waits, with `why`.
+/// Returns whether it said so now: only when the words changed.
+pub fn mark_waiting_for(session_id: str, turn_id: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
+    waiting_said(session_id, turn_id, why)?
 }
 
 /// Says on the session record why its next turn waits: `why`, in a person's words, which never hold
@@ -258,6 +267,12 @@ priv fn waiting_said(session_id: str, turn_id: str, why: str) -> bool needs { sq
         let _ = append_event(tx, session_id, turn_id, "session.waiting", data)?
         true
     })?
+}
+
+/// A turn that waited settled without running, in `tx`, which holds session `session_id`'s row:
+/// the words go with it, so the next prompt's wait is said again, even for the same reason.
+pub fn forget_waiting(tx: sql.Tx, session_id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"UPDATE sessions SET waiting = false, waiting_why = '' WHERE id = $session_id::uuid AND (waiting OR waiting_why <> '')")?
 }
 
 /// The session's next turn no longer waits: the words are forgotten, so a wait after it is said.

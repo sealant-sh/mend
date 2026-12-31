@@ -412,6 +412,10 @@ pub fn landing_step(id: str, from: str, to: str, why: str, mark_n: i64, checkpoi
     let words = if why.len() > 4_000 { why[0..why.floor_char_boundary(4_000)].clone() } else { why.clone() }
     let done = to == "pushed" || to == "nothing" || to == "refused" || to == "failed"
     sql.tx({ mut tx =>
+        // The session's row first, as every writer of a landing and its record takes them: its
+        // record's sequence is the session's.
+        let .Some(sid) = tx.scalar_opt<str>(sql"SELECT session_id::text FROM landings WHERE id = $id::uuid")? else { return false }
+        let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
         let .Some(moved) = tx.query_opt<LandingMoved>(sql"UPDATE landings SET state = $to, why = $words, mark_n = $mark_n, checkpoint_n = $checkpoint_n, commit_id = $commit, mend_commit = $mend_commit, done_at = CASE WHEN $done THEN now() ELSE done_at END WHERE id = $id::uuid AND state = $from RETURNING session_id::text AS session_id, branch")? else { return false }
         if done { landing_ended(tx, moved.session_id, id, moved.branch, to, commit)? }
         true
@@ -460,16 +464,20 @@ pub fn landing_marked(session_id: str, node: str, seq: i64, n: i64, why: str) ->
     sql.tx({ mut tx =>
         let .Some(placed) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $session_id::uuid FOR UPDATE")? else { return false }
         if placed != node { return false }
-        let .Some(lid) = tx.scalar_opt<str>(sql"SELECT id::text FROM landings WHERE session_id = $session_id::uuid AND seq = $seq AND state = 'marking'")? else { return false }
+        // The landing's row locked as it is read, and moved only from `marking`: a step of the
+        // server's that ended it first (the mark took too long) leaves the late word nothing to do,
+        // never a second end or a landing brought back to life.
+        let .Some(lid) = tx.scalar_opt<str>(sql"SELECT id::text FROM landings WHERE session_id = $session_id::uuid AND seq = $seq AND state = 'marking' FOR UPDATE")? else { return false }
         if n <= 0 {
             let words = if why.is_empty() { "the workspace made no checkpoint" } else { why.clone() }
-            let branch = tx.scalar<str>(sql"UPDATE landings SET state = 'failed', why = $words, done_at = now() WHERE id = $lid::uuid RETURNING branch")?
+            let .Some(branch) = tx.scalar_opt<str>(sql"UPDATE landings SET state = 'failed', why = $words, done_at = now() WHERE id = $lid::uuid AND state = 'marking' RETURNING branch")? else { return false }
             landing_ended(tx, session_id, lid, branch, "failed", "")?
             return true
         }
         let .Some(w) = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $session_id::uuid FOR UPDATE")? else { return false }
+        let moved = tx.exec(sql"UPDATE landings SET state = 'deriving', mark_n = $n, checkpoint_n = $n WHERE id = $lid::uuid AND state = 'marking'")?
+        if moved != 1 { return false }
         add_checkpoint(tx, w, n)?
-        let _ = tx.exec(sql"UPDATE landings SET state = 'deriving', mark_n = $n, checkpoint_n = $n WHERE id = $lid::uuid")?
         true
     })?
 }
