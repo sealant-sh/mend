@@ -61,6 +61,11 @@ priv fn count_of(text: str, marker: str) -> u64 {
 /// The rig, its server with a store and its node running, and a session on them. A step that fails
 /// says which it was and why, with what the server and the node said, and what it had started ends.
 priv fn saving(name: str, server_env: Vec<str>, node_env: Vec<str>, mut failures: Vec<str>) -> Option<(Saving, Bg, Bg)> needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } {
+    saving_with(name, server_env, [], node_env, mut failures)
+}
+
+/// `saving`, with more of the server's command line (`Saving.server_args`).
+priv fn saving_with(name: str, server_env: Vec<str>, server_args: Vec<str>, node_env: Vec<str>, mut failures: Vec<str>) -> Option<(Saving, Bg, Bg)> needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } {
     let .Some(kit) = needs_node(name) else { return .None }
     let .Some(r) = rig_said(kit, mut failures) else { return .None }
     let repo = rig_path(r, "repo")
@@ -71,7 +76,7 @@ priv fn saving(name: str, server_env: Vec<str>, node_env: Vec<str>, mut failures
     }
     if made is .Err(e) { return saving_failed(r, .None, .None, "the repository", e, mut failures) }
     let port = match try free_port(r) { .Ok(p) => p, .Err(e) => return saving_failed(r, .None, .None, "a free port", e, mut failures) }
-    let s = Saving { r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: server_env.clone(), node_env: node_env.clone(), sid: "", starts: 0 }
+    let s = Saving { r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: server_env.clone(), server_args: server_args.clone(), node_env: node_env.clone(), sid: "", starts: 0 }
     let srv = match try bg_server_env(s) { .Ok(b) => b, .Err(e) => return saving_failed(r, .None, .None, "the server", e, mut failures) }
     let node = match try bg_node_with(r, port, s.node_log, [], s.node_env.clone()) { .Ok(b) => b, .Err(e) => return saving_failed(r, .Some(srv), .None, "the node", e, mut failures) }
     let sid = match try session_on(port, r.key, repo, mut failures) { .Ok(x) => x, .Err(e) => return saving_failed(r, .Some(srv), .Some(node), "the first session", e, mut failures) }

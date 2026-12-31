@@ -62,6 +62,32 @@ priv fn plan_answer(out: str, ms: u64) -> (u16, str) needs { std.sys.Fs, std.sys
     }
 }
 
+/// The most store slots `/metrics` said were held, waiting until it says all of them are or `until`
+/// (ms) passes. Its port is the one the server's log says.
+priv fn slots_all_held(log: str, until: u64) -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    let marker = "/metrics, /healthz and /readyz answer on 127.0.0.1:"
+    let seen: u64 = 0
+    loop {
+        let line = said_line(log, marker)
+        let rest = (try line.find(marker)).ok().map({ move i => line[i + marker.len()..line.len()].clone() }) ?? ""
+        // The record's message ends at its quote: `...127.0.0.1:PORT"`.
+        let mport = (std.num.parse_u64(rest.split("\"").get_cloned(0) ?? "") ?? 0).to_u16()
+        if mport > 0 {
+            let page = (try call(mport, "GET", "/metrics", "", "")).ok().map({ move r => r.body }) ?? ""
+            let want = "mend_server_slots_held{kind=\"store\"} "
+            if (try page.find(want)).ok() is .Some(k) {
+                let after: str = page[k + want.len()..page.len()].clone()
+                let first: str = after.split("\n").get_cloned(0) ?? ""
+                let n = std.num.parse_u64(first) ?? 0
+                if n > seen { seen = n }
+                if n >= STORE_SLOTS { return n }
+            }
+        }
+        if now_ms() >= until { return seen }
+        sleep_ms(100)
+    }
+}
+
 /// A plan of one new pack, as node A would ask: the server looks at the store for it.
 priv fn plan_body(sid: str, epoch: i64, i: u64) -> str {
     let key = capture.format.Key.of(std.bytes.of_str("a pack the store never had $sid $i").view_of()).hex()
@@ -88,7 +114,8 @@ test "a store that answers nothing holds at most the store's slots: sign-in stil
         let tmp = std.r#test.TempDir.with_prefix("mend-slowstore")?
         defer std.r#test.TempDir.close(move tmp)?
         let px = store_proxy(tmp.path())?
-        let .Some((s, srv, node)) = saving(name, ["MEND_S3_ENDPOINT=${proxied_endpoint(px)}"], ["MEND_S3_ENDPOINT=${proxied_endpoint(px)}"], mut failures) else {
+        // `/metrics` says how many store slots are held: the probe goes once all are.
+        let .Some((s, srv, node)) = saving_with(name, ["MEND_S3_ENDPOINT=${proxied_endpoint(px)}"], ["--metrics-port", "0"], [], mut failures) else {
             kill_bg(px.proc)
             assert node_unset()
             return
@@ -118,9 +145,10 @@ test "a store that answers nothing holds at most the store's slots: sign-in stil
                 let out = std.path.join(tmp.path(), "plan-$i")
                 held.push((plan_bg(port, token, plan_body(sid, epoch, i), out)?, out))
             }
-            // wait: the plans reach their looks at the store, which say nothing outside the server.
-            sleep_ms(3_000)
-            // Every slot held: another plan is told busy at once, and the API answers.
+            // Every slot held, as `/metrics` says, well within the held plans' budget: another plan is
+            // told busy at once, and the API answers.
+            let held_now = slots_all_held(s.server_log, t0 + PLAN_BUDGET_MS - 8_000)
+            check(mut failures, held_now == STORE_SLOTS, "all $STORE_SLOTS store slots were held by the plans before their budget: $held_now of them")
             let probe = as_node(port, token, "/node/plan", plan_body(sid, epoch, 99))
             let signed = (try raw_call(port, "POST", "/auth/sign-in", "", "{\"login\":\"nobody\",\"password\":\"not a password of anyone\"}", "Origin: http://127.0.0.1:$port\r\n")).ok().map({ move r => r.status }) ?? 0
             let listed = (try call(port, "GET", "/sessions", s.r.key, "")).ok().map({ move r => r.status }) ?? 0
