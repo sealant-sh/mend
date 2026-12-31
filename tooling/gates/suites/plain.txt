@@ -378,6 +378,7 @@ mend.server.a manifest that names a path outside the build, or no index.html, is
 mend.server.a path that is not UTF-8 is shown, its bytes kept in hex, never dropped
 mend.server.a push goes only to an address the guard allows, pinned to it, with the login in git's environment alone
 mend.server.a push to a URL is refused in words by a git older than 2.37, which would look the name up again
+mend.server.a pusher goes on past each landing it does nothing with, and stops at the first it pushes
 mend.server.a route's code is its name in lower case, and every one is a word
 mend.server.a sequence or turn number past i64's maximum is refused, never wrapped
 mend.server.a server with no console says how to give it one, at 404

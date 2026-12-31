@@ -1,0 +1,18 @@
+namespace mend.server
+
+test "a pusher goes on past each landing it does nothing with, and stops at the first it pushes" {
+    let offered: Vec<u64> = []
+    let four: Vec<u64> = [1, 2, 3, 4]
+    let taken = first_taken(four) { n =>
+        offered.push(n)
+        n == 3
+    }
+    assert taken && offered == [1, 2, 3]
+    let none: Vec<u64> = []
+    let two: Vec<u64> = [1, 2]
+    assert !first_taken(two) { n =>
+        none.push(n)
+        false
+    }
+    assert none == [1, 2]
+}
