@@ -232,7 +232,10 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
                 if f.path.is_empty() || f.path.starts_with("/") || f.path.contains("..") || f.path.len() > 256 || f.data.len() > MAX_LOGIN_FILE { return .Some("login") }
             }
             for v in env { if v.key.is_empty() || v.key.len() > 128 || v.key.contains("=") || v.value.len() > MAX_LOGIN_FILE { return .Some("login") } }
-            for b in brokered { if b.placeholder.len() < 16 || b.headers.is_empty() || b.hosts.is_empty() { return .Some("login") } }
+            for b in brokered {
+                if b.placeholder.len() < 16 || b.headers.is_empty() || b.hosts.is_empty() || b.ports.len() > 4 { return .Some("login") }
+                for port in b.ports { if port == 0 || port > 65535 { return .Some("login") } }
+            }
             .None
         },
         .Git { session, git, .. } => {

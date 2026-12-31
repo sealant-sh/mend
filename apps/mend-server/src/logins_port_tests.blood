@@ -1,0 +1,9 @@
+namespace mend.server
+
+test "an agent key whose endpoint names a port is brokered on that port, and on the provider's own otherwise" {
+    assert ports_of("") == []
+    assert ports_of("https://llm.example.com/v1") == []
+    assert ports_of("https://llm.example.com:443/v1") == []
+    assert ports_of("https://llm.example.com:8443/v1") == [8443]
+    assert host_of("https://llm.example.com:8443/v1", "api.anthropic.com") == "llm.example.com"
+}

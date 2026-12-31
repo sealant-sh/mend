@@ -76,3 +76,16 @@ test "an operation id is 8 to 64 bytes of letters, digits, '-' and '_'" {
     assert !operation_ok("caf\u{e9}0000")
     assert !operation_ok("new\nline0")
 }
+
+test "an agent key's endpoint keeps its port: the one it names, else the scheme's, and a bad one is refused" {
+    assert endpoint_port("https://llm.example.com/v1") == 443
+    assert endpoint_port("https://llm.example.com:8443/v1") == 8443
+    assert endpoint_port("https://llm.example.com:8443") == 8443
+    assert endpoint_port("http://llm.example.com") == 80
+    for bad in ["https://llm.example.com:/v1", "https://llm.example.com:0", "https://llm.example.com:65536", "https://llm.example.com:8x43", "https://llm.example.com:123456", "ftp://x:21"] {
+        std.test.assert_eq(bad, endpoint_port(bad), 0)
+    }
+    assert endpoint_problem("https://llm.example.com:8443/v1") == ("", "llm.example.com")
+    let (problem, _) = endpoint_problem("https://llm.example.com:99999/v1")
+    assert problem.contains("port")
+}

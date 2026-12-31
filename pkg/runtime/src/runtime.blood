@@ -65,6 +65,8 @@ pub struct Secret {
     pub value: str
     pub headers: Vec<str>
     pub hosts: Vec<str>
+    /// 443 when it names none.
+    pub ports: Vec<u64> = []
 }
 
 /// A Git login the workspace's proxy sets on fetches of `repos` on `host`:`port`. It has no

@@ -206,3 +206,15 @@ test "what a response may not echo back: the header, its base64 and the password
     let short = Policy.from_json(git_doc("standard", "", binding("github.test", r#""/a""#).replace(GIT_AUTH, "Basic dTpwdw==")))?
     assert short.git[0].redactions() == ["Basic dTpwdw==", "dTpwdw=="]
 }
+
+test "TLS is read on every port a secret or a Git binding names, and a rule's only when it limits methods or paths under Restricted access" {
+    let bound = git_policy("standard", "")?
+    assert bound.tls_ports() == [443]
+    let on_port = Policy.from_json(git_doc("standard", r#", "secrets": [{"id": "s1", "placeholder": "mend_sec_PLACEHOLDER0001", "value": "v", "headers": ["authorization"], "hosts": ["api.test"], "ports": [8443, 443]}]"#, std.text.join([r#"{"id": "git1", "host": "git.test", "port": 2222, "repos": ["/a/b.git"], "authorization": ""#, GIT_AUTH, r#""}"#], "")))?
+    assert on_port.tls_ports() == [443, 2222, 8443]
+    // A rule that only opens a host and port reads nothing; one that limits methods does, and only
+    // under Restricted access, where it is enforced.
+    let rules = r#", "allow": [{"host": "a.test", "ports": [9000]}, {"host": "b.test", "ports": [9443], "methods": ["GET"]}]"#
+    assert Policy.from_json(git_doc("restricted", rules, binding("git.test", r#""/a/b.git""#)))?.tls_ports() == [443, 9443]
+    assert Policy.from_json(git_doc("standard", rules, binding("git.test", r#""/a/b.git""#)))?.tls_ports() == [443]
+}

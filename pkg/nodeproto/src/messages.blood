@@ -222,11 +222,13 @@ pub const MAX_GIT_LENDS: u64 = 16
 pub const MAX_GIT_REPOS: u64 = 256
 
 /// A secret the workspace's proxy adds: `value` in place of `placeholder`, in the headers named,
-/// on requests to the hosts named, on port 443.
+/// on requests to the hosts named, on `ports` (443 when it names none): an agent key's endpoint
+/// may name another.
 @derive(bind.Pack, Eq, Show)
 pub struct Brokered {
     pub placeholder: str
     @std.Show(show: hidden) pub value: str
     pub headers: Vec<str>
     pub hosts: Vec<str>
+    pub ports: Vec<u64> = []
 }

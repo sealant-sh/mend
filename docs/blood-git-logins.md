@@ -119,6 +119,32 @@ against a table of its own:
 - **The Basic value**: `x-access-token:<token>` for GitHub, `oauth2:<token>` for GitLab
   (`forge.basic_auth`), opened from its seal for that placement only.
 
+### A forge on a port other than 443, in a microVM
+
+A microVM's runner sends DNS to the proxy's resolver, port 80 to its HTTP listener, 443 to its
+HTTPS one, and every other TCP port to its plain TCP listener. That one saw no name, and passed a
+connection through untouched: a binding for `git.example.com:8443`, or an agent key whose endpoint
+names a port, never applied in a microVM, and a private clone there got 401. In Docker, git and the
+agents go through `https_proxy`, whose `CONNECT` names the host, on any port.
+
+Now the proxy reads TLS on every port its policy names (`Policy.tls_ports`: the ports of Git
+bindings and brokered secrets, and under Restricted access of a rule that limits methods or
+paths), as it does on 443:
+
+- A transparent TCP connection to one of those ports waits for its ClientHello, in pieces as on
+  443, bounded and buffered. One that starts with a ClientHello is decided as one to 443 is
+  (`decide_thttps`): the name, the intercept, the binding, a push refused. No name, or a name
+  nothing is bound to, goes as 443 would take it.
+- One whose client says nothing within `PEEK_MS` (400 ms) is a protocol whose server speaks first
+  (SSH, SMTP, a database): it goes on as TCP, decided as before. So does one whose first bytes are
+  not TLS, with every byte it sent going upstream first.
+- It is decided with the policy as it is when its ClientHello or its wait ends, not when it
+  started.
+- Restricted access opens nothing new: a bound port is open for its host's fetches alone, and
+  anything else there is refused as before.
+
+The runner's rules are as they were: no port is opened for a project.
+
 ### LFS
 
 A clone whose `.gitattributes` names `filter=lfs` puts one item on the turn that runs (`notice`,
@@ -136,9 +162,17 @@ commands later run as the image has them.
 - `apps/mend-node` `lend_tests`: after a restart, nothing goes to the proxy until both the login
   and the Git logins came, in either order, then both at the higher version; a withdrawn login
   goes at once.
-- `gitlend_e2e_tests` (`db`, Docker), on the real server and node against the stand-in internet's
-  forge at `forge.test` (smart HTTP, GitHub's `/user`, DNS), with the node's proxy opened to it
-  for tests:
+- `pkg/egress` `git_tests`: the ports TLS is read on.
+- `apps/mend-egress` (`egress`): over transparent TCP to a port the policy names, a secret goes in
+  (with its ClientHello whole, one byte at a time, and in pieces larger than a record), an unbound
+  name passes through, a server that speaks first is heard, plain HTTP goes through whole, and a
+  policy changed during the wait decides it; under Restricted access nothing new opens; a Git
+  login on a forge's port other than 443 goes on a fetch, and a push there is refused.
+- `gitlend_e2e_tests` (`db`), on the real server and node against the stand-in internet's forge
+  at `forge.test` (smart HTTP, GitHub's `/user`, DNS), with the node's proxy opened to it for
+  tests. The forge runs in a container of the net test image on Docker's bridge, on a port other
+  than 443: not this machine's own address, which every proxy refuses, nor loopback, which in a
+  microVM is the guest's own.
   - Ada's own project on a private repository: the turn completes, every fetch of the workspace
     carried her login, and nothing of it is in any file of the workspace, any process's arguments
     or environment, or git's config.
@@ -156,7 +190,8 @@ commands later run as the image has them.
   - Seen failing with `forge.plan` planted to lend where it asks.
 
 `gitlend_e2e_tests` runs twice in CI: on Docker in the `db` job, and in microVMs in the `vm` job
-(suite `gitlend-vm`).
+(suite `gitlend-vm`). Its first microVM run failed: the forge was at 127.0.0.2, which in a
+microVM is the guest's own loopback, and behind that the plain TCP listener read no TLS.
 
 ### Not covered by 1c
 

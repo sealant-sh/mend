@@ -101,7 +101,27 @@ pub fn endpoint_problem(e: str) -> (str, str) {
     let colon: Option<u64> = try hostport.find(":")
     let host = match colon { .Some(i) => hostport[0..i].clone(), .None => hostport.clone() }
     if host.is_empty() || host.len() > 253 { return ("the endpoint has no host", "") }
+    if colon is .Some(_) && endpoint_port(e) == 0 { return ("the endpoint's port must be a number from 1 to 65535", "") }
     ("", host)
+}
+
+/// The port an endpoint's requests go to: the one it names, or 443 for https:// and 80 for
+/// http://. 0 for a port that is not a number from 1 to 65535.
+pub fn endpoint_port(e: str) -> u64 {
+    let tls = e.starts_with("https://")
+    let rest = if tls { e[8..e.len()].clone() } else if e.starts_with("http://") { e[7..e.len()].clone() } else { return 0 }
+    let slash: Option<u64> = try rest.find("/")
+    let hostport = match slash { .Some(i) => rest[0..i].clone(), .None => rest.clone() }
+    let colon: Option<u64> = try hostport.find(":")
+    let Some(i) = colon else { return if tls { 443 } else { 80 } }
+    let digits: str = hostport[i + 1..hostport.len()].clone()
+    if digits.is_empty() || digits.len() > 5 { return 0 }
+    for k in 0u64..digits.len() {
+        let b = digits.byte(k)
+        if b < '0' || b > '9' { return 0 }
+    }
+    let n = (try std.num.parse_u64(digits)).ok() ?? 0
+    if n == 0 || n > 65535 { 0 } else { n }
 }
 
 pub fn LoginDraft.problem(d: LoginDraft) -> str {

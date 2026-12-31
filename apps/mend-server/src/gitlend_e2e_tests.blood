@@ -1,10 +1,15 @@
 namespace mend.server
 
-// A person's Git login lent to a Docker workspace's proxy (docs/blood-git-logins.md, 1c), on the
-// real server and node, against a forge of the stand-in internet (apps/mend-egress/testdata/
-// internet.py: smart HTTP by `git http-backend`, GitHub's `/user`, DNS) at 127.0.0.2, named
-// `forge.test`. The server reaches it because the test names it with --forge-host and a hosts
-// file; the workspace's proxy because the node opens 127.0.0.2 for tests and asks its DNS.
+// A person's Git login lent to a workspace's proxy (docs/blood-git-logins.md, 1c), on the real
+// server and node, in Docker or in microVMs, against a forge of the stand-in internet (apps/
+// mend-egress/testdata/internet.py: smart HTTP by `git http-backend`, GitHub's `/user`, DNS)
+// named `forge.test`. The forge runs in a container of its own on Docker's bridge
+// ($MEND_NODE_NET_TEST_IMAGE, which has python3 and git), so its address is neither this machine's
+// own (which every proxy refuses) nor loopback (which in a microVM is the guest's own), and is on
+// no network beyond this machine. Its port is not 443: a microVM's connection to it reaches the
+// proxy as plain TCP, which reads TLS there because a binding names the port. The server reaches
+// it because the test names it with --forge-host and a hosts file; the workspace's proxy because
+// the node opens its address for tests and asks its DNS.
 
 priv const LEND_TOKEN: str = "ghp_madeuplendtoken0001"
 /// The token and its Basic form as patterns that match them but are not them, so a search run in
@@ -15,7 +20,10 @@ priv const LEND_PASSWORD: str = "ada's long password for the git test"
 /// The stand-in forge and the paths the test reaches it by.
 priv struct LendForge {
     dir: str
-    bg: Bg
+    /// The forge's container, by its exact name, and its address on the bridge.
+    container: str
+    addr: str
+    docker: str
     dns: u64
     https: u64
     hosts: str
@@ -46,7 +54,12 @@ priv fn forge_repo(f: str, path: str, extra: str) needs { std.sys.Process, std.s
     if out.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the forge's $path: ${out.stderr}" } }
 }
 
-priv fn start_lend_forge(r: Rig) -> LendForge needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, ossl.Sys } fails { std.sys.IoError } {
+/// Ends the forge's container, by its exact name.
+priv fn end_lend_forge(f: LendForge) needs { std.sys.Process } {
+    let _ = try sh_run("'${f.docker}' rm -f '${f.container}' >/dev/null 2>&1; true")
+}
+
+priv fn start_lend_forge(r: Rig, image: str) -> LendForge needs { std.sys.Process, std.sys.Fs, std.sys.Clock, ossl.Sys } fails { std.sys.IoError } {
     let f = rig_path(r, "forge")
     std.sys.Fs.make_dir_all(std.path.join(f, "tls"))?
     std.sys.Fs.make_dir_all(std.path.join(f, "smart/private"))?
@@ -65,26 +78,38 @@ priv fn start_lend_forge(r: Rig) -> LendForge needs { std.sys.Process, std.sys.F
         std.sys.Fs.write(std.path.join(f, "tls/$name.key"), std.bytes.of_str(k))?
     }
     authority.free()
-    std.sys.Fs.write(std.path.join(f, "names.json"), std.bytes.of_str("{\"forge.test\": [\"127.0.0.2\"]}"))?
+    std.sys.Fs.write(std.path.join(f, "names.json"), std.bytes.of_str("{}"))?
     std.sys.Fs.write(std.path.join(f, "smart-token"), std.bytes.of_str(LEND_TOKEN))?
     let hosts = std.path.join(f, "hosts")
-    std.sys.Fs.write(hosts, std.bytes.of_str("127.0.0.2 forge.test\n"))?
     forge_repo(f, "private/app", "true")?
     // A pointer file, committed as the plain text it is: no LFS filter runs here.
     forge_repo(f, "private/lfs", "printf '*.bin filter=lfs diff=lfs merge=lfs -text\\n' > .gitattributes; printf 'version https://git-lfs.github.com/spec/v1\\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\\nsize 12345\\n' > big.bin; git add -A; git commit -qm lfs")?
     forge_repo(f, "open/pub", "true")?
     let data = sh_run("for d in apps/mend-egress/testdata ../mend-egress/testdata ../../apps/mend-egress/testdata; do if [ -f \"$$d/internet.py\" ]; then cd \"$$d\" && pwd && exit 0; fi; done; exit 1")?.stdout.trim()
-    let bg = start_bg(["python3", "-I", std.path.join(data, "internet.py"), f.clone(), "127.0.0.2"], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], std.path.join(f, "internet.out"))?
-    let deadline = now_ns() + 20_000_000_000
+    // As this user, so what it writes is the test's to read and remove; listening on the
+    // container's own address.
+    let container = "mend-forge-${r.db}"
+    let run = sh_run("'${r.kit.docker}' rm -f '$container' >/dev/null 2>&1; '${r.kit.docker}' run -d --name '$container' --user $$(id -u):$$(id -g) --network bridge -v '$f:$f' -v '$data:$data:ro' --entrypoint sh '$image' -c 'exec python3 -I \"$$0\" \"$$1\" \"$$(hostname -i | cut -d\" \" -f1)\" >>\"$$1/internet.out\" 2>&1' '$data/internet.py' '$f' >/dev/null && '${r.kit.docker}' inspect -f '{{.NetworkSettings.IPAddress}}' '$container'")?
+    let addr = run.stdout.trim()
+    let forge = LendForge { dir: f.clone(), container: container.clone(), addr: addr.clone(), docker: r.kit.docker.clone(), dns: 0, https: 0, hosts: hosts.clone(), ca: ca.clone() }
+    if run.status != (std.sys.Exit.Code { code: 0 }) || egress.parse_ip(addr).is_none() {
+        end_lend_forge(forge)
+        fail std.sys.IoError { kind: .Other { code: 0 }, path: "the stand-in forge's container: '$addr' ${run.stderr}" }
+    }
+    std.sys.Fs.write(std.path.join(f, "names.json"), std.bytes.of_str("{\"forge.test\": [\"$addr\"]}"))?
+    std.sys.Fs.write(hosts, std.bytes.of_str("$addr forge.test\n"))?
+    let deadline = now_ns() + 30_000_000_000
     while !(std.sys.Fs.exists(std.path.join(f, "ports.json")) ?? false) && now_ns() < deadline { sleep_ms(20) }
     let ports = std.sys.Fs.read_text(std.path.join(f, "ports.json")) ?? ""
     let dns = std.num.parse_u64(json_number(ports, "dns")) ?? 0
     let https = std.num.parse_u64(json_number(ports, "https")) ?? 0
     if dns == 0 || https == 0 {
-        kill_bg(bg)
+        end_lend_forge(forge)
         fail std.sys.IoError { kind: .TimedOut, path: "the stand-in forge: ${std.sys.Fs.read_text(std.path.join(f, "internet.out")) ?? ""}" }
     }
-    LendForge { dir: f, bg, dns, https, hosts, ca }
+    forge.dns = dns
+    forge.https = https
+    forge
 }
 
 /// The number after `"name": ` in flat JSON.
@@ -220,10 +245,17 @@ test "a Git login lent to the workspace's proxy: a private clone holds no token,
             assert node_unset()
             return
         }
+        // The forge's image: python3 and git. A run without it proves nothing, so it fails.
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+            assert false
+            return
+        }
         let failures: Vec<str> = []
         let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
         // Each step of the set-up that fails ends what the steps before it started.
-        let f = match try start_lend_forge(r) {
+        let f = match try start_lend_forge(r, forge_image) {
             .Ok(x) => x,
             .Err(e) => {
                 std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
@@ -235,7 +267,7 @@ test "a Git login lent to the workspace's proxy: a private clone holds no token,
             .Ok(x) => x,
             .Err(e) => {
                 std.sys.Stdio.eprintln("the forge's image: ${std.text.show(e)}")
-                kill_bg(f.bg)
+                end_lend_forge(f)
                 end_rig(r)
                 fail e
             },
@@ -247,12 +279,12 @@ test "a Git login lent to the workspace's proxy: a private clone holds no token,
         let started: Option<(u16, Bg, Bg)> = try {
             let port = free_port(r)?
             let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
-            let node = bg_node_with(r, port, rig_path(r, "node.log"), [], ["MEND_NODE_EGRESS_DNS=127.0.0.2:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=127.0.0.2/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            let node = bg_node_with(r, port, rig_path(r, "node.log"), [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
             (port, srv, node)
         }
         let .Some((port, srv, node)) = started else {
             std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
-            kill_bg(f.bg)
+            end_lend_forge(f)
             end_rig(r)
             let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
             assert false
@@ -374,7 +406,7 @@ test "a Git login lent to the workspace's proxy: a private clone holds no token,
         check(mut failures, ran.is_some(), "ran without errors")
         kill_bg(node)
         kill_bg(srv)
-        kill_bg(f.bg)
+        end_lend_forge(f)
         let log = std.sys.Fs.read_text(server_log) ?? ""
         check(mut failures, !log.contains(LEND_TOKEN) && !log.contains(lend_basic()), "the server's log holds no part of the login")
         let nlog = std.sys.Fs.read_text(rig_path(r, "node.log")) ?? ""

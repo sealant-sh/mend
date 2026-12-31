@@ -361,6 +361,24 @@ pub fn Policy.restricted_name(p: Policy, name: str) -> bool {
     false
 }
 
+/// The ports on which a transparent connection is read for a TLS ClientHello, as one to 443 is:
+/// every port a secret or a Git binding names, and under Restricted access every port of a rule
+/// that limits methods or paths. A microVM's connection to any other port reaches the proxy as
+/// plain TCP, which sees no name, so on these ports what is bound there would never apply.
+pub fn Policy.tls_ports(p: Policy) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for s in p.secrets { for port in s.ports { if !out.contains(port) { out.push(port) } } }
+    for g in p.git { if !out.contains(g.port) { out.push(g.port) } }
+    if p.mode == .Restricted {
+        for r in p.rules {
+            if r.methods.is_empty() && r.paths.is_empty() { continue }
+            for port in r.ports { if !out.contains(port) { out.push(port) } }
+        }
+    }
+    out.sort()
+    out
+}
+
 /// Whether TLS to `host` on `port` is ended at the proxy: a secret is bound there, or under
 /// Restricted access the rule limits methods or paths. Anything else passes through untouched.
 pub fn Policy.intercepts(p: Policy, host: str, port: u16) -> bool {

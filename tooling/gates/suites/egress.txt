@@ -11,10 +11,13 @@ proxy.a proxy held up says its loop's tick was late, and how late
 proxy.a revocation closes a download in the middle before it is acknowledged
 proxy.a server that speaks first is heard through a CONNECT tunnel
 proxy.a workspace that takes every connection cannot keep the node from revoking
+proxy.over transparent TCP to a bound forge on a port other than 443, a fetch gets the Git login and a push is refused, as a microVM's would
 proxy.restricted access: listed hosts, ports, methods and paths only; DNS only for listed names
 proxy.standard access: public names pass, every refused range does not, whatever names it
 proxy.the admin socket is the owner's alone and refuses what it cannot read
 proxy.the explicit proxy on a Unix socket gets the same policy, and a socket left by a dead proxy is replaced
+proxy.transparent TCP to a port the policy names is read for TLS: its secret goes in, a server that speaks first is heard, and what is not TLS passes whole
 proxy.transparent TLS: a brokered name is ended and rewritten, another passes through, by SNI
 proxy.transparent listeners route by the PROXY v2 destination and refuse a bad one
+proxy.under restricted access a port the policy names opens nothing new
 proxy.without a heartbeat for the lease, secrets and restricted access stop; standard goes on

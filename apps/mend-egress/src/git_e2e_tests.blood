@@ -214,3 +214,35 @@ test "a Git login under Restricted access, behind the address guard, and taken a
         assert out == ""
     }
 }
+
+@tag("egress")
+test "over transparent TCP to a bound forge on a port other than 443, a fetch gets the Git login and a push is refused, as a microVM's would" {
+    provide { std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("git binding over transparent TCP") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        check(mut f, make_forge(r), "the forge's repositories were made")
+        let (code, body) = load(r, git_binding(r, "git.test", "standard", 1, ""))
+        check(mut f, code == "200", "policy: $code $body")
+        let basic = git_basic()
+        // A microVM's connection to the forge's port reaches the proxy's TCP listener: the
+        // address the guest dialled, and then its TLS.
+        let src = egress.Endpoint { ip: .V4(167772162), port: 40000 }
+        let to_forge = egress.encode_proxy(src, egress.Endpoint { ip: .V4(2130706434), port: r.inet.https.to_u16() })
+        let refs = tls_exchange(r.ports.transparent_tcp, to_forge.view_of(), "git.test", "${r.dir}/ws-ca.pem",
+            "GET /smart/private/app.git/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: git.test:${r.inet.https}\r\n\r\n", "\r\n\r\n", 10_000)
+        check(mut f, refs.contains("200 OK"), "the bound repository's refs over transparent TCP: $refs")
+        check(mut f, last_seen(r).contains("/smart/private/app.git/info/refs") && last_seen(r).contains("auth=$basic"), "the fetch carried the login: ${last_seen(r)}")
+        check(mut f, !refs.contains(basic) && !refs.contains(GIT_TOKEN), "the workspace never saw it")
+        let before = seen_lines(r, "receive-pack").len()
+        let push = tls_exchange(r.ports.transparent_tcp, to_forge.view_of(), "git.test", "${r.dir}/ws-ca.pem",
+            "GET /smart/private/app.git/info/refs?service=git-receive-pack HTTP/1.1\r\nHost: git.test:${r.inet.https}\r\n\r\n", "\r\n\r\n", 10_000)
+        check(mut f, push.contains("403") && push.contains("git_push_refused"), "a push over transparent TCP is refused: $push")
+        check(mut f, seen_lines(r, "receive-pack").len() == before, "and never reached the forge")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}

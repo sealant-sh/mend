@@ -228,7 +228,11 @@ What the proxy route gives: a workspace holds nothing that works outside it; a c
 agent's own tools is a placeholder; a machine that stops heartbeating its proxy stops its secrets
 within two minutes (`egress.MAX_LEASE_MS`). What it costs: the proxy ends TLS for the provider's
 host (it already does for any brokered host), HTTP/1.1 only, and a key over plain `http` to an
-endpoint cannot be brokered, so it is refused with words. The node gives the proxy its secrets at
+endpoint cannot be brokered, so it is refused with words. A key goes on its endpoint's port, 443
+when it names none (`Brokered.ports`): before 4.2b the port was dropped on the way to the proxy,
+so a key for `https://gateway.example:8443` was added nowhere, and under Restricted access its
+port was not open. In a microVM the proxy reads TLS on that port too (`docs/blood-git-logins.md`,
+"A forge on a port other than 443"). The node gives the proxy its secrets at
 each login version (`Runtime.broker`, a policy revision above the first) and again every 15 s, so a
 proxy that started again has them back.
 

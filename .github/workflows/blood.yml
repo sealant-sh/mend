@@ -117,11 +117,14 @@ jobs:
           blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
           apps/mend-guest/check-containers.sh out/mend-guest-static
       # Every workspace's only way out is its own mend-egress, beside mend-node.
-      - name: Build mend-node, mend-egress and the base image
+      # The stand-in forge of the Git login tests runs in a container of the net test image, which
+      # has python3 and git.
+      - name: Build mend-node, mend-egress and the images
         run: |
           blood --frozen build node.main -o out/mend-node
           blood --frozen build proxy.main -o out/mend-egress
           docker build -t mend-base:ci images/base
+          docker build --build-arg BASE=mend-base:ci -t mend-nettest:ci apps/mend-runner/testdata
       - name: Database and node tests on Postgres 18 and Docker
         shell: bash
         env:
@@ -131,6 +134,7 @@ jobs:
           MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
+          MEND_NODE_NET_TEST_IMAGE: mend-nettest:ci
           MEND_CRASH_ROUNDS: "20"
         run: python3 -I tooling/gates/gates.py run db
       # mend-node alone, and `mend server` starting Postgres, the server and a node itself, killed

@@ -97,7 +97,7 @@ pub fn lend_from(login: Option<LoginNow>, given: Option<GitNow>) -> (Vec<runtime
     if login is .Some(l) {
         version = l.version
         if l.refused.is_empty() {
-            for b in l.brokered { secrets.push(runtime.Secret { placeholder: b.placeholder.clone(), value: b.value.clone(), headers: b.headers.clone(), hosts: b.hosts.clone() }) }
+            for b in l.brokered { secrets.push(runtime.Secret { placeholder: b.placeholder.clone(), value: b.value.clone(), headers: b.headers.clone(), hosts: b.hosts.clone(), ports: b.ports.clone() }) }
         }
     }
     let git: Vec<runtime.GitLend> = []

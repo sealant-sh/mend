@@ -99,6 +99,8 @@ pub struct Secret {
     pub value: str
     pub headers: Vec<str>
     pub hosts: Vec<str>
+    /// 443 when it names none.
+    pub ports: Vec<u64> = []
 }
 
 /// A Git login the proxy sets on fetches of `repos` on `host`:`port` (`egress.GitDoc`). It has no
@@ -127,9 +129,10 @@ pub fn policy_with(access: Access, cert: str, key: str, secrets: Vec<Secret>, gi
     let n: u64 = 0
     for s in secrets {
         n += 1
-        docs.push(egress.SecretDoc { id: "login-$n", placeholder: s.placeholder.clone(), value: s.value.clone(), headers: s.headers.clone(), hosts: s.hosts.clone() })
-        // A restricted workspace reaches the provider for its login all the same.
-        if access.restricted { for h in s.hosts { allow.push(egress.RuleDoc { host: h.clone(), ports: [443] }) } }
+        let ports: Vec<u64> = if s.ports.is_empty() { [443] } else { s.ports.clone() }
+        docs.push(egress.SecretDoc { id: "login-$n", placeholder: s.placeholder.clone(), value: s.value.clone(), headers: s.headers.clone(), hosts: s.hosts.clone(), ports: ports.clone() })
+        // A restricted workspace reaches the provider for its login all the same, on its port.
+        if access.restricted { for h in s.hosts { allow.push(egress.RuleDoc { host: h.clone(), ports: ports.clone() }) } }
     }
     // Under Restricted access a bound host is open for its fetches alone: the proxy says so.
     let gits: Vec<egress.GitDoc> = []
