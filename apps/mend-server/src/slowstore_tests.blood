@@ -45,26 +45,38 @@ priv fn proxied_endpoint(p: StoreProxy) -> str needs { std.sys.Env } {
 priv fn plan_bg(port: u16, token_file: str, body: str, out: str) -> Bg needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let token = (std.sys.Fs.read_text(token_file) ?? "").trim()
     std.sys.Fs.write(out, [])?
-    start_bg(["curl", "-s", "-m", "120", "-o", "$out.body", "-w", "%{stderr}%{http_code}", "-H", "Authorization: Bearer $token", "-H", "Content-Type: application/json", "--data-binary", body.clone(), "http://127.0.0.1:$port/node/plan"], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], out)?
+    start_bg(["curl", "-s", "-m", "120", "-o", "$out.body", "-w", "%{stderr}%{http_code} %{time_connect} %{time_total}", "-H", "Authorization: Bearer $token", "-H", "Content-Type: application/json", "--data-binary", body.clone(), "http://127.0.0.1:$port/node/plan"], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], out)?
 }
 
-/// What a `plan_bg` was answered, once it is: (0, "") when it was not within `ms`.
-priv fn plan_answer(out: str, ms: u64) -> (u16, str) needs { std.sys.Fs, std.sys.Clock } {
+/// What a `plan_bg` was answered, once it is, and curl's own times (`connected T, answered in T s`):
+/// (0, "", "") when it was not within `ms`.
+priv fn plan_answer(out: str, ms: u64) -> (u16, str, str) needs { std.sys.Fs, std.sys.Clock } {
     let deadline = now_ns() + ms * 1_000_000
     loop {
-        let code = (std.sys.Fs.read_text(out) ?? "").trim()
-        if code.len() == 3 {
-            let status = (std.num.parse_u64(code) ?? 0).to_u16()
-            return (status, std.sys.Fs.read_text("$out.body") ?? "")
+        let said = (std.sys.Fs.read_text(out) ?? "").trim()
+        let words = said.split(" ")
+        if words.len() == 3 && words[0].len() == 3 {
+            let status = (std.num.parse_u64(words[0]) ?? 0).to_u16()
+            return (status, std.sys.Fs.read_text("$out.body") ?? "", "connected after ${words[1]} s, answered after ${words[2]} s")
         }
-        if now_ns() > deadline { return (0, "") }
+        if now_ns() > deadline { return (0, "", "no answer in ${ms / 1_000} s: $said") }
         sleep_ms(100)
     }
 }
 
+/// A gauge's value on a `/metrics` page, or -1.
+priv fn gauge_of(page: str, name: str) -> i64 {
+    let want = "$name "
+    let .Some(k) = (try page.find(want)).ok() else { return -1 }
+    let after: str = page[k + want.len()..page.len()].clone()
+    let first: str = after.split("\n").get_cloned(0) ?? ""
+    (std.num.parse_u64(first) ?? 0).to_i64()
+}
+
 /// The most store slots `/metrics` said were held, waiting until it says all of them are or `until`
-/// (ms) passes. Its port is the one the server's log says.
-priv fn slots_all_held(log: str, until: u64) -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
+/// (ms) passes, with what each look saw: store slots and busy API workers. Its port is the one the
+/// server's log says.
+priv fn slots_all_held(log: str, until: u64, t0: u64, mut looks: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
     let marker = "/metrics, /healthz and /readyz answer on 127.0.0.1:"
     let seen: u64 = 0
     loop {
@@ -74,11 +86,13 @@ priv fn slots_all_held(log: str, until: u64) -> u64 needs { std.sys.Fs, std.sys.
         let mport = (std.num.parse_u64(rest.split("\"").get_cloned(0) ?? "") ?? 0).to_u16()
         if mport > 0 {
             let page = (try call(mport, "GET", "/metrics", "", "")).ok().map({ move r => r.body }) ?? ""
-            let want = "mend_server_slots_held{kind=\"store\"} "
-            if (try page.find(want)).ok() is .Some(k) {
-                let after: str = page[k + want.len()..page.len()].clone()
-                let first: str = after.split("\n").get_cloned(0) ?? ""
-                let n = std.num.parse_u64(first) ?? 0
+            let held = gauge_of(page, "mend_server_slots_held{kind=\"store\"}")
+            let busy = gauge_of(page, "mend_server_api_workers_busy")
+            // Each change, not every look: what the slots and the workers did, and when.
+            let look = "store $held, api workers busy $busy"
+            if looks.is_empty() || !(looks.get_cloned(looks.len() - 1) ?? "").ends_with(look) { looks.push("+${now_ms() - t0} ms: $look") }
+            if held >= 0 {
+                let n = held.to_u64()
                 if n > seen { seen = n }
                 if n >= STORE_SLOTS { return n }
             }
@@ -147,16 +161,25 @@ test "a store that answers nothing holds at most the store's slots: sign-in stil
             }
             // Every slot held, as `/metrics` says, well within the held plans' budget: another plan is
             // told busy at once, and the API answers.
-            let held_now = slots_all_held(s.server_log, t0 + PLAN_BUDGET_MS - 8_000)
-            check(mut failures, held_now == STORE_SLOTS, "all $STORE_SLOTS store slots were held by the plans before their budget: $held_now of them")
+            let looks: Vec<str> = []
+            let held_now = slots_all_held(s.server_log, t0 + PLAN_BUDGET_MS - 8_000, t0, mut looks)
+            // What Postgres's sessions wait on, while the plans do: a lock, or nothing.
+            let waiting = if held_now == STORE_SLOTS { "" } else { db_text(s.r, "SELECT coalesce(string_agg(state || ' ' || coalesce(wait_event_type, '-') || '/' || coalesce(wait_event, '-') || ' ' || left(regexp_replace(query, '\\s+', ' ', 'g'), 120), E'\\n'), '') FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle'") }
+            let pool_said = said_line(s.server_log, "API workers on a task pool")
+            let cpus = (try sh_run("nproc")).ok().map({ move o => o.stdout.trim() }) ?? "?"
+            check(mut failures, held_now == STORE_SLOTS, "all $STORE_SLOTS store slots were held by the plans before their budget: $held_now of them; the looks:\n${std.text.join(looks, "\n")}\nPostgres was at:\n$waiting\nthe server said: $pool_said\nthis machine has $cpus CPUs")
             let probe = as_node(port, token, "/node/plan", plan_body(sid, epoch, 99))
             let signed = (try raw_call(port, "POST", "/auth/sign-in", "", "{\"login\":\"nobody\",\"password\":\"not a password of anyone\"}", "Origin: http://127.0.0.1:$port\r\n")).ok().map({ move r => r.status }) ?? 0
             let listed = (try call(port, "GET", "/sessions", s.r.key, "")).ok().map({ move r => r.status }) ?? 0
             let plans: Vec<(u16, str)> = []
+            let timings: Vec<str> = []
             for (b, out) in held {
-                plans.push(plan_answer(out, 90_000))
+                let (status, body, when) = plan_answer(out, 90_000)
+                timings.push("plan ${timings.len()}: $status, $when")
+                plans.push((status, body))
                 kill_bg(b)
             }
+            std.sys.Stdio.eprintln("the plans, asked at +0 ms:\n${std.text.join(timings, "\n")}\nthe looks at /metrics:\n${std.text.join(looks, "\n")}")
             let spent_ms = now_ms() - t0
             check(mut failures, probe.0 == 503 && probe.1.contains("\"error\":\"busy\""), "with every store slot held another plan is busy at once: ${probe.0} ${probe.1}")
             check(mut failures, signed == 401, "a sign-in is answered while the store holds its slots: $signed")

@@ -468,6 +468,9 @@ pub fn serve(o: Options, q: telemetry.export.Queue) -> u8 needs { std.Log, std.s
         signals.close() ?? ()
         return 1
     }
+    // The API's workers run as tasks: on threads the task pool has (`BLOOD_THREADS`, else the CPUs),
+    // as many as its carriers let at once while one waits. Said, since `API_WORKERS` counts on it.
+    std.Log.log(.Info, "server", "$API_WORKERS API workers on a task pool ${std.tasks.Tasks.width()} wide, with ${std.tasks.Tasks.carrier_limit()} carriers", [.Uint(telemetry.COUNT, API_WORKERS)])
     let workers = try http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: MAX_IN_FLIGHT }, workers: API_WORKERS })
     let .Ok(wpool) = workers else {
         std.Log.log(.Error, "server", "cannot start the worker pool", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.serve")])
