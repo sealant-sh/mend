@@ -134,6 +134,58 @@ test("machines that can't take work come first; two reasons say the first to act
   await expect(item(page, "bea-laptop").getByRole("button", { name: "Remove…" })).toBeVisible();
 });
 
+test("a machine that couldn't prepare its workspace image comes with those that can't take work and says it tries again; one preparing says so; one that hasn't said, nothing", async ({ page, server, ada }) => {
+  await page.route(
+    (url) => url.pathname === "/machines",
+    (r) =>
+      json(r, {
+        server_version: "0.2.0",
+        machines: [
+          { id: "00000000-0000-4000-8000-0000000000a1", name: "alpha", whose: "organization", owner: "", state: "connected", seen_secs: 4, slots: 4, sessions: 0, running: 0, version: "0.2.0", platform: "linux/amd64", image: "mend-base:3f2a", image_state: "ready" },
+          { id: "00000000-0000-4000-8000-0000000000a2", name: "beta", whose: "organization", owner: "", state: "connected", seen_secs: 2, slots: 4, sessions: 0, running: 0, version: "0.2.0", platform: "linux/amd64", image: "mend-base:3f2a", image_state: "preparing" },
+          { id: "00000000-0000-4000-8000-0000000000a3", name: "gamma", whose: "organization", owner: "", state: "connected", seen_secs: 3, slots: 4, sessions: 0, running: 0, version: "0.2.0", platform: "linux/amd64", image: "mend-base:3f2a", image_state: "failed", image_why: "docker build: no space left on device" },
+          { id: "00000000-0000-4000-8000-0000000000a4", name: "delta", whose: "organization", owner: "", state: "connected", seen_secs: 3, slots: 4, sessions: 0, running: 0, version: "0.2.0", platform: "linux/amd64" },
+        ],
+      }),
+  );
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/m`);
+  await expect(item(page, "gamma")).toBeVisible();
+  // The one that can't take work comes first; the one preparing next, with drained and full.
+  const names = await page.getByRole("heading", { level: 2 }).allTextContents();
+  expect(names.slice(0, 2)).toEqual(["gamma", "beta"]);
+  await expect(item(page, "gamma").locator("p").first()).toHaveText("It couldn't prepare its workspace image (mend-base:3f2a): docker build: no space left on device. It tries again by itself, and takes no new session until it has it.");
+  await expect(item(page, "beta").locator("p").first()).toHaveText("Getting its workspace image (mend-base:3f2a) ready: it takes a new session once it has it.");
+  await expect(item(page, "alpha")).toContainText("Workspace image mend-base:3f2a, ready.");
+  // One that hasn't said anything of its image says nothing of it.
+  await expect(item(page, "delta")).not.toContainText("image");
+  await expectAccessible(page);
+});
+
+test("a session that waits for its machines' workspace image says so on its page, with each machine's reason", async ({ page, server, ada }) => {
+  const op = await signInAs(server, ada);
+  const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
+  const sid = (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
+  // The session waits on the image, as the server's summary says it; and its machines, as it answers.
+  await page.route(
+    (url) => url.pathname === "/summaries",
+    async (route) => {
+      const real = await route.fetch();
+      const body = (await real.json()) as { sessions: Array<Record<string, unknown>> };
+      await route.fulfill({ response: real, json: { ...body, sessions: body.sessions.map((x) => (x["id"] === sid ? { ...x, state: "waiting", waiting_on: "machine", waiting_reason: "image_preparing" } : x)) } });
+    },
+  );
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/machines`,
+    (r) => json(r, { said: "no machine can run it now (studio: it is getting the workspace image ready)", machines: [{ id: "00000000-0000-4000-8000-0000000000a1", name: "studio", connected: true, why_not: "it is getting the workspace image ready" }] }),
+  );
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${sid}`);
+  const where = page.getByRole("region", { name: "Where it could run" });
+  await expect(where).toContainText("No machine can run it now (studio: it is getting the workspace image ready).");
+  await expect(where).toContainText("studio: It is getting the workspace image ready.");
+});
+
 test("a session that waits for a machine says why on its page, with the way to add one", async ({ page, server, ada }) => {
   const op = await signInAs(server, ada);
   const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;

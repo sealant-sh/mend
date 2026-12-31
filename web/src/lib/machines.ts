@@ -14,18 +14,19 @@ import { failureWords, sentence, type Words } from "./words.ts";
 export type Machine = MachineList["machines"][number];
 
 /** Why a machine takes no new work, or none now. */
-export type Reason = "removing" | "version" | "never" | "away" | "drained" | "memory" | "disk" | "full";
+export type Reason = "removing" | "version" | "never" | "away" | "image_failed" | "memory" | "disk" | "image_preparing" | "drained" | "full";
 
 /**
  * The order a machine's reasons are said in, the one to act on first: being removed ends
  * everything else; a version that stops it needs an upgrade before anything else matters; a
- * machine never or no longer heard from needs looking at; short of room needs room made. Drained
- * is someone's choice and full is a machine doing its job: said after, and not as trouble.
+ * machine never or no longer heard from needs looking at; a workspace image it couldn't prepare
+ * (it tries again by itself) and short of room come next. An image being prepared, drained and
+ * full are a machine doing its job or someone's choice: said after, and not as trouble.
  */
-export const REASONS: ReadonlyArray<Reason> = ["removing", "version", "never", "away", "memory", "disk", "drained", "full"];
+export const REASONS: ReadonlyArray<Reason> = ["removing", "version", "never", "away", "image_failed", "memory", "disk", "image_preparing", "drained", "full"];
 
-/** The reasons that are trouble, said in the warning color; drained and full are not. */
-export const TROUBLE: ReadonlySet<Reason> = new Set(["removing", "version", "never", "away", "memory", "disk"]);
+/** The reasons that are trouble, said in the warning color; an image being prepared, drained and full are not. */
+export const TROUBLE: ReadonlySet<Reason> = new Set(["removing", "version", "never", "away", "image_failed", "memory", "disk"]);
 
 /**
  * Whether a machine is in state `s`. The server's `state` can hold two, "drained, away" or
@@ -40,6 +41,9 @@ export const reasons = (m: Machine): ReadonlyArray<Reason> => {
     version: (m.version_problem ?? "") !== "",
     never: isIn(m, "never") || (isIn(m, "away") && (m.seen_secs ?? -1) < 0),
     away: isIn(m, "away") && (m.seen_secs ?? -1) >= 0,
+    // Its workspace image, as it said; "" before it said is nothing to say.
+    image_failed: m.image_state === "failed",
+    image_preparing: m.image_state === "preparing",
     drained: isIn(m, "drained"),
     memory: (m.min_memory_mib ?? 0) > 0 && (m.free_memory_mib ?? -1) >= 0 && (m.free_memory_mib ?? 0) < (m.min_memory_mib ?? 0),
     disk: (m.min_disk_mib ?? 0) > 0 && (m.free_disk_mib ?? -1) >= 0 && (m.free_disk_mib ?? 0) < (m.min_disk_mib ?? 0),
@@ -79,6 +83,12 @@ export const span = (secs: number): string => {
   return d === 1 ? "a day" : `${d} days`;
 };
 
+/** The machine's own words as the end of a sentence, kept as they are but for a full stop. */
+const stop = (t: string): string => (/[.!?]$/.test(t.trim()) ? t.trim() : `${t.trim()}.`);
+
+/** " (node:22)": which image, when it said. */
+const imageName = (m: Machine): string => ((m.image ?? "") === "" ? "" : ` (${m.image})`);
+
 const heard = (m: Machine, sinceRead: number): number => ((m.seen_secs ?? -1) < 0 ? -1 : (m.seen_secs ?? 0) + sinceRead);
 
 /** Where its sessions go when it can't run them: on another machine, or they wait for it. */
@@ -97,6 +107,10 @@ export const stateSentence = (m: Machine, seen: Seen): { readonly words: string;
       return { words: "Paired, but never heard from. Is mend-node running on it?", trouble: true };
     case "away":
       return { words: `${ago < 0 ? "Not heard from since it was paired" : `Not heard from for ${span(ago)}`}. What it hadn't saved is only on it. ${goOn(seen)}`, trouble: true };
+    case "image_failed":
+      return { words: `It couldn't prepare its workspace image${imageName(m)}${(m.image_why ?? "") === "" ? "." : `: ${stop(m.image_why ?? "")}`} It tries again by itself, and takes no new session until it has it.`, trouble: true };
+    case "image_preparing":
+      return { words: `Getting its workspace image${imageName(m)} ready: it takes a new session once it has it.${(m.image_why ?? "") === "" ? "" : ` ${sentence(m.image_why ?? "")}`}`, trouble: false };
     case "drained":
       return { words: `Drained: it takes nothing new. Sessions that were on it were saved. ${goOn(seen)}`, trouble: false };
     case "memory":
@@ -123,6 +137,8 @@ export const facts = (m: Machine, seen: Seen): ReadonlyArray<string> => {
     else if (r === "disk") out.push(`Short of disk: ${bytes((m.free_disk_mib ?? 0) * 1024 * 1024)} free.`);
     else if (r === "version") out.push(sentence(m.version_problem ?? ""));
     else if (r === "never") out.push("Never heard from.");
+    else if (r === "image_failed") out.push(`Its workspace image couldn't be prepared${(m.image_why ?? "") === "" ? "." : `: ${stop(m.image_why ?? "")}`} It tries again by itself.`);
+    else if (r === "image_preparing") out.push("Getting its workspace image ready.");
   }
   // Another member's machine, as an owner sees it: only what it is, whose, and when it was last heard.
   if (m.limited === true) return ago >= 0 ? [`Last heard ${secsAgo(ago)}.`] : [];
@@ -131,6 +147,7 @@ export const facts = (m: Machine, seen: Seen): ReadonlyArray<string> => {
   const said = (m.reported_secs ?? -1) < 0 ? -1 : (m.reported_secs ?? 0) + seen.sinceRead;
   if (said >= 0 && (m.free_memory_mib ?? -1) >= 0) out.push(`${bytes((m.free_memory_mib ?? 0) * 1024 * 1024)} memory and ${bytes((m.free_disk_mib ?? 0) * 1024 * 1024)} disk free, said ${secsAgo(said)}.`);
   if (ago >= 0 && isIn(m, "connected")) out.push(`Last heard ${secsAgo(ago)}${(m.addr ?? "") === "" ? "" : `, from ${m.addr}`}.`);
+  if (m.image_state === "ready" && (m.image ?? "") !== "") out.push(`Workspace image ${m.image}, ready.`);
   const what = [m.platform ?? "", (m.version ?? "") === "" ? "" : `mend-node ${m.version}`].filter((x) => x !== "").join(", ");
   if (what !== "") out.push(`${what}.`);
   return out;

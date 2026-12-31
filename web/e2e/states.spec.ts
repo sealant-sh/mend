@@ -797,6 +797,8 @@ const STATES: ReadonlyArray<State> = [
                 { id: "a", name: "studio", whose: "organization", owner: "", state: "connected", seen_secs: 4, slots: 4, sessions: 1, running: 1, free_memory_mib: 12_288, free_disk_mib: 81_920, reported_secs: 20, version: "0.2.0", platform: "linux/amd64", addr: "10.0.0.7" },
                 { id: "b", name: "old-box", whose: "organization", owner: "", state: "connected", seen_secs: 2, slots: 2, sessions: 2, running: 2, version: "0.1.0", version_problem: "upgrade mend-node on it to 0.2.0", platform: "linux/amd64" },
                 { id: "c", name: "mac-mini", whose: "person", owner: "Ada Lovelace", state: "drained, away", seen_secs: 5_400, slots: 4, sessions: 0, running: 0, version: "0.2.0", platform: "darwin/arm64" },
+                { id: "e", name: "gpu-box", whose: "organization", owner: "", state: "connected", seen_secs: 3, slots: 2, sessions: 0, running: 0, version: "0.2.0", platform: "linux/amd64", image: "mend-base:3f2a", image_state: "failed", image_why: "docker build: no space left on device" },
+                { id: "f", name: "new-box", whose: "organization", owner: "", state: "connected", seen_secs: 1, slots: 4, sessions: 0, running: 0, version: "0.2.0", platform: "linux/amd64", image: "mend-base:3f2a", image_state: "preparing" },
                 { id: "d", name: "bea-laptop", whose: "person", owner: "Bea Example", state: "connected", seen_secs: 9, limited: true },
               ],
             }),
