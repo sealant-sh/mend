@@ -10,6 +10,11 @@
   - listitem:
     - link "Logins":
       - /url: /settings/logins
+- text: Organization
+- list:
+  - listitem:
+    - link "People":
+      - /url: /settings/people
 - button "Ada Lovelace ada , account menu"
 - main:
   - navigation "Breadcrumb":

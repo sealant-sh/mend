@@ -1,0 +1,61 @@
+- list:
+  - listitem:
+    - link "Back to app":
+      - /url: /
+- text: Account
+- list:
+  - listitem:
+    - link "Account":
+      - /url: /settings/account
+  - listitem:
+    - link "Logins":
+      - /url: /settings/logins
+- text: Organization
+- list:
+  - listitem:
+    - link "People":
+      - /url: /settings/people
+- button "Ada Lovelace ada , account menu"
+- main:
+  - navigation "Breadcrumb":
+    - list:
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem: Organization
+      - listitem: People
+  - heading "People" [level=1]
+  - paragraph: Everyone in the organization; its owners change it
+  - paragraph: Who is in Ada Lovelace, and the links that bring someone in. Its owners invite, change roles and remove; everyone in it sees who is.
+  - region "Invitations":
+    - heading "Invitations" [level=2]
+    - paragraph: A link that brings one person in. Each works once, until it expires or is revoked.
+    - group "A link shown once":
+      - paragraph: "This link brings whoever you give it to into Ada Lovelace as a member, until DAY. It's shown once: copy it now."
+      - paragraph: http://HOST/join#TOKEN
+      - button "Copy link"
+      - button "Done"
+    - list "Invitations waiting":
+      - listitem:
+        - text: For Grace As a member · Waiting, until DAY
+        - button "Revoke the invitation for For Grace": Revoke
+  - region "Members":
+    - heading "Members" [level=2]
+    - paragraph: 2 people in Ada Lovelace.
+    - paragraph: Ada Lovelace (ada), you
+    - text: Owner · joined DAY Role of Ada Lovelace (ada)
+    - combobox "Role of Ada Lovelace (ada)":
+      - option "Member"
+      - option "Owner" [selected]
+    - paragraph: Bea Example (bea)
+    - text: Member · joined DAY Role of Bea Example (bea)
+    - combobox "Role of Bea Example (bea)":
+      - option "Member" [selected]
+      - option "Owner"
+    - button "Reset link for Bea Example (bea)": Reset link
+    - button "Remove Bea Example (bea)…": Remove…
+  - region "Leaving":
+    - heading "Leaving" [level=2]
+    - paragraph: Leave Ada Lovelace
+    - text: You stop seeing its projects and sessions.
+    - button "Leave…"
