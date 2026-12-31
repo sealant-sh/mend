@@ -43,6 +43,8 @@ pub enum Cmd {
     Recover { session: str, chain: str, choice: str, n: u64, confirm: str, json: bool }
     /// `mend project store <project>`: what its saves cost in the store.
     ProjectStore { project: str, json: bool }
+    /// `mend project git allow|without <project> [--repository URL]`.
+    ProjectGit { project: str, answer: str, repository: str = "" }
     /// `mend diff <session> [--turn N]`.
     Diff { session: str, turn: str = "" }
     /// `mend checkpoints <session> [--json]`.
@@ -305,6 +307,16 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             let w = words(args, 2, topic, ["--json"])?
             if w.help { return .Help { topic } }
             return .ProjectStore { project: one(w, topic, "a project")?, json: w.json }
+        }
+        if sub == "git" {
+            let topic = "project git"
+            let w = words(args, 2, topic, ["--repository"])?
+            if w.help { return .Help { topic } }
+            let answer = w.operands.get_cloned(0) ?? ""
+            if answer != "allow" && answer != "without" { fail usage("project git takes allow or without, then a project.", topic) }
+            let .Some(project) = w.operands.get_cloned(1) else { fail usage("project git $answer needs a project.", topic) }
+            if w.operands.len() > 2 { fail usage("project git takes one project.", topic) }
+            return .ProjectGit { project, answer, repository: w.values.lookup("--repository") ?? "" }
         }
         fail usage("project has no command called $sub.", "project")
     }
@@ -600,6 +612,19 @@ pub fn help_for(topic: str) -> Option<str> {
             Usage:
               mend project add [--name <name>] [--json] <repository url>...
               mend project ls [--json]
+              mend project git allow|without <project> [--repository <url>]
+
+            """,
+        "project git" => """
+            Usage: mend project git allow|without <project> [--repository <url>]
+
+            Says whether your own Git login may be used for a project's repositories, in a
+            project you did not make, or for a repository you did not name. allow lends it to
+            your sessions' proxies there: your sessions can clone and fetch, and everyone who
+            sees the project reads what they hold. without clones them with no login. A project
+            you made, with repositories you named, needs no answer, nor does a repository anyone
+            can read. The answer holds for each repository's URL as it is now. --repository
+            answers for one of them.
 
             """,
         "project add" => """
@@ -665,9 +690,9 @@ pub fn help_for(topic: str) -> Option<str> {
             mend connect github and mend connect gitlab take a personal access token, typed
             without showing it or from standard input, for github.com or gitlab.com, or the
             forge at --host (gitlab.example.com, with :PORT when not 443). The server checks it
-            with the forge first, and keeps whose account it is. It is kept for private clones,
-            which come next: then their proxy adds it to your sessions' Git requests, and no
-            workspace holds it.
+            with the forge first, and keeps whose account it is. Your sessions' proxies add it
+            to their Git fetches, so no workspace holds it. In a project someone else made, it is
+            used only once you say so (mend project git).
 
             """,
         "logins" => """

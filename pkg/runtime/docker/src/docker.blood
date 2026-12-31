@@ -368,13 +368,15 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
         keep_proxy(config, id)?
     }
 
-    fn broker(id: str, secrets: Vec<runtime.Secret>, version: u64) fails { runtime.Error } {
+    fn broker(id: str, secrets: Vec<runtime.Secret>, git: Vec<runtime.GitLend>, version: u64) fails { runtime.Error } {
         let w = ours(config, id)?
         if w.open_network { fail runtime.Error.Failed { why: "the container has Docker's own network, not a proxy of Mend's, so a login cannot be kept out of it; remove the workspace so it is made again" } }
         let mine: Vec<egress.node.Secret> = []
         for s in secrets { mine.push(egress.node.Secret { placeholder: s.placeholder.clone(), value: s.value.clone(), headers: s.headers.clone(), hosts: s.hosts.clone() }) }
         let access = recorded_access(config, id)?
-        egress.node.broker(egress_place(config, id), access, mine, egress.node.REVISION + version) catch { e => fail egress_failed(e) }
+        let gits: Vec<egress.node.Git> = []
+        for g in git { gits.push(egress.node.Git { host: g.host.clone(), port: g.port, repos: g.repos.clone(), authorization: g.authorization.clone() }) }
+        egress.node.broker(egress_place(config, id), access, mine, gits, egress.node.REVISION + version) catch { e => fail egress_failed(e) }
     }
 
     fn connect(id: str) -> runtime.Channel fails { runtime.Error } {

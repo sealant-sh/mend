@@ -16,6 +16,7 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 10, name: "operations", up: M0010_OPERATIONS },
         sql.Migration { version: 11, name: "waiting", up: M0011_WAITING },
         sql.Migration { version: 12, name: "git_logins", up: M0012_GIT_LOGINS },
+        sql.Migration { version: 13, name: "git_consents", up: M0013_GIT_CONSENTS },
     ]
 }
 

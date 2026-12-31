@@ -1,0 +1,69 @@
+namespace mend.server
+
+// Whether a project's repository can be read with no login (docs/blood-git-logins.md, 1c), on a
+// thread of its own so no request and no engine tick waits for a forge. The server asks the
+// repository's smart HTTP `info/refs` with no login, through `objstore`'s address guard as every
+// call to a forge does, and keeps what it found in `repositories.reach`:
+//
+// - `public`: git's advertisement came back. The repository is cloned with no login, and nobody
+//   is asked anything.
+// - `private`: 401, 403 or 404. It means only "not readable without a login": an anonymous request
+//   gets the same answer for a repository that is private and one that does not exist, and the
+//   server never learns more without someone's login. Nobody but the person whose login is used
+//   learns more than that.
+// - `unclear`: anything else (no answer in time, a rate limit, a redirect, an address the guard
+//   refused, an answer that is not git's). It is never taken as `public`: it asks.
+//
+// A public repository is looked at again after `PROBE_AGAIN_S`, so one made private is asked about
+// at the next turn after its next look.
+
+pub const PROBE_TICK_MS: u64 = 2_000
+pub const PROBE_AGAIN_S: i64 = 600
+/// The most of an advertisement read: past it the look reads `unclear`, and asks.
+pub const PROBE_MAX: u64 = 8_388_608
+
+/// What a look with no login at `url` (a `forge.repo_url` text) found, and what to log.
+pub fn probe_repo(f: Forges, url: str) -> (forge.Reach, str) needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let Ok(u) = try objstore.parse_url("$url/info/refs?service=git-upload-pack") else { return (.Unclear, "not a URL") }
+    u.dial = forge_dial(f)
+    let none: Vec<u8> = []
+    let got = try objstore.fetch("GET", u, [("User-Agent", "git/2.0 (mend)")], none.view_of(), PROBE_MAX, FORGE_MS)
+    match move got {
+        .Ok(r) => {
+            if r.status == 401 || r.status == 403 || r.status == 404 { return (.Private, "answered ${r.status}") }
+            let kind = egress.ascii_lower(r.header("Content-Type") ?? "")
+            if r.status == 200 && kind.contains("application/x-git-upload-pack-advertisement") { return (.Public, "answered with git's advertisement") }
+            (.Unclear, "answered ${r.status}, ${kind}")
+        },
+        .Err(e) => (.Unclear, std.text.show(e)),
+    }
+}
+
+/// One look at a few repositories that need one. Returns how many were looked at.
+pub fn prober_once(f: Forges) -> u64 needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+    let n: u64 = 0
+    for r in move store.repos_to_probe(4, PROBE_AGAIN_S)? {
+        // A repository no login is lent for is never asked about: nothing to look at.
+        let Some(url) = forge.repo_url(r.url) else {
+            store.set_reach(r.id, r.url, "private")?
+            continue
+        }
+        let (reach, detail) = probe_repo(f, url.text())
+        store.set_reach(r.id, r.url, reach.name())?
+        std.Log.log(.Info, "server.prober", "a repository on ${url.authority()} looked at with no login: ${reach.name()} ($detail)", [.Str(telemetry.STATE, reach.name())])
+        n += 1
+    }
+    if n > 0 { Hub.kick() }
+    n
+}
+
+pub fn run_prober(pool: sql.pg.Pool, handle: http.ServerHandle, f: Forges) needs { std.Log, Hub, ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    loop {
+        if handle.is_done() || handle.is_stopping() { return }
+        let ran = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try prober_once(f) }
+        if ran is .Err(err) {
+            std.Log.log(.Error, "server.prober", "the prober failed: database error ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.prober.run_prober")])
+        }
+        sleep_ms(PROBE_TICK_MS)
+    }
+}

@@ -1,0 +1,114 @@
+namespace forge
+
+// A project's repository and a person's Git login: whether the login is lent for it, pure.
+//
+// A login is lent only where its person agreed, and a person agreed to what they named
+// themselves in a project of their own (they chose to name it, and to share the project). Anyone
+// else's login waits for their answer, which holds for the repository's URL as it was when they
+// gave it. A repository anyone can read is cloned with no login and asks nothing: the question
+// comes only when something would be done with the person's login.
+
+/// A repository's URL as the proxy and a consent match it: HTTPS, the host in lower case with its
+/// port when not 443, and a canonical path with no trailing slash, query or user.
+@derive(Eq, Show)
+pub struct RepoUrl {
+    pub host: str
+    pub port: u16 = 443
+    pub path: str
+}
+
+pub fn RepoUrl.authority(r: RepoUrl) -> str { if r.port == 443 { r.host.clone() } else { "${r.host}:${r.port}" } }
+
+/// The URL in the one form it is matched in.
+pub fn RepoUrl.text(r: RepoUrl) -> str { "https://${r.authority()}${r.path}" }
+
+/// `url` as a repository a Git login can be lent for, or `None`: not HTTPS (SSH and paths are not
+/// brokered), a user in it, an address for a host, or a path the proxy would not match.
+pub fn repo_url(url: str) -> Option<RepoUrl> {
+    let u = url.trim()
+    if !egress.ascii_lower(u).starts_with("https://") { return .None }
+    let rest: str = u[8..u.len()].clone()
+    let slash = rest.find("/") ?? rest.len()
+    let authority: str = rest[0..slash].clone()
+    if authority.contains("@") || authority.starts_with("[") { return .None }
+    let Some(a) = egress.split_authority(authority) else { return .None }
+    if egress.is_ip_host(a.host) || !a.host.contains(".") { return .None }
+    let path: str = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "" }
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if !egress.git_repo_path_ok(path) { return .None }
+    .Some(RepoUrl { host: a.host.clone(), port: a.port ?? 443, path })
+}
+
+/// The `Authorization` the proxy sets for `token` on `kind`'s Git: Basic, with the user each forge
+/// takes for a token (`x-access-token` on GitHub, `oauth2` on GitLab).
+pub fn basic_auth(kind: Kind, token: str) -> str {
+    let user = match kind { .GitHub => "x-access-token", .GitLab => "oauth2" }
+    "Basic ${std.enc.base64_str(std.bytes.of_str("$user:$token").view_of(), .Standard)}"
+}
+
+/// Whether the server could read a repository with no login, as its last look found.
+@derive(Copy, Eq, Show)
+pub enum Reach {
+    /// Not looked at yet.
+    Unknown
+    /// Anyone can read it.
+    Public
+    /// It needs a login.
+    Private
+    /// The look could not tell (a timeout, a rate limit): taken as needing a login, never as
+    /// public.
+    Unclear
+}
+
+pub fn Reach.parse(s: str) -> Reach {
+    if s == "public" { .Public } else if s == "private" { .Private } else if s == "unclear" { .Unclear } else { .Unknown }
+}
+
+pub fn Reach.name(r: Reach) -> str {
+    match r { .Unknown => "unknown", .Public => "public", .Private => "private", .Unclear => "unclear" }
+}
+
+/// A person's answer about their login for one repository of a project, when it still holds: the
+/// repository's URL is the one they answered for.
+@derive(Copy, Eq, Show)
+pub enum Consent { None, Allow, Without }
+
+/// What a session does about one of its project's repositories.
+@derive(Copy, Eq, Show)
+pub enum GitPlan {
+    /// The session owner's login is lent for it, to the workspace's proxy.
+    Lend
+    /// It is cloned with no login.
+    Anonymous
+    /// The session waits while the server looks whether it can be read with no login.
+    Probe
+    /// The session waits for its owner's answer.
+    Ask
+}
+
+/// The facts one repository's plan is made from.
+@derive(Copy, Eq, Show)
+pub struct RepoFacts {
+    /// The session's owner has a Git login for the repository's host.
+    pub has_login: bool
+    /// The owner made the project and named this repository themselves.
+    pub own_naming: bool
+    pub consent: Consent
+    pub reach: Reach
+}
+
+/// The plan for one repository.
+pub fn plan(f: RepoFacts) -> GitPlan {
+    if !f.has_login { return .Anonymous }
+    if f.own_naming { return .Lend }
+    match f.consent {
+        .Allow => return .Lend,
+        .Without => return .Anonymous,
+        .None => {},
+    }
+    match f.reach {
+        .Public => .Anonymous,
+        .Unknown => .Probe,
+        .Private | .Unclear => .Ask,
+    }
+}

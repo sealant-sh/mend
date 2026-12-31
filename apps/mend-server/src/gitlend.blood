@@ -1,0 +1,117 @@
+namespace mend.server
+
+// The Git logins a session's owner lends its workspace's proxy (docs/blood-git-logins.md, 1c).
+// For each of the project's repositories, `forge.plan` says: lend the owner's login, clone with
+// none, wait while the server looks whether it can be read with none, or wait for the owner's
+// answer. What is lent goes to the node as `ToNode.Git`, at a version of its own from the logins'
+// one sequence, before the turn's `Run`, and again whenever it changes: a login removed, refused
+// or connected again, an answer changed, a repository's URL changed, its owner gone.
+
+/// The words a session waits with while its owner has not said whether their login may be used.
+/// They name the forge's host and nothing of the repository, so anyone else who reads the session
+/// learns nothing they did not know: no login was used to ask anything.
+pub fn git_consent_words(host: str) -> str {
+    "the prompt waits for your answer: may your Git login for $host be used for this project's repositories? Everyone who sees the project reads what the session holds. Say so with mend project git allow <project>, or mend project git without <project> to clone them with no login"
+}
+
+pub const GIT_PROBE_WORDS: str = "the prompt waits while the server looks whether this project's repositories can be read with no login"
+
+/// What a session's owner lends now, and why the session waits if it does: the lends, their key
+/// (`""` for none), and the reason and words of a wait.
+pub struct GitNow {
+    pub lends: Vec<nodeproto.GitLend>
+    pub key: str
+    pub reason: str = ""
+    pub words: str = ""
+}
+
+/// The consent an owner gave for `repo`, when it still holds: given for the URL it has now.
+priv fn consent_of(g: store.SessionGit, repo: store.GitRepoRow, url: forge.RepoUrl) -> forge.Consent {
+    for c in g.consents {
+        if c.repository_id != repo.id || c.url != url.text() { continue }
+        return if c.answer == "allow" { .Allow } else if c.answer == "without" { .Without } else { .None }
+    }
+    .None
+}
+
+/// Works out what session `session_id`'s owner lends now. Each login is opened here, for this
+/// placement only.
+pub fn git_now(k: LoginKey, session_id: str) -> GitNow needs { std.Log, sql.Db, ossl.Sys } fails { sql.Error } {
+    let .Some(g) = store.session_git(session_id)? else { return GitNow { lends: [], key: "" } }
+    let lends: Vec<nodeproto.GitLend> = []
+    let keys: Vec<str> = []
+    let ask_host = ""
+    let probe = false
+    for repo in g.repos {
+        let Some(url) = forge.repo_url(repo.url) else { continue }
+        let login = g.logins.find { l => l.host == url.authority() }
+        let facts = forge.RepoFacts {
+            has_login: login.is_some(),
+            own_naming: g.owner_id == g.creator_id && repo.named_by == g.owner_id,
+            consent: consent_of(g, repo, url),
+            reach: forge.Reach.parse(repo.reach),
+        }
+        match forge.plan(facts) {
+            .Anonymous => {},
+            .Probe => probe = true,
+            .Ask => if ask_host.is_empty() { ask_host = url.authority() },
+            .Lend => {
+                let .Some(l) = login else { continue }
+                let opened = try open_git_login(k, l)
+                let token = match move opened {
+                    .Ok(t) => t,
+                    .Err(e) => {
+                        std.Log.log(.Warn, "server.gitlend", "a Git login cannot be opened, so it is not lent: ${e.why}", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.ERROR_KIND, "login.unopened"), .Str(telemetry.ERROR_PLACE, "server.gitlend.git_now")])
+                        continue
+                    },
+                }
+                let kind = forge.Kind.parse(l.forge) ?? .GitHub
+                let auth = forge.basic_auth(kind, token.expose())
+                let found = false
+                for x in mut lends {
+                    if x.host == url.host && x.port == url.port.to_u64() {
+                        if !x.repos.contains(url.path) { x.repos.push(url.path.clone()) }
+                        found = true
+                    }
+                }
+                if !found { lends.push(nodeproto.GitLend { host: url.host.clone(), port: url.port.to_u64(), repos: [url.path.clone()], authorization: auth }) }
+                keys.push("${l.id}@${l.version}:${url.text()}")
+            },
+        }
+    }
+    keys.sort()
+    let key = std.text.join(keys, ",")
+    if !ask_host.is_empty() { return GitNow { lends, key, reason: "git_consent", words: git_consent_words(ask_host) } }
+    if probe { return GitNow { lends, key, reason: "git_probe", words: GIT_PROBE_WORDS } }
+    GitNow { lends, key }
+}
+
+/// Gives the node on channel `i` what session `session_id`'s owner lends its workspace now, when
+/// the channel holds something else. Returns whether the session may run, with the reason and
+/// words it waits with when not. A server that keeps no logins lends none, and waits for nothing.
+priv fn ensure_git(mut e: Engine, i: u64, session_id: str) -> (bool, str, str) needs { std.Log, sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
+    if e.replay { return (true, "", "") }
+    let .Some(k) = e.login_key.clone() else { return (true, "", "") }
+    if machine_drained(e, e.links[i].node) {
+        withdraw_git(mut e, i, session_id)?
+        return (true, "", "")
+    }
+    let now = git_now(k, session_id)?
+    let held = e.links[i].git.lookup(session_id) ?? ""
+    if held != now.key {
+        let version = store.next_login_version()?
+        let n = now.lends.len()
+        tell(mut e, i, .Git { session: session_id.clone(), version, git: now.lends.clone() })
+        e.links[i].git.insert(session_id.clone(), now.key.clone())
+        std.Log.log(.Info, "server.gitlend", if n == 0 { "the session's workspace holds no Git login" } else { "the session's workspace is lent $n Git login(s)" }, [.Str(telemetry.SESSION_ID, session_id), .Int(telemetry.REVISION, version.to_i64())])
+    }
+    if now.reason.is_empty() { (true, "", "") } else { (false, now.words.clone(), now.reason.clone()) }
+}
+
+/// Takes back from the node on channel `i` every Git login lent for session `session_id`.
+priv fn withdraw_git(mut e: Engine, i: u64, session_id: str) needs { std.Log, sql.Db, std.sys.Clock } fails { sql.Error } {
+    let held = e.links[i].git.lookup(session_id) ?? ""
+    if held.is_empty() { return }
+    tell(mut e, i, .Git { session: session_id.clone(), version: store.next_login_version()?, git: [] })
+    e.links[i].git.insert(session_id.clone(), "")
+}

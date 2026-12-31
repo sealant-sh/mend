@@ -155,6 +155,7 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>) -> u8 needs { std.sys.En
             .SessionDelete { session, confirm, json } => session_delete(mut io, at, session, confirm, json)?,
             .Recover { session, chain, choice, n, confirm, json } => recover(mut io, at, session, chain, choice, n, confirm, json)?,
             .ProjectStore { project, json } => project_store(mut io, at, project, json)?,
+            .ProjectGit { project, answer, repository } => project_git(mut io, at, project, answer, repository)?,
             .Diff { session, turn } => diff(mut io, at, session, turn)?,
             .Checkpoints { session, json } => checkpoints(mut io, at, session, json)?,
             .Land { session, name, json, wait } => land(mut io, at, session, name, json, wait)?,
@@ -1099,6 +1100,37 @@ priv fn recover(mut io: Io, at: Endpoint, wanted: str, chain: str, choice: str, 
 }
 
 /// `mend project store`: what a project's saves cost in the store.
+/// `mend project git allow|without`.
+priv fn project_git(mut io: Io, at: Endpoint, wanted: str, answer: str, repository: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let projects = list_projects(mut io, at)?
+    let project = match pick_project(projects, wanted) {
+        .One { index } => projects.get_cloned(index) ?? fail done(1),
+        .Nothing => {
+            say("no project is called ${clean_text(wanted)} or has an id starting with it. mend project ls lists them.")
+            fail done(2)
+        },
+        .Several { .. } => {
+            say("${clean_text(wanted)} names more than one project. Give its id.")
+            fail done(2)
+        },
+    }
+    let body = std.json.encode(api.GitAnswerDraft { answer: answer.clone(), repository: repository.clone() })
+    let got = try call_json<api.GitAnswered>(mut io, at, .Post, api.Route.AnswerGit.path_for(project.id), body, 200)
+    match move got {
+        .Ok(a) => {
+            if a.answered == 0 { say("project ${clean_text(project.name)} has no repository reached over HTTPS: there is nothing to answer for.") }
+            else if answer == "allow" { say("your Git login may be used for ${a.answered} of project ${clean_text(project.name)}'s repositories: your sessions there clone and fetch with it, and everyone who sees the project reads what they hold.") }
+            else { say("project ${clean_text(project.name)}'s ${a.answered} repositories are cloned with no login in your sessions: one that needs a login does not clone.") }
+            0
+        },
+        .Err(.Status { status: 404, .. }) => {
+            say(if repository.is_empty() { "there is no such project." } else { "project ${clean_text(project.name)} has no repository at ${clean_text(repository)}." })
+            1
+        },
+        .Err(t) => fail t,
+    }
+}
+
 priv fn project_store(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     let projects = list_projects(mut io, at)?
     let project = match pick_project(projects, wanted) {
@@ -1410,7 +1442,7 @@ priv fn git_connect_send(mut io: Io, at: Endpoint, forge_name: str, token: std.R
     match move got {
         .Ok(v) => {
             let lapses = if v.expires_at.is_empty() { "" } else { ", until ${when(v.expires_at)}" }
-            say("connected your ${forge_words(v.forge)} login at ${clean_text(v.host)}, as ${clean_text(v.account)} (token ····${clean_text(v.hint)}$lapses), in place of any you had there. Mend keeps it for private clones, which come next: then your sessions' Git requests use it through their proxy, and no workspace holds it.")
+            say("connected your ${forge_words(v.forge)} login at ${clean_text(v.host)}, as ${clean_text(v.account)} (token ····${clean_text(v.hint)}$lapses), in place of any you had there. Your sessions' Git fetches use it, through their proxy: no workspace holds it. In a project you did not make, mend project git allow says it may be used there.")
             0
         },
         .Err(t) => {

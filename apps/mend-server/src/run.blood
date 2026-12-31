@@ -364,7 +364,7 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
     // A subscription it cannot refresh lapses within days: said now, and refused when connected.
     let no_refresh = refresher_problem(refresher)
     if !no_refresh.is_empty() && logins.is_some() { std.Log.log(.Warn, "server", no_refresh) }
-    if logins is .Some(lk) { logins = .Some(LoginKey { key: lk.key.clone(), git: lk.git.clone(), no_refresh: no_refresh.clone(), forges: Forges { let_through: o.forge_hosts.clone(), ca_file: o.forge_ca_file.clone() } }) }
+    if logins is .Some(lk) { logins = .Some(LoginKey { key: lk.key.clone(), git: lk.git.clone(), no_refresh: no_refresh.clone(), forges: Forges { let_through: o.forge_hosts.clone(), ca_file: o.forge_ca_file.clone(), hosts_file: std.sys.Env.var("MEND_SERVER_TEST_HOSTS_FILE") ?? "" } }) }
     let wait_s: i64 = std.num.parse_i64(std.sys.Env.var("MEND_SERVER_REQUEST_WAIT_S") ?? "") ?? store.REQUEST_WAIT_S
     // The web console, read whole now. One that cannot be served stops nothing: it is said at
     // Error, and its pages say why.
@@ -563,6 +563,7 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
             let t_checkpointer2 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, 0) } }
             let t_checkpointer3 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, 0) } }
             let t_lander = fork { if keep is .Some(k) && k.repos is .Some(r) { run_lander(pool, handle, k, r, cfg) } }
+            let t_prober = fork { if logins is .Some(k) { run_prober(pool, handle, k.forges) } }
             let store_secret: Vec<u8> = match keep.clone() { .Some(k) => k.objects.token_secret.clone(), .None => [] }
             let served = run_front(move srv, wpool, signals, store_secret, console)
             handle.shutdown()
@@ -574,6 +575,7 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
             std.tasks.Task.join_ok(move t_checkpointer2)
             std.tasks.Task.join_ok(move t_checkpointer3)
             std.tasks.Task.join_ok(move t_lander)
+            std.tasks.Task.join_ok(move t_prober)
             std.tasks.Task.join_ok(move t_refresher)
             wpool.close()
             std.tasks.Task.join_ok(move t_workers)

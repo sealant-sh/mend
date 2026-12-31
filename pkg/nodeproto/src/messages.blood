@@ -122,6 +122,9 @@ pub struct Mark {
     /// The version of the owner's login the session's workspace here holds (its files or its
     /// proxy's secrets), 0 for none: a server that started again withdraws or replaces it.
     pub login: u64 = 0
+    /// The version of the Git bindings the session's workspace's proxy holds, 0 for none: the
+    /// same, for the owner's Git logins.
+    pub git: u64 = 0
 }
 
 /// From a node to the server.
@@ -182,6 +185,12 @@ pub enum ToNode {
     /// copy that cannot refresh, or a placeholder. `refused` is set, and nothing else, when there
     /// is no login to use: it says why.
     Login { session: str, agent: str, version: u64, files: Vec<LoginFile>, env: Vec<Pair>, args: Vec<str>, brokered: Vec<Brokered>, refused: str }
+    /// The Git logins the session owner lends its workspace's proxy, at version `version` of the
+    /// logins' one sequence: the proxy sets each on fetches of the repositories it names, and the
+    /// workspace never holds one (docs/blood-git-logins.md). Empty takes every one back. They go
+    /// to the proxy with the agent login's secrets, at the higher of the two versions, before the
+    /// workspace's code is cloned.
+    Git { session: str, version: u64, git: Vec<GitLend> }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
@@ -197,6 +206,20 @@ pub struct LoginFile {
     @std.Show(show: hidden) pub data: str
     pub mode: u32
 }
+
+/// A Git login for the proxy: the whole `Authorization` value it sets on fetches of `repos` (each
+/// a path, `/owner/name.git`) on `host`:`port`. Its value never shows.
+@derive(bind.Pack, Eq, Show)
+pub struct GitLend {
+    pub host: str
+    pub port: u64 = 443
+    pub repos: Vec<str>
+    @std.Show(show: hidden) pub authorization: str
+}
+
+/// The most Git logins one session lends, and repositories one names.
+pub const MAX_GIT_LENDS: u64 = 16
+pub const MAX_GIT_REPOS: u64 = 256
 
 /// A secret the workspace's proxy adds: `value` in place of `placeholder`, in the headers named,
 /// on requests to the hosts named, on port 443.

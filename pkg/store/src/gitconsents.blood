@@ -1,0 +1,127 @@
+namespace store
+
+// What decides whether a session's owner's Git login is lent for its project's repositories
+// (docs/blood-git-logins.md, 1c): who named each repository, whether the server could read it
+// with no login (`reach`), the owner's Git logins, and the owner's answers. URLs are normalized
+// by the server (`forge.repo_url`) before they reach here, so this package compares text only.
+
+@derive(sql.Row, Eq, Show)
+pub struct GitRepoRow {
+    pub id: str
+    pub url: str
+    /// Who named it, "" when no one is known (their account is gone).
+    pub named_by: str
+    pub reach: str
+    pub position: i64
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct GitConsentRow {
+    pub repository_id: str
+    /// The URL the answer was given for, normalized.
+    pub url: str
+    pub answer: str
+}
+
+/// Everything a session's lending is decided from.
+@derive(Eq, Show)
+pub struct SessionGit {
+    pub owner_id: str
+    /// The project's creator.
+    pub creator_id: str
+    pub project_id: str
+    pub repos: Vec<GitRepoRow>
+    /// The owner's Git logins, while they are a member of the project's organization and their
+    /// account is not disabled: none otherwise.
+    pub logins: Vec<GitLoginRow>
+    /// The owner's answers for this project's repositories.
+    pub consents: Vec<GitConsentRow>
+}
+
+@derive(sql.Row)
+priv struct SessionGitHead {
+    owner_id: str
+    creator_id: str
+    project_id: str
+    member: bool
+}
+
+priv fn repo_select() -> str {
+    "SELECT r.id::text AS id, r.url, coalesce(r.named_by::text, '') AS named_by, r.reach, r.position::bigint AS position FROM repositories r"
+}
+
+/// The facts of session `id`'s lending, or `None` when there is no such session.
+pub fn session_git(id: str) -> Option<SessionGit> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return .None }
+    let .Some(h) = sql"SELECT s.owner_id::text AS owner_id, q.owner_id::text AS creator_id, q.id::text AS project_id, EXISTS (SELECT 1 FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = q.organization_id AND m.person_id = s.owner_id AND p.disabled_at IS NULL) AS member FROM sessions s JOIN projects q ON q.id = s.project_id WHERE s.id = $id::uuid".query_opt<SessionGitHead>()? else { return .None }
+    let project = h.project_id.clone()
+    let owner = h.owner_id.clone()
+    let rs = repo_select()
+    let repos = sql"${sql.frag(rs)} WHERE r.project_id = $project::uuid ORDER BY r.position".query_as<GitRepoRow>()?
+    let logins: Vec<GitLoginRow> = if h.member {
+        let gs = git_login_select()
+        sql"${sql.frag(gs)} WHERE g.owner_id = $owner::uuid AND g.state = 'ok' ORDER BY g.host".query_as<GitLoginRow>()?
+    } else { [] }
+    let consents = sql"SELECT repository_id::text AS repository_id, url, answer FROM git_consents WHERE person_id = $owner::uuid AND project_id = $project::uuid".query_as<GitConsentRow>()?
+    .Some(SessionGit { owner_id: owner, creator_id: h.creator_id.clone(), project_id: project, repos, logins, consents })
+}
+
+/// A project's repositories, for an answer about them (`AnswerGit`).
+pub fn project_repos(g: access.Grant) -> Vec<GitRepoRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.AnswerGit { return [] }
+    let project = g.subject()
+    let rs = repo_select()
+    sql"${sql.frag(rs)} WHERE r.project_id = $project::uuid ORDER BY r.position".query_as<GitRepoRow>()?
+}
+
+/// One answer: for repository `repository_id`, whose URL is `raw` as kept and `url` normalized.
+pub struct GitAnswer {
+    pub repository_id: str
+    pub raw: str
+    pub url: str
+}
+
+/// Keeps `g`'s person's `answer` (`allow` or `without`) for each of `answers` in `g`'s project
+/// (`AnswerGit`). A repository whose URL is no longer the one read is left as it was: an answer
+/// holds for the URL it was given for. Returns how many were kept, `None` when the grant no longer
+/// stands.
+pub fn put_git_answers(g: access.Grant, answer: str, answers: Vec<GitAnswer>) -> Option<u64> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.AnswerGit || (answer != "allow" && answer != "without") { return .None }
+    let person = g.person()
+    let project = g.subject()
+    sql.tx({ mut tx =>
+        if !hold(tx, g)? { return .None }
+        let kept: u64 = 0
+        for a in answers {
+            let rid = a.repository_id.clone()
+            let raw = a.raw.clone()
+            let url = a.url.clone()
+            let n = tx.exec(sql"INSERT INTO git_consents (person_id, project_id, repository_id, url, answer) SELECT $person::uuid, r.project_id, r.id, $url, $answer FROM repositories r WHERE r.id = $rid::uuid AND r.project_id = $project::uuid AND r.url = $raw ON CONFLICT (person_id, repository_id) DO UPDATE SET url = EXCLUDED.url, answer = EXCLUDED.answer, decided_at = now()")?
+            if n > 0 { kept += n.to_u64() }
+        }
+        .Some(kept)
+    })?
+}
+
+/// Records what the server's look at repository `id` with no login found, while its URL is
+/// still `raw`.
+pub fn set_reach(id: str, raw: str, reach: str) needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return }
+    let _ = sql"UPDATE repositories SET reach = $reach, reach_checked_at = now() WHERE id = ${id}::uuid AND url = $raw".exec()?
+}
+
+/// Repositories to look at with no login: never looked at, or found readable by anyone more than
+/// `again_s` seconds ago (one that turned private is asked about at its next look). At most `n`.
+pub fn repos_to_probe(n: i64, again_s: i64) -> Vec<GitRepoRow> needs { sql.Db } fails { sql.Error } {
+    let rs = repo_select()
+    sql"${sql.frag(rs)} WHERE (r.reach = 'unknown' OR (r.reach = 'public' AND r.reach_checked_at < now() - make_interval(secs => $again_s))) ORDER BY r.reach_checked_at NULLS FIRST LIMIT $n".query_as<GitRepoRow>()?
+}
+
+/// Looks again at the repositories of session `session_id`'s project found readable by anyone,
+/// before anything relies on it: a clone there failed, and one made private since asks its
+/// question at the next turn. Returns how many.
+pub fn reprobe_session(session_id: str) -> u64 needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(session_id) { return 0 }
+    let n = sql"UPDATE repositories r SET reach = 'unknown' FROM sessions s WHERE s.id = $session_id::uuid AND r.project_id = s.project_id AND r.reach = 'public'".exec()?
+    if n > 0 { n.to_u64() } else { 0 }
+}

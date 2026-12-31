@@ -10,6 +10,7 @@ pub fn words() -> Vec<str> {
         "console.broken",
         "data.lost",
         "db.error",
+        "allow",
         "connected",
         "failed",
         "forge.unchecked",
@@ -41,6 +42,9 @@ pub fn words() -> Vec<str> {
         "server.engine.tell",
         "server.feeder",
         "server.feeder.run_feeder",
+        "login.unopened",
+        "server.gitlend",
+        "server.gitlend.git_now",
         "server.gitlogins",
         "server.gitlogins.connect",
         "server.landing",
@@ -48,6 +52,8 @@ pub fn words() -> Vec<str> {
         "server.refresher",
         "server.refresher.clear",
         "server.refresher.run_refresher",
+        "server.prober",
+        "server.prober.run_prober",
         "server.remover",
         "server.remover.run_remover",
         "server.request",
@@ -58,6 +64,7 @@ pub fn words() -> Vec<str> {
         "server.run_front",
         "server.serve",
         "wire.too_large",
+        "without",
     ]
 }
 
@@ -91,4 +98,4 @@ pub fn route_codes() -> Vec<str> {
 }
 
 /// Why `ensure_login` lets a session wait, as the codes it returns.
-pub fn login_reasons() -> Vec<str> { ["no_logins_kept", "node_drained", "no_login", "login_refused"] }
+pub fn login_reasons() -> Vec<str> { ["no_logins_kept", "node_drained", "no_login", "login_refused", "git_consent", "git_probe"] }

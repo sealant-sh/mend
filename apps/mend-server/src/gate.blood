@@ -56,6 +56,8 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         .ListGitLogins => .Asks { action: .ListLogins, subject: .Caller },
         .ConnectGitLogin => .Asks { action: .ConnectLogin, subject: .Caller },
         .RemoveGitLogin => .Asks { action: .RemoveLogin, subject: .Caller },
+        // One's own answer about one's own login, in a project one sees.
+        .AnswerGit => .Asks { action: .AnswerGit, subject: .Path },
         .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation
         | .GetOrg | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
         | .Audit | .Departed | .ShareProject | .TakeOver | .ListKeys | .CreateKey | .RevokeKey

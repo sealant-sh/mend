@@ -235,6 +235,15 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
             for b in brokered { if b.placeholder.len() < 16 || b.headers.is_empty() || b.hosts.is_empty() { return .Some("login") } }
             .None
         },
+        .Git { session, git, .. } => {
+            if !is_uuid(session) || git.len() > MAX_GIT_LENDS { return .Some("git") }
+            for g in git {
+                if g.host.is_empty() || g.host.len() > 253 || g.port == 0 || g.port > 65_535 || g.repos.is_empty() || g.repos.len() > MAX_GIT_REPOS { return .Some("git") }
+                if g.authorization.is_empty() || g.authorization.len() > 8_192 { return .Some("git") }
+                for r in g.repos { if !r.starts_with("/") || r.len() > 1_024 { return .Some("git") } }
+            }
+            .None
+        },
     }
 }
 
@@ -242,6 +251,6 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
 pub fn ToNode.session(m: ToNode) -> str {
     match m {
         .Welcome { .. } | .Beat => "",
-        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } | .Answer { session, .. } | .Login { session, .. } => session.clone(),
+        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } | .Answer { session, .. } | .Login { session, .. } | .Git { session, .. } => session.clone(),
     }
 }

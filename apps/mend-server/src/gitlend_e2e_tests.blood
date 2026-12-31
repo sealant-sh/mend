@@ -1,0 +1,335 @@
+namespace mend.server
+
+// A person's Git login lent to a Docker workspace's proxy (docs/blood-git-logins.md, 1c), on the
+// real server and node, against a forge of the stand-in internet (apps/mend-egress/testdata/
+// internet.py: smart HTTP by `git http-backend`, GitHub's `/user`, DNS) at 127.0.0.2, named
+// `forge.test`. The server reaches it because the test names it with --forge-host and a hosts
+// file; the workspace's proxy because the node opens 127.0.0.2 for tests and asks its DNS.
+
+priv const LEND_TOKEN: str = "ghp_madeuplendtoken0001"
+/// The token and its Basic form as patterns that match them but are not them, so a search run in
+/// the workspace never finds its own command line.
+priv const LEND_TOKEN_RE: str = "ghp_madeuplendtoke[n]0001"
+priv const LEND_PASSWORD: str = "ada's long password for the git test"
+
+/// The stand-in forge and the paths the test reaches it by.
+priv struct LendForge {
+    dir: str
+    bg: Bg
+    dns: u64
+    https: u64
+    hosts: str
+    ca: str
+}
+
+/// `x-access-token:<LEND_TOKEN>` as Basic, as the proxy sends it.
+priv fn lend_basic() -> str { forge.basic_auth(.GitHub, LEND_TOKEN) }
+
+/// A repository on the forge: made as the rig makes one (with the stand-in Codex in it), then put
+/// under `smart/<path>.git`, with `extra` run in it first.
+priv fn forge_repo(f: str, path: str, extra: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let work = std.path.join(f, "work-${path.replace("/", "-")}")
+    std.sys.Fs.make_dir_all(work)?
+    make_repo(work, "normal", 3)?
+    let out = sh_run("set -e; cd '$work'; $extra; git init -q --bare '$f/smart/$path.git'; git push -q '$f/smart/$path.git' main; git -C '$f/smart/$path.git' symbolic-ref HEAD refs/heads/main")?
+    if out.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the forge's $path: ${out.stderr}" } }
+}
+
+priv fn start_lend_forge(r: Rig) -> LendForge needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, ossl.Sys } fails { std.sys.IoError } {
+    let f = rig_path(r, "forge")
+    std.sys.Fs.make_dir_all(std.path.join(f, "tls"))?
+    std.sys.Fs.make_dir_all(std.path.join(f, "smart/private"))?
+    std.sys.Fs.make_dir_all(std.path.join(f, "smart/open"))?
+    let (cert, key) = ossl.make_ca("forge-ca") catch { _ => fail std.sys.IoError { kind: .Other { code: 0 }, path: "the forge's CA" } }
+    let ca = std.path.join(f, "internet-ca.pem")
+    std.sys.Fs.write(ca, std.bytes.of_str(cert))?
+    let authority = ossl.Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key)) catch { _ => fail std.sys.IoError { kind: .Other { code: 0 }, path: "the forge's CA" } }
+    for name in ["api.test", "forge.test"] {
+        let issued = try authority.issue(name, 7)
+        let .Ok((c, k)) = issued else {
+            authority.free()
+            fail std.sys.IoError { kind: .Other { code: 0 }, path: "a certificate for $name" }
+        }
+        std.sys.Fs.write(std.path.join(f, "tls/$name.pem"), std.bytes.of_str(c))?
+        std.sys.Fs.write(std.path.join(f, "tls/$name.key"), std.bytes.of_str(k))?
+    }
+    authority.free()
+    std.sys.Fs.write(std.path.join(f, "names.json"), std.bytes.of_str("{\"forge.test\": [\"127.0.0.2\"]}"))?
+    std.sys.Fs.write(std.path.join(f, "smart-token"), std.bytes.of_str(LEND_TOKEN))?
+    let hosts = std.path.join(f, "hosts")
+    std.sys.Fs.write(hosts, std.bytes.of_str("127.0.0.2 forge.test\n"))?
+    forge_repo(f, "private/app", "true")?
+    forge_repo(f, "private/lfs", "printf '*.bin filter=lfs diff=lfs merge=lfs -text\\n' > .gitattributes; printf 'version https://git-lfs.github.com/spec/v1\\n' > big.bin; git add -A; git commit -qm lfs")?
+    forge_repo(f, "open/pub", "true")?
+    let data = sh_run("for d in apps/mend-egress/testdata ../mend-egress/testdata ../../apps/mend-egress/testdata; do if [ -f \"$$d/internet.py\" ]; then cd \"$$d\" && pwd && exit 0; fi; done; exit 1")?.stdout.trim()
+    let bg = start_bg(["python3", "-I", std.path.join(data, "internet.py"), f.clone(), "127.0.0.2"], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], std.path.join(f, "internet.out"))?
+    let deadline = now_ns() + 20_000_000_000
+    while !(std.sys.Fs.exists(std.path.join(f, "ports.json")) ?? false) && now_ns() < deadline { sleep_ms(20) }
+    let ports = std.sys.Fs.read_text(std.path.join(f, "ports.json")) ?? ""
+    let dns = std.num.parse_u64(json_number(ports, "dns")) ?? 0
+    let https = std.num.parse_u64(json_number(ports, "https")) ?? 0
+    if dns == 0 || https == 0 {
+        kill_bg(bg)
+        fail std.sys.IoError { kind: .TimedOut, path: "the stand-in forge: ${std.sys.Fs.read_text(std.path.join(f, "internet.out")) ?? ""}" }
+    }
+    LendForge { dir: f, bg, dns, https, hosts, ca }
+}
+
+/// The number after `"name": ` in flat JSON.
+priv fn json_number(text: str, name: str) -> str {
+    let marker = "\"$name\": "
+    let at = text.find(marker) ?? return ""
+    let rest: str = text[at + marker.len()..text.len()].clone()
+    let out: str = ""
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b < '0' || b > '9' { break }
+        out.push(rest[i..i + 1])
+    }
+    out
+}
+
+priv fn forge_lines(f: LendForge, part: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for l in (std.sys.Fs.read_text(std.path.join(f.dir, "seen.log")) ?? "").lines() { if l.contains(part) { out.push(l.clone()) } }
+    out
+}
+
+/// A shared project of the person with `key` on `url`. Returns its id.
+priv fn project_on(port: u16, key: str, name: str, url: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let p = call(port, "POST", "/projects", key, "{\"name\":\"$name\",\"repositories\":[${std.json.encode(url)}],\"shared\":true}")?
+    check(mut failures, p.status == 201, "project $name: ${p.status} ${p.body}")
+    json_field(p.body, "id")
+}
+
+priv fn session_in(port: u16, key: str, project: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let s = call(port, "POST", "/sessions", key, "{\"project_id\":\"$project\",\"agent\":\"codex\"}")?
+    check(mut failures, s.status == 201, "a session: ${s.status} ${s.body}")
+    json_field(s.body, "id")
+}
+
+/// Whether `seen` holds a `session.waiting` whose words (its `reason`) hold `marker`.
+priv fn waits_for(seen: [Seen], marker: str) -> bool {
+    for e in seen { if e.kind == "session.waiting" && e.data.contains(marker) { return true } }
+    false
+}
+
+/// The words session `sid` waits with, as its row keeps them.
+priv fn waiting_words(db_url: str, sid: str) -> str needs { ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let .Ok(cfg) = try store.pg_config(db_url) else { return "" }
+    let .Ok(pool) = try sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg)) else { return "" }
+    let words = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try sql"SELECT waiting_why FROM sessions WHERE id = $sid::uuid".scalar<str>()).ok() ?? "" }
+    provide { tls.Disabled } { pool.close() }
+    words
+}
+
+/// The words session `sid` waits with, once they hold `marker`, within `ms`.
+priv fn waits_with(r: Rig, port: u16, key: str, sid: str, marker: str, ms: u64) -> str needs { ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let seen: Vec<Seen> = []
+        let _ = try read_stream(port, key, sid, .None, mut seen, 2_000, { s => waits_for(s, marker) })
+        if waits_for(seen.view_of(), marker) { return waiting_words(r.db_url, sid) }
+        if now_ns() > deadline { return "" }
+        sleep_ms(200)
+    }
+}
+
+/// The rig's image with the stand-in internet's CA among its roots, as a real forge's certificate
+/// already is: what a repository no login is lent for is fetched through the proxy untouched, and
+/// checked against the image's own roots.
+priv fn image_trusting(r: Rig, ca: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let tag = "mend-forge-test:${r.db}"
+    let ctx = rig_path(r, "image")
+    let out = sh_run("set -e; mkdir -p '$ctx'; cp '$ca' '$ctx/forge-ca.crt'; printf 'FROM ${r.kit.image}\nUSER root\nCOPY forge-ca.crt /usr/local/share/ca-certificates/forge-ca.crt\nRUN update-ca-certificates >/dev/null 2>&1 || cat /usr/local/share/ca-certificates/forge-ca.crt >> /etc/ssl/certs/ca-certificates.crt\nUSER agent\n' > '$ctx/Dockerfile'; '${r.kit.docker}' build -q -t '$tag' '$ctx' >/dev/null")?
+    if out.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "an image trusting the forge: ${out.stderr}" } }
+    tag
+}
+
+/// Sets `person`'s login `ada` and password on the rig's database.
+priv fn password_for(db_url: str, person: str) -> bool needs { ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let .Ok(cfg) = try store.pg_config(db_url) else { return false }
+    let .Ok(pool) = try sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg)) else { return false }
+    let ok = set_password_of(pool, person, "ada", LEND_PASSWORD)
+    provide { tls.Disabled } { pool.close() }
+    ok
+}
+
+/// Whatever of the login session `sid`'s workspace holds, in a file, a process's arguments or its
+/// environment, as root: "" when nothing.
+priv fn token_in_workspace(r: Rig, sid: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let b64 = lend_basic().replace("Basic ", "")
+    // The base64 form as a pattern too: its first character in brackets.
+    let b64_re = "[${b64[0..1]}]${b64[1..b64.len()]}"
+    let pat = "$LEND_TOKEN_RE|$b64_re"
+    let script = "grep -rIlE --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev '$pat' / 2>/dev/null; for p in /proc/[0-9]*; do tr '\\000' '\\n' < $$p/environ 2>/dev/null; tr '\\000' ' ' < $$p/cmdline 2>/dev/null; echo; done | grep -E '$pat' | sed 's/^/process: /'; git -C /workspace/repo config --list | grep -iE 'extraheader|credential' | sed 's/^/git config: /'; true"
+    in_workspace(r, sid, "root", script)?.stdout.trim()
+}
+
+@tag("db")
+@timeout(ms: 1_200_000)
+test "a Git login lent to the workspace's proxy: a private clone holds no token, someone else's project asks first and says nothing to others, a public one asks nothing, LFS is said, and a removed login is taken back" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "a Git login lent to the workspace's proxy: a private clone holds no token, someone else's project asks first and says nothing to others, a public one asks nothing, LFS is said, and a removed login is taken back"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        // Each step of the set-up that fails ends what the steps before it started.
+        let f = match try start_lend_forge(r) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r)
+                fail e
+            },
+        }
+        let image = match try image_trusting(r, f.ca) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the forge's image: ${std.text.show(e)}")
+                kill_bg(f.bg)
+                end_rig(r)
+                fail e
+            },
+        }
+        let rk = r.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r.db.clone(), db_url: r.db_url.clone(), key: r.key.clone(), dir: r.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let started: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
+            let node = bg_node_with(r, port, rig_path(r, "node.log"), [], ["MEND_NODE_EGRESS_DNS=127.0.0.2:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=127.0.0.2/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = started else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            kill_bg(f.bg)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        let up = wait_said(server_log, "listening on http://127.0.0.1:$port", 1, 60_000)
+        check(mut failures, up, "the server started")
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}/smart"
+            let basic = lend_basic()
+            connect_test_login(port, r.key, "codex")?
+            let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, g.status == 201 && json_field(g.body, "account") == "octo-cat", "Ada connects her Git login: ${g.status} ${g.body}")
+
+            // Her own project, on a private repository she named: it clones with her login.
+            let own = project_on(port, r.key, "own", "$base/private/app.git", mut failures)?
+            let own_sid = session_in(port, r.key, own, mut failures)?
+            let t1 = prompt(port, r.key, own_sid, "hello", mut failures)?
+            let s1 = read_until_settled(port, r.key, own_sid, t1, 300_000)?
+            let (_, o1) = turn_text(s1.view_of(), t1)
+            check(mut failures, o1 == "completed", "her turn on the private repository completed: $o1")
+            let log1 = try in_workspace(r, own_sid, "agent", "git -C /workspace/repo log --oneline -1")
+            check(mut failures, log1 is .Ok(o) && o.stdout.contains("init"), "the private repository is in her workspace")
+            let fetched: Vec<str> = []
+            for l in forge_lines(f, "/smart/private/app.git/") { if !l.contains("ua=git/2.0 (mend)") { fetched.push(l.clone()) } }
+            check(mut failures, !fetched.is_empty(), "the forge was fetched from")
+            for l in fetched { check(mut failures, l.contains("auth=$basic"), "every fetch carried her login: $l") }
+            let found = token_in_workspace(r, own_sid)?
+            check(mut failures, found.is_empty(), "no part of her login is in the workspace: $found")
+
+            // Bob makes a shared project naming the same private repository, and another naming one
+            // that does not exist. Ada's sessions there wait for her answer, and say the same.
+            let me = call(port, "GET", "/auth/me", r.key, "")?
+            let ada_id = json_field(me.body, "person")
+            check(mut failures, password_for(r.db_url, ada_id), "Ada's password is set")
+            let origin = "http://127.0.0.1:$port"
+            let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            let inv = send(port, "POST", "/org/invitations", "", cookie, origin, r#"{"role":"member"}"#)?
+            let (_, _, bob_key) = accept_new(port, json_field(inv.body, "token"), "Bob", "bob", "bob's long password for git")?
+            let before = forge_lines(f, "auth=$basic").len()
+            let bobs = project_on(port, bob_key, "bobs", "$base/private/app.git", mut failures)?
+            let none = project_on(port, bob_key, "none", "$base/private/none.git", mut failures)?
+            let in_bobs = session_in(port, r.key, bobs, mut failures)?
+            let in_none = session_in(port, r.key, none, mut failures)?
+            let t2 = prompt(port, r.key, in_bobs, "hello", mut failures)?
+            let _ = prompt(port, r.key, in_none, "hello", mut failures)?
+            let w_bobs = waits_with(r, port, r.key, in_bobs, "may your Git login", 60_000)
+            let w_none = waits_with(r, port, r.key, in_none, "may your Git login", 60_000)
+            check(mut failures, w_bobs.contains("may your Git login for forge.test:${f.https} be used"), "her session in Bob's project waits for her answer: $w_bobs")
+            check(mut failures, w_bobs == w_none, "a repository that does not exist reads the same: $w_none")
+            // What Bob reads of her session says nothing of the repository.
+            let seen_by_bob = call(port, "GET", "/sessions/$in_bobs", bob_key, "")?
+            check(mut failures, seen_by_bob.status == 200, "Bob reads her session in his project: ${seen_by_bob.status}")
+            for word in ["private", "not found", "exist", "401", "404", "denied"] {
+                check(mut failures, !seen_by_bob.body.contains(word), "nothing in what Bob reads says $word")
+            }
+            check(mut failures, forge_lines(f, "auth=$basic").len() == before, "her login was used for nothing of Bob's projects")
+            let with_login = false
+            for l in forge_lines(f, "/smart/private/none.git/") { if !l.contains("auth=-") { with_login = true } }
+            check(mut failures, !with_login, "the missing repository was only ever looked at with no login")
+            let ws_dir = std.path.join(rig_path(r, "state"), "docker/workspaces/s-${in_bobs.replace("-", "")}")
+            check(mut failures, !(std.sys.Fs.exists(ws_dir) ?? false), "no workspace was made for her session in Bob's project before her answer")
+            // A login used where it should not have been ends the test here: what follows waits on
+            // turns that would never wait right.
+            if !failures.is_empty() { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the checks above failed, so the rest was not run" } }
+            // She allows it: the turn goes on, and clones with her login.
+            let ok = call(port, "POST", "/projects/$bobs/git", r.key, "{\"answer\":\"allow\"}")?
+            check(mut failures, ok.status == 200 && ok.body == "{\"answered\":1}", "Ada allows her login for Bob's project: ${ok.status} ${ok.body}")
+            let s2 = read_until_settled(port, r.key, in_bobs, t2, 300_000)?
+            let (_, o2) = turn_text(s2.view_of(), t2)
+            check(mut failures, o2 == "completed", "her turn in Bob's project went on once she allowed it: $o2")
+            check(mut failures, forge_lines(f, "auth=$basic").len() > before, "it fetched with her login")
+            // Bob cannot answer for her login: his answer is his own, and changes nothing of hers.
+            let theirs = call(port, "POST", "/projects/$none/git", bob_key, "{\"answer\":\"allow\"}")?
+            check(mut failures, theirs.status == 200, "Bob may answer for his own login: ${theirs.status}")
+            check(mut failures, waits_with(r, port, r.key, in_none, "may your Git login", 5_000) == w_none, "her session there still waits for her")
+
+            // A public repository in Bob's project asks nothing, and clones with no login.
+            let pub_p = project_on(port, bob_key, "pub", "$base/open/pub.git", mut failures)?
+            let in_pub = session_in(port, r.key, pub_p, mut failures)?
+            let t3 = prompt(port, r.key, in_pub, "hello", mut failures)?
+            let s3 = read_until_settled(port, r.key, in_pub, t3, 300_000)?
+            let (_, o3) = turn_text(s3.view_of(), t3)
+            check(mut failures, o3 == "completed", "her turn on a public repository completed with no question: $o3")
+            for l in forge_lines(f, "/smart/open/pub.git/") { check(mut failures, l.contains("auth=-"), "no login went to the public repository: $l") }
+
+            // A repository with LFS files says so on the turn.
+            let lfs_p = project_on(port, r.key, "lfs", "$base/private/lfs.git", mut failures)?
+            let in_lfs = session_in(port, r.key, lfs_p, mut failures)?
+            let t4 = prompt(port, r.key, in_lfs, "hello", mut failures)?
+            let s4 = read_until_settled(port, r.key, in_lfs, t4, 300_000)?
+            let said_lfs = false
+            for e in s4 { if e.kind == "turn.item" && e.data.contains("mend-lfs") && e.data.contains("LFS") { said_lfs = true } }
+            check(mut failures, said_lfs, "the turn says the LFS files stay pointers")
+
+            // She removes her login: the workspaces' proxies give it back, and fetches go with none.
+            let gone = call(port, "POST", "/git-logins/forge.test:${f.https}/remove", r.key, "{}")?
+            check(mut failures, gone.status == 200, "her Git login is removed: ${gone.status}")
+            let deadline = now_ns() + 30_000_000_000
+            let refused = false
+            while !refused && now_ns() < deadline {
+                let tried = try in_workspace(r, own_sid, "agent", "git -C /workspace/repo fetch -q origin")
+                refused = tried is .Ok(o) && o.status != (std.sys.Exit.Code { code: 0 })
+                if !refused { sleep_ms(500) }
+            }
+            check(mut failures, refused, "a fetch in her workspace fails once the login is taken back")
+            let last = forge_lines(f, "/smart/private/app.git/info/refs")
+            check(mut failures, last.len() > 0 && last[last.len() - 1].contains("auth=-"), "the last fetch went with no login")
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        kill_bg(node)
+        kill_bg(srv)
+        kill_bg(f.bg)
+        let log = std.sys.Fs.read_text(server_log) ?? ""
+        check(mut failures, !log.contains(LEND_TOKEN) && !log.contains(lend_basic()), "the server's log holds no part of the login")
+        let nlog = std.sys.Fs.read_text(rig_path(r, "node.log")) ?? ""
+        check(mut failures, !nlog.contains(LEND_TOKEN) && !nlog.contains(lend_basic()), "the node's log holds no part of the login")
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("--- server\n${log}--- node\n${nlog}--- forge\n${std.sys.Fs.read_text(std.path.join(f.dir, "seen.log")) ?? ""}---")
+        }
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        assert report(failures)
+    }
+}

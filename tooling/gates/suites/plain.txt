@@ -252,9 +252,12 @@ egress.websocket upgrades and keep-alive are read from the tokens
 egress.what a response may not echo back: the header, its base64 and the password in it
 forge.GitHub's expiry in each form it may come in, and nothing for another
 forge.a forge's place: its host and its API, and never an address
+forge.a login is lent only where its person agreed, and a repository anyone can read asks nothing
+forge.a repository's URL in the one form it is matched in, or none for what cannot be brokered
 forge.a token is 8 to 4,096 visible characters, and only its last four are ever shown
 forge.an answer is read for whose the token is, its scopes and when it lapses, or as no word on it
 forge.the check sends the token in the forge's own header, and nowhere else
+forge.the proxy's header is Basic with the user each forge takes for a token
 gitdata.a pattern made to take exponential time is cut off by its budget
 gitdata.fuzz: no bytes make a ref, config, index, ignore, attributes, loose or pack parser trap
 gitdata.line endings convert as git's convert.c converts them
@@ -346,6 +349,7 @@ mend.mend server's commands read their flags
 mend.only plain http to this machine is taken as a server
 mend.plain text, newlines, tabs and Unicode pass through
 mend.private files are written whole with mode 0600, and a secret once made is kept
+mend.project git takes an answer, a project and perhaps one repository
 mend.random bytes in random pieces come out safe and the same as in one piece
 mend.reconnecting waits longer each time and gives up after the deadline
 mend.server.a Git login opens only as its own row, person, forge and host, and under its own key
@@ -409,6 +413,7 @@ node.request keys name the process that asked and the agent's own id, and nothin
 node.the agents a session remembers survive a node restart, and records from before them still read
 node.the node's ledger admits incarnations and asks in rising order, and none after a removal
 node.with every slot taken a session waits in line with its messages, and a failed one goes back
+nodeproto.Git logins name a host, a port and repositories, and their value never shows
 nodeproto.a node token and an access key cannot be mistaken for each other
 nodeproto.a truncated, extended or other-version message is refused, never half read
 nodeproto.every message survives encoding and passes its own checks

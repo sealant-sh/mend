@@ -1,0 +1,32 @@
+namespace store
+
+/// Whose login reads a project's repository (docs/blood-git-logins.md, 1c). Who named each
+/// repository; whether the server could read it with no login; and each person's answer about
+/// their own Git login for a repository of a project they did not make. Migration 12 is Git
+/// logins'.
+pub const M0013_GIT_CONSENTS: str = r#"
+-- Who named the repository. A project's creator named every repository a project was made with.
+ALTER TABLE repositories ADD COLUMN named_by uuid REFERENCES people (id) ON DELETE SET NULL;
+UPDATE repositories r SET named_by = p.owner_id FROM projects p WHERE p.id = r.project_id;
+
+-- What the server's last look with no login found: `public` (anyone can read it), `private`
+-- (not readable without a login: an anonymous request gets the same answer for a repository
+-- that is private and one that does not exist, so it never means more than that), `unclear`
+-- (the look could not tell: taken as `private`), or `unknown` (not looked at yet).
+ALTER TABLE repositories ADD COLUMN reach text NOT NULL DEFAULT 'unknown' CHECK (reach IN ('unknown', 'public', 'private', 'unclear'));
+ALTER TABLE repositories ADD COLUMN reach_checked_at timestamptz;
+
+-- A person's answer about their own Git login for one repository of a project: `allow` (it is
+-- lent for the repository) or `without` (the repository is cloned with no login). It holds only
+-- while the repository's URL is `url`, normalized as the proxy matches it.
+CREATE TABLE git_consents (
+    person_id uuid NOT NULL REFERENCES people (id) ON DELETE CASCADE,
+    project_id uuid NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+    repository_id uuid NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    url text NOT NULL CHECK (length(url) BETWEEN 1 AND 2048),
+    answer text NOT NULL CHECK (answer IN ('allow', 'without')),
+    decided_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (person_id, repository_id)
+);
+CREATE INDEX git_consents_project ON git_consents (project_id);
+"#

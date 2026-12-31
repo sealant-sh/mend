@@ -84,13 +84,67 @@ priv fn login_env(l: Option<LoginNow>) -> (Vec<str>, str) {
     (vars, hex_sha256(b.view_of()))
 }
 
-/// The proxy's secrets for the login: what it puts in place of each placeholder.
-priv fn put_brokered(mut s: Slot, l: LoginNow) needs { runtime.Runtime, std.sys.Clock } fails { Lost } {
+/// Everything the session's owner lends the workspace's proxy now, and the version it goes at:
+/// the agent login's secrets, while it can be used, and the Git logins. Both versions come from
+/// the server's one sequence, and every change has a version of its own, so the higher of the two
+/// rises with each change: the proxy takes the whole set each time, never a part of it.
+pub fn lend_of(s: Slot) -> (Vec<runtime.Secret>, Vec<runtime.GitLend>, u64) {
     let secrets: Vec<runtime.Secret> = []
-    for b in l.brokered { secrets.push(runtime.Secret { placeholder: b.placeholder.clone(), value: b.value.clone(), headers: b.headers.clone(), hosts: b.hosts.clone() }) }
-    runtime.Runtime.broker(s.st.workspace, secrets, l.version) catch { e => fail Lost { why: "giving the workspace's proxy the login: ${show_runtime(e)}" } }
+    let version: u64 = 0
+    if s.login is .Some(l) {
+        version = l.version
+        if l.refused.is_empty() {
+            for b in l.brokered { secrets.push(runtime.Secret { placeholder: b.placeholder.clone(), value: b.value.clone(), headers: b.headers.clone(), hosts: b.hosts.clone() }) }
+        }
+    }
+    let git: Vec<runtime.GitLend> = []
+    if s.git is .Some(g) {
+        version = std.num.max(version, g.version)
+        for x in g.lends { git.push(runtime.GitLend { host: x.host.clone(), port: x.port, repos: x.repos.clone(), authorization: x.authorization.clone() }) }
+    }
+    (secrets, git, version)
+}
+
+/// Gives the workspace's proxy everything the owner lends now (`lend_of`).
+pub fn broker_all(mut s: Slot) needs { runtime.Runtime, std.sys.Clock } fails { runtime.Error } {
+    let (secrets, git, version) = lend_of(s)
+    let any_secret = !secrets.is_empty()
+    let any_git = !git.is_empty()
+    runtime.Runtime.broker(s.st.workspace, secrets, git, version)?
     s.brokered_ms = now_ms()
-    s.st.brokered = !l.brokered.is_empty()
+    s.st.brokered = any_secret
+    s.st.git_version = if any_git { version } else { 0 }
+}
+
+/// The proxy's secrets for the login: what it puts in place of each placeholder, with the Git
+/// logins beside them.
+priv fn put_brokered(mut s: Slot, l: LoginNow) needs { runtime.Runtime, std.sys.Clock } fails { Lost } {
+    let _ = l
+    broker_all(mut s) catch { e => fail Lost { why: "giving the workspace's proxy the login: ${show_runtime(e)}" } }
+}
+
+/// Whether the Git logins the workspace's proxy holds are not the ones the server sent last.
+pub fn git_due(s: Slot) -> bool {
+    let .Some(g) = s.git else { return false }
+    if g.lends.is_empty() { return s.st.git_version != 0 }
+    g.version != s.st.git_version
+}
+
+/// Puts the Git logins the server sent last in the workspace's proxy, with nothing else changed,
+/// when the workspace is here: the proxy needs no guest for it. A proxy that cannot take them now
+/// (the workspace is stopped) is tried again in 15 s.
+pub fn sync_git(mut s: Slot) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs } fails { Broke } {
+    if !git_due(s) || now_ms() < s.git_tried_ms + BROKER_AGAIN_MS { return }
+    if (load_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace)) ?? .None) is .None { return }
+    s.git_tried_ms = now_ms()
+    let done = try broker_all(mut s)
+    match done {
+        .Ok(_) => {
+            save(s)?
+            std.Log.log(.Info, "node.drive", "session ${s.st.session}: the workspace's proxy holds the Git logins of version ${s.st.git_version}", [.Str(telemetry.SESSION_ID, s.st.session), .Int(telemetry.REVISION, s.st.git_version.to_i64())])
+        },
+        .Err(e) => std.Log.log(.Warn, "node.drive", "session ${s.st.session}: the workspace's proxy did not take the Git logins yet: ${show_runtime(e)}", [.Str(telemetry.SESSION_ID, s.st.session)]),
+    }
 }
 
 /// Whether the workspace holds a login the server has since withdrawn: its files, its secrets in
@@ -124,7 +178,9 @@ priv fn withdraw_login(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: 
     s.st.login_paths = []
     s.st.login_hash = ""
     if s.st.brokered {
-        runtime.Runtime.broker(s.st.workspace, [], l.version) catch { e => fail broke("taking the withdrawn login out of the workspace's proxy: ${show_runtime(e)}") }
+        // The withdrawn login lends nothing (`lend_of` takes a refused one's secrets out); the Git
+        // logins stay as they are.
+        broker_all(mut s) catch { e => fail broke("taking the withdrawn login out of the workspace's proxy: ${show_runtime(e)}") }
         s.st.brokered = false
     }
     s.st.login_version = 0
@@ -811,7 +867,8 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
         } else if s.release || now_ms() > idle_since + s.cfg.idle_ms {
             return true
         }
-        if s.login is .Some(l) && !l.brokered.is_empty() && now_ms() > s.brokered_ms + BROKER_AGAIN_MS { put_brokered(mut s, l)? }
+        let lends = (s.login is .Some(l) && !l.brokered.is_empty()) || (s.git is .Some(g) && !g.lends.is_empty())
+        if lends && now_ms() > s.brokered_ms + BROKER_AGAIN_MS { if s.login is .Some(l) { put_brokered(mut s, l)? } else { broker_all(mut s) catch { e => fail Lost { why: "giving the workspace's proxy the Git login: ${show_runtime(e)}" } } } }
         advance(mut s, mut r, mut c, up)?
         match pump(mut c, mut r.follow, mut r.out, PUMP_MS)? {
             .Idle => {},

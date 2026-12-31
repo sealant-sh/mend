@@ -32,7 +32,8 @@ pub fn create_project(g: access.Grant, name: str, repositories: Vec<str>, shared
         let position: i64 = 0
         for url in repositories {
             position += 1
-            let _ = tx.exec(sql"INSERT INTO repositories (project_id, url, position) VALUES ($id::uuid, $url, $position)")?
+            // Its creator names every repository a project is made with.
+            let _ = tx.exec(sql"INSERT INTO repositories (project_id, url, position, named_by) VALUES ($id::uuid, $url, $position, $owner::uuid)")?
         }
         let select = project_select()
         .Some(tx.query_one<ProjectRow>(sql"${sql.frag(select)} WHERE p.id = $id::uuid")?)

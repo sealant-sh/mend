@@ -130,12 +130,14 @@ pub enum Route {
     ConnectGitLogin
     /// Removes the caller's Git login for a host, named where the id goes (`github.com`).
     RemoveGitLogin
+    /// Says whether the caller's own Git login may be used for a project's repositories.
+    AnswerGit
 }
 
 pub fn Route.all() -> Vec<Route> {
     [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings,
      .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines,
-     .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin]
+     .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit]
 }
 
 /// `GET` or `POST`.
@@ -145,7 +147,7 @@ pub fn Route.method(r: Route) -> str {
         .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable => "POST",
         .AnswerRequest | .ConnectLogin | .RemoveLogin => "POST",
         .ChangeMachine | .EvictMachine => "POST",
-        .ConnectGitLogin | .RemoveGitLogin => "POST",
+        .ConnectGitLogin | .RemoveGitLogin | .AnswerGit => "POST",
         _ => "GET",
     }
 }
@@ -206,6 +208,7 @@ pub fn Route.pattern(r: Route) -> str {
         .RemoveLogin => "/logins/{id}/remove",
         .ListGitLogins | .ConnectGitLogin => "/git-logins",
         .RemoveGitLogin => "/git-logins/{id}/remove",
+        .AnswerGit => "/projects/{id}/git",
         .ListMachines => "/machines",
         .ChangeMachine => "/machines/{id}",
         .EvictMachine => "/machines/{id}/remove",
@@ -284,6 +287,7 @@ pub fn Route.id(r: Route) -> u32 {
         .ListGitLogins => 60,
         .ConnectGitLogin => 61,
         .RemoveGitLogin => 62,
+        .AnswerGit => 63,
     }
 }
 

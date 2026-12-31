@@ -7391,6 +7391,143 @@
           }
         ]
       }
+    },
+    "/projects/{id}/git": {
+      "post": {
+        "operationId": "AnswerGit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitAnswerDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitAnswered"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "413": {
+            "description": "Content Too Large: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "too_large"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable, no_logins",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable",
+              "no_logins"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -9859,6 +9996,35 @@
           "connected_at"
         ],
         "description": "A Git login as its person sees it, never its token: whose account the forge said it is, the\nlast four characters of the token, its scopes when the forge says them, and when it lapses.\n`state` is `ok`, or `refused` once the forge refused it."
+      },
+      "GitAnswerDraft": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "answer"
+        ],
+        "description": "`POST /projects/{id}/git`: whether the caller's own Git login may be used for the project's\nrepositories: `allow` (it is lent to their sessions' proxies for them) or `without` (they are\ncloned with no login). For every repository reached over HTTPS, or the one `repository` names.\nAn answer holds for each repository's URL as it is now: a URL changed later asks again."
+      },
+      "GitAnswered": {
+        "type": "object",
+        "properties": {
+          "answered": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "answered"
+        ],
+        "description": "How many repositories the answer was kept for."
       },
       "MachineList": {
         "type": "object",

@@ -85,6 +85,8 @@ priv struct Book {
     /// The owner's login the server last sent for the session, given again to each slot the
     /// session is seated in. In memory only.
     login: Option<SlotMsg> = .None
+    /// The Git logins the server last sent for it, the same way.
+    git: Option<SlotMsg> = .None
 }
 
 priv fn new_book() -> Book { Book { last: 0, acked: 0, sent: 0, synced: false, pending: [], slot: .None, queue: [], waiting: false, retry_at: 0 } }
@@ -164,6 +166,11 @@ priv fn seat_waiting(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, now: 
         if !queued_login && mine.login is .Some(l) {
             let _ = inboxes[slot].send(l.clone())
             seat.sent.push(l.clone())
+        }
+        let queued_git = (mine.queue.find { m => m is .Git { .. } }) is .Some(_)
+        if !queued_git && mine.git is .Some(g) {
+            let _ = inboxes[slot].send(g.clone())
+            seat.sent.push(g.clone())
         }
         for m in mine.queue {
             let _ = inboxes[slot].send(m.clone())
@@ -269,6 +276,14 @@ priv fn login_held(root: str, id: str) -> u64 needs { std.sys.Fs } {
     std.num.max(st.login_version, 1)
 }
 
+/// The version of the Git logins session `id`'s workspace's proxy here holds, from its record: 0
+/// when it holds none.
+priv fn git_held(root: str, id: str) -> u64 needs { std.sys.Fs } {
+    let loaded: Option<SessionState> = (try load_state(session_dir(root, id))).ok() ?? .None
+    let .Some(st) = loaded else { return 0 }
+    st.git_version
+}
+
 /// Every session this node has on disk, with how far its log goes. Those with work left wait in
 /// line for a slot.
 priv fn scan_sessions(mut d: Desk) needs { std.sys.Fs } {
@@ -350,6 +365,14 @@ priv fn on_server(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMs
             let b = book_of(mut d, session)
             let mine = b
             mine.login = .Some(m.clone())
+            d.books.insert(session.clone(), mine)
+            route(mut d, inboxes, session, m)
+        },
+        .Git { session, version, git } => {
+            let m: SlotMsg = .Git { git: GitNow { version, lends: git } }
+            let b = book_of(mut d, session)
+            let mine = b
+            mine.git = .Some(m.clone())
             d.books.insert(session.clone(), mine)
             route(mut d, inboxes, session, m)
         },
@@ -633,7 +656,7 @@ priv fn run_link(cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync
                 let mine = b
                 mine.synced = false
                 mine.sent = 0
-                if mine.last > 0 { marks.push(nodeproto.Mark { session: id.clone(), last: mine.last, login: login_held(d.root, id) }) }
+                if mine.last > 0 { marks.push(nodeproto.Mark { session: id.clone(), last: mine.last, login: login_held(d.root, id), git: git_held(d.root, id) }) }
                 d.books.insert(id.clone(), mine)
             }
         }
