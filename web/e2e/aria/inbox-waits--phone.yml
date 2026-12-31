@@ -1,19 +1,10 @@
-- dialog "Sidebar":
-  - heading "Sidebar" [level=2]
-  - paragraph: Displays the mobile sidebar.
-  - paragraph: Mend
+- main:
+  - heading "Inbox" [level=1]
   - paragraph: HOST
-  - list "Pages":
-    - listitem:
-      - link "Home":
-        - /url: /
-    - listitem:
-      - link "Projects":
-        - /url: /p
+  - link "New session":
+    - /url: /new
   - textbox "Search sessions":
     - /placeholder: Search
-  - link "New session":
-    - /url: /
   - group "Which sessions":
     - button "All projects" [pressed]
     - button "Mine"
@@ -55,8 +46,10 @@
       - link "Write the release notes Waiting on Bea Example · checkout , Waiting on Bea Example":
         - /url: /s/UUID
       - 'button "Write the release notes: more"'
-  - list:
-    - listitem:
-      - link "Settings":
-        - /url: /settings
-  - button "Ada Lovelace ada , account menu"
+  - navigation "Tabs":
+    - link "Inbox 4 waiting on you":
+      - /url: /
+    - link "Projects":
+      - /url: /p
+    - link "Settings":
+      - /url: /settings

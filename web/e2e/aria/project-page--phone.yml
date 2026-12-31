@@ -1,6 +1,6 @@
 - main:
-  - button "Open the sidebar": Toggle Sidebar
-  - text: Mend
+  - link "Back to Projects":
+    - /url: /p
   - heading "checkout" [level=1]
   - region "Repository":
     - heading "Repository" [level=2]

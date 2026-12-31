@@ -2,6 +2,7 @@ import { CopyField } from "@mend/ui/components/copy-field";
 import { Lump } from "@mend/ui/components/lump";
 
 import { useInbox } from "#/components/inbox-provider.tsx";
+import { PhoneBack } from "#/components/phone-tabs.tsx";
 import { NotFoundScreen, QueryPending } from "#/components/route-screens.tsx";
 import { SettingRow, SettingSection } from "#/components/settings/settings-page.tsx";
 import { lumpOf } from "#/components/sidebar-inbox.tsx";
@@ -26,6 +27,7 @@ export function SessionPage({ id, me }: { readonly id: string; readonly me: Read
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex h-header shrink-0 items-center gap-2 border-b px-4 lg:px-6">
+        <PhoneBack to="/" label="Inbox" />
         <Lump status={lumpOf(s, me)} />
         <h1 tabIndex={-1} data-page-title className="truncate text-lead font-semibold text-foreground outline-none">
           {titleOf(s)}
@@ -34,7 +36,7 @@ export function SessionPage({ id, me }: { readonly id: string; readonly me: Read
           {saveOf(s) === "not_saved" ? "Work not saved" : stateWord(s, me)}
         </span>
       </header>
-      <div className="mx-auto w-full max-w-settings pb-16 lg:px-8 lg:pt-6">
+      <div className="mx-auto w-full max-w-settings pt-6 pb-16 lg:px-8">
         <SettingSection title="Session">
           <SettingRow label="Project" description={s.project_name} />
           <SettingRow label="Agent" description={s.agent === "claude" ? "Claude Code" : "Codex"} />

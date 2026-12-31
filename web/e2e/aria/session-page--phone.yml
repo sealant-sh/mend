@@ -1,6 +1,6 @@
 - main:
-  - button "Open the sidebar": Toggle Sidebar
-  - text: Mend
+  - link "Back to Inbox":
+    - /url: /
   - heading "Fix the cart total" [level=1]
   - text: No machine can take it
   - region "Session":
