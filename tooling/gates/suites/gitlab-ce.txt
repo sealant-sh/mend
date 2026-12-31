@@ -1,0 +1,3 @@
+# The tests suite `gitlab-ce` runs: what a real GitLab Community Edition answers, read as Mend reads it: the draft PR's own workflow, once by hand
+# Written by `gates.py lists --update gitlab-ce`; read by `gates.py run gitlab-ce`.
+mend.server.what GitLab CE answers is read as Mend means it: forks, still checking, the ways, the merge commit and each refusal

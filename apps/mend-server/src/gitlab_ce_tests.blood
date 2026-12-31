@@ -1,0 +1,105 @@
+namespace mend.server
+
+// What a real GitLab Community Edition answers to what Mend asks, read through `pkg/forge`
+// (docs/blood-git-logins.md, GitLab). `tooling/gitlab-ce/capture.py` asks it and keeps each answer
+// in MEND_GITLAB_CE_ANSWERS; the `gitlab-ce` workflow runs both on a GitLab of its own. Tagged
+// `gitlab-ce`: no other job runs it. It says what CE confirmed, and fails where Mend reads CE wrong.
+
+@derive(std.Json)
+priv struct CeAnswer {
+    status: u16
+    headers: Vec<Vec<str>>
+    body: str
+}
+
+priv fn ce_answer(dir: str, name: str) -> Option<(u16, Vec<(str, str)>, Vec<u8>)> needs { std.sys.Fs } {
+    let got: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "$name.json"))
+    let .Some(text) = got else { return .None }
+    let v: Option<CeAnswer> = try std.json.decode<CeAnswer>(text)
+    let .Some(a) = v else { return .None }
+    let hs: Vec<(str, str)> = []
+    for h in a.headers { if h.len() == 2 { hs.push((h[0].clone(), h[1].clone())) } }
+    .Some((a.status, hs, std.bytes.of_str(a.body)))
+}
+
+/// What CE said, for the run's report: its status and the start of its body.
+priv fn ce_said(name: str, a: Option<(u16, Vec<(str, str)>, Vec<u8>)>) -> str {
+    match a {
+        .Some((s, _, b)) => {
+            let text = std.text.from_utf8_lossy(b.view_of())
+            "$name: $s ${text[0..text.floor_char_boundary(std.num.min(text.len(), 240))]}"
+        },
+        .None => "$name: no answer kept",
+    }
+}
+
+@tag("gitlab-ce")
+test "what GitLab CE answers is read as Mend means it: forks, still checking, the ways, the merge commit and each refusal" {
+    provide { std.sys.Host } {
+        let dir = std.sys.Env.var("MEND_GITLAB_CE_ANSWERS") ?? ""
+        if dir.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): set MEND_GITLAB_CE_ANSWERS to what tooling/gitlab-ce/capture.py kept")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        for name in ["version", "user", "project", "open_fork_only", "fork_one", "made", "just_made", "settled", "dup", "nobase", "open_both", "moved", "project_never", "squash_never", "merged", "merged_read", "unauth", "scope", "notfound"] {
+            std.sys.Stdio.eprintln("gitlab ce: ${ce_said(name, ce_answer(dir, name))}")
+        }
+        let kept: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "statuses.json"))
+        std.sys.Stdio.eprintln("gitlab ce: statuses after it was made: ${kept ?? "none kept"}")
+        let unchecked: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "unchecked.json"))
+        // What the orchestrator asked: does `unchecked` clear by itself, or once it is read alone?
+        std.sys.Stdio.eprintln("gitlab ce: after a push, its statuses read by the list alone, then alone: ${unchecked ?? "none kept"}")
+        let place = (try forge.place(.GitLab, "gitlab.example.com")).ok() ?? return
+        // The login check.
+        let user = ce_answer(dir, "user")
+        check(mut failures, user is .Some((s, h, b)) && forge.read_user(place, s, h, b.view_of()) is .Good { account, .. } && account == "root", "the login check reads whose the token is")
+        // The project: its default branch and its ways.
+        let pj = ce_answer(dir, "project")
+        check(mut failures, pj is .Some((s, h, b)) && forge.gl_read_project(s, h, b.view_of()) is .Ok(f) && f.default_branch == "main" && f.ways == ["merge", "squash"], "a project's default branch, and its ways: merge and squash")
+        let never = ce_answer(dir, "project_never")
+        check(mut failures, never is .Some((s, h, b)) && forge.gl_read_project(s, h, b.view_of()) is .Ok(f) && f.ways == ["merge"], "a project whose squash_option is never: merge alone")
+        // A fork's merge request from its own mend/fix: GitLab lists it for the branch, Mend never takes it.
+        let fork_only = ce_answer(dir, "open_fork_only")
+        check(mut failures, fork_only is .Some((_, _, b)) && std.text.from_utf8_lossy(b.view_of()).contains("\"source_project_id\""), "GitLab lists a fork's merge request for the branch, saying where it is from")
+        check(mut failures, fork_only is .Some((s, h, b)) && forge.gl_read_open(s, h, b.view_of()) is .Ok(ms) && ms.is_empty(), "the fork's is not taken for the session's")
+        let fork_one = ce_answer(dir, "fork_one")
+        check(mut failures, fork_one is .Some((s, h, b)) && forge.gl_read_mr(s, h, b.view_of()) is .Err(e) && e.words.contains("from another project"), "the fork's read by its number is refused")
+        let both = ce_answer(dir, "open_both")
+        check(mut failures, both is .Some((s, h, b)) && forge.gl_read_open(s, h, b.view_of()) is .Ok(ms) && ms.len() == 1, "with the session's made beside it, only the session's is found")
+        // Made, and what GitLab says of it at once.
+        let made = ce_answer(dir, "made")
+        check(mut failures, made is .Some((s, h, b)) && forge.gl_read_made(s, h, b.view_of(), "main") is .Made(m) && m.number > 0 && m.url.contains("/mend-ce/team/app/-/merge_requests/"), "a merge request made, in a subgroup's project")
+        let just = ce_answer(dir, "just_made")
+        let just_doc = match just { .Some((_, _, b)) => std.text.from_utf8_lossy(b.view_of()), .None => "" }
+        let was_checking = ["checking", "unchecked", "preparing", "approvals_syncing"].any({ x => just_doc.contains("\"detailed_merge_status\":\"$x\"") })
+        check(mut failures, just is .Some((s, h, b)) && forge.gl_read_mr(s, h, b.view_of()) is .Ok(m) && m.checking == was_checking && (was_checking || m.blocked.is_empty()), "just made, it reads as checking exactly when GitLab says it is still checking (it said so: $was_checking)")
+        let settled = ce_answer(dir, "settled")
+        check(mut failures, settled is .Some((s, h, b)) && forge.gl_read_mr(s, h, b.view_of()) is .Ok(m) && !m.checking && m.blocked.is_empty() && m.head_sha.len() == 40, "once GitLab knows, it reads mergeable with its head")
+        // Asked again for the branch, and into a branch that is not there.
+        let dup = ce_answer(dir, "dup")
+        check(mut failures, dup is .Some((s, h, b)) && forge.gl_read_made(s, h, b.view_of(), "main") == forge.Made.Exists, "a second for the branch reads as the one there")
+        let nobase = ce_answer(dir, "nobase")
+        check(mut failures, nobase is .Some((s, h, b)) && forge.gl_read_made(s, h, b.view_of(), "trunk") is .Refused(r) && r.words.contains("no branch trunk"), "into a branch that is not there: said so")
+        // Merging: a head that moved, a squash not allowed, then merged.
+        let moved = ce_answer(dir, "moved")
+        check(mut failures, moved is .Some((s, h, b)) && forge.gl_read_merge(s, h, b.view_of()) == forge.Merged.Moved, "a sha that is not its head reads as the branch moved")
+        let sq = ce_answer(dir, "squash_never")
+        check(mut failures, sq is .Some((s, h, b)) && !(forge.gl_read_merge(s, h, b.view_of()) is .Merged(_) && s != 200), "a squash the project does not allow is never read as merged unless GitLab merged it")
+        let merged = ce_answer(dir, "merged")
+        let merged_doc = match merged { .Some((_, _, b)) => std.text.from_utf8_lossy(b.view_of()), .None => "" }
+        check(mut failures, merged is .Some((s, h, b)) && forge.gl_read_merge(s, h, b.view_of()) is .Merged(sha) && sha.len() == 40 && merged_doc.contains("\"merge_commit_sha\":\"$sha\""), "merged, read as the merge commit on its target")
+        check(mut failures, merged_doc.contains("\"squash_commit_sha\":\""), "squashed, with a squash commit under the merge commit")
+        let read = ce_answer(dir, "merged_read")
+        check(mut failures, read is .Some((s, h, b)) && forge.gl_read_mr(s, h, b.view_of()) is .Ok(m) && m.state == "merged", "read again, it is merged")
+        // Refusals, each in Mend's words.
+        let unauth = ce_answer(dir, "unauth")
+        check(mut failures, unauth is .Some((s, h, b)) && s == 401 && forge.gl_refusal(s, h, b.view_of()).words.contains("connect it again"), "a token GitLab does not know: connect it again")
+        let scope = ce_answer(dir, "scope")
+        check(mut failures, scope is .Some((s, h, b)) && s == 403 && forge.gl_refusal(s, h, b.view_of()).words.contains("api scope"), "a token without the api scope: said so")
+        let nf = ce_answer(dir, "notfound")
+        check(mut failures, nf is .Some((s, h, b)) && s == 404 && forge.gl_refusal(s, h, b.view_of()).words.contains("no such project"), "no such project: said so")
+        assert report(failures)
+    }
+}

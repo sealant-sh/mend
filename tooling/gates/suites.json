@@ -2,7 +2,7 @@
   "plain": {
     "why": "every test that needs nothing but Blood: what the tags below leave",
     "split": true,
-    "args": ["--skip-tag", "db", "--skip-tag", "docker", "--skip-tag", "vm", "--skip-tag", "marrow", "--skip-tag", "git", "--skip-tag", "capture-bin", "--skip-tag", "guest-bin", "--skip-tag", "s3", "--skip-tag", "saves", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "bin", "--skip-tag", "egress", "--skip-tag", "telemetry"]
+    "args": ["--skip-tag", "db", "--skip-tag", "docker", "--skip-tag", "vm", "--skip-tag", "marrow", "--skip-tag", "git", "--skip-tag", "capture-bin", "--skip-tag", "guest-bin", "--skip-tag", "s3", "--skip-tag", "saves", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "bin", "--skip-tag", "egress", "--skip-tag", "telemetry", "--skip-tag", "gitlab-ce"]
   },
   "cli-bin": {
     "why": "the built CLI against stand-in servers",
@@ -144,5 +144,10 @@
   "gitlend-vm": {
     "why": "a Git login lent to a microVM workspace's proxy",
     "args": ["--tag", "db", "apps/mend-server/src/gitlend_e2e_tests.blood"]
+  },
+  "gitlab-ce": {
+    "why": "what a real GitLab Community Edition answers, read as Mend reads it: the draft PR's own workflow, once by hand",
+    "args": ["--tag", "gitlab-ce"],
+    "show": "^gitlab ce: "
   }
 }

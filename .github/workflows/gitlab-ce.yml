@@ -1,0 +1,65 @@
+name: GitLab CE
+
+# Once, by hand, on the draft PR that carries it, never merged: what a real GitLab Community
+# Edition answers to what Mend asks (docs/blood-git-logins.md, GitLab). A GitLab of the job's own,
+# with users, a subgroup, a fork and a token all made up for the run.
+on:
+  pull_request:
+    branches: [blood]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gitlab-ce:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'blood-p4-gitlab-ce'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Start GitLab CE
+        run: |
+          docker run -d --name gitlab --hostname gitlab.test -p 127.0.0.1:8080:80 --shm-size 256m \
+            -e GITLAB_OMNIBUS_CONFIG="external_url 'http://127.0.0.1:8080'; nginx['listen_port'] = 80; prometheus_monitoring['enable'] = false; gitlab_rails['usage_ping_enabled'] = false; puma['worker_processes'] = 0; sidekiq['concurrency'] = 5" \
+            gitlab/gitlab-ce:18.0.1-ce.0
+      - name: Install Blood and OpenSSL 3 headers, while it starts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libssl-dev
+          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - name: Wait for GitLab, then make its administrator a made-up token
+        run: |
+          for i in $(seq 1 240); do
+            if curl -sf http://127.0.0.1:8080/-/readiness >/dev/null; then break; fi
+            sleep 5 # wait: GitLab takes minutes to start
+          done
+          token="glpat-$(openssl rand -hex 16)"
+          echo "::add-mask::$token"
+          docker exec gitlab gitlab-rails runner "t = User.find_by_username('root').personal_access_tokens.new(scopes: ['api'], name: 'mend-ce', expires_at: 2.days.from_now); t.set_token('$token'); t.save!"
+          for i in $(seq 1 120); do
+            if curl -sf -H "PRIVATE-TOKEN: $token" http://127.0.0.1:8080/api/v4/version; then break; fi
+            sleep 5 # wait: its API answers after its pages do
+          done
+          echo "GITLAB_CE_TOKEN=$token" >> "$GITHUB_ENV"
+      - name: Ask it what Mend asks
+        run: python3 -I tooling/gitlab-ce/capture.py http://127.0.0.1:8080 "$GITLAB_CE_TOKEN" "$RUNNER_TEMP/gitlab-ce"
+      - name: Read its answers as Mend does
+        env:
+          MEND_GITLAB_CE_ANSWERS: ${{ runner.temp }}/gitlab-ce
+        run: python3 -I tooling/gates/gates.py run gitlab-ce
+      - name: Its answers
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gitlab-ce-answers
+          path: ${{ runner.temp }}/gitlab-ce
+          if-no-files-found: warn
+      - name: GitLab's log, when it failed
+        if: failure()
+        run: docker logs --tail 200 gitlab 2>&1 | tail -200
