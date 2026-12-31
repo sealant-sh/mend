@@ -24,10 +24,14 @@ const heavySession = async (server: Server, ada: Person, pg: Postgres, perTurn: 
   for (let n = 1; n <= TURNS; n += 1) {
     const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: `Prompt ${n}` })).body.id;
     const k = n > TURNS - 10 ? perTurn.lastTen : perTurn.small;
-    // Running, then pieces of text with a finished command every 20th, then settled.
+    // Running, then pieces of text with a finished command every 20th, then settled. The server may
+    // still be writing the session's own events: the session's row is locked first, as its writers
+    // lock it (`store.append_event`), and its last_seq read only then, in a statement of its own.
     pg.sql(
       server.db,
-      `WITH base AS (SELECT last_seq FROM sessions WHERE id = '${sid}'),
+      `BEGIN;
+       SELECT 1 FROM sessions WHERE id = '${sid}' FOR UPDATE;
+       WITH base AS (SELECT last_seq FROM sessions WHERE id = '${sid}'),
        written AS (
          INSERT INTO session_events (session_id, seq, kind, turn_id, data)
          SELECT '${sid}', (SELECT last_seq FROM base) + g,
@@ -39,10 +43,10 @@ const heavySession = async (server: Server, ada: Person, pg: Postgres, perTurn: 
                 ELSE jsonb_build_object('turn_id', '${turn}', 'text', 'Piece ' || g || ' of turn ${n}. ') END
          FROM generate_series(1, ${k}) g
          RETURNING seq)
-       UPDATE sessions SET last_seq = (SELECT max(seq) FROM written) WHERE id = '${sid}'`,
+       UPDATE sessions SET last_seq = (SELECT max(seq) FROM written) WHERE id = '${sid}';
+       COMMIT;`,
     );
   }
-  pg.sql(server.db, `UPDATE sessions SET last_seq = (SELECT max(seq) FROM session_events WHERE session_id = '${sid}') WHERE id = '${sid}'`);
   // Each turn's row settled too, as its last event says: the page starts at the oldest open turn.
   pg.sql(server.db, `UPDATE turns SET phase = 'settled', outcome = 'completed', settled_at = now() WHERE session_id = '${sid}'`);
   const events = Number(pg.sql(server.db, `SELECT count(*) FROM session_events WHERE session_id = '${sid}'`));

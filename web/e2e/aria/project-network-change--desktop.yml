@@ -1,0 +1,84 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- paragraph: No sessions yet. Start one with New session.
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "checkout" [level=1]
+  - region "Repository":
+    - heading "Repository" [level=2]
+    - paragraph: Repository
+    - text: /srv/repos/checkout
+    - paragraph: Added
+    - text: DAY
+  - region "Who sees it":
+    - heading "Who sees it" [level=2]
+    - paragraph: Shared with everyone in the organization
+    - text: Only the person who added it sees it and its sessions.
+    - switch "Shared with everyone in the organization"
+  - region "Network":
+    - heading "Network" [level=2]
+    - paragraph: Where its workspaces may connect.
+    - form "Change the network policy":
+      - paragraph: Its workspaces reach
+      - radiogroup "Its workspaces reach":
+        - 'radio "Standard: The public internet, never a private, metadata or host address."'
+        - text: "Standard: The public internet, never a private, metadata or host address."
+        - 'radio "Restricted: Only the hosts listed, and what every workspace keeps whatever the policy says: its agent''s login, its Git logins, and the project''s repositories, fetched." [checked]'
+        - text: "Restricted: Only the hosts listed, and what every workspace keeps whatever the policy says: its agent's login, its Git logins, and the project's repositories, fetched."
+      - group "Hosts":
+        - text: Hosts
+        - paragraph: Each exactly as named, in lowercase, with no wildcard. Ports and paths are separated by commas; a host with no port is reached on 443.
+        - group "pypi.org":
+          - group:
+            - text: Host
+            - textbox "Host":
+              - /placeholder: pypi.org
+              - text: pypi.org
+          - group:
+            - text: Ports
+            - textbox "Ports":
+              - /placeholder: "443"
+          - group:
+            - text: Only these paths
+            - textbox "Only these paths":
+              - /placeholder: Any path
+          - button "Remove pypi.org": Remove
+        - group "Host 2":
+          - group:
+            - text: Host
+            - textbox "Host":
+              - /placeholder: pypi.org
+          - group:
+            - text: Ports
+            - textbox "Ports":
+              - /placeholder: "443"
+          - group:
+            - text: Only these paths
+            - textbox "Only these paths":
+              - /placeholder: Any path
+          - button "Remove host 2": Remove
+        - button "Add a host"
+      - paragraph: A change reaches its running workspaces within seconds, and connections it no longer allows are closed. A session asleep starts on it.
+      - button "Save the policy"
+      - button "Cancel"

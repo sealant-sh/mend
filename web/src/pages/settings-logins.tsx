@@ -21,7 +21,7 @@ import { type FormEvent, useRef, useState } from "react";
 import type { Failure } from "#/api/client.ts";
 import type { LoginView } from "#/api/generated.ts";
 import { connectLogin, removeLogin } from "#/api/routes.ts";
-import { QueryError, QueryPending } from "#/components/route-screens.tsx";
+import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
 import { GitLoginsSection } from "#/pages/git-logins.tsx";
 import { failureOf, loginsQuery } from "#/lib/queries.ts";
@@ -104,12 +104,15 @@ export function LoginsSettings() {
       <SettingSection title="Agent logins" description="One login for each agent. Each session runs on the login of the person who started it.">
         {logins.isPending ? (
           <QueryPending what="your logins" />
-        ) : logins.isError ? (
+        ) : logins.data === undefined ? (
           <QueryError failure={failureOf(logins.error)} what="your logins" retry={() => void logins.refetch()} retrying={logins.isFetching} />
         ) : (
-          (["codex", "claude"] as const).map((agent) => (
-            <LoginRow key={agent} agent={agent} login={logins.data.logins.find((l) => l.agent === agent) ?? null} now={now} onNoLogins={() => setNoLogins(true)} />
-          ))
+          <>
+            {logins.isError ? <QueryStale failure={failureOf(logins.error)} what="your logins" retry={() => void logins.refetch()} retrying={logins.isFetching} /> : null}
+            {(["codex", "claude"] as const).map((agent) => (
+              <LoginRow key={agent} agent={agent} login={logins.data.logins.find((l) => l.agent === agent) ?? null} now={now} onNoLogins={() => setNoLogins(true)} />
+            ))}
+          </>
         )}
       </SettingSection>
       <GitLoginsSection onNoLogins={() => setNoLogins(true)} />

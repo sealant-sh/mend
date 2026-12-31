@@ -13,7 +13,7 @@ import { type FormEvent, type KeyboardEvent, useEffect, useState } from "react";
 
 import { newOperation } from "#/api/client.ts";
 import { createSession, sendPrompt } from "#/api/routes.ts";
-import { QueryError, QueryPending } from "#/components/route-screens.tsx";
+import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { type Attempt, nextAttempt } from "#/lib/attempt.ts";
 import { loadDraft, saveDraft } from "#/lib/drafts.ts";
 import { failureOf, loginsQuery, projectsQuery } from "#/lib/queries.ts";
@@ -104,9 +104,10 @@ export function HomePage({ person }: { readonly person: string }) {
       <h1 tabIndex={-1} data-page-title className="mb-6 text-2xl font-semibold tracking-tight text-foreground outline-none">
         New session
       </h1>
+      {projects.isError && projects.data !== undefined ? <QueryStale failure={failureOf(projects.error)} what="your projects" retry={() => void projects.refetch()} retrying={projects.isFetching} /> : null}
       {projects.isPending ? (
         <QueryPending what="your projects" />
-      ) : projects.isError ? (
+      ) : projects.data === undefined ? (
         <QueryError failure={failureOf(projects.error)} what="your projects" retry={() => void projects.refetch()} retrying={projects.isFetching} />
       ) : list.length === 0 ? (
         <Empty>

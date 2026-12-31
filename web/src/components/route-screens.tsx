@@ -174,6 +174,25 @@ export function QueryPending({ what }: { readonly what: string }) {
   );
 }
 
+/**
+ * A read again that failed, with what an earlier one gave still shown: the page keeps it, and
+ * everything the person is doing on it (a form half filled, a link shown once), and says that
+ * what shows is from the last read. A read that never gave anything is `QueryError`'s.
+ */
+export function QueryStale({ failure, what, retry, retrying }: { readonly failure: Failure; readonly what: string; readonly retry: () => void; readonly retrying: boolean }) {
+  const words = failureWords(failure, `Reading ${what}`);
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-meta text-warning max-lg:px-4">
+      <span>
+        {`${what.charAt(0).toUpperCase()}${what.slice(1)} couldn't be read again just now: what shows is from the last read. ${words.title}`}
+      </span>
+      <Button type="button" variant="outline" size="sm" className="max-lg:h-11" onClick={retry} disabled={retrying}>
+        {retrying ? "Trying again…" : "Try again"}
+      </Button>
+    </div>
+  );
+}
+
 /** A read that failed, inside a page: what happened, in the console's words, and Try again. */
 export function QueryError({ failure, what, retry, retrying }: { readonly failure: Failure; readonly what: string; readonly retry: () => void; readonly retrying: boolean }) {
   const words = failureWords(failure, `Reading ${what}`);

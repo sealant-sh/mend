@@ -53,6 +53,32 @@ test("an owner invites someone: the link is shown once, says who it's for, copie
   await expect(page.getByRole("heading", { name: "Account", level: 1 })).toBeAttached();
 });
 
+test("a read again that fails keeps a link shown once on the page, and says the last read failed", async ({ page, server, ada }) => {
+  await joins(server, ada, "Bea Example", "bea");
+  // An invitation made earlier, to revoke.
+  expect((await (await signInAs(server, ada)).post("/org/invitations", { role: "member", note: "Earlier" })).status).toBe(201);
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/settings/people`);
+  await page.getByRole("button", { name: "Invite someone" }).click();
+  await page.getByRole("form", { name: "Invite someone" }).getByRole("button", { name: "Make the link" }).click();
+  const once = page.getByRole("group", { name: "A link shown once" });
+  await expect(once).toBeVisible();
+  const link = await once.locator('[data-slot="copy-field-value"]').textContent();
+  // From here, reading the organization and its invitations again fails.
+  await page.route(
+    (url) => url.pathname === "/org" || url.pathname === "/org/invitations",
+    (route) => (route.request().method() === "GET" ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ code: "unavailable", message: "try again" }) }) : route.fallback()),
+  );
+  // A change the server takes, after which the page reads the organization again.
+  await page.getByLabel("Role of Bea Example (bea)").selectOption("owner");
+  await expect(page.getByRole("status").filter({ hasText: "The organization's people couldn't be read again just now" })).toBeVisible();
+  // And the invitations, after a revoke.
+  await page.getByRole("list", { name: "Invitations waiting" }).getByRole("button", { name: "Revoke the invitation for Earlier" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "The invitations couldn't be read again just now" })).toBeVisible();
+  // The link, which can't be shown again, is still there.
+  await expect(once.locator('[data-slot="copy-field-value"]')).toHaveText(link ?? "");
+});
+
 test("two people with one name are each said with their login, in the list and in the removal's question, and removal says what it does", async ({ page, server, ada, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await joins(server, ada, "Ada Lovelace", "ada2");

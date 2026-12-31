@@ -19,7 +19,7 @@ import { type FormEvent, useRef, useState } from "react";
 import type { Failure } from "#/api/client.ts";
 import type { GitLoginView } from "#/api/generated.ts";
 import { connectGitLogin, removeGitLogin } from "#/api/routes.ts";
-import { QueryError, QueryPending } from "#/components/route-screens.tsx";
+import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { SettingRow, SettingSection } from "#/components/settings/settings-page.tsx";
 import { failureOf, gitLoginsQuery } from "#/lib/queries.ts";
 import { day, since } from "#/lib/time.ts";
@@ -99,10 +99,15 @@ export function GitLoginsSection({ onNoLogins }: { readonly onNoLogins: () => vo
     >
       {logins.isPending ? (
         <QueryPending what="your Git logins" />
-      ) : logins.isError ? (
+      ) : logins.data === undefined ? (
         <QueryError failure={failureOf(logins.error)} what="your Git logins" retry={() => void logins.refetch()} retrying={logins.isFetching} />
       ) : (
-        logins.data.logins.map((l) => <GitLoginRow key={l.host} login={l} now={now} onReplace={() => setConnecting({ forge: forgeOf(l.forge), host: l.host })} />)
+        <>
+          {logins.isError ? <QueryStale failure={failureOf(logins.error)} what="your Git logins" retry={() => void logins.refetch()} retrying={logins.isFetching} /> : null}
+          {logins.data.logins.map((l) => (
+            <GitLoginRow key={l.host} login={l} now={now} onReplace={() => setConnecting({ forge: forgeOf(l.forge), host: l.host })} />
+          ))}
+        </>
       )}
       <SettingRow
         layout="stack"

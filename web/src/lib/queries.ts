@@ -1,7 +1,7 @@
 import { queryOptions } from "@tanstack/react-query";
 
 import type { Failure, Result } from "#/api/client.ts";
-import { listGitLogins, listLogins, listProjects } from "#/api/routes.ts";
+import { getOrg, listGitLogins, listLogins, listProjects } from "#/api/routes.ts";
 
 import { ApiFailure } from "./session.ts";
 
@@ -18,5 +18,8 @@ export const failureOf = (error: unknown): Failure => (error instanceof ApiFailu
 export const loginsQuery = () => queryOptions({ queryKey: ["logins"], queryFn: () => read(listLogins()), retry: false });
 
 export const gitLoginsQuery = () => queryOptions({ queryKey: ["git-logins"], queryFn: () => read(listGitLogins()), retry: false });
+
+/** The organization the person is signed in to, with its members: everyone in it reads it. */
+export const orgQuery = () => queryOptions({ queryKey: ["org"], queryFn: () => read(getOrg()), retry: false });
 
 export const projectsQuery = () => queryOptions({ queryKey: ["projects"], queryFn: () => read(listProjects()), retry: false });
