@@ -91,3 +91,64 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
 - `session.waiting` is written when the words a session waits with change, and only then,
   compared in the UPDATE itself. The words never hold what changes by itself, such as a count or a
   time.
+
+## Session summaries
+
+What a list of sessions shows, and how a page keeps it right without reading anyone's record
+(`pkg/store/src/summaries.blood`, migration 14):
+
+- `GET /summaries?after=&limit=` is the person's sessions newest first, at most 500 a page, with
+  `next` (the id to go on after) and `cursor`. A summary is a session's state, what it waits on,
+  its last turn's outcome, its change's counts, its last landing, its save (`not_saved`: its last
+  save failed, and its work is at risk) and the person's own marks. It reads no content: no event,
+  prompt, reply, diff, request text or reason. A test holds the plans of the list and of a look
+  to that.
+- `GET /summaries/feed?cursor=` follows the list from its cursor as SSE: `session.summary` (the
+  row as it is: replace it) and `session.gone` (drop it), each frame's `id` the cursor to come
+  back with (`Last-Event-ID`). A later frame for a session is never older than an earlier one, or
+  than the list. A cursor from before a restore, or of another cluster, is `409 cursor_stale`:
+  read the list again.
+- A session is gone to those who saw it by its project when the project is made private (if it
+  was made before then: one made in the private project they never saw, and hear nothing of,
+  even coming back with an old cursor), and to everyone who could see it when it is deleted.
+  Anyone else hears nothing of a session they cannot see: not that it changed, nor that it
+  exists. A member removed, or whose sign-in or key ended, has the stream end at the next look.
+- `POST /sessions/{id}/mark` marks a session done, or snoozed until a time, for the person only.
+- `Me.single_organization` says a page need not name the organization.
+
+How it holds:
+
+- Every write of a column a summary reads moves a touch, by a trigger that names the columns it
+  watches (`UPDATE OF`): a session's own (`touched_xid`; its turns, requests, checkpoints and
+  landings move their session's), its project's (a name, sharing, a take-over; `hidden_xid` when
+  made private), its owner's (a name), and a mark's. A test reads every column the summary SQL
+  names and fails on one it does not list, and writes each one it lists to see the touch move.
+- An event's write sets none of them: a reply's pieces move nothing but the record, and
+  `activity_at` moves at most every 15 s. On one session, events a second were 6,768 with no
+  summary and no triggers, 6,493 as built, and 6,245 touching the summary at every event (medians
+  of five runs, a loaded machine).
+- A cursor keeps the snapshot its last span read in (`xmax` and the transactions running then,
+  at most 64 of them, past which only the oldest). A look reads the rows whose touch that snapshot
+  could not see, each touch found by its own index, so a transaction that commits late is never
+  missed, a long one does not make every look send again, and a look costs what changed: at
+  10,000 sessions, 1.7 ms with one change and 1.2 ms with none, access checks included. A look
+  sends at most 500 rows; a span of more goes on from the last it sent, keeping its first look's
+  snapshot. Looks run with `jit` off, which cost fifteen times the query.
+- A look decides access again with the facts as they are, taking no lock (`still_allowed`): it
+  writes nothing, so it takes no transaction id and marks no row.
+- A list is looked at when something a summary shows may have changed, at most every
+  `FEED_LOOK_MS` (500 ms) unless its last look was a full page, and at the feeder's sweep every
+  second, which catches the activity. A reply's pieces, items and usage wake only their session's
+  streams, and a round looks at most four lists, so a busy session's text does not wait on them.
+  With 20 lists open and 10 sessions streaming text, a feeder round took 2.3 ms on average and
+  9 ms at worst; before, 16 ms and 25 ms, every list looked at every round.
+- Locks: a writer of a session's turns, requests, checkpoints or landings takes the session's row
+  first, then its things, and re-reads its project and owner under that lock (`hold`). A change
+  of many sessions (a rename, sharing, a take-over) moves one project's or person's row and takes
+  no session row, so it never waits on a writer the other way round. A race of renames against
+  turns, landings and checkpoints on the same sessions shows no deadlock; touching the sessions
+  themselves deadlocked at once.
+- A cursor names the cluster (`pg_control_system()`, which an owner of only its database may
+  call; where it is refused, the server's start time, so cursors go stale at each restart) and
+  the server's generation. At start, under the migration lock, rows touched by transactions this
+  cluster has not reached (a dump restored into another) are touched now and the generation rises.

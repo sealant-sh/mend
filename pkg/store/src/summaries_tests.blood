@@ -1,0 +1,715 @@
+namespace store
+
+// Session summaries and their feed, on Postgres: what a list shows, that a feed from its cursor
+// misses nothing and says nothing to someone who cannot see a session, and what a restore does.
+
+/// A look at `person`'s feed from `cursor`, which must be good.
+priv fn look(person: str, cursor: str) -> FeedLook needs { sql.Db } fails { sql.Error } {
+    let g = grant_as(person, .ListSessions, "")? ?? fail sql.Error.NotFound
+    let .Found(l) = feed_look(g, cursor)? else { fail sql.Error.NotFound }
+    l
+}
+
+/// A page of `person`'s list.
+priv fn listed(person: str, after: str, limit: i64) -> SummaryPage needs { sql.Db } fails { sql.Error } {
+    let g = grant_as(person, .ListSessions, "")? ?? fail sql.Error.NotFound
+    list_summaries(g, after, limit)? ?? fail sql.Error.NotFound
+}
+
+priv fn row_ids(rows: Vec<SummaryRow>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rows { out.push(r.id.clone()) }
+    out
+}
+
+/// Whether a look said nothing at all.
+priv fn silent(l: FeedLook) -> bool { l.rows.is_empty() && l.gone.is_empty() }
+
+/// Runs a whole turn of session `sid`, as the node would report it: taken, `pieces` of text, a
+/// request opened and answered, the end.
+priv fn whole_turn(person: str, sid: str, prompt: str, pieces: u64) needs { sql.Db } fails { sql.Error } {
+    let t = p_queue_prompt(person, sid, prompt)? ?? fail sql.Error.NotFound
+    let c = step_turn(t.id, 0, .Claim)? ?? fail sql.Error.NotFound
+    let _ = step_turn(t.id, c.epoch, .Send)? ?? fail sql.Error.NotFound
+    let entries: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 1, turn: t.id.clone(), body: .Taken }]
+    for i in 0u64..pieces { entries.push(nodeproto.Entry { pos: 2 + i, turn: t.id.clone(), body: .Text { text: "private reply $i" } }) }
+    entries.push(nodeproto.Entry { pos: 2 + pieces, turn: t.id.clone(), body: .Ended { outcome: .Completed, reason: "" } })
+    let _ = apply_entries(sid, "", entries)? ?? fail sql.Error.NotFound
+}
+
+/// The session's own project's id.
+priv fn project_of_session(sid: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+}
+
+priv fn share(person: str, project: str, shared: bool) needs { sql.Db } fails { sql.Error } {
+    let g = grant_signed(person, .ShareProject, project)? ?? fail sql.Error.NotFound
+    if set_shared(g, shared)? != Visibility.Done { fail sql.Error.NotFound }
+}
+
+priv fn delete_it(person: str, sid: str) needs { sql.Db } fails { sql.Error } {
+    let shown = p_delete_preview(person, sid)? ?? fail sql.Error.NotFound
+    if p_delete_session(person, sid, shown.code)? != Deleted.Done { fail sql.Error.NotFound }
+}
+
+@tag("db")
+test "a list pages newest first, and a feed from its cursor sends each change after it once, and a reply's pieces not at all" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("summaries list") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, s1) = two_people()?
+                let pid = project_of_session(s1)?
+                let s2 = (p_create_session(carol, pid, "second")? ?? fail sql.Error.NotFound).id
+                let s3 = (p_create_session(carol, project_of_session(s1)?, "third")? ?? fail sql.Error.NotFound).id
+                let first = listed(carol, "", 2)?
+                assert row_ids(first.rows) == [s3.clone(), s2.clone()]
+                assert first.next == s2
+                let second = listed(carol, first.next, 2)?
+                assert row_ids(second.rows) == [s1.clone()] && second.next == ""
+                let shown = first.rows[1].clone()
+                assert shown.title == "second" && shown.state == "idle" && shown.waiting_on == "" && shown.project_name == "web" && shown.owner_name == "Carol"
+                // Ada owns the organization, and Carol's project is her own: Ada sees none of it.
+                assert listed(ada, "", 100)?.rows.is_empty()
+
+                // What was listed is not sent again.
+                assert silent(look(carol, first.cursor)?)
+                let _ = p_queue_prompt(carol, s2, "go")? ?? fail sql.Error.NotFound
+                let after_queue = look(carol, first.cursor)?
+                assert row_ids(after_queue.rows) == [s2.clone()] && after_queue.rows[0].state == "starting"
+                assert silent(look(carol, after_queue.cursor)?)
+                // A reply's pieces move nothing a summary shows, within the activity window.
+                let t = session_turns(s2)?[0].clone()
+                let c = step_turn(t.id, 0, .Claim)? ?? fail sql.Error.NotFound
+                let _ = step_turn(t.id, c.epoch, .Send)? ?? fail sql.Error.NotFound
+                let taken: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 1, turn: t.id.clone(), body: .Taken }]
+                let _ = apply_entries(s2, "", taken)? ?? fail sql.Error.NotFound
+                let running = look(carol, after_queue.cursor)?
+                assert row_ids(running.rows) == [s2.clone()] && running.rows[0].state == "running"
+                let texts: Vec<nodeproto.Entry> = []
+                for i in 0u64..20 { texts.push(nodeproto.Entry { pos: 2 + i, turn: t.id.clone(), body: .Text { text: "piece $i" } }) }
+                let _ = apply_entries(s2, "", texts)? ?? fail sql.Error.NotFound
+                assert silent(look(carol, running.cursor)?)
+                let ended: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 22, turn: t.id.clone(), body: .Ended { outcome: .Completed, reason: "" } }]
+                let _ = apply_entries(s2, "", ended)? ?? fail sql.Error.NotFound
+                let done = look(carol, running.cursor)?
+                assert row_ids(done.rows) == [s2.clone()] && done.rows[0].state == "completed" && done.rows[0].last_outcome == "completed"
+
+                // A mark is the person's own: it shows to them, and moves nothing for anyone else.
+                let g = grant_as(carol, .ReadSession, s3)? ?? fail sql.Error.NotFound
+                let marked = mark_session(g, s3, true, "2027-01-01T09:00:00Z")? ?? fail sql.Error.NotFound
+                assert !marked.done_at.is_empty() && marked.snoozed_until.starts_with("2027-01-01T09:00:00")
+                let after_mark = look(carol, done.cursor)?
+                assert row_ids(after_mark.rows) == [s3.clone()] && !after_mark.rows[0].done_at.is_empty()
+                let ga = grant_as(ada, .ReadSession, s3)?
+                assert ga is .None
+                // A title written straight to the row, as no route does yet, still moves it.
+                let _ = sql"UPDATE sessions SET title = 'renamed' WHERE id = ${s1}::uuid".exec()?
+                let renamed = look(carol, after_mark.cursor)?
+                assert row_ids(renamed.rows) == [s1.clone()] && renamed.rows[0].title == "renamed"
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a feed never misses a change whose transaction commits after a later one's" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("summaries late commit") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (_, carol, _, s1) = two_people()?
+                let s2 = (p_create_session(carol, project_of_session(s1)?, "two")? ?? fail sql.Error.NotFound).id
+                let start = listed(carol, "", 100)?.cursor
+                // The late one takes its xid first, then s2's commits and is read while it runs.
+                let early = sql.tx({ mut tx =>
+                    let _ = tx.exec(sql"UPDATE sessions SET title = 'late' WHERE id = ${s1}::uuid")?
+                    let _ = sql"UPDATE sessions SET title = 'early' WHERE id = ${s2}::uuid".exec()?
+                    look(carol, start)?
+                })?
+                assert row_ids(early.rows) == [s2.clone()]
+                let late = look(carol, early.cursor)?
+                assert row_ids(late.rows).any { x => x == s1 } && late.rows.find { r => r.id == s1 } is .Some(r) && r.title == "late"
+                assert silent(look(carol, late.cursor)?)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "while a long transaction runs, a change is sent once, not at every look" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("summaries long transaction") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (_, carol, _, s1) = two_people()?
+                let s2 = (p_create_session(carol, project_of_session(s1)?, "two")? ?? fail sql.Error.NotFound).id
+                let start = listed(carol, "", 100)?.cursor
+                let (looks, late) = sql.tx({ mut tx =>
+                    // An xid held open the whole time, as a long report or a backup holds one.
+                    let _ = tx.exec(sql"UPDATE sessions SET title = 'long' WHERE id = ${s2}::uuid")?
+                    let _ = sql"UPDATE sessions SET title = 'changed' WHERE id = ${s1}::uuid".exec()?
+                    let first = look(carol, start)?
+                    let sent: Vec<u64> = [first.rows.len()]
+                    let at = first.cursor
+                    for _ in 0u64..3 {
+                        let l = look(carol, at)?
+                        sent.push(l.rows.len())
+                        at = l.cursor
+                    }
+                    (sent, at)
+                })?
+                assert looks == [1u64, 0, 0, 0]
+                // Its own change comes when it commits.
+                let after = look(carol, late)?
+                assert row_ids(after.rows) == [s2.clone()] && after.rows[0].title == "long"
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a member following the feed is told nothing of another's private session running a whole turn" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("summaries no leak") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, sid) = two_people()?
+                let ada_at = listed(ada, "", 100)?.cursor
+                let carol_at = listed(carol, "", 100)?.cursor
+                whole_turn(carol, sid, "a private prompt", 30)?
+                let _ = mark_waiting(sid, "")?
+                clear_waiting(sid)?
+                let g = grant_as(carol, .ReadSession, sid)? ?? fail sql.Error.NotFound
+                let _ = mark_session(g, sid, true, "")?
+                // Carol's feed says it changed; Ada's says nothing, at any look.
+                let hers = look(carol, carol_at)?
+                assert row_ids(hers.rows) == [sid.clone()]
+                let at = ada_at
+                for _ in 0u64..3 {
+                    let l = look(ada, at)?
+                    assert silent(l)
+                    at = l.cursor
+                }
+                // Someone of another organization neither.
+                let bob = create_person("Bob", key_of(9), "")?.id
+                assert silent(look(bob, listed(bob, "", 100)?.cursor)?)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a session is gone to those who saw it by its project when it is made private or deleted, and to no one else" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("summaries gone") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                // Only an owner shares a project: Ada's, with Carol, a member, following.
+                let (ada, carol, _, _) = two_people()?
+                let pid = p_create_project(ada, "api", ["/tmp/repo"])?.id
+                let sid = (p_create_session(ada, pid, "ada's")? ?? fail sql.Error.NotFound).id
+                let at = listed(carol, "", 100)?.cursor
+                share(ada, pid, true)?
+                let seen = look(carol, at)?
+                assert row_ids(seen.rows) == [sid.clone()]
+                share(ada, pid, false)?
+                let hidden = look(carol, seen.cursor)?
+                assert hidden.rows.is_empty() && hidden.gone == [sid.clone()]
+                // Told once: the next look's span starts after it.
+                assert silent(look(carol, hidden.cursor)?)
+                // Ada still sees her own.
+                assert listed(ada, "", 100)?.rows.len() == 1
+
+                // Deleted while shared: gone to Carol and to Ada.
+                share(ada, pid, true)?
+                let carol_at = look(carol, hidden.cursor)?.cursor
+                let ada_at = listed(ada, "", 100)?.cursor
+                delete_it(ada, sid)?
+                let carol_gone = look(carol, carol_at)?
+                assert carol_gone.rows.is_empty() && carol_gone.gone == [sid.clone()]
+                let ada_gone = look(ada, ada_at)?
+                assert ada_gone.gone == [sid.clone()]
+
+                // Deleted while private: Carol never saw it, and is told nothing.
+                share(ada, pid, false)?
+                let quiet_at = look(carol, carol_gone.cursor)?.cursor
+                let other = (p_create_session(ada, pid, "private")? ?? fail sql.Error.NotFound).id
+                delete_it(ada, other)?
+                assert silent(look(carol, quiet_at)?)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a page back from a closed laptop is told only of sessions it could have seen; a project made private twice moves nothing the second time" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("summaries closed laptop") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, _) = two_people()?
+                let pid = p_create_project(ada, "api", ["/tmp/repo"])?.id
+                let seen = (p_create_session(ada, pid, "seen")? ?? fail sql.Error.NotFound).id
+                share(ada, pid, true)?
+                // Carol's page reads its list, and her laptop closes.
+                let closed = listed(carol, "", 100)?
+                assert row_ids(closed.rows).any { x => x == seen }
+                share(ada, pid, false)?
+                // Ada works on in her private project.
+                let later: Vec<str> = []
+                for i in 0u64..3 {
+                    let n = (p_create_session(ada, pid, "later $i")? ?? fail sql.Error.NotFound).id
+                    let _ = p_queue_prompt(ada, n, "go")? ?? fail sql.Error.NotFound
+                    later.push(n)
+                }
+                let _ = p_queue_prompt(ada, seen, "go")? ?? fail sql.Error.NotFound
+                // The laptop opens: gone for the one Carol saw, and not a word of the others.
+                let back = look(carol, closed.cursor)?
+                assert back.rows.is_empty() && back.gone == [seen.clone()]
+                assert silent(look(carol, back.cursor)?)
+                // Private again: nothing changes, and nothing is sent.
+                let g = grant_signed(ada, .ShareProject, pid)? ?? fail sql.Error.NotFound
+                assert set_shared(g, false)? == Visibility.Unchanged
+                assert silent(look(carol, back.cursor)?)
+                let _ = later
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a look takes no lock and leaves no mark on the rows it decides by" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("summaries look locks") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (_, carol, org, sid) = two_people()?
+                let at = listed(carol, "", 100)?.cursor
+                let _ = p_queue_prompt(carol, sid, "go")? ?? fail sql.Error.NotFound
+                let marks = "SELECT (SELECT xmax::text FROM memberships WHERE person_id = '$carol'::uuid AND organization_id = '$org'::uuid) || '/' || (SELECT xmax::text FROM people WHERE id = '$carol'::uuid) || '/' || (SELECT xmax::text FROM projects WHERE id = (SELECT project_id FROM sessions WHERE id = '$sid'::uuid))"
+                let before = sql"${sql.frag(marks)}".scalar<str>()?
+                for _ in 0u64..5 { at = look(carol, at)?.cursor }
+                let after = sql"${sql.frag(marks)}".scalar<str>()?
+                // A row a transaction locked keeps that transaction's id in its xmax.
+                assert after == before
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "after a restore with touches from the future, old cursors are stale and a new one does not send those rows at every look" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("summaries restore") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (_, carol, _, s1) = two_people()?
+                let s2 = (p_create_session(carol, project_of_session(s1)?, "two")? ?? fail sql.Error.NotFound).id
+                let g = grant_as(carol, .ReadSession, s2)? ?? fail sql.Error.NotFound
+                let _ = mark_session(g, s2, true, "")?
+                let old = listed(carol, "", 100)?.cursor
+                assert cursor_is(old)? == CursorIs.Good
+                assert !settle_restored()?
+                // A dump from a cluster whose transactions ran far ahead of this one's.
+                let _ = sql"UPDATE sessions SET touched_xid = (pg_current_xact_id()::text::bigint + 1000000)::text::xid8 WHERE id = ${s1}::uuid".exec()?
+                let _ = sql"UPDATE projects SET hidden_xid = (pg_current_xact_id()::text::bigint + 2000000)::text::xid8 WHERE id = (SELECT project_id FROM sessions WHERE id = ${s2}::uuid)".exec()?
+                let _ = sql"UPDATE session_marks SET touched_xid = (pg_current_xact_id()::text::bigint + 3000000)::text::xid8 WHERE session_id = ${s2}::uuid".exec()?
+                // Unsettled, they would be sent at every look.
+                let unsettled = look(carol, look(carol, old)?.cursor)?
+                assert unsettled.rows.len() == 2
+                assert settle_restored()?
+                assert !settle_restored()?
+                assert cursor_is(old)? == CursorIs.Stale
+                let gs = grant_as(carol, .ListSessions, "")? ?? fail sql.Error.NotFound
+                assert feed_look(gs, old)? == Looked.Stale
+                let fresh = listed(carol, "", 100)?
+                assert fresh.rows.len() == 2
+                let at = fresh.cursor
+                let quiet: u64 = 0
+                for _ in 0u64..3 {
+                    let l = look(carol, at)?
+                    if silent(l) { quiet += 1 }
+                    at = l.cursor
+                }
+                assert quiet == 3
+                let future = sql"SELECT (SELECT count(*) FROM sessions WHERE touched_xid > pg_current_xact_id()) + (SELECT count(*) FROM projects WHERE touched_xid > pg_current_xact_id() OR hidden_xid > pg_current_xact_id())".scalar<i64>()?
+                assert future == 0
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a cursor that is not one is refused, and another cluster's is stale" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("summaries cursors") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 2)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (_, carol, _, _) = two_people()?
+                let good = listed(carol, "", 1)?.cursor
+                assert cursor_is(good)? == CursorIs.Good
+                assert good.starts_with("v1.c")
+                let parts = good.split(".")
+                assert parts.len() == 7
+                let bads: Vec<str> = ["", "v1", "v2.c1.1.9..0.", "v1.c1.x.9..0.", "v1.c1.1.-9..0.", "v1.c1.1...0.", "v1.c1.1.9-x..0.", "v1.c1.1.9..0.not-a-uuid", "v1..1.9..0.", "v1.c1.1.9..0..extra", "v1.c1.1.9..5.", "v1.c1.1.9.9.x."]
+                let many = std.bytes.Bytes.new()
+                many.push_str("v1.c1.1.9")
+                for i in 0u64..70 { many.push_str("-$i") }
+                many.push_str("..0.")
+                bads.push(many.to_str() ?? "")
+                for bad in bads { assert cursor_is(bad)? == CursorIs.Malformed }
+                assert cursor_is("v1.c1.${parts[2]}.${parts[3]}..0.")? == CursorIs.Stale
+                assert cursor_is("v1.${parts[1]}.99.${parts[3]}..0.")? == CursorIs.Stale
+                assert cursor_is("v1.${parts[1]}.${parts[2]}.9-10-11.9.0.")? == CursorIs.Good
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+/// The columns a summary reads, as `alias.column`, from its SQL.
+priv fn read_columns() -> Vec<str> {
+    let text = "${summary_columns()} ${summary_from_text()} ${feed_key_text()}"
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        let word_start = i == 0 || !(is_word(text.byte(i - 1)) || text.byte(i - 1) == '.')
+        if word_start && b >= 'a' && b <= 'z' {
+            let j = i
+            while j < text.len() && is_word(text.byte(j)) { j += 1 }
+            if j < text.len() && text.byte(j) == '.' && j + 1 < text.len() && text.byte(j + 1) >= 'a' && text.byte(j + 1) <= 'z' {
+                let k = j + 1
+                while k < text.len() && is_word(text.byte(k)) { k += 1 }
+                let token = text[i..k].clone()
+                if !(out.any { x => x == token }) { out.push(token) }
+                i = k
+                continue
+            }
+            i = j
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn is_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' }
+
+/// Each column a summary reads, and a write that must move the session's key in the feed; or why
+/// none need.
+priv fn column_writes() -> Vec<(str, str)> {
+    [
+        ("s.title", "UPDATE sessions SET title = title || 'x' WHERE id = $$1"),
+        ("s.agent", "UPDATE sessions SET agent = CASE WHEN agent = 'codex' THEN 'claude' ELSE 'codex' END WHERE id = $$1"),
+        ("s.waiting", "UPDATE sessions SET waiting = NOT waiting WHERE id = $$1"),
+        ("s.waiting_code", "UPDATE sessions SET waiting_code = waiting_code || 'x' WHERE id = $$1"),
+        ("s.save_state", "UPDATE sessions SET save_state = CASE WHEN save_state = 'not_saved' THEN 'saved' ELSE 'not_saved' END WHERE id = $$1"),
+        ("s.deleted_at", "UPDATE sessions SET deleted_at = now() WHERE id = $$1"),
+        ("s.project_id", "UPDATE sessions SET project_id = project_id WHERE false"),
+        ("s.owner_id", "UPDATE sessions SET owner_id = owner_id WHERE false"),
+        ("p.name", "UPDATE projects SET name = name || 'x' WHERE id = (SELECT project_id FROM sessions WHERE id = $$1)"),
+        ("o.name", "UPDATE people SET name = name || 'x' WHERE id = (SELECT owner_id FROM sessions WHERE id = $$1)"),
+        ("t.phase", "UPDATE turns SET phase = 'settled', outcome = 'failed' WHERE session_id = $$1"),
+        ("t.stop", "UPDATE turns SET stop = NOT stop WHERE session_id = $$1"),
+        ("t.outcome", "UPDATE turns SET outcome = 'interrupted' WHERE session_id = $$1"),
+        ("r.state", "UPDATE agent_requests SET state = 'expired' WHERE session_id = $$1"),
+        ("c.state", "UPDATE checkpoints SET state = 'refused', commit_id = '' WHERE worktree_id IN (SELECT id FROM worktrees WHERE session_id = $$1)"),
+        ("c.added", "UPDATE checkpoints SET added = added + 1 WHERE worktree_id IN (SELECT id FROM worktrees WHERE session_id = $$1)"),
+        ("c.removed", "UPDATE checkpoints SET removed = removed + 1 WHERE worktree_id IN (SELECT id FROM worktrees WHERE session_id = $$1)"),
+        ("c.files", "UPDATE checkpoints SET files = files + 1 WHERE worktree_id IN (SELECT id FROM worktrees WHERE session_id = $$1)"),
+        ("c.n", "UPDATE checkpoints SET n = n + 1000 WHERE worktree_id IN (SELECT id FROM worktrees WHERE session_id = $$1)"),
+        ("l.state", "UPDATE landings SET state = 'failed' WHERE session_id = $$1"),
+        ("l.seq", "an identity, never written"),
+        ("m.done_at", "written only by mark_session, which moves the mark's own touched_xid"),
+        ("m.snoozed_until", "written only by mark_session, which moves the mark's own touched_xid"),
+        ("m.session_id", "a mark's key"),
+        ("m.person_id", "a mark's key"),
+        ("m.touched_xid", "the mark's own touch"),
+        ("s.id", "a key"),
+        ("s.created_at", "never written after the row is made"),
+        ("s.activity_at", "written only by append_event, which moves touched_xid with it"),
+        ("s.touched_xid", "the touch itself"),
+        ("p.touched_xid", "the project's own touch, which a rename, a share or a take-over moves"),
+        ("p.hidden_xid", "the hiding itself, which a look reads"),
+        ("o.touched_xid", "the owner's own touch, which a rename moves"),
+        ("p.id", "a key"),
+        ("o.id", "a key"),
+        ("t.session_id", "a turn's session, never changed; a turn made or deleted moves its session"),
+        ("t.ordinal", "never changed"),
+        ("r.session_id", "never changed; a request made or deleted moves its session"),
+        ("c.worktree_id", "never changed; a checkpoint made or deleted moves its session"),
+        ("w.id", "a key"),
+        ("w.session_id", "never changed"),
+        ("l.session_id", "never changed; a landing made or deleted moves its session"),
+        ("ot.phase", "the lateral's output"),
+        ("ot.stop", "the lateral's output"),
+        ("lt.outcome", "the lateral's output"),
+        ("rq.open", "the lateral's output"),
+        ("cp.added", "the lateral's output"),
+        ("cp.removed", "the lateral's output"),
+        ("cp.files", "the lateral's output"),
+        ("ld.state", "the lateral's output"),
+    ]
+}
+
+@tag("db")
+test "every column a summary reads moves its session's key in the feed when written, however the write is built" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("summaries columns") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 2)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let known = column_writes()
+                let read = read_columns()
+                assert read.len() > 30
+                // A column the SQL reads that this list does not name fails here, by name.
+                let unnamed: Vec<str> = []
+                for c in read {
+                    if !(known.any { k => k.0 == c }) { unnamed.push(c.clone()) }
+                }
+                assert unnamed == []
+                let (_, carol, _, sid) = two_people()?
+                whole_turn(carol, sid, "p", 1)?
+                let _ = p_queue_prompt(carol, sid, "q")? ?? fail sql.Error.NotFound
+                let w = worktree_of(sid)? ?? fail sql.Error.NotFound
+                let wid = w.id
+                let _ = sql"INSERT INTO checkpoints (worktree_id, n, state, algo, commit_id) VALUES (${wid}::uuid, 7, 'made', 'sha1', '0123456789abcdef0123456789abcdef01234567')".exec()?
+                let _ = sql"INSERT INTO landings (session_id, by_id, branch, state, when_secs) VALUES (${sid}::uuid, ${carol}::uuid, 'mend/one', 'marking', 0)".exec()?
+                let _ = sql"INSERT INTO agent_requests (session_id, turn_id, id, node_id, ask, kind, title, reason, state, deadline) SELECT ${sid}::uuid, t.id, 'r1', '', 'approval', 'command', 't', 'r', 'open', now() + interval '1 hour' FROM turns t WHERE t.session_id = ${sid}::uuid LIMIT 1".exec()?
+                let failed: Vec<str> = []
+                for (col, write) in known {
+                    if !write.starts_with("UPDATE") { continue }
+                    let key = feed_key_text()
+                    let from = summary_from(carol)
+                    let before = sql"SELECT ${sql.frag(key)}::text $from WHERE s.id = ${sid}::uuid".scalar<str>()?
+                    let moving = try sql.tx({ mut tx =>
+                        let _ = tx.exec(sql"SELECT 1 FROM sessions WHERE id = ${sid}::uuid FOR UPDATE")?
+                        let changed = tx.exec(sql"${sql.frag(write.replace("$$1", "'$sid'::uuid"))}")?
+                        let now = tx.scalar<str>(sql"SELECT ${sql.frag(key)}::text ${summary_from(carol)} WHERE s.id = ${sid}::uuid")?
+                        let mine = tx.scalar<str>(sql"SELECT pg_current_xact_id()::text")?
+                        // A write that changed no row (a key that never changes) moves nothing.
+                        changed == 0 || (now == mine && now != before)
+                    })
+                    match moving {
+                        .Ok(moved) => if !moved { failed.push(col.clone()) },
+                        .Err(e) => failed.push("$col: ${std.text.show(e)}"),
+                    }
+                }
+                assert failed == []
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a summary reads no content: no event, prompt, reply, diff, request text or reason" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("summaries explain") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 2)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (_, carol, org, sid) = two_people()?
+                whole_turn(carol, sid, "p", 3)?
+                let cols = summary_columns()
+                let from = summary_from(carol)
+                let sees = sees_session_sql(carol, org)
+                let listing = sql"EXPLAIN (VERBOSE, FORMAT JSON) SELECT ${sql.frag(cols)}, ${sql.frag(feed_key_text())} AS k $from WHERE ${sees}".scalar<str>()?
+                let start = parse_cursor(listed(carol, "", 1)?.cursor) ?? fail sql.Error.NotFound
+                let looking = sql"EXPLAIN (VERBOSE, FORMAT JSON) ${look_sql(carol, org, start, 501)}".scalar<str>()?
+                let plan = "$listing $looking"
+                assert listing.contains("\"Output\"") && listing.contains("s.title") && looking.contains("s.title")
+                let found: Vec<str> = []
+                for word in ["session_events", ".change", ".prompt", ".usage", ".questions", ".answers", ".reason", ".data", ".why", ".notes", ".waiting_why", "r.title", ".branch", ".commit_id", ".decision"] {
+                    if plan.contains(word) { found.push(word.clone()) }
+                }
+                assert found == []
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+@timeout(ms: 300_000)
+test "renames of a person and a project that touch many sessions race turns, landings and checkpoints on them without a deadlock" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("summaries lock order") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 8)?
+        let checked = try {
+            let (carol, pid, sids) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (_, carol, _, s0) = two_people()?
+                let pid = project_of_session(s0)?
+                let sids: Vec<str> = [s0]
+                for i in 0u64..19 { sids.push((p_create_session(carol, pid, "s$i")? ?? fail sql.Error.NotFound).id.clone()) }
+                for sid in sids { let _ = worktree_of(sid)? ?? fail sql.Error.NotFound }
+                (carol, pid, sids)
+            }
+            let n = sids.len()
+            let (people, projects, turns, landings, points) = scope {
+                let a = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { let bad: u64 = 0
+                    for i in 0u64..60 {
+                        let r = try { let _ = sql"UPDATE people SET name = ${"Carol $i"} WHERE id = ${carol}::uuid".exec()? }
+                        if r is .Err(e) {
+                            if bad == 0 { std.sys.Stdio.eprintln("race people: ${std.text.show(e)} at $i") }
+                            bad += 1
+                        }
+                    }
+                    bad } }
+                let b = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { let bad: u64 = 0
+                    for i in 0u64..60 {
+                        let r = try { let _ = sql"UPDATE projects SET name = ${"web $i"} WHERE id = ${pid}::uuid".exec()? }
+                        if r is .Err(e) {
+                            if bad == 0 { std.sys.Stdio.eprintln("race projects: ${std.text.show(e)} at $i") }
+                            bad += 1
+                        }
+                    }
+                    bad } }
+                let c = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { let bad: u64 = 0
+                    for i in 0u64..n * 2 {
+                        let r = try {
+                    let sid = sids[(n - 1 - i % n)].clone()
+                    let t = p_queue_prompt(carol, sid, "p $i")? ?? fail sql.Error.NotFound
+                    let k = step_turn(t.id, 0, .Claim)? ?? fail sql.Error.NotFound
+                    let _ = step_turn(t.id, k.epoch, .Send)? ?? fail sql.Error.NotFound
+                    let _ = step_turn(t.id, k.epoch, .Acknowledge)? ?? fail sql.Error.NotFound
+                    let _ = step_turn(t.id, k.epoch, .Settle { outcome: .Completed, reason: "" })? ?? fail sql.Error.NotFound
+                }
+                        if r is .Err(e) {
+                            if bad == 0 { std.sys.Stdio.eprintln("race turns: ${std.text.show(e)} at $i") }
+                            bad += 1
+                        }
+                    }
+                    bad } }
+                let d = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { let bad: u64 = 0
+                    for i in 0u64..n * 2 {
+                        let r = try {
+                    let sid = sids[i % n].clone()
+                    sql.tx({ mut tx =>
+                        let _ = tx.exec(sql"SELECT 1 FROM sessions WHERE id = ${sid}::uuid FOR UPDATE")?
+                        let lid = tx.scalar<str>(sql"INSERT INTO landings (session_id, by_id, branch, when_secs) VALUES (${sid}::uuid, ${carol}::uuid, 'mend/race', 0) RETURNING id::text")?
+                        let _ = tx.exec(sql"UPDATE landings SET state = 'failed' WHERE id = ${lid}::uuid")?
+                    })?
+                }
+                        if r is .Err(e) {
+                            if bad == 0 { std.sys.Stdio.eprintln("race landings: ${std.text.show(e)} at $i") }
+                            bad += 1
+                        }
+                    }
+                    bad } }
+                let e = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { let bad: u64 = 0
+                    for i in 0u64..n * 2 {
+                        let r = try {
+                    let sid = sids[(i * 7) % n].clone()
+                    let nn = (i + 1).to_i64()
+                    sql.tx({ mut tx =>
+                        let _ = tx.exec(sql"SELECT 1 FROM sessions WHERE id = ${sid}::uuid FOR UPDATE")?
+                        let w = tx.scalar<str>(sql"SELECT id::text FROM worktrees WHERE session_id = ${sid}::uuid FOR UPDATE")?
+                        let _ = tx.exec(sql"INSERT INTO checkpoints (worktree_id, n, state, algo, commit_id) VALUES (${w}::uuid, $nn, 'made', 'sha1', '0123456789abcdef0123456789abcdef01234567')")?
+                    })?
+                }
+                        if r is .Err(e) {
+                            if bad == 0 { std.sys.Stdio.eprintln("race checkpoints: ${std.text.show(e)} at $i") }
+                            bad += 1
+                        }
+                    }
+                    bad } }
+                (std.tasks.Task.join_ok(move a), std.tasks.Task.join_ok(move b), std.tasks.Task.join_ok(move c), std.tasks.Task.join_ok(move d), std.tasks.Task.join_ok(move e))
+            }
+            std.sys.Stdio.eprintln("race failures: people $people, projects $projects, turns $turns, landings $landings, checkpoints $points")
+            assert [people, projects, turns, landings, points] == [0u64, 0, 0, 0, 0]
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

@@ -241,27 +241,28 @@ pub const NO_MACHINE_WORDS: str = "no machine is connected; the prompt waits unt
 /// Says on the session record that turn `turn_id` waits for a machine. Returns whether it said
 /// so now: only when the words it waits with change.
 pub fn mark_waiting(session_id: str, turn_id: str) -> bool needs { sql.Db } fails { sql.Error } {
-    waiting_said(session_id, turn_id, NO_MACHINE_WORDS)?
+    waiting_said(session_id, turn_id, NO_MACHINE_WORDS, "no_machine")?
 }
 
 /// Says on the session record that turn `turn_id` (or the session, "") waits, with `why`.
 /// Returns whether it said so now: only when the words changed.
-pub fn mark_waiting_for(session_id: str, turn_id: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
-    waiting_said(session_id, turn_id, why)?
+pub fn mark_waiting_for(session_id: str, turn_id: str, why: str, code: str = "") -> bool needs { sql.Db } fails { sql.Error } {
+    waiting_said(session_id, turn_id, why, code)?
 }
 
 /// Says on the session record why its next turn waits: `why`, in a person's words, which never hold
 /// anything that changes by itself (a count, a time). Returns whether it said so now.
 pub fn mark_waiting_why(session_id: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
-    waiting_said(session_id, "", why)?
+    waiting_said(session_id, "", why, "")?
 }
 
 /// Writes `session.waiting` with `why` (of turn `turn_id`, or "" for the session) only when the
 /// words the session waits with change, compared in the UPDATE itself: two looks at once write it
 /// once, and the same words a hundred times write nothing more.
-priv fn waiting_said(session_id: str, turn_id: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
+priv fn waiting_said(session_id: str, turn_id: str, why: str, code: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
-        let changed = tx.scalar_opt<str>(sql"UPDATE sessions SET waiting = true, waiting_why = $why WHERE id = $session_id::uuid AND waiting_why IS DISTINCT FROM $why RETURNING id::text")?
+        // The code beside the words, for the summary's "waits on": its event moves the summary.
+        let changed = tx.scalar_opt<str>(sql"UPDATE sessions SET waiting = true, waiting_why = $why, waiting_code = $code WHERE id = $session_id::uuid AND waiting_why IS DISTINCT FROM $why RETURNING id::text")?
         if changed is .None { return false }
         let data = if turn_id.is_empty() { sql"jsonb_build_object('reason', $why::text)" } else { sql"jsonb_build_object('turn_id', $turn_id::text, 'reason', $why::text)" }
         let _ = append_event(tx, session_id, turn_id, "session.waiting", data)?
@@ -272,12 +273,12 @@ priv fn waiting_said(session_id: str, turn_id: str, why: str) -> bool needs { sq
 /// A turn that waited settled without running, in `tx`, which holds session `session_id`'s row:
 /// the words go with it, so the next prompt's wait is said again, even for the same reason.
 pub fn forget_waiting(tx: sql.Tx, session_id: str) needs { sql.Db } fails { sql.Error } {
-    let _ = tx.exec(sql"UPDATE sessions SET waiting = false, waiting_why = '' WHERE id = $session_id::uuid AND (waiting OR waiting_why <> '')")?
+    let _ = tx.exec(sql"UPDATE sessions SET waiting = false, waiting_why = '', waiting_code = '' WHERE id = $session_id::uuid AND (waiting OR waiting_why <> '')")?
 }
 
 /// The session's next turn no longer waits: the words are forgotten, so a wait after it is said.
 pub fn clear_waiting(session_id: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"UPDATE sessions SET waiting = false, waiting_why = '' WHERE id = $session_id::uuid AND (waiting OR waiting_why <> '')".exec()?
+    let _ = sql"UPDATE sessions SET waiting = false, waiting_why = '', waiting_code = '' WHERE id = $session_id::uuid AND (waiting OR waiting_why <> '')".exec()?
 }
 
 

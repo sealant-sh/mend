@@ -178,7 +178,7 @@ it (below).
 
 Computed from the row (`removal.label`), never stored, in `GET /sessions/{id}/saves` (`workspaces`,
 each with a `label`, the words a person reads and what they can do) and `GET /sessions` (`workspace`:
-the newest workspace's). `mend saves` prints each, and `mend sessions` a `WORK` column. Removed ones
+the newest workspace's). `mend saves` prints each. Removed ones
 rank `gone` below `stopped` below `discarded`, and a removed one never changes.
 
 ## A node that never comes back

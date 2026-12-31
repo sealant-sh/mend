@@ -34,6 +34,14 @@ priv fn open_and_migrate(config: pg.Config, mut control: store.Control) -> sql.p
             },
             .Err(store.Migrating.Failed { why }) => fail store.ControlError.Db { why: "migration failed: $why" },
         }
+        // Still under the lock: rows a restored dump touched in a future this cluster has not
+        // reached are settled before any feed reads them (docs/blood-api.md, "Session summaries").
+        let settled = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.settle_restored() }
+        match settled {
+            .Ok(true) => std.Log.log(.Warn, "server", "the database holds rows from another cluster, as a restored dump does; every list of sessions reads again", []),
+            .Ok(false) => {},
+            .Err(e) => fail store.ControlError.Db { why: "cannot settle restored rows: ${std.text.show(e)}" },
+        }
         control.unlock_migrations()?
         applied
     }

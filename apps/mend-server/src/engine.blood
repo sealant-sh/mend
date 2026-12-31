@@ -428,7 +428,11 @@ priv fn drop_turns_of(mut e: Engine, id: str) {
 /// Stores entries of a node's log and acknowledges them.
 priv fn on_entries(mut e: Engine, i: u64, session_id: str, entries: Vec<nodeproto.Entry>) needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error, Broke } {
     let last: u64 = 0
-    for x in entries { last = x.pos }
+    let kinds: Vec<str> = []
+    for x in entries {
+        last = x.pos
+        kinds.push(entry_kind(x.body))
+    }
     let node = e.links[i].node.clone()
     // A turn that failed because its code did not clone: a repository found readable by anyone is
     // looked at again, so one made private since is asked about at the next turn.
@@ -457,7 +461,19 @@ priv fn on_entries(mut e: Engine, i: u64, session_id: str, entries: Vec<nodeprot
     }
     for id in a.settled { let _ = e.active.remove(id) }
     for id in a.settled { std.Log.log(.Info, "server.engine", "turn $id settled", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.TURN_ID, id), .Str(telemetry.NODE_ID, node)]) }
-    Hub.changed(session_id)
+    wake_after_entries(session_id, kinds)
+}
+
+/// Wakes the streams that entries of these `kinds` may have moved.
+/// Entries that are only a reply's pieces, items or usage move nothing a summary shows (but the
+/// activity, which the feeder's sweep catches within a second), so they wake no list: a busy
+/// session's text does not make every open list look.
+pub fn wake_after_entries(session_id: str, kinds: Vec<str>) needs { Hub } {
+    if (kinds.all { k => k == "text" || k == "item" || k == "usage" }) {
+        Hub.changed_record(session_id)
+    } else {
+        Hub.changed(session_id)
+    }
 }
 
 /// The node answered whether it knows a turn.
@@ -1126,8 +1142,25 @@ priv fn say_waiting(mut e: Engine, sid: str, turn: str, reason: str, why: str) n
     if before is .Some(b) && b == now { return }
     let same_reason = before is .Some(b) && b.turn == turn && b.reason == reason
     // Remembered only once the record has it: a write that fails is tried again at the next look.
-    let said = store.mark_waiting_for(sid, turn, why)?
+    let said = store.mark_waiting_for(sid, turn, why, reason)?
     e.waiting_said.insert(sid.clone(), now)
     if said { Hub.changed(sid) }
     if !same_reason { std.Log.log(.Info, "server.engine", "session $sid waits: $why", [.Str(telemetry.SESSION_ID, sid), .Str(telemetry.REASON, reason)]) }
+}
+
+/// An entry's kind, as a word.
+priv fn entry_kind(b: nodeproto.Body) -> str {
+    match b {
+        .Taken => "taken",
+        .Text { .. } => "text",
+        .Ended { .. } => "ended",
+        .Checkpoint { .. } => "checkpoint",
+        .Base { .. } => "base",
+        .Thread { .. } => "thread",
+        .Item { .. } => "item",
+        .Usage { .. } => "usage",
+        .Request { .. } => "request",
+        .Answered { .. } => "answered",
+        .LoginRefused { .. } => "login_refused",
+    }
 }

@@ -2,6 +2,8 @@ namespace mend.server
 
 /// How often the feeder looks for streams to fill when nothing rings it.
 pub const FEEDER_TICK_MS: u64 = 20
+/// The most lists' feeds one round looks at (`feed_once`).
+pub const LISTS_PER_ROUND: u64 = 4
 /// How often every stream is checked against the record, in case a change was missed.
 pub const SWEEP_MS: u64 = 1_000
 /// The most events read for one stream at a time.
@@ -19,7 +21,16 @@ pub fn render_event(r: store.EventRow, mut out: std.bytes.Bytes) { http.sse_even
 /// the live feed are the same read.
 priv fn feed_once() -> bool needs { sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
     let fed = false
-    for w in Hub.wants() {
+    let lists: u64 = 0
+    for w in Hub.wants(now_ms()) {
+        if w.session_id.is_empty() {
+            // A few lists a round, so a sweep that makes every list due at once does not hold up
+            // the sessions' streams behind it: the rest are due at the next round.
+            if lists >= LISTS_PER_ROUND { continue }
+            lists += 1
+            if feed_one(w)? { fed = true }
+            continue
+        }
         let page = store.events_page(w.session_id, w.after, FEED_BATCH, FEED_BYTES)?
         let complete = !page.more
         let rows = page.rows
@@ -102,4 +113,42 @@ pub fn run_feeder(pool: sql.pg.Pool, handle: http.ServerHandle) needs { std.Log,
         }
         if !Hub.feeder_rang() { sleep_ms(FEEDER_TICK_MS) }
     }
+}
+
+/// A summary as the API says it.
+pub fn summary_of(r: store.SummaryRow) -> api.SessionSummary {
+    api.SessionSummary {
+        id: r.id.clone(), project_id: r.project_id.clone(), project_name: r.project_name.clone(), title: r.title.clone(),
+        owner_id: r.owner_id.clone(), owner_name: r.owner_name.clone(), agent: r.agent.clone(), state: r.state.clone(),
+        waiting_on: r.waiting_on.clone(), active_at: r.active_at.clone(), created_at: r.created_at.clone(),
+        last_outcome: r.last_outcome.clone(), added: seq_of(r.added), removed: seq_of(r.removed), files: seq_of(r.files),
+        landing: r.landing.clone(), save: r.save.clone(), done_at: r.done_at.clone(), snoozed_until: r.snoozed_until.clone(),
+    }
+}
+
+/// Fills a list's feed with one look, as the person who opened it, asked again now: one who may
+/// no longer list sessions, or whose cursor is from before a restore, has the stream ended, and
+/// the page reads its list again.
+priv fn feed_one(w: Want) -> bool needs { sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
+    let g = match store.ask(w.who, access.Action.ListSessions, "")? {
+        .Ok(g) => g,
+        .Err(_) => {
+            Hub.end_stream(w.flight)
+            return false
+        },
+    }
+    // Stale (a restore) or refused (a removal, a revoke): the stream ends, and a page reads its
+    // list again, which says which.
+    let .Found(l) = store.feed_look(g, w.feed)? else {
+        Hub.end_stream(w.flight)
+        return false
+    }
+    let frames = std.bytes.Bytes.new()
+    // Every frame carries the look's cursor: a client that reconnects with it misses nothing.
+    for r in l.rows { http.sse_event(mut frames, "session.summary", l.cursor, std.json.encode(summary_of(r))) }
+    for id in l.gone { http.sse_event(mut frames, "session.gone", l.cursor, std.json.encode(api.SessionGone { id: id.clone() })) }
+    let text = frames.to_str() ?? ""
+    let sent = !text.is_empty()
+    Hub.fill_feed(w.flight, w.gen, text, l.cursor, !l.more, now_ms())
+    sent
 }

@@ -327,8 +327,18 @@ priv fn list_projects(mut io: Io, at: Endpoint) -> Vec<api.Project> needs { std.
     call_json<api.ProjectList>(mut io, at, .Get, api.Route.ListProjects.pattern(), "", 200)?.projects
 }
 
-priv fn list_sessions(mut io: Io, at: Endpoint) -> Vec<api.Session> needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
-    call_json<api.SessionList>(mut io, at, .Get, api.Route.ListSessions.pattern(), "", 200)?.sessions
+/// Every session the person sees, newest first, a page of summaries at a time.
+priv fn list_sessions(mut io: Io, at: Endpoint) -> Vec<api.SessionSummary> needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let out: Vec<api.SessionSummary> = []
+    let after = ""
+    loop {
+        let q = if after.is_empty() { "?limit=500" } else { "?limit=500&after=$after" }
+        let page = call_json<api.SummaryList>(mut io, at, .Get, "${api.Route.ListSummaries.pattern()}$q", "", 200)?
+        for x in page.sessions { out.push(x.clone()) }
+        if page.next.is_empty() || !api.is_uuid(page.next) { break }
+        after = page.next.clone()
+    }
+    out
 }
 
 /// `mend project ls`.
@@ -363,7 +373,8 @@ pub fn find_session(mut io: Io, at: Endpoint, wanted: str) -> (api.Session, str)
     match pick_id(ids, wanted) {
         .One { index } => {
             let .Some(found) = list.get_cloned(index) else { fail done(1) }
-            (found, shorts.get_cloned(index) ?? "")
+            let detail = call_json<api.SessionDetail>(mut io, at, .Get, api.Route.GetSession.path_for(found.id), "", 200)?
+            (detail.session, shorts.get_cloned(index) ?? "")
         },
         .Nothing => {
             say("no session has an id starting with ${clean_text(wanted)}. mend sessions lists them.")
@@ -704,7 +715,11 @@ priv struct StopLine {
 priv fn state_text(s: str) -> str {
     match s {
         "waiting" => "waiting",
-        "idle" | "running" | "stopping" => s.clone(),
+        "idle" | "starting" | "running" | "stopping" => s.clone(),
+        "completed" => "idle (last turn completed)",
+        "failed" => "idle (last turn failed)",
+        "stopped" => "idle (last turn stopped)",
+        "waiting_on_you" => "waiting on you",
         _ => clean_text(s),
     }
 }
@@ -720,17 +735,17 @@ priv fn sessions(mut io: Io, at: Endpoint, json: bool) -> u8 needs { std.sys.Std
         say("you have no sessions yet. Start one with mend codex \"<prompt>\".")
         return 0
     }
-    let projects = list_projects(mut io, at)?
-    let names: Map<str, str> = Map.new()
-    for p in projects { names.insert(p.id.clone(), p.name.clone()) }
     let ids: Vec<str> = []
     for x in list { ids.push(x.id.clone()) }
     let shorts = short_ids(ids)
-    let rows: Vec<Vec<str>> = [["ID", "PROJECT", "STATE", "WORK", "STARTED (UTC)", "TITLE"]]
+    let rows: Vec<Vec<str>> = [["ID", "PROJECT", "STATE", "CHANGE", "STARTED (UTC)", "TITLE"]]
     for i in 0u64..list.len() {
         let .Some(x) = list.get_view(i) else { continue }
-        let project = names.get_cloned(x.project_id) ?? ""
-        rows.push([shorts.get_cloned(i) ?? "", project, state_text(x.state), if x.workspace.is_empty() { "-" } else { clean_text(x.workspace) }, when(x.created_at), x.title.clone()])
+        let state = if x.waiting_on.is_empty() || x.state == "waiting_on_you" { state_text(x.state) } else { "waiting (${clean_text(x.waiting_on)})" }
+        let counted = if x.files == 0 { "-" } else { "+${x.added} -${x.removed} in ${x.files}" }
+        // Work at risk shows on the list: its last save failed.
+        let change = if x.save != "not_saved" { counted } else if x.files == 0 { "not saved" } else { "$counted, not saved" }
+        rows.push([shorts.get_cloned(i) ?? "", clean_text(x.project_name), state, change, when(x.created_at), x.title.clone()])
     }
     print_table(rows)
     0

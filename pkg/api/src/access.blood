@@ -49,6 +49,8 @@ pub struct Me {
     /// Where browsers reach the server: a request with a sign-in cookie must say it came from here.
     @std.Json(omit_empty)
     pub origin: str = ""
+    /// The server has one organization: a page need not name it.
+    pub single_organization: bool = false
 }
 
 @derive(std.Json, std.JsonSchema, Eq, Show)

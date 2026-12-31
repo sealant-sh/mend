@@ -123,6 +123,13 @@ pub enum Route {
     EvictMachine
     /// Which machines could take a session, and why the others cannot.
     SessionMachines
+    /// The sessions the person sees, as summaries, newest first, a page at a time, with the
+    /// cursor to follow the list from (`SummaryFeed`).
+    ListSummaries
+    /// The list's changes as they happen, from a cursor: `session.summary` and `session.gone`.
+    SummaryFeed
+    /// The person marks a session done, or snoozes it, in their own inbox.
+    MarkSession
     /// The caller's Git logins, never their tokens.
     ListGitLogins
     /// Connects a Git login of the caller's own, checked with its forge first, replacing the one
@@ -136,7 +143,7 @@ pub enum Route {
 
 pub fn Route.all() -> Vec<Route> {
     [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings,
-     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines,
+     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
      .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit]
 }
 
@@ -146,7 +153,7 @@ pub fn Route.method(r: Route) -> str {
         .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export | .Discard | .DeleteSession | .Recover | .Land => "POST",
         .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable => "POST",
         .AnswerRequest | .ConnectLogin | .RemoveLogin => "POST",
-        .ChangeMachine | .EvictMachine => "POST",
+        .ChangeMachine | .EvictMachine | .MarkSession => "POST",
         .ConnectGitLogin | .RemoveGitLogin | .AnswerGit => "POST",
         _ => "GET",
     }
@@ -213,6 +220,9 @@ pub fn Route.pattern(r: Route) -> str {
         .ChangeMachine => "/machines/{id}",
         .EvictMachine => "/machines/{id}/remove",
         .SessionMachines => "/sessions/{id}/machines",
+        .ListSummaries => "/summaries",
+        .SummaryFeed => "/summaries/feed",
+        .MarkSession => "/sessions/{id}/mark",
     }
 }
 
@@ -282,6 +292,9 @@ pub fn Route.id(r: Route) -> u32 {
         .ChangeMachine => 82,
         .SessionMachines => 83,
         .EvictMachine => 84,
+        .ListSummaries => 85,
+        .SummaryFeed => 86,
+        .MarkSession => 87,
         // Git logins' from 60 (4.2b): 100 and up are the server's own node, capture and machine
         // routes.
         .ListGitLogins => 60,

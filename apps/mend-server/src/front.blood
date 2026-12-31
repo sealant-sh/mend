@@ -370,6 +370,40 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             }
             json_reply(200, api.SessionList { sessions: out })
         },
+        .ListSummaries => {
+            let after = query_param(req, "after")
+            if !after.is_empty() && !api.is_uuid(after) { return error_reply(400, "invalid", "after must be a session id") }
+            let limit_text = query_param(req, "limit")
+            let limit: u64 = if limit_text.is_empty() { 100 } else {
+                let n = std.num.parse_u64(limit_text) ?? 0
+                if n == 0 || n > store.FEED_PAGE.to_u64() { return error_reply(400, "invalid", "limit must be a number from 1 to ${store.FEED_PAGE}") }
+                n
+            }
+            let .Some(g) = g else { return not_found() }
+            let .Some(page) = store.list_summaries(g, after, limit.to_i64())? else { return not_found() }
+            let out: Vec<api.SessionSummary> = []
+            for r in page.rows { out.push(summary_of(r)) }
+            json_reply(200, api.SummaryList { sessions: out, next: page.next.clone(), cursor: page.cursor.clone() })
+        },
+        .SummaryFeed => {
+            // A reconnect's Last-Event-ID is the cursor of the last frame it read: it wins over
+            // the one the page first opened with.
+            let cursor = match req.header("Last-Event-ID") {
+                .Some(v) if !v.trim().is_empty() => v.trim(),
+                _ => query_param(req, "cursor"),
+            }
+            if cursor.is_empty() { return error_reply(400, "invalid", "the feed needs the cursor of a list read from GET /summaries") }
+            match store.cursor_is(cursor)? {
+                .Good => {},
+                .Malformed => return error_reply(400, "invalid", "that is not a feed cursor"),
+                .Stale => return error_reply(409, "cursor_stale", "the server's sessions were restored since that cursor; read the list again"),
+            }
+            let .Some(_) = g else { return not_found() }
+            let .Some(flight) = Hub.open_feed(meta.conn_id.raw(), meta.request_id, cursor, now_ms(), actor.clone()) else {
+                return error_reply(503, "unavailable", "too many event streams are open")
+            }
+            .Pull { head: stream_head() ?? http.ResponseHead.new(200), flight: http.FlightId.new(flight) }
+        },
         .CreateSession => {
             let draft = match move read_body<api.SessionDraft>(req) {
                 .Ok(d) => d,
@@ -563,6 +597,20 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             json_reply(200, api.StoreBytes { bytes: z.bytes, captures: z.captures, packs: z.packs, deleting: z.deleting })
         },
         .Recover => not_found(),
+        .MarkSession => {
+            let draft = match move read_body<api.MarkDraft>(req) {
+                .Ok(d) => d,
+                .Err(refusal) => return refusal,
+            }
+            let until = draft.snoozed_until.trim()
+            if !until.is_empty() {
+                let parsed: Option<std.time.Timestamp> = try std.time.parse_rfc3339(until)
+                if parsed is .None { return error_reply(400, "invalid", "snoozed_until must be a time in RFC 3339, such as 2027-01-01T09:00:00Z") }
+            }
+            let .Some(g) = g else { return not_found() }
+            let .Some(r) = store.mark_session(g, id, draft.done, until)? else { return not_found() }
+            json_reply(200, summary_of(r))
+        },
         .Events => {
             let after: i64 = match req.header("Last-Event-ID") {
                 .None => 0,
@@ -604,7 +652,8 @@ priv fn answer_recover(req: http.Request, keep: Option<Keeping>) -> http.Outcome
     if draft.confirm.len() > 16 { return error_reply(400, "invalid", "a code") }
     match recover_choice(k, g, id, draft)? {
         .Ok(a) => json_reply(200, a),
-        .Err((status, why)) => error_reply(status, if status == 404 { "not_found" } else if status == 409 { "conflict" } else if status == 400 { "invalid" } else { "unavailable" }, why),
+        // A 500 is the server's own fault (what it stored does not read), never "try again".
+        .Err((status, why)) => error_reply(status, if status == 404 { "not_found" } else if status == 409 { "conflict" } else if status == 400 { "invalid" } else if status == 500 { "internal" } else { "unavailable" }, why),
     }
 }
 

@@ -417,7 +417,15 @@ pub fn set_shared(g: access.Grant, shared: bool) -> Visibility needs { sql.Db } 
         if !hold(tx, g)? { return Visibility.NotFound }
         if now == shared { return Visibility.Unchanged }
         if !shared && tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.project_id = $id::uuid AND s.owner_id <> p.owner_id AND s.deleted_at IS NULL)")? { return Visibility.OthersSessions }
-        let _ = tx.exec(sql"UPDATE projects SET shared = $shared WHERE id = $id::uuid")?
+        // Its sessions' summaries change for the members, by the project's own row, so no session
+        // row is taken (a writer holding one reads the project): shared, they appear (its
+        // `touched_xid`); made private, they are hidden from those who saw them by the project, and
+        // only those are told (its `hidden_xid`).
+        if shared {
+            let _ = tx.exec(sql"UPDATE projects SET shared = true, touched_xid = pg_current_xact_id() WHERE id = $id::uuid")?
+        } else {
+            let _ = tx.exec(sql"UPDATE projects SET shared = false, hidden_xid = pg_current_xact_id() WHERE id = $id::uuid")?
+        }
         audit(tx, org, by, "project.visibility_changed", id, sql"jsonb_build_object('shared', $shared::boolean)")?
         Visibility.Done
     })?
@@ -448,7 +456,9 @@ pub fn take_over(g: access.Grant) -> bool needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
         let .Some(from) = tx.scalar_opt<str>(sql"SELECT owner_id::text FROM projects WHERE id = $id::uuid FOR UPDATE")? else { return false }
         if !hold(tx, g)? { return false }
-        let _ = tx.exec(sql"UPDATE projects SET owner_id = $by::uuid, taken_over_from = $from::uuid, taken_over_at = now() WHERE id = $id::uuid")?
+        // Who sees its sessions changes with its owner: the new one does now (the project's own
+        // `touched_xid`, so no session row is taken).
+        let _ = tx.exec(sql"UPDATE projects SET owner_id = $by::uuid, taken_over_from = $from::uuid, taken_over_at = now(), touched_xid = pg_current_xact_id() WHERE id = $id::uuid")?
         audit(tx, org, by, "project.taken_over", id, sql"jsonb_build_object('from', $from::text)")?
         true
     })?

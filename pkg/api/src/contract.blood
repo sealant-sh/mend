@@ -37,6 +37,9 @@ pub enum Reply {
     Html
     /// `303 See Other`, to the `Location` it names.
     Redirect
+    /// `text/event-stream` of the list's changes: `session.summary` (`SessionSummary`) and
+    /// `session.gone` (`SessionGone`), each frame's `id` the cursor to go on from.
+    Feed
 }
 
 @derive(Eq, Show)
@@ -156,7 +159,7 @@ pub fn contract(r: Route) -> Contract {
         .Export => on_id([ok(202, .ExportStarted)], .Json(.ExportDraft), []),
         .Discard => on_id([ok(200, .DiscardAnswer)], .Json(.DiscardDraft), [f(409, "ambiguous"), f(409, "changed"), f(409, "busy")]),
         .DeleteSession => on_id([ok(200, .DeleteAnswer)], .Json(.DeleteDraft), [f(409, "changed"), f(409, "busy")]),
-        .Recover => on_id([ok(200, .RecoverAnswer)], .Json(.RecoverDraft), [f(409, "conflict"), f(500, "unavailable"), f(503, "no_store")]),
+        .Recover => on_id([ok(200, .RecoverAnswer)], .Json(.RecoverDraft), [f(409, "conflict"), f(503, "no_store")]),
         .ProjectStore => on_id([ok(200, .StoreBytes)], .None, []),
         .Checkpoints => on_id([ok(200, .CheckpointList)], .None, store_faults()),
         .Land => with_op(on_id([ok(202, .Landing)], .Json(.LandDraft), join([store_faults(), [f(409, "no_repository"), f(409, "no_change"), f(409, "branch"), f(409, "running"), f(409, "busy")]]))),
@@ -221,6 +224,19 @@ pub fn contract(r: Route) -> Contract {
         .ChangeMachine => on_id([ok(200, .MachineChanged)], .Json(.MachineChange), [f(409, "removing")]),
         .EvictMachine => on_id([ok(200, .MachineChanged)], .None, []),
         .SessionMachines => on_id([ok(200, .SessionMachines)], .None, []),
+        .ListSummaries => {
+            let c = plain([ok(200, .SummaryList)], .None, [f(400, "invalid")])
+            c.query.push(Query { name: "after", required: false, kind: "string", description: "The page after this session's id: the last page's `next`." })
+            c.query.push(Query { name: "limit", required: false, kind: "integer", description: "At most this many, up to 500; 100 without it." })
+            c
+        },
+        .SummaryFeed => {
+            let c = plain([Answer { status: 200, reply: .Feed }], .None, [f(400, "invalid"), f(409, "cursor_stale")])
+            c.query.push(Query { name: "cursor", required: false, kind: "string", description: "Where to follow from: a list's `cursor`, or the last frame's `id` (`Last-Event-ID` says it too)." })
+            c.headers.push("Last-Event-ID")
+            c
+        },
+        .MarkSession => on_id([ok(200, .SessionSummary)], .Json(.MarkDraft), []),
     }
 }
 

@@ -76,10 +76,14 @@ pub enum Body {
     MachineChanged
     SessionMachines
     ErrorBody
+    SummaryList
+    SessionSummary
+    SessionGone
+    MarkDraft
 }
 
 pub fn Body.all() -> Vec<Body> {
-    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .ErrorBody]
+    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .ErrorBody]
 }
 
 /// The body's name, as the API document's `components.schemas` holds it.
@@ -156,6 +160,10 @@ pub fn Body.name(b: Body) -> str {
         .MachineChanged => "MachineChanged",
         .SessionMachines => "SessionMachines",
         .ErrorBody => "ErrorBody",
+        .SummaryList => "SummaryList",
+        .SessionSummary => "SessionSummary",
+        .SessionGone => "SessionGone",
+        .MarkDraft => "MarkDraft",
     }
 }
 
@@ -233,6 +241,10 @@ pub fn Body.schema(b: Body) -> std.json.Value {
         .MachineChanged => std.JsonSchema.json_schema<MachineChanged>(),
         .SessionMachines => std.JsonSchema.json_schema<SessionMachines>(),
         .ErrorBody => std.JsonSchema.json_schema<ErrorBody>(),
+        .SummaryList => std.JsonSchema.json_schema<SummaryList>(),
+        .SessionSummary => std.JsonSchema.json_schema<SessionSummary>(),
+        .SessionGone => std.JsonSchema.json_schema<SessionGone>(),
+        .MarkDraft => std.JsonSchema.json_schema<MarkDraft>(),
     }
 }
 
@@ -312,5 +324,9 @@ pub fn Body.reads(b: Body, text: str) -> bool {
         .MachineChanged => reads_as<MachineChanged>(text),
         .SessionMachines => reads_as<SessionMachines>(text),
         .ErrorBody => reads_as<ErrorBody>(text),
+        .SummaryList => reads_as<SummaryList>(text),
+        .SessionSummary => reads_as<SessionSummary>(text),
+        .SessionGone => reads_as<SessionGone>(text),
+        .MarkDraft => reads_as<MarkDraft>(text),
     }
 }

@@ -1926,7 +1926,7 @@
             ]
           },
           "500": {
-            "description": "Internal Server Error: internal, unavailable",
+            "description": "Internal Server Error: internal",
             "content": {
               "application/json": {
                 "schema": {
@@ -1935,8 +1935,7 @@
               }
             },
             "x-mend-codes": [
-              "internal",
-              "unavailable"
+              "internal"
             ]
           },
           "503": {
@@ -7061,6 +7060,400 @@
         ]
       }
     },
+    "/summaries": {
+      "get": {
+        "operationId": "ListSummaries",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "The page after this session's id: the last page's `next`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "At most this many, up to 500; 100 without it.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SummaryList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/summaries/feed": {
+      "get": {
+        "operationId": "SummaryFeed",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Where to follow from: a list's `cursor`, or the last frame's `id` (`Last-Event-ID` says it too).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "description": "Conflict: cursor_stale",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "cursor_stale"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/sessions/{id}/mark": {
+      "post": {
+        "operationId": "MarkSession",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "413": {
+            "description": "Content Too Large: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "too_large"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/git-logins": {
       "get": {
         "operationId": "ListGitLogins",
@@ -8904,6 +9297,11 @@
             "type": "string",
             "default": "",
             "description": "Where browsers reach the server: a request with a sign-in cookie must say it came from here."
+          },
+          "single_organization": {
+            "type": "boolean",
+            "default": false,
+            "description": "The server has one organization: a page need not name it."
           }
         },
         "required": [
@@ -10344,6 +10742,244 @@
           "said"
         ]
       },
+      "SummaryList": {
+        "type": "object",
+        "properties": {
+          "sessions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "type": "string"
+                },
+                "project_name": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "owner_id": {
+                  "type": "string"
+                },
+                "owner_name": {
+                  "type": "string"
+                },
+                "agent": {
+                  "type": "string",
+                  "description": "`codex` or `claude`."
+                },
+                "state": {
+                  "type": "string",
+                  "description": "`idle`, `starting`, `running`, `waiting_on_you` (an agent's request), `waiting` (for a\nmachine or a login: `waiting_on` says which), `stopping`, `completed`, `failed` or `stopped`."
+                },
+                "waiting_on": {
+                  "type": "string",
+                  "description": "`request`, `login`, `machine`, or \"\"."
+                },
+                "active_at": {
+                  "type": "string",
+                  "description": "When it was last active, at most `ACTIVITY_SECS` late while a reply streams (UTC)."
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "last_outcome": {
+                  "type": "string",
+                  "description": "How its last settled turn ended: `completed`, `failed`, `interrupted`, or \"\"."
+                },
+                "added": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Its change against where it started, at its newest checkpoint: lines and files."
+                },
+                "removed": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "files": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "landing": {
+                  "type": "string",
+                  "description": "Its last landing's state, or \"\"."
+                },
+                "save": {
+                  "type": "string",
+                  "description": "Where its work's save stands: `live`, `stopping`, `saving`, `saved`, or `not_saved` (its\nlast save failed: work is at risk until a save succeeds)."
+                },
+                "done_at": {
+                  "type": "string",
+                  "description": "The person's own marks: when they marked it done, and until when it is snoozed (UTC), or \"\"."
+                },
+                "snoozed_until": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "project_id",
+                "project_name",
+                "title",
+                "owner_id",
+                "owner_name",
+                "agent",
+                "state",
+                "waiting_on",
+                "active_at",
+                "created_at",
+                "last_outcome",
+                "added",
+                "removed",
+                "files",
+                "landing",
+                "save",
+                "done_at",
+                "snoozed_until"
+              ],
+              "description": "A session as a list shows it: what it is, where it has got to, what it waits on and what its\nchange holds, and nothing of its content (`GET /summaries`)."
+            }
+          },
+          "next": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessions",
+          "next",
+          "cursor"
+        ],
+        "description": "A page of summaries. `next`, when not \"\", is the id to ask after for the next page. `cursor`\nwas taken before the page was read: follow `GET /summaries/feed` from the first page's."
+      },
+      "SessionSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "project_name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_name": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string",
+            "description": "`codex` or `claude`."
+          },
+          "state": {
+            "type": "string",
+            "description": "`idle`, `starting`, `running`, `waiting_on_you` (an agent's request), `waiting` (for a\nmachine or a login: `waiting_on` says which), `stopping`, `completed`, `failed` or `stopped`."
+          },
+          "waiting_on": {
+            "type": "string",
+            "description": "`request`, `login`, `machine`, or \"\"."
+          },
+          "active_at": {
+            "type": "string",
+            "description": "When it was last active, at most `ACTIVITY_SECS` late while a reply streams (UTC)."
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "last_outcome": {
+            "type": "string",
+            "description": "How its last settled turn ended: `completed`, `failed`, `interrupted`, or \"\"."
+          },
+          "added": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Its change against where it started, at its newest checkpoint: lines and files."
+          },
+          "removed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "files": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "landing": {
+            "type": "string",
+            "description": "Its last landing's state, or \"\"."
+          },
+          "save": {
+            "type": "string",
+            "description": "Where its work's save stands: `live`, `stopping`, `saving`, `saved`, or `not_saved` (its\nlast save failed: work is at risk until a save succeeds)."
+          },
+          "done_at": {
+            "type": "string",
+            "description": "The person's own marks: when they marked it done, and until when it is snoozed (UTC), or \"\"."
+          },
+          "snoozed_until": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "project_name",
+          "title",
+          "owner_id",
+          "owner_name",
+          "agent",
+          "state",
+          "waiting_on",
+          "active_at",
+          "created_at",
+          "last_outcome",
+          "added",
+          "removed",
+          "files",
+          "landing",
+          "save",
+          "done_at",
+          "snoozed_until"
+        ],
+        "description": "A session as a list shows it: what it is, where it has got to, what it waits on and what its\nchange holds, and nothing of its content (`GET /summaries`)."
+      },
+      "SessionGone": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "description": "`session.gone` on the feed: the person can no longer see the session (deleted, or its project\nmade private)."
+      },
+      "MarkDraft": {
+        "type": "object",
+        "properties": {
+          "done": {
+            "type": "boolean",
+            "default": false
+          },
+          "snoozed_until": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "description": "`POST /sessions/{id}/mark`: done or not, and snoozed until a time (UTC, RFC 3339) or not."
+      },
       "ErrorBody": {
         "type": "object",
         "properties": {
@@ -11045,6 +11681,14 @@
     },
     "workspace.placed": {
       "$ref": "#/components/schemas/WorkspacePlaced"
+    }
+  },
+  "x-mend-feed": {
+    "session.summary": {
+      "$ref": "#/components/schemas/SessionSummary"
+    },
+    "session.gone": {
+      "$ref": "#/components/schemas/SessionGone"
     }
   }
 }
