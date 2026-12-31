@@ -1,0 +1,17 @@
+- main:
+  - heading "Sign in" [level=1]
+  - paragraph: HOST
+  - alert: Password changed. Sign in with your new password. Mend signed you out in every other browser.
+  - form "Sign in":
+    - group:
+      - text: Login
+      - textbox "Login"
+    - group:
+      - text: Password
+      - group:
+        - textbox "Password"
+        - group:
+          - button "Show password"
+      - paragraph: Forgot your password? Ask an owner of your organization for a reset link.
+    - paragraph: No account? Ask an owner of your organization for an invitation.
+    - button "Sign in"

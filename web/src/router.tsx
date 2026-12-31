@@ -1,0 +1,138 @@
+import { QueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { createRootRouteWithContext, createRoute, createRouter, Outlet, redirect, useRouterState } from "@tanstack/react-router";
+import { type ComponentType, lazy, Suspense, useEffect, useSyncExternalStore } from "react";
+
+import { AppFrame } from "#/components/app-frame.tsx";
+import { NotFoundScreen, PendingScreen, RouteErrorScreen, UpdatedScreen } from "#/components/route-screens.tsx";
+import { HomePage } from "#/pages/home.tsx";
+import { JoinPage } from "#/pages/join.tsx";
+import { ResetPage } from "#/pages/reset.tsx";
+import { type Reason, SignInPage } from "#/pages/sign-in.tsx";
+import { isSignedOut, meQuery } from "#/lib/session.ts";
+import { isUpdated, onUpdated } from "#/lib/updated.ts";
+
+/**
+ * The console's pages. Every path here is one of `api.console_pages()` (pkg/api), which the server
+ * answers with this page; anything else is the API's.
+ */
+
+interface Context {
+  readonly queryClient: QueryClient;
+}
+
+/** After each move between pages, focus goes to the new page's title, which screen readers read. */
+function FocusOnNavigate() {
+  const location = useRouterState({ select: (s) => s.location.href });
+  const loading = useRouterState({ select: (s) => s.status === "pending" });
+  useEffect(() => {
+    if (loading) return;
+    const title = document.querySelector<HTMLElement>("[data-page-title]");
+    if (title !== null && !title.contains(document.activeElement)) title.focus({ preventScroll: true });
+  }, [location, loading]);
+  return null;
+}
+
+function Root() {
+  const updated = useSyncExternalStore(onUpdated, isUpdated);
+  if (updated) return <UpdatedScreen />;
+  return (
+    <>
+      <FocusOnNavigate />
+      <Outlet />
+    </>
+  );
+}
+
+const rootRoute = createRootRouteWithContext<Context>()({
+  component: Root,
+  notFoundComponent: NotFoundScreen,
+  errorComponent: RouteErrorScreen,
+  pendingComponent: PendingScreen,
+});
+
+const reasonOf = (v: unknown): Reason | undefined => (v === "reset" || v === "ended" ? v : undefined);
+
+const signInRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/sign-in",
+  validateSearch: (search: Record<string, unknown>): { readonly reason?: Reason; readonly next?: string } => {
+    const reason = reasonOf(search["reason"]);
+    const next = search["next"];
+    return { ...(reason === undefined ? {} : { reason }), ...(typeof next === "string" ? { next } : {}) };
+  },
+  component: function SignIn() {
+    const { reason, next } = signInRoute.useSearch();
+    return <SignInPage reason={reason} next={next} />;
+  },
+});
+
+const joinRoute = createRoute({ getParentRoute: () => rootRoute, path: "/join", component: JoinPage });
+const resetRoute = createRoute({ getParentRoute: () => rootRoute, path: "/reset", component: ResetPage });
+
+/** Every signed-in page: nobody signed in goes to sign in, and comes back after. */
+const appRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: "app",
+  beforeLoad: async ({ context, location }) => {
+    try {
+      await context.queryClient.ensureQueryData(meQuery());
+    } catch (error) {
+      if (isSignedOut(error)) throw redirect({ to: "/sign-in", search: location.href === "/" ? {} : { next: location.href } });
+      throw error;
+    }
+  },
+  component: function App() {
+    const me = useSuspenseQuery(meQuery()).data;
+    return <AppFrame me={me} />;
+  },
+});
+
+const homeRoute = createRoute({ getParentRoute: () => appRoute, path: "/", component: HomePage });
+
+const settingsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/settings",
+  beforeLoad: ({ location }) => {
+    if (location.pathname === "/settings" || location.pathname === "/settings/") throw redirect({ to: "/settings/account" });
+  },
+});
+
+/**
+ * A page loaded only when it is opened. A file that fails to load reaches the route's error screen,
+ * which asks the server which build it serves: another one means Mend was updated
+ * (`RouteErrorScreen`). The router's own lazy loader reloads the page instead, losing what was
+ * typed in it, so it is not used.
+ */
+const lazyPage = (load: () => Promise<ComponentType>) => {
+  const Page = lazy(async () => ({ default: await load() }));
+  return function LazyPage() {
+    return (
+      <Suspense fallback={<PendingScreen />}>
+        <Page />
+      </Suspense>
+    );
+  };
+};
+
+const accountRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/account",
+  component: lazyPage(async () => (await import("#/pages/settings-account.tsx")).AccountSettings),
+});
+
+const routeTree = rootRoute.addChildren([signInRoute, joinRoute, resetRoute, appRoute.addChildren([homeRoute, settingsRoute.addChildren([accountRoute])])]);
+
+export const makeRouter = (queryClient: QueryClient) =>
+  createRouter({
+    routeTree,
+    context: { queryClient },
+    defaultPreload: false,
+    defaultPendingMs: 300,
+    defaultNotFoundComponent: NotFoundScreen,
+  });
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: ReturnType<typeof makeRouter>;
+  }
+}

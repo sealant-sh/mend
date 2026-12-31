@@ -2,11 +2,15 @@ namespace mend.server
 
 priv fn method_of(r: api.Route) -> http.Method { if r.method() == "POST" { .Post } else { .Get } }
 
+/// The header that says which revision of the API answered (`api.API_REVISION`): a page built for
+/// another one says Mend was updated.
+pub const API_HEADER: str = "Mend-Api"
+
 pub fn error_reply(status: u16, code: str, message: str) -> http.Outcome {
-    .Reply(http.Response.json(status, api.ErrorBody { error: code.clone(), message: message.clone() }))
+    .Reply(http.Response.json(status, api.ErrorBody { error: code.clone(), message: message.clone() }).with_header(API_HEADER, api.API_REVISION))
 }
 
-pub fn json_reply<T: std.Json>(status: u16, value: T) -> http.Outcome { .Reply(http.Response.json(status, value)) }
+pub fn json_reply<T: std.Json>(status: u16, value: T) -> http.Outcome { .Reply(http.Response.json(status, value).with_header(API_HEADER, api.API_REVISION)) }
 
 pub fn not_found() -> http.Outcome { error_reply(404, "not_found", "no such resource") }
 
@@ -98,7 +102,7 @@ pub fn store_head_verdict(req: http.Request, secret: [u8]) -> Option<http.Respon
 /// Every other route runs on a worker, so a slow query never holds up the reactor. Event streams
 /// are pulled from `Hub`, which the feeder fills from the session record. `store_secret` signs the
 /// disk store's tokens, empty when the server keeps no saves.
-pub layer mend.server.Front(store_secret: Vec<u8>): http.Exchange needs { Hub, std.sys.Clock, std.sys.Net, ossl.Sys } {
+pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Exchange needs { Hub, std.sys.Clock, std.sys.Net, ossl.Sys } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, nodeproto.PATH, NODE_ROUTE_ID, .Discard)?
         for (method, path, id, max) in capture_routes() {
@@ -107,6 +111,12 @@ pub layer mend.server.Front(store_secret: Vec<u8>): http.Exchange needs { Hub, s
         for (method, path, id, max) in machine_node_routes() {
             b.add_with_plan(method, path, id, .Worker { max_bytes: .Some(max) })?
         }
+        // The console's pages and files, answered here from memory (console.blood).
+        let pages = api.console_pages()
+        for i in 0u64..pages.len() {
+            b.add_with_plan(.Get, pages[i], CONSOLE_PAGE_FIRST + i.to_u32(), .Discard)?
+        }
+        b.add_with_plan(.Get, api.CONSOLE_ASSETS, CONSOLE_ASSETS_ROUTE, .Discard)?
         for r in api.Route.all() {
             let plan: http.BodyPlan = if r == api.Route.Health {
                 .Discard
@@ -129,6 +139,8 @@ pub layer mend.server.Front(store_secret: Vec<u8>): http.Exchange needs { Hub, s
         if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
         if meta.route_id == api.Route.Health.id() { return json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }) }
         if meta.route_id == NODE_ROUTE_ID { return node_upgrade(meta, req) }
+        if is_console_page(meta.route_id) { return .Reply(console_page(console, req)) }
+        if meta.route_id == CONSOLE_ASSETS_ROUTE { return .Reply(console_asset(console, req)) }
         // Worker routes only land here when no worker lane is wired.
         error_reply(503, "unavailable", "the server is starting or stopping")
     }

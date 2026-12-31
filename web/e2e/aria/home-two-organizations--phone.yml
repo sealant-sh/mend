@@ -1,0 +1,9 @@
+- main:
+  - button "Open the sidebar": Toggle Sidebar
+  - text: Mend
+  - heading "No sessions here yet" [level=1]
+  - text: This version of the console signs you in and manages your account. Sessions and projects come in the next one. Until then, start a session with
+  - code: mend codex
+  - text: or
+  - code: mend claude
+  - text: in a terminal.

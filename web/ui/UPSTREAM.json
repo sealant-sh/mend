@@ -1,0 +1,36 @@
+{
+  "source": "sealant-sh/mend packages/ui",
+  "commit": "bb38dddb241c699b206493fb94ca2d33d8f893d8",
+  "files": {
+    "components.json": "5e95d4e80adee5d540fbc0b7574f0aeb9d12b3fd96bd9cde3dcb9615f3884f14",
+    "package.json": "11a8d85f38e3f8ccb6653a38ca8c7865542a1991676ae12a20f3ada1d4f131af",
+    "README.md": "3351133afd0c2eba9a62ded5ac8d888303cb084b9359a802901563922de887ad",
+    "src/components/banner.tsx": "750271b2794f1bfee2a9f6b16be3db7a760b2d3c575145eb534e41b14980760f",
+    "src/components/ui/alert.tsx": "a81cf8e1f32c39233b278d740018a1ce04f3f7bf8389febd618153d7985d1508",
+    "src/components/ui/avatar.tsx": "f0b176e04fa89f740b3a71a4121fc516d2d670e82d78703923aa2308370ddfb9",
+    "src/components/ui/button.tsx": "3c76e891599d59db9b9fb48d3564d01de3272dc833f52a221d18333a60529005",
+    "src/components/ui/dropdown-menu.tsx": "454254a3d76964c37f9a1714f371444dde15d8b34f909d778c2ebd0848d4bd42",
+    "src/components/ui/empty.tsx": "c8beb20c4ac3e638a2b856a23b3d2237e7b2e82293b416bee6ad330d1f190118",
+    "src/components/ui/field.tsx": "5eefa18b0a4563c78ad125e62525f3e859890dda3d11d7da7d78efa323f70a9c",
+    "src/components/ui/input-group.tsx": "024b5512712903a47c53c33d5aa6814bd2172e2a716344740cc9e27521afd1c0",
+    "src/components/ui/input.tsx": "59ed45b8683638e50d0b40f310803772decda22f33db48ddd2d096c305478591",
+    "src/components/ui/label.tsx": "3808459065b7129c67cd6651a1632f2480e489f505ea8ed144b241705c0a0f81",
+    "src/components/ui/separator.tsx": "f630c2bd30791bcfa721fe64e2abf745c611ef3dc81bf995aab44db9151be6fa",
+    "src/components/ui/sheet.tsx": "0a2e1e5fa304e300010c9781780b4adddd3a6274f75c8960f808482d3dcc9c3d",
+    "src/components/ui/sidebar.tsx": "a3f7c1dbf1a072f96ef39c1a987f5db4691e7386159353c149b6649fd03d4d55",
+    "src/components/ui/skeleton.tsx": "0fa77c7cd48e56c76c4584080308fee2c5cf0887dc55dde07d85de6017b7255b",
+    "src/components/ui/textarea.tsx": "1528d73860d760b836ca1bb6081760ace2025eca4879c1090c4c6e9b1adc3872",
+    "src/components/ui/tooltip.tsx": "e034990b391bf9b39a67986b0b29ded0f572beffb584ec16f7b580674c72708d",
+    "src/hooks/use-mobile.ts": "21eff740f9e5c965c7f0782925a7e8f67ddfcdf0f58b6613550f99c3e1c454e9",
+    "src/lib/utils.ts": "9e065c83ff037ff5c039dfb1545af80ad3838baa9f5660a52cbd20539c1b6b8f",
+    "src/styles/fonts.css": "b87535c2ac6de6aebb7fe82f81775be573f0bf78b747bbf699859d65b98afead",
+    "src/styles/globals.css": "4cd5171108987ae14334ece13a0777bf602803d5692874f6fa9bf5ca9993d10e",
+    "src/styles/shadcn.css": "e74d1f0efe110fbee87ff88f45a3af03c89348981460f6e9e6cbf831d9e9c685",
+    "tsconfig.json": "c229e6246feebb27316042c515dc85a7cf125c02770372ee3fb4da6a90986e25"
+  },
+  "changed": {
+    "README.md": "a first paragraph says where the copy comes from and how it is checked",
+    "package.json": "exact versions in place of main's catalog:, main's resolved ones; no gallery, lint or test scripts, and only the dependencies the copied files import",
+    "tsconfig.json": "extends web/tsconfig.base.json in place of main's @mend/typescript package; only src is included"
+  }
+}

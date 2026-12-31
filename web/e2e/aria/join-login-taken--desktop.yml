@@ -1,0 +1,29 @@
+- paragraph: Mend
+- paragraph: HOST
+- main:
+  - heading "Join Ada Lovelace" [level=1]
+  - paragraph: You're invited to join Ada Lovelace as a member. Make your account to accept.
+  - form "Join Ada Lovelace":
+    - group:
+      - text: Your name
+      - textbox "Your name": Bea Example
+    - group:
+      - text: Login
+      - textbox "Login" [invalid]: ada
+      - alert: That login is taken. Choose another, or give that account's own password to join with it.
+    - group:
+      - text: Password
+      - group:
+        - textbox "Password": PASSWORD
+        - group:
+          - button "Show password"
+      - paragraph: Use at least 10 characters.
+    - group:
+      - text: Confirm password
+      - group:
+        - textbox "Confirm password": PASSWORD
+        - group:
+          - button "Show password"
+    - paragraph: Have an account on this server already? Give its login and password, and you join Ada Lovelace with it.
+    - status: Fix the field above to go on.
+    - button "Join Ada Lovelace"

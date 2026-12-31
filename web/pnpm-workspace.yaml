@@ -1,0 +1,9 @@
+packages:
+  - ui
+
+# No package runs a script as it installs, except esbuild, which Vite needs for its binary.
+onlyBuiltDependencies:
+  - esbuild
+
+# A version published less than a week ago is not taken: time for a bad release to be found.
+minimumReleaseAge: 10080

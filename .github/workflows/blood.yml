@@ -702,6 +702,85 @@ jobs:
           MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
         run: python3 -I tooling/gates/gates.py run access
 
+  # The web console (web/): its types, lint, the kit's copy checked against main, the API revision
+  # it is built for, its unit tests, and a build within the first load's budget.
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: web/.node-version
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm -C web install --frozen-lockfile
+      - name: Types, lint, the kit, the API revision and the unit tests
+        run: pnpm -C web check
+      - name: Build within the first load's budget
+        run: pnpm -C web build
+
+  # The console in a real Chromium against a real mend-server, on a Postgres container of the
+  # suite's own: sign-in, joining, a reset link, an upgrade under an open page, a console the
+  # server cannot serve, and every state photographed in both themes at 1280 and 390 px, with axe
+  # on each. A test fails on any error the console writes or request the content policy blocks.
+  # The pictures and their contact sheet are the `console-states` artifact.
+  web-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Blood and OpenSSL 3 headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libssl-dev
+          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - name: Build the server
+        run: |
+          mkdir -p out
+          blood --frozen build mend.server.main -o out/mend-server
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: web/.node-version
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm -C web install --frozen-lockfile
+      - name: Chromium
+        run: pnpm -C web exec playwright install --with-deps chromium
+      - name: The browser suite
+        env:
+          MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
+          CI: "1"
+        run: pnpm -C web e2e
+      - name: Keep every state's picture and the contact sheet
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: console-states
+          path: web/e2e/.out/states
+          retention-days: 90
+          if-no-files-found: warn
+      - name: Keep the report and the failures' traces
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: web-e2e-results
+          path: |
+            web/e2e/.out/report.json
+            web/e2e/.out/results
+          retention-days: 14
+
   # What leaves a program: telemetry.export against a collector and a Sentry of its own over TLS
   # (testdata/standin.py), each dead, refusing, slow, silent and frozen while turns run; the
   # OpenTelemetry Collector itself (contrib, file exporter) taking every signal; promtool reading
@@ -1195,7 +1274,7 @@ jobs:
   check:
     name: Check
     if: always()
-    needs: [gates, checks, docker-net, shipping, resume, agents, removal, machines, retention, recover, landing, access, telemetry, egress, capture, saves, vm, resume-vm, removal-vm]
+    needs: [gates, checks, docker-net, shipping, resume, agents, removal, machines, retention, recover, landing, access, web, web-e2e, telemetry, egress, capture, saves, vm, resume-vm, removal-vm]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

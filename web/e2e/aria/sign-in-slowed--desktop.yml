@@ -1,0 +1,18 @@
+- paragraph: Mend
+- paragraph: HOST
+- main:
+  - heading "Sign in" [level=1]
+  - form "Sign in":
+    - group:
+      - text: Login
+      - textbox "Login": ada
+    - group:
+      - text: Password
+      - group:
+        - textbox "Password": anything at all
+        - group:
+          - button "Show password"
+      - paragraph: Forgot your password? Ask an owner of your organization for a reset link.
+    - alert: Too many failed sign-ins. After five wrong passwords, Mend makes each try for this login wait longer. Try again in 4 minutes. A browser you signed in with before isn't slowed.
+    - paragraph: No account? Ask an owner of your organization for an invitation.
+    - button "Sign in"

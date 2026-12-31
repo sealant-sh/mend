@@ -1,0 +1,31 @@
+- paragraph: Mend
+- paragraph: HOST
+- main:
+  - heading "Join Ada Lovelace" [level=1]
+  - paragraph: You're invited to join Ada Lovelace as a member. Make your account to accept.
+  - form "Join Ada Lovelace":
+    - group:
+      - text: Your name
+      - textbox "Your name" [invalid]
+      - alert: Give your name, as others in the organization will see it.
+    - group:
+      - text: Login
+      - textbox "Login" [invalid]: "-bad"
+      - alert: Use 1 to 64 lowercase letters, digits, dots, underscores or dashes, starting with a letter or a digit.
+    - group:
+      - text: Password
+      - group:
+        - textbox "Password" [invalid]: short
+        - group:
+          - button "Show password"
+      - alert: Use at least 10 characters.
+    - group:
+      - text: Confirm password
+      - group:
+        - textbox "Confirm password" [invalid]
+        - group:
+          - button "Show password"
+      - alert: The two passwords are not the same.
+    - paragraph: Have an account on this server already? Give its login and password, and you join Ada Lovelace with it.
+    - status: Fix the 4 fields above to go on.
+    - button "Join Ada Lovelace"

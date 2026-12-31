@@ -8,7 +8,7 @@ pub const DATABASE_ENV: str = "MEND_DATABASE_URL"
 pub const USAGE: str = """
     usage:
       mend-server [--listen ADDR:PORT] [--database-url URL | --database-url-file FILE]
-                  [--store DIR|s3 --store-key-file FILE] [--repos DIR] [--origin URL]
+                  [--store DIR|s3 --store-key-file FILE] [--repos DIR] [--origin URL] [--web DIR]
       mend-server create-person --name NAME [--key-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server create-node --name NAME [--token-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server forget-node --node ID [--yes] [--database-url URL | --database-url-file FILE]
@@ -36,6 +36,10 @@ pub const USAGE: str = """
     --origin is where browsers reach the server (https://mend.example.com behind a proxy that
     ends TLS): sign-in cookies are Secure and __Host- for https, and a request that carries one
     must come from there. Without it, MEND_ORIGIN, else the address the server listens on.
+    --web names the web console's build (web/dist, or the mend-web archive unpacked): without
+    it, MEND_WEB_DIR. The server reads it whole as it starts, and serves it at /. A console it
+    cannot serve (missing, half copied, or built for another API) stops nothing: the server says
+    why in its log, and the console's pages say how to fix it.
     set-password sets a person's password, and with --login what they sign in as, from the
     first line of standard input, and ends their browser sign-ins. Whoever can reach the
     server's database can do this, so it asks for no other proof. api-doc writes the API's
@@ -90,6 +94,8 @@ pub struct Options {
     /// it, and a cookie-bearing request must come from it. This, else MEND_ORIGIN, else the
     /// address it listens on.
     pub origin: str = ""
+    /// The web console's build (`web/dist`): this, else MEND_WEB_DIR. Empty: no console.
+    pub web: str = ""
 }
 
 /// `a.b.c.d:port` as an IPv4 address in host byte order and a port. Only an IPv4 literal is
@@ -188,6 +194,8 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             o.store = value.to_owned()
         } else if flag == "--store-key-file" && o.command is .Serve {
             o.store_key_file = value.to_owned()
+        } else if flag == "--web" && o.command is .Serve {
+            o.web = value.to_owned()
         } else if flag == "--repos" && o.command is .Serve {
             o.repos = value.to_owned()
         } else if flag == "--origin" && o.command is .Serve {

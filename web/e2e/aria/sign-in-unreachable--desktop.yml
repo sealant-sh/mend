@@ -1,0 +1,18 @@
+- paragraph: Mend
+- paragraph: HOST
+- main:
+  - heading "Sign in" [level=1]
+  - form "Sign in":
+    - group:
+      - text: Login
+      - textbox "Login": ada
+    - group:
+      - text: Password
+      - group:
+        - textbox "Password": anything at all
+        - group:
+          - button "Show password"
+      - paragraph: Forgot your password? Ask an owner of your organization for a reset link.
+    - alert: Mend's server didn't answer. Check your connection, or wait a minute and try again. Signing in may not have happened.
+    - paragraph: No account? Ask an owner of your organization for an invitation.
+    - button "Try again"

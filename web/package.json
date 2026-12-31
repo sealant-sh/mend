@@ -1,0 +1,48 @@
+{
+  "name": "mend-console",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Mend's web console: a static app mend-server serves (docs/blood-architecture.md)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "packageManager": "pnpm@10.32.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node scripts/manifest.mjs dist && node scripts/budget.mjs dist",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "oxlint --deny-warnings src e2e scripts && node scripts/sinks.mjs",
+    "test": "vitest run",
+    "kit": "node scripts/kit.mjs check",
+    "revision": "node scripts/revision.mjs",
+    "client": "node scripts/client.mjs",
+    "check": "node scripts/client.mjs --check && pnpm typecheck && pnpm lint && pnpm kit && pnpm revision && pnpm test",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.7.0",
+    "@mend/ui": "workspace:*",
+    "@tanstack/react-query": "5.108.4",
+    "@tanstack/react-router": "1.170.45",
+    "lucide-react": "0.545.0",
+    "react": "19.2.3",
+    "react-dom": "19.2.3"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.64.0",
+    "@tailwindcss/vite": "4.3.2",
+    "@types/node": "22.20.0",
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "5.2.0",
+    "jsdom": "28.1.0",
+    "oxlint": "1.76.0",
+    "tailwindcss": "4.3.2",
+    "typescript": "7.0.2",
+    "vite": "7.3.6",
+    "vitest": "5.0.1"
+  }
+}

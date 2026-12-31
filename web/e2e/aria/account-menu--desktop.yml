@@ -1,0 +1,22 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings/account
+- button "Ada Lovelace ada , account menu" [expanded]
+- menu "Ada Lovelace ada , account menu":
+  - group "HOST"
+  - separator
+  - menuitem "Sign out"
+- main:
+  - heading "No sessions here yet" [level=1]
+  - text: This version of the console signs you in and manages your account. Sessions and projects come in the next one. Until then, start a session with
+  - code: mend codex
+  - text: or
+  - code: mend claude
+  - text: in a terminal.

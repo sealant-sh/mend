@@ -186,8 +186,8 @@ pub fn create_node_command(url: str, name: str, token_file: str) -> u8 needs { s
 
 /// Serves HTTP on the calling thread until SIGINT or SIGTERM, or until the engine stops it.
 /// Returns whether it stopped cleanly.
-priv fn run_front(move srv: http.BoundServer, lane: http.WorkerPool, signals: std.sys.SignalWatcher, store_secret: Vec<u8>) -> bool needs { std.Log, Hub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, ossl.Sys } {
-    let served = provide { http.WorkerLane.FromPool(lane), Front(store_secret.clone()), http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
+priv fn run_front(move srv: http.BoundServer, lane: http.WorkerPool, signals: std.sys.SignalWatcher, store_secret: Vec<u8>, console: Console) -> bool needs { std.Log, Hub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, ossl.Sys } {
+    let served = provide { http.WorkerLane.FromPool(lane), Front(store_secret.clone(), console), http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
         try {
             srv.run_on_signals(signals)?
             true
@@ -366,6 +366,11 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
     if !no_refresh.is_empty() && logins.is_some() { std.Log.log(.Warn, "server", no_refresh) }
     if logins is .Some(lk) { logins = .Some(LoginKey { key: lk.key.clone(), no_refresh: no_refresh.clone() }) }
     let wait_s: i64 = std.num.parse_i64(std.sys.Env.var("MEND_SERVER_REQUEST_WAIT_S") ?? "") ?? store.REQUEST_WAIT_S
+    // The web console, read whole now. One that cannot be served stops nothing: it is said at
+    // Error, and its pages say why.
+    let web_dir = if o.web.is_empty() { std.sys.Env.var(WEB_ENV) ?? "" } else { o.web.clone() }
+    let console = load_console(web_dir)
+    log_console(console, web_dir)
     if keep is .Some(k) {
         if k.objects.backend is .S3 { s3 } {
             // A store that cannot be used as configured stops the start; one that is away now
@@ -559,7 +564,7 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
             let t_checkpointer3 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_checkpointer(pool, handle, k, r, 0) } }
             let t_lander = fork { if keep is .Some(k) && k.repos is .Some(r) { run_lander(pool, handle, k, r, cfg) } }
             let store_secret: Vec<u8> = match keep.clone() { .Some(k) => k.objects.token_secret.clone(), .None => [] }
-            let served = run_front(move srv, wpool, signals, store_secret)
+            let served = run_front(move srv, wpool, signals, store_secret, console)
             handle.shutdown()
             let engine_code = std.tasks.Task.join_ok(move t_engine)
             std.tasks.Task.join_ok(move t_feeder)

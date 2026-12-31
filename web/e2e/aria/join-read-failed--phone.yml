@@ -1,0 +1,5 @@
+- main:
+  - heading "Invitation" [level=1]
+  - paragraph: HOST
+  - alert: Mend's server failed to answer. The server could not answer. Try again. If it happens again, the server's log says why.
+  - button "Try again"

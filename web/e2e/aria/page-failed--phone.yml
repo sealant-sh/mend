@@ -1,0 +1,8 @@
+- text: Mend
+- main:
+  - heading "This page didn't load" [level=1]
+  - alert: Something in the console went wrong. Try again, or reload the page. If it happens again, the browser's console says more, and the server's log may say why.
+  - separator
+  - link "Go home":
+    - /url: /
+  - button "Try again"

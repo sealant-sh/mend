@@ -1,0 +1,20 @@
+- main:
+  - heading "Set a new password" [level=1]
+  - paragraph: HOST
+  - paragraph: Choose a new password for your account. This reset link works once.
+  - form "Set a new password":
+    - group:
+      - text: New password
+      - group:
+        - textbox "New password"
+        - group:
+          - button "Show password"
+      - paragraph: Use at least 10 characters.
+    - group:
+      - text: Confirm new password
+      - group:
+        - textbox "Confirm new password"
+        - group:
+          - button "Show password"
+    - paragraph: Setting a password signs you out of Mend in every browser. Access keys, the mend command among them, keep working.
+    - button "Set password"

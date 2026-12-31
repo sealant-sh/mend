@@ -1,0 +1,12 @@
+- main:
+  - heading "Join Ada Lovelace" [level=1]
+  - paragraph: HOST
+  - alert: This invitation can't be used. An owner revoked it. An invitation link works once, and lasts up to 30 days.
+  - term: Organization
+  - definition: Ada Lovelace
+  - term: Role
+  - definition: member
+  - paragraph: Ask an owner of Ada Lovelace for a new link. Mend doesn't send email, so they copy the link and send it to you.
+  - paragraph: If you already used this link to join Ada Lovelace, sign in instead.
+  - link "Sign in":
+    - /url: /sign-in

@@ -1,0 +1,10 @@
+- main:
+  - heading "Reset your password" [level=1]
+  - paragraph: HOST
+  - paragraph: To set a new password, you need a reset link. Mend doesn't send email, so ask an owner of your organization to make one and send it to you. The operator of this server can make one too.
+  - paragraph:
+    - text: If you opened a link, check that it was copied whole. It ends with a long code after
+    - code: /reset#
+    - text: .
+  - link "Sign in":
+    - /url: /sign-in

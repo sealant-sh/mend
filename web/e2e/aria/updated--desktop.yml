@@ -1,0 +1,7 @@
+- text: Mend
+- main:
+  - heading "Mend was updated" [level=1]
+  - paragraph: This page is from the version of the console before the update, and the part you opened is not in the new one. Reload to open the new version.
+  - paragraph: Sessions go on as before. Text you typed on this page and did not send is lost on reload.
+  - separator
+  - button "Reload"

@@ -1,0 +1,15 @@
+- main:
+  - button "Open the sidebar": Toggle Sidebar
+  - text: Mend
+  - navigation "Breadcrumb": Settings Account
+  - heading "Account" [level=1]
+  - paragraph: Only you
+  - paragraph: Who you are on this server, and what you sign in with.
+  - term: Name
+  - definition: Ada Lovelace
+  - term: Login
+  - definition: ada
+  - term: Role
+  - definition: Owner
+  - term: Server
+  - definition: You are this server's operator.
