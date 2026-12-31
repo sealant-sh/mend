@@ -187,9 +187,20 @@ priv fn victim_name(v: u64) -> str {
 /// keeper is gone belongs to init or a subreaper, such as the user's own `systemd --user`, whose
 /// death ends their whole session. Each is killed only once `testkill` has read that it is this
 /// rig's node program, or a proxy, run in this rig.
-priv fn kill_proxy(r: Rig, proxy: bool, keeper: bool) -> bool needs { linux.Sys, std.sys.Process, std.sys.Fs } {
+priv fn kill_proxy(r: Rig, proxy: bool, keeper: bool) -> bool needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let proxy_it = testkill.Its { programs: ["mend-egress"], dir: rig_path(r, "state") }
-    let .Some(p) = testkill.pids_of(proxy_it).get_cloned(0) else { return false }
+    // A proxy may be between two: one whose keeper was killed lives until its next log write
+    // fails, and the node starts the next. It is waited for a while, never taken as absent at once.
+    let deadline = now_ns() + 15_000_000_000
+    let found = testkill.pids_of(proxy_it)
+    while found.is_empty() && now_ns() < deadline {
+        sleep_ms(100)
+        found = testkill.pids_of(proxy_it)
+    }
+    let .Some(p) = found.get_cloned(0) else {
+        let _ = dbg("kill_proxy found no proxy in 15 s: ${proxies_seen(proxy_it)}")
+        return false
+    }
     // Its keeper wrote its own pid beside the proxy's config: never its parent, which for an
     // orphan is init or `systemd --user`. It must be this rig's node program, run in this rig.
     let args = testkill.args_of(p)
@@ -201,6 +212,21 @@ priv fn kill_proxy(r: Rig, proxy: bool, keeper: bool) -> bool needs { linux.Sys,
     if proxy { for w in testkill.kill_each([p], proxy_it, 9) { refused.push(w.clone()) } }
     if !refused.is_empty() { let _ = dbg("kill_proxy refused: ${std.text.join(refused, "; ")}") }
     true
+}
+
+/// Every process that runs `mend-egress` now, each with why `testkill` would not take it for
+/// `it`: so a proxy that is there and refused is told apart from none at all.
+priv fn proxies_seen(it: testkill.Its) -> str needs { std.sys.Fs, std.sys.Process } {
+    let seen: Vec<str> = []
+    for e in std.sys.Fs.list("/proc") ?? [] {
+        let got: Option<u64> = try std.num.parse_u64(e.name)
+        let .Some(pid) = got else { continue }
+        let args = testkill.args_of(pid)
+        if !(args.any { a => a.ends_with("mend-egress") }) { continue }
+        let why = testkill.refusal(pid, it)
+        seen.push("pid $pid (${std.text.join(args, " ")}): ${if why.is_empty() { "taken" } else { why }}")
+    }
+    if seen.is_empty() { "no mend-egress runs at all" } else { std.text.join(seen, "; ") }
 }
 
 /// A small generator for the crash rounds, seeded so a failure can be run again.
