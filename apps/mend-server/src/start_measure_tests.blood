@@ -1,0 +1,111 @@
+namespace mend.server
+
+// Measured: what a new session's start costs, step by step (4.3a, standbys). For each case, ten
+// new sessions on one node, one after another: each a new workspace, its first prompt, and the
+// time from the prompt sent to its first word as the client reads it. The node's and the server's
+// logs, with each start's spans and records (`docs/blood-telemetry.md`), are kept in
+// MEND_MEASURE_OUT for `tooling/measure-starts.py` to put in a table.
+//
+// MEND_MEASURE_CASES, comma-separated:
+//   small  a repository of one file, the image already on the machine
+//   large  MEND_MEASURE_LARGE_MIB (300) MiB of history made here, in 30 commits of random bytes
+//   cold   the small repository, with the image not on the machine: MEND_MEASURE_PULL_IMAGE, a
+//          reference in a registry of the job's own, removed (and a microVM's root disk built
+//          from it) before each start, so each pulls and builds it again
+// MEND_MEASURE_N starts of each (10). The agent is the replay agent: a real agent's own start and
+// the model's answer are not in the first word.
+
+/// Milliseconds from `from_ns` until the first word of turn `turn`, then until it settles.
+priv fn sm_times(port: u16, key: str, sid: str, turn: str, from_ns: u64) -> (u64, u64, str) needs { std.sys.Net, std.sys.Clock } {
+    let first: u64 = 0
+    let deadline = now_ns() + 600_000_000_000
+    loop {
+        let seen: Vec<Seen> = []
+        let _ = try read_stream(port, key, sid, .None, mut seen, 1_000, { s => s.any({ e => e.kind == "turn.text" && e.data.contains(turn) }) })
+        if first == 0 && seen.any({ e => e.kind == "turn.text" && e.data.contains(turn) }) { first = (now_ns() - from_ns) / 1_000_000 }
+        let outcome = turn_text(seen.view_of(), turn).1
+        if outcome != "" { return (first, (now_ns() - from_ns) / 1_000_000, outcome) }
+        if now_ns() > deadline { return (first, 0, "") }
+    }
+}
+
+/// Removes what a cold start must make again: the image's tag, and a microVM's root disks built
+/// from it, which this rig's node keeps under its own directory.
+priv fn sm_forget_image(r: Rig, image: str) needs { std.sys.Process } {
+    let _ = sh_out("docker rmi -f '$image' >/dev/null 2>&1; find '${r.dir}' -path '*/images/*.ext4' -delete 2>/dev/null; true")
+}
+
+/// One case: `n` new sessions on a node of a rig of its own. Each start's line goes in `lines`.
+priv fn sm_case(kit: Kit, case: str, n: u64, out: str, mut lines: Vec<str>, mut failures: Vec<str>) needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } fails { store.ControlError, std.sys.IoError, std.sys.Nonzero } {
+    let k = kit.clone()
+    let pull = std.sys.Env.var("MEND_MEASURE_PULL_IMAGE") ?? ""
+    if case == "cold" {
+        if pull.is_empty() {
+            failures.push("cold: MEND_MEASURE_PULL_IMAGE names no image in a registry")
+            return
+        }
+        k.image = pull.clone()
+    }
+    let r = new_rig(k)?
+    let repo = rig_path(r, "repo")
+    std.sys.Fs.make_dir_all(repo)?
+    make_repo(repo, "normal", 4)?
+    if case == "large" {
+        let mib = std.num.parse_u64(std.sys.Env.var("MEND_MEASURE_LARGE_MIB") ?? "") ?? 300
+        let each = std.num.max(mib / 30, 1)
+        let made = sh_out("set -e; cd '$repo'; for i in $$(seq 1 30); do head -c ${each}M /dev/urandom > blob-$$i.bin; git add -A; git commit -qm \"blob $$i\"; done; du -sm .git | cut -f1")
+        lines.push("large: the repository's history is $made MiB")
+    }
+    let port = free_port(r)?
+    let label = "${r.kit.runtime}-$case"
+    let server_log = rig_path(r, "server.log")
+    let node_log = rig_path(r, "node.log")
+    let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], ["MEND_LOG_FORMAT=json"], server_log)?
+    check(mut failures, wait_said(server_log, "listening on http://127.0.0.1:$port", 1, 60_000), "$label: the server listens")
+    let node = try bg_node_with(r, port, node_log, [], ["MEND_LOG_FORMAT=json", "MEND_NODE_VM_MEMORY_MIB=1024"])
+    let ran = try {
+        for i in 0..n {
+            if case == "cold" { sm_forget_image(r, pull) }
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let t0 = now_ns()
+            let turn = prompt(port, r.key, sid, "start", mut failures)?
+            let (first, settled, outcome) = sm_times(port, r.key, sid, turn, t0)
+            check(mut failures, outcome == "completed", "$label start $i: the turn completed: $outcome")
+            lines.push("$label start $i: session $sid, prompt to first word $first ms, to settled $settled ms")
+        }
+    }
+    check(mut failures, ran.is_ok() && node.is_ok(), "$label: ran without I/O errors: ${std.text.show(ran)}")
+    if node is .Ok(b) { kill_bg(b) }
+    kill_bg(srv)
+    if !out.is_empty() {
+        let _ = sh_out("mkdir -p '$out' && cp '$node_log' '$out/$label-node.log' && cp '$server_log' '$out/$label-server.log'")
+    }
+    end_rig(r)
+}
+
+@tag("measure")
+@tag("startmeasure")
+@timeout(ms: 5_400_000)
+test "measured: a new session's start, step by step, ten times for each case" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "measured: a new session's start, step by step, ten times for each case"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let n = std.num.parse_u64(std.sys.Env.var("MEND_MEASURE_N") ?? "") ?? 10
+        let out = std.sys.Env.var("MEND_MEASURE_OUT") ?? ""
+        let cases = std.sys.Env.var("MEND_MEASURE_CASES") ?? "small,large"
+        let failures: Vec<str> = []
+        let lines: Vec<str> = []
+        for c in cases.split(",") {
+            let case = c.trim()
+            if case.is_empty() { continue }
+            let done: Option<()> = try sm_case(kit, case, n, out, mut lines, mut failures)
+            if done is .None { failures.push("$case: the case broke before its starts were done") }
+        }
+        for l in lines { std.sys.Stdio.eprintln("measured: $l") }
+        if !out.is_empty() { let _ = try std.sys.Fs.write(std.path.join(out, "${kit.runtime}-client.txt"), std.bytes.of_str(std.text.join(lines, "\n"))) }
+        assert report(failures)
+    }
+}
