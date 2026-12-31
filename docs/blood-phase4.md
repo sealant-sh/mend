@@ -95,7 +95,9 @@ second, once a, b and c are merged, takes each fault below and shows it failing 
   refused. The CLI makes one for each command and keeps it for its own retries. With a model.
 - A stop is one transaction: `ask_save` and `request_stop` are two today, and a prompt fits between
   them.
-- `GetSession` reads the session, its turns and the cursor to follow from in one snapshot.
+- `GetSession` reads the session, its turns and the cursor to follow from in one snapshot. Done
+  (`store.session_snapshot`): read apart, a turn queued between the reads was shown with events
+  after the cursor.
 - Events have types: each kind its own shape in `pkg/api`. A client that meets a kind it does not
   know goes on; one it knows and cannot read stops, without moving its cursor first. Saves,
   checkpoints, landings and workspaces changing are events, written in the transaction that changed

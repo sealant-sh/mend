@@ -1,0 +1,51 @@
+namespace store
+
+// GetSession's one snapshot on Postgres. Tagged `db`: they need MEND_TEST_DATABASE_URL.
+
+/// The session, its turns and its live requests as `GetSession` reads them.
+priv fn read_session(person: str, sid: str) -> Option<SessionSnapshot> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .ReadSession, sid)? else { return .None }
+    session_snapshot(g, sid)?
+}
+
+/// Reads `sid` 300 times while prompts are queued: how many reads showed a turn with events
+/// after the cursor they gave.
+priv fn torn_reads(person: str, sid: str) -> u64 needs { sql.Db } fails { sql.Error } {
+    let torn: u64 = 0
+    for _ in 0u64..300 {
+        let .Some(s) = read_session(person, sid)? else { fail sql.Error.NotFound }
+        for t in s.turns { if t.first_seq > s.session.last_seq { torn += 1 } }
+    }
+    torn
+}
+
+@tag("db")
+test "GetSession reads the session, its turns and its requests in one snapshot: no turn shown is newer than the cursor" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("snapshot") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            let (ada, sid) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                (ada, sid)
+            }
+            let (torn, queued) = scope {
+                let reader = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try torn_reads(ada, sid)).unwrap_or(1_000_000) } }
+                let writer = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                    let n: u64 = 0
+                    for i in 0u64..300 { if (try p_queue_prompt(ada, sid, "prompt $i")).unwrap_or(.None) is .Some(_) { n += 1 } }
+                    n
+                } }
+                (std.tasks.Task.join_ok(move reader), std.tasks.Task.join_ok(move writer))
+            }
+            assert queued == 300
+            assert torn == 0
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
