@@ -147,3 +147,14 @@ test "a pull request is asked with mend pr, or with mend land --pr, and its flag
     assert refused(["land", "abc", "--title", "Fix"]).contains("go with --pr")
     assert parsed(["land", "abc"])? == Cmd.Land { session: "abc", name: "", json: false }
 }
+
+test "a pull request is shown before it is asked, and merged by --merge with its own flags only" {
+    assert parsed(["pr", "abc", "--show"])? == Cmd.Pr { session: "abc", json: false, show: true }
+    assert parsed(["pr", "abc", "--show", "--base", "release"])? == Cmd.Pr { session: "abc", base: "release", json: false, show: true }
+    assert parsed(["pr", "abc", "--merge", "--method", "squash", "--pull", "12"])? == Cmd.Pr { session: "abc", json: false, merge: true, method: "squash", pull: "12" }
+    assert refused(["pr", "abc", "--merge", "--show"]).contains("each a command of their own")
+    assert refused(["pr", "abc", "--show", "--title", "x"]).contains("takes --base only")
+    assert refused(["pr", "abc", "--merge", "--base", "main"]).contains("takes --method and --pull only")
+    assert refused(["pr", "abc", "--method", "squash"]).contains("go with --merge")
+    assert refused(["pr", "abc", "--merge", "--method", "fast"]).contains("merge, squash or rebase")
+}

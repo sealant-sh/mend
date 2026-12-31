@@ -3,7 +3,9 @@
 forge.GitHub's expiry in each form it may come in, and nothing for another
 forge.a forge's place: its host and its API, and never an address
 forge.a login is lent only where its person agreed, and a repository anyone can read asks nothing
+forge.a merge is asked only while the head is the one seen, and each of GitHub's answers has words of its own
 forge.a pull request's title and body come from the landing commit's message alone
+forge.a pull request's words come from the agent's own commits, Mend's only when there are none, and never its trailer
 forge.a push goes with the person's login only for a repository they named in their own project, or one they allowed
 forge.a push to a URL needs git 2.37 or newer, which pins the address
 forge.a push's config carries the header for its host alone, pins the address and follows no redirect, all through the environment
@@ -19,6 +21,7 @@ forge.making one: made, one open already, nothing to pull, no such base, and the
 forge.only open pull requests are found: a closed or merged one is never the one there
 forge.the check sends the token in the forge's own header, and nowhere else
 forge.the forge's reason on its remote: lines is read, as a failed push keeps them
+forge.the merge method is the one named when the repository allows it, or its only one, and never a guess
 forge.the proxy's header is Basic with the user each forge takes for a token
 forge.the repository's answer gives its default branch and the ways it may be merged
 forge.the requests name the repository, the branch and the base, encoded, and carry the login in its header alone

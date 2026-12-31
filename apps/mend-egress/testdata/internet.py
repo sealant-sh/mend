@@ -27,7 +27,9 @@ A UDP echo listens too, on the port ports.json calls "udp".
                     requests from `head` into `base`, one made (422 when one is open already, or
                     the branch has no commits the base lacks), and one by its number. They are
                     kept in DIR/pulls.json, which a test edits to merge or close one as GitHub
-                    would.
+                    would. PUT .../pulls/N/merge merges one, refusing as GitHub does: 405 while
+                    DIR/merge-blocked holds why, 409 for a head that moved, 422 for a method not
+                    in DIR/repo-methods (which also says what the repository allows).
   /private/R.git/... and /open/R.git/...: the same as /smart/private/... and /smart/open/...,
                     where GitHub keeps a repository (`/<owner>/<name>.git`)
   /smart/...        smart HTTP by `git http-backend` over DIR/smart, as a forge serves it:
@@ -227,13 +229,34 @@ def gh_reply(writer, status, doc):
     writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nX-GitHub-Api-Version-Selected: 2022-11-28\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
 
 
+def gh_methods():
+    """The merge methods the repository allows: DIR/repo-methods names them, comma separated,
+    else merge and squash, as a repository's settings would."""
+    try:
+        with open(os.path.join(DIR, "repo-methods")) as f:
+            return [m.strip() for m in f.read().split(",") if m.strip()]
+    except OSError:
+        return ["merge", "squash"]
+
+
+def gh_head(owner, repo, branch):
+    import subprocess
+    git = os.path.join(DIR, "smart", owner, repo + ".git")
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "HOME": DIR}
+    got = subprocess.run(["git", "-C", git, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], env=env, capture_output=True)
+    return got.stdout.decode().strip()
+
+
 def gh_pull_doc(owner, repo, p, host):
+    if p["state"] == "open":
+        p["sha"] = gh_head(owner, repo, p["head"]) or p.get("sha", "")
     return {
         "url": f"https://{host}/api/v3/repos/{owner}/{repo}/pulls/{p['number']}", "id": p["number"] + 1000,
         "html_url": f"https://{host}/{owner}/{repo}/pull/{p['number']}", "number": p["number"],
         "state": p["state"], "locked": False, "title": p["title"], "body": p["body"],
         "merged_at": p.get("merged_at"), "merged": p.get("merged_at") is not None,
         "head": {"label": f"{owner}:{p['head']}", "ref": p["head"], "sha": p.get("sha", "")},
+        "merge_commit_sha": p.get("merge_commit_sha"),
         "base": {"label": f"{owner}:{p['base']}", "ref": p["base"]}, "draft": False,
     }
 
@@ -266,7 +289,7 @@ async def gh_pulls(writer, method, target, auth, body_in):
         pulls = []
     mine = [p for p in pulls if p["owner"] == owner and p["repo"] == repo]
     if len(parts) == 2 and method == "GET":
-        gh_reply(writer, 200, {"id": 1, "name": repo, "full_name": f"{owner}/{repo}", "private": owner == "private", "default_branch": "main", "allow_merge_commit": True, "allow_squash_merge": True, "allow_rebase_merge": False})
+        gh_reply(writer, 200, {"id": 1, "name": repo, "full_name": f"{owner}/{repo}", "private": owner == "private", "default_branch": "main", "allow_merge_commit": "merge" in gh_methods(), "allow_squash_merge": "squash" in gh_methods(), "allow_rebase_merge": "rebase" in gh_methods()})
     elif len(parts) == 3 and parts[2] == "pulls" and method == "GET":
         head = query.get("head", [""])[0]
         base = query.get("base", [""])[0]
@@ -297,6 +320,31 @@ async def gh_pulls(writer, method, target, auth, body_in):
                     json.dump(pulls, f)
                 os.replace(store + ".tmp", store)
                 gh_reply(writer, 201, gh_pull_doc(owner, repo, p, host))
+    elif len(parts) == 5 and parts[2] == "pulls" and parts[3].isdigit() and parts[4] == "merge" and method == "PUT":
+        # GitHub's "Merge a pull request": 405 while it may not be merged (DIR/merge-blocked holds
+        # why), 409 when `sha` is not its head, 422 for a method the repository does not allow.
+        ask = json.loads(body_in or b"{}")
+        found = [p for p in mine if p["number"] == int(parts[3])]
+        blocked = os.path.join(DIR, "merge-blocked")
+        if not found:
+            gh_reply(writer, 404, {"message": "Not Found"})
+        elif found[0]["state"] != "open":
+            gh_reply(writer, 405, {"message": "Pull Request is not mergeable"})
+        elif os.path.exists(blocked):
+            with open(blocked) as f:
+                gh_reply(writer, 405, {"message": f.read().strip()})
+        elif ask.get("sha") and ask["sha"] != gh_head(owner, repo, found[0]["head"]):
+            gh_reply(writer, 409, {"message": "Head branch was modified. Review and try the merge again."})
+        elif ask.get("merge_method", "merge") not in gh_methods():
+            gh_reply(writer, 422, {"message": f"{ask.get('merge_method', 'merge').capitalize()} merges are not allowed on this repository."})
+        else:
+            p = found[0]
+            sha = hashlib.sha1(f"{p['sha']}:{p['base']}:{ask.get('merge_method', 'merge')}".encode()).hexdigest()
+            p.update(state="closed", merged_at="2026-12-31T12:00:00Z", merge_commit_sha=sha, merge_method=ask.get("merge_method", "merge"))
+            with open(store + ".tmp", "w") as f:
+                json.dump(pulls, f)
+            os.replace(store + ".tmp", store)
+            gh_reply(writer, 200, {"sha": sha, "merged": True, "message": "Pull Request successfully merged"})
     elif len(parts) == 4 and parts[2] == "pulls" and parts[3].isdigit() and method == "GET":
         found = [p for p in mine if p["number"] == int(parts[3])]
         if found:

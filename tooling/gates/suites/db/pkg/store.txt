@@ -19,6 +19,7 @@ store.a list pages newest first, and a feed from its cursor sends each change af
 store.a look takes no lock and leaves no mark on the rows it decides by
 store.a mark or final save of the repository is a checkpoint from its register, needed until it is made, and only then
 store.a member following the feed is told nothing of another's private session running a whole turn
+store.a merge is asked by the session's owner alone, of the head they saw, once, while it is open
 store.a move settles what the old node may have, the lease goes only to the node the session is on, and each node's log counts alone
 store.a node forgotten by the server's owner: what it held reads gone, its token opens nothing, and its sessions may move
 store.a node's word on a mark that comes while another connection ends the landing does nothing, both ways

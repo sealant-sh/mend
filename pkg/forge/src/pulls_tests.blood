@@ -109,3 +109,45 @@ test "a pull request's title and body come from the landing commit's message alo
     let long = std.text.join(Vec.filled(300, "x"), "")
     assert title_and_body(long).0.len() == TITLE_MAX
 }
+
+test "a pull request's words come from the agent's own commits, Mend's only when there are none, and never its trailer" {
+    let mend = Commit { sha: "m".repeat(40), message: "Work of Mend session abcd1234\n\nWhat the session left uncommitted at checkpoint 3, landed by Mend as the session's owner.\n\nMend-Session: abcd1234-0000", mend: true }
+    let one = Commit { sha: "a1b2c3d4e5".repeat(4), message: "Fix the login loop\n\nThe token was read twice.\n\nMend-Session: abcd", mend: false }
+    let two = Commit { sha: "0f0f0f0f0f".repeat(4), message: "Add a test for the loop", mend: false }
+    // One of the agent's own: its subject and message, with no trailer.
+    assert preview_words([mend.clone(), one.clone()], 0, mend.message) == ("Fix the login loop", "The token was read twice.", "commits")
+    // Several, newest first: the newest's subject, and all of them listed oldest first.
+    assert preview_words([two.clone(), mend.clone(), one.clone()], 0, mend.message) == ("Add a test for the loop", "- Fix the login loop (a1b2c3d)\n- Add a test for the loop (0f0f0f0)", "commits")
+    // Past what was read: counted.
+    let (_, body, _) = preview_words([one.clone()], 3, mend.message)
+    assert body == "- Fix the login loop (a1b2c3d)\n- and 3 more"
+    // None of the agent's own: Mend's words, said to be Mend's, and no trailer.
+    let (t, b, from) = preview_words([mend.clone()], 0, mend.message)
+    assert t == "Work of Mend session abcd1234" && from == "mend" && !b.contains("Mend-Session") && b.contains("uncommitted at checkpoint 3")
+    assert without_trailer("a\nMend-Session: x\nb") == "a\nb"
+}
+
+test "the merge method is the one named when the repository allows it, or its only one, and never a guess" {
+    assert methods_of(GhRepoFacts { default_branch: "main", merge_commit: true, squash: true, rebase: false }) == ["merge", "squash"]
+    assert choose_method(["merge", "squash"], "squash") == .Ok("squash")
+    assert choose_method(["squash"], "") == .Ok("squash")
+    assert choose_method(["merge", "squash"], "") == .Err("this repository allows merge and squash: name one (--method)")
+    assert choose_method(["merge", "squash", "rebase"], "") == .Err("this repository allows merge, squash and rebase: name one (--method)")
+    assert choose_method(["merge", "squash"], "rebase") == .Err("this repository does not allow rebase: it allows merge and squash")
+    assert choose_method(["merge"], "fast") == .Err("'fast' is not a way of merging: name merge, squash or rebase")
+    assert choose_method([], "") is .Err(_)
+}
+
+test "a merge is asked only while the head is the one seen, and each of GitHub's answers has words of its own" {
+    let place = (try place(.GitHub, "github.com")).ok() ?? fail std.sys.IoError { kind: .Other { code: 0 }, path: "place" }
+    let m = merge_ask(place, GhRepo { owner: "octo-org", name: "app" }, 12, "squash", "c".repeat(40), "ghp_x")
+    assert m.ask.method == "PUT" && m.ask.url == "https://api.github.com/repos/octo-org/app/pulls/12/merge"
+    assert m.body.contains("\"merge_method\":\"squash\"") && m.body.contains("\"sha\":\"${"c".repeat(40)}\"") && !m.body.contains("ghp_x")
+    assert read_merge(200, [], std.bytes.of_str(r#"{"sha":"6dcb09b5b57875f334f61aebed695e2e4193db5e","merged":true,"message":"Pull Request successfully merged"}"#)) == .Merged("6dcb09b5b57875f334f61aebed695e2e4193db5e")
+    assert read_merge(409, [], std.bytes.of_str(r#"{"message":"Head branch was modified. Review and try the merge again."}"#)) == .Moved
+    let blocked = read_merge(405, [], std.bytes.of_str("{\"message\":\"Required status check \\\"ci\\\" is expected.\\nAnd more.\"}"))
+    assert blocked is .Refused(s) && s.words == "GitHub won't merge it yet: Required status check \"ci\" is expected. And more." && !s.again
+    assert read_merge(422, [], std.bytes.of_str(r#"{"message":"Merge commits are not allowed on this repository."}"#)) is .Refused(s2) && s2.words.contains("refused to merge it that way")
+    assert read_merge(403, [], std.bytes.of_str("{}")) is .Refused(s3) && s3.words.contains("may not")
+    assert read_merge(200, [], std.bytes.of_str("{}")) is .Refused(s4) && s4.again
+}

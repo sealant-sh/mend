@@ -672,9 +672,11 @@ pub struct PullRequestDraft {
     @std.Json(omit_empty) pub body: str = ""
 }
 
-/// A pull request asked for from a landing. `state` is `asked`, `open`, `merged`, `closed`,
-/// `refused` or `failed`; `words` say it for a person, and `read_at` when GitHub was last read for
-/// it ("" before).
+/// A pull request asked for from a landing. `state` is `asked`, `open`, `merging`, `merged`,
+/// `closed`, `refused` or `failed`; `words` say it for a person, and `read_at` when GitHub was last
+/// read for it ("" before). `head_sha` is the head GitHub last showed, which a merge names as the
+/// one the person saw; `methods` the merge methods its repository allows, empty until read;
+/// `merged_sha` the commit it was merged as.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct PullRequest {
     pub id: str
@@ -691,6 +693,31 @@ pub struct PullRequest {
     @std.Json(omit_empty) pub url: str = ""
     pub asked_at: str
     @std.Json(omit_empty) pub read_at: str = ""
+    @std.Json(omit_empty) pub head_sha: str = ""
+    pub methods: Vec<str> = []
+    @std.Json(omit_empty) pub merged_sha: str = ""
+}
+
+/// What asking for a pull request would send from landing `landing` (`head`) into `base` ("" for
+/// the repository's default branch): the title and body an ask with neither gets. `from` is
+/// `commits` when they are the agent's own commits' words, `mend` when they are Mend's.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct PullRequestPreview {
+    pub landing: str
+    pub head: str
+    @std.Json(omit_empty) pub base: str = ""
+    pub title: str
+    pub body: str
+    pub from: str
+}
+
+/// A merge asked of pull request `pull`: with `method` (`merge`, `squash` or `rebase`; "" when the
+/// repository allows one), while its head is `head`, the one the person saw (`head_sha`).
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct MergeDraft {
+    pub pull: str
+    @std.Json(omit_empty) pub method: str = ""
+    pub head: str
 }
 
 @derive(std.Json, std.JsonSchema, Eq, Show)

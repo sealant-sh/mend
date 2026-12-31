@@ -168,7 +168,7 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
                 let landed = land(mut io, at, session, name, json, wait || pr)?
                 if landed != 0 || !pr { landed } else { ask_pr(mut io, at, session, base, title, body, json, wait)? }
             },
-            .Pr { session, base, title, body, list, json, wait } => if list { list_prs(mut io, at, session, json)? } else { ask_pr(mut io, at, session, base, title, body, json, wait)? },
+            .Pr { session, base, title, body, list, json, wait, show, merge, method, pull } => if list { list_prs(mut io, at, session, json)? } else if show { show_pr(mut io, at, session, base, json)? } else if merge { merge_pr(mut io, at, session, method, pull, json, wait)? } else { ask_pr(mut io, at, session, base, title, body, json, wait)? },
             .Nodes { json } => nodes_list(mut io, at, json)?,
             .NodesApprove { code } => nodes_approve(at, code),
             .NodesChange { machine, change, json } => nodes_change(mut io, at, machine, change, json)?,
@@ -750,6 +750,58 @@ priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, bod
         if p.state != "asked" {
             if json { out_text("${std.json.encode(p)}\n") } else if !p.url.is_empty() { out_text("${clean_text(p.url)}\n") }
             return if p.state == "open" || p.state == "merged" { 0 } else { 1 }
+        }
+        if now_ms() >= deadline {
+            say("GitHub has not answered yet; mend pr $short --list says when it does")
+            return 4
+        }
+        io.sleep(1_000)?
+    }
+}
+
+/// `mend pr <session> --show`: what an ask would send, and asks nothing.
+priv fn show_pr(mut io: Io, at: Endpoint, wanted: str, base: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, _) = find_session(mut io, at, wanted)?
+    let path = if base.is_empty() { api.Route.PullRequestPreview.path_for(session.id) } else { "${api.Route.PullRequestPreview.path_for(session.id)}?base=${forge.url_part(base)}" }
+    let p = call_json<api.PullRequestPreview>(mut io, at, .Get, path, "", 200)?
+    if json {
+        out_text("${std.json.encode(p)}\n")
+        return 0
+    }
+    let into = if p.base.is_empty() { "the repository's default branch" } else { clean_text(p.base) }
+    say("a pull request from ${clean_text(p.head)} into $into would say:")
+    if p.from == "mend" { say("  (these are Mend's own words: the agent made no commit of its own; give --title and --body to say what the change does)") }
+    out_text("${clean_text(p.title)}\n\n${clean_text(p.body)}\n")
+    0
+}
+
+/// `mend pr <session> --merge`: its owner merges the newest open pull request, or `pull`'s, with
+/// the head printed, waiting for GitHub's word.
+priv fn merge_pr(mut io: Io, at: Endpoint, wanted: str, method: str, pull: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    let list = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session.id), "", 200)?
+    let n = if pull.starts_with("#") { pull[1..pull.len()].clone() } else { pull.clone() }
+    let picked = if pull.is_empty() { list.pull_requests.find { x => x.state == "open" } } else { list.pull_requests.find { x => "${x.number}" == n || x.id == pull } }
+    let .Some(p) = picked else {
+        fail Trouble.Status { status: 404, code: "not_found", message: if pull.is_empty() { "session $short has no open pull request to merge" } else { "session $short has no pull request $pull" } }
+    }
+    if p.head_sha.is_empty() { fail Trouble.Status { status: 409, code: "moved", message: "GitHub has not been read for #${p.number} yet: look again in a moment (mend pr $short --list)" } }
+    if !json { say("merging #${p.number} (${clean_text(p.head)} at ${clean_text(p.head_sha[0..std.num.min(p.head_sha.len(), 7)])}) into ${clean_text(p.base)}${if method.is_empty() { "" } else { " by $method" }}") }
+    let draft = std.json.encode(api.MergeDraft { pull: p.id.clone(), method: method.clone(), head: p.head_sha.clone() })
+    io.hold = true
+    let asked = call_json<api.PullRequest>(mut io, at.with_operation()?, .Post, api.Route.MergePullRequest.path_for(session.id), draft, 202)?
+    io.hold = false
+    if !wait {
+        if json { out_text("${std.json.encode(asked)}\n") }
+        return 0
+    }
+    let deadline = now_ms() + PR_WAIT_MS
+    loop {
+        let now = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session.id), "", 200)?
+        let .Some(x) = now.pull_requests.find { y => y.id == asked.id } else { fail Trouble.Status { status: 404, code: "not_found", message: "the pull request is no longer there" } }
+        if x.state != "merging" {
+            if json { out_text("${std.json.encode(x)}\n") } else { say(clean_text(if x.why.is_empty() { x.words } else { "${x.words} · ${x.why}" })) }
+            return if x.state == "merged" { 0 } else { 1 }
         }
         if now_ms() >= deadline {
             say("GitHub has not answered yet; mend pr $short --list says when it does")

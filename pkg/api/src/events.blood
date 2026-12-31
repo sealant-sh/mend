@@ -186,7 +186,7 @@ pub struct LandingEnded {
 }
 
 /// `pull_request.changed`: pull request `pull_request` of the session moved to `state` (`open`,
-/// `merged`, `closed`, `refused` or `failed`); `number` and `url` are GitHub's once it is made;
+/// `merging`, `merged`, `closed`, `refused` or `failed`); `number` and `url` are GitHub's once it is made;
 /// `reason` is written for the person.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct PullRequestChanged {

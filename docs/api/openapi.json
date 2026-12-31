@@ -9043,6 +9043,337 @@
           }
         ]
       }
+    },
+    "/sessions/{id}/pull-requests/preview": {
+      "get": {
+        "operationId": "PullRequestPreview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "landing",
+            "in": "query",
+            "required": false,
+            "description": "The landing a pull request would be from; without it, the session's last that pushed.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "base",
+            "in": "query",
+            "required": false,
+            "description": "The branch it would be into; without it, the repository's default branch.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullRequestPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "description": "Conflict: no_landing, not_github, git_login, git_consent, git_without",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "no_landing",
+              "not_github",
+              "git_login",
+              "git_consent",
+              "git_without"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable, no_store, busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable",
+              "no_store",
+              "busy"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/sessions/{id}/pull-requests/merge": {
+      "post": {
+        "operationId": "MergePullRequest",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Mend-Operation",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MergeDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullRequest"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "description": "Conflict: moved, merge_method, not_open, not_github, git_login, git_consent, git_without, operation_reused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "moved",
+              "merge_method",
+              "not_open",
+              "not_github",
+              "git_login",
+              "git_consent",
+              "git_without",
+              "operation_reused"
+            ]
+          },
+          "413": {
+            "description": "Content Too Large: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "too_large"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable, no_store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable",
+              "no_store"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -11623,6 +11954,20 @@
           "read_at": {
             "type": "string",
             "default": ""
+          },
+          "head_sha": {
+            "type": "string",
+            "default": ""
+          },
+          "methods": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "merged_sha": {
+            "type": "string",
+            "default": ""
           }
         },
         "required": [
@@ -11637,7 +11982,7 @@
           "words",
           "asked_at"
         ],
-        "description": "A pull request asked for from a landing. `state` is `asked`, `open`, `merged`, `closed`,\n`refused` or `failed`; `words` say it for a person, and `read_at` when GitHub was last read for\nit (\"\" before)."
+        "description": "A pull request asked for from a landing. `state` is `asked`, `open`, `merging`, `merged`,\n`closed`, `refused` or `failed`; `words` say it for a person, and `read_at` when GitHub was last\nread for it (\"\" before). `head_sha` is the head GitHub last showed, which a merge names as the\none the person saw; `methods` the merge methods its repository allows, empty until read;\n`merged_sha` the commit it was merged as."
       },
       "PullRequestList": {
         "type": "object",
@@ -11693,6 +12038,20 @@
                 "read_at": {
                   "type": "string",
                   "default": ""
+                },
+                "head_sha": {
+                  "type": "string",
+                  "default": ""
+                },
+                "methods": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "merged_sha": {
+                  "type": "string",
+                  "default": ""
                 }
               },
               "required": [
@@ -11707,13 +12066,65 @@
                 "words",
                 "asked_at"
               ],
-              "description": "A pull request asked for from a landing. `state` is `asked`, `open`, `merged`, `closed`,\n`refused` or `failed`; `words` say it for a person, and `read_at` when GitHub was last read for\nit (\"\" before)."
+              "description": "A pull request asked for from a landing. `state` is `asked`, `open`, `merging`, `merged`,\n`closed`, `refused` or `failed`; `words` say it for a person, and `read_at` when GitHub was last\nread for it (\"\" before). `head_sha` is the head GitHub last showed, which a merge names as the\none the person saw; `methods` the merge methods its repository allows, empty until read;\n`merged_sha` the commit it was merged as."
             }
           }
         },
         "required": [
           "pull_requests"
         ]
+      },
+      "PullRequestPreview": {
+        "type": "object",
+        "properties": {
+          "landing": {
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          },
+          "base": {
+            "type": "string",
+            "default": ""
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "landing",
+          "head",
+          "title",
+          "body",
+          "from"
+        ],
+        "description": "What asking for a pull request would send from landing `landing` (`head`) into `base` (\"\" for\nthe repository's default branch): the title and body an ask with neither gets. `from` is\n`commits` when they are the agent's own commits' words, `mend` when they are Mend's."
+      },
+      "MergeDraft": {
+        "type": "object",
+        "properties": {
+          "pull": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string",
+            "default": ""
+          },
+          "head": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pull",
+          "head"
+        ],
+        "description": "A merge asked of pull request `pull`: with `method` (`merge`, `squash` or `rebase`; \"\" when the\nrepository allows one), while its head is `head`, the one the person saw (`head_sha`)."
       },
       "MachineList": {
         "type": "object",
@@ -13023,7 +13434,7 @@
           "state",
           "head"
         ],
-        "description": "`pull_request.changed`: pull request `pull_request` of the session moved to `state` (`open`,\n`merged`, `closed`, `refused` or `failed`); `number` and `url` are GitHub's once it is made;\n`reason` is written for the person."
+        "description": "`pull_request.changed`: pull request `pull_request` of the session moved to `state` (`open`,\n`merging`, `merged`, `closed`, `refused` or `failed`); `number` and `url` are GitHub's once it is made;\n`reason` is written for the person."
       },
       "WorkspacePlaced": {
         "type": "object",

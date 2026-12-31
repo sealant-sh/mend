@@ -1,9 +1,10 @@
 namespace store
 
-// Pull requests on GitHub from a session's landings (`pull_requests`, migration 18). A row is
-// asked by the person landing (`Land`), made by a pusher with their Git login, and read again
-// from GitHub when someone looks, at most once a minute. Each step moves the row only from the
-// state it was read in, with its event in the same transaction.
+// Pull requests on GitHub from a session's landings (`pull_requests`, migrations 18 and 19). A
+// row is asked by the person landing (`Land`), made by a pusher with their Git login, read again
+// from GitHub when someone looks, at most once a minute, and merged when its owner asks
+// (`MergePullRequest`). Each step moves the row only from the state it was read in, with its
+// event in the same transaction.
 
 @derive(sql.Row, Eq, Show)
 pub struct PullRow {
@@ -24,12 +25,21 @@ pub struct PullRow {
     pub read_at: str
     /// How long ago it was asked, in seconds.
     pub asked_secs: i64
+    /// The head GitHub last showed for it, and the merge methods its repository allows, comma
+    /// separated: "" until read.
+    pub head_sha: str
+    pub methods: str
+    /// A merge asked: how, of which head, by whom; and the commit it was merged as.
+    pub merge_method: str
+    pub merge_head: str
+    pub merge_by: str
+    pub merged_sha: str
 }
 
 priv fn pull_select() -> str {
     let asked = iso("p.asked_at")
     let read = iso("p.read_at")
-    "SELECT p.id::text AS id, p.session_id::text AS session_id, coalesce(p.landing_id::text, '') AS landing_id, p.repository, p.head, p.base, p.title, p.body, coalesce(p.by_id::text, '') AS by_id, p.number, p.url, p.state, p.why, $asked AS asked_at, coalesce($read, '') AS read_at, extract(epoch FROM now() - p.asked_at)::bigint AS asked_secs FROM pull_requests p"
+    "SELECT p.id::text AS id, p.session_id::text AS session_id, coalesce(p.landing_id::text, '') AS landing_id, p.repository, p.head, p.base, p.title, p.body, coalesce(p.by_id::text, '') AS by_id, p.number, p.url, p.state, p.why, $asked AS asked_at, coalesce($read, '') AS read_at, extract(epoch FROM now() - p.asked_at)::bigint AS asked_secs, p.head_sha, p.methods, p.merge_method, p.merge_head, coalesce(p.merge_by::text, '') AS merge_by, p.merged_sha FROM pull_requests p"
 }
 
 /// What asking for a pull request came to.
@@ -54,10 +64,10 @@ pub fn ask_pull(g: access.Grant, landing: str, repository: str, head: str, base:
         if !hold(tx, g)? { return .Gone }
         let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM landings WHERE id = $landing::uuid AND session_id = $sid::uuid AND state = 'pushed'")? else { return .Gone }
         let ps = pull_select()
-        if tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.session_id = $sid::uuid AND p.head = $head AND (p.base = $base OR $base = '' OR (p.base = '' AND p.state = 'asked')) AND p.state IN ('asked', 'open') ORDER BY p.asked_at DESC LIMIT 1")? is .Some(there) { return .There(there) }
+        if tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.session_id = $sid::uuid AND p.head = $head AND (p.base = $base OR $base = '' OR (p.base = '' AND p.state = 'asked')) AND p.state IN ('asked', 'open', 'merging') ORDER BY p.asked_at DESC LIMIT 1")? is .Some(there) { return .There(there) }
         if !claim_op(tx, by, op, sid)? { return .Gone }
         let .Some(id) = tx.scalar_opt<str>(sql"INSERT INTO pull_requests (session_id, landing_id, repository, head, base, title, body, by_id) VALUES ($sid::uuid, $landing::uuid, $repository, $head, $base, $title, $body, $by::uuid) ON CONFLICT DO NOTHING RETURNING id::text")? else {
-            let .Some(there) = tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.session_id = $sid::uuid AND p.head = $head AND p.base = $base AND p.state IN ('asked', 'open') LIMIT 1")? else { return .Gone }
+            let .Some(there) = tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.session_id = $sid::uuid AND p.head = $head AND p.base = $base AND p.state IN ('asked', 'open', 'merging') LIMIT 1")? else { return .Gone }
             return .There(there)
         }
         keep_op(tx, by, op, sid, sql"jsonb_build_object('pull', $id::text)")?
@@ -74,12 +84,12 @@ pub fn pulls_of(id: str) -> Vec<PullRow> needs { sql.Db } fails { sql.Error } {
     sql"${sql.frag(ps)} WHERE p.session_id = $id::uuid ORDER BY p.asked_at DESC LIMIT 100".query_as<PullRow>()?
 }
 
-/// What a pusher has to do: pull requests asked and not made, and open ones someone looked at
+/// What a pusher has to do: pull requests asked and not made, ones being merged, and open ones someone looked at
 /// since GitHub was last read for them, read more than `every_secs` ago; none before its
 /// `not_before`; oldest first.
 pub fn due_pulls(every_secs: i64) -> Vec<PullRow> needs { sql.Db } fails { sql.Error } {
     let ps = pull_select()
-    sql"${sql.frag(ps)} WHERE (p.not_before IS NULL OR p.not_before <= now()) AND (p.state = 'asked' OR (p.state = 'open' AND p.looked_at IS NOT NULL AND (p.read_at IS NULL OR (p.looked_at > p.read_at AND p.read_at < now() - make_interval(secs => $every_secs::bigint))))) ORDER BY p.updated_at LIMIT 64".query_as<PullRow>()?
+    sql"${sql.frag(ps)} WHERE (p.not_before IS NULL OR p.not_before <= now()) AND (p.state = 'asked' OR p.state = 'merging' OR (p.state = 'open' AND p.looked_at IS NOT NULL AND (p.read_at IS NULL OR (p.looked_at > p.read_at AND p.read_at < now() - make_interval(secs => $every_secs::bigint))))) ORDER BY p.updated_at LIMIT 64".query_as<PullRow>()?
 }
 
 /// Moves pull request `id` from `from` to `to`, with GitHub's `number` and `url`, the `base` it is
@@ -94,7 +104,7 @@ pub fn pull_step(id: str, from: str, to: str, number: i64, url: str, base: str, 
         // Another live one into the same base: never a second live row (which the index refuses).
         // An open one is the one there, and this one is settled as it; one only asked is settled
         // as this one, which GitHub has made.
-        let other: Option<SameAs> = if to == "open" { tx.query_opt<SameAs>(sql"SELECT id::text AS id, number, url, state FROM pull_requests WHERE session_id = $sid::uuid AND head = $head AND base = $base AND state IN ('asked', 'open') AND id <> $id::uuid LIMIT 1")? } else { .None }
+        let other: Option<SameAs> = if to == "open" { tx.query_opt<SameAs>(sql"SELECT id::text AS id, number, url, state FROM pull_requests WHERE session_id = $sid::uuid AND head = $head AND base = $base AND state IN ('asked', 'open', 'merging') AND id <> $id::uuid LIMIT 1")? } else { .None }
         let (to2, n2, url2, w2, r2) = match other {
             .Some(o) => if o.state == "open" {
                 let said = "a pull request from $head into $base is there already: #${o.number}"
@@ -122,6 +132,57 @@ priv struct SameAs {
     number: i64
     url: str
     state: str
+}
+
+/// What GitHub showed of pull request `id`: its head, and its repository's merge methods; each
+/// kept only when said ("" leaves it).
+pub fn pull_facts(id: str, head_sha: str, methods: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE pull_requests SET head_sha = CASE WHEN $head_sha = '' THEN head_sha ELSE $head_sha END, methods = CASE WHEN $methods = '' THEN methods ELSE $methods END WHERE id = $id::uuid".exec()?
+}
+
+/// What asking to merge a pull request came to.
+@derive(Eq, Show)
+pub enum MergeAsked {
+    /// Asked: it is being merged.
+    Asked(PullRow)
+    /// It is being merged already.
+    There(PullRow)
+    /// It is not open: made and not merged or closed.
+    NotOpen(PullRow)
+    /// Its head is not the one the person saw.
+    Moved(PullRow)
+    /// `g` no longer stands, or it is not the session's.
+    Gone
+}
+
+/// Asks to merge pull request `pull` of session `g.subject()` with `method` (chosen by the caller
+/// from the repository's methods), while its head is `head`, the one the person saw.
+pub fn ask_merge(g: access.Grant, pull: str, method: str, head: str, op: Option<Op> = .None) -> MergeAsked needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.MergePullRequest { return .Gone }
+    let sid = g.subject()
+    if !is_uuid_text(pull) { return .Gone }
+    let by = g.person()
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")? else { return .Gone }
+        if !hold(tx, g)? { return .Gone }
+        let ps = pull_select()
+        let .Some(row) = tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.id = $pull::uuid AND p.session_id = $sid::uuid FOR UPDATE")? else { return .Gone }
+        if row.state == "merging" { return .There(row) }
+        if row.state != "open" { return .NotOpen(row) }
+        if !row.head_sha.is_empty() && row.head_sha != head { return .Moved(row) }
+        if !claim_op(tx, by, op, sid)? { return .Gone }
+        let _ = tx.exec(sql"UPDATE pull_requests SET state = 'merging', merge_method = $method, merge_head = $head, merge_by = $by::uuid, merge_asked_at = now(), merged_sha = '', why = '', not_before = NULL, updated_at = now() WHERE id = $pull::uuid")?
+        let n = row.number
+        let _ = append_event(tx, sid, "", "pull_request.changed", sql"jsonb_build_object('pull_request', $pull::text, 'state', 'merging', 'head', ${row.head}::text, 'base', ${row.base}::text, 'number', $n::bigint, 'url', ${row.url}::text, 'reason', 'asked to merge')")?
+        keep_op(tx, by, op, sid, sql"jsonb_build_object('pull', $pull::text)")?
+        let .Some(now) = tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.id = $pull::uuid")? else { return .Gone }
+        .Asked(now)
+    })?
+}
+
+/// Pull request `id`, being merged, was merged on GitHub as commit `sha`: kept before its step.
+pub fn pull_merged_as(id: str, sha: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE pull_requests SET merged_sha = $sha WHERE id = $id::uuid AND state = 'merging'".exec()?
 }
 
 /// Pull request `pull` of session `id`.

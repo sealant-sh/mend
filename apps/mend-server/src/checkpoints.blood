@@ -510,7 +510,7 @@ pub fn answer_change(route: api.Route, req: http.Request, g: access.Grant, id: s
             answered
         },
         .Land | .Landings => answer_landing(route, req, g, c, k, r)?,
-        .AskPullRequest | .PullRequests => answer_pulls(route, req, g, c, r)?,
+        .AskPullRequest | .PullRequests | .PullRequestPreview | .MergePullRequest => answer_pulls(route, req, g, c, r)?,
         _ => not_found(),
     }
 }

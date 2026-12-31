@@ -132,6 +132,8 @@ const pullWords = (state: string, n: number | undefined, head: string, base: str
   switch (state) {
     case "open":
       return `${which} is open: ${head} into ${base === "" ? "the default branch" : base}.`;
+    case "merging":
+      return `Merging ${which.charAt(0).toLowerCase()}${which.slice(1)}.`;
     case "merged":
       return `${which} was merged.`;
     case "closed":
@@ -232,7 +234,7 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
       return note(c, e.seq, e.kind, landingWords(e.data.state, e.data.branch, e.data.reason ?? ""), e.data.state === "pushed" || e.data.state === "nothing" ? "plain" : "warning");
     case "pull_request.changed": {
       const d = e.data;
-      const ok = d.state === "open" || d.state === "merged" || d.state === "closed";
+      const ok = d.state === "open" || d.state === "merging" || d.state === "merged" || d.state === "closed";
       return note(c, e.seq, e.kind, pullWords(d.state, d.number, d.head, d.base ?? "", d.reason ?? ""), ok ? "plain" : "warning");
     }
     case "workspace.placed": {

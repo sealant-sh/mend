@@ -308,7 +308,7 @@ pub fn wall_text() -> str needs { std.sys.Clock } { std.time.format_rfc3339(std.
 
 /// The routes of checkpoints, diffs and landings: they run the server's git.
 priv fn is_change_route(id: u32) -> bool {
-    id == api.Route.Diff.id() || id == api.Route.Checkpoints.id() || id == api.Route.Land.id() || id == api.Route.Landings.id() || id == api.Route.Change.id() || id == api.Route.AskPullRequest.id() || id == api.Route.PullRequests.id()
+    id == api.Route.Diff.id() || id == api.Route.Checkpoints.id() || id == api.Route.Land.id() || id == api.Route.Landings.id() || id == api.Route.Change.id() || id == api.Route.AskPullRequest.id() || id == api.Route.PullRequests.id() || id == api.Route.PullRequestPreview.id() || id == api.Route.MergePullRequest.id()
 }
 
 priv fn answer_change_route(meta: http.RequestMeta, req: http.Request, keep: Option<Keeping>) -> http.Outcome needs { sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {

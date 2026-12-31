@@ -1,0 +1,24 @@
+namespace store
+
+/// Merging a pull request on GitHub from a landing, the session's owner alone
+/// (docs/blood-git-logins.md, PR 6).
+pub const M0019_MERGES: str = r#"
+-- The head GitHub last showed for it, and the merge methods its repository allows, comma
+-- separated, as last read: empty until read.
+ALTER TABLE pull_requests ADD COLUMN head_sha text NOT NULL DEFAULT '' CHECK (length(head_sha) <= 64);
+ALTER TABLE pull_requests ADD COLUMN methods text NOT NULL DEFAULT '' CHECK (length(methods) <= 64);
+-- A merge asked: how, of which head (the one the person saw), by whom and when; and the commit
+-- GitHub merged it as.
+ALTER TABLE pull_requests ADD COLUMN merge_method text NOT NULL DEFAULT '' CHECK (merge_method IN ('', 'merge', 'squash', 'rebase'));
+ALTER TABLE pull_requests ADD COLUMN merge_head text NOT NULL DEFAULT '' CHECK (length(merge_head) <= 64);
+ALTER TABLE pull_requests ADD COLUMN merge_by uuid REFERENCES people (id) ON DELETE SET NULL;
+ALTER TABLE pull_requests ADD COLUMN merge_asked_at timestamptz;
+ALTER TABLE pull_requests ADD COLUMN merged_sha text NOT NULL DEFAULT '' CHECK (length(merged_sha) <= 64);
+ALTER TABLE pull_requests DROP CONSTRAINT pull_requests_state_check;
+ALTER TABLE pull_requests ADD CONSTRAINT pull_requests_state_check CHECK (state IN ('asked', 'open', 'merging', 'merged', 'closed', 'refused', 'failed'));
+-- One being merged is still the one there.
+DROP INDEX pull_requests_live;
+CREATE UNIQUE INDEX pull_requests_live ON pull_requests (session_id, head, base) WHERE state IN ('asked', 'open', 'merging');
+DROP INDEX pull_requests_due;
+CREATE INDEX pull_requests_due ON pull_requests (state) WHERE state IN ('asked', 'open', 'merging');
+"#

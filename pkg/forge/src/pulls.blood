@@ -291,3 +291,139 @@ pub fn title_and_body(message: str) -> (str, str) {
     let body = if rest.len() > BODY_MAX { rest[0..rest.floor_char_boundary(BODY_MAX)].clone() } else { rest.clone() }
     (if title.is_empty() { "Work landed by Mend" } else { title }, body)
 }
+
+/// The merge methods a repository allows, by the names GitHub's merge takes, in its order.
+pub fn methods_of(f: GhRepoFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    if f.merge_commit { out.push("merge") }
+    if f.squash { out.push("squash") }
+    if f.rebase { out.push("rebase") }
+    out
+}
+
+priv fn listed(ms: Vec<str>) -> str {
+    if ms.len() <= 1 { return std.text.join(ms, "") }
+    "${std.text.join(ms[0..ms.len() - 1].to_vec(), ", ")} and ${ms[ms.len() - 1]}"
+}
+
+/// The method to merge with: `asked` when the repository allows it, or the only one it allows
+/// when none is named. Never a guess: several allowed and none named is refused, naming them.
+pub fn choose_method(allowed: Vec<str>, asked: str) -> Result<str, str> {
+    let a = asked.trim()
+    if allowed.is_empty() { return .Err("the repository allows no way of merging a pull request on GitHub") }
+    if !a.is_empty() {
+        if allowed.contains(a) { return .Ok(a.clone()) }
+        if a != "merge" && a != "squash" && a != "rebase" { return .Err("'$a' is not a way of merging: name merge, squash or rebase") }
+        return .Err("this repository does not allow $a: it allows ${listed(allowed)}")
+    }
+    if allowed.len() == 1 { return .Ok(allowed[0].clone()) }
+    .Err("this repository allows ${listed(allowed)}: name one (--method)")
+}
+
+@derive(std.Json)
+priv struct MergeBody {
+    merge_method: str
+    sha: str
+}
+
+/// The request that merges pull request `number` with `method`, only while its head is `sha`.
+pub fn merge_ask(p: Place, r: GhRepo, number: u64, method: str, sha: str, token: str) -> BodyAsk {
+    let headers = gh_headers(token)
+    headers.push(("Content-Type", "application/json"))
+    BodyAsk { ask: Ask { method: "PUT", url: "${repo_base(p, r)}/pulls/$number/merge", headers }, body: std.json.encode(MergeBody { merge_method: method.clone(), sha: sha.clone() }) }
+}
+
+/// What merging came to.
+@derive(Eq, Show)
+pub enum Merged {
+    /// Merged, as this commit.
+    Merged(str)
+    /// The head is not the one asked for: someone pushed since it was read.
+    Moved
+    /// GitHub will not merge it as it is (405), or not with that method (422), or refused it.
+    Refused(Said)
+}
+
+@derive(std.Json)
+priv struct MergedJson {
+    sha: str = ""
+    merged: bool = false
+    message: str = ""
+}
+
+/// Text GitHub wrote, as a person may read it: printable, one line, at most 200 characters.
+priv fn their_words(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..s.len() {
+        if out.len() >= 200 { break }
+        let b = s.byte(i)
+        if b == 10 || b == 13 || b == 9 { out.push_byte(' ') } else if b >= ' ' && b < 127 { out.push_byte(b) }
+    }
+    (out.to_str() ?? "").trim()
+}
+
+/// The answer to `merge_ask`, as GitHub's documentation gives it: 200 merged, 405 not mergeable,
+/// 409 a head that moved, 422 a method or input it refuses.
+pub fn read_merge(status: u16, headers: Vec<(str, str)>, body: [u8]) -> Merged {
+    let text = std.text.from_utf8_lossy(body[0..std.num.min(body.len(), ANSWER_MAX)])
+    let j: Option<MergedJson> = try std.json.decode<MergedJson>(text)
+    let said = match j { .Some(x) => their_words(x.message), .None => "" }
+    if status == 200 {
+        return match j {
+            .Some(x) if x.merged && !x.sha.is_empty() => .Merged(x.sha.clone()),
+            _ => .Refused(Said { words: "GitHub's answer could not be read", again: true, detail: "200 not merged" }),
+        }
+    }
+    if status == 405 { return .Refused(Said { words: if said.is_empty() { "GitHub won't merge it yet" } else { "GitHub won't merge it yet: $said" }, again: false, detail: "405" }) }
+    if status == 409 { return .Moved }
+    if status == 422 { return .Refused(Said { words: if said.is_empty() { "GitHub refused to merge it that way" } else { "GitHub refused to merge it that way: $said" }, again: false, detail: "422" }) }
+    .Refused(gh_refusal(status, headers, body))
+}
+
+/// A commit of the session's branch, as the server's repository holds it.
+@derive(Eq, Show)
+pub struct Commit {
+    pub sha: str
+    pub message: str
+    /// Mend's own: a landing's commit of what the session left uncommitted.
+    pub mend: bool
+}
+
+/// The most commits a preview reads; more are counted, not listed.
+pub const PREVIEW_COMMITS: u64 = 100
+
+/// A pull request's title and body, and where they come from (`commits` or `mend`): from the
+/// agent's own commits, newest first in `commits`, `more` past those read. One gives its subject
+/// and the rest of its message; several, the newest's subject and a list of them all, oldest
+/// first. With none, Mend's own words, `fallback`'s. A `Mend-Session:` line is never kept.
+pub fn preview_words(commits: Vec<Commit>, more: u64, fallback: str) -> (str, str, str) {
+    let own: Vec<Commit> = []
+    for c in commits { if !c.mend { own.push(c.clone()) } }
+    if own.is_empty() {
+        let (t, b) = title_and_body(without_trailer(fallback))
+        return (t, b, "mend")
+    }
+    if own.len() == 1 && more == 0 {
+        let (t, b) = title_and_body(without_trailer(own[0].message))
+        return (t, b, "commits")
+    }
+    let (title, _) = title_and_body(without_trailer(own[0].message))
+    let body = std.bytes.Bytes.new()
+    let i = own.len()
+    while i > 0 {
+        i -= 1
+        let (subject, _) = title_and_body(without_trailer(own[i].message))
+        let short = if own[i].sha.len() > 7 { own[i].sha[0..7].clone() } else { own[i].sha.clone() }
+        body.push_str("- $subject ($short)\n")
+    }
+    if more > 0 { body.push_str("- and $more more\n") }
+    let b = (body.to_str() ?? "").trim()
+    (title, if b.len() > BODY_MAX { b[0..b.floor_char_boundary(BODY_MAX)].clone() } else { b }, "commits")
+}
+
+/// `message` without its `Mend-Session:` lines: what Mend wrote for itself, not for a reviewer.
+pub fn without_trailer(message: str) -> str {
+    let out: Vec<str> = []
+    for l in message.lines() { if !l.trim().starts_with("Mend-Session:") { out.push(l.clone()) } }
+    std.text.join(out, "\n")
+}

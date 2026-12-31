@@ -150,12 +150,16 @@ pub enum Route {
     /// The session's pull requests, each read again from GitHub when it is open, at most once a
     /// minute.
     PullRequests
+    /// What asking for a pull request would send, the title and body, before anything is asked.
+    PullRequestPreview
+    /// Asks to merge one of the session's open pull requests on GitHub: its owner alone.
+    MergePullRequest
 }
 
 pub fn Route.all() -> Vec<Route> {
     [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings,
      .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
-     .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit, .Record, .Change, .AskPullRequest, .PullRequests]
+     .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit, .Record, .Change, .AskPullRequest, .PullRequests, .PullRequestPreview, .MergePullRequest]
 }
 
 /// `GET` or `POST`.
@@ -165,7 +169,7 @@ pub fn Route.method(r: Route) -> str {
         .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable => "POST",
         .AnswerRequest | .ConnectLogin | .RemoveLogin => "POST",
         .ChangeMachine | .EvictMachine | .MarkSession => "POST",
-        .ConnectGitLogin | .RemoveGitLogin | .AnswerGit | .AskPullRequest => "POST",
+        .ConnectGitLogin | .RemoveGitLogin | .AnswerGit | .AskPullRequest | .MergePullRequest => "POST",
         _ => "GET",
     }
 }
@@ -228,6 +232,8 @@ pub fn Route.pattern(r: Route) -> str {
         .RemoveGitLogin => "/git-logins/{id}/remove",
         .AnswerGit => "/projects/{id}/git",
         .AskPullRequest | .PullRequests => "/sessions/{id}/pull-requests",
+        .PullRequestPreview => "/sessions/{id}/pull-requests/preview",
+        .MergePullRequest => "/sessions/{id}/pull-requests/merge",
         .ListMachines => "/machines",
         .ChangeMachine => "/machines/{id}",
         .EvictMachine => "/machines/{id}/remove",
@@ -319,6 +325,8 @@ pub fn Route.id(r: Route) -> u32 {
         .AnswerGit => 63,
         .AskPullRequest => 64,
         .PullRequests => 65,
+        .PullRequestPreview => 66,
+        .MergePullRequest => 67,
     }
 }
 
