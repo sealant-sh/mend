@@ -124,12 +124,16 @@ test("a prompt still queued can be taken back before it is sent", async ({ page,
 test("a workspace made again on the same machine is no move; one placed on another machine is said", async ({ page, server, ada, pg }) => {
   const { id } = await session(server, ada);
   // As the server writes placements: `inc` counts the session's workspaces on one machine.
-  appendEvent(pg, server, id, "", "workspace.placed", { node: "machine-a", workspace: "w-1", inc: 1 });
-  appendEvent(pg, server, id, "", "workspace.placed", { node: "machine-a", workspace: "w-2", inc: 2 });
-  appendEvent(pg, server, id, "", "workspace.placed", { node: "machine-b", workspace: "w-3", inc: 1 });
+  // A machine is named by its name, never its id (a uuid).
+  const a = "0b1e2f3a-4c5d-4e6f-8a9b-0c1d2e3f4a5b";
+  const b = "3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f";
+  appendEvent(pg, server, id, "", "workspace.placed", { node: a, machine: "machine-a", workspace: "w-1", inc: 1 });
+  appendEvent(pg, server, id, "", "workspace.placed", { node: a, machine: "machine-a", workspace: "w-2", inc: 2 });
+  appendEvent(pg, server, id, "", "workspace.placed", { node: b, machine: "machine-b", workspace: "w-3", inc: 1 });
   await signIn(page, server, ada);
   await page.goto(`${server.url}/s/${id}`);
   await expect(page.getByText("It moved to another machine, machine-b.")).toBeVisible();
+  await expect(page.getByText(b)).toHaveCount(0);
   await expect(page.getByText(/It moved to another machine/)).toHaveCount(1);
 });
 

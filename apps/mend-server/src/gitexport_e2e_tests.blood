@@ -103,13 +103,16 @@ priv fn export_setup_failed(r: Rig, f: LendForge, image: str, docker: str, step:
     let _ = try sh_run("'$docker' rmi -f '$image' >/dev/null 2>&1; true")
 }
 
-/// A number the rig's database answers, or -1.
+/// A number the rig's database answers; -1, saying why, when it cannot be read.
 priv fn db_number(db_url: str, q: str) -> i64 needs { ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    let .Ok(cfg) = try store.pg_config(db_url) else { return -1 }
-    let .Ok(pool) = try sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg)) else { return -1 }
-    let n = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try sql"${sql.frag(q)}".scalar<i64>()).ok() ?? -1 }
-    provide { tls.Disabled } { pool.close() }
-    n
+    let got: Result<i64, sql.Error> = try {
+        let cfg = (try store.pg_config(db_url)).ok() ?? fail sql.Error.NotFound
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg))?
+        let n = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sql"${sql.frag(q)}".scalar<i64>() }
+        provide { tls.Disabled } { pool.close() }
+        n?
+    }
+    match move got { .Ok(n) => n, .Err(e) => { db_said("db_number", q, e); -1 } }
 }
 
 @tag("db")

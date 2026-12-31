@@ -36,6 +36,7 @@ store.a register is the chain's compare-and-set: taken, held on a repeat, wrong 
 store.a register that fails half way changes nothing, and its retry lands
 store.a register writes only the spans that changed, and commits only on live packs read under the guard
 store.a reset link stops working once its maker could no longer give it, or the password changed
+store.a restore's take is its last step: only while the heads it restored are the worktree's, all of them, and only while the session is placed there
 store.a session goes back to the node that still holds its worktree when the node it moved to never took it
 store.a session is gone to those who saw it by its project when it is made private or deleted, and to no one else
 store.a session's events read in pages cut by bytes in the query: each once, in order, and one larger than a page alone
@@ -54,6 +55,7 @@ store.a turn the server settles closes its requests, open and answered, and no a
 store.a waiting summary says who must act and why: an owner, the operator, a machine, the server, or a reason it does not know
 store.after a restore with touches from the future, old cursors are stale and a new one does not send those rows at every look
 store.an empty install's first person is the operator and owns an organization of their own, and the next is neither
+store.an export says each state it moves to in its session's record, once, and one asked again under its operation id is the one there
 store.an export that ended without the work holds no discard, and a discarded workspace has nothing to export
 store.an install from before organizations gets one, with every person an owner and the first the operator
 store.an organization's limit holds when sessions are started at once

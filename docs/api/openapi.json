@@ -1494,6 +1494,14 @@
             }
           },
           {
+            "name": "Mend-Operation",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "traceparent",
             "in": "header",
             "required": false,
@@ -1576,7 +1584,7 @@
             ]
           },
           "409": {
-            "description": "Conflict: git_login, git_consent, git_without, busy",
+            "description": "Conflict: git_login, git_consent, git_without, busy, discarded, operation_reused",
             "content": {
               "application/json": {
                 "schema": {
@@ -1588,7 +1596,9 @@
               "git_login",
               "git_consent",
               "git_without",
-              "busy"
+              "busy",
+              "discarded",
+              "operation_reused"
             ]
           },
           "413": {
@@ -1737,7 +1747,7 @@
             ]
           },
           "409": {
-            "description": "Conflict: ambiguous, changed, busy",
+            "description": "Conflict: ambiguous, changed, busy, export_pending",
             "content": {
               "application/json": {
                 "schema": {
@@ -1748,7 +1758,8 @@
             "x-mend-codes": [
               "ambiguous",
               "changed",
-              "busy"
+              "busy",
+              "export_pending"
             ]
           },
           "413": {
@@ -10214,6 +10225,15 @@
                 "workspace": {
                   "type": "string"
                 },
+                "node": {
+                  "type": "string",
+                  "default": "",
+                  "description": "The machine it is on: its id, which a discard names (`DiscardDraft.node`), and its name."
+                },
+                "machine": {
+                  "type": "string",
+                  "default": ""
+                },
                 "label": {
                   "type": "string",
                   "description": "`not saved · another workspace took over · workspace kept`."
@@ -13979,6 +13999,11 @@
           "node": {
             "type": "string"
           },
+          "machine": {
+            "type": "string",
+            "default": "",
+            "description": "The machine's name, as a person knows it: \"\" when it has none, or in an event written\nbefore this field. Never show `node`, an id, in its place."
+          },
           "workspace": {
             "type": "string"
           },
@@ -13992,6 +14017,43 @@
           "workspace"
         ],
         "description": "`workspace.placed`: a workspace of the session was made on node `node`, incarnation `inc`."
+      },
+      "ExportChanged": {
+        "type": "object",
+        "properties": {
+          "workspace": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string",
+            "default": ""
+          },
+          "machine": {
+            "type": "string",
+            "default": "",
+            "description": "The machine's name, as a person knows it: \"\" when it has none. Never show `node` in its place."
+          },
+          "state": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string",
+            "default": ""
+          },
+          "commit": {
+            "type": "string",
+            "default": ""
+          },
+          "reason": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "workspace",
+          "state"
+        ],
+        "description": "`export.changed`: an export of stale workspace `workspace` on machine `node` (named `machine`) moved to `state`\n(`asked`, `uploaded`, then `exported`, `refused` or `failed`), to `branch`, with `commit` once it\nis made; `reason` is written for the person, \"\" when there is nothing to say."
       }
     },
     "securitySchemes": {
@@ -14086,6 +14148,9 @@
     },
     "workspace.placed": {
       "$ref": "#/components/schemas/WorkspacePlaced"
+    },
+    "export.changed": {
+      "$ref": "#/components/schemas/ExportChanged"
     }
   },
   "x-mend-feed": {

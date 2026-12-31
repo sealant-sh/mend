@@ -73,9 +73,10 @@ priv fn gauge_of(page: str, name: str) -> i64 {
     (std.num.parse_u64(first) ?? 0).to_i64()
 }
 
-/// The most store slots `/metrics` said were held, waiting until it says all of them are or `until`
-/// (ms) passes, with what each look saw: store slots and busy API workers. Its port is the one the
-/// server's log says.
+/// The most store slots `/metrics` said were held, waiting until it says all of them are, with as
+/// many API workers busy, or `until` (ms) passes, with what each look saw: store slots and busy API
+/// workers. `busy_then` is the workers busy at the last look with every slot held. Its port is the
+/// one the server's log says.
 priv fn slots_all_held(log: str, until: u64, t0: u64, mut looks: Vec<str>, mut busy_then: i64) -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
     let marker = "/metrics, /healthz and /readyz answer on 127.0.0.1:"
     let seen: u64 = 0
@@ -94,9 +95,13 @@ priv fn slots_all_held(log: str, until: u64, t0: u64, mut looks: Vec<str>, mut b
             if held >= 0 {
                 let n = held.to_u64()
                 if n > seen { seen = n }
+                // One `/metrics` page reads the workers busy before the slots, a database read
+                // apart (`metrics.blood`, `handle`): while plans arrive, a look can see every slot
+                // and not yet every worker. Looked at again until both are there; one whose
+                // workers never reach the slots stays the answer, and fails with its looks.
                 if n >= STORE_SLOTS {
                     busy_then = busy
-                    return n
+                    if busy >= STORE_SLOTS.to_i64() { return n }
                 }
             }
         }

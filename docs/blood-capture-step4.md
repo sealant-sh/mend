@@ -17,9 +17,10 @@ scenarios of today's code it ports or leaves, written before the code that cover
  Run (prompt, thread) ────────────────────────────────────────────►   peek the heads (nothing taken)
  /node/restore: per chain, the head's                                  launch a workspace, no code
    manifest and packs, each with a GET                                 fetch, open, check, PutObject
-   URL and its own data key                                            take the lease: epoch + 1
-                                                                       fetch what moved meanwhile
-                                                                       guest Restore, then Codex
+   URL and its own data key                                            guest Restore, keeping nothing
+                                                                       take the lease, last: only while
+                                                                         its heads are the worktree's
+                                                                       Keep under the epoch, then Codex
                                                                        resumes the thread
  A back: hello ─► Moved; A's registers                                 
    ─► lease_lost: A ships nothing, its                                 
@@ -151,26 +152,52 @@ when a restore needs it.
    most 128 MiB of plain bytes out at once, opened, checked, and put in the guest's store as each
    comes back, while the next ones are fetched. An object the guest already has (from a restore
    cut short) is not fetched again.
-4. Only then does it take the lease: the epoch rises and the heads come back. A head that moved
-   meanwhile (the old workspace, cut off from the channel and not from the store, may still
-   register) is fetched in turn; four rounds at most.
+4. The guest restores every chain, checking the manifest, each pack and the tree's bounds before
+   it writes anything, before any process runs, and keeps nothing yet (`Restore` with `keep_now`
+   false): it saves nothing until it knows the lease's epoch. Setup never runs over it.
+5. Only then does it take the lease, as the last step that can be refused (`/node/lease` with
+   `restored`, every head the peek gave, another platform's too): the epoch rises only while those
+   are the worktree's heads, compared under the worktree's lock, and while the session is placed
+   on this node. A head that moved meanwhile (the old workspace, cut off from the channel and not
+   from the store, may still register) answers 409 `moved` and takes nothing; the workspace is made
+   again for the heads there are now, since a write-back over a restored tree is not one of
+   another capture's (four rounds in all, then the turn fails: the heads kept moving). A session
+   that went back to its old node meanwhile answers 409 `elsewhere`, and nothing is taken.
+6. The guest is told the lease's epoch (`Keep`) and saves from then on; then the workspace's
+   record (its base) and its lease file are written. A node cut off between asks again, as the
+   holder it is now: the same epoch, never a new one.
    A machine may die after its first save of the conversation landed and before its first save of
    the code did: a large repository takes a while to go up. Then there is no `repo` head: the
-   guest restores the conversation and keeps nothing yet, the node brings the code in from the
-   repository as for a new session, and only then tells the guest what to keep, so the code's
+   guest restores the conversation and is not told the epoch after the take (no `Keep`), the node
+   brings the code in from the repository as for a new session, and only then tells the guest what
+   to keep, so the code's
    chain starts from the code and never from an empty directory. The turn the machine took says
    `nothing of its work had been saved yet`.
-5. The guest restores every chain, checking the manifest, each pack and the tree's bounds before
-   it writes anything, before any process runs. Setup never runs over it.
-6. Codex starts and resumes the thread.
+7. Codex starts and resumes the thread.
 
-A restore that fails in steps 1 to 3 has taken nothing: the registered heads and the old
+A restore that fails in steps 1 to 5 has taken nothing: the registered heads and the old
 workspace are as they were, and the old node, if it comes back, gets the session back
 (`store.move_back`). The turn that asked for it fails with why, and the person reads it
 (`GET /sessions/{id}/saves`, `restore` and `restore_why`, and `mend saves`): `not restored · the
 store no longer has 3 packs of repo capture 2 (3fa1c2…) · nothing runs until it is`, or that packs
 are damaged in the store, or that the store answered 503. No agent starts on half a tree. The
-next prompt tries again, from what the guest has; once the store is whole it goes on.
+next prompt tries again, from what the guest has; once the store is whole it goes on. Nothing
+else does: with its turn answered, the node has nothing to do for the session, and it opens a
+workspace with no turn to run only when it holds it (a record with a base, or the lease's file),
+to put a changed login in place. A workspace not held here, as a restore that failed leaves it,
+gets the changed login in its proxy alone. Until then a login the server sent again (the proxy
+given the owner's login at once, and so "holding" one older than the server's) opened it: it was
+restored again, and took the worktree for a turn nobody sent, a moment after the person read that
+it had failed. A project's network policy and the Git logins lent to the session never open a
+workspace either: the slot keeps what the server sent (`on_network`, the `Git` message), and gives
+it to a proxy that is there (`sync_network`, `sync_git`), held here or not.
+
+Until the take was made the last step, it came between steps 3 and 4: a guest that refused its restore after the take
+(`TooLate`, something having run in it) left the worktree taken by a node that restored nothing,
+and the old node coming back did not get its session back. Nothing in Mend runs in a workspace
+before its `Keep` but an operator's `mend-node exec`: the slot starts processes only once the
+workspace is restored and kept, attaching follows an agent already started, and shipping reads
+only workspaces with a lease file. Terminals or previews to come must wait for the `Keep` too.
 
 A guest restores only before anything runs in it. A workspace in which something ran before its
 restore (a person's `mend-node exec`, while the restore could not be done) is made again from

@@ -189,7 +189,7 @@ test "a discard is the owner's alone, on what was shown, audited, its asks fence
                 let bob = create_person("Bob", key_of(2), "")?.id
                 assert p_discard_preview(bob, sid, "", "")? is .None
                 let p = p_discard_preview(ada, sid, "", "")? ?? fail sql.Error.NotFound
-                assert p.node == "n1" && p.workspace == workspace_name(sid) && p.lost.contains("every change in it")
+                assert p.node == "n1" && p.workspace == workspace_name(sid) && p.lost.starts_with("Nothing this workspace on n1 did was ever saved")
                 assert p_discard(bob, sid, p.id, p.code)? == Discarded.NotFound
                 // A turn runs in it: stop first.
                 let t = p_queue_prompt(ada, sid, "go")? ?? fail sql.Error.NotFound
@@ -257,7 +257,12 @@ test "a discard says what this workspace loses, not what the session's other one
                 let _ = sql"UPDATE workspaces SET epoch = 2 WHERE session_id = $sid::uuid AND node_id = 'n2'".exec()?
                 let _ = sql"${sql.frag(add)} ($w::uuid, 'repo', 2, decode(repeat('02', 32), 'hex'), 'auto', 2, now())".exec()?
                 let p = p_discard_preview(ada, sid, "", "n1")? ?? fail sql.Error.NotFound
-                assert p.lost.contains("180 min ago")
+                // Its own save, three hours ago, as a clock time: never the other machine's since.
+                let three = sql"SELECT ${sql.frag(utc_clock_sql("registered_at"))} FROM captures WHERE worktree_id = $w::uuid AND chain = 'repo' AND n = 1".scalar<str>()?
+                let now = sql"SELECT ${sql.frag(utc_clock_sql("registered_at"))} FROM captures WHERE worktree_id = $w::uuid AND chain = 'repo' AND n = 2".scalar<str>()?
+                // The day always, beside the clock time: `31 Dec 14:05 UTC`.
+                assert three.split(" ").len() == 4 && three.ends_with(" UTC")
+                assert p.lost.contains("the code was last saved at $three.") && p.lost.contains("The agent's home was never saved at all") && (three == now || !p.lost.contains(now))
                 // The audit keeps what the person was told, though the session has two workspaces.
                 assert p_discard(ada, sid, p.id, p.code)? is .Done { .. }
                 assert row_of(sid, "n1")?.discard_lost == p.lost
@@ -305,7 +310,7 @@ test "a discard waits for an export of its work on its way, and once it is expor
                 assert settle_export(up[0], "exported", "c0ffee0123456789c0ffee0123456789c0ffee01", "")?
                 let after = p_discard_preview(ada, sid, "", "n1")? ?? fail sql.Error.NotFound
                 assert after.code != during.code
-                assert after.lost.contains(branch) && after.lost.contains("c0ffee0") && !after.lost.contains("every change in it")
+                assert after.lost.contains(branch) && after.lost.contains("c0ffee0") && !after.lost.contains("nowhere else")
                 assert p_discard(ada, sid, during.id, during.code)? == Discarded.Changed
                 assert p_discard(ada, sid, after.id, after.code)? is .Done { .. }
                 assert row_of(sid, "n1")?.discard_lost == after.lost
@@ -335,13 +340,82 @@ test "an export that ended without the work holds no discard, and a discarded wo
                 let _ = sql"UPDATE stale_workspaces SET export_asked_at = now() - interval '2 hours' WHERE session_id = $sid::uuid".exec()?
                 assert expire_exports(60, "too late")?.len() == 1
                 let p = p_discard_preview(ada, sid, "", "n1")? ?? fail sql.Error.NotFound
-                assert p.lost.contains("every change in it")
+                assert p.lost.starts_with("Nothing this workspace on n1 did was ever saved")
                 assert p_discard(ada, sid, p.id, p.code)? is .Done { .. }
                 // Discarded first: an export asked after it is refused, never asked of a workspace
                 // that is going.
                 assert p_export_said(ada, sid, ws)? == .Some(ExportAsked.Discarded)
                 assert open_exports()?.is_empty()
                 assert p_export_said(ada, sid, "s-none")? == .Some(ExportAsked.NotFound)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct ExportEvent {
+    state: str
+    branch: str
+    commit: str
+    node: str
+    machine: str
+}
+
+priv fn export_events(sid: str) -> Vec<ExportEvent> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT data->>'state' AS state, coalesce(data->>'branch', '') AS branch, coalesce(data->>'commit', '') AS commit, coalesce(data->>'node', '') AS node, coalesce(data->>'machine', '') AS machine FROM session_events WHERE session_id = $sid::uuid AND kind = 'export.changed' ORDER BY seq".query_as<ExportEvent>()?
+}
+
+@tag("db")
+test "an export says each state it moves to in its session's record, once, and one asked again under its operation id is the one there" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("export events") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = held_session("n1")?
+                let ws = workspace_name(sid)
+                // Its work left on a machine with a name, whose id is a uuid.
+                let far = create_node("second", key_of(8))?
+                let node = far.id.clone()
+                made_stale(sid, node, ws)?
+                let op = Op { id: "export-op-1", route: "/sessions/{id}/export", fingerprint: Vec.filled<u8>(32, 7) }
+                let .Some(g) = grant_as(ada, .Export, sid)? else { fail sql.Error.NotFound }
+                let .Asked { ask, branch } = export_asked(g, sid, ws, false, .Some(op.clone()))? else { fail sql.Error.NotFound }
+                // Sent again under the same id: nothing asked again, and what it made is kept.
+                let .Some(g2) = grant_as(ada, .Export, sid)? else { fail sql.Error.NotFound }
+                assert export_asked(g2, sid, ws, false, .Some(op.clone()))? == ExportAsked.NotFound
+                let .Some(g3) = grant_as(ada, .Export, sid)? else { fail sql.Error.NotFound }
+                assert replay(g3, op)? is .Again { result } && result.contains(branch)
+                assert stale_of(sid)?[0].export_ask == ask
+                // Each state once, with its branch and, once made, its commit.
+                assert report_uploaded(sid, node, ws, ask, "c0ffee0123456789c0ffee0123456789c0ffee01", 10, "")?
+                assert !report_uploaded(sid, node, ws, ask, "c0ffee0123456789c0ffee0123456789c0ffee01", 10, "")?
+                let up = uploaded_exports()?
+                assert settle_export(up[0], "exported", "c0ffee0123456789c0ffee0123456789c0ffee01", "")?
+                let seen = export_events(sid)?
+                assert seen.len() == 3
+                assert seen[0] == ExportEvent { state: "asked", branch: branch.clone(), commit: "", node: node.clone(), machine: "second" }
+                assert seen[1].state == "uploaded" && seen[1].commit == "c0ffee0123456789c0ffee0123456789c0ffee01"
+                assert seen[2].state == "exported" && seen[2].branch == branch
+                // One whose machine sends nothing ends, saying so, once.
+                let .Some(g4) = grant_as(ada, .Export, sid)? else { fail sql.Error.NotFound }
+                let .Asked { .. } = export_asked(g4, sid, ws, false, .None)? else { fail sql.Error.NotFound }
+                let _ = sql"UPDATE stale_workspaces SET export_asked_at = now() - interval '2 hours' WHERE session_id = $sid::uuid".exec()?
+                assert expire_exports(60, "its machine sent nothing")?.len() == 1
+                assert expire_exports(60, "its machine sent nothing")?.is_empty()
+                let after = export_events(sid)?
+                // Asked again: a new export, with no commit of the last one's.
+                assert after.len() == 5 && after[3].state == "asked" && after[3].commit == "" && after[4].state == "failed" && after[4].commit == ""
+                assert sql"SELECT data->>'reason' FROM session_events WHERE session_id = $sid::uuid AND kind = 'export.changed' ORDER BY seq DESC LIMIT 1".scalar<str>()? == "its machine sent nothing"
+                // The machine it is on, by id and name.
+                let st = stale_of(sid)?
+                assert st[0].node_id == node && st[0].machine == "second" && st[0].export_commit == ""
             }
         }
         provide { tls.Disabled } { pool.close() }
@@ -363,6 +437,8 @@ test "a node forgotten by the server's owner: what it held reads gone, its token
                 let _ = migrate()?
                 let n = create_node("far", key_of(7))?
                 let (_, sid, _) = held_session(n.id)?
+                // Its placement names the machine by its name, beside its id.
+                assert sql"SELECT data->>'machine' FROM session_events WHERE session_id = $sid::uuid AND kind = 'workspace.placed' ORDER BY seq LIMIT 1".scalar<str>()? == "far"
                 assert forgets_of(n.id)?.len() == 1
                 assert node_for_token(key_of(7))? == .Some(n.id.clone())
                 assert forget_node(n.id)? == 1

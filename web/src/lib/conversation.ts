@@ -83,7 +83,7 @@ export interface Conversation {
    * The first placement this conversation saw with no machine before it (a page that starts later
    * doesn't know the last one): `prepend` says the move when the earlier page's machine was another.
    */
-  readonly firstPlaced: { readonly seq: number; readonly node: string; readonly at: number } | null;
+  readonly firstPlaced: { readonly seq: number; readonly node: string; readonly machine: string; readonly at: number } | null;
   /**
    * Events of turns this conversation doesn't hold yet: a page that starts at a later turn's first
    * event meets the end of an earlier turn, which went on after it. They are put in place when the
@@ -129,6 +129,9 @@ const landingWords = (state: string, branch: string, reason: string): string => 
       return reason === "" ? `The landing on ${branch} ended: ${state}.` : sentence(reason);
   }
 };
+
+/** A move to another machine, by its name, never its id: an older event, or a machine with none, names none. */
+const movedWords = (machine: string): string => (machine === "" ? "It moved to another machine." : `It moved to another machine, ${machine}.`);
 
 /** What became of a pull request on GitHub, or a merge request on GitLab, in words; its link waits for the landings' own view. */
 const pullWords = (forge: string, state: string, n: number | undefined, head: string, base: string, reason: string): string => {
@@ -242,12 +245,21 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
       const ok = d.state === "open" || d.state === "merging" || d.state === "merged" || d.state === "closed";
       return note({ ...c, landingSeq: e.seq }, e.seq, e.kind, pullWords(d.forge ?? "github", d.state, d.number, d.head, d.base ?? "", d.reason ?? ""), ok ? "plain" : "warning");
     }
+    case "export.changed": {
+      // On its way is the Saves tab's to show; how it ended is said here.
+      const d = e.data;
+      const saves = { ...c, savesSeq: e.seq };
+      // A machine by its name, never its id; one with none, or an older event, is "another machine".
+      if (d.state === "exported") return note(saves, e.seq, e.kind, `The work left on ${d.machine === undefined || d.machine === "" ? "another machine" : d.machine} was exported as the branch ${d.branch ?? ""}.`);
+      if (d.state === "refused" || d.state === "failed") return note(saves, e.seq, e.kind, d.reason === undefined || d.reason === "" ? "The export did not happen." : sentence(d.reason), "warning");
+      return saves;
+    }
     case "workspace.placed": {
       // A move is a placement on another machine than the last one. `inc` counts the session's
       // workspaces on one machine, so a workspace made again on the same machine is no move.
       const moved = c.node !== null && c.node !== e.data.node;
-      const placed = { ...c, savesSeq: e.seq, node: e.data.node, firstPlaced: c.node === null && c.firstPlaced === null ? { seq: e.seq, node: e.data.node, at: c.entries.length } : c.firstPlaced };
-      return moved ? note(placed, e.seq, e.kind, `It moved to another machine, ${e.data.node}.`) : placed;
+      const placed = { ...c, savesSeq: e.seq, node: e.data.node, firstPlaced: c.node === null && c.firstPlaced === null ? { seq: e.seq, node: e.data.node, machine: e.data.machine ?? "", at: c.entries.length } : c.firstPlaced };
+      return moved ? note(placed, e.seq, e.kind, movedWords(e.data.machine ?? "")) : placed;
     }
   }
 };
@@ -290,7 +302,7 @@ export const prepend = (older: Conversation, newer: Conversation): Conversation 
   const moved = newer.firstPlaced !== null && older.node !== null && older.node !== newer.firstPlaced.node ? newer.firstPlaced : null;
   // Where it fell among the newer page's entries, less those the older page already holds.
   const at = moved === null ? 0 : older.entries.length + newer.entries.slice(0, moved.at).filter((e) => e.kind !== "turn" || !seen.has(e.id)).length;
-  const movedNote: Entry | null = moved === null ? null : { kind: "note", note: { seq: moved.seq, kind: "workspace.placed", words: `It moved to another machine, ${moved.node}.`, tone: "plain" } };
+  const movedNote: Entry | null = moved === null ? null : { kind: "note", note: { seq: moved.seq, kind: "workspace.placed", words: movedWords(moved.machine), tone: "plain" } };
   const placedEntries = movedNote === null ? entries : [...entries.slice(0, at), movedNote, ...entries.slice(at)];
   let merged: Conversation = { entries: placedEntries, turns, waiting: newer.waiting, lastSeq: newer.lastSeq, node: newer.node ?? older.node, firstPlaced: older.firstPlaced ?? (older.node === null ? newer.firstPlaced : null), orphans: [], landingSeq: Math.max(older.landingSeq, newer.landingSeq), savesSeq: Math.max(older.savesSeq, newer.savesSeq) };
   for (const e of [...older.orphans, ...newer.orphans].sort((a, b) => a.seq - b.seq)) merged = foldOne(merged, e);

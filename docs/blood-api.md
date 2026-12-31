@@ -43,8 +43,9 @@ A client that never heard an answer cannot tell whether the server acted. It sen
 again under the same operation id, and the server acts on it once.
 
 - Which requests: a new session (`POST /sessions`), a prompt (`/prompts`), an interrupt
-  (`/interrupt`), a stop (`/stop`), a landing (`/land`) and an answer to an agent's request
-  (`/answer`). Elsewhere the header is ignored.
+  (`/interrupt`), a stop (`/stop`), a landing (`/land`), an answer to an agent's request
+  (`/answer`), a pull request (`/pull-requests`) and its merge (`/pull-requests/merge`), and an
+  export of a stale workspace (`/export`). Elsewhere the header is ignored.
 - The id is the `Mend-Operation` header: 8 to 64 bytes of letters, digits, `-` and `_`. Any other
   value is refused with 400 before anything is done. A request without one works as it always
   did, and acts each time it is sent.
@@ -54,7 +55,7 @@ again under the same operation id, and the server acts on it once.
   learns nothing about ids.
 - What is kept, in the transaction that acted: the id, the route, a SHA-256 of the route, the
   thing it names and the body, and the ids of what the request made (the turn, the session, the
-  landing, the request answered) or what it found (an interrupt's `idle`, `settled` or
+  landing, the request answered, the pull request, an export's workspace and branch) or what it found (an interrupt's `idle`, `settled` or
   `stopping`). Never the prompt or any other body, and never a secret. A deleted session's go with
   it.
 - Only a request that took effect, or found nothing to do, is kept. A refusal (400, 401, 403, 404,
@@ -99,7 +100,9 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
   `landing.started` and `landing.ended` (however the landing ended: the server's own steps, the
   node's word on its mark, or a machine that was lost), `pull_request.changed` (a pull request on
   GitHub, or a merge request on GitLab, as its `forge` says: made, refused, failed, being merged, or
-  read again as merged or closed), and `workspace.placed`. Their reasons are
+  read again as merged or closed), `export.changed` (an export of a stale workspace asked,
+  uploaded, exported, refused or failed, with its branch, its machine, its commit once made and
+  why), and `workspace.placed`. Their reasons are
   the server's words for each state; what a machine, the store or git said stays on the thing's
   own route (`mend saves`, `mend land`).
 - `session.waiting` is written when the words a session waits with change, and only then,

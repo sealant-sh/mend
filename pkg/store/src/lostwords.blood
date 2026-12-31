@@ -1,0 +1,135 @@
+namespace store
+
+// What a discard or a recover loses, in a person's words (docs/blood-capture-step5.md, "What a
+// discard loses"; 4.2a's words). A part of a workspace is named as a person knows it: `repo` is
+// "the code", `home` "the agent's home", `bulk-<platform>` "the dependencies and build files", the
+// platform in brackets only when two such parts meet. Times are the day and the clock time in UTC,
+// always: the record keeps the sentence, and "today" is not today a week later. Never "chain",
+// "capture", "entries", "lease" or "registered".
+
+/// A part of a workspace and when it was last saved: `at` as `30 Dec 14:05 UTC`, "" when it was
+/// never saved.
+@derive(sql.Row, Eq, Show)
+pub struct PartSave {
+    pub chain: str
+    pub at: str
+}
+
+/// Postgres's day and clock time in UTC of timestamp `col`, as these words give it.
+pub fn utc_clock_sql(col: str) -> str {
+    "(to_char($col AT TIME ZONE 'UTC', 'FMDD Mon HH24:MI') || ' UTC')"
+}
+
+/// The platform of a `bulk-` part as a person reads it: `linux-x86_64-gnu` is "linux, x86-64".
+priv fn platform_words(p: str, libc: bool) -> str {
+    let parts = p.split("-")
+    if parts.len() < 2 { return p.clone() }
+    let out = "${parts[0]}, ${parts[1].replace("_", "-")}"
+    if libc && parts.len() > 2 { "$out, ${parts[2]}" } else { out }
+}
+
+/// Part `chain` as a person knows it, among the parts `chains` of one workspace.
+pub fn part_name(chain: str, chains: Vec<str>) -> str {
+    if chain == "repo" { return "the code" }
+    if chain == "home" { return "the agent's home" }
+    if chain.starts_with("bulk-") {
+        let bulks: Vec<str> = []
+        for c in chains { if c.starts_with("bulk-") && !bulks.contains(c) { bulks.push(c.clone()) } }
+        if bulks.len() < 2 { return "the dependencies and build files" }
+        let mine = platform_words(chain[5..chain.len()].clone(), false)
+        let same = bulks.any({ b => b != chain && platform_words(b[5..b.len()].clone(), false) == mine })
+        return "the dependencies and build files (${platform_words(chain[5..chain.len()].clone(), same)})"
+    }
+    "its $chain"
+}
+
+/// `s` with its first letter a capital, as a sentence starts.
+pub fn sentence_start(s: str) -> str {
+    if s.is_empty() { return s.clone() }
+    let first = s.byte(0)
+    if first < 'a' || first > 'z' { return s.clone() }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(first - 32)
+    "${std.text.from_utf8_lossy(out.view_of())}${s[1..s.len()]}"
+}
+
+/// `a`, `a and b`, `a, b, and c`.
+priv fn listed_words(xs: Vec<str>) -> str {
+    if xs.len() == 0 { return "" }
+    if xs.len() == 1 { return xs[0].clone() }
+    if xs.len() == 2 { return "${xs[0]} and ${xs[1]}" }
+    "${std.text.join(xs[0..xs.len() - 1].to_vec(), ", ")}, and ${xs[xs.len() - 1]}"
+}
+
+/// The parts a workspace has, in the order a person reads them: the code, the agent's home, then
+/// each `bulk-` part; the code and the home always, for every workspace has them.
+pub fn parts_in_order(saved: Vec<PartSave>) -> Vec<PartSave> {
+    let out: Vec<PartSave> = []
+    for c in ["repo", "home"] {
+        let at = (saved.find { p => p.chain == c }).map { move p => p.at } ?? ""
+        out.push(PartSave { chain: c.clone(), at })
+    }
+    let rest: Vec<PartSave> = []
+    for p in saved { if p.chain != "repo" && p.chain != "home" { rest.push(p.clone()) } }
+    rest.sort_by({ a, b => a.chain.cmp(b.chain) })
+    for p in rest { out.push(p.clone()) }
+    out
+}
+
+/// What discarding a workspace on `machine` loses: each part as last saved (`parts`), `unsaved`
+/// saves it made that never reached the store, and what an export of it holds (`exported`, the
+/// branch and its commit). `saved`: every bit of it is saved, and nothing is asked of it.
+pub fn discard_words(machine: str, parts: Vec<PartSave>, unsaved: i64, exported: Option<(str, str)>, saved: bool) -> str {
+    let on = "this workspace on $machine"
+    let stay = "The session's saves, and its branch, stay as they are."
+    if saved { return "Nothing: everything $on did is saved, and its saves stay." }
+    if exported is .Some((branch, commit)) {
+        let short = commit[0..std.num.min(commit.len(), 7)].clone()
+        return "Its commits, its files as they were, and its stashes are on the branch $branch of the project's repository (commit $short), from its export. Discarding $on loses only what a branch can't hold: ignored files such as node_modules and .env, other branches and tags, an operation in progress, and the agent's conversation in it. $stay"
+    }
+    let ordered = parts_in_order(parts)
+    let chains: Vec<str> = []
+    for p in ordered { chains.push(p.chain.clone()) }
+    let never_shipped = if unsaved > 1 { " It saved $unsaved more times on $machine, but those saves never reached Mend's store, and they go too." } else if unsaved == 1 { " It saved once more on $machine, but that save never reached Mend's store, and it goes too." } else { "" }
+    let ever = ordered.any({ p => !p.at.is_empty() })
+    if !ever {
+        return "Nothing $on did was ever saved: discarding it loses all of it for good, with any commits, branches or stashes made in it.$never_shipped $stay"
+    }
+    let since = "Any commits, branches or stashes made in it since go with it, as nothing pushed them anywhere Mend keeps. $stay"
+    let times: Vec<str> = []
+    for p in ordered { if !p.at.is_empty() && !times.contains(p.at) { times.push(p.at.clone()) } }
+    let none = ordered.any({ p => p.at.is_empty() })
+    if times.len() == 1 && !none {
+        return "What $on did after its last save, at ${times[0]}, is nowhere else: discarding it loses that for good.$never_shipped $since"
+    }
+    let at: Vec<str> = []
+    let first = true
+    for p in ordered {
+        if p.at.is_empty() { continue }
+        let name = part_name(p.chain, chains)
+        at.push(if first { "$name was last saved at ${p.at}" } else { "$name at ${p.at}" })
+        first = false
+    }
+    let gone = ""
+    for p in ordered { if p.at.is_empty() { gone.push(" ${sentence_start(part_name(p.chain, chains))} was never saved at all: all of it goes.") } }
+    "What $on did after each part's last save is nowhere else: ${listed_words(at)}.$gone Discarding it loses that for good.$never_shipped $since"
+}
+
+/// What going on without the files a lost part of the store held loses, in part `chain` of
+/// `chains`, from its save at `at`: `count` of them, `named` the first few (a directory with `/`).
+pub fn without_words(chain: str, chains: Vec<str>, at: str, count: u64, named: Vec<str>) -> str {
+    let part = part_name(chain, chains)
+    let names: Vec<str> = []
+    for n in named { names.push(if n.ends_with("/") { "$n and everything in it" } else { n.clone() }) }
+    let more = if count > named.len() { " and ${count - named.len()} more" } else { "" }
+    let left = if names.is_empty() { "" } else { " Left out: ${std.text.join(names, ", ")}$more." }
+    let (files, held, they) = if count == 1 { ("1 file", "what it held", "what it last held is") } else { ("$count files", "what they held", "what they last held is") }
+    "$files of $part can't be brought back: $held was in the part of the store that is lost. ${sentence_start(part)} goes on from its save at $at without ${if count == 1 { "it" } else { "them" }}, and $they gone.$left"
+}
+
+/// What going back to an earlier save of part `chain` loses: what was saved after it, at `at`.
+/// The later saves stay where they are, and nothing offers them again: the save chosen becomes the
+/// newest, and a recover is offered only while the newest is missing something.
+pub fn earlier_words(chain: str, chains: Vec<str>, at: str) -> str {
+    "${sentence_start(part_name(chain, chains))} goes back to its save at $at. What was saved of it after that isn't used, and can't be gone back to."
+}

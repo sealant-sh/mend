@@ -115,8 +115,10 @@ pub enum Request {
     Saves
     /// Restores `heads` from the guest's own store, before any process runs: `Start` and
     /// `WriteFile` are refused until it is done. Over a restore cut short it goes on, also after
-    /// a restart of the guest. Then the guest keeps `keep`.
-    Restore { heads: Vec<Head>, keep: Keep }
+    /// a restart of the guest. Then the guest keeps `keep`; with `keep_now` false it restores
+    /// with `keep`'s paths and user only, and saves nothing until a `Keep`: a node restores
+    /// before it takes the worktree's lease, and says the lease's epoch once it holds it.
+    Restore { heads: Vec<Head>, keep: Keep, keep_now: bool = true }
     /// `len` bytes of an object of the guest's store from `at`, at most `MAX_FILE`.
     ReadObject { space: Space, key: Vec<u8>, at: u64, len: u64 }
     /// Part of an object for the guest's store, from `at`, which is where the last part ended.

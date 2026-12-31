@@ -1236,7 +1236,8 @@ priv fn recover(mut io: Io, at: Endpoint, wanted: str, chain: str, choice: str, 
     let path = api.Route.Recover.path_for(session.id)
     let shown = recover_call(mut io, at, path, api.RecoverDraft { chain: chain.clone(), choice: choice.clone(), n })?
     let code = if !confirm.is_empty() { confirm.clone() } else {
-        let lead = "going on this way loses ${clean_text(shown.lost)}"
+        // What it loses, in the server's own sentences.
+        let lead = "going on this way: ${clean_text(shown.lost)}"
         let named = ""
         for f in shown.files { named.push("  ${clean_text(f)}\n") }
         if shown.files_count > shown.files.len() { named.push("  and ${shown.files_count - shown.files.len()} more\n") }
@@ -1380,7 +1381,8 @@ priv fn discard(mut io: Io, at: Endpoint, wanted: str, workspace: str, node: str
     let path = api.Route.Discard.path_for(session.id)
     let shown = call_json<api.DiscardAnswer>(mut io, at, .Post, path, std.json.encode(api.DiscardDraft { workspace: workspace.clone(), node: node.clone() }), 200)?
     let code = if !confirm.is_empty() { confirm.clone() } else {
-        let lead = "discarding workspace ${clean_text(shown.workspace)} of session $short on machine ${clean_text(shown.node)} loses ${clean_text(shown.lost)}"
+        // What it loses, in the server's own sentences, which name the machine.
+        let lead = "discarding workspace ${clean_text(shown.workspace)} of session $short: ${clean_text(shown.lost)}"
         if !std.sys.Stdio.is_tty(0) || json {
             if json { out_text("${std.json.encode(shown)}\n") } else {
                 out_text("$lead\n")

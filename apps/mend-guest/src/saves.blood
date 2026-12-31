@@ -48,6 +48,8 @@ pub struct HeadText {
 pub struct RestoreFile {
     pub heads: Vec<HeadText>
     pub keep: KeepFile
+    /// Whether the guest keeps `keep` once restored; false: it saves nothing until a `Keep`.
+    pub keep_now: bool = true
 }
 
 /// What a worker's run on a chain ended with.
@@ -553,7 +555,8 @@ pub fn run_restore(state: str, run: str) -> u8 needs { std.Log, capture.disk.Sys
     }
     // With no save of the repository, the host brings its code in next, and says what to keep once
     // it is there: until then an empty directory would be saved as the session's code.
-    let ek: i64 = if r.heads.any({ h => h.chain == "repo" }) { write_keep(state, r.keep) } else {
+    // One restored before its node holds the worktree keeps nothing: its `Keep` says the epoch.
+    let ek: i64 = if r.keep_now && r.heads.any({ h => h.chain == "repo" }) { write_keep(state, r.keep) } else {
         remove_file("${capture_dir(state)}/keep")
         0
     }

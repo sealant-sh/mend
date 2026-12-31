@@ -90,6 +90,10 @@ pub struct Serve {
     /// How long a restore waits for a store that does not give its objects now
     /// (`restore_wait_ms`: `RESTORE_WAIT_MS`, or `MEND_NODE_TEST_RESTORE_WAIT_MS`).
     pub restore_wait_ms: u64 = RESTORE_WAIT_MS
+    /// Tests only (`MEND_NODE_TEST_TAKE_WAIT_FILE`): while this file is there, a restore waits
+    /// between its guest's restore and its take, so a test can move the session or the heads
+    /// there. "" for none.
+    pub take_wait_file: str = ""
     pub image: str
     pub user: str
     /// The command that runs `codex app-server` in the workspace.
@@ -334,6 +338,34 @@ priv fn has_work(s: Slot) -> bool {
     false
 }
 
+/// Whether this node holds the session's workspace: its record has a base (the session's code
+/// or saves are in it), or it keeps the worktree's lease. A record that cannot be read may hold
+/// either. Only such a workspace is opened with no turn to run, for its login.
+priv fn held_here(s: Slot) -> bool needs { std.sys.Fs } {
+    let dir = workspace_dir(s.cfg.ctx.root, s.st.workspace)
+    let based = match try load_workspace(dir) {
+        .Ok(.Some(r)) => !r.base.is_empty(),
+        .Ok(.None) => false,
+        .Err(_) => true,
+    }
+    based || load_lease(dir).is_some()
+}
+
+/// A login withdrawn or replaced while the workspace is not held here: its proxy, if it has one,
+/// is given what the server lends now, which holds nothing of a withdrawn login. Nothing is opened.
+priv fn login_to_proxy(mut s: Slot) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs } fails { Broke } {
+    if (load_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace)) ?? .None) is .None { return }
+    let done = try broker_all(mut s)
+    match done {
+        .Ok(false) => {},
+        .Ok(true) => {
+            save(s)?
+            std.Log.log(.Info, "node.slot", "session ${s.st.session}: its login changed while its workspace is not held here: only the workspace's proxy was given it", [.Str(telemetry.SESSION_ID, s.st.session)])
+        },
+        .Err(e) => std.Log.log(.Warn, "node.slot", "session ${s.st.session}: the workspace's proxy did not take the login yet: ${show_runtime(e)}", [.Str(telemetry.SESSION_ID, s.st.session)]),
+    }
+}
+
 /// Acts on one message from the link.
 priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sys.Fs } fails { Broke } {
     match m {
@@ -568,8 +600,15 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         sync_git(mut s)?
         // A project's network policy reaches the proxy at once too, and is said when it did.
         sync_network(mut s, up)
-        let withdraw = login_stale(s) && s.login is .Some(l) && l.version != s.withdraw_tried
-        if withdraw { if s.login is .Some(l) { s.withdraw_tried = l.version } }
+        let stale = login_stale(s) && s.login is .Some(l) && l.version != s.withdraw_tried
+        if stale { if s.login is .Some(l) { s.withdraw_tried = l.version } }
+        // Opened with no turn to run only when the workspace is held here: one that is not (a
+        // restore or a start that failed, its turns answered) holds nothing of a login but its
+        // proxy's, and opening it would make it, restore it and take the session's worktree for
+        // a turn nobody sent. Its proxy is given what the server lends now instead.
+        let withdraw = stale && held_here(s)
+        if stale && !withdraw { login_to_proxy(mut s)? }
+        if withdraw && !has_work(s) { std.Log.log(.Info, "node.slot", "session ${s.st.session}: its login changed: its workspace, held here, is opened with no turn to run to put it in place", [.Str(telemetry.SESSION_ID, s.st.session)]) }
         if !has_work(s) && !s.st.doomed && !withdraw {
             // Idle: say so once for each stretch of quiet, then wait to leave or to work again.
             if (now_ms() >= idle_since + s.cfg.idle_ms || s.release) && told_at != s.seen {
@@ -817,6 +856,7 @@ priv fn stand_down(mut s: Slot, up: std.sync.Channel<Up>) needs { std.Log, runti
 /// it, or, for a session that never saved anything, gets its code brought in.
 priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
     let ended: u64 = 0
+    let moved: u64 = 0
     // Whether anything of this workspace was here before this start: one that was is never made
     // again by it, whatever its record says, since it may hold work not saved yet.
     let before = here_before(cfg, workspace)
@@ -825,6 +865,17 @@ priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want) -> (Work
         match move got {
             .Ok(x) => return x,
             .Err(b) => {
+                // The heads moved between the peek and the take (the old workspace still saved):
+                // nothing was taken, and a write-back over a restored tree is not one of another
+                // capture's, so the workspace is made again for the heads there are now.
+                if b.why == HEADS_MOVED {
+                    if moved >= HEADS_MOVED_AGAIN { fail broke("the worktree's heads kept moving while they were restored") }
+                    moved += 1
+                    std.Log.log(.Info, "node.slot", "session $session: ${b.why}; the workspace is made again for the heads there are now", [.Str(telemetry.SESSION_ID, session), .Uint(telemetry.ATTEMPT, moved)])
+                    runtime.Runtime.remove(workspace) catch { e => fail broke("remove $workspace: ${show_runtime(e)}") }
+                    let _ = try std.sys.Fs.remove(std.path.join(workspace_dir(cfg.ctx.root, workspace), "workspace.json")) // discard: prepare_once writes the record again, whole, before the workspace is made
+                    continue
+                }
                 if b.why == RAN_BEFORE {
                     // A workspace never restored, in which something ran (a person's `mend-node exec`):
                     // it holds nothing of the session's, and is made again from nothing.
@@ -858,6 +909,9 @@ priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want) -> (Work
 
 /// How many times a workspace that ended while it started is started again.
 pub const STARTED_AGAIN: u64 = 2
+
+/// How many times a restore whose heads moved before its take is made again: four rounds in all.
+pub const HEADS_MOVED_AGAIN: u64 = 3
 
 /// A workspace's record as one start finds it.
 @derive(Eq, Show)
@@ -949,10 +1003,10 @@ priv fn prepare_once(cfg: Serve, session: str, workspace: str, move w: Want) -> 
                     fail b
                 },
             }
-            let saved = try save_lease(dir, l)
             let rec2 = made
             rec2.base = base
             let saved2 = try save_workspace(dir, rec2)
+            let saved = try save_lease(dir, l)
             if saved.is_err() || saved2.is_err() {
                 hang_up(conn)
                 fail broke("the restored workspace's records cannot be written")

@@ -143,9 +143,13 @@ priv fn contains_bytes(hay: [u8], needle: [u8]) -> bool {
 @derive(sql.Row, Eq, Show)
 priv struct KeyRow { public: Vec<u8>, sealed: Vec<u8> }
 
+@derive(sql.Row, Eq, Show)
+priv struct FirstRow { id: str, n: i64 }
+
 /// The session's registered heads, restored from the server's store into `out`, the repository's
-/// chains alone. Returns what went wrong, or "".
-priv fn restore_registered(r: Rig, sid: str, where: str, out: str, master_file: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Env, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+/// chains alone. With `first_repo`, the first capture of the code's chain registered of those
+/// there are, alone. Returns what went wrong, or "".
+priv fn restore_registered(r: Rig, sid: str, where: str, out: str, master_file: str, first_repo: bool = false) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Env, capture.disk.Sys, czstd.Sys, ossl.Sys } {
     let got: Option<str> = try {
         let base = store.pg_config(r.db_url)?
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(base))?
@@ -154,21 +158,25 @@ priv fn restore_registered(r: Rig, sid: str, where: str, out: str, master_file: 
                 let h = sql"SELECT project_id::text AS project_id, heads::text AS heads FROM worktrees WHERE session_id = $sid::uuid".query_one<HeadsRow>()?
                 let pid = h.project_id.clone()
                 let k = sql"SELECT public, sealed FROM project_keys WHERE project_id = $pid::uuid".query_one<KeyRow>()?
-                (h, k)
+                let first = sql"SELECT encode(c.id, 'hex') AS id, c.n FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = $sid::uuid AND c.chain = 'repo' ORDER BY c.n LIMIT 1".query_opt<FirstRow>()?
+                (h, k, first)
             }
         }
         provide { tls.Disabled } { pool.close() }
-        let (h, k) = found?
+        let (h, k, first) = found?
         let master = store.unhex((std.sys.Fs.read_text(master_file)?).trim())
         let private = capture.vault.open_private(master.view_of(), h.project_id, k.sealed.view_of()) catch { capture.vault.Refused { .. } => return "the project's key does not open under the master key" }
         let objects = objstore.Objects { backend: if where == "s3" { .S3 { s3: s3_env() } } else { .Disk { dir: where.clone() } }, token_secret: [] }
         let reader = objstore.SealedReader { objects, project: h.project_id.clone(), public: k.public.clone(), private }
         let heads = store.decode_heads(h.heads)
         let order: Vec<(str, capture.disk.Select)> = [("repo", .Source)]
-        for hd in heads { if hd.chain.starts_with("bulk-") { order.push((hd.chain.clone(), .Bulk)) } }
+        if !first_repo { for hd in heads { if hd.chain.starts_with("bulk-") { order.push((hd.chain.clone(), .Bulk)) } } }
+        let first_id = if first is .Some(f) { f.id } else { "" }
+        if first_repo && first_id.is_empty() { return "no capture of repo" }
         for (chain, sel) in order {
             let .Some(hd) = heads.find { x => x.chain == chain } else { return "no head of $chain" }
-            let id = capture.format.Key.parse(hd.id) ?? return "a head that is not a key"
+            let at = if first_repo && chain == "repo" { first_id } else { hd.id }
+            let id = capture.format.Key.parse(at) ?? return "a head that is not a key"
             let done = provide { objstore.SealedStore(reader) } { try capture.disk.restore(out, id, capture.disk.RestoreOptions { resume: true, select: sel, uid: -1, gid: -1 }) }
             if done is .Err(e) { return "restoring $chain: ${std.text.show(e.fault)} at ${capture.disk.show_path(e.path.view_of())}" }
         }

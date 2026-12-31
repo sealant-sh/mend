@@ -60,9 +60,10 @@ pub fn Saves.heads(s: Saves) -> Vec<guestproto.Head> {
     out
 }
 
-/// Restores `heads`, which must be in the guest's store, waiting up to `ms`.
-pub fn Conn.restore<S: ?Discard + Stream>(mut c: Conn<S>, heads: Vec<guestproto.Head>, k: guestproto.Keep, ms: u64) needs { std.sys.Clock } fails { Error } {
-    match c.call_within(.Restore { heads: heads.clone(), keep: k.clone() }, ms)? {
+/// Restores `heads`, which must be in the guest's store, waiting up to `ms`. With `keep_now`
+/// false the guest saves nothing until `keep` is called (`guestproto.Request.Restore`).
+pub fn Conn.restore<S: ?Discard + Stream>(mut c: Conn<S>, heads: Vec<guestproto.Head>, k: guestproto.Keep, ms: u64, keep_now: bool = true) needs { std.sys.Clock } fails { Error } {
+    match c.call_within(.Restore { heads: heads.clone(), keep: k.clone(), keep_now }, ms)? {
         .Restored { .. } => {},
         .Failed { error } => fail Error.Refused { error },
         other => fail Error.Unexpected { reply: std.text.show(other) },
