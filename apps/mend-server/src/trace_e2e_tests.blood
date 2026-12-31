@@ -51,6 +51,21 @@ priv fn traces_holding(dir: str, hex: str) -> u64 needs { std.sys.Process } {
     std.num.parse_u64(n) ?? 0
 }
 
+/// How many trace exports collector `dir` got that hold both the bytes of `hex` and `name`: a
+/// span of that name under that trace, when the export is one trace's.
+priv fn traced_spans(dir: str, hex: str, name: str) -> u64 needs { std.sys.Process } {
+    let n = tr_sh("python3 -I -c 'import glob,sys; t=bytes.fromhex(sys.argv[2]); n=sys.argv[3].encode(); print(sum(1 for f in glob.glob(sys.argv[1]+\"/got/*.body\") if \"/v1/traces\" in open(f[:-5]+\".path\").read() and t in open(f,\"rb\").read() and n in open(f,\"rb\").read()))' '$dir' '$hex' '$name'")
+    std.num.parse_u64(n) ?? 0
+}
+
+/// Whether a line of `log` holds every one of `parts`.
+priv fn log_line_with(log: str, parts: [str]) -> bool needs { std.sys.Fs } {
+    for l in (std.sys.Fs.read_text(log) ?? "").lines() {
+        if parts.all({ p => l.contains(p) }) { return true }
+    }
+    false
+}
+
 /// What makes a program export to the collector on `port`, trusting the rig's CA.
 priv fn tr_otel(r: Rig, port: u64) -> Vec<str> {
     ["OTEL_EXPORTER_OTLP_ENDPOINT=https://localhost:$port", "OTEL_EXPORTER_OTLP_CERTIFICATE=${rig_path(r, "ca.pem")}", "MEND_LOG_FORMAT=json"]
@@ -128,6 +143,23 @@ test "a person's request carries its trace to the node that runs its turn, kept 
                 continue(i + 1)
             }
             check(mut failures, both, "the node gave both turns under a trace, the one with no header too: ${spans_named(rig_path(r, "node-otel"), "turn.give")} turn.give spans")
+            // The first turn started the workspace: each step a span under its trace, as they ran.
+            let steps = ["start", "start.image", "start.runtime", "start.guest", "start.clone"]
+            let spanned = loop (i: u64 = 0) {
+                if steps.all({ n => traced_spans(rig_path(r, "node-otel"), TRACE, n) > 0 }) { break true }
+                if i > 600 { break false }
+                sleep_ms(100)
+                continue(i + 1)
+            }
+            let counts: Vec<str> = []
+            for n in steps { counts.push("$n ${traced_spans(rig_path(r, "node-otel"), TRACE, n)}") }
+            check(mut failures, spanned, "the workspace's start and each of its steps are spans under the first turn's trace: ${std.text.join(counts, ", ")}")
+            check(mut failures, spans_named(rig_path(r, "node-otel"), "start.restore") == 0, "a new session's workspace restores nothing")
+            // The agent's own start, its first word, the whole start, and the server's part, each with its time.
+            for st in ["start.agent", "start.ready", "turn.first_word"] {
+                check(mut failures, log_line_with(node_log, ["\"$st\"", "duration_ms"]), "the node said $st with its time")
+            }
+            check(mut failures, log_line_with(server_log, ["\"turn.queued\"", "duration_ms", turn]), "the server said how long the first turn waited before it went to the node")
         }
         check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         if node is .Ok(n) { kill_bg(n) }
