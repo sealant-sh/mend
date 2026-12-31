@@ -1,0 +1,119 @@
+namespace store
+
+// A session's stop on Postgres. Tagged `db`: they need MEND_TEST_DATABASE_URL.
+
+priv fn phase_of(turn: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT phase FROM turns WHERE id = $turn::uuid".scalar<str>()?
+}
+
+priv fn save_state_of(sid: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT save_state FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+}
+
+@tag("db")
+test "a stop asks the final save and stops the open turn at once, so a prompt sent just after it is not stopped by it" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("stop") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                // The stop of an idle session as two transactions: the save asked, then a prompt,
+                // then the stop of the open turn, which is now the prompt. The person's new
+                // prompt never runs: the fault one transaction closes.
+                let _ = p_ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                let late = p_queue_prompt(ada, sid, "one")? ?? fail sql.Error.NotFound
+                let _ = p_request_stop(ada, sid)? ?? fail sql.Error.NotFound
+                assert phase_of(late.id)? == "settled"
+                // The stop as one: the turn the agent has stops, the save is asked, and a prompt
+                // after it waits to run, with the session live again.
+                let (bob, s2, _) = second_session()?
+                let t1 = sending_turn(bob, s2, "zero")?
+                let stopped = p_stop_session(bob, s2)? ?? fail sql.Error.NotFound
+                assert stopped.turn == StopResult.Stopping { turn_id: t1.clone() }
+                assert save_state_of(s2)? == "stopping"
+                let next = p_queue_prompt(bob, s2, "one")? ?? fail sql.Error.NotFound
+                assert phase_of(next.id)? == "queued"
+                assert save_state_of(s2)? == "live"
+                // Stopped idle, then a prompt: the prompt waits to run too.
+                let (_, s3, _) = third_session(bob)?
+                let idle = p_stop_session(bob, s3)? ?? fail sql.Error.NotFound
+                assert idle.turn == StopResult.Idle
+                let after = p_queue_prompt(bob, s3, "one")? ?? fail sql.Error.NotFound
+                assert phase_of(after.id)? == "queued"
+                // Someone who may not stop it gets nothing, and nothing changes.
+                assert p_stop_session(ada, s2)? is .None
+                assert phase_of(next.id)? == "queued"
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+priv fn second_session() -> (str, str, str) needs { sql.Db } fails { sql.Error } {
+    let bob = create_person("Bob", key_of(2), "")?
+    let project = p_create_project(bob.id, "api", ["/tmp/repo"])?
+    let s = p_create_session(bob.id, project.id, "")? ?? fail sql.Error.NotFound
+    let w = worktree_of(s.id)? ?? fail sql.Error.NotFound
+    (bob.id, s.id, w.id)
+}
+
+priv fn third_session(bob: str) -> (str, str, str) needs { sql.Db } fails { sql.Error } {
+    let project = p_create_project(bob, "cli", ["/tmp/repo"])?
+    let s = p_create_session(bob, project.id, "")? ?? fail sql.Error.NotFound
+    let w = worktree_of(s.id)? ?? fail sql.Error.NotFound
+    (bob.clone(), s.id, w.id)
+}
+
+// The route's stop, as the race below runs it.
+priv fn race_stop(person: str, sid: str) -> bool needs { sql.Db } fails { sql.Error } {
+    p_stop_session(person, sid)? is .Some(_)
+}
+
+@tag("db")
+test "a stop and a prompt at the same time: the prompt is stopped only when it came first, and then the session stops" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("stop race") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 6)?
+        let checked = try {
+            let (ada, project) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let ada = create_person("Ada", key_of(1), "")?
+                let project = p_create_project(ada.id, "web", ["/tmp/repo"])?
+                (ada.id, project.id)
+            }
+            let bad: Vec<str> = []
+            for round in 0u64..40 {
+                let sid = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (p_create_session(ada, project, "")? ?? fail sql.Error.NotFound).id }
+                let turn = scope {
+                    let stop = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try race_stop(ada, sid)).unwrap_or(false) } }
+                    let prompt = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try p_queue_prompt(ada, sid, "go")).unwrap_or(.None) } }
+                    let stopped = std.tasks.Task.join_ok(move stop)
+                    let queued = std.tasks.Task.join_ok(move prompt)
+                    assert stopped
+                    queued
+                }
+                let .Some(t) = turn else { fail sql.Error.NotFound }
+                provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                    let phase = phase_of(t.id)?
+                    let save = save_state_of(sid)?
+                    // A prompt stopped while the session is live again was sent after the stop
+                    // and never runs: what two transactions let happen.
+                    if phase == "settled" && save == "live" { bad.push("round $round: $phase, $save") }
+                }
+            }
+            assert bad.is_empty()
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

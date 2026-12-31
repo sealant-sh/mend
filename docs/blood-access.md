@@ -181,8 +181,8 @@ out.
   organization and opens nothing, but it is not disabled: they come back by accepting a new
   invitation with their login and password. The operator is not removed from their only
   organization, since no one could then run the server. Then, at once: their
-  streams end, and their sessions are saved and stopped by Phase 3's stop (`ask_save` and the
-  turn's stop), never discarded; prompts of theirs still queued settle as interrupted. Being
+  streams end, and their sessions are saved and stopped by the one stop (`stop_in`: the final
+  save and the turn's stop), never discarded; prompts of theirs still queued settle as interrupted. Being
   removed and having one's work saved are two facts: `GET /org/departed` (`mend departed`) says, for
   the owners, each session of people who left and whether it is saved yet, with the machines still
   holding a workspace of it.

@@ -300,11 +300,8 @@ pub fn stop_sessions_without_access(limit: i64) -> Vec<StoppedRow> needs { sql.D
         let sid = d.session.clone()
         let stopped = sql.tx({ mut tx =>
             let .Some(_) = tx.scalar_opt<str>(sql"SELECT s.id::text FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people o ON o.id = s.owner_id WHERE s.id = $sid::uuid AND s.deleted_at IS NULL AND (o.disabled_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = s.owner_id)) FOR UPDATE OF s")? else { return false }
-            let _ = ask_save_in(tx, sid)?
-            let _ = stop_open_turn(tx, sid)?
             // Their prompts still queued never run: no one may send them now.
-            settle_queued(tx, sid, "its owner no longer has access")?
-            let _ = append_event(tx, sid, "", "session.stopped_no_access", sql"jsonb_build_object('why', 'its owner no longer has access: it is saved and stopped, never discarded')")?
+            let _ = stop_in(tx, sid, .NoAccess)?
             let org = d.org.clone()
             audit(tx, org, "", "session.stopped_no_access", sid, sql"jsonb_build_object('owner', ${d.owner}::text)")?
             true

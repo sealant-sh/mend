@@ -482,13 +482,62 @@ pub fn save_of_session(id: str) -> Option<SaveRow> needs { sql.Db } fails { sql.
 /// A person asks to stop session `id` with a final save. Returns the stop's number. A stop asked
 /// again while one is under way, or after it failed, is a retry: a new number, the same save,
 /// which final captures of the first stop it retries settle (`save_first`). A stop after a prompt
-/// is a new save: final captures of a stop before the prompt never settle it.
+/// is a new save: final captures of a stop before the prompt never settle it. The save alone,
+/// leaving the open turn be: a route stops with `stop_session`, which does both at once.
 pub fn ask_save(g: access.Grant, id: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.StopSession || g.subject() != id { return .None }
     sql.tx({ mut tx =>
         let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return .None }
         if !hold(tx, g)? { return .None }
         ask_save_in(tx, id)?
+    })?
+}
+
+/// Why a session stops, and what goes with the final save and the open turn's stop.
+@derive(Eq, Show)
+pub enum StopWhy {
+    /// A person stopped it.
+    Person
+    /// The machine it runs on is drained: the turn is stopped only when the agent has it, and a
+    /// prompt that waits goes on on another machine.
+    Drained { running: bool }
+    /// Its owner may no longer steer it: its queued prompts never run.
+    NoAccess
+}
+
+/// What a stop did: the final save's number, and what became of the oldest open turn.
+@derive(Eq, Show)
+pub struct Stopped {
+    pub ask: i64
+    pub turn: StopResult
+}
+
+/// The one stop of session `id`, whose row `tx` holds: the final save asked and the open turn
+/// stopped in the same transaction, so nothing (a prompt) comes between the two, as it could when
+/// they were two. Every stop goes through here, a person's or the server's, with its reason.
+pub fn stop_in(tx: sql.Tx, id: str, why: StopWhy) -> Option<Stopped> needs { sql.Db } fails { sql.Error } {
+    let .Some(ask) = ask_save_in(tx, id)? else { return .None }
+    let stop_turn = match why { .Drained { running } => running, _ => true }
+    let turn = if stop_turn { stop_open_turn(tx, id)? ?? StopResult.Idle } else { StopResult.Idle }
+    match why {
+        .Person => {},
+        .Drained { .. } => { let _ = append_event(tx, id, "", "session.drained", sql"jsonb_build_object('why', 'the machine it runs on is drained: its work is saved and it stops, and its next prompt goes on on another machine')")? },
+        .NoAccess => {
+            settle_queued(tx, id, "its owner no longer has access")?
+            let _ = append_event(tx, id, "", "session.stopped_no_access", sql"jsonb_build_object('why', 'its owner no longer has access: it is saved and stopped, never discarded')")?
+        },
+    }
+    .Some(Stopped { ask, turn })
+}
+
+/// A person's stop of session `id`, for `g` (`StopSession`): `stop_in`, under the session's lock,
+/// decided again there. `None` when there is no such session or the grant no longer stands.
+pub fn stop_session(g: access.Grant, id: str) -> Option<Stopped> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.StopSession || g.subject() != id { return .None }
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return .None }
+        if !hold(tx, g)? { return .None }
+        stop_in(tx, id, .Person)?
     })?
 }
 
