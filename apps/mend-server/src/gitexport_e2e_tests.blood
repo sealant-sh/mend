@@ -43,8 +43,32 @@ priv fn last_lines(text: str, n: u64) -> str {
     out
 }
 
-/// The last 80 lines of the log at `path`.
-priv fn log_tail(path: str) -> str needs { std.sys.Fs } { last_lines(std.sys.Fs.read_text(path) ?? "", 80) }
+@derive(std.Json)
+priv struct LogRecord {
+    ts: str = ""
+    level: str = ""
+    target: str = ""
+    msg: str = ""
+}
+
+/// A log line in brief: a record as its time, level, target and message, at most 200 characters;
+/// any other line as it is, cut the same.
+priv fn brief(line: str) -> str {
+    let rec: Option<LogRecord> = if line.starts_with("{") { try std.json.decode<LogRecord>(line) } else { .None }
+    let t = match rec {
+        .Some(r) => "${if r.ts.len() >= 23 { r.ts[11..23].clone() } else { r.ts.clone() }} ${r.level} ${r.target}: ${r.msg}",
+        .None => line.clone(),
+    }
+    if t.len() > 200 { "${t[0..t.floor_char_boundary(200)]}…" } else { t }
+}
+
+/// The last 40 lines of the log at `path`, each in brief, so a failure's four logs fit the
+/// test's output whole.
+priv fn log_tail(path: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    for l in last_lines(std.sys.Fs.read_text(path) ?? "", 40).lines() { out.push("${brief(l)}\n") }
+    out
+}
 
 /// The stale workspace `ws` of session `sid`, as `GET /sessions/{id}/saves` says it.
 priv fn stale_export(port: u16, key: str, sid: str, ws: str) -> Option<api.StaleWorkspace> needs { std.sys.Net, std.sys.Clock } {
@@ -201,7 +225,9 @@ test "a stale workspace's work is exported to the forge with the asker's Git log
             let (said, outcome) = settled_text(s, t)
             // The turn after the cut runs on node B: the session moved. When it did not, what
             // follows cannot pass, so the test stops here and says where it went and what it said.
-            let node_b = (std.sys.Fs.read_text(std.path.join(b.state, "node-id")) ?? "").trim()
+            // Node B's id is the server's for its machine (`create-node --name second`), which the
+            // record names; its state's `node-id` is only what it labels its containers with.
+            let node_b = db_text(r, "SELECT id::text FROM nodes WHERE name = 'second'")
             placed = placements(port, r.key, s.sid)
             let on_b = !node_b.is_empty() && !placed.is_empty() && placed[placed.len() - 1].starts_with("$node_b#")
             check(mut failures, outcome == "completed" && on_b, "the turn after the cut completed on node B ($node_b): it settled '$outcome', saying '$said'; the session's workspaces were placed on ${std.text.show(placed)}")
@@ -264,8 +290,12 @@ test "a stale workspace's work is exported to the forge with the asker's Git log
     }
 }
 
-test "a failure's log is its last lines, saying how many were left out" {
+test "a failure's log is its last lines, saying how many were left out, each record in brief" {
     assert last_lines("a\nb\nc\n", 2) == "(the first 1 lines left out)\nb\nc\n"
     assert last_lines("a\nb\n", 5) == "a\nb\n"
     assert last_lines("", 5) == ""
+    let rec = r#"{"ts":"2026-12-31T15:21:22.816648652Z","level":"warn","kind":"event","target":"node","msg":"the connection to the server broke","fields":{"service":"mend-node"}}"#
+    assert brief(rec) == "15:21:22.816 warn node: the connection to the server broke"
+    assert brief("https GET /x") == "https GET /x"
+    assert brief("x".repeat(300)).len() < 210
 }
