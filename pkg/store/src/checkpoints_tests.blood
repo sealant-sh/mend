@@ -15,7 +15,7 @@ test "a mark or final save of the repository is a checkpoint from its register, 
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, sid, w) = a_session()?
                 let _ = take_lease(w, "n1/a", false)?
                 // An automatic save is no checkpoint; a mark is, and so is a final save; another
@@ -52,7 +52,7 @@ test "a mark or final save of the repository is a checkpoint from its register, 
                 assert capture_keeps(w)?.is_empty()
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -67,7 +67,7 @@ test "one landing of a session at a time, its mark heard only from the session's
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, sid, w) = a_session()?
                 let _ = sql"UPDATE sessions SET node_id = 'n1' WHERE id = $sid::uuid".exec()?
                 let _ = sql"UPDATE sessions SET active_at = now() - interval '2 days' WHERE id = $sid::uuid".exec()?
@@ -105,7 +105,7 @@ test "one landing of a session at a time, its mark heard only from the session's
                 assert landings_of(sid)?.len() == 2
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -120,7 +120,7 @@ test "the derive cache keeps many rows in a few statements, an empty value and a
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (_, sid, _) = a_session()?
                 let p = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
                 let items: Vec<(Vec<u8>, Vec<u8>)> = []
@@ -143,7 +143,7 @@ test "the derive cache keeps many rows in a few statements, an empty value and a
                 assert cache_get(p, "tree", [keys[0].clone()])? == [.Some([])]
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }

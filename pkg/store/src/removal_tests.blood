@@ -54,7 +54,7 @@ test "asks open before they are sent, a status closes what it covers, and a save
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (_, sid, _) = held_session("n1")?
                 // The first ask was the held session's; a turn's is the second, and the same
                 // again for the same turn.
@@ -108,7 +108,7 @@ test "asks open before they are sent, a status closes what it covers, and a save
                 assert there.blocked.is_empty() && there.ended.is_empty()
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -123,7 +123,7 @@ test "never removed: unsaved, an ask open, a refused removal, and a workspace th
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (_, sid, _) = held_session("n1")?
                 mark_saved(sid)?
                 // Not saved, by the guest's word: kept whatever its age.
@@ -169,7 +169,7 @@ test "never removed: unsaved, an ask open, a refused removal, and a workspace th
                 assert not_there(sid)?.blocked.is_empty()
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -184,7 +184,7 @@ test "a discard is the owner's alone, on what was shown, audited, its asks fence
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, sid, _) = held_session("n1")?
                 let bob = create_person("Bob", key_of(2), "")?.id
                 assert p_discard_preview(bob, sid, "", "")? is .None
@@ -224,7 +224,7 @@ test "a discard is the owner's alone, on what was shown, audited, its asks fence
                 assert kinds.len() == 2 && kinds[0].kind == "workspace.discarded" && kinds[1].kind == "workspace.removed"
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -242,7 +242,7 @@ test "a discard says what this workspace loses, not what the session's other one
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, sid, w) = held_session("n1")?
                 let add = "INSERT INTO captures (worktree_id, chain, n, id, kind, epoch, registered_at) VALUES"
                 let _ = sql"${sql.frag(add)} ($w::uuid, 'repo', 1, decode(repeat('01', 32), 'hex'), 'auto', 1, now() - interval '3 hours')".exec()?
@@ -258,7 +258,7 @@ test "a discard says what this workspace loses, not what the session's other one
                 assert row_of(sid, "n1")?.discard_lost == p.lost
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -273,7 +273,7 @@ test "a node forgotten by the server's owner: what it held reads gone, its token
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let n = create_node("far", key_of(7))?
                 let (_, sid, _) = held_session(n.id)?
@@ -291,7 +291,7 @@ test "a node forgotten by the server's owner: what it held reads gone, its token
                 assert forget_node(n.id)? == 0
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -300,7 +300,7 @@ test "a node forgotten by the server's owner: what it held reads gone, its token
 /// One writer of the lock race: forty transactions of kind `k`, each failure kept in `lock_failed`.
 priv fn locker(pool: sql.pg.Pool, sid: str, w: str, holder: str, k: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     for i in 0u64..40 {
-        let r = provide { sql.pg.Pooled(pool) } {
+        let r = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             try {
                 match (k + i) % 6 {
                     0 => { let _ = register(reg(w, "repo", 1, 100 + i, 1, 0), true, "")? },
@@ -314,7 +314,7 @@ priv fn locker(pool: sql.pg.Pool, sid: str, w: str, holder: str, k: u64) needs {
         }
         if r is .Err(e) {
             let why = std.text.show(e)
-            let _ = provide { sql.pg.Pooled(pool) } { try sql"INSERT INTO lock_failed (why) VALUES ($why)".exec() }
+            let _ = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sql"INSERT INTO lock_failed (why) VALUES ($why)".exec() }
         }
     }
 }
@@ -330,7 +330,7 @@ test "registers, takeovers, moves, reports, asks, statuses and removals of one s
         }
         let (base, name, pool) = scratch_pool(url, 12)?
         let checked = try {
-            let (sid, w) = provide { sql.pg.Pooled(pool) } {
+            let (sid, w) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (_, sid, w) = held_session("n1")?
                 let _ = sql"CREATE TABLE lock_failed (why text)".exec()?
                 (sid, w)
@@ -338,13 +338,13 @@ test "registers, takeovers, moves, reports, asks, statuses and removals of one s
             let holder = "n1/${workspace_name(sid)}"
             let jobs: Vec<u64> = [0, 1, 2, 3, 4, 5]
             std.tasks.par_for(jobs) { k => locker(pool, sid, w, holder, k) }
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let failed = sql"SELECT why FROM lock_failed".query_as<WhyRow>()?
                 for f in failed { std.sys.Stdio.eprintln("lock race: ${f.why}") }
                 assert failed.is_empty()
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }

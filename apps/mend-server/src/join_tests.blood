@@ -434,9 +434,9 @@ test "a reply survives the database refusing the first write of each kind" {
         std.sys.Fs.make_dir_all(repo)?
         make_repo(repo, "normal", 30)?
         let port = free_port(r)?
-        let admin = pg.connect(store.pg_config(r.db_url)?)?
-        let planted = try admin.simple_query(FAIL_FIRST_WRITES)
-        admin.close()
+        let admin = provide { tls.Disabled, crypto.Unaudited } { pg.connect(store.pg_config(r.db_url)?)? }
+        let planted = provide { tls.Disabled } { try admin.simple_query(FAIL_FIRST_WRITES) }
+        provide { tls.Disabled } { admin.close() }
         check(mut failures, planted.is_ok(), "the failures were planted")
         let server_log = rig_path(r, "server.log")
         let srv = bg_server(r, port, server_log, 0)?

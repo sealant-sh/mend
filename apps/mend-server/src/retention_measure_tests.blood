@@ -114,7 +114,7 @@ priv fn registers_while(pool: sql.pg.Pool, w: str, stop: std.sync.Atomic<bool>) 
         let parent: Vec<u8> = if n == 0 { [] } else { mkey_at(0xc0, n) }
         let r = store.Register { worktree: w.clone(), chain: "repo", epoch: 1, id: mkey_at(0xc0, n + 1), n: n + 1, parent, kind: "auto", packs: ps }
         let t0 = now_ns()
-        let got = provide { sql.pg.Pooled(pool) } { try store.register(r, true, "") }
+        let got = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.register(r, true, "") }
         times.push((now_ns() - t0) / 1_000_000)
         if got is .Ok(x) && x.answer == capture.Answer.Taken && x.again.is_empty() { n += 1 }
         sleep_ms(20)
@@ -135,7 +135,7 @@ priv fn measure_retention(name: str) -> bool needs { Hub, std.sys.Net, std.sys.D
         pc.max_size = 8
         let pool = sql.pg.Pool.open(pc)?
         let measured: Option<bool> = try measured_run(pool, s3, mut failures)
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         store.drop_scratch(base, dbname)?
         measured ?? false
     }
@@ -165,7 +165,7 @@ priv fn measured_run(pool: sql.pg.Pool, s3: bool, mut failures: Vec<str>) -> boo
         }
         let keep = Keeping { objects: objstore.Objects { backend, token_secret: std.bytes.of_str("measure-secret") }, master: [] }
         let keep_far = Keeping { objects: objstore.Objects { backend: far, token_secret: std.bytes.of_str("measure-secret") }, master: [] }
-        let (project, worktrees, extra) = provide { sql.pg.Pooled(pool) } {
+        let (project, worktrees, extra) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             let _ = store.migrate()?
             let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?
             let p = store.create_project(store.grant_as(ada.id, .CreateProject, "")? ?? fail sql.Error.NotFound, "measured", ["/tmp/none"], false)? ?? fail sql.Error.NotFound
@@ -184,8 +184,8 @@ priv fn measured_run(pool: sql.pg.Pool, s3: bool, mut failures: Vec<str>) -> boo
         let t_fill = now_ns()
         let put = fill_measured_store(keep, project)
         std.sys.Stdio.eprintln("retention measured: ${if s3 { "S3" } else { "disk" }}: $put objects put in ${(now_ns() - t_fill) / 1_000_000} ms to set up")
-        let seq0 = provide { sql.pg.Pooled(pool) } { scanned_rows()? }
-        let by0 = provide { sql.pg.Pooled(pool) } { scans_by_table()? }
+        let seq0 = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { scanned_rows()? }
+        let by0 = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { scans_by_table()? }
         own_peak_reset()
         let kib0 = own_peak_kib()
         let stop = std.sync.Atomic.new(false)
@@ -207,7 +207,7 @@ priv fn measured_run(pool: sql.pg.Pool, s3: bool, mut failures: Vec<str>) -> boo
                 total.doomed += l.doomed
                 total.deleted += l.deleted
                 total.refused += l.refused
-                let left: i64 = provide { sql.pg.Pooled(pool) } { (try sql"SELECT (SELECT count(*) FROM store_trash WHERE NOT again AND due_at <= now()) + (SELECT count(*) FROM pack_candidates) + (SELECT count(*) FROM worktrees WHERE retain_at <= now())".scalar<i64>()).ok() ?? 0 }
+                let left: i64 = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try sql"SELECT (SELECT count(*) FROM store_trash WHERE NOT again AND due_at <= now()) + (SELECT count(*) FROM pack_candidates) + (SELECT count(*) FROM worktrees WHERE retain_at <= now())".scalar<i64>()).ok() ?? 0 }
                 if left == 0 || looks > 10_000 { break }
             }
             stop.store(true, .Release)
@@ -220,16 +220,16 @@ priv fn measured_run(pool: sql.pg.Pool, s3: bool, mut failures: Vec<str>) -> boo
         let requests = delay_connections(count_file) - c0
         // A look with nothing due: what it reads.
         sleep_ms(1_500)
-        let seq1 = provide { sql.pg.Pooled(pool) } { scanned_rows()? }
-        let by1 = provide { sql.pg.Pooled(pool) } { scans_by_table()? }
+        let seq1 = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { scanned_rows()? }
+        let by1 = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { scans_by_table()? }
         let t1 = now_ns()
         let idle = retention_once(pool, .Some(keep_far), 0, 0)?
         let idle_ms = (now_ns() - t1) / 1_000_000
         sleep_ms(1_500)
-        let seq2 = provide { sql.pg.Pooled(pool) } { scanned_rows()? }
-        let by2 = provide { sql.pg.Pooled(pool) } { scans_by_table()? }
-        let kept = provide { sql.pg.Pooled(pool) } { sql"SELECT count(*)::bigint FROM captures".scalar<i64>()? }
-        let named_gone = provide { sql.pg.Pooled(pool) } { sql"SELECT count(*)::bigint FROM capture_spans s JOIN capture_packs p ON p.id = s.pack WHERE p.state <> 'live'".scalar<i64>()? }
+        let seq2 = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { scanned_rows()? }
+        let by2 = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { scans_by_table()? }
+        let kept = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { sql"SELECT count(*)::bigint FROM captures".scalar<i64>()? }
+        let named_gone = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { sql"SELECT count(*)::bigint FROM capture_spans s JOIN capture_packs p ON p.id = s.pack WHERE p.state <> 'live'".scalar<i64>()? }
         std.sys.Stdio.eprintln("retention measured: ${if s3 { "S3 through a 40 ms round trip" } else { "disk" }}: ${total.dropped} of ${SESSIONS * CAPTURES_EACH} captures dropped (${kept} kept), ${total.doomed} of ${SESSIONS * CAPTURES_EACH * PACKS_EACH_CAPTURE} packs doomed, ${total.deleted} objects deleted (${total.refused} refused), in $ms ms over $looks looks; ${if s3 { "$requests connections to the store; " } else { "" }}peak memory ${peak / 1_024} MiB (from ${kib0 / 1_024}); while it ran, ${times.len()} registers of another session: median ${percentile_of(times, 50)} ms, p95 ${percentile_of(times, 95)} ms, max ${percentile_of(times, 100)} ms")
         std.sys.Stdio.eprintln("retention measured: a look with nothing due took $idle_ms ms; it read ${seq2 - seq1} rows of the tables that grow with history by whole-table scans (the loaded looks ${seq1 - seq0}: ${scan_words(by0, by1)}); by table: ${scan_words(by1, by2)}; it did ${idle.dropped + idle.doomed + idle.deleted}")
         check(mut failures, total.dropped > 0 && total.deleted > 0, "retention dropped and deleted")

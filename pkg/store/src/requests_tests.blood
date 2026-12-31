@@ -27,7 +27,7 @@ test "a turn the server settles closes its requests, open and answered, and no a
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, sid, _) = a_session()?
                 assert move_session(sid, "", "n1", "")? == .Some([])
                 // A turn on n1 asks two questions; its owner answers one.
@@ -55,7 +55,7 @@ test "a turn the server settles closes its requests, open and answered, and no a
                 assert due.len() == 1 && due[0].id == "2/n:c"
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }

@@ -122,7 +122,7 @@ test "health answers at once while API requests wait on a locked table" {
         let srv = start_server(bin, db_url, [])?
         let port = srv.port
         // Every authenticated request reads access_keys first, so this lock holds them all.
-        let connected = try pg.connect(config)
+        let connected = provide { tls.Disabled, crypto.Unaudited } { try pg.connect(config) }
         let blocker = match move connected {
             .Ok(c) => c,
             .Err(_) => {
@@ -130,7 +130,7 @@ test "health answers at once while API requests wait on a locked table" {
                 fail std.sys.IoError { kind: .Other { code: 0 }, path: "connect" }
             },
         }
-        let locked = try { let _ = blocker.simple_query("BEGIN; LOCK TABLE access_keys IN ACCESS EXCLUSIVE MODE")? }
+        let locked = provide { tls.Disabled } { try { let _ = blocker.simple_query("BEGIN; LOCK TABLE access_keys IN ACCESS EXCLUSIVE MODE")? } }
         check(mut failures, locked.is_ok(), "the test locked access_keys")
         let waiting: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
         check(mut failures, open_waiting(port, ada, 12, mut waiting), "twelve requests sent")
@@ -138,9 +138,9 @@ test "health answers at once while API requests wait on a locked table" {
         let slowest = slowest_health(port, 5)
         check(mut failures, slowest is .Some(ms) && ms < 250, "health answered fast while queries waited: ${std.text.show(slowest)} ms")
         check(mut failures, !any_answered(waiting, 50), "the locked requests had not answered yet")
-        let rolled = try { let _ = blocker.simple_query("ROLLBACK")? }
+        let rolled = provide { tls.Disabled } { try { let _ = blocker.simple_query("ROLLBACK")? } }
         check(mut failures, rolled.is_ok(), "the test released the lock")
-        blocker.close()
+        provide { tls.Disabled } { blocker.close() }
         let answered = drain_replies(move waiting, 10_000)
         check(mut failures, answered == 12, "every waiting request answered once the lock went: $answered")
         let _ = stop_server(move srv)?
@@ -151,7 +151,7 @@ test "health answers at once while API requests wait on a locked table" {
 
 priv fn append_ticks(pool: sql.pg.Pool, sid: str, n: i64) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let failed: u64 = 0
-    provide { sql.pg.Pooled(pool) } {
+    provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
         for i in 0i64..n {
             let r = try {
                 sql.tx({ mut tx => store.append_event(tx, sid, "", "test.tick", sql"jsonb_build_object('i', $i::bigint)")? })?
@@ -181,7 +181,7 @@ test "a stream that reconnects while events commit gets each one once, in order"
         let srv = match move started {
             .Ok(s) => s,
             .Err(e) => {
-                pool.close()
+                provide { tls.Disabled } { pool.close() }
                 fail e
             },
         }
@@ -209,7 +209,7 @@ test "a stream that reconnects while events commit gets each one once, in order"
             check(mut failures, all.len() == total, "saw ${all.len()} of $total events")
             check(mut failures, runs_from_one(all.view_of()), "each event once, in order, across two reconnects")
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         let _ = stop_server(move srv)?
         check(mut failures, ran.is_ok(), "ran without I/O errors")
         store.drop_scratch(base, db)?
@@ -269,10 +269,10 @@ test "a server started while a dead one's lease is still being freed waits for i
         let config = store.create_scratch(base, db)?
         // Postgres ends this session after a second and only then frees its lock, as it does with
         // the connection of a server that was just killed.
-        let dead = pg.connect(config)?
-        let held = try dead.simple_query("SET idle_session_timeout = '1s'; SELECT pg_advisory_lock(${store.ENGINE_LOCK_KEY})")
+        let dead = provide { tls.Disabled, crypto.Unaudited } { pg.connect(config)? }
+        let held = provide { tls.Disabled } { try dead.simple_query("SET idle_session_timeout = '1s'; SELECT pg_advisory_lock(${store.ENGINE_LOCK_KEY})") }
         let started = try start_server(bin, url_with_database(url, db), [])
-        dead.close()
+        provide { tls.Disabled } { dead.close() }
         let failures: Vec<str> = []
         check(mut failures, held.is_ok(), "the lease was held")
         match move started {

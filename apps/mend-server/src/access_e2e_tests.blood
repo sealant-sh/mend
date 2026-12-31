@@ -89,7 +89,7 @@ priv fn sign_in_as(port: u16, origin: str, login: str, password: str) -> str nee
 /// Sets `person`'s login and password in the database, as `mend-server set-password` does.
 priv fn set_password_of(pool: sql.pg.Pool, person: str, login: str, password: str) -> bool needs { ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let .Some(h) = hash_password(std.Redacted.new(password.clone())) else { return false }
-    provide { sql.pg.Pooled(pool) } {
+    provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
         let done = try {
             if !store.set_login(person, login)? { fail sql.Error.Constraint }
             let _ = store.set_password(person, h, "", "", "test")?
@@ -109,7 +109,7 @@ priv fn accept_new(port: u16, token: str, name: str, login: str, password: str) 
 /// a password. Returns her key and id.
 priv fn seed_ada(bin: str, db_url: str, pool: sql.pg.Pool, mut failures: Vec<str>) -> (str, str) needs { ossl.Sys, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { std.sys.IoError, std.sys.Nonzero } {
     let ada_key = create_person_key(bin, db_url, "Ada")?
-    let found: Option<access.Actor> = provide { sql.pg.Pooled(pool) } { (try store.actor_for_key(key_hash(ada_key))).ok() ?? .None }
+    let found: Option<access.Actor> = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try store.actor_for_key(key_hash(ada_key))).ok() ?? .None }
     let ada_id = found.map({ move a => a.person }) ?? ""
     check(mut failures, set_password_of(pool, ada_id, "ada", PASSWORD_ADA), "Ada's password is set")
     (ada_key, ada_id)
@@ -165,7 +165,7 @@ priv fn build_world(port: u16, ada_key: str, ada_id: str, mut failures: Vec<str>
 /// What the database holds that a refusal must not change: counts of every table, and the
 /// columns any effect would move.
 priv fn snapshot(pool: sql.pg.Pool) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    provide { sql.pg.Pooled(pool) } {
+    provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
         let got = try {
             let counts = sql"SELECT string_agg(t, ',' ORDER BY t) FROM (SELECT table_name || '=' || (xpath('/row/n/text()', query_to_xml('SELECT count(*) AS n FROM ' || quote_ident(table_name), false, true, '')))[1]::text AS t FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name NOT IN ('sign_in_failures', 'schema_migrations')) x".scalar<str>()?
             let moved = sql"SELECT md5(coalesce((SELECT string_agg(id::text || save_state || save_ask || last_seq || coalesce(deleted_at::text, '') || owner_id::text, ',' ORDER BY id) FROM sessions), '') || coalesce((SELECT string_agg(id::text || phase || stop::text, ',' ORDER BY id) FROM turns), '') || coalesce((SELECT string_agg(organization_id::text || person_id::text || role, ',' ORDER BY organization_id, person_id) FROM memberships), '') || coalesce((SELECT string_agg(id::text || coalesce(revoked_at::text, '') || coalesce(expires_at::text, ''), ',' ORDER BY id) FROM access_keys), '') || coalesce((SELECT string_agg(id::text || owner_id::text || shared::text, ',' ORDER BY id) FROM projects), '') || coalesce((SELECT string_agg(id::text || coalesce(accepted_at::text, '') || coalesce(revoked_at::text, ''), ',' ORDER BY id) FROM invitations), '') || coalesce((SELECT string_agg(id::text || coalesce(ended_at::text, '') || organization_id::text, ',' ORDER BY id) FROM web_sessions), '') || coalesce((SELECT string_agg(id::text || coalesce(disabled_at::text, '') || coalesce(password_hash, '') || operator::text, ',' ORDER BY id) FROM people), '') || coalesce((SELECT string_agg(id::text || coalesce(max_open_sessions::text, ''), ',' ORDER BY id) FROM organizations), ''))".scalar<str>()?
@@ -353,7 +353,7 @@ test "every route, as each of five people by key and by sign-in and as no one: a
         let srv = match move started {
             .Ok(s) => s,
             .Err(e) => {
-                pool.close()
+                provide { tls.Disabled } { pool.close() }
                 store.drop_scratch(base, db)?
                 fail e
             },
@@ -422,7 +422,7 @@ test "every route, as each of five people by key and by sign-in and as no one: a
         }
         std.sys.Stdio.eprintln("access walk: ${counts.lookup("hidden") ?? 0} hidden, ${counts.lookup("refused") ?? 0} refused, ${counts.lookup("nobody") ?? 0} with no login, ${counts.lookup("allowed reads") ?? 0} allowed reads")
         let stopped = try stop_server(move srv)
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         let log = match stopped { .Ok((_, l)) => l, .Err(_) => "" }
         check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran.err())}")
         check(mut failures, !log.contains("long password") && !log.contains("mend_session="), "the server's log holds no password and no cookie")

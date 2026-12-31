@@ -18,7 +18,7 @@ test "a move settles what the old node may have, the lease goes only to the node
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, sid, w) = a_session()?
                 // A new session is placed, once: a second placement from a stale read changes nothing.
                 assert move_session(sid, "", "n1", "")? == .Some([])
@@ -77,7 +77,7 @@ test "a move settles what the old node may have, the lease goes only to the node
                 assert restore_of(sid)? == RestoreRow { state: "failed", why: "the store no longer has 1 packs" }
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -92,7 +92,7 @@ test "a session goes back to the node that still holds its worktree when the nod
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, sid, _) = a_session()?
                 assert move_session(sid, "", "n1", "")? == .Some([])
                 assert take_placed(sid, "n1", "n1/s-a")? is .Lease(_)
@@ -109,7 +109,7 @@ test "a session goes back to the node that still holds its worktree when the nod
                 assert !move_back(sid, "n1")?
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }

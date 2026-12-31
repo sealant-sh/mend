@@ -21,7 +21,7 @@ priv fn assert_seqs_run(session_id: str, want: i64) needs { sql.Db } fails { sql
 }
 
 priv fn append_ticks(pool: sql.pg.Pool, sid: str, n: i64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    provide { sql.pg.Pooled(pool) } {
+    provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
         for i in 0i64..n {
             let appended = try {
                 sql.tx({ mut tx =>
@@ -45,14 +45,14 @@ test "the migrations make every table, apply once and stay recorded" {
         let config = create_scratch(base, name)?
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 assert migrate()? == migrations().len()
                 assert migrate()? == 0
                 let tables = sql"SELECT count(*)::bigint FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('people', 'access_keys', 'projects', 'repositories', 'sessions', 'turns', 'session_events', 'engine_lease', 'nodes', 'worktrees', 'captures', 'capture_refusals', 'capture_packs', 'capture_objects', 'capture_dirs', 'project_keys', 'node_logs', 'stale_workspaces', 'workspaces', 'workspace_asks', 'capture_spans', 'pack_candidates', 'store_trash', 'capture_uploads', 'capture_pins', 'checkpoints', 'capture_needs', 'checkpoint_cache', 'landings', 'organizations', 'memberships', 'invitations', 'password_resets', 'web_sessions', 'sign_in_failures', 'approvals', 'audit_events', 'server_secrets', 'agent_requests', 'agent_logins', 'pairing_misses')".scalar<i64>()?
                 assert tables == 41
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -70,7 +70,7 @@ test "a database migrated past what this program knows is refused, and an older 
         let config = create_scratch(base, name)?
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 // An empty database is older than this program: it is migrated.
                 assert newest_applied()? == 0
                 assert (try migrate_unless_newer()).ok() == .Some(migrations().len())
@@ -83,7 +83,7 @@ test "a database migrated past what this program knows is refused, and an older 
                 assert refused.err() == .Some(Migrating.Newer { have: future, know: newest_known() })
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -103,7 +103,7 @@ test "events appended at once from many tasks get every sequence number once" {
         pc.max_size = 8
         let pool = sql.pg.Pool.open(pc)?
         let checked = try {
-            let sid = provide { sql.pg.Pooled(pool) } {
+            let sid = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let ada = create_person("Ada", key_of(1), "")?
                 let project = p_create_project(ada.id, "web", [])?
@@ -113,14 +113,14 @@ test "events appended at once from many tasks get every sequence number once" {
             // sql.Db is not shareable: each task provides its own over the shared pool.
             let writers: Vec<u64> = [0, 1, 2, 3, 4, 5]
             std.tasks.par_for(writers) { _w => append_ticks(pool, sid, 40) }
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 assert_seqs_run(sid, 240)?
                 let tail = events_after(sid, 238, 10)?
                 assert tail.len() == 2
                 assert tail.get_view(0) is .Some(first) && first.seq == 239
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -138,7 +138,7 @@ test "someone else's project, session and turns read as missing" {
         let config = create_scratch(base, name)?
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let ada = create_person("Ada", key_of(1), "")?
                 let bob = create_person("Bob", key_of(2), "")?
@@ -164,7 +164,7 @@ test "someone else's project, session and turns read as missing" {
                 assert p_get_session(ada.id, s.id)?.map({ move r => r.last_seq }) == .Some(0)
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -182,7 +182,7 @@ test "a turn steps through its lease and a restart keeps a turn that was being s
         let config = create_scratch(base, name)?
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let ada = create_person("Ada", key_of(1), "")?
                 let project = p_create_project(ada.id, "web", ["/tmp/repo"])?
@@ -267,7 +267,7 @@ test "a turn steps through its lease and a restart keeps a turn that was being s
                 assert mark_waiting(s.id, fourth.id)?
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -284,8 +284,8 @@ test "one server holds the engine lease and a closed connection frees it" {
         let name = scratch_name()?
         let config = create_scratch(base, name)?
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
-        let migrated = try { provide { sql.pg.Pooled(pool) } { let _ = migrate()? } }
-        pool.close()
+        let migrated = try { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { let _ = migrate()? } }
+        provide { tls.Disabled } { pool.close() }
         let checked = try {
             if migrated.is_err() { fail ControlError.Db { why: "the migrations failed" } }
             let first = Control.open(config)?
@@ -335,7 +335,7 @@ test "an install from before organizations gets one, with every person an owner 
         let config = create_scratch(base, name)?
         let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 // Migrations 1 to 6, and what a person had made with them.
                 assert sql.migrate(migrations().slice(0, 6))? == 6
                 let ada = sql"INSERT INTO people (name, created_at) VALUES ('Ada', now() - interval '1 day') RETURNING id::text".scalar<str>()?
@@ -359,7 +359,7 @@ test "an install from before organizations gets one, with every person an owner 
                 assert !sql"SELECT shared FROM projects WHERE id = $pid::uuid".scalar<bool>()?
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -379,19 +379,19 @@ test "an empty install's first person is the operator and owns an organization o
         pc.max_size = 8
         let pool = sql.pg.Pool.open(pc)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } { let _ = migrate()? }
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { let _ = migrate()? }
             // Eight people made at once: exactly one is the operator.
             let made = scope {
                 let tasks: Vec<std.tasks.Task<bool, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>()
                 for i in 0u8..8 {
-                    tasks.push_linear(fork { provide { sql.pg.Pooled(pool) } { (try create_person("P$i", key_of(40 + i), "")).is_ok() } })
+                    tasks.push_linear(fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try create_person("P$i", key_of(40 + i), "")).is_ok() } })
                 }
                 let ok: u64 = 0
                 Vec.drain_with(move tasks) { move t => if std.tasks.Task.join_ok(move t) { ok += 1 } }
                 ok
             }
             assert made == 8
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let ops = sql"SELECT count(*)::bigint FROM people WHERE operator".scalar<i64>()?
                 assert ops == 1
                 let orgs = sql"SELECT count(*)::bigint FROM organizations".scalar<i64>()?
@@ -402,7 +402,7 @@ test "an empty install's first person is the operator and owns an organization o
                 assert a.role == access.Role.Owner
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
