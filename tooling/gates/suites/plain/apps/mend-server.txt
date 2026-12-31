@@ -15,6 +15,7 @@ mend.server.a list of a change past its bound is refused in words, never shown a
 mend.server.a manifest that names a path outside the build, or no index.html, is refused
 mend.server.a part of an export's bundle is written only whole, within the bound, and with room left on the disk
 mend.server.a path that is not UTF-8 is shown, its bytes kept in hex, never dropped
+mend.server.a policy's hosts are checked as the proxy checks them, and kept normalized
 mend.server.a project's network policy shows as stored, and hosts that do not read are said, never shown as none
 mend.server.a push goes only to an address the guard allows, pinned to it, with the login in git's environment alone
 mend.server.a push to a URL is refused in words by a git older than 2.37, which would look the name up again

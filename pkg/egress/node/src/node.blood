@@ -31,6 +31,14 @@ pub struct Place {
     pub explicit_unix: str = ""
 }
 
+/// A host of a project's network policy: on `ports`, and only under `paths` when any are given.
+@derive(std.Json, Eq, Show)
+pub struct Rule {
+    pub host: str
+    pub ports: Vec<u64> = [443]
+    pub paths: Vec<str> = []
+}
+
 /// What a workspace may reach. Standard lets any public destination through; Restricted only
 /// the listed hosts, on ports 80 and 443. A host may name a path, `host/path`: only requests
 /// under it pass, so the proxy ends HTTPS to that host with the workspace CA to see them.
@@ -38,6 +46,15 @@ pub struct Place {
 pub struct Access {
     pub restricted: bool = false
     pub hosts: Vec<str> = []
+    /// The hosts of a project's network policy, each with its ports and paths, as the server
+    /// checked them (docs/blood-git-logins.md, 6b): under Restricted, beside `hosts`.
+    pub rules: Vec<Rule> = []
+    /// The revision the proxy is given it at: the node's own count for the workspace, which only
+    /// grows (a proxy refuses one behind its own).
+    pub revision: u64 = REVISION
+    /// The node cannot read what the workspace may reach: Restricted with nothing allowed, so the
+    /// proxy refuses everything until it is given a policy it can read.
+    pub closed: bool = false
 }
 
 @derive(Eq, Show)
@@ -113,11 +130,15 @@ pub struct Git {
 }
 
 /// The policy for `access`, with the workspace's CA.
-pub fn policy(access: Access, cert: str, key: str) -> str { policy_with(access, cert, key, [], [], REVISION) }
+pub fn policy(access: Access, cert: str, key: str) -> str { policy_with(access, cert, key, [], [], access.revision) }
 
 /// The policy for `access` with `secrets` and Git logins `git`, at `revision`.
 pub fn policy_with(access: Access, cert: str, key: str, secrets: Vec<Secret>, git: Vec<Git>, revision: u64) -> str {
+    if access.closed {
+        return std.json.encode(egress.PolicyDoc { mode: "restricted", revision, ca: egress.CaDoc { cert: cert.clone(), key: key.clone() } })
+    }
     let allow: Vec<egress.RuleDoc> = []
+    for r in access.rules { allow.push(egress.RuleDoc { host: r.host.clone(), ports: r.ports.clone(), paths: r.paths.clone() }) }
     for h in access.hosts {
         let slash: Option<u64> = try h.find("/")
         match slash {
@@ -224,8 +245,11 @@ priv fn exchange(fd: i32, method: str, route: str, body: str, ms: u64) -> Reply 
 }
 
 /// The proxy's health, when one answers.
-pub fn health(p: Place) -> Option<Health> needs { linux.Sys, std.sys.Clock } {
-    let r = try call(p.admin, "GET", "/v1/health", "", 2_000)
+pub fn health(p: Place) -> Option<Health> needs { linux.Sys, std.sys.Clock } { health_within(p, 2_000) }
+
+/// The proxy's health, when one answers within `ms`.
+pub fn health_within(p: Place, ms: u64) -> Option<Health> needs { linux.Sys, std.sys.Clock } {
+    let r = try call(p.admin, "GET", "/v1/health", "", ms)
     let .Ok(reply) = r else { return .None }
     if reply.status != 200 { return .None }
     (try std.json.decode<Health>(reply.body)).ok()
@@ -360,7 +384,7 @@ priv fn ensure_locked(cfg: Config, p: Place, access: Access, trace: str) -> Star
         let .Some(h) = answered_within(p, 0, 10_000) else {
             fail err("a proxy holds ${file(p, "egress.lock")} and does not answer on ${p.admin}")
         }
-        if !h.loaded || h.revision < REVISION {
+        if !h.loaded || h.revision < access.revision {
             let gone = load(p, access)?
             if !gone.is_empty() { return .Gone { why: gone } }
         }

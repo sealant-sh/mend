@@ -739,6 +739,15 @@ pub struct NetworkHost {
     @std.Json(omit_empty) pub paths: Vec<str> = []
 }
 
+/// A change of a project's network policy: the whole policy, and the revision the asker read.
+/// Refused with 409 `stale` when another change came first: read it again, and decide again.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct NetworkDraft {
+    pub mode: str
+    pub hosts: Vec<NetworkHost> = []
+    pub revision: u64
+}
+
 /// A project's network policy (docs/blood-git-logins.md, 6). `standard`: the public internet,
 /// less private, metadata and host addresses. `restricted`: only `hosts`, with what every
 /// workspace keeps whatever the policy says (its agent's login, its Git logins and its project's
@@ -751,4 +760,22 @@ pub struct NetworkPolicy {
     pub revision: u64
     @std.Json(omit_empty) pub changed_by: str = ""
     @std.Json(omit_empty) pub changed_at: str = ""
+    /// How far it has reached the project's workspaces on machines: `current` of `workspaces` are
+    /// on this revision, swapped in with what it no longer allows closed; each of `behind` is not,
+    /// and says why. Only what a node said on a channel open now counts.
+    pub workspaces: u64 = 0
+    pub current: u64 = 0
+    pub behind: Vec<NetworkBehind> = []
+    /// Sessions on machines whose workspace runs nothing now: each starts on the policy.
+    pub asleep: u64 = 0
+    /// More sessions are on machines than were counted.
+    pub more: bool = false
+}
+
+/// A workspace not on a project's network policy now: its session, its machine and why.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct NetworkBehind {
+    pub session: str
+    pub machine: str
+    pub why: str
 }

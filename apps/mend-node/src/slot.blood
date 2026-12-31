@@ -37,6 +37,8 @@ pub enum SlotMsg {
     Login { login: LoginNow }
     /// The Git logins the session's owner lends its workspace's proxy, newest first.
     Git { git: GitNow }
+    /// The project's network policy for the session's workspace, newest first.
+    Network { net: NetNow }
     Interrupt { turn: str }
     Ask { turn: str }
     /// A person stopped the session: a final save, under the server's stop `ask`, which is ask
@@ -62,6 +64,9 @@ pub enum SlotMsg {
 pub enum Up {
     Logged { session: str, entries: Vec<nodeproto.Entry> }
     Know { session: str, turn: str, known: bool }
+    /// The session's workspace's proxy is on the network policy at `serial` (0: none), or with
+    /// `why`, cannot be given the one the slot holds.
+    NetworkAt { session: str, serial: u64, why: str = "", running: bool = true }
     /// The session has had nothing to do for `idle_ms`. `seen` counts the messages the slot took
     /// since its `Assign`; the link takes the slot back only when it sent no more than that.
     Idle { slot: u64, gen: u64, seen: u64 }
@@ -103,8 +108,6 @@ pub struct Serve {
     pub idle_ms: u64 = IDLE_MS
     /// How many sessions run at once: the number of slots.
     pub max_sessions: u64 = 32
-    /// What a new session's workspace may reach.
-    pub access: runtime.Access = runtime.Access {}
     /// How saves reach the server.
     pub reach: Reach = Reach { server: "", token_file: "" }
 }
@@ -147,6 +150,19 @@ priv struct Slot {
     brokered_ms: u64 = 0
     /// The Git logins the server last sent for the session: in memory only, as the login is.
     git: Option<GitNow> = .None
+    /// The project's network policy the server last sent, and what the node holds of it: in
+    /// memory only; a node that starts again is sent it again, and gives it again.
+    network: Option<NetNow> = .None
+    net: session.NetHeld = session.NetHeld {}
+    /// When the network policy was last given to the proxy and not taken.
+    net_tried_ms: u64 = 0
+    /// What the workspace holds was read from its record and its proxy (`Runtime.network_at`).
+    net_loaded: bool = false
+    /// The serial last said to be in effect; when the proxy was last asked whether it is still on
+    /// it; and since when a changed policy has waited for the logins its proxy holds.
+    net_said: u64 = 0
+    net_checked_ms: u64 = 0
+    net_wait_ms: u64 = 0
     /// When the Git logins were last given to an idle workspace's proxy.
     git_tried_ms: u64 = 0
     /// The version of the last withdrawn login this slot opened the workspace for, to take the
@@ -156,6 +172,17 @@ priv struct Slot {
     /// empty when it stopped none.
     lost: str = ""
 }
+
+/// A project's network policy as the server sent it: see `nodeproto.ToNode.Network`.
+@derive(Eq, Show)
+pub struct NetNow {
+    pub serial: u64
+    pub restricted: bool
+    pub rules: Vec<runtime.NetRule>
+}
+
+/// The access a workspace is launched with, or its proxy given, under `n`.
+pub fn NetNow.access(n: NetNow) -> runtime.Access { runtime.Access { restricted: n.restricted, serial: n.serial, rules: n.rules.clone() } }
 
 /// The Git logins as the server sent them: see `nodeproto.ToNode.Git`.
 @derive(Eq, Show)
@@ -383,6 +410,7 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
         .Answer { request, decision, keys, values } => on_answer(mut s, up, request, decision, keys, values)?,
         .Login { login } => { s.login = .Some(login.clone()) },
         .Git { git } => { s.git = .Some(git.clone()) },
+        .Network { net } => on_network(mut s, net),
     }
 }
 
@@ -530,6 +558,8 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // used) is taken out of a workspace that holds it at once, even an idle one.
         // Git logins the server lent or took back reach the proxy at once, even an idle one's.
         sync_git(mut s)?
+        // A project's network policy reaches the proxy at once too, and is said when it did.
+        sync_network(mut s, up)
         let withdraw = login_stale(s) && s.login is .Some(l) && l.version != s.withdraw_tried
         if withdraw { if s.login is .Some(l) { s.withdraw_tried = l.version } }
         if !has_work(s) && !s.st.doomed && !withdraw {
@@ -562,13 +592,40 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // Made for the newest turn: its runner and its proxy start under that turn's trace.
         let trace = if s.st.turns.is_empty() { "" } else { s.st.turns[s.st.turns.len() - 1].trace.clone() }
         let (secrets, git, lend_version) = lend_of(s)
+        // A workspace is launched with its project's network policy, never without one.
         let fresh = load_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace)) ?? .None
+        // Only a workspace to be launched needs the policy first. One that is here goes on with its
+        // own (`network.json`, its proxy on it), server or no server: a turn in progress, or one
+        // sent and not yet given, survives a node's restart.
+        if s.network.is_none() && fresh is .None {
+            // It asks, and waits for it with the turn kept: the server sends it at once.
+            let _ = up.send(.NetworkAt { session: s.st.session.clone(), serial: 0, why: "no_policy", running: false })
+            let until = now_ms() + NET_POLICY_WAIT_MS
+            // A person's Interrupt, or a stop, ends the wait at once: nothing is left to launch for.
+            while s.network.is_none() && now_ms() < until && !s.left && has_work(s) && s.stop_ask == 0 {
+                match move inbox.recv_timeout(100_000_000) {
+                    .Ok(m) => take(mut s, up, m)?,
+                    .Err(.Timeout) => {},
+                    .Err(_) => return false,
+                }
+            }
+            if s.left { return true }
+            if !has_work(s) || s.stop_ask > 0 { continue }
+        }
+        if s.network.is_none() && fresh is .None {
+            fail_waiting(mut s, up, "its machine was not sent its project's network policy within a minute: the next prompt asks again")?
+            continue
+        }
+        // A workspace here launched again without a policy in memory starts closed, never open: the
+        // policy it holds is given again by `sync_network` once the slot has it.
+        let net_serial: u64 = match s.network { .Some(n) => n.serial, .None => 0 }
+        let launch_access = match s.network { .Some(n) => n.access(), .None => runtime.Access { restricted: true } }
         if fresh is .None { s.asked_ms = now_ms() }
         // The workspace's start, to its guest holding the code: its steps are spans under it
         // (`start.image` and the rest), and the agent's start comes after (`start.agent`).
         let start = std.Log.span_at(.Info, "node.start", telemetry.passed_parent(trace), "start", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.RUNTIME, s.cfg.ctx.runtime), .Str(telemetry.STATE, if fresh is .None { "new" } else { "again" })])
         let under = match start.context() { .Some(c) => telemetry.pass_on(.Some(c), c.is_sampled()), .None => trace }
-        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: s.cfg.access.clone(), secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone() }
+        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone() }
         let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
         start.end_with(if opened.is_ok() { .Ok } else { .Error }, [])
         match move opened {
@@ -578,6 +635,8 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             },
             .Ok((rec, c)) => {
                 let conn = c
+                // A workspace launched now holds the policy it was launched with.
+                if fresh is .None && net_serial > 0 { launched_with(mut s, up, net_serial) }
                 if rec.lfs && !s.st.lfs_said {
                     let said = try say_lfs(mut s, up)
                     if said is .Err(b) {
@@ -1165,4 +1224,34 @@ pub fn being_removed(root: str, ws: str, inc: u64) -> bool needs { std.sys.Fs } 
     if inc <= l.dead { return true }
     for r in l.records { if r.inc == inc && r.outcome == "acting" { return true } }
     false
+}
+
+/// The server sent the project's network policy: held when it is newer than the one held, and
+/// given to the proxy by the slot's loop (`sync_network`). One that comes again or late changes
+/// nothing.
+priv fn on_network(mut s: Slot, net: NetNow) {
+    let .Some(h) = s.net.apply(.Given { revision: net.serial }) else {
+        // The one held, sent again (a hello, a sweep): what is in effect is said again.
+        if net.serial == s.net.stored {
+            if s.network.is_none() { s.network = .Some(net.clone()) }
+            s.net_said = 0
+        }
+        return
+    }
+    s.net = h
+    s.network = .Some(net.clone())
+    s.net_tried_ms = 0
+    s.net_wait_ms = 0
+}
+
+/// How long a turn waits for its project's network policy before it fails: the server sends it
+/// at once when asked, so only one that never comes ends a person's prompt.
+priv const NET_POLICY_WAIT_MS: u64 = 60_000
+
+/// The workspace was launched now with the policy at `serial`: its proxy is on it.
+priv fn launched_with(mut s: Slot, up: std.sync.Channel<Up>, serial: u64) {
+    let .Some(h) = s.net.apply(.Proxied { revision: serial }) else { return }
+    s.net = h
+    s.net_said = serial
+    let _ = up.send(.NetworkAt { session: s.st.session.clone(), serial })
 }

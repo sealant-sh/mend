@@ -240,10 +240,40 @@ priv fn egress_failed(e: egress.node.Error) -> runtime.Error { .Failed { why: "t
 
 /// The access recorded for `id`. A container whose record is gone gets no proxy, so no network:
 /// never a wider one.
-priv fn recorded_access(cfg: Config, id: str) -> egress.node.Access needs { std.sys.Fs } fails { runtime.Error } {
+priv fn launched_access(cfg: Config, id: str) -> runtime.Access needs { std.sys.Fs } fails { runtime.Error } {
     let text = std.sys.Fs.read_text(access_path(cfg, id)) catch { _ => fail runtime.Error.Failed { why: "no record of what workspace $id may reach at ${access_path(cfg, id)}: remove it and make it again" } }
-    let a = std.json.decode<runtime.Access>(text) catch { _ => fail runtime.Error.Failed { why: "${access_path(cfg, id)} is not a record of access" } }
-    egress.node.Access { restricted: a.restricted, hosts: a.hosts.clone() }
+    std.json.decode<runtime.Access>(text) catch { _ => fail runtime.Error.Failed { why: "${access_path(cfg, id)} is not a record of access" } }
+}
+
+/// The project's network policy the workspace holds, beside its record (docs/blood-git-logins.md,
+/// 6b): written beside and renamed, and kept with the revision its proxy was last given.
+priv fn network_path(cfg: Config, id: str) -> str { std.path.join(workspace_dir(cfg, id), "network.json") }
+
+/// What a workspace's proxy is given: the policy it holds, or what it was launched with before it
+/// held one; or, when what it holds cannot be read, nothing (`closed`).
+priv fn held_access(cfg: Config, id: str) -> (runtime.Access, bool) needs { std.sys.Fs } fails { runtime.Error } {
+    let path = network_path(cfg, id)
+    if !(std.sys.Fs.exists(path) ?? false) { return (launched_access(cfg, id)?, false) }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(t) = text else { return (runtime.Access {}, true) }
+    let decoded: Option<runtime.Access> = try std.json.decode<runtime.Access>(t)
+    match move decoded {
+        .Some(a) => (a, false),
+        .None => (runtime.Access {}, true),
+    }
+}
+
+/// `a` as the proxy is given it, at `revision`.
+priv fn egress_access(a: runtime.Access, closed: bool, revision: u64) -> egress.node.Access {
+    let rules: Vec<egress.node.Rule> = []
+    for r in a.rules { rules.push(egress.node.Rule { host: r.host.clone(), ports: r.ports.clone(), paths: r.paths.clone() }) }
+    egress.node.Access { restricted: a.restricted || closed, hosts: if closed { [] } else { a.hosts.clone() }, rules: if closed { [] } else { rules }, revision, closed }
+}
+
+/// The access recorded for `id` as its proxy is started with.
+priv fn recorded_access(cfg: Config, id: str) -> egress.node.Access needs { std.sys.Fs } fails { runtime.Error } {
+    let (a, closed) = held_access(cfg, id)?
+    egress_access(a, closed, std.num.max(a.given, egress.node.REVISION))
 }
 
 /// The directories of workspace `id`: its proxy's files, private to this user, and its sockets,
@@ -378,18 +408,41 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
         keep_proxy(config, id)?
     }
 
-    fn broker(id: str, secrets: Vec<runtime.Secret>, git: Vec<runtime.GitLend>, version: u64) fails { runtime.Error } {
+    fn broker(id: str, secrets: Vec<runtime.Secret>, git: Vec<runtime.GitLend>, version: u64, net: Option<runtime.Access>) fails { runtime.Error } {
+        let _ = version
         let w = ours(config, id)?
         if w.open_network { fail runtime.Error.Failed { why: "the container has Docker's own network, not a proxy of Mend's, so a login cannot be kept out of it; remove the workspace so it is made again" } }
         let mine: Vec<egress.node.Secret> = []
         for s in secrets { mine.push(egress.node.Secret { placeholder: s.placeholder.clone(), value: s.value.clone(), headers: s.headers.clone(), hosts: s.hosts.clone(), ports: s.ports.clone() }) }
-        let access = recorded_access(config, id)?
         let gits: Vec<egress.node.Git> = []
         for g in git { gits.push(egress.node.Git { host: g.host.clone(), port: g.port, repos: g.repos.clone(), authorization: g.authorization.clone() }) }
         // A proxy is started again only for a workspace that runs, by `tend`'s own check: one
         // started for a stopped or half-removed workspace would be one nothing stops.
         let running = w.state == runtime.State.Running
-        egress.node.broker_ensured(config.egress, egress_place(config, id), access, mine, gits, egress.node.REVISION + version, running) catch { e => fail egress_failed(e) }
+        let place = egress_place(config, id)
+        let (held, closed) = held_access(config, id)?
+        let on: u64 = match egress.node.health(place) { .Some(h) => h.revision, .None => 0 }
+        let next = std.num.max(held.given, on) + 1
+        if closed && net.is_none() {
+            // What it may reach cannot be read: it is given nothing, and the caller is told.
+            let _ = try egress.node.broker_ensured(config.egress, place, egress_access(runtime.Access {}, true, next), [], [], next, running) // discard: the failure that follows says why, and a proxy that did not take the closed policy holds none it was given since
+            fail runtime.Error.Failed { why: "unreadable: ${network_path(config, id)} cannot be read, so the workspace's proxy refuses everything until it is given its policy again" }
+        }
+        let a = match net { .Some(n) => n, .None => held }
+        a.given = next
+        // Kept before it is given, so the count never goes back after a crash.
+        std.sys.Fs.write_atomic(network_path(config, id), std.bytes.of_str(std.json.encode(a)).view_of()) catch { _ => fail runtime.Error.Failed { why: "cannot write ${network_path(config, id)}" } }
+        egress.node.broker_ensured(config.egress, place, egress_access(a, false, next), mine, gits, next, running) catch { e => fail egress_failed(e) }
+    }
+
+    fn network_at(id: str, wait_ms: u64) -> runtime.NetAt {
+        if !runtime.valid_id(id) { return runtime.NetAt {} }
+        let read = try held_access(config, id)
+        let (a, closed) = match read { .Ok(r) => r, .Err(_) => (runtime.Access {}, true) }
+        let health = egress.node.health_within(egress_place(config, id), wait_ms)
+        let .Some(h) = health else { return runtime.NetAt { serial: if closed { 0 } else { a.serial } } }
+        if closed || a.serial == 0 { return runtime.NetAt { answered: true } }
+        runtime.NetAt { serial: a.serial, answered: true, on: h.loaded && h.revision == std.num.max(a.given, egress.node.REVISION) }
     }
 
     fn ended(id: str) -> str fails { runtime.Error } {

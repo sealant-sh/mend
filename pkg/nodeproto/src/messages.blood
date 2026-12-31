@@ -1,7 +1,7 @@
 namespace nodeproto
 
 /// The message version. Server and node refuse each other's messages when it differs.
-pub const VERSION: u8 = 11
+pub const VERSION: u8 = 12
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
 pub const PATH: str = "/node/channel"
@@ -125,6 +125,11 @@ pub struct Mark {
     /// The version of the Git bindings the session's workspace's proxy holds, 0 for none: the
     /// same, for the owner's Git logins.
     pub git: u64 = 0
+    /// The serial of the network policy the session's workspace's proxy is on, 0 for none: what
+    /// the server shows in effect until the node says otherwise on this channel.
+    pub network: u64 = 0
+    /// Whether the workspace runs: one asleep says nothing of a policy until it starts, on it.
+    pub running: bool = false
 }
 
 /// From a node to the server.
@@ -140,6 +145,10 @@ pub enum ToServer {
     Entries { session: str, entries: Vec<Entry> }
     /// The answer to `Ask`.
     Know { session: str, turn: str, known: bool }
+    /// The session's workspace's proxy is on the network policy at `serial` (0: on none), swapped
+    /// in with every connection it no longer allows closed; or, with `why`, the node cannot give
+    /// it the policy it holds, and why (`unreadable`, `refused`).
+    NetworkAt { session: str, serial: u64, why: str = "", running: bool = true }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
@@ -192,9 +201,26 @@ pub enum ToNode {
     /// to the proxy with the agent login's secrets, at the higher of the two versions, before the
     /// workspace's code is cloned.
     Git { session: str, version: u64, git: Vec<GitLend> }
+    /// The project's network policy for the session's workspace, whole, at `serial`: the policy's
+    /// revision and 1, so the Standard every project starts with is 1 (docs/blood-git-logins.md,
+    /// 6b). `standard` or `restricted` with `hosts`. The node stores it before anything else and
+    /// gives it to the workspace's proxy, and takes none at or behind the one it stored.
+    Network { session: str, serial: u64, mode: str, hosts: Vec<NetHost> }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
+
+/// A host a Restricted policy allows, checked and normalized by the server as the proxy compares
+/// it: on `ports`, and only under `paths` when any are given.
+@derive(bind.Pack, std.Json, Eq, Show)
+pub struct NetHost {
+    pub host: str
+    pub ports: Vec<u64> = [443]
+    pub paths: Vec<str> = []
+}
+
+/// The most hosts a network policy lists.
+pub const MAX_NET_HOSTS: u64 = 256
 
 /// Shows a secret as nothing of it.
 pub fn hidden(_x: str, mut s: str) { s.push("<redacted>") }

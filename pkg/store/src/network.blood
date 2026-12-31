@@ -22,3 +22,73 @@ pub fn network_policy(g: access.Grant) -> Option<NetworkRow> needs { sql.Db } fa
     let changed = iso("n.changed_at")
     sql"SELECT p.id::text AS project, coalesce(n.mode, 'standard') AS mode, coalesce(n.hosts, '[]'::jsonb)::text AS hosts, coalesce(n.revision, 0) AS revision, coalesce(n.changed_by::text, '') AS changed_by, coalesce(${sql.frag(changed)}, '') AS changed_at FROM projects p LEFT JOIN network_policies n ON n.project_id = p.id WHERE p.id = $project::uuid".query_opt<NetworkRow>()?
 }
+
+/// What `set_network` did.
+@derive(Eq, Show)
+pub enum NetworkSet {
+    /// The policy is set, at its new revision.
+    Set { row: NetworkRow }
+    /// The asker read revision `expected`, and another change came first: it is at `now`.
+    Stale { now: i64 }
+    NotFound
+}
+
+/// Sets project `g.subject()`'s network policy to `mode` and `hosts` (jsonb text, already
+/// checked), if it is still at revision `expected`, the one the asker read (`ChangeNetwork`, decided
+/// again under the project's lock). The new revision is the old one and 1, never one used before.
+/// The change is in the audit log, by mode, how many hosts and the revisions, never a host.
+pub fn set_network(g: access.Grant, mode: str, hosts: str, host_count: i64, expected: i64) -> NetworkSet needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ChangeNetwork { return NetworkSet.NotFound }
+    let id = g.subject()
+    let org = g.org()
+    let by = g.person()
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM projects WHERE id = $id::uuid FOR UPDATE")? else { return NetworkSet.NotFound }
+        if !hold(tx, g)? { return NetworkSet.NotFound }
+        let now = tx.scalar_opt<i64>(sql"SELECT revision FROM network_policies WHERE project_id = $id::uuid")? ?? 0
+        if now != expected { return NetworkSet.Stale { now } }
+        let next = now + 1
+        let _ = tx.exec(sql"INSERT INTO network_policies (project_id, mode, hosts, revision, changed_by, changed_at) VALUES ($id::uuid, $mode, $hosts::jsonb, $next, $by::uuid, now()) ON CONFLICT (project_id) DO UPDATE SET mode = EXCLUDED.mode, hosts = EXCLUDED.hosts, revision = EXCLUDED.revision, changed_by = EXCLUDED.changed_by, changed_at = EXCLUDED.changed_at")?
+        audit(tx, org, by, "project.network_changed", id, sql"jsonb_build_object('mode', $mode::text, 'hosts', $host_count::bigint, 'from', $now::bigint, 'revision', $next::bigint)")?
+        let changed = iso("n.changed_at")
+        let row = tx.query_opt<NetworkRow>(sql"SELECT n.project_id::text AS project, n.mode, n.hosts::text AS hosts, n.revision, coalesce(n.changed_by::text, '') AS changed_by, ${sql.frag(changed)} AS changed_at FROM network_policies n WHERE n.project_id = $id::uuid")? ?? return NetworkSet.NotFound
+        NetworkSet.Set { row }
+    })?
+}
+
+/// The network policy of the project of session `session_id`, as the engine sends it to the
+/// session's node: Standard at revision 0 when no owner changed it.
+pub fn session_network(session_id: str) -> Option<NetworkRow> needs { sql.Db } fails { sql.Error } {
+    let changed = iso("n.changed_at")
+    sql"SELECT p.id::text AS project, coalesce(n.mode, 'standard') AS mode, coalesce(n.hosts, '[]'::jsonb)::text AS hosts, coalesce(n.revision, 0) AS revision, coalesce(n.changed_by::text, '') AS changed_by, coalesce(${sql.frag(changed)}, '') AS changed_at FROM sessions s JOIN projects p ON p.id = s.project_id LEFT JOIN network_policies n ON n.project_id = p.id WHERE s.id = $session_id::uuid".query_opt<NetworkRow>()?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct SessionRevision {
+    pub id: str
+    pub revision: i64
+}
+
+/// The revision of the network policy of each session of `ids` that is not deleted: 0 for one whose
+/// project never changed it.
+pub fn session_network_revisions(ids: Vec<str>) -> Vec<SessionRevision> needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return [] }
+    sql"SELECT s.id::text AS id, coalesce(n.revision, 0) AS revision FROM sessions s LEFT JOIN network_policies n ON n.project_id = s.project_id WHERE s.id::text IN ${sql.list(ids)} AND s.deleted_at IS NULL".query_as<SessionRevision>()?
+}
+
+/// The most sessions of a project `project_placed` counts; one more is read to say there are more.
+pub const PLACED_MAX: i64 = 500
+
+/// A session of a project on a machine, for how far the project's network policy reached.
+@derive(sql.Row, Eq, Show)
+pub struct Placed {
+    pub session: str
+    pub node: str
+    pub machine: str
+}
+
+/// The sessions of project `project` on a machine, that are not deleted: each workspace the
+/// project's network policy must reach.
+pub fn project_placed(project: str) -> Vec<Placed> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT s.id::text AS session, s.node_id AS node, coalesce(n.name, '') AS machine FROM sessions s LEFT JOIN nodes n ON n.id::text = s.node_id WHERE s.project_id = $project::uuid AND s.deleted_at IS NULL AND s.node_id <> '' ORDER BY s.created_at LIMIT ${PLACED_MAX + 1}".query_as<Placed>()?
+}

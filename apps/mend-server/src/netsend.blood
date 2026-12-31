@@ -1,0 +1,81 @@
+namespace mend.server
+
+// A project's network policy on its way to each workspace's proxy (docs/blood-git-logins.md, 6b):
+// sent whole as `ToNode.Network` before a session's first turn on a channel and whenever its
+// project's revision moves, and what each node says its proxy is on noted for `GET`. The serial on
+// the channel is the policy's revision and 1, so the Standard every project starts with is 1, and
+// is given like any other.
+
+/// The serial of revision `revision`.
+pub fn network_serial(revision: i64) -> u64 { if revision < 0 { 1 } else { revision.to_u64() + 1 } }
+
+/// Notes what channel `i`'s node said its proxy is on for `session`.
+priv fn heard_network(mut e: Engine, i: u64, session: str, serial: u64, why: str, running: bool) needs { Hub } {
+    e.links[i].network_at.insert(session.clone(), serial)
+    e.links[i].network_running.insert(session.clone(), running)
+    // What the proxy is on is also what it holds, until the sweep sends a newer one; a session heard
+    // of with none is the sweep's to send one.
+    let held = e.links[i].network.lookup(session)
+    if held is .None || (held ?? 0) < serial { e.links[i].network.insert(session.clone(), serial) }
+    Hub.note_network(session, NetReach { node: e.links[i].node.clone(), serial, why: why.clone(), connected: true, running })
+}
+
+/// Sends session `session_id`'s network policy to channel `i` when it holds another serial. A
+/// policy whose stored hosts do not read is not sent, and said: the proxy keeps the one it has.
+priv fn ensure_network(mut e: Engine, i: u64, session_id: str, always: bool = false) needs { std.Log, sql.Db, std.sys.Clock } fails { sql.Error } {
+    let .Some(row) = store.session_network(session_id)? else { return }
+    let serial = network_serial(row.revision)
+    // Before a turn that may start a workspace it goes whatever the channel's record says: the node
+    // may have let the session go since (a stop, a removal, a slot given back), and a policy it holds
+    // already costs nothing, answered with what is in effect.
+    if !always && (e.links[i].network.lookup(session_id) ?? 0) == serial { return }
+    let decoded: Option<Vec<nodeproto.NetHost>> = try std.json.decode<Vec<nodeproto.NetHost>>(row.hosts)
+    let .Some(hosts) = decoded else {
+        std.Log.log(.Error, "server.network", "the network policy of a session's project holds hosts that do not read, so it is not sent", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.ERROR_KIND, "store.unreadable"), .Str(telemetry.ERROR_PLACE, "server.network.ensure")])
+        return
+    }
+    tell(mut e, i, .Network { session: session_id.clone(), serial, mode: row.mode.clone(), hosts })
+    e.links[i].network.insert(session_id.clone(), serial)
+    std.Log.log(.Info, "server.network", "sent a session's workspace its network policy (${row.mode}, serial $serial)", [.Str(telemetry.SESSION_ID, session_id), .Int(telemetry.REVISION, row.revision)])
+}
+
+/// Every channel's sessions whose project's revision moved since their policy was sent: each is
+/// sent its policy now. One query for all of them.
+priv fn sweep_network(mut e: Engine) needs { std.Log, sql.Db, std.sys.Clock } fails { sql.Error } {
+    let held: Vec<(u64, str, u64)> = []
+    let ids: Vec<str> = []
+    for i in 0..e.links.len() {
+        if e.links[i].replaced || !e.links[i].hello { continue }
+        for sid in e.links[i].network.keys_view() {
+            held.push((i, sid.clone(), e.links[i].network.lookup(sid) ?? 0))
+            if !ids.contains(sid) { ids.push(sid.clone()) }
+        }
+    }
+    if ids.is_empty() { return }
+    let now: Map<str, u64> = Map.new()
+    for r in move store.session_network_revisions(ids)? { now.insert(r.id.clone(), network_serial(r.revision)) }
+    for (i, sid, serial) in held {
+        // A session gone, or moved off this machine, is not sent anything here.
+        let .Some(want) = now.lookup(sid) else { continue }
+        if want == serial { continue }
+        let there = (store.placement(sid)? ?? store.Placement { id: "", node_id: "", holder: "" }).node_id
+        if there != e.links[i].node { continue }
+        ensure_network(mut e, i, sid)?
+    }
+}
+
+/// The words a session waits with while its machine has no network policy for it.
+pub const NETWORK_WAIT_WORDS: str = "the prompt waits: its machine is being sent its project's network policy"
+
+/// What channel `i`'s node said of `session`'s policy, acted on: one that has none (`no_policy`) is
+/// sent it now, and the session waits with words until its machine is on it.
+priv fn on_network_at(mut e: Engine, i: u64, session: str, serial: u64, why: str, running: bool) needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
+    heard_network(mut e, i, session, serial, why, running)
+    if why == "no_policy" {
+        let _ = store.mark_waiting_for(session, "", NETWORK_WAIT_WORDS, api.Waiting.NetworkPolicy.code())?
+        Hub.changed(session)
+        ensure_network(mut e, i, session, true)?
+    } else if serial > 0 {
+        store.clear_waiting_of(session, api.Waiting.NetworkPolicy.code())?
+    }
+}

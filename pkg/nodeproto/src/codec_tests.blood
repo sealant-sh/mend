@@ -21,6 +21,8 @@ priv fn every_to_server() -> Vec<ToServer> {
             Entry { pos: 13, turn: T, body: .LoginRefused { version: 4, why: "401" } },
         ] },
         .Know { session: S, turn: T, known: false },
+        .NetworkAt { session: S, serial: 3 },
+        .NetworkAt { session: S, serial: 0, why: "unreadable: network.json" },
         .Beat,
     ]
 }
@@ -46,6 +48,8 @@ priv fn every_to_node() -> Vec<ToNode> {
         .Login { session: S, agent: "claude", version: 0, files: [], env: [], args: [], brokered: [], refused: "connect Claude: mend connect claude" },
         .Git { session: S, version: 9, git: [GitLend { host: "github.com", port: 443, repos: ["/acme/app.git"], authorization: "Basic eC1hY2Nlc3MtdG9rZW46Z2hwX21hZGV1cA==" }] },
         .Git { session: S, version: 10, git: [] },
+        .Network { session: S, serial: 1, mode: "standard", hosts: [] },
+        .Network { session: S, serial: 4, mode: "restricted", hosts: [NetHost { host: "pypi.org" }, NetHost { host: "files.example", ports: [443, 8443], paths: ["/dist/"] }] },
         .Beat,
     ]
 }
@@ -162,4 +166,14 @@ test "a turn's trace is a traceparent or nothing" {
     for bad in ["x", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01-extra", "00-zzf7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"] {
         assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, trace: bad.clone() }.problem() == .Some("trace")
     }
+}
+
+test "a network policy names a serial from 1, a mode it knows, and hosts within bounds" {
+    assert ToNode.Network { session: S, serial: 0, mode: "standard", hosts: [] }.problem() == .Some("network")
+    assert ToNode.Network { session: S, serial: 1, mode: "open", hosts: [] }.problem() == .Some("network")
+    assert ToNode.Network { session: S, serial: 1, mode: "standard", hosts: [NetHost { host: "pypi.org" }] }.problem() == .Some("network")
+    assert ToNode.Network { session: S, serial: 2, mode: "restricted", hosts: [NetHost { host: "pypi.org", ports: [0] }] }.problem() == .Some("network")
+    assert ToNode.Network { session: S, serial: 2, mode: "restricted", hosts: [NetHost { host: "pypi.org", paths: ["dist"] }] }.problem() == .Some("network")
+    assert ToNode.Network { session: S, serial: 2, mode: "restricted", hosts: [NetHost { host: "pypi.org" }] }.problem() is .None
+    assert ToServer.NetworkAt { session: "not a session", serial: 1 }.problem() == .Some("network")
 }

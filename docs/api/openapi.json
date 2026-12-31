@@ -9481,6 +9481,161 @@
             "cookie": []
           }
         ]
+      },
+      "post": {
+        "operationId": "SetNetwork",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NetworkDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkPolicy"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "description": "Conflict: stale",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "stale"
+            ]
+          },
+          "413": {
+            "description": "Content Too Large: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "too_large"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     }
   },
@@ -12298,6 +12453,51 @@
           "changed_at": {
             "type": "string",
             "default": ""
+          },
+          "workspaces": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "How far it has reached the project's workspaces on machines: `current` of `workspaces` are\non this revision, swapped in with what it no longer allows closed; each of `behind` is not,\nand says why. Only what a node said on a channel open now counts."
+          },
+          "current": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          },
+          "behind": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "session": {
+                  "type": "string"
+                },
+                "machine": {
+                  "type": "string"
+                },
+                "why": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session",
+                "machine",
+                "why"
+              ],
+              "description": "A workspace not on a project's network policy now: its session, its machine and why."
+            }
+          },
+          "asleep": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "Sessions on machines whose workspace runs nothing now: each starts on the policy."
+          },
+          "more": {
+            "type": "boolean",
+            "default": false,
+            "description": "More sessions are on machines than were counted."
           }
         },
         "required": [
@@ -12306,6 +12506,51 @@
           "revision"
         ],
         "description": "A project's network policy (docs/blood-git-logins.md, 6). `standard`: the public internet,\nless private, metadata and host addresses. `restricted`: only `hosts`, with what every\nworkspace keeps whatever the policy says (its agent's login, its Git logins and its project's\nrepositories, fetched). Revision 0 is the Standard every project has until an owner changes it."
+      },
+      "NetworkDraft": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "host": {
+                  "type": "string"
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "host"
+              ],
+              "description": "A host a Restricted network policy allows: an exact name or address, lowercase, never a\nwildcard; on `ports` (443 when none are given), and only under `paths` when any are."
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "mode",
+          "revision"
+        ],
+        "description": "A change of a project's network policy: the whole policy, and the revision the asker read.\nRefused with 409 `stale` when another change came first: read it again, and decide again."
       },
       "MachineList": {
         "type": "object",
@@ -13752,7 +13997,8 @@
       "node_drained",
       "git_probe",
       "removal_holds",
-      "store_slow"
+      "store_slow",
+      "network_policy"
     ],
     "waiting_on": [
       "request",

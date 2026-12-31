@@ -73,6 +73,7 @@ pub fn words() -> Vec<str> {
         "server.metrics",
         "server.network",
         "server.network.view",
+        "server.network.ensure",
         "store.unreadable",
         "server.metrics.handle",
         "server.metrics.run_scraper",

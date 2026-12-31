@@ -37,3 +37,46 @@ test "a project's network policy is Standard at revision 0 until a row says othe
         checked?
     }
 }
+
+@tag("db")
+test "a network policy is changed only by a signed-in owner who sees the project, at the revision read, and the audit log names no host" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("network policy changes") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, _) = two_people()?
+                let pid = p_create_project(ada, "net", ["/tmp/repo"])?.id
+                let share = grant_signed(ada, .ShareProject, pid)? ?? fail sql.Error.NotFound
+                assert set_shared(share, true)? == Visibility.Done
+                let sid = (p_create_session(carol, pid, "")? ?? fail sql.Error.NotFound).id
+                // Never by key, and never by a member.
+                assert grant_as(ada, .ChangeNetwork, pid)? is .None
+                assert grant_signed(carol, .ChangeNetwork, pid)? is .None
+                assert grant_signed(carol, .ReadNetwork, pid)? is .Some(_)
+                let g = grant_signed(ada, .ChangeNetwork, pid)? ?? fail sql.Error.NotFound
+                let hosts = r#"[{"host": "pypi.org", "ports": [443]}]"#
+                let .Set { row } = set_network(g, "restricted", hosts, 1, 0)? else { fail sql.Error.Decode }
+                assert row.revision == 1 && row.mode == "restricted" && row.changed_by == ada && row.hosts.contains("pypi.org")
+                // Read at 0, changed since: refused, and the policy is as the first left it.
+                assert set_network(g, "standard", "[]", 0, 0)? == NetworkSet.Stale { now: 1 }
+                assert (network_policy(grant_signed(carol, .ReadNetwork, pid)? ?? fail sql.Error.NotFound)? ?? fail sql.Error.NotFound).mode == "restricted"
+                let .Set { row: two } = set_network(g, "standard", "[]", 0, 1)? else { fail sql.Error.Decode }
+                assert two.revision == 2 && two.mode == "standard"
+                assert session_network_revisions([sid.clone()])? == [SessionRevision { id: sid.clone(), revision: 2 }]
+                assert (session_network(sid)? ?? fail sql.Error.NotFound).revision == 2
+                let audits = sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'project.network_changed'".scalar<i64>()?
+                let named = sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'project.network_changed' AND detail::text LIKE '%pypi%'".scalar<i64>()?
+                assert audits == 2 && named == 0
+                assert project_placed(pid)?.is_empty()
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

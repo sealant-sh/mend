@@ -37,7 +37,10 @@ pub const ACCESS_HELP: str = """
       mend audit [--json] [--after N]                the organization's audit log, for owners
       mend departed [--json]                         what people who left still have here
       mend project share <project> [--private]
-      mend project network <project> [--json]        what its workspaces may reach
+      mend project network <project> [--json]        what its workspaces may reach, and how far
+                                                     a change has reached them
+      mend project network <project> set standard|restricted [HOST...]
+      mend project network <project> allow|remove HOST  HOST is host[:port[,port]][/path]
       mend project take-over <project id>            a private project of someone who left
       mend operator orgs | people [--json]
       mend operator org add <name>                   an organization, and its first owner's link
@@ -486,7 +489,25 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
             if sub == "network" {
                 let r = call(mut io, at, .Get, api.Route.NetworkPolicy.path_for(id), "")?
                 let p = expect<api.NetworkPolicy>(r, 200)?
-                if json { put_json(r.body) } else { out_text(network_text(p)) }
+                let verb = a.operands.get_cloned(1) ?? ""
+                if verb.is_empty() {
+                    if json { put_json(r.body) } else { out_text(network_text(p)) }
+                    return 0
+                }
+                let draft = match network_change(p, verb, a.operands) {
+                    .Ok(d) => d,
+                    .Err(why) => {
+                        say(why)
+                        return 2
+                    },
+                }
+                let w = act(mut io, at, a, mut secrets, .Post, api.Route.SetNetwork.path_for(id), std.json.encode(draft))?
+                if w.status == 409 {
+                    say("the network policy changed since it was read: run the command again to decide on it as it is now.")
+                    return 1
+                }
+                let set = expect<api.NetworkPolicy>(w, 200)?
+                if json { put_json(w.body) } else { out_text(network_text(set)) }
                 return 0
             }
             let r = call(mut io, at, .Post, api.Route.TakeOver.path_for(id), "")?
@@ -727,23 +748,98 @@ priv fn wire_accept_new(token: str, name: str, login: str, pw: std.Redacted<str>
     std.json.encode(AcceptWire { token: token.clone(), name: name.clone(), login: login.clone(), password: pw.expose().to_owned(), key_name: key_name.clone() })
 }
 
-/// Until the server's policy reaches each proxy (docs/blood-git-logins.md, 6b), a machine started
-/// with `--access restricted` restricts its workspaces by its own flags. Taken out in 6b.
-pub const FLAGS_STRICTER: str = "For now, a machine started with --access restricted keeps its workspaces to its own list, which may be stricter than this.\n"
-
 /// A project's network policy, as `mend project network` says it.
 pub fn network_text(p: api.NetworkPolicy) -> str {
     let since = if p.revision == 0 { "as every project starts" } else { "revision ${p.revision}, changed ${p.changed_at}" }
+    let reach = network_reach_text(p)
     if p.mode != "restricted" {
-        return "Standard ($since): its workspaces reach the public internet, never a private, metadata or host address.\n$FLAGS_STRICTER"
+        return "Standard ($since): its workspaces reach the public internet, never a private, metadata or host address.\n$reach"
     }
     let out = "Restricted ($since): its workspaces reach only these hosts, and what every workspace keeps (its agent's login, its Git logins, and its repositories, to fetch them).\n"
-    if p.hosts.is_empty() { return "${out}No host is listed.\n$FLAGS_STRICTER" }
+    if p.hosts.is_empty() { return "${out}No host is listed.\n$reach" }
     for h in p.hosts {
         let ports: Vec<str> = []
         for n in h.ports { ports.push("$n") }
         out.push("  ${h.host}:${std.text.join(ports, ",")}${if h.paths.is_empty() { "" } else { " under ${std.text.join(h.paths, ", ")}" }}\n")
     }
-    out.push(FLAGS_STRICTER)
+    out.push(reach)
     out
+}
+
+/// How far a policy has reached its workspaces, as `mend project network` says it.
+pub fn network_reach_text(p: api.NetworkPolicy) -> str {
+    let out = if p.workspaces == 0 { "No workspace of it runs now.\n" } else { "On it now: ${p.current} of ${p.workspaces} running workspace(s).\n" }
+    for b in p.behind { out.push("  session ${b.session}: ${b.why}\n") }
+    if p.asleep > 0 { out.push("${p.asleep} asleep: each starts on it.\n") }
+    if p.more { out.push("More of its sessions are on machines than were counted.\n") }
+    out
+}
+
+/// A host as a person names it: `host`, `host:8443`, `host:443,8443` or `host/path/`; the server
+/// checks it as the proxy compares it.
+pub fn network_host_of(spec: str) -> std.Result<api.NetworkHost, str> {
+    if spec.is_empty() || spec.len() > 1_200 { return .Err("name a host: host[:port[,port]][/path]") }
+    let slash = spec.find("/") ?? spec.len()
+    let head: str = spec[0..slash].clone()
+    let path: str = if slash < spec.len() { spec[slash..].clone() } else { "" }
+    let colon = head.find(":") ?? head.len()
+    let host: str = head[0..colon].clone()
+    let ports: Vec<u64> = []
+    if colon < head.len() {
+        let listed: str = head[colon + 1..].clone()
+        for p in listed.split(",") {
+            let n = std.num.parse_u64(p) ?? return .Err("$spec: a port is a number from 1 to 65535")
+            ports.push(n)
+        }
+    }
+    if host.is_empty() { return .Err("$spec names no host") }
+    .Ok(api.NetworkHost { host, ports: if ports.is_empty() { [443] } else { ports }, paths: if path.is_empty() { [] } else { [path] } })
+}
+
+/// The change `verb` (`set`, `allow`, `remove`) with `words` makes of policy `p`, at the revision
+/// it was read at; or why it is refused before anything is sent.
+pub fn network_change(p: api.NetworkPolicy, verb: str, words: Vec<str>) -> std.Result<api.NetworkDraft, str> {
+    match verb {
+        "set" => {
+            let mode = words.get_cloned(2) ?? ""
+            if mode != "standard" && mode != "restricted" { return .Err("set takes standard or restricted, then for restricted the hosts it allows") }
+            let hosts: Vec<api.NetworkHost> = []
+            for i in 3u64..words.len() {
+                match network_host_of(words[i]) { .Ok(h) => hosts.push(h), .Err(why) => return .Err(why) }
+            }
+            if mode == "standard" && !hosts.is_empty() { return .Err("a Standard policy lists no hosts: it reaches the public internet") }
+            .Ok(api.NetworkDraft { mode, hosts, revision: p.revision })
+        },
+        "allow" | "remove" => {
+            let spec = words.get_cloned(2) ?? ""
+            let h = match network_host_of(spec) { .Ok(h) => h, .Err(why) => return .Err(why) }
+            if p.mode != "restricted" { return .Err("its policy is Standard, which reaches every public host: set it Restricted with the hosts it allows, mend project network <project> set restricted HOST...") }
+            let hosts: Vec<api.NetworkHost> = []
+            let found = false
+            for x in p.hosts {
+                if x.host == egress_lower(h.host) {
+                    found = true
+                    if verb == "remove" { continue }
+                }
+                hosts.push(x.clone())
+            }
+            if verb == "allow" {
+                if found { return .Err("${h.host} is allowed already: to change its ports or paths, remove it and allow it again") }
+                hosts.push(h)
+            } else if !found {
+                return .Err("${h.host} is not one its policy allows")
+            }
+            .Ok(api.NetworkDraft { mode: "restricted", hosts, revision: p.revision })
+        },
+        _ => .Err("mend project network <project> takes set, allow or remove"),
+    }
+}
+
+priv fn egress_lower(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        b.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    b.to_str() ?? s.clone()
 }

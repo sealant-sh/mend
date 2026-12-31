@@ -165,3 +165,17 @@ test "a workspace's proxy that is not running when it is given the login is star
         assert after is .Some(a) && a.revision == REVISION + 2
     }
 }
+
+test "a project's rules go to the proxy with their ports and paths at the node's revision, and a policy that cannot be read allows nothing" {
+    let a = Access { restricted: true, rules: [Rule { host: "pypi.org" }, Rule { host: "files.example", ports: [8443], paths: ["/dist/"] }], revision: 7 }
+    let doc = policy(a, "CERT", "KEY")
+    assert doc.contains("\"revision\":7") && doc.contains("\"mode\":\"restricted\"")
+    assert doc.contains("\"host\":\"pypi.org\",\"ports\":[443]") && doc.contains("\"host\":\"files.example\",\"ports\":[8443]") && doc.contains("\"/dist/\"")
+    let closed = policy(Access { restricted: false, hosts: ["wide.example"], rules: [Rule { host: "pypi.org" }], revision: 8, closed: true }, "CERT", "KEY")
+    assert closed.contains("\"mode\":\"restricted\"") && closed.contains("\"allow\":[]") && !closed.contains("wide.example") && !closed.contains("pypi.org")
+    // The proxy reads both as the policies they are.
+    let parsed = egress.Policy.from_json(doc)?
+    assert parsed.mode == egress.Mode.Restricted && parsed.revision == 7 && parsed.rules.len() == 2
+    let none = egress.Policy.from_json(closed)?
+    assert none.rules.is_empty() && none.secrets.is_empty()
+}

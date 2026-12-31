@@ -477,7 +477,7 @@ priv fn boot(cfg: Config, rec: Record, guest: str, trace: str = "") needs { std.
         },
     }
     let fine = try {
-        egress.node.ensure(cfg.egress, place, access_of(rec), trace) catch { e => fail failed("the workspace's proxy: ${e.why}") }
+        egress.node.ensure(cfg.egress, place, access_of(cfg, rec), trace) catch { e => fail failed("the workspace's proxy: ${e.why}") }
         await_guest(cfg, rec.id, h, m, l, cfg.boot_ms)?
     }
     unlisten(cfg, rec.id, l)
@@ -488,7 +488,36 @@ priv fn boot(cfg: Config, rec: Record, guest: str, trace: str = "") needs { std.
     }
 }
 
-priv fn access_of(rec: Record) -> egress.node.Access { egress.node.Access { restricted: rec.access.restricted, hosts: rec.access.hosts.clone() } }
+/// The project's network policy the workspace holds, beside its record (docs/blood-git-logins.md,
+/// 6b): written beside and renamed, and kept with the revision its proxy was last given.
+priv fn network_path(cfg: Config, id: str) -> str { std.path.join(workspace_dir(cfg, id), "network.json") }
+
+/// What a workspace's proxy is given: the policy it holds, or what it was launched with before it
+/// held one; or, when what it holds cannot be read, nothing (`closed`).
+priv fn held_access(cfg: Config, rec: Record) -> (runtime.Access, bool) needs { std.sys.Fs } {
+    let path = network_path(cfg, rec.id)
+    if !(std.sys.Fs.exists(path) ?? false) { return (rec.access.clone(), false) }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(t) = text else { return (runtime.Access {}, true) }
+    let decoded: Option<runtime.Access> = try std.json.decode<runtime.Access>(t)
+    match move decoded {
+        .Some(a) => (a, false),
+        .None => (runtime.Access {}, true),
+    }
+}
+
+/// `a` as the proxy is given it, at `revision`.
+priv fn egress_access(a: runtime.Access, closed: bool, revision: u64) -> egress.node.Access {
+    let rules: Vec<egress.node.Rule> = []
+    for r in a.rules { rules.push(egress.node.Rule { host: r.host.clone(), ports: r.ports.clone(), paths: r.paths.clone() }) }
+    egress.node.Access { restricted: a.restricted || closed, hosts: if closed { [] } else { a.hosts.clone() }, rules: if closed { [] } else { rules }, revision, closed }
+}
+
+/// The access recorded for `rec` as its proxy is started with.
+priv fn access_of(cfg: Config, rec: Record) -> egress.node.Access needs { std.sys.Fs } {
+    let (a, closed) = held_access(cfg, rec)
+    egress_access(a, closed, std.num.max(a.given, egress.node.REVISION))
+}
 
 /// Whether the runner of `id` answers on its control socket.
 priv fn runner_answers(cfg: Config, id: str) -> bool needs { linux.Sys } {
@@ -527,7 +556,7 @@ priv fn keep_network(cfg: Config, rec: Record) needs { std.Log, vmm.Vmm, linux.S
             std.sys.Clock.sleep(std.time.millis(20))
         }
     }
-    let _ = egress.node.ensure(cfg.egress, egress_place(cfg, rec.id), access_of(rec)) catch { e => fail failed("the workspace's proxy: ${e.why}") }
+    let _ = egress.node.ensure(cfg.egress, egress_place(cfg, rec.id), access_of(cfg, rec)) catch { e => fail failed("the workspace's proxy: ${e.why}") }
 }
 
 /// Gets the guest of a running monitor to answer: it may still wait for its settings, when the
@@ -707,7 +736,8 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, 
         keep_network(config, rec)?
     }
 
-    fn broker(id: str, secrets: Vec<runtime.Secret>, git: Vec<runtime.GitLend>, version: u64) fails { runtime.Error } {
+    fn broker(id: str, secrets: Vec<runtime.Secret>, git: Vec<runtime.GitLend>, version: u64, net: Option<runtime.Access>) fails { runtime.Error } {
+        let _ = version
         let .Some((rec, mon)) = find(config, id)? else { fail runtime.Error.Unknown { id: id.clone() } }
         let mine: Vec<egress.node.Secret> = []
         for s in secrets { mine.push(egress.node.Secret { placeholder: s.placeholder.clone(), value: s.value.clone(), headers: s.headers.clone(), hosts: s.hosts.clone(), ports: s.ports.clone() }) }
@@ -716,7 +746,30 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, 
         // A proxy is started again only for a microVM that runs, by `tend`'s own check: one
         // started for a stopped or half-removed workspace would be one nothing stops.
         let running = presence(config, rec, mon) == .Some(vmm.Presence.Running)
-        egress.node.broker_ensured(config.egress, egress_place(config, id), access_of(rec), mine, gits, egress.node.REVISION + version, running) catch { e => fail failed("the workspace's proxy: ${e.why}") }
+        let place = egress_place(config, id)
+        let (held, closed) = held_access(config, rec)
+        let on: u64 = match egress.node.health(place) { .Some(h) => h.revision, .None => 0 }
+        let next = std.num.max(held.given, on) + 1
+        if closed && net.is_none() {
+            // What it may reach cannot be read: it is given nothing, and the caller is told.
+            let _ = try egress.node.broker_ensured(config.egress, place, egress_access(runtime.Access {}, true, next), [], [], next, running) // discard: the failure that follows says why, and a proxy that did not take the closed policy holds none it was given since
+            fail failed("unreadable: ${network_path(config, id)} cannot be read, so the workspace's proxy refuses everything until it is given its policy again")
+        }
+        let a = match net { .Some(n) => n, .None => held }
+        a.given = next
+        // Kept before it is given, so the count never goes back after a crash.
+        save(network_path(config, id), a)?
+        egress.node.broker_ensured(config.egress, place, egress_access(a, false, next), mine, gits, next, running) catch { e => fail failed("the workspace's proxy: ${e.why}") }
+    }
+
+    fn network_at(id: str, wait_ms: u64) -> runtime.NetAt {
+        let found = try find(config, id)
+        let .Ok(.Some((rec, _))) = found else { return runtime.NetAt {} }
+        let (a, closed) = held_access(config, rec)
+        let health = egress.node.health_within(egress_place(config, id), wait_ms)
+        let .Some(h) = health else { return runtime.NetAt { serial: if closed { 0 } else { a.serial } } }
+        if closed || a.serial == 0 { return runtime.NetAt { answered: true } }
+        runtime.NetAt { serial: a.serial, answered: true, on: h.loaded && h.revision == std.num.max(a.given, egress.node.REVISION) }
     }
 
     fn connect(id: str) -> runtime.Channel fails { runtime.Error } {

@@ -8,6 +8,10 @@ The Linux calls of the host side of a workspace, behind one `shareable extern se
   to 1 MiB and one older file as large (a guest's root can write to it without end), waits for it and writes how it ended to the
   exit file. So a node killed, or its whole process group, leaves the monitor running, and a
   later node, not its parent, still learns its status.
+  The keeper is a fork of its caller that never runs a program of its own, so it keeps the
+  caller's command line under init; it names itself `mend-keeper` (`PR_SET_NAME`) as it begins,
+  and `mend server stop` (`find_parts`) leaves out what bears that name, rather than end it as a
+  node and leave its monitor's output nowhere to go.
 - Unix sockets with deadlines (`unix_listen`, `unix_accept`, `unix_connect`, `recv`, `send_all`,
   `close`) on plain descriptors. `std.sys.Unix` has them but is not `shareable`, and the
   `Runtime` service is.

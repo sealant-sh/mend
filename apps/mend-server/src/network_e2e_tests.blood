@@ -1,0 +1,243 @@
+namespace mend.server
+
+// A project's network policy on a real server, node and workspace (docs/blood-git-logins.md, 6b):
+// a running workspace is on Standard as every project starts; an owner sets Restricted, signed in,
+// and within seconds the server says the workspace is on it and a fetch from inside is refused;
+// the server stops and the node restarts, and the proxy keeps refusing; the server comes back and
+// says the workspace is on it again. It kills what it started, so CI runs it.
+
+/// How far project `pid`'s policy has reached: its revision, and current of workspaces.
+priv fn nw_reach(port: u16, key: str, pid: str) -> (str, str, str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let r = call(port, "GET", "/projects/$pid/network", key, "")?
+    // Its counts are numbers, which `json_field` does not read: the answer is decoded whole.
+    let decoded: Option<api.NetworkPolicy> = try std.json.decode<api.NetworkPolicy>(r.body)
+    let .Some(p) = decoded else { return ("unread: ${r.status}", "", "") }
+    ("${p.revision}", "${p.current}", "${p.workspaces}")
+}
+
+/// Waits up to `ms` for project `pid` to be on revision `revision` in all of its one workspace;
+/// how long that took, or `None`.
+priv fn nw_reached(port: u16, key: str, pid: str, revision: str, ms: u64) -> Option<u64> needs { std.sys.Net, std.sys.Clock } {
+    let start = now_ns()
+    loop {
+        let got = try nw_reach(port, key, pid)
+        if got is .Ok((rev, cur, all)) && rev == revision && cur == "1" && all == "1" { return .Some((now_ns() - start) / 1_000_000) }
+        if now_ns() > start + ms * 1_000_000 { return .None }
+        sleep_ms(100)
+    }
+}
+
+/// What a fetch of `https://pypi.org/` from inside session `sid`'s workspace says: its status, or
+/// curl's words when the proxy refused the tunnel.
+priv fn nw_probe(r: Rig, sid: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let out = try in_workspace(r, sid, "agent", "curl -sS -o /dev/null -w 'status=%{http_code}' --max-time 10 https://pypi.org/ 2>&1; true")
+    match out { .Ok(o) => o.stdout.trim(), .Err(e) => "no answer: ${std.text.show(e.kind)}" }
+}
+
+/// The session's state, as `GET /sessions/{id}` says it.
+priv fn nw_state(port: u16, key: str, sid: str) -> str needs { std.sys.Net, std.sys.Clock } {
+    let r = try call(port, "GET", "/sessions/$sid", key, "")
+    match r { .Ok(b) => json_field(b.body, "state"), .Err(_) => "" }
+}
+
+priv fn nw_refused(probe: str) -> bool { probe.contains("403") }
+
+/// How many times node log `log` says it gave a workspace's proxy its network policy.
+priv fn nw_gives(log: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for l in (std.sys.Fs.read_text(log) ?? "").lines() { if l.contains("the workspace's proxy is on its project's network policy") { n += 1 } }
+    n
+}
+
+@tag("db")
+@timeout(ms: 1_200_000)
+test "a project's network policy reaches its running workspace within seconds, is said to again after a dropped channel, is given again when its record turns unreadable, holds while the server is away and the node restarts, and only a signed-in owner changes it" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a project's network policy reaches its running workspace within seconds, is said to again after a dropped channel, is given again when its record turns unreadable, holds while the server is away and the node restarts, and only a signed-in owner changes it"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], [])
+        let again: Option<Bg> = .None
+        let servers: Vec<Bg> = []
+        let ran = try {
+            connect_test_login(port, r.key, test_agent())?
+            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"net\",\"repositories\":[${std.json.encode(repo)}]}")?
+            check(mut failures, p.status == 201, "project made: ${p.status}")
+            let pid = json_field(p.body, "id")
+            let s = call(port, "POST", "/sessions", r.key, "{\"project_id\":\"$pid\",\"agent\":\"${test_agent()}\"}")?
+            let sid = json_field(s.body, "id")
+            let t1 = prompt(port, r.key, sid, "first", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
+            check(mut failures, o1 == "completed", "the first turn completed: $o1")
+            // Standard, as every project starts, and the server says the workspace is on it.
+            check(mut failures, nw_reached(port, r.key, pid, "0", 60_000).is_some(), "the workspace is said to be on Standard: ${std.text.show(try nw_reach(port, r.key, pid))}")
+            let open = nw_probe(r, sid)
+            check(mut failures, !nw_refused(open), "under Standard the proxy refuses nothing public: $open")
+            // Only a signed-in owner changes it: the key is refused, and says to sign in.
+            let me = call(port, "GET", "/auth/me", r.key, "")?
+            check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")
+            let by_key = call(port, "POST", "/projects/$pid/network", r.key, r#"{"mode":"restricted","hosts":[],"revision":0}"#)?
+            check(mut failures, by_key.status == 403, "a key may not change it: ${by_key.status} ${by_key.body}")
+            let origin = "http://127.0.0.1:$port"
+            let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            let set = send(port, "POST", "/projects/$pid/network", "", cookie, origin, r#"{"mode":"restricted","hosts":[],"revision":0}"#)?
+            check(mut failures, set.status == 200, "Ada sets it Restricted: ${set.status} ${set.body}")
+            let stale = send(port, "POST", "/projects/$pid/network", "", cookie, origin, r#"{"mode":"standard","hosts":[],"revision":0}"#)?
+            check(mut failures, stale.status == 409 && stale.body.contains("stale"), "a change at a revision since passed is refused: ${stale.status}")
+            // It reaches the running workspace at once, and the server says so.
+            let took = nw_reached(port, r.key, pid, "1", 10_000)
+            check(mut failures, took.is_some(), "within 10 s the workspace is said to be on revision 1: ${std.text.show(try nw_reach(port, r.key, pid))}")
+            let shut = nw_probe(r, sid)
+            check(mut failures, nw_refused(shut), "under Restricted with nothing listed a public fetch is refused: $shut")
+            std.sys.Stdio.eprintln("network: Restricted reached the running workspace in ${std.text.show(took)} ms; Standard said \"$open\", Restricted \"$shut\"")
+            // The channel drops with both programs up: the hello says what is in effect, and the
+            // server shows the workspace current again with nothing given again.
+            let gave = nw_gives(node_log)
+            kill_bg(srv)
+            servers.push(start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?)
+            check(mut failures, wait_listening(server_log, port, 2, 60_000), "the server listens again")
+            check(mut failures, nw_reached(port, r.key, pid, "1", 60_000).is_some(), "after the channel dropped, the workspace is said to be on revision 1 again: ${std.text.show(try nw_reach(port, r.key, pid))}")
+            check(mut failures, nw_gives(node_log) == gave, "the policy was not given again: ${nw_gives(node_log)} gives against $gave")
+            // Its record turns unreadable under a running workspace: the node gives it again at once.
+            let ws = "s-${sid.replace("-", "")}"
+            let record = tr_sh("find '${r.dir}' -path '*$ws*' -name network.json | head -1")
+            check(mut failures, !record.is_empty(), "the workspace's network.json was found")
+            if !record.is_empty() {
+                let _ = tr_sh("printf 'not a record' > '$record'")
+                let mended = loop (i: u64 = 0) {
+                    let said = (std.sys.Fs.read_text(node_log) ?? "").contains("its record cannot be read")
+                    let back_in = (std.sys.Fs.read_text(record) ?? "").contains("\"serial\"")
+                    if (said && back_in) || i > 300 { break said && back_in }
+                    sleep_ms(100)
+                    continue(i + 1)
+                }
+                check(mut failures, mended, "the node saw the record unreadable and gave the policy again within 30 s")
+                check(mut failures, nw_refused(nw_probe(r, sid)), "a public fetch is still refused")
+                check(mut failures, nw_reached(port, r.key, pid, "1", 30_000).is_some(), "the workspace is said to be on revision 1 after its record was mended")
+            }
+            // The server goes away and the node restarts: the proxy keeps the policy it has, and the
+            // node gives nothing it is already on, so a running agent keeps its login.
+            let gave2 = nw_gives(node_log)
+            for s in servers { kill_bg(s) }
+            servers = []
+            if node is .Ok(n) { kill_bg(n) }
+            again = .Some(bg_node_with(r, port, node_log, [], [])?)
+            sleep_ms(3_000) // wait: a node that restarted has had time to give its proxies what it holds; nothing to wait on with no server
+            let away = nw_probe(r, sid)
+            check(mut failures, nw_refused(away), "with the server away and the node restarted, the fetch is still refused: $away")
+            // The server comes back, and says the workspace is on it again.
+            servers.push(start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?)
+            check(mut failures, wait_listening(server_log, port, 3, 60_000), "the server listens a third time")
+            check(mut failures, nw_reached(port, r.key, pid, "1", 120_000).is_some(), "the workspace is said to be on revision 1 again: ${std.text.show(try nw_reach(port, r.key, pid))}")
+            check(mut failures, nw_gives(node_log) == gave2, "a node that restarted gave its proxy nothing it was already on: ${nw_gives(node_log)} gives against $gave2")
+            // Stopped, then changed, then prompted: the next turn runs, on the new policy.
+            let stop = call(port, "POST", "/sessions/$sid/stop", r.key, "")?
+            check(mut failures, stop.status == 202, "the stop is taken: ${stop.status}")
+            // This rig has no store: the stop ends not saved, and the node lets the session go.
+            let ended = until_ms(300_000, { => let st = json_field(saves_body(port, r.key, sid), "state"); st == "saved" || st == "not_saved" })
+            check(mut failures, ended, "the stop ended: ${json_field(saves_body(port, r.key, sid), "state")}")
+            let cookie2 = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            let changed = send(port, "POST", "/projects/$pid/network", "", cookie2, origin, r#"{"mode":"restricted","hosts":[{"host":"pypi.org"}],"revision":1}"#)?
+            check(mut failures, changed.status == 200, "Ada allows one host while it is stopped: ${changed.status} ${changed.body}")
+            let t2 = prompt(port, r.key, sid, "after the stop", mut failures)?
+            let (_, o2) = turn_text(read_until_settled(port, r.key, sid, t2, 300_000)?.view_of(), t2)
+            check(mut failures, o2 == "completed", "the prompt after the stop completed, never waiting for a policy: $o2")
+            check(mut failures, nw_reached(port, r.key, pid, "2", 60_000).is_some(), "the workspace is said to be on revision 2: ${std.text.show(try nw_reach(port, r.key, pid))}")
+            // A change while a turn runs reaches the proxy within seconds too, the turn going on.
+            let slow = in_workspace(r, sid, "root", "printf '3000\\n' > /workspace/repo/codex-words && printf '0.05\\n' > /workspace/repo/codex-delay && echo set")?
+            check(mut failures, slow.stdout.trim() == "set", "the next turn is made long: ${slow.stdout}${slow.stderr}")
+            let t3 = prompt(port, r.key, sid, "a long one", mut failures)?
+            let running = until_ms(120_000, { => nw_state(port, r.key, sid) == "running" })
+            check(mut failures, running, "the long turn runs: ${nw_state(port, r.key, sid)}")
+            let cookie3 = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            let opened = send(port, "POST", "/projects/$pid/network", "", cookie3, origin, r#"{"mode":"standard","hosts":[],"revision":2}"#)?
+            check(mut failures, opened.status == 200, "Ada sets it Standard while the turn runs: ${opened.status} ${opened.body}")
+            let mid = nw_reached(port, r.key, pid, "3", 10_000)
+            check(mut failures, mid.is_some(), "within 10 s, mid-turn, the workspace is said to be on revision 3: ${std.text.show(try nw_reach(port, r.key, pid))}")
+            let open2 = nw_probe(r, sid)
+            check(mut failures, !nw_refused(open2), "mid-turn, under Standard again, a public fetch goes through: $open2")
+            check(mut failures, nw_state(port, r.key, sid) == "running", "the turn still runs: ${nw_state(port, r.key, sid)}")
+            std.sys.Stdio.eprintln("network: Standard reached the workspace mid-turn in ${std.text.show(mid)} ms; Restricted reached it idle in ${std.text.show(took)} ms")
+            let _ = call(port, "POST", "/sessions/$sid/interrupt", r.key, "")?
+            let _ = read_until_settled(port, r.key, sid, t3, 120_000)?
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if again is .Some(n) { kill_bg(n) } else if node is .Ok(n) { kill_bg(n) }
+        for s in servers { kill_bg(s) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${tr_sh("grep -i 'network\\|proxy\\|warn\\|error' '$node_log' | tail -40")}\nserver said:\n${tr_sh("grep -i 'network\\|warn\\|error' '$server_log' | tail -40")}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+// A workspace that ends while it starts (#2349's `prepare` makes it again) in a Restricted
+// project: the one made again launches Restricted too, and nothing of the one that ended is
+// remembered (its `network.json` and count went with it), so the node never gives the new proxy
+// the policy again nor says it is off it.
+@tag("db")
+@timeout(ms: 900_000)
+test "a workspace that ends while it starts, in a Restricted project, is made again Restricted, and its proxy is given nothing again" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a workspace that ends while it starts, in a Restricted project, is made again Restricted, and its proxy is given nothing again"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let ended = rig_path(r, "ended-in-start")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_END_IN_START=$ended"])
+        let ran = try {
+            connect_test_login(port, r.key, test_agent())?
+            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"net\",\"repositories\":[${std.json.encode(repo)}]}")?
+            check(mut failures, p.status == 201, "project made: ${p.status}")
+            let pid = json_field(p.body, "id")
+            let me = call(port, "GET", "/auth/me", r.key, "")?
+            check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")
+            let origin = "http://127.0.0.1:$port"
+            let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            let set = send(port, "POST", "/projects/$pid/network", "", cookie, origin, r#"{"mode":"restricted","hosts":[],"revision":0}"#)?
+            check(mut failures, set.status == 200, "Ada sets it Restricted before any workspace: ${set.status} ${set.body}")
+            let s = call(port, "POST", "/sessions", r.key, "{\"project_id\":\"$pid\",\"agent\":\"${test_agent()}\"}")?
+            let sid = json_field(s.body, "id")
+            let t1 = prompt(port, r.key, sid, "start", mut failures)?
+            let (text, outcome) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
+            check(mut failures, std.sys.Fs.exists(ended) ?? false, "the workspace was stopped as its code came in")
+            check(mut failures, outcome == "completed", "the first turn completed: $outcome $text")
+            check(mut failures, wait_said(node_log, "before anything of the session was in it", 1, 10_000), "the node said it made a new workspace")
+            check(mut failures, nw_reached(port, r.key, pid, "1", 60_000).is_some(), "the workspace made again is said to be on revision 1: ${std.text.show(try nw_reach(port, r.key, pid))}")
+            let shut = nw_probe(r, sid)
+            check(mut failures, nw_refused(shut), "in the workspace made again, under Restricted, a public fetch is refused: $shut")
+            sleep_ms(12_000) // wait: more than two of the slot's looks at its proxy (5 s each), which would give it the policy again if a count of the one that ended were remembered; nothing to wait on when nothing comes
+            check(mut failures, nw_gives(node_log) == 0, "the new proxy, launched on the policy, was given it no more: ${nw_gives(node_log)} gives")
+            check(mut failures, !(std.sys.Fs.read_text(node_log) ?? "").contains("no longer on its network policy"), "the node never took the new proxy as off its policy")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}

@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
@@ -93,7 +94,7 @@ static void keep_console(int in, int out, const char *path, const char *older) {
 // that it belongs to no process of the caller's:
 //
 //   caller -> forks A, waits for it.  A: a new session, forks B, exits.
-//   B, the keeper, now a child of init: stdin /dev/null, every other
+//   B, the keeper, now a child of init and named `mend-keeper` (KEEPER_NAME): stdin /dev/null, every other
 //   descriptor closed; writes its own pid to `exit_path`.keeper (so a test that must kill it reads
 //   it there, never as the monitor's parent: an orphan's parent may be `systemd --user`); forks
 //   the monitor with its stdout and stderr on a pipe, says its pid, copies
@@ -144,7 +145,11 @@ int64_t lx_spawn_monitor(const uint8_t *argv_blob, size_t argv_len, const uint8_
         setsid();
         pid_t b = fork();
         if (b != 0) _exit(b < 0 ? 1 : 0);
-        // The keeper.
+        // The keeper. It is a fork of its caller and never runs a program of its own, so it would keep
+        // the caller's name and command line under init for as long as the monitor runs, and be
+        // taken for the caller (a node) by whatever looks for one: `mend server stop` would end it,
+        // and its monitor's output would have nowhere to go. Its own name tells it apart.
+        prctl(PR_SET_NAME, "mend-keeper", 0, 0, 0);
         int w = report[1];
         int null_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
         int log_fd = open_console(console);

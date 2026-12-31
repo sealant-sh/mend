@@ -191,3 +191,21 @@ test "the keeper says how the server or the node ended: a trap, out of memory, a
     assert ending_words(std.sys.Exit.Code { code: 1 }, "", 0, 0) == ("exit 1", "exit.failed")
     assert ending_words(std.sys.Exit.Code { code: 0 }, "", 0, 0) == ("exit 0", "exit.ok")
 }
+
+test "a process whose parent is the same part is a child it forked, never a second part; a second part beside it is" {
+    // A node (100) and the child it forked for `docker ps` (101), with the node's command line.
+    assert parts_only([("node", 100, 50), ("node", 101, 100)]) == [100]
+    // A node left under init by a keeper of Mend's that died: a part, and a stop ends it.
+    assert parts_only([("node", 103, 1)]) == [103]
+    // A server and a node, each with its own parent: both parts.
+    assert parts_only([("server", 200, 50), ("node", 201, 50)]) == [200, 201]
+    // Two nodes, neither the other's child: both are parts, and the count says two.
+    assert parts_only([("node", 300, 50), ("node", 301, 50)]) == [300, 301]
+    // A node started by the server is not the server's child of the same part.
+    assert parts_only([("server", 400, 50), ("node", 401, 400)]) == [400, 401]
+    assert parent_in_stat("101 (mend-node) S 100 101 99 0 -1 4194560 0 0") == .Some(100)
+    assert parent_in_stat("7 (a) b) S 3 7") == .Some(3)
+    assert parent_in_stat("garbage").is_none()
+    // The keeper's name fits the kernel's 15 bytes, and the C gives the same one.
+    assert KEEPER_NAME.len() <= 15
+}

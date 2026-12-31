@@ -1,6 +1,8 @@
 # The tests of pkg/session that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 session.a node gives a turn to the agent at most once and ends what it cannot be sure of
+session.a policy given again or late changes nothing, and a proxy's answer for a replaced one neither
+session.a policy is shown in effect only once the proxy is on it, and the node's never goes back
 session.a repeated answer is the first, and an answer for another process changes nothing
 session.a runner that lost the lease cannot write
 session.a session is never placed on, nor kept on, a machine that is not for it: every combination of two machines
@@ -16,10 +18,13 @@ session.placement with fits: a full or drained machine takes nothing new, and on
 session.placement, step by step
 session.the model catches a move on a lapse
 session.the model catches a node that knows a request by the agent's number alone
+session.the model catches a node that says a policy is in effect before its proxy is on it
+session.the model catches a node that takes a policy equal to or older than its own
 session.the model catches a server that counts its own downtime as the node's
 session.the model catches a server that keeps the id of a request it refused
 session.the model catches a server that keeps the id without the request's fingerprint
 session.the model catches a server that reads the id and acts with no claim in its transaction
+session.the model catches a server that sends a policy before a turn only when its record says the node holds another
 session.the model catches a session that waits for a word that never comes
 session.the model catches each planted bug by the invariant it breaks
 session.the same with three machines of one organization

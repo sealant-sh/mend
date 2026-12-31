@@ -36,3 +36,15 @@ test "after a restart the proxy is left as it is until both the login and the Gi
     let .Some((none, no_git, _)) = broker_plan(true, 7, .Some(login_now(11, "withdrawn")), .None) else { assert false; return }
     assert none.is_empty() && no_git.is_empty()
 }
+
+test "a changed network policy waits a few seconds for the logins its proxy holds, then goes without them" {
+    assert net_waits(false, 1_000, 1_000) && net_waits(false, 1_000, 5_999)
+    assert !net_waits(false, 1_000, 6_000)
+    assert !net_waits(true, 1_000, 1_000)
+}
+
+test "a hello waits a quarter of a second for each proxy's word, three seconds for all, well inside the server's ten" {
+    assert hello_look_ms(0) == 250 && hello_look_ms(2_800) == 200
+    assert hello_look_ms(3_000) == 0 && hello_look_ms(60_000) == 0
+    assert HELLO_LOOKS_MS + HELLO_LOOK_MS < 10_000
+}

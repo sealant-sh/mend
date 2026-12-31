@@ -239,6 +239,7 @@ priv fn route_contract(r: Route) -> Contract {
         },
         .MergePullRequest => with_op(on_id([ok(202, .PullRequest)], .Json(.MergeDraft), join([store_faults(), [f(409, "moved"), f(409, "merge_method"), f(409, "not_open"), f(409, "not_github"), f(409, "git_login"), f(409, "git_consent"), f(409, "git_without"), f(400, "invalid")]]))),
         .NetworkPolicy => on_id([ok(200, .NetworkPolicy)], .None, []),
+        .SetNetwork => on_id([ok(200, .NetworkPolicy)], .Json(.NetworkDraft), [f(400, "invalid"), f(409, "stale")]),
         .ListMachines => plain([ok(200, .MachineList)], .None, []),
         .ChangeMachine => on_id([ok(200, .MachineChanged)], .Json(.MachineChange), [f(409, "removing")]),
         .EvictMachine => on_id([ok(200, .MachineChanged)], .None, []),
