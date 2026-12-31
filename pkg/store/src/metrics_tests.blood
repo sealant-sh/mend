@@ -1,0 +1,47 @@
+namespace store
+
+@tag("db")
+test "what metrics read of the database: the queue and its oldest, and only sessions whose save failed as work at risk, aged from the first failure" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("metric facts") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                assert metric_facts()? == MetricFacts {}
+                let one = p_queue_prompt(ada, sid, "one")? ?? fail sql.Error.NotFound
+                let _ = p_queue_prompt(ada, sid, "two")? ?? fail sql.Error.NotFound
+                // The first waited 90 s, the second just now.
+                let _ = sql"UPDATE turns SET created_at = now() - interval '90 seconds' WHERE id = ${one.id}::uuid".exec()?
+                let waiting = metric_facts()?
+                assert waiting.queued == 2 && waiting.oldest_queued_s >= 90 && waiting.oldest_queued_s < 200
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed', settled_at = now() WHERE session_id = $sid::uuid".exec()?
+                assert metric_facts()?.queued == 0
+                // Idle for three hours, its work all captured and its workspace not finally saved:
+                // healthy, so nothing at risk.
+                let _ = sql"INSERT INTO workspaces (session_id, node_id, name, inc, created_at) VALUES ($sid::uuid, 'n1', 's-made-up', 1, now() - interval '3 hours')".exec()?
+                let _ = sql"UPDATE sessions SET active_at = now() - interval '3 hours' WHERE id = $sid::uuid".exec()?
+                let idle = metric_facts()?
+                assert idle.not_saved == 0 && idle.oldest_not_saved_s == 0
+                // A stop's save that fails, and fails again twice over ten minutes, its node saying so
+                // each time: at risk since the first, however recently the last came.
+                let ask = p_ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                assert report_save(sid, ask, "not_saved", "the store does not answer", [])? == "not_saved"
+                let _ = sql"UPDATE session_events SET created_at = now() - interval '10 minutes' WHERE session_id = $sid::uuid AND kind = 'save.settled'".exec()?
+                assert report_save(sid, ask, "not_saved", "the store does not answer", [])? == "not_saved"
+                assert report_save(sid, ask, "not_saved", "the store does not answer", [])? == "not_saved"
+                let risk = metric_facts()?
+                assert risk.not_saved == 1 && risk.oldest_not_saved_s >= 600 && risk.oldest_not_saved_s < 700
+                // Saved again, it is not.
+                let _ = sql"UPDATE sessions SET save_state = 'saved' WHERE id = $sid::uuid".exec()?
+                assert metric_facts()?.not_saved == 0
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

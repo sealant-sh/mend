@@ -225,7 +225,7 @@ test "a turn steps through its lease and a restart keeps a turn that was being s
                     nodeproto.Entry { pos: 5, turn: t1.clone(), body: .Base { commit: "0123456789abcdef0123456789abcdef01234567" } },
                     nodeproto.Entry { pos: 6, turn: t1.clone(), body: .Checkpoint { n: 0, why: "no save" } },
                 ]
-                assert apply_entries(s.id, "", again)? == .Some(Applied { upto: 6, skipped: 1, gap: false, settled: [t1.clone()] })
+                assert apply_entries(s.id, "", again)? == .Some(Applied { upto: 6, skipped: 1, gap: false, settled: [t1.clone()], outcomes: ["completed"] })
                 let ahead: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 9, turn: t1.clone(), body: .Taken }]
                 assert apply_entries(s.id, "", ahead)? == .Some(Applied { upto: 6, skipped: 0, gap: true })
                 let change = p_change_of(ada.id, s.id)? ?? fail sql.Error.NotFound

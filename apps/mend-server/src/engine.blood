@@ -461,6 +461,9 @@ priv fn on_entries(mut e: Engine, i: u64, session_id: str, entries: Vec<nodeprot
             e.active.insert(id.clone(), mine)
         }
     }
+    // Counted as each settles, for `/metrics`: a count that never goes down, as a deleted session's
+    // rows would make one read from the database.
+    for o in a.outcomes { Hub.note_turn(o) }
     for id in a.settled {
         // Said under the turn's trace, when the engine still held it.
         let trace = match e.active.remove(id) { .Some(x) => x.trace.clone(), .None => "" }
@@ -964,6 +967,8 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
             return 1
         },
     }
+    // Ready (`/readyz`): it holds the lease and has recovered its turns.
+    Hub.set_lease(true)
     let next_check = now_ms() + LEASE_CHECK_MS
     let next_tokens = now_ms() + TOKEN_REFRESH_MS
     // Set by a failed tick: a turn may be held in the database and unknown here.
@@ -982,6 +987,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
             shown_ids = ids_now
         }
         if handle.is_stopping() || handle.is_done() {
+            Hub.set_lease(false)
             drop_all(mut e, "the server is stopping")
             Hub.set_node("")
             return 0
@@ -995,6 +1001,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
             let checked = try control.check()
             if checked is .Err(why) {
                 std.Log.log(.Error, "server.engine", "lost the engine lease (${std.text.show(why)}); stopping", [.Str(telemetry.ERROR_KIND, "lease.lost"), .Str(telemetry.ERROR_PLACE, "server.engine.run_engine")])
+                Hub.set_lease(false)
                 drop_all(mut e, "the server lost its lease")
                 handle.shutdown()
                 return 1

@@ -1,0 +1,70 @@
+namespace mend.server
+
+/// Reads more of the server's stderr until it says where `/metrics` answers; that port, or 0.
+priv fn scraper_port(mut s: Server) -> u16 needs { std.sys.Clock } {
+    let marker = "answer on 127.0.0.1:"
+    let deadline = now_ns() + 30_000_000_000
+    loop {
+        let text = std.bytes.to_str(s.log.view_of()) ?? ""
+        if (try text.find(marker)) is .Ok(at) {
+            let i = at + marker.len()
+            let port: u64 = 0
+            while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' && port <= 65_535 {
+                port = port * 10 + (text.byte(i) - '0').to_u64()
+                i += 1
+            }
+            return if port > 0 && port <= 65_535 { port.to_u16() } else { 0 }
+        }
+        if now_ns() > deadline { return 0 }
+        let _ = try s.child.read_stderr_within(mut s.log, 100_000_000)
+    }
+}
+
+@tag("db")
+test "the metrics listener answers healthz, readyz once the lease is held, and metrics counting requests by route, on this machine only" {
+    provide { std.sys.Host } {
+        let name = "the metrics listener answers healthz, readyz once the lease is held, and metrics counting requests by route, on this machine only"
+        let .Some((url, bin)) = needs_server(name) else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let _ = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let failures: Vec<str> = []
+        let key = create_person_key(bin, db_url, "Ada")?
+        let srv = start_server(bin, db_url, ["--metrics-port", "0"])?
+        let port = srv.port
+        let mport = scraper_port(mut srv)
+        check(mut failures, mport > 0 && mport != port, "the server says where /metrics answers, a port of its own: $mport")
+        let ran = try {
+            if mport > 0 {
+                let alive = call(mport, "GET", "/healthz", "", "")?
+                check(mut failures, alive.status == 200 && alive.body == "ok\n", "healthz: ${alive.status} ${alive.body}")
+                let ready = loop (i: u64 = 0) {
+                    let r = call(mport, "GET", "/readyz", "", "")?
+                    if r.status == 200 || i > 300 { break r }
+                    sleep_ms(100)
+                    continue(i + 1)
+                }
+                check(mut failures, ready.status == 200 && ready.body == "ready\n", "readyz once the lease is held: ${ready.status} ${ready.body}")
+                let listed = call(port, "GET", "/sessions", key, "")?
+                check(mut failures, listed.status == 200, "a person's request: ${listed.status}")
+                let page = call(mport, "GET", "/metrics", "", "")?
+                check(mut failures, page.status == 200, "metrics: ${page.status}")
+                for want in ["mend_server_requests_total{route=\"list_sessions\",status=\"2xx\"} 1", "mend_server_lease_held 1", "mend_server_turns_queued 0", "mend_server_nodes_connected 0"] {
+                    check(mut failures, page.body.contains(want), "metrics holds $want")
+                }
+                check(mut failures, !page.body.contains("Ada") && !page.body.contains(key), "nothing of the person in the metrics")
+                // Not on the API's port: an operator's page is not the API.
+                check(mut failures, call(port, "GET", "/metrics", "", "")?.status == 404, "the API's port has no /metrics")
+            }
+        }
+        let (_, log) = stop_server(move srv)?
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if !failures.is_empty() { std.sys.Stdio.eprintln("server said:\n$log") }
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}

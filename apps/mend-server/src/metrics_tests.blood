@@ -1,0 +1,95 @@
+namespace mend.server
+
+test "the metrics page counts by route code, status class and outcome, never an id, and says the lease, the work at risk and how long requests took" {
+    let t = Tallies {
+        requests: counted(counted(counted(counted([], "send_prompt 2xx"), "send_prompt 2xx"), "get_session 4xx"), "list_sessions aborted"),
+        refreshes: counted([], "refreshed"),
+        turns: counted(counted(counted([], "completed"), "completed"), "failed"),
+        durations: timed(timed([], "send_prompt", 4_000), "send_prompt", 1_500_000),
+        retention_ms: 1_000_000,
+        retention_dropped: 7,
+        lease: true,
+        busy: 3,
+    }
+    let f = store.MetricFacts { queued: 2, oldest_queued_s: 41, not_saved: 1, oldest_not_saved_s: 600 }
+    let page = metrics_page(Scrape { tallies: t, facts: f, pool_in_use: 2, pool_idle: 3, pool_max: 16, streams: 4, nodes: 1, slots: slot_rows([("diff", 2), ("hash", 0)]), workers: 18, now_ms: 1_090_000 })?
+    let missing: Vec<str> = []
+    for want in [
+        "mend_server_requests_total{route=\"send_prompt\",status=\"2xx\"} 2",
+        "mend_server_requests_total{route=\"get_session\",status=\"4xx\"} 1",
+        "mend_server_requests_total{route=\"list_sessions\",status=\"aborted\"} 1",
+        "mend_server_turns_settled_total{outcome=\"completed\"} 2",
+        "mend_server_turns_settled_total{outcome=\"failed\"} 1",
+        "mend_server_login_refreshes_total{outcome=\"refreshed\"} 1",
+        "mend_server_turns_queued 2",
+        "mend_server_oldest_queued_seconds 41",
+        "mend_server_sessions_not_saved 1",
+        "mend_server_oldest_not_saved_seconds 600",
+        "mend_server_db_connections_in_use 2",
+        "mend_server_db_connections_max 16",
+        "mend_server_lease_held 1",
+        "mend_server_event_streams 4",
+        "mend_server_api_workers_busy 3",
+        "mend_server_api_workers_max 18",
+        "mend_server_slots_held{kind=\"diff\"} 2",
+        "mend_server_slots_max{kind=\"diff\"} ${DIFF_SLOTS}",
+        "mend_server_slots_held{kind=\"hash\"} 0",
+        "mend_server_slots_max{kind=\"hash\"} ${HASH_SLOTS}",
+        "mend_server_nodes_connected 1",
+        "mend_server_retention_last_look_seconds 90",
+        "mend_server_retention_dropped_total 7",
+        "# TYPE mend_server_request_duration_seconds histogram",
+        "mend_server_request_duration_seconds_bucket{route=\"send_prompt\",le=\"0.01\"} 1",
+        "mend_server_request_duration_seconds_bucket{route=\"send_prompt\",le=\"1\"} 1",
+        "mend_server_request_duration_seconds_bucket{route=\"send_prompt\",le=\"2.5\"} 2",
+        "mend_server_request_duration_seconds_bucket{route=\"send_prompt\",le=\"60\"} 2",
+        "mend_server_request_duration_seconds_bucket{route=\"send_prompt\",le=\"+Inf\"} 2",
+        "mend_server_request_duration_seconds_sum{route=\"send_prompt\"} 1.504",
+        "mend_server_request_duration_seconds_count{route=\"send_prompt\"} 2",
+    ] {
+        if !page.contains(want) { missing.push(want.clone()) }
+    }
+    assert missing == []
+    // Retention that never looked says so, not a time; no request yet gives no histogram.
+    let never = metrics_page(Scrape { tallies: Tallies {}, facts: store.MetricFacts {}, now_ms: 5 })?
+    assert never.contains("mend_server_retention_last_look_seconds -1") && never.contains("mend_server_lease_held 0")
+    assert !never.contains("request_duration_seconds")
+}
+
+test "seconds are written with the digits they hold" {
+    assert seconds_text(10_000) == "0.01" && seconds_text(2_500_000) == "2.5" && seconds_text(60_000_000) == "60"
+    assert seconds_text(1_504_000) == "1.504" && seconds_text(1) == "0.000001" && seconds_text(0) == "0"
+}
+
+test "a request's status is counted by its class, and a tally keeps one row for each key" {
+    assert status_class(200) == "2xx" && status_class(204) == "2xx" && status_class(303) == "3xx"
+    assert status_class(404) == "4xx" && status_class(429) == "4xx" && status_class(503) == "5xx"
+    // An aborted request answered nothing: it is not a success.
+    assert status_class(0) == "aborted"
+    assert counted(counted([], "a"), "a") == [("a", 2)]
+    assert counted(counted([], "a"), "b") == [("a", 1), ("b", 1)]
+}
+
+test "readyz is ready only when the database answers and the lease is held" {
+    assert not_ready(true, true) == ""
+    assert not_ready(false, true) == "the database does not answer"
+    assert not_ready(true, false) == "this server does not hold the engine lease"
+}
+
+test "every kind of slot the hub counts has its bound, in the same order, and nothing else" {
+    provide { Hub.Memory } {
+        let held = Hub.slots_held()
+        let bounds = slot_bounds()
+        assert held.len() == bounds.len()
+        for i in 0..held.len() {
+            assert held[i].0 == bounds[i].0
+            assert held[i].1 == 0 && bounds[i].1 > 0
+        }
+        // One held is counted as held, against its own bound.
+        assert Hub.diff_begin("a-made-up-person", DIFF_SLOTS, DIFF_EACH)
+        let rows = slot_rows(Hub.slots_held())
+        assert rows.any { r => r.0 == "diff" && r.1 == 1 && r.2 == DIFF_SLOTS }
+        // A kind with no bound reads 0 for it, never another's.
+        assert slot_rows([("made_up", 3)]) == [("made_up", 3, 0)]
+    }
+}

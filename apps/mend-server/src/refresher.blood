@@ -231,7 +231,7 @@ priv fn keep_refreshed(k: LoginKey, r: Refresher, row: store.LoginRow, auth: str
 }
 
 /// Refreshes login `row`, which `r.holder` holds.
-pub fn refresh_one(k: LoginKey, r: Refresher, row: store.LoginRow) needs { std.Log, sql.Db, ossl.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { sql.Error } {
+pub fn refresh_one(k: LoginKey, r: Refresher, row: store.LoginRow) needs { std.Log, Hub, sql.Db, ossl.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { sql.Error } {
     let sp = std.Log.span_at(.Info, "server.refresher", .None, "refresh", [.Str(telemetry.LOGIN_ID, row.id)])
     defer sp.end()
     errdefer sp.mark_error()
@@ -239,13 +239,13 @@ pub fn refresh_one(k: LoginKey, r: Refresher, row: store.LoginRow) needs { std.L
     let stored = match move opened {
         .Ok(p) => {
             let s = Secret.from_sealed(p.view_of()) catch { _ => {
-                store.refresh_failed(row.id, r.holder, "the stored login cannot be read", true, 3_600)?
+                refresh_said(row.id, r.holder, "the stored login cannot be read", true, 3_600)?
                 return
             } }
             s.value.into_inner()
         },
         .Err(e) => {
-            store.refresh_failed(row.id, r.holder, e.why, true, 3_600)?
+            refresh_said(row.id, r.holder, e.why, true, 3_600)?
             return
         },
     }
@@ -253,13 +253,15 @@ pub fn refresh_one(k: LoginKey, r: Refresher, row: store.LoginRow) needs { std.L
     let made = try std.sys.Fs.make_dir_all(r.dir)
     let mine = try std.sys.Fs.create_dir_mode(home, 0o700)
     if made.is_err() || (mine is .Err(e) && e.kind != .Exists) {
-        store.refresh_failed(row.id, r.holder, "the refresher cannot make its directory in ${r.dir}", false, 300)?
+        refresh_said(row.id, r.holder, "the refresher cannot make its directory in ${r.dir}", false, 300)?
         return
     }
     // What a refresh before left: kept first, since its refresh token is the live one.
     if newer_in(home, stored) is .Some((auth, t)) {
         std.Log.log(.Info, "server.refresher", "the login ${row.id} was refreshed by a server that stopped before it kept it; keeping that refresh", [.Str(telemetry.LOGIN_ID, row.id)])
-        match keep_refreshed(k, r, row, auth, t)? {
+        let kept = keep_refreshed(k, r, row, auth, t)?
+        if kept == .Kept { Hub.note_refresh("refreshed") }
+        match kept {
             .Kept | .Gone => clear(home),
             .NotNow => store.release_refresh(row.id, r.holder)?,
         }
@@ -275,7 +277,7 @@ pub fn refresh_one(k: LoginKey, r: Refresher, row: store.LoginRow) needs { std.L
         s?
     }
     if wrote.is_err() {
-        store.refresh_failed(row.id, r.holder, "the refresher cannot write in ${home}", false, 300)?
+        refresh_said(row.id, r.holder, "the refresher cannot write in ${home}", false, 300)?
         return
     }
     hold_at(r, "before")
@@ -283,7 +285,9 @@ pub fn refresh_one(k: LoginKey, r: Refresher, row: store.LoginRow) needs { std.L
     // Read back whatever Codex said: a refresh it made is kept before anything else.
     if newer_in(home, stored) is .Some((auth, t)) {
         hold_at(r, "after")
-        if keep_refreshed(k, r, row, auth, t)? != .NotNow { clear(home) }
+        let kept = keep_refreshed(k, r, row, auth, t)?
+        if kept == .Kept { Hub.note_refresh("refreshed") }
+        if kept != .NotNow { clear(home) }
         return
     }
     clear(home)
@@ -292,7 +296,7 @@ pub fn refresh_one(k: LoginKey, r: Refresher, row: store.LoginRow) needs { std.L
     for w in REFUSALS { if words.contains(w) { refusal = true } }
     let again = retry_after_s(row.refresh_failures.to_u64(), row.version.to_u64())
     if refusal { std.Log.log(.Warn, "server.refresher", "the provider refused to refresh the Codex login ${row.id}: $words", [.Str(telemetry.LOGIN_ID, row.id)]) }
-    store.refresh_failed(row.id, r.holder, words, refusal, again)?
+    refresh_said(row.id, r.holder, words, refusal, again)?
 }
 
 /// Removes each refresh directory whose login is no longer kept.
@@ -338,4 +342,10 @@ pub fn run_refresher(pool: sql.pg.Pool, handle: http.ServerHandle, k: LoginKey, 
             let _ = flag.wait_timeout(std.num.min(200_000_000, until - std.sys.Clock.now()))
         }
     }
+}
+
+/// `store.refresh_failed`, counted for `/metrics`: `refused` when the provider refused it, else `failed`.
+priv fn refresh_said(id: str, holder: str, words: str, refusal: bool, again: i64) needs { Hub, sql.Db } fails { sql.Error } {
+    Hub.note_refresh(if refusal { "refused" } else { "failed" })
+    store.refresh_failed(id, holder, words, refusal, again)?
 }

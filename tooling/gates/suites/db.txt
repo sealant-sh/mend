@@ -25,6 +25,7 @@ mend.server.a wait whose write fails is said at the next look, not taken for sai
 mend.server.another person's key gets 404 on every session route, the same as a missing session
 mend.server.health answers at once while API requests wait on a locked table
 mend.server.mend-server forget-node says what is lost, changes nothing without --yes, and with it the node's token opens nothing
+mend.server.the metrics listener answers healthz, readyz once the lease is held, and metrics counting requests by route, on this machine only
 mend.server.the server, the node or both killed at random moments of a turn: every reply once, every prompt once, every turn settled
 mend.server.two sessions at once: one whose agent never answers does not hold up the other
 mend.server.with two slots, five sessions all run; a third waits for a free slot; an idle session comes back to the same Codex
@@ -109,4 +110,5 @@ store.the lease: the first holder takes it, keeps its epoch, and another takes i
 store.the migrations make every table, apply once and stay recorded
 store.the store's ledger writers take the model's every step, from every state of the small space
 store.the store's ledger writers take the model's steps along seeded walks at the full bounds
+store.what metrics read of the database: the queue and its oldest, and only sessions whose save failed as work at risk, aged from the first failure
 store.while a long transaction runs, a change is sent once, not at every look

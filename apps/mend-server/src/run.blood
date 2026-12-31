@@ -582,6 +582,7 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
             let t_pusher2 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_pusher(pool, handle, r, cfg, logins.clone()) } }
             let t_pusher3 = fork { if keep is .Some(k) && k.repos is .Some(r) { run_pusher(pool, handle, r, cfg, logins.clone()) } }
             let t_prober = fork { if logins is .Some(k) { run_prober(pool, handle, k.forges) } }
+            let t_scraper = fork { run_scraper(pool, handle, o.metrics_port) }
             let store_secret: Vec<u8> = match keep.clone() { .Some(k) => k.objects.token_secret.clone(), .None => [] }
             let served = run_front(move srv, wpool, signals, store_secret, console)
             handle.shutdown()
@@ -597,6 +598,7 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
             std.tasks.Task.join_ok(move t_pusher2)
             std.tasks.Task.join_ok(move t_pusher3)
             std.tasks.Task.join_ok(move t_prober)
+            std.tasks.Task.join_ok(move t_scraper)
             std.tasks.Task.join_ok(move t_refresher)
             wpool.close()
             std.tasks.Task.join_ok(move t_workers)
