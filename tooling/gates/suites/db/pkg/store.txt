@@ -54,6 +54,7 @@ store.a turn the server settles closes its requests, open and answered, and no a
 store.a waiting summary says who must act and why: an owner, the operator, a machine, the server, or a reason it does not know
 store.after a restore with touches from the future, old cursors are stale and a new one does not send those rows at every look
 store.an empty install's first person is the operator and owns an organization of their own, and the next is neither
+store.an export says each state it moves to in its session's record, once, and one asked again under its operation id is the one there
 store.an export that ended without the work holds no discard, and a discarded workspace has nothing to export
 store.an install from before organizations gets one, with every person an owner and the first the operator
 store.an organization's limit holds when sessions are started at once

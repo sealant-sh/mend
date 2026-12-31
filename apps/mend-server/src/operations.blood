@@ -14,6 +14,13 @@ pub struct OpMade {
     pub landing: str = ""
     pub request: str = ""
     pub pull: str = ""
+    pub workspace: str = ""
+    pub branch: str = ""
+}
+
+/// An export's answer again: the branch it goes to, so one sent again never asks another.
+pub fn export_again(m: OpMade) -> http.Outcome {
+    json_reply(202, api.ExportStarted { workspace: m.workspace.clone(), branch: m.branch.clone() })
 }
 
 /// The operation id on `req`, for `route` acting on `subject`, with the request's fingerprint:

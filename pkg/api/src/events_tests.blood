@@ -40,6 +40,7 @@ test "an event of every kind, as each writer writes it today, reads" {
         ("landing.ended", "{\"state\": \"pushed\", \"branch\": \"mend/fix\", \"commit\": \"c\", \"reason\": \"landed\", \"landing\": \"l\"}"),
         ("pull_request.changed", "{\"pull_request\": \"p\", \"state\": \"open\", \"head\": \"mend/fix\", \"base\": \"main\", \"number\": 7, \"url\": \"https://github.com/o/r/pull/7\", \"reason\": \"open\"}"),
         ("workspace.placed", "{\"inc\": 1, \"node\": \"n1\", \"workspace\": \"w\"}"),
+        ("export.changed", "{\"workspace\": \"w\", \"node\": \"n1\", \"state\": \"exported\", \"branch\": \"mend/export/s-1\", \"commit\": \"c\"}"),
     ]
     let kinds: Vec<str> = []
     for (kind, data) in rows {

@@ -180,8 +180,12 @@ priv fn plan_choice(keep: Keeping, w: store.WorktreeRow, chain: str, choice: str
     // Its reads of the store end with its budget; the writes after it are the choice's own.
     let k = keep.within(budget)
     let .Some(head) = w.head_list().find { h => h.chain == chain } else { return .Err((404, "the session has no capture of $chain")) }
+    // Its parts as a person knows them (`store.part_name`).
+    let chains: Vec<str> = []
+    for h in w.head_list() { chains.push(h.chain.clone()) }
+    let part = store.part_name(chain, chains)
     let lost_packs = store.not_live_at(w.id, chain, head.n.to_i64())?
-    if lost_packs.is_empty() { return .Err((409, "$chain capture ${head.n} names no lost pack: it restores as it is")) }
+    if lost_packs.is_empty() { return .Err((409, "${store.sentence_start(part)}'s latest save is whole: it brings back as it is, and there's nothing to choose.")) }
     let .Some((public, private)) = project_keys(k, w.project_id)? else { return .Err((503, "the project's key cannot be opened")) }
     let reader = objstore.SealedReader { objects: k.objects.clone(), project: w.project_id.clone(), public, private }
     let from = if choice == "earlier" { n } else { head.n }
@@ -189,7 +193,7 @@ priv fn plan_choice(keep: Keeping, w: store.WorktreeRow, chain: str, choice: str
         let whole = store.whole_below(w.id, chain, head.n.to_i64(), 1_000)?
         let found = false
         for c in whole { if c.n.to_u64() == n { found = true } }
-        if !found { return .Err((409, "$chain capture $n is not an earlier capture that names no lost pack; mend saves lists those")) }
+        if !found { return .Err((409, "${store.sentence_start(part)} has no earlier save $n that the store holds whole: mend saves lists those it does.")) }
     } else if choice != "without" { return .Err((400, "a choice is `earlier` or `without`")) }
     let .Some(c) = store.capture_at(w.id, chain, from.to_i64())? else { return .Err((404, "no capture $from of $chain")) }
     let .Some(id) = capture.format.Key.from_bytes(c.id.view_of()) else { return .Err((500, "a capture id")) }
@@ -201,8 +205,9 @@ priv fn plan_choice(keep: Keeping, w: store.WorktreeRow, chain: str, choice: str
     let .Some(old) = (try capture.format.decode_manifest(mb.view_of())).ok() else { return .Err((500, "the manifest of $chain capture $from does not decode")) }
     let m = capture.format.Manifest { root: old.root, root_mode: old.root_mode, root_sec: old.root_sec, root_nsec: old.root_nsec, packs: old.packs.clone() }
     if choice == "earlier" {
-        let gone = (head.n - n).to_i64()
-        let words = "every change on $chain after capture $n: $gone captures. Capture $n was saved ${c.secs / 60} min ago. They stay on the chain; the next workspace restores capture $n"
+        // What was saved after it stays where it is, and nothing offers it again: the save chosen
+        // becomes the newest, and a recover is offered only while the newest is missing something.
+        let words = store.earlier_words(chain, chains, store.capture_clock(w.id, chain, n.to_i64())?)
         return .Ok((ChoicePlan { manifest: m, pack: .None, from, files: [], count: 0, lost: words }, code_of(chain, choice, from, head.id, lost_packs.view_of())))
     }
     // Without: the objects the lost packs held, as the server's rows say.
@@ -214,7 +219,7 @@ priv fn plan_choice(keep: Keeping, w: store.WorktreeRow, chain: str, choice: str
     let pkeys: Vec<Vec<u8>> = []
     for p in old.packs { if !lp.contains(p.b.to_vec()) { pkeys.push(p.b.to_vec()) } }
     for r in move store.known_packs(w.project_id, pkeys)? { live.push(r.id) }
-    if lost.contains(old.root.b.to_vec()) { return .Err((409, "the lost pack holds $chain's root directory: nothing of the tree is left; choose an earlier capture")) }
+    if lost.contains(old.root.b.to_vec()) { return .Err((409, "Nothing of ${part}'s latest save can be brought back: the store lost even its top folder. Choose an earlier save.")) }
     let walk = Walk { project: w.project_id.clone(), reader, live, lost, dropped: [], budget: budget.clone(), fetch_max: k.walk_reads }
     let walked = try walk.dir(old.root, [], 0, build)
     // Each try says how far it got: what it read in all, and from the store this time.
@@ -237,7 +242,7 @@ priv fn plan_choice(keep: Keeping, w: store.WorktreeRow, chain: str, choice: str
     }
     kept.sort()
     m.packs = kept
-    let words = "${walk.count} entries of $chain that need a lost object, each left out, from capture $from on: their last saved content is gone"
+    let words = store.without_words(chain, chains, store.capture_clock(w.id, chain, from.to_i64())?, walk.count, walk.dropped.clone())
     .Ok((ChoicePlan { manifest: m, pack, from, files: walk.dropped.clone(), count: walk.count, lost: words }, code_of(chain, choice, from, head.id, lost_packs.view_of())))
 }
 

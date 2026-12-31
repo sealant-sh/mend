@@ -13,38 +13,48 @@ priv fn retaining_env(grace: u64, more: Vec<str>) -> Vec<str> {
     out
 }
 
-/// Runs `q` on the rig's database.
+/// Why a test's look at the rig's database failed, said where it failed, with the start of its
+/// query: a look that failed is never taken for an answer without a word of why. Each look opens
+/// a pool of its own, so Postgres out of connections says so here.
+priv fn db_said(what: str, q: str, e: sql.Error) {
+    let _ = dbg("$what: the rig's database could not be read (${std.text.show(e)}) for: ${q[0..q.floor_char_boundary(std.num.min(q.len(), 160))]}")
+}
+
+/// Runs `q` on the rig's database; false, saying why, when it could not.
 priv fn db_run(r: Rig, q: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    let got: Option<bool> = try {
-        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+    let got: Result<bool, sql.Error> = try {
+        let cfg = (try store.pg_config(r.db_url)).ok() ?? fail sql.Error.NotFound
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg))?
         let ran = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sql"${sql.frag(q)}".exec() }
         provide { tls.Disabled } { pool.close() }
         let _ = ran?
         true
     }
-    got ?? false
+    match move got { .Ok(b) => b, .Err(e) => { db_said("db_run", q, e); false } }
 }
 
-/// One number from the rig's database, -1 when it cannot be read.
+/// One number from the rig's database; -1, saying why, when it cannot be read.
 priv fn db_num(r: Rig, q: str) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    let got: Option<i64> = try {
-        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+    let got: Result<i64, sql.Error> = try {
+        let cfg = (try store.pg_config(r.db_url)).ok() ?? fail sql.Error.NotFound
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg))?
         let n = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sql"${sql.frag(q)}".scalar<i64>() }
         provide { tls.Disabled } { pool.close() }
         n?
     }
-    got ?? -1
+    match move got { .Ok(n) => n, .Err(e) => { db_said("db_num", q, e); -1 } }
 }
 
-/// One text from the rig's database, "" when it cannot be read.
+/// One text from the rig's database; "", saying why, when it cannot be read.
 priv fn db_text(r: Rig, q: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    let got: Option<str> = try {
-        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+    let got: Result<str, sql.Error> = try {
+        let cfg = (try store.pg_config(r.db_url)).ok() ?? fail sql.Error.NotFound
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg))?
         let n = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sql"${sql.frag(q)}".scalar<str>() }
         provide { tls.Disabled } { pool.close() }
         n?
     }
-    got ?? ""
+    match move got { .Ok(t) => t, .Err(e) => { db_said("db_text", q, e); "" } }
 }
 
 /// Waits until every settled turn of session `sid` that names a checkpoint has its capture
@@ -91,7 +101,8 @@ priv struct GenRow { key: Vec<u8>, gen: i64 }
 /// or "".
 priv fn restore_at(r: Rig, sid: str, where: str, chain: str, n: u64, out: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Env, capture.disk.Sys, czstd.Sys, ossl.Sys } {
     let got: Option<str> = try {
-        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let cfg = (try store.pg_config(r.db_url)).ok() ?? fail sql.Error.NotFound
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg))?
         let nn = n.to_i64()
         let found = try {
             provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
@@ -148,7 +159,8 @@ priv struct ObjLen { key: Vec<u8>, len: i64 }
 /// capture's tree is walked from the store. Returns (dead bytes, live pack bytes).
 priv fn dead_bytes(r: Rig, sid: str, where: str) -> (i64, i64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Env, czstd.Sys, ossl.Sys } {
     let got: Option<(i64, i64)> = try {
-        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(r.db_url)?))?
+        let cfg = (try store.pg_config(r.db_url)).ok() ?? fail sql.Error.NotFound
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg))?
         let read = try {
             provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let pid = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?

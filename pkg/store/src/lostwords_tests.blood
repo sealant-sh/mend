@@ -1,0 +1,55 @@
+namespace store
+
+priv fn ps(chain: str, at: str) -> PartSave { PartSave { chain: chain.clone(), at: at.clone() } }
+
+/// None of the words a person never reads.
+priv fn plain_words(s: str) -> bool {
+    !s.contains("chain") && !s.contains("capture") && !s.contains("entries") && !s.contains("lease") && !s.contains("registered")
+}
+
+test "a discard says what is lost in a person's words: one time for every part, each part's own, the part never saved, and nothing ever saved" {
+    let one = discard_words("second", [ps("repo", "31 Dec 14:05 UTC"), ps("home", "31 Dec 14:05 UTC")], 0, .None, false)
+    assert one == "What this workspace on second did after its last save, at 31 Dec 14:05 UTC, is nowhere else: discarding it loses that for good. Any commits, branches or stashes made in it since go with it, as nothing pushed them anywhere Mend keeps. The session's saves, and its branch, stay as they are."
+    let each = discard_words("second", [ps("bulk-linux-x86_64-gnu", "31 Dec 12:10 UTC"), ps("home", "31 Dec 13:50 UTC"), ps("repo", "31 Dec 14:05 UTC")], 0, .None, false)
+    assert each.starts_with("What this workspace on second did after each part's last save is nowhere else: the code was last saved at 31 Dec 14:05 UTC, the agent's home at 31 Dec 13:50 UTC, and the dependencies and build files at 31 Dec 12:10 UTC. Discarding it loses that for good.")
+    let home = discard_words("second", [ps("repo", "30 Dec 14:05 UTC")], 0, .None, false)
+    assert home.contains("the code was last saved at 30 Dec 14:05 UTC. The agent's home was never saved at all: all of it goes. Discarding it loses that for good.")
+    let none = discard_words("second", [], 0, .None, false)
+    assert none == "Nothing this workspace on second did was ever saved: discarding it loses all of it for good, with any commits, branches or stashes made in it. The session's saves, and its branch, stay as they are."
+    for s in [one, each, home, none] { assert plain_words(s) }
+}
+
+test "a discard says the saves that never reached the store, what an export holds, and nothing when all is saved" {
+    let three = discard_words("second", [ps("repo", "31 Dec 14:05 UTC"), ps("home", "31 Dec 14:05 UTC")], 3, .None, false)
+    assert three.contains("discarding it loses that for good. It saved 3 more times on second, but those saves never reached Mend's store, and they go too. Any commits")
+    let once = discard_words("second", [ps("repo", "31 Dec 14:05 UTC"), ps("home", "31 Dec 14:05 UTC")], 1, .None, false)
+    assert once.contains("It saved once more on second, but that save never reached Mend's store, and it goes too.")
+    let exported = discard_words("second", [ps("repo", "31 Dec 14:05 UTC")], 3, .Some(("mend/export/abcd1234-1", "c0ffee0123456789")), false)
+    assert exported.starts_with("Its commits, its files as they were, and its stashes are on the branch mend/export/abcd1234-1 of the project's repository (commit c0ffee0), from its export. Discarding this workspace on second loses only what a branch can't hold")
+    assert !exported.contains("never reached")
+    assert discard_words("second", [], 0, .None, true) == "Nothing: everything this workspace on second did is saved, and its saves stay."
+    for s in [three, once, exported] { assert plain_words(s) }
+}
+
+test "a part is named as a person knows it, two kinds of build files told apart by their platform" {
+    assert part_name("repo", ["repo"]) == "the code"
+    assert part_name("home", ["repo", "home"]) == "the agent's home"
+    assert part_name("bulk-linux-x86_64-gnu", ["repo", "bulk-linux-x86_64-gnu"]) == "the dependencies and build files"
+    let two: Vec<str> = ["bulk-linux-x86_64-gnu", "bulk-linux-aarch64-gnu"]
+    assert part_name("bulk-linux-x86_64-gnu", two) == "the dependencies and build files (linux, x86-64)"
+    assert part_name("bulk-linux-aarch64-gnu", two) == "the dependencies and build files (linux, aarch64)"
+    // Two that differ only by their C library say it.
+    let libc: Vec<str> = ["bulk-linux-x86_64-gnu", "bulk-linux-x86_64-musl"]
+    assert part_name("bulk-linux-x86_64-musl", libc) == "the dependencies and build files (linux, x86-64, musl)"
+    assert sentence_start("the code") == "The code" && sentence_start("") == ""
+}
+
+test "a recover says the files it leaves out, the save it goes back to, and nothing of chains or captures" {
+    let without = without_words("repo", ["repo", "home"], "31 Dec 14:05 UTC", 14, ["src/cart.ts", "src/tax.ts", "docs/"])
+    assert without == "14 files of the code can't be brought back: what they held was in the part of the store that is lost. The code goes on from its save at 31 Dec 14:05 UTC without them, and what they last held is gone. Left out: src/cart.ts, src/tax.ts, docs/ and everything in it and 11 more."
+    let one = without_words("home", ["repo", "home"], "31 Dec 14:05 UTC", 1, ["notes.md"])
+    assert one == "1 file of the agent's home can't be brought back: what it held was in the part of the store that is lost. The agent's home goes on from its save at 31 Dec 14:05 UTC without it, and what it last held is gone. Left out: notes.md."
+    let earlier = earlier_words("repo", ["repo"], "31 Dec 13:42 UTC")
+    assert earlier == "The code goes back to its save at 31 Dec 13:42 UTC. What was saved of it after that isn't used, and can't be gone back to."
+    for s in [without, one, earlier] { assert plain_words(s) }
+}

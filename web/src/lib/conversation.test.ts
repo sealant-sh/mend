@@ -88,20 +88,24 @@ describe("a conversation folded from its record", () => {
     ]);
   });
 
-  it("leaves routine saves and checkpoints out, and says a move only when the machine is another", () => {
+  it("leaves routine saves and checkpoints out, and says a move only when the machine is another, by its name", () => {
     seq = 0;
+    const a = "0b1e2f3a-4c5d-4e6f-8a9b-0c1d2e3f4a5b";
+    const b = "3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f";
     const c = all([
-      ev("workspace.placed", { node: "n-a", workspace: "w", inc: 1 }),
+      ev("workspace.placed", { node: a, machine: "first", workspace: "w", inc: 1 }),
       ev("save.settled", { ask: 1, state: "saved" }),
       ev("checkpoint.made", { n: 2, commit: "b" }),
       // Made again on the same machine: `inc` 2 there, and no move.
-      ev("workspace.placed", { node: "n-a", workspace: "w", inc: 2 }),
+      ev("workspace.placed", { node: a, machine: "first", workspace: "w", inc: 2 }),
       ev("landing.started", { landing: "l", branch: "mend/x" }),
-      // The first workspace on another machine: `inc` 1 there, and a move.
-      ev("workspace.placed", { node: "n-b", workspace: "w", inc: 1 }),
+      // The first workspace on another machine: `inc` 1 there, and a move, said by its name.
+      ev("workspace.placed", { node: b, machine: "second", workspace: "w", inc: 1 }),
       ev("landing.ended", { landing: "l", branch: "mend/x", state: "pushed" }),
+      // An event written before machines had names in it: a move, and never the id.
+      ev("workspace.placed", { node: a, workspace: "w", inc: 3 }),
     ]);
-    expect(c.entries.map((e) => (e.kind === "note" ? e.note.words : e.id))).toEqual(["It moved to another machine, n-b.", "Landed on mend/x."]);
+    expect(c.entries.map((e) => (e.kind === "note" ? e.note.words : e.id))).toEqual(["It moved to another machine, second.", "Landed on mend/x.", "It moved to another machine."]);
   });
 
   it("says what became of a pull request on GitHub, with a warning when it was not made", () => {
@@ -123,6 +127,25 @@ describe("a conversation folded from its record", () => {
       "warning: The branch has no commits that main does not have.",
       "warning: It could not be made in an hour of trying; the last try: GitHub did not answer in time.",
     ]);
+  });
+
+  it("says how an export ended, and nothing while it is on its way", () => {
+    seq = 0;
+    const x = { workspace: "s-1", node: "3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f", machine: "second", branch: "mend/export/abcd1234-1" };
+    const c = all([
+      ev("export.changed", { ...x, state: "asked" }),
+      ev("export.changed", { ...x, state: "uploaded", commit: "c0ffee0" }),
+      ev("export.changed", { ...x, state: "exported", commit: "c0ffee0" }),
+      ev("export.changed", { ...x, state: "failed", reason: "its machine sent nothing for 30 minutes" }),
+    ]);
+    expect(c.entries.map((e) => (e.kind === "note" ? `${e.note.tone}: ${e.note.words}` : e.id))).toEqual([
+      "plain: The work left on second was exported as the branch mend/export/abcd1234-1.",
+      "warning: Its machine sent nothing for 30 minutes.",
+    ]);
+    expect(c.savesSeq).toBe(4);
+    // Never the machine's id: with no name, or from an older event, it is "another machine".
+    const unnamed = all([ev("export.changed", { workspace: "s-1", node: "3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f", state: "exported", branch: "mend/export/x" })]);
+    expect(unnamed.entries.map((e) => (e.kind === "note" ? e.note.words : e.id))).toEqual(["The work left on another machine was exported as the branch mend/export/x."]);
   });
 });
 
@@ -220,12 +243,12 @@ describe("a record read a page at a time", () => {
       ev("workspace.placed", { node: "n-a", workspace: "w", inc: 2 }),
       ev("turn.settled", { turn_id: "t1", outcome: "completed" }),
       ev("turn.queued", { turn_id: "t2", ordinal: 2, prompt: "second" }),
-      ev("workspace.placed", { node: "n-b", workspace: "w", inc: 1 }),
+      ev("workspace.placed", { node: "n-b", machine: "second", workspace: "w", inc: 1 }),
       ev("turn.running", { turn_id: "t2" }),
       ev("landing.ended", { landing: "l", branch: "mend/x", state: "pushed" }),
     ];
     const whole = events.reduce(fold, EMPTY);
-    expect(whole.entries.map((e) => (e.kind === "note" ? e.note.words : e.id))).toEqual(["t1", "t2", "It moved to another machine, n-b.", "Landed on mend/x."]);
+    expect(whole.entries.map((e) => (e.kind === "note" ? e.note.words : e.id))).toEqual(["t1", "t2", "It moved to another machine, second.", "Landed on mend/x."]);
     for (let at = 2; at <= events.length; at += 1) {
       const older = events.filter((e) => e.seq < at).reduce(fold, EMPTY);
       const newer = events.filter((e) => e.seq >= at).reduce(fold, { ...EMPTY, lastSeq: at - 1 });
