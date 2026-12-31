@@ -12,7 +12,7 @@
     "why": "the server on Postgres, with a node and Docker workspaces",
     "split": true,
     "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access", "--skip-tag", "agents", "--skip-tag", "machines", "--skip-tag", "gitexport", "--skip-tag", "slowstore"],
-    "show": "^(collector|secrets): "
+    "show": "^(collector|secrets|git token[^:]*): "
   },
   "docker": {
     "why": "mend-node alone, and mend server, in Docker",
@@ -138,7 +138,8 @@
   },
   "gitexport": {
     "why": "a stale workspace's work exported to a forge with the asker's Git login, across two nodes",
-    "args": ["--tag", "gitexport"]
+    "args": ["--tag", "gitexport"],
+    "show": "^git token[^:]*: "
   },
   "gitlend-vm": {
     "why": "a Git login lent to a microVM workspace's proxy",

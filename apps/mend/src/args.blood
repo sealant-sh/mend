@@ -50,10 +50,10 @@ pub enum Cmd {
     /// `mend checkpoints <session> [--json]`.
     Checkpoints { session: str, json: bool }
     /// `mend land <session> [--as NAME] [--json] [--no-wait]`.
-    Land { session: str, name: str, json: bool, wait: bool = true, pr: bool = false, base: str = "", title: str = "", body: str = "" }
+    Land { session: str, name: str, json: bool, wait: bool = true, pr: bool = false, base: str = "", title: str = "", body: Option<str> = .None }
     /// `mend pr <session> [--base B] [--title T] [--body TEXT] [--list]`: a pull request on GitHub
     /// for the session's last landing, or its pull requests.
-    Pr { session: str, base: str = "", title: str = "", body: str = "", list: bool = false, json: bool, wait: bool = true, show: bool = false, merge: bool = false, method: str = "", pull: str = "" }
+    Pr { session: str, base: str = "", title: str = "", body: Option<str> = .None, list: bool = false, json: bool, wait: bool = true, show: bool = false, merge: bool = false, method: str = "", pull: str = "" }
     /// `mend server start`. Empty fields were not given, so what the install remembers is used.
     /// `boot`: as a service of the user's own, that starts again after a reboot.
     ServerStart { runtime: str, image: str, port: u16, replay_agents: bool = false, boot: bool = false }
@@ -156,7 +156,8 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
                 v
             },
         }
-        if value.trim().is_empty() { fail usage("$flag needs a value.", topic) }
+        // An empty --body is a choice: a pull request with no description.
+        if value.trim().is_empty() && flag != "--body" { fail usage("$flag needs a value.", topic) }
         if flag == "--name" {
             if w.name is .Some(_) { fail usage("--name is given twice.", topic) }
             w.name = .Some(value)
@@ -485,7 +486,7 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             if w.help { return .Help { topic } }
             let pr = w.switches.contains("--pr")
             if !pr && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--base, --title and --body go with --pr.", topic) }
-            .Land { session: one(w, topic, "a session")?, name: w.values.lookup("--as") ?? "", json: w.json, wait: !w.switches.contains("--no-wait"), pr, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body") ?? "" }
+            .Land { session: one(w, topic, "a session")?, name: w.values.lookup("--as") ?? "", json: w.json, wait: !w.switches.contains("--no-wait"), pr, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body") }
         },
         "pr" => {
             let w = words(args, 1, topic, ["--base", "--title", "--body", "--list", "--json", "--no-wait", "--show", "--merge", "--method", "--pull"])?
@@ -495,12 +496,12 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             let show = w.switches.contains("--show")
             let merge = w.switches.contains("--merge")
             if (show && merge) || ((show || merge) && list) { fail usage("--list, --show and --merge are each a command of their own: name one.", topic) }
-            if show && (w.values.contains("--title") || w.values.contains("--body")) { fail usage("--show says what an ask would send: it takes --base only.", topic) }
+
             if merge && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--merge merges a pull request already made: it takes --method and --pull only.", topic) }
             if !merge && (w.values.contains("--method") || w.values.contains("--pull")) { fail usage("--method and --pull go with --merge.", topic) }
             let method = w.values.lookup("--method") ?? ""
             if method != "" && method != "merge" && method != "squash" && method != "rebase" { fail usage("--method is merge, squash or rebase.", topic) }
-            .Pr { session: one(w, topic, "a session")?, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body") ?? "", list, json: w.json, wait: !w.switches.contains("--no-wait"), show, merge, method, pull: w.values.lookup("--pull") ?? "" }
+            .Pr { session: one(w, topic, "a session")?, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body"), list, json: w.json, wait: !w.switches.contains("--no-wait"), show, merge, method, pull: w.values.lookup("--pull") ?? "" }
         },
         _ => fail usage("there is no command called $topic.", ""),
     }
@@ -869,8 +870,9 @@ pub fn help_for(topic: str) -> Option<str> {
             your own Git login, as the landing was pushed. Its title and body are the
             agent's own commits' words: one commit's subject and message, or the newest's
             subject and a list of them all; Mend's own words only when it made none. Give
-            --title or --body to say it better. Nothing of the session's own words goes
-            there, and the command says what it sent; --show says it and asks nothing.
+            --title or --body to say it better, or --body "" for no description. Nothing of
+            the session's own words goes there, and the command says what it sent; --show
+            says what it would send, with any --title and --body, and asks nothing.
             With --merge, the session's owner merges its newest open pull request (or
             --pull's) with the head this command prints: if someone pushed since, it is
             refused, to look again. The method is --method, or the only one the repository

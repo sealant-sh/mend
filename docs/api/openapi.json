@@ -12007,11 +12007,14 @@
             "default": ""
           },
           "body": {
-            "type": "string",
-            "default": ""
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent: the preview's words. \"\": no description. Anything else: sent as it stands."
           }
         },
-        "description": "`POST /sessions/{id}/pull-requests`: a pull request on GitHub for a landing of the session (the\nlast that pushed when `landing` is empty), into `base` (the repository's default branch when\nempty). With no `title`, it is the landing commit's subject, and the body the rest of its\nmessage: never the session's words."
+        "description": "`POST /sessions/{id}/pull-requests`: a pull request on GitHub for a landing of the session (the\nlast that pushed when `landing` is empty), into `base` (the repository's default branch when\nempty). With no `title` (or an empty one: GitHub needs one), and with no `body`, they are the\npreview's words (`PullRequestPreview`): never the session's. A `body` of \"\" sends none."
       },
       "PullRequest": {
         "type": "object",
@@ -12038,7 +12041,8 @@
             "type": "string"
           },
           "state": {
-            "type": "string"
+            "type": "string",
+            "description": "`asked`, `open`, `merging` while live; then `merged`, `closed`, `refused` or `failed`."
           },
           "words": {
             "type": "string"
@@ -12127,7 +12131,8 @@
                   "type": "string"
                 },
                 "state": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "`asked`, `open`, `merging` while live; then `merged`, `closed`, `refused` or `failed`."
                 },
                 "words": {
                   "type": "string"
@@ -12212,7 +12217,8 @@
             "type": "string"
           },
           "from": {
-            "type": "string"
+            "type": "string",
+            "description": "`commits` when the words are the agent's own commits', `mend` when they are Mend's."
           }
         },
         "required": [
@@ -13581,7 +13587,8 @@
             "type": "string"
           },
           "state": {
-            "type": "string"
+            "type": "string",
+            "description": "`open` or `merging` while live; then `merged`, `closed`, `refused` or `failed`."
           },
           "head": {
             "type": "string"

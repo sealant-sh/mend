@@ -663,14 +663,15 @@ pub struct MarkDraft {
 
 /// `POST /sessions/{id}/pull-requests`: a pull request on GitHub for a landing of the session (the
 /// last that pushed when `landing` is empty), into `base` (the repository's default branch when
-/// empty). With no `title`, it is the landing commit's subject, and the body the rest of its
-/// message: never the session's words.
+/// empty). With no `title` (or an empty one: GitHub needs one), and with no `body`, they are the
+/// preview's words (`PullRequestPreview`): never the session's. A `body` of "" sends none.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct PullRequestDraft {
     @std.Json(omit_empty) pub landing: str = ""
     @std.Json(omit_empty) pub base: str = ""
     @std.Json(omit_empty) pub title: str = ""
-    @std.Json(omit_empty) pub body: str = ""
+    /// Absent: the preview's words. "": no description. Anything else: sent as it stands.
+    @std.Json(omit_empty) pub body: Option<str> = .None
 }
 
 /// A pull request asked for from a landing. `state` is `asked`, `open`, `merging`, `merged`,
@@ -687,6 +688,7 @@ pub struct PullRequest {
     pub base: str
     pub title: str
     pub body: str
+    /// `asked`, `open`, `merging` while live; then `merged`, `closed`, `refused` or `failed`.
     pub state: str
     pub words: str
     @std.Json(omit_empty) pub why: str = ""
@@ -712,6 +714,7 @@ pub struct PullRequestPreview {
     @std.Json(omit_empty) pub base: str = ""
     pub title: str
     pub body: str
+    /// `commits` when the words are the agent's own commits', `mend` when they are Mend's.
     pub from: str
 }
 
