@@ -61,6 +61,10 @@ priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str
 /// Run again after a crash, it starts over.
 pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
     need(exec(mut c, user, ["rm", "-rf", REPO], "/", [])?, "clear $REPO")?
+    // A project made before SSH addresses were refused: the clone could never work (no SSH client
+    // in a workspace, and no way out but its proxy), so it says what to do instead of git's words.
+    let ssh = api.ssh_problem(repo)
+    if !ssh.is_empty() { fail broke(ssh) }
     if is_url(repo) {
         // An image with git-lfs would fetch LFS objects during the clone, through the proxy, which
         // gives that request no login: the clone would fail. Mend fetches none, so its files stay
