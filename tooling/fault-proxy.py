@@ -9,10 +9,16 @@
 #   close-every=S   every connection is closed every S seconds, busy or not
 #   cut             every connection is closed and new ones are refused
 #   target=PORT     new connections go to PORT instead: the server's address changed
+#   exit            the proxy ends, closing everything: a test stops it so, with no signal
 #
 # A frozen direction holds what it was given and passes it on, in order, once the line goes.
 # Nothing is closed by a freeze: a machine that loses power, or a link that stalls, closes
 # nothing either. STATSFILE, when given, gets the number of connections made through it.
+#
+# CONTROLFILE.applied says what is played now: the faults it read, one a line in sorted order
+# (`key=value` for those with a value), written beside and renamed into place once they have taken
+# effect, a `cut`'s closing included. A test waits for it before it relies on a fault: the file is
+# read every 50 ms, and a request sent in between meets what was played before.
 #
 # usage: python3 -I tooling/fault-proxy.py [LISTEN_HOST:]LISTEN_PORT TARGET CONTROLFILE [STATSFILE]
 import asyncio
@@ -133,8 +139,14 @@ async def handle(cr, cw):
     conns.discard(c)
 
 
+def played():
+    """What is played now, as CONTROLFILE.applied says it."""
+    return "".join(f"{k}={values[k]}\n" if k in values else f"{k}\n" for k in sorted(faults))
+
+
 async def watch():
     last_cycle = time.monotonic()
+    said = None
     while True:
         read_control()
         now = time.monotonic()
@@ -147,6 +159,18 @@ async def watch():
             last_cycle = now
             for c in list(conns):
                 c.close()
+        if "exit" in faults:
+            for c in list(conns):
+                c.close()
+            os._exit(0)
+        # Said once it has taken effect: new connections, and the ones a cut ended, meet it now.
+        now_played = played()
+        if now_played != said:
+            tmp = CONTROL + ".applied.tmp"
+            with open(tmp, "w") as f:
+                f.write(now_played)
+            os.replace(tmp, CONTROL + ".applied")
+            said = now_played
         await asyncio.sleep(0.05)
 
 

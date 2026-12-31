@@ -233,6 +233,8 @@ pub fn slot_bounds() -> Vec<(str, u64)> {
         ("hash", HASH_SLOTS),
         ("forge", FORGE_SLOTS),
         ("push", PUSHERS),
+        ("store", STORE_SLOTS),
+        ("recover", RECOVER_SLOTS),
     ]
 }
 

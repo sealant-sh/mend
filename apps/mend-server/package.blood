@@ -36,6 +36,7 @@ Package {
         Dep { name: "czstd", caps: [], allow_ffi: true }
         Dep { name: "gitdata", caps: [] }
         Dep { name: "schedule", source: .Blood, caps: [.Clock] }
+        Dep { name: "cache", source: .Blood, caps: [] }
         Dep { name: "capture.git", caps: [] }
         Dep { name: "gitrepo", caps: [.Process, .Fs, .Clock, .Random], allow_ffi: true }
         Dep { name: "ratelimit", source: .Blood }

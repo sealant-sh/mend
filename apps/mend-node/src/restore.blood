@@ -203,9 +203,37 @@ priv fn fetch_all(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, chain: s
     if !damaged.is_empty() { fail RestoreFault.Damaged { chain: chain.clone(), n, keys: damaged } }
 }
 
+/// How long a restore asks again for a page the server cannot give yet, in all: its store is slow
+/// (`store_slow`), did not answer now (`store_unavailable`), or it waits on the store for others
+/// (`busy`). Past it the restore stops as `Later`, saying so.
+pub const RESTORE_WAIT_MS: u64 = 600_000
+
+/// How long to wait before asking again for a page the server answered `status` and `why` to,
+/// `waited_ms` after it first said its store was slow (the requests and the waits both); `None` when the answer is not one to ask again after. The
+/// server keeps what it read of the store, so each try goes further than the last.
+pub fn restore_again(status: u16, why: str, waited_ms: u64) -> Option<u64> {
+    if status != 503 { return .None }
+    // The store did not give it now: slow past the budget, not answering, or the server busy with
+    // the store for others. Anything else (lost, a refusal, the server's own fault) stops it.
+    let now_only = ["store_slow", "store_unavailable", "busy"]
+    if !(now_only.any { c => why.contains("\"error\":\"$c\"") }) { return .None }
+    if waited_ms >= RESTORE_WAIT_MS { return .None }
+    // 2 s, doubling, at most 30 s: a store that stalls for a minute is asked a few times.
+    let wait: u64 = 2_000
+    let spent: u64 = 0
+    while spent + wait <= waited_ms {
+        spent += wait
+        wait = std.num.min(wait * 2, 30_000)
+    }
+    .Some(std.num.min(wait, RESTORE_WAIT_MS - waited_ms))
+}
+
 /// Every object of one chain's capture, as the server names them, put in the guest's store.
-priv fn fetch_chain(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, session: str, workspace: str, h: nodeproto.ChainHead, mut done: Fetched) needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { RestoreFault } {
+priv fn fetch_chain(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, session: str, workspace: str, h: nodeproto.ChainHead, mut done: Fetched) needs { std.Log, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { RestoreFault } {
     let from: u64 = 0
+    // When the server first said its store was slow for this chain: the 10 minutes count from
+    // there, the requests' own time with the waits.
+    let slow_since: u64 = 0
     loop {
         let ask = nodeproto.RestoreAsk { session: session.clone(), workspace: workspace.clone(), chain: h.chain.clone(), n: h.n, from }
         let planned = try post_json<nodeproto.RestoreAsk, nodeproto.RestoreChain>(reach, "/node/restore", ask, 300_000)
@@ -213,9 +241,20 @@ priv fn fetch_chain(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, sessio
             .Ok(p) => p,
             .Err(a) => {
                 if a.status == 410 { fail RestoreFault.Lost { chain: h.chain.clone(), n: h.n, keys: [h.id.clone()] } }
+                // A store that is slow fails nothing: the page is asked for again, and goes on from
+                // what the server read the last time.
+                if slow_since == 0 { slow_since = now_ms() }
+                if restore_again(a.status, a.why, now_ms() - slow_since) is .Some(ms) {
+                    let said = if a.why.contains("\"store_unavailable\"") { "did not answer it" } else if a.why.contains("\"busy\"") { "is busy with others" } else { "is slow" }
+                    std.Log.log(.Info, "node.restore", "session $session: the server's store $said for ${h.chain}; asking again in ${ms / 1_000} s", [.Str(telemetry.SESSION_ID, session), .Int(telemetry.DURATION_MS, ms.to_i64())])
+                    restore_sleep(ms)
+                    continue
+                }
                 fail RestoreFault.Later { why: "the server's restore of ${h.chain}: ${a.status} ${a.why}" }
             },
         }
+        // A page came: the restore moved on, and a later slow page counts its 10 minutes anew.
+        slow_since = 0
         if plan.id != h.id { fail RestoreFault.Later { why: "the server's ${h.chain} moved on while it was restored" } }
         if !plan.lost.is_empty() { fail RestoreFault.Lost { chain: h.chain.clone(), n: h.n, keys: plan.lost.clone() } }
         let fetches = plan.packs.clone()
@@ -299,4 +338,9 @@ pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, s
     std.Log.log(.Info, "node.restore", "session $session: restored ${wanted.len()} chains under epoch ${g.epoch}: ${done.objects} objects, ${done.bytes / 1_048_576} MiB fetched in $fetch_ms ms (${done.skipped} already here), ${now_ms() - t0} ms in all", [.Str(telemetry.SESSION_ID, session)])
     say_restore(reach, session, workspace, "restored", .None)
     (l, base)
+}
+
+priv fn restore_sleep(ms: u64) {
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(ms * 1_000_000)
 }

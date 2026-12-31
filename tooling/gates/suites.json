@@ -11,7 +11,7 @@
   "db": {
     "why": "the server on Postgres, with a node and Docker workspaces",
     "split": true,
-    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access", "--skip-tag", "agents", "--skip-tag", "machines", "--skip-tag", "gitexport"],
+    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access", "--skip-tag", "agents", "--skip-tag", "machines", "--skip-tag", "gitexport", "--skip-tag", "slowstore"],
     "show": "^(collector|secrets): "
   },
   "docker": {
@@ -57,6 +57,11 @@
   "resume-dies": {
     "why": "work resuming after its machine dies, on another store or runtime",
     "args": ["--tag", "resume", "-k", "machine dies"]
+  },
+  "slowstore": {
+    "why": "the server against a store that stalls, in S3",
+    "args": ["--tag", "slowstore"],
+    "show": "^(the plans|plan [0-9]+:|the looks|\\+[0-9]+ ms:)"
   },
   "resume-vm": {
     "why": "work resuming on another node in microVMs",

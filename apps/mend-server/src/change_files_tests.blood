@@ -130,5 +130,5 @@ test "one person has at most DIFF_EACH diffs made at once, and everyone together
     assert !diff_may(["ada", "ada", "bob", "cy"], "dee", DIFF_SLOTS, DIFF_EACH)
     assert DIFF_EACH < DIFF_SLOTS
     // The slow work on API workers leaves some free.
-    assert DIFF_SLOTS + HASH_SLOTS + FORGE_SLOTS + SMALL_SLOTS + BULK_SLOTS + 4 <= API_WORKERS
+    assert DIFF_SLOTS + HASH_SLOTS + FORGE_SLOTS + SMALL_SLOTS + BULK_SLOTS + STORE_SLOTS + 4 <= API_WORKERS
 }

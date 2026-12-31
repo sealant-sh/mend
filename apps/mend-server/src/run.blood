@@ -6,11 +6,12 @@ pub const DB_POOL_SIZE: u64 = 16
 pub const LEASE_WAIT_MS: u64 = 5_000
 /// The most API requests running on workers at once. Beyond it the server answers 503.
 pub const MAX_IN_FLIGHT: u64 = 64
-/// The API's workers. The slow work on them that has slots of its own is bounded: `DIFF_SLOTS`
-/// diffs, `HASH_SLOTS` password hashes, `FORGE_SLOTS` forge checks and the captures' checks
-/// (`SMALL_SLOTS`, `BULK_SLOTS`), 14 in all, so 4 workers are free for the rest of the API however
-/// long those take. (The pool's default is 4, which they could all hold.)
-pub const API_WORKERS: u64 = 18
+/// The API's workers. The slow work on them is bounded by slots of its own: `DIFF_SLOTS` diffs,
+/// `HASH_SLOTS` password hashes, `FORGE_SLOTS` forge checks, the captures' checks (`SMALL_SLOTS`,
+/// `BULK_SLOTS`) and the store's other slow calls (`STORE_SLOTS`), 18 in all, so 4 workers are free
+/// for the rest of the API however long those take. (The pool's default is 4, which they could
+/// all hold.) The disk store's own puts and gets are bounded by the node's upload and the disk.
+pub const API_WORKERS: u64 = 22
 
 priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-server: $line") }
 
@@ -352,6 +353,7 @@ priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std
     // For tests, URLs that expire sooner.
     let secs = std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_URL_SECONDS") ?? "") ?? objstore.URL_SECONDS
     let slow = std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_SLOW_CHECK_MS") ?? "") ?? 0
+    let walk_reads = std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_WALK_READS") ?? "") ?? 0
     // The server's own repositories: where --repos (or MEND_SERVER_REPOS) says; else beside a
     // store on disk, or, with S3, beside the store's key file, which is the server's own too. A
     // server that keeps saves always makes checkpoints.
@@ -371,7 +373,7 @@ priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std
     // Checkpoints run the server's git: MEND_SERVER_GIT names it, or it is found on PATH.
     let path = std.sys.Env.var("PATH") ?? ""
     let repos = Repos { dir: repos_dir.clone(), git: gitrepo.Git { program: std.sys.Env.var("MEND_SERVER_GIT") ?? "git", path: if path.is_empty() { "/usr/local/bin:/usr/bin:/bin" } else { path }, scratch: std.path.join(repos_dir, "tmp") } }
-    .Ok(.Some(Keeping { objects: objstore.Objects { backend, token_secret: secret, url_seconds: secs }, master, slow_check_ms: slow, repos: .Some(repos) }))
+    .Ok(.Some(Keeping { objects: objstore.Objects { backend, token_secret: secret, url_seconds: secs }, master, slow_check_ms: slow, walk_reads, repos: .Some(repos) }))
 }
 
 /// Runs the server: migrations, the engine lease, recovery, then the API, the feeder and the
@@ -503,6 +505,9 @@ pub fn serve(o: Options, q: telemetry.export.Queue) -> u8 needs { std.Log, std.s
         signals.close() ?? ()
         return 1
     }
+    // The API's workers run as tasks: on threads the task pool has (`BLOOD_THREADS`, else the CPUs),
+    // as many as its carriers let at once while one waits. Said, since `API_WORKERS` counts on it.
+    std.Log.log(.Info, "server", "$API_WORKERS API workers on a task pool ${std.tasks.Tasks.width()} wide, with ${std.tasks.Tasks.carrier_limit()} carriers", [.Uint(telemetry.COUNT, API_WORKERS)])
     let workers = try http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: MAX_IN_FLIGHT }, workers: API_WORKERS })
     let .Ok(wpool) = workers else {
         std.Log.log(.Error, "server", "cannot start the worker pool", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.serve")])

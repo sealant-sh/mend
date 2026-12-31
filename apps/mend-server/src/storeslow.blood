@@ -1,0 +1,71 @@
+namespace mend.server
+
+// The server's own calls to the store that hold an API worker while they wait: a plan's look at
+// which packs the store has, a restore page's seals, the look at packs a restore found missing,
+// and a recover's walk. Each has a slot of this kind, and a time budget checked between its
+// store calls, so a store that stalls holds `STORE_SLOTS` workers at most and never the ones a
+// sign-in needs (`API_WORKERS`). A budget that runs out records nothing half-done, and each try
+// after it goes further than the last, so work a healthy store is slow for still finishes: a plan
+// stops looking and offers the packs it did not look at (a put to a name the store holds is 412);
+// a restore page ends at the last pack read, keeping each seal; a recover's walk keeps what it
+// read (`WALKED_MAX`) and says how far it got, and the CLI asks again while it moves on.
+//
+// Each read is cut to what is left of its budget (`objstore.Objects.until_ms`), so a store that
+// stalls is never waited on past it.
+
+/// The store's slow calls on API workers at once, and how many of them may be recovers' walks: a
+/// walk reads up to a million objects, so one person's recover never takes the lot.
+pub const STORE_SLOTS: u64 = 4
+pub const RECOVER_SLOTS: u64 = 1
+
+/// A plan's looks at the store: the node waits 60 s for its plan, and a HEAD can take 30 s.
+pub const PLAN_BUDGET_MS: u64 = 20_000
+/// A restore page's reads of seals: the node waits 300 s for a page, and a read can take 120 s.
+pub const RESTORE_BUDGET_MS: u64 = 120_000
+/// The looks at packs a restore found missing: they only mark what is lost, and the node's word
+/// waits 30 s.
+pub const LOST_BUDGET_MS: u64 = 10_000
+/// A recover's walk: the CLI waits 60 s for an answer.
+pub const RECOVER_BUDGET_MS: u64 = 30_000
+
+/// What recovers' walks keep of the objects they read, in memory: at most this many bytes, each
+/// for an hour, so a walk that needs several budgets finishes over several tries.
+pub const WALKED_MAX: u64 = 268_435_456
+pub const WALKED_TTL_NS: u64 = 3_600_000_000_000
+
+/// The code of an answer whose budget ran out.
+pub const STORE_SLOW: str = "store_slow"
+/// The code of an answer the store did not give now, within its budget: asked again too.
+pub const STORE_UNAVAILABLE: str = "store_unavailable"
+
+/// Whether one more of the store's slow calls may start, with `running` of them now, `recovering`
+/// of those recovers' walks, and `recover` whether this one is.
+pub fn store_may(running: u64, recovering: u64, recover: bool, slots: u64, recover_slots: u64) -> bool {
+    if running >= slots { return false }
+    !recover || recovering < recover_slots
+}
+
+/// Until when a piece of work may go on asking the store.
+@derive(Eq, Show)
+pub struct Budget {
+    pub until_ms: u64
+}
+
+pub fn Budget.of(ms: u64) -> Budget needs { std.sys.Clock } { Budget { until_ms: now_ms() + ms } }
+
+/// Whether the budget ran out by `now`: no more store calls are started.
+pub fn Budget.spent_at(b: Budget, now: u64) -> bool { now >= b.until_ms }
+
+pub fn Budget.spent(b: Budget) -> bool needs { std.sys.Clock } { b.spent_at(now_ms()) }
+
+/// What a person or a node reads when the budget for `what` ran out.
+pub fn slow_words(what: str) -> str {
+    "the store is slow to answer: $what took longer than the server waits; nothing is lost and nothing was changed, so ask again in a moment"
+}
+
+/// `k` with no read of its store running past `b`: each read's own deadline is cut to what is left.
+pub fn Keeping.within(k: Keeping, b: Budget) -> Keeping {
+    let x = k.clone()
+    x.objects.until_ms = b.until_ms
+    x
+}

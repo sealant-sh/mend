@@ -1,0 +1,26 @@
+namespace mend.server
+
+test "the store's slow calls take at most STORE_SLOTS workers, and a recover's walk at most RECOVER_SLOTS of them" {
+    assert store_may(0, 0, false, STORE_SLOTS, RECOVER_SLOTS)
+    assert store_may(0, 0, true, STORE_SLOTS, RECOVER_SLOTS)
+    // One walk runs: another waits, and the other calls go on.
+    assert !store_may(1, 1, true, STORE_SLOTS, RECOVER_SLOTS)
+    assert store_may(1, 1, false, STORE_SLOTS, RECOVER_SLOTS)
+    // All of them held: nothing more, of either kind.
+    assert !store_may(STORE_SLOTS, 0, false, STORE_SLOTS, RECOVER_SLOTS)
+    assert !store_may(STORE_SLOTS, 0, true, STORE_SLOTS, RECOVER_SLOTS)
+    assert RECOVER_SLOTS < STORE_SLOTS
+}
+
+test "a budget is spent at its end and after, never before" {
+    let b = Budget { until_ms: 1_000 }
+    assert !b.spent_at(0) && !b.spent_at(999)
+    assert b.spent_at(1_000) && b.spent_at(5_000)
+    // Each budget ends before its client gives up, with one store call of its kind to spare where
+    // that fits: a plan's HEAD (30 s) before the node's 60 s, a restore page's read (120 s) before
+    // its 300 s. A recover's walk ends before the CLI's 60 s; one read can overrun it.
+    assert PLAN_BUDGET_MS + 30_000 < 60_000
+    assert RESTORE_BUDGET_MS + 120_000 < 300_000
+    assert RECOVER_BUDGET_MS < 60_000
+    assert slow_words("x").contains("nothing is lost")
+}

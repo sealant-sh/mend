@@ -10,8 +10,9 @@ namespace mend.server
 
 /// scrypt's cost for new hashes: OWASP's first choice, 128 MiB each.
 pub const SCRYPT: ossl.ScryptCost = ossl.ScryptCost { log_n: 17, r: 8, p: 1 }
-/// The most hashes worked out at once, on the API workers: 256 MiB at most, and with the diffs and
-/// forge checks never all of `API_WORKERS`. More sign-ins at once are told to try again in a second.
+/// The most hashes worked out at once, on the API workers: 256 MiB at most, and with the other slow
+/// work's slots (`API_WORKERS` names them all) never all of the workers. More sign-ins at once are
+/// told to try again in a second.
 pub const HASH_SLOTS: u64 = 2
 /// The most a stored hash's settings may ask for, so a row that was tampered with cannot take the
 /// machine's memory: 2^20 × 8 × 128 bytes = 1 GiB, refused by OpenSSL past that.

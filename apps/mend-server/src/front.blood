@@ -737,8 +737,15 @@ priv fn answer_recover(req: http.Request, keep: Option<Keeping>) -> http.Outcome
         .Err(refusal) => return refusal,
     }
     if draft.confirm.len() > 16 { return error_reply(400, "invalid", "a code") }
-    match recover_choice(k, g, id, draft)? {
+    // A walk reads the store for as long as its budget, in one slot of the store's few that a
+    // recover may have (`storeslow.blood`).
+    if !Hub.store_begin(true, STORE_SLOTS, RECOVER_SLOTS) { return error_reply(503, "busy", "the server is reading the store for another recover, or for others; try again in a minute") }
+    let chosen = try recover_choice(k, g, id, draft, Budget.of(RECOVER_BUDGET_MS))
+    Hub.store_end(true)
+    match chosen? {
         .Ok(a) => json_reply(200, a),
+        // The walk's budget ran out: nothing was written, and the person may ask again.
+        .Err((504, why)) => error_reply(503, STORE_SLOW, why),
         // A 500 is the server's own fault (what it stored does not read), never "try again".
         .Err((status, why)) => error_reply(status, if status == 404 { "not_found" } else if status == 409 { "conflict" } else if status == 400 { "invalid" } else if status == 500 { "internal" } else { "unavailable" }, why),
     }

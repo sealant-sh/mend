@@ -78,6 +78,7 @@ pub fn words() -> Vec<str> {
         "server.prober.run_prober",
         "server.remover",
         "server.remover.run_remover",
+        "server.recover",
         "server.request",
         "server.request.handle",
         "server.retention",

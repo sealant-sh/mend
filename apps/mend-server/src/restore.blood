@@ -61,9 +61,14 @@ priv fn fetch_of(k: Keeping, project: str, space: capture.format.Space, key: cap
     .Some(nodeproto.Fetch { space: if space == .Packs { "packs" } else { "manifests" }, key: key.hex(), url, data_key: store.hex(dk.view_of()), size: seal_size(seal) })
 }
 
-/// The restore of one chain of worktree `w`, as `ask` says it.
-pub fn restore_plan(k: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk) -> Result<nodeproto.RestoreChain, (u16, str, str)> needs { sql.Db, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
-    let .Some((public, private)) = project_keys(k, w.project_id)? else { return no_plan(503, "unavailable", "the project's key cannot be opened") }
+/// The restore of one chain of worktree `w`, as `ask` says it. Its reads of seals stop at
+/// `budget`: the page then ends at the last pack read, with `more`, and each seal read is kept, so
+/// the next page, or the next try, goes on from there. A budget spent before any pack answers
+/// `store_slow`, and the node asks again.
+pub fn restore_plan(keep: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk, budget: Budget) -> Result<nodeproto.RestoreChain, (u16, str, str)> needs { sql.Db, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    let k = keep.within(budget)
+    let slow = slow_words("reading a restore's manifest and the seals of its packs")
+    let .Some((public, private)) = project_keys(k, w.project_id)? else { return no_plan(500, "internal", "the project's key cannot be opened") }
     let n: i64 = if ask.n > 0 { ask.n.to_i64() } else {
         let .Some(h) = w.head_list().find { h => h.chain == ask.chain } else { return no_plan(404, "no_chain", "the worktree has no capture of ${ask.chain}") }
         h.n.to_i64()
@@ -83,16 +88,21 @@ pub fn restore_plan(k: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk)
                     s
                 },
                 .Ok(.None) => return no_plan(410, "lost", "the store no longer has the manifest of ${ask.chain} capture $n"),
-                .Err(_) => return no_plan(503, "unavailable", "the store does not answer"),
+                .Err(_) => return store_not_now(budget, slow),
             }
         },
     }
-    let .Some(manifest) = fetch_of(k, w.project_id, .Manifests, id, seal.view_of(), public.view_of(), private.view_of(), 0) else { return no_plan(503, "unavailable", "the manifest's key or URL cannot be made") }
+    let .Some(manifest) = fetch_of(k, w.project_id, .Manifests, id, seal.view_of(), public.view_of(), private.view_of(), 0) else { return no_plan(500, "internal", "the manifest's key or URL cannot be made") }
     // The packs come from the manifest itself, read through the project's key: never from what a
     // node says.
     let reader = objstore.SealedReader { objects: k.objects.clone(), project: w.project_id.clone(), public: public.clone(), private: private.clone() }
     let bytes = provide { objstore.SealedStore(reader) } { try capture.format.Store.get(.Manifests, id, capture.format.MANIFEST_MAX) }
-    let .Ok(mb) = bytes else { return no_plan(503, "unavailable", "the store does not give the manifest of ${ask.chain} capture $n") }
+    let mb = match bytes {
+        .Ok(b) => b,
+        // The store says it has no such object: lost, as the seal's read says it.
+        .Err(.Missing) => return no_plan(410, "lost", "the store no longer has the manifest of ${ask.chain} capture $n"),
+        .Err(_) => return store_not_now(budget, slow),
+    }
     let .Some(m) = (try capture.format.decode_manifest(mb.view_of())).ok() else { return no_plan(500, "internal", "the manifest of ${ask.chain} capture $n does not decode") }
     let from = std.num.min(ask.from, m.packs.len())
     let end = std.num.min(from + nodeproto.RESTORE_PAGE, m.packs.len())
@@ -120,7 +130,11 @@ pub fn restore_plan(k: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk)
         let seal: Vec<u8> = match seals.lookup(kb) {
             .Some(s) => s,
             .None => {
+                // Past the budget, or a read the store did not give now, the page ends here: what was
+                // read is kept, and the node asks again from there.
+                if budget.spent() { return cut_page(ask, id, n, c, manifest, packs, lost, i == from, budget, slow) }
                 let got = try read_seal(k, w.project_id, .Packs, key, gen)
+                if got.is_err() { return cut_page(ask, id, n, c, manifest, packs, lost, i == from, budget, slow) }
                 match got {
                     .Ok(.Some(s)) => {
                         store.set_pack_seal(w.project_id, kb, s.clone())?
@@ -132,14 +146,31 @@ pub fn restore_plan(k: Keeping, w: store.WorktreeRow, ask: nodeproto.RestoreAsk)
                         lost.push(key.hex())
                         continue
                     },
-                    .Err(_) => return no_plan(503, "unavailable", "the store does not answer"),
+                    .Err(_) => return cut_page(ask, id, n, c, manifest, packs, lost, i == from, budget, slow),
                 }
             },
         }
-        let .Some(f) = fetch_of(k, w.project_id, .Packs, key, seal.view_of(), public.view_of(), private.view_of(), gen) else { return no_plan(503, "unavailable", "a pack's key or URL cannot be made") }
+        let .Some(f) = fetch_of(k, w.project_id, .Packs, key, seal.view_of(), public.view_of(), private.view_of(), gen) else { return no_plan(500, "internal", "a pack's key or URL cannot be made") }
         packs.push(f)
     }
     .Ok(nodeproto.RestoreChain { chain: ask.chain.clone(), id: id.hex(), n: n.to_u64(), kind: c.kind.clone(), secs: c.secs, manifest, packs, more: end < m.packs.len(), lost })
+}
+
+/// What a page answers when the store did not give it something now: `store_slow` once its budget
+/// is spent, else `store_unavailable` (silent for longer than a read waits, a connection refused,
+/// a 500). The node asks again for both, as for `busy` (`restore_again`); only `lost`, a refusal or
+/// the server's own fault (`internal`) stop a restore.
+priv fn store_not_now(budget: Budget, slow: str) -> Result<nodeproto.RestoreChain, (u16, str, str)> needs { std.sys.Clock } {
+    if budget.spent() { return no_plan(503, STORE_SLOW, slow) }
+    no_plan(503, STORE_UNAVAILABLE, "the store did not answer the server just now; nothing is lost, and the node asks again")
+}
+
+/// A restore page that ends early, at its budget or at a read the store did not give now: the
+/// packs before it, with `more`, or `store_not_now` when it reached none (`first`). The node asks
+/// again, from where this one ends.
+priv fn cut_page(ask: nodeproto.RestoreAsk, id: capture.format.Key, n: i64, c: store.CaptureAt, manifest: nodeproto.Fetch, packs: Vec<nodeproto.Fetch>, lost: Vec<str>, first: bool, budget: Budget, slow: str) -> Result<nodeproto.RestoreChain, (u16, str, str)> needs { std.sys.Clock } {
+    if first { return store_not_now(budget, slow) }
+    .Ok(nodeproto.RestoreChain { chain: ask.chain.clone(), id: id.hex(), n: n.to_u64(), kind: c.kind.clone(), secs: c.secs, manifest: manifest.clone(), packs: packs.clone(), more: true, lost: lost.clone() })
 }
 
 /// The first of `keys`, cut to 12 characters, when it is a key in hex: they come from a node.

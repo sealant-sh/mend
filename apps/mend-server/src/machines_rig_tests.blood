@@ -535,7 +535,10 @@ priv fn fault_proxy(l: Lab, name: str, host: str, port: u16, target: str) -> Fau
 }
 
 /// Plays `lines`, one fault each, from now: "" for none.
-priv fn play(f: Fault, lines: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.write(f.control, std.bytes.of_str(lines)) }
+/// Plays `lines`, one fault each, from when the proxy says it applies them: "" for none.
+priv fn play(f: Fault, lines: str) needs { std.sys.Fs, std.sys.Clock } {
+    if !play_faults(f.control, lines) { let _ = dbg("the fault proxy did not say it applies: $lines") }
+}
 
 /// Connections made through it so far.
 priv fn conns(f: Fault) -> u64 needs { std.sys.Fs } { std.num.parse_u64((std.sys.Fs.read_text(f.stats) ?? "").trim()) ?? 0 }

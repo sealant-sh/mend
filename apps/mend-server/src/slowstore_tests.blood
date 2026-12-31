@@ -1,0 +1,234 @@
+namespace mend.server
+
+// A store that takes every request and answers none (`tooling/fault-proxy.py`'s `freeze-down`,
+// in front of the job's S3 stand-in): the server's own calls to it hold a few workers for their
+// budgets, never the API, and a restore that hit its budget goes on once the store answers.
+// It needs S3 (MEND_TEST_SAVES_STORE=s3): the disk store's reads are the server's own disk.
+
+/// A fault proxy in front of the S3 stand-in, played by `control`.
+priv struct StoreProxy {
+    proc: Bg
+    port: u16
+    control: str
+}
+
+priv fn store_proxy(dir: str) -> StoreProxy needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let endpoint = std.sys.Env.var("MEND_TEST_S3_ENDPOINT") ?? ""
+    let hostport = endpoint.replace("http://", "").replace("https://", "")
+    let control = std.path.join(dir, "store.faults")
+    std.sys.Fs.write(control, [])?
+    let root = sh_run("git rev-parse --show-toplevel")?.stdout.trim()
+    let deadline = now_ns() + 30_000_000_000
+    loop {
+        let port = (20_000 + (now_ns() / 1_000) % 9_000).to_u16()
+        let p = start_bg(["python3", "-I", std.path.join(root, "tooling/fault-proxy.py"), "127.0.0.1:$port", hostport.clone(), control.clone()], ["PATH=${std.sys.Env.var("PATH") ?? ""}"], std.path.join(dir, "store-proxy.log"))?
+        let up_by = now_ns() + 5_000_000_000
+        while now_ns() < up_by {
+            let up = try sh_run("bash -c 'exec 3<>/dev/tcp/127.0.0.1/$port && echo up' 2>/dev/null")
+            if up is .Ok(o) && o.stdout.contains("up") { return StoreProxy { proc: p, port, control } }
+            sleep_ms(100)
+        }
+        kill_bg(p)
+        if now_ns() > deadline { fail std.sys.IoError { kind: .TimedOut, path: "the store's fault proxy" } }
+    }
+}
+
+/// The endpoint the server and its nodes reach the store at: through the proxy.
+priv fn proxied_endpoint(p: StoreProxy) -> str needs { std.sys.Env } {
+    let endpoint = std.sys.Env.var("MEND_TEST_S3_ENDPOINT") ?? ""
+    let scheme = if endpoint.starts_with("https://") { "https" } else { "http" }
+    let host = endpoint.replace("http://", "").replace("https://", "").split(":").get_cloned(0) ?? "127.0.0.1"
+    "$scheme://$host:${p.port}"
+}
+
+/// `/node/plan` with `body`, as node A, in a process of its own: its status and body go to `out`.
+priv fn plan_bg(port: u16, token_file: str, body: str, out: str) -> Bg needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let token = (std.sys.Fs.read_text(token_file) ?? "").trim()
+    std.sys.Fs.write(out, [])?
+    start_bg(["curl", "-s", "-m", "120", "-o", "$out.body", "-w", "%{stderr}%{http_code} %{time_connect} %{time_total}", "-H", "Authorization: Bearer $token", "-H", "Content-Type: application/json", "--data-binary", body.clone(), "http://127.0.0.1:$port/node/plan"], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], out)?
+}
+
+/// What a `plan_bg` was answered, once it is, and curl's own times (`connected T, answered in T s`):
+/// (0, "", "") when it was not within `ms`.
+priv fn plan_answer(out: str, ms: u64) -> (u16, str, str) needs { std.sys.Fs, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let said = (std.sys.Fs.read_text(out) ?? "").trim()
+        let words = said.split(" ")
+        if words.len() == 3 && words[0].len() == 3 {
+            let status = (std.num.parse_u64(words[0]) ?? 0).to_u16()
+            return (status, std.sys.Fs.read_text("$out.body") ?? "", "connected after ${words[1]} s, answered after ${words[2]} s")
+        }
+        if now_ns() > deadline { return (0, "", "no answer in ${ms / 1_000} s: $said") }
+        sleep_ms(100)
+    }
+}
+
+/// A gauge's value on a `/metrics` page, or -1: its own line, never the `# HELP` line that names it.
+priv fn gauge_of(page: str, name: str) -> i64 {
+    let want = "\n$name "
+    let .Some(k) = (try page.find(want)).ok() else { return -1 }
+    let after: str = page[k + want.len()..page.len()].clone()
+    let first: str = after.split("\n").get_cloned(0) ?? ""
+    (std.num.parse_u64(first) ?? 0).to_i64()
+}
+
+/// The most store slots `/metrics` said were held, waiting until it says all of them are or `until`
+/// (ms) passes, with what each look saw: store slots and busy API workers. Its port is the one the
+/// server's log says.
+priv fn slots_all_held(log: str, until: u64, t0: u64, mut looks: Vec<str>, mut busy_then: i64) -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    let marker = "/metrics, /healthz and /readyz answer on 127.0.0.1:"
+    let seen: u64 = 0
+    loop {
+        let line = said_line(log, marker)
+        let rest = (try line.find(marker)).ok().map({ move i => line[i + marker.len()..line.len()].clone() }) ?? ""
+        // The record's message ends at its quote: `...127.0.0.1:PORT"`.
+        let mport = (std.num.parse_u64(rest.split("\"").get_cloned(0) ?? "") ?? 0).to_u16()
+        if mport > 0 {
+            let page = (try call(mport, "GET", "/metrics", "", "")).ok().map({ move r => r.body }) ?? ""
+            let held = gauge_of(page, "mend_server_slots_held{kind=\"store\"}")
+            let busy = gauge_of(page, "mend_server_api_workers_busy")
+            // Each change, not every look: what the slots and the workers did, and when.
+            let look = "store $held, api workers busy $busy"
+            if looks.is_empty() || !(looks.get_cloned(looks.len() - 1) ?? "").ends_with(look) { looks.push("+${now_ms() - t0} ms: $look") }
+            if held >= 0 {
+                let n = held.to_u64()
+                if n > seen { seen = n }
+                if n >= STORE_SLOTS {
+                    busy_then = busy
+                    return n
+                }
+            }
+        }
+        if now_ms() >= until { return seen }
+        sleep_ms(100)
+    }
+}
+
+/// A plan of one new pack, as node A would ask: the server looks at the store for it.
+priv fn plan_body(sid: str, epoch: i64, i: u64) -> str {
+    let key = capture.format.Key.of(std.bytes.of_str("a pack the store never had $sid $i").view_of()).hex()
+    "{\"session\":\"$sid\",\"epoch\":$epoch,\"objects\":[{\"space\":\"packs\",\"key\":\"$key\",\"size\":1000}]}"
+}
+
+@tag("db")
+@tag("slowstore")
+@timeout(ms: 2_400_000)
+test "a store that answers nothing holds at most the store's slots: sign-in still works, plans come back in time, and a restore past its budget goes on once the store answers" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys, std.tasks.PoolTasks } {
+        let name = "a store that answers nothing holds at most the store's slots"
+        let failures: Vec<str> = []
+        if (std.sys.Env.var("MEND_TEST_SAVES_STORE") ?? "") != "s3" || (std.sys.Env.var("MEND_TEST_S3_ENDPOINT") ?? "").is_empty() {
+            // Skipped proves nothing: CI runs it with S3, and a run without it fails.
+            if needs_node(name) is .None {
+                assert node_unset()
+                return
+            }
+            std.sys.Stdio.eprintln("SKIPPED (not passed): the server's own reads of a store that stalls need S3; set MEND_TEST_SAVES_STORE=s3 and MEND_TEST_S3_*")
+            assert false
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("mend-slowstore")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let px = store_proxy(tmp.path())?
+        // `/metrics` says how many store slots are held: the probe goes once all are. The server
+        // keeps its connections to the store, as the one people run does.
+        let .Some((s, srv, node)) = saving_with(name, ["MEND_S3_ENDPOINT=${proxied_endpoint(px)}"], ["--metrics-port", "0"], [], mut failures) else {
+            kill_bg(px.proc)
+            assert node_unset()
+            return
+        }
+        let made_b: Option<NodeB> = try node_b(s.r)
+        let .Some(b) = made_b else {
+            kill_bg(px.proc)
+            end_saving(s, srv, node, ["node B could not be made"])
+            assert false
+            return
+        }
+        let nb: Option<Bg> = .None
+        let ran: Option<()> = try {
+            check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered: ${saves_body(s.port, s.r.key, s.sid)}")
+            let (_, epoch) = holder_of(s.r, s.sid)
+            // The store takes every request from now and answers none: from when the proxy says so,
+            // or the first plans meet the store as it was, and are answered at once.
+            check(mut failures, play_faults(px.control, "freeze-down"), "the proxy froze the store's answers")
+            let port = s.port
+            let token = rig_path(s.r, "token")
+            let sid = s.sid.clone()
+            let t0 = now_ms()
+            // Each plan its own process, so all of them hold their slots at once, whatever this
+            // test's own task pool runs at a time (it ran three of four once: the probe got the fourth).
+            let held: Vec<(Bg, str)> = []
+            for i in 0u64..STORE_SLOTS {
+                let out = std.path.join(tmp.path(), "plan-$i")
+                held.push((plan_bg(port, token, plan_body(sid, epoch, i), out)?, out))
+            }
+            // Every slot held, as `/metrics` says, well within the held plans' budget: another plan is
+            // told busy at once, and the API answers.
+            let looks: Vec<str> = []
+            let busy_then: i64 = -1
+            let held_now = slots_all_held(s.server_log, t0 + PLAN_BUDGET_MS - 8_000, t0, mut looks, mut busy_then)
+            // Each plan that holds a slot is answered on a worker: the gauge counts them.
+            if held_now == STORE_SLOTS { check(mut failures, busy_then >= STORE_SLOTS.to_i64(), "api_workers_busy counts the workers the plans hold: $busy_then with $STORE_SLOTS slots held; the looks:\n${std.text.join(looks, "\n")}") }
+            // What Postgres's sessions wait on, while the plans do: a lock, or nothing.
+            let waiting = if held_now == STORE_SLOTS { "" } else { db_text(s.r, "SELECT coalesce(string_agg(state || ' ' || coalesce(wait_event_type, '-') || '/' || coalesce(wait_event, '-') || ' ' || left(regexp_replace(query, '\\s+', ' ', 'g'), 120), E'\\n'), '') FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle'") }
+            let pool_said = said_line(s.server_log, "API workers on a task pool")
+            let cpus = (try sh_run("nproc")).ok().map({ move o => o.stdout.trim() }) ?? "?"
+            check(mut failures, held_now == STORE_SLOTS, "all $STORE_SLOTS store slots were held by the plans before their budget: $held_now of them; the looks:\n${std.text.join(looks, "\n")}\nPostgres was at:\n$waiting\nthe server said: $pool_said\nthis machine has $cpus CPUs")
+            let probe = as_node(port, token, "/node/plan", plan_body(sid, epoch, 99))
+            let signed = (try raw_call(port, "POST", "/auth/sign-in", "", "{\"login\":\"nobody\",\"password\":\"not a password of anyone\"}", "Origin: http://127.0.0.1:$port\r\n")).ok().map({ move r => r.status }) ?? 0
+            let listed = (try call(port, "GET", "/sessions", s.r.key, "")).ok().map({ move r => r.status }) ?? 0
+            let plans: Vec<(u16, str)> = []
+            let timings: Vec<str> = []
+            for (b, out) in held {
+                let (status, body, when) = plan_answer(out, 90_000)
+                timings.push("plan ${timings.len()}: $status, $when")
+                plans.push((status, body))
+                kill_bg(b)
+            }
+            std.sys.Stdio.eprintln("the plans, asked at +0 ms:\n${std.text.join(timings, "\n")}\nthe looks at /metrics:\n${std.text.join(looks, "\n")}")
+            let spent_ms = now_ms() - t0
+            check(mut failures, probe.0 == 503 && probe.1.contains("\"error\":\"busy\""), "with every store slot held another plan is busy at once: ${probe.0} ${probe.1}")
+            check(mut failures, signed == 401, "a sign-in is answered while the store holds its slots: $signed")
+            check(mut failures, listed == 200, "the API answers while the store holds its slots: $listed")
+            // Past its budget a plan stops looking and offers the pack: a put to a name the store
+            // holds is answered 412. Node A may be shipping too, and hold a slot of its own: one of
+            // these is then busy.
+            let offered: u64 = 0
+            // The server reaches the store through the proxy, or nothing here stalls: its URLs say so.
+            let through = ":${px.port}/"
+            for p in plans {
+                if p.0 == 200 { check(mut failures, p.1.contains(through), "the server reaches the store through the proxy on port ${px.port}: ${p.1}") }
+                if p.0 == 200 && p.1.contains("\"puts\":[{") { offered += 1 }
+                check(mut failures, (p.0 == 200 && p.1.contains("\"puts\":[{")) || (p.0 == 503 && p.1.contains("\"error\":\"busy\"")), "a plan whose looks ran past their budget offers the pack: ${p.0} ${p.1}")
+            }
+            check(mut failures, offered >= 1, "the plans that held the slots each came back with the pack to put: $offered")
+            check(mut failures, spent_ms < 60_000, "every plan answered before the node's 60 s: $spent_ms ms")
+            // Node A's machine dies; node B restores while the store refuses every connection, then
+            // while it takes them and answers nothing. The server says the store did not answer, or
+            // is slow; node B asks again each time, and once the store answers the restore goes on
+            // and the turn runs.
+            check(mut failures, play_faults(px.control, "cut"), "the proxy cut the store off")
+            kill_machine_a(s.r, node, s.sid)
+            nb = .Some(bg_node_b(s.r, b, s.port)?)
+            let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
+            check(mut failures, wait_said(b.log, "the server's store did not answer it", 2, 600_000), "with the store refusing, node B was told it did not answer, and asked again")
+            check(mut failures, play_faults(px.control, "freeze-down"), "the proxy froze the store's answers again")
+            let asked = count_of(std.sys.Fs.read_text(b.log) ?? "", "asking again in")
+            check(mut failures, wait_said(b.log, "asking again in", asked + 1, 600_000), "with the store silent, node B was told so, and asked again")
+            check(mut failures, play_faults(px.control, ""), "the proxy let the store answer again")
+            let (text, outcome) = settled_text(s, t)
+            check(mut failures, outcome == "completed" && text.contains("history: first"), "once the store answers the restore goes on and the turn runs with its history: $outcome $text")
+            check(mut failures, !(std.sys.Fs.read_text(b.log) ?? "").contains("the restore stopped"), "the restore never stopped for a slow store")
+            check(mut failures, json_field(saves_body(s.port, s.r.key, s.sid), "restore") == "", "the restore reads as done")
+        }
+        check(mut failures, ran.is_some() || !failures.is_empty(), "ran without errors")
+        if nb is .Some(x) { kill_bg(x) }
+        kill_bg(px.proc)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
+        end_b(s.r, b)
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}

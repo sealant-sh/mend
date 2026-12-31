@@ -43,8 +43,8 @@ pub const CHECKPOINT_TICK_MS: u64 = 300
 /// How often it removes the refs of worktrees that are gone, and packs its repositories.
 pub const REPO_SWEEP_MS: u64 = 600_000
 /// How many diffs the API makes at once, and for how long each may run. Each holds an API
-/// worker while git runs: with `HASH_SLOTS` and `FORGE_SLOTS` they leave `API_WORKERS` minus 8
-/// free for everything else, however slow they are.
+/// worker while git runs: with the other slow work's slots (`API_WORKERS` names them all) they
+/// leave 4 workers free for everything else, however slow they are.
 pub const DIFF_SLOTS: u64 = 4
 /// How many of them one person may have at once: a page that asks for several files' diffs
 /// takes two slots at most, and the others are free for other people.

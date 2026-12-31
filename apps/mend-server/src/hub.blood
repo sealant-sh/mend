@@ -73,6 +73,12 @@ priv struct HubState {
     diffing: Vec<str> = []
     /// Password hashes being worked out now.
     hashes: u64 = 0
+    /// The store's slow calls on API workers now, and how many of them are recovers' walks.
+    storing: u64 = 0
+    recovering: u64 = 0
+    /// The objects recovers' walks have read, plain and checked against their keys, so the next try
+    /// of a walk goes on where the last stopped (`WALKED_MAX`, `WALKED_TTL_NS`). Made at first use.
+    walked: Option<cache.Cache<str, Vec<u8>>> = .None
     /// The people whose Git login is being checked with its forge now: one each.
     forging: Set<str> = Set.new()
     /// The landings being pushed to a forge now: each by one pusher.
@@ -270,6 +276,13 @@ pub shareable service Hub {
     /// theirs (`diff_may`). Pair with `diff_end`.
     fn diff_begin(person: str, slots: u64, each: u64) -> bool
     fn diff_end(person: str)
+    /// One of the store's slow calls may start (`store_may`). Pair with `store_end`.
+    fn store_begin(recover: bool, slots: u64, recover_slots: u64) -> bool
+    fn store_end(recover: bool)
+    /// An object a recover's walk read, under `key` (the project, the kind and the object's own
+    /// key), or None. Its bytes are checked against the key again by the walk.
+    fn walked_get(key: str, now_ns: u64) -> Option<Vec<u8>>
+    fn walked_put(key: str, bytes: Vec<u8>, now_ns: u64)
     /// A password hash may start: fewer than `slots` run. Give it back with `hash_end`.
     fn hash_begin(slots: u64) -> bool
     fn hash_end()
@@ -518,6 +531,9 @@ pub layer mend.server.Hub.Memory: Hub {
                 ("hash", s.hashes),
                 ("forge", s.forging.len()),
                 ("push", s.pushing.len()),
+                // The store's slow calls on API workers, of which `recover` are recovers' walks.
+                ("store", s.storing),
+                ("recover", s.recovering),
             ]
         })
     }
@@ -575,6 +591,38 @@ pub layer mend.server.Hub.Memory: Hub {
             if !diff_may(s.diffing, person, slots, each) { return false }
             s.diffing.push(person.clone())
             true
+        })
+    }
+
+    fn store_begin(recover: bool, slots: u64, recover_slots: u64) -> bool {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if !store_may(s.storing, s.recovering, recover, slots, recover_slots) { return false }
+            s.storing += 1
+            if recover { s.recovering += 1 }
+            true
+        })
+    }
+
+    fn walked_get(key: str, now_ns: u64) -> Option<Vec<u8>> {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.walked is .Some(c) { c.peek_at(key, now_ns) } else { .None }
+        })
+    }
+
+    fn walked_put(key: str, bytes: Vec<u8>, now_ns: u64) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let made: Option<cache.Cache<str, Vec<u8>>> = s.walked.take()
+            let fresh: Option<cache.Cache<str, Vec<u8>>> = if made.is_some() { made } else { (try cache.Cache.new<str, Vec<u8>>(cache.Config { max_weight: WALKED_MAX, ttl_ns: WALKED_TTL_NS })).ok() }
+            let .Some(c) = fresh else { return }
+            let _ = c.put_weighted_at(key.clone(), bytes.clone(), bytes.len() + key.len(), now_ns)
+            s.walked = .Some(c)
+        })
+    }
+
+    fn store_end(recover: bool) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.storing > 0 { s.storing -= 1 }
+            if recover && s.recovering > 0 { s.recovering -= 1 }
         })
     }
 

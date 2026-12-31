@@ -20,7 +20,11 @@ namespace mend.server
 
 /// Why a walk stopped, in a person's words.
 @derive(Eq, Show)
-priv struct WalkFault { why: str }
+priv struct WalkFault {
+    why: str
+    /// The walk's budget ran out: the store is slow, and nothing is lost.
+    slow: bool = false
+}
 
 /// What the walk found: the paths left out, and the new directory objects, with the new root.
 priv struct Walk {
@@ -33,6 +37,11 @@ priv struct Walk {
     made: Vec<(capture.format.Key, Vec<u8>, u64)> = []
     /// Directory objects read, against the bound.
     read: u64 = 0
+    /// Until when it may read the store: checked before each read.
+    budget: Budget
+    /// Objects read from the store in this try, and the most it may (0: no such bound, for tests).
+    fetched: u64 = 0
+    fetch_max: u64 = 0
 }
 
 /// At most this many paths are named; the rest are counted.
@@ -51,26 +60,44 @@ priv fn Walk.drop(mut w: Walk, path: [u8], dir: bool) {
 }
 
 /// The plain bytes of object `key` of `kind`, from a live pack of the project.
-priv fn Walk.object(mut w: Walk, key: capture.format.Key, kind: capture.format.ObjectKind) -> Vec<u8> needs { sql.Db, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { WalkFault } {
+priv fn Walk.object(mut w: Walk, key: capture.format.Key, kind: capture.format.ObjectKind) -> Vec<u8> needs { sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { WalkFault } {
     w.read += 1
     if w.read > READ_MAX { fail WalkFault { why: "the tree is past the bound a walk reads" } }
+    // One an earlier try read: checked against its key again, as one from the store is.
+    let kept_as = "${w.project}/${kind_code(kind)}/${key.hex()}"
+    if Hub.walked_get(kept_as, std.sys.Clock.now()) is .Some(kept) {
+        if capture.format.Key.of_object(kind, kept.view_of()) == key { return kept }
+    }
+    if w.budget.spent() || (w.fetch_max > 0 && w.fetched >= w.fetch_max) { fail walk_slow(w) }
+    w.fetched += 1
     let rows = store.find_objects(w.project, [key.b.to_vec()], w.live.clone()) catch { e => fail WalkFault { why: "the database: ${std.text.show(e)}" } }
     let .Some(r) = rows.get_cloned(0) else { fail WalkFault { why: "object ${key.hex()} is in no pack the server has" } }
     let packs = store.pack_ids(w.project, [r.pack]) catch { e => fail WalkFault { why: "the database: ${std.text.show(e)}" } }
     let .Some(pk) = packs.get_cloned(0) else { fail WalkFault { why: "the pack of ${key.hex()}" } }
     let .Some(pack) = capture.format.Key.from_bytes(pk.key.view_of()) else { fail WalkFault { why: "a pack key" } }
     if r.len <= 0 || r.size <= 0 || r.off < 0 { fail WalkFault { why: "a place in a pack" } }
-    let frame = w.reader.read(.Packs, pack, r.off.to_u64(), r.len.to_u64()) catch { _ => fail WalkFault { why: "the store did not give object ${key.hex()}" } }
+    let frame = w.reader.read(.Packs, pack, r.off.to_u64(), r.len.to_u64()) catch { _ => {
+        // A read the budget cut short says nothing of the object.
+        if w.budget.spent() { fail walk_slow(w) }
+        fail WalkFault { why: "the store did not give object ${key.hex()}" }
+    } }
     let max = capture.format.object_max(kind)
     if r.size.to_u64() > max { fail WalkFault { why: "an object past its bound" } }
     let plain = czstd.decompress(frame.view_of(), r.size.to_u64()) catch { _ => fail WalkFault { why: "object ${key.hex()} does not decompress" } }
     if capture.format.Key.of_object(kind, plain.view_of()) != key { fail WalkFault { why: "object ${key.hex()} is not its key's" } }
+    Hub.walked_put(kept_as, plain.clone(), std.sys.Clock.now())
     plain
+}
+
+/// A walk whose budget ran out: how far it got, which the next try goes on from, since what it
+/// read is kept (`Hub.walked_put`).
+priv fn walk_slow(w: Walk) -> WalkFault {
+    WalkFault { why: "the store is slow to answer: the walk has read ${w.read - 1} of the capture's tree's objects so far, ${w.fetched} of them from the store this time; what it read is kept, so ask again to go on. Nothing was changed", slow: true }
 }
 
 /// Directory `key` at `path`, its entries that need a lost object left out. Returns its new key,
 /// the same when nothing in it changed.
-priv fn Walk.dir(mut w: Walk, key: capture.format.Key, path: Vec<u8>, depth: u64, build: bool) -> capture.format.Key needs { sql.Db, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { WalkFault } {
+priv fn Walk.dir(mut w: Walk, key: capture.format.Key, path: Vec<u8>, depth: u64, build: bool) -> capture.format.Key needs { sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { WalkFault } {
     if depth > capture.format.DEPTH_MAX { fail WalkFault { why: "the tree is deeper than a capture may be" } }
     let bytes = w.object(key, .Dir)?
     let entries = capture.format.decode_dir(bytes.view_of()) catch { _ => fail WalkFault { why: "directory ${key.hex()} does not decode" } }
@@ -149,7 +176,9 @@ priv fn code_of(chain: str, choice: str, from: u64, head: str, lost: [Vec<u8>]) 
 
 /// What going on with `choice` on `chain` of worktree `w` makes and loses. `build`: make the new
 /// directory objects too, not only name what is left out.
-priv fn plan_choice(k: Keeping, w: store.WorktreeRow, chain: str, choice: str, n: u64, build: bool) -> Result<(ChoicePlan, str), (u16, str)> needs { sql.Db, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+priv fn plan_choice(keep: Keeping, w: store.WorktreeRow, chain: str, choice: str, n: u64, build: bool, budget: Budget) -> Result<(ChoicePlan, str), (u16, str)> needs { std.Log, sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    // Its reads of the store end with its budget; the writes after it are the choice's own.
+    let k = keep.within(budget)
     let .Some(head) = w.head_list().find { h => h.chain == chain } else { return .Err((404, "the session has no capture of $chain")) }
     let lost_packs = store.not_live_at(w.id, chain, head.n.to_i64())?
     if lost_packs.is_empty() { return .Err((409, "$chain capture ${head.n} names no lost pack: it restores as it is")) }
@@ -165,7 +194,10 @@ priv fn plan_choice(k: Keeping, w: store.WorktreeRow, chain: str, choice: str, n
     let .Some(c) = store.capture_at(w.id, chain, from.to_i64())? else { return .Err((404, "no capture $from of $chain")) }
     let .Some(id) = capture.format.Key.from_bytes(c.id.view_of()) else { return .Err((500, "a capture id")) }
     let read = provide { objstore.SealedStore(reader) } { try capture.format.Store.get(.Manifests, id, capture.format.MANIFEST_MAX) }
-    let .Ok(mb) = read else { return .Err((503, "the store does not give the manifest of $chain capture $from")) }
+    let .Ok(mb) = read else {
+        if budget.spent() { return .Err((504, slow_words("reading the capture's manifest"))) }
+        return .Err((503, "the store does not give the manifest of $chain capture $from"))
+    }
     let .Some(old) = (try capture.format.decode_manifest(mb.view_of())).ok() else { return .Err((500, "the manifest of $chain capture $from does not decode")) }
     let m = capture.format.Manifest { root: old.root, root_mode: old.root_mode, root_sec: old.root_sec, root_nsec: old.root_nsec, packs: old.packs.clone() }
     if choice == "earlier" {
@@ -183,10 +215,14 @@ priv fn plan_choice(k: Keeping, w: store.WorktreeRow, chain: str, choice: str, n
     for p in old.packs { if !lp.contains(p.b.to_vec()) { pkeys.push(p.b.to_vec()) } }
     for r in move store.known_packs(w.project_id, pkeys)? { live.push(r.id) }
     if lost.contains(old.root.b.to_vec()) { return .Err((409, "the lost pack holds $chain's root directory: nothing of the tree is left; choose an earlier capture")) }
-    let walk = Walk { project: w.project_id.clone(), reader, live, lost, dropped: [] }
-    let root = match try walk.dir(old.root, [], 0, build) {
+    let walk = Walk { project: w.project_id.clone(), reader, live, lost, dropped: [], budget: budget.clone(), fetch_max: k.walk_reads }
+    let walked = try walk.dir(old.root, [], 0, build)
+    // Each try says how far it got: what it read in all, and from the store this time.
+    std.Log.log(.Info, "server.recover", "the walk of $chain capture $from read ${walk.read} objects, ${walk.fetched} of them from the store${if walked.is_ok() { "" } else { ", and stopped" }}", [.Str(telemetry.PROJECT_ID, w.project_id), .Int(telemetry.COUNT, walk.fetched.to_i64())])
+    let root = match walked {
         .Ok(r) => r,
-        .Err(f) => return .Err((503, "the tree of $chain capture $from: ${f.why}")),
+        // 504 is the walk's budget spent: `answer_recover` says the store is slow.
+        .Err(f) => return .Err((if f.slow { 504 } else { 503 }, if f.slow { f.why.clone() } else { "the tree of $chain capture $from: ${f.why}" })),
     }
     m.root = root
     let kept: Vec<capture.format.Key> = []
@@ -205,13 +241,14 @@ priv fn plan_choice(k: Keeping, w: store.WorktreeRow, chain: str, choice: str, n
     .Ok((ChoicePlan { manifest: m, pack, from, files: walk.dropped.clone(), count: walk.count, lost: words }, code_of(chain, choice, from, head.id, lost_packs.view_of())))
 }
 
-/// `POST /sessions/{id}/recover`, for the session's owner: a preview, or the choice made.
-pub fn recover_choice(k: Keeping, g: access.Grant, sid: str, d: api.RecoverDraft) -> Result<api.RecoverAnswer, (u16, str)> needs { std.Log, sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+/// `POST /sessions/{id}/recover`, for the session's owner: a preview, or the choice made. The
+/// walk stops at `budget` before anything is written: a 504 then, which says the store is slow.
+pub fn recover_choice(k: Keeping, g: access.Grant, sid: str, d: api.RecoverDraft, budget: Budget) -> Result<api.RecoverAnswer, (u16, str)> needs { std.Log, sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let .Some(_) = store.get_session(g, sid)? else { return .Err((404, "no such session")) }
     let .Some(w) = store.worktree_of_session(sid)? else { return .Err((404, "the session has no saves")) }
     if d.chain.is_empty() || d.chain.len() > capture.format.LABEL_MAX { return .Err((400, "a chain")) }
     let build = !d.confirm.is_empty()
-    let (plan, code) = match plan_choice(k, w, d.chain, d.choice, d.n, build)? {
+    let (plan, code) = match plan_choice(k, w, d.chain, d.choice, d.n, build, budget)? {
         .Ok(x) => x,
         .Err(e) => return .Err(e),
     }
