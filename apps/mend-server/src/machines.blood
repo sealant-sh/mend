@@ -88,6 +88,7 @@ pub fn machine_of(m: store.MachineRow) -> api.Machine needs { Hub } {
         slots: m.slots, max_sessions: m.max_sessions, min_memory_mib: m.min_memory_mib, min_disk_mib: m.min_disk_mib,
         free_memory_mib: m.free_memory_mib ?? -1, free_disk_mib: m.free_disk_mib ?? -1, reported_secs: m.reported_secs,
         sessions: m.sessions, running: m.running, version_problem: if m.limited { "" } else { Hub.version_problem(m.id) }, limited: m.limited,
+        image: if m.limited { "" } else { m.image.clone() }, image_state: if m.limited { "" } else { m.image_state.clone() }, image_why: if m.limited { "" } else { m.image_why.clone() },
     }
 }
 
@@ -190,6 +191,8 @@ priv fn coarse(f: SeenFit) -> str {
     if !f.connected && f.why == "it has never connected" { return "it has never connected" }
     match f.fit {
         .Drained => "it is drained",
+        .ImagePreparing => "it is getting the workspace image ready",
+        .ImageFailed => "its workspace image could not be prepared",
         .Full => "it is full",
         .LowMemory => "it is short of memory",
         .LowDisk => "it is short of disk",
@@ -223,6 +226,32 @@ pub fn session_fits(id: str) -> Vec<SeenFit> needs { sql.Db, Hub } fails { sql.E
 /// are named only to the owner ("" names none, for the session's record).
 /// `steady` leaves out every number (memory and disk free, sessions run), for words written on a
 /// session's record, which must not change by themselves.
+/// What a session waiting on its machines' workspace image reads (`code` `ImagePreparing` or
+/// `ImageFailed`): which are getting it ready, or could not, and that it goes on by itself. Never a
+/// machine's own reason, which may name a private registry or a path, and changes on each try: the
+/// record is read by everyone who sees the project, and written again whenever its words change.
+/// `mend nodes` says why. "" for any other code, which `fits_said` words.
+pub fn image_wait_said(fits: Vec<SeenFit>, code: api.Waiting) -> str {
+    let want = if code == api.Waiting.ImagePreparing { session.Fit.ImagePreparing } else if code == api.Waiting.ImageFailed { session.Fit.ImageFailed } else { return "" }
+    let names: Vec<str> = []
+    for f in fits {
+        if !f.connected || f.fit != want || !f.shown { continue }
+        let name = if f.named_for("") { f.name.clone() } else { "one of its owner's own machines" }
+        if !names.contains(name) { names.push(name.clone()) }
+    }
+    if names.is_empty() { return "" }
+    let who = and_list(names)
+    let many = names.len() > 1
+    if want == session.Fit.ImagePreparing { return "the prompt waits while $who ${if many { "get" } else { "gets" }} the workspace image ready; it goes on by itself" }
+    "the prompt waits: $who could not prepare the workspace image. ${if many { "They try again by themselves" } else { "It tries again by itself" }}; mend nodes says why"
+}
+
+/// `a`, `a and b`, `a, b and c`.
+priv fn and_list(xs: Vec<str>) -> str {
+    if xs.len() <= 1 { return xs.get_cloned(0) ?? "" }
+    "${std.text.join(xs[0..xs.len() - 1].to_vec(), ", ")} and ${xs[xs.len() - 1]}"
+}
+
 pub fn fits_said(fits: Vec<SeenFit>, viewer: str, steady: bool = false) -> str {
     let can: Vec<str> = []
     let cannot: Vec<str> = []

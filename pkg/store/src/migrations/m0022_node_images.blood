@@ -1,0 +1,12 @@
+namespace store
+
+/// How each machine's workspace image stands, as its node said (docs/blood-starts.md, "Nobody
+/// waits for the workspace image"): `ready`, `preparing` or `failed`, with why, and the image it is
+/// for; "" before a node of protocol 13 said. A new workspace goes only to a machine whose image is
+/// ready, or that said nothing yet.
+pub const M0022_NODE_IMAGES: str = r#"
+ALTER TABLE nodes ADD COLUMN image text NOT NULL DEFAULT '';
+ALTER TABLE nodes ADD COLUMN image_state text NOT NULL DEFAULT '' CHECK (image_state IN ('', 'ready', 'preparing', 'failed'));
+ALTER TABLE nodes ADD COLUMN image_why text NOT NULL DEFAULT '';
+ALTER TABLE nodes ADD COLUMN image_at timestamptz;
+"#

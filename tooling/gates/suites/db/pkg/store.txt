@@ -65,6 +65,7 @@ store.deleting a session: its owner alone, on the code of what they were shown, 
 store.eight prompts sent at once under one operation id make one turn, and every one is answered with it
 store.events appended at once from many tasks get every sequence number once
 store.every column a summary reads moves its session's key in the feed when written, however the write is built
+store.machines: a node's word on its workspace image is kept, said only when it changed, and weighed for new sessions
 store.machines: a token is replaced without losing the machine, and one whose owner left is drained and cut off after the hour
 store.machines: who sees which, and who manages which: the organization's, one's own, another member's as an owner sees it, and as a member does not
 store.never removed: unsaved, an ask open, a refused removal, and a workspace that lost its worktree goes at once once saved

@@ -38,6 +38,17 @@ priv fn ago(secs: i64) -> str {
     "${secs / 86_400} days ago"
 }
 
+/// What machine `m` said of its workspace image, in a person's words: "" before it said.
+pub fn image_line(m: api.Machine) -> str {
+    let img = clean_text(m.image)
+    match m.image_state {
+        "ready" => "its workspace image $img is ready",
+        "preparing" => "it is getting its workspace image $img ready${if m.image_why.is_empty() { "" } else { " (${clean_text(m.image_why)})" }}; a new session there waits for it",
+        "failed" => "its workspace image $img could not be prepared: ${clean_text(m.image_why)}. It tries again by itself; to try now, restart its node (mend server stop, then mend server start, on that machine)",
+        _ => "",
+    }
+}
+
 /// One line per machine: what it is, whose, where and when it was last heard, what it runs, how
 /// full it is. Each fact the machine said of itself says when it said it.
 pub fn machine_lines(ms: Vec<api.Machine>, server_version: str) -> str {
@@ -60,6 +71,8 @@ pub fn machine_lines(ms: Vec<api.Machine>, server_version: str) -> str {
         if !plat.is_empty() { parts.push(plat) }
         if !ver.is_empty() { parts.push(ver) }
         if !parts.is_empty() { out.push_str("    ${std.text.join(parts, ", ")}\n") }
+        let image = image_line(m)
+        if !image.is_empty() { out.push_str("    $image\n") }
         if !m.version_problem.is_empty() { out.push_str("    cannot connect: ${clean_text(m.version_problem)}\n") }
     }
     out.to_str() ?? ""

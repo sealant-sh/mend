@@ -563,7 +563,8 @@ pub struct SessionSummary {
     /// (the server is at it; no one acts), `other` (a reason this server does not map: never read
     /// it as a machine), or "".
     pub waiting_on: str
-    /// Why it waits, as the server's code, the one `session.waiting` carries: `no_machine`,
+    /// Why it waits, as the server's code (`api.Waiting`; `session.waiting` carries only the words):
+    /// `no_machine`,
     /// `node_silent`, `node_drained`, `removal_holds`, `no_login`, `no_logins_kept`,
     /// `login_refused`, `git_consent`, `git_probe`, `store_slow` (its restore waits for the store to
     /// give back its files; the session reads `waiting` then, though its turn was sent), or a

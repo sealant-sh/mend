@@ -340,3 +340,52 @@ test "machines: a token is replaced without losing the machine, and one whose ow
         checked?
     }
 }
+
+@tag("db")
+test "machines: a node's word on its workspace image is kept, said only when it changed, and weighed for new sessions" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("node images") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let ada = person("Ada", 1)?
+                let a = signed_in(ada)?
+                let id = ask_machine(0, 11, 12)? ?? fail sql.Error.NotFound
+                let .Some((_, node)) = decide_machine_approval(grant(a, access.Action.PairMachine, "")?, code_of(0), true, "")? else { fail sql.Error.NotFound }
+                let _ = id
+                // Before it said: "" holds nothing up.
+                let m0 = engine_machines()?.get_cloned(0) ?? fail sql.Error.NotFound
+                assert m0.image_state == "" && m0.machine(0).image_state == ""
+                assert note_image(node, "mend-base:ctx-0123456789abcdef", "preparing", "building the workspace image")?
+                // The same word again changes nothing, and is not said again.
+                assert !note_image(node, "mend-base:ctx-0123456789abcdef", "preparing", "building the workspace image")?
+                let m1 = engine_machines()?.get_cloned(0) ?? fail sql.Error.NotFound
+                assert m1.image_state == "preparing"
+                assert session.fit(m1.machine(0), session.Need { organization: m1.organization_id, owner: ada.clone() }) == session.Fit.ImagePreparing
+                assert note_image(node, "mend-base:ctx-0123456789abcdef", "failed", "short of disk")?
+                let row = granted_machine(grant(a, access.Action.ManageMachine, node)?)? ?? fail sql.Error.NotFound
+                assert row.image_state == "failed" && row.image_why == "short of disk" && row.image == "mend-base:ctx-0123456789abcdef"
+                // A state no node may say is kept as none.
+                assert note_image(node, "x", "half", "")?
+                assert (engine_machines()?.get_cloned(0) ?? fail sql.Error.NotFound).image_state == ""
+                assert note_image(node, "mend-base:ctx-0123456789abcdef", "ready", "")?
+                let m2 = engine_machines()?.get_cloned(0) ?? fail sql.Error.NotFound
+                assert session.fit(m2.machine(0), session.Need { organization: m2.organization_id, owner: ada.clone() }) == session.Fit.Fits
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+test "a node's words on its image are kept to 400 bytes, cut at a character's start" {
+    let long = "${std.text.repeat("a", 399)}…and more"
+    let c = clip_why(long)
+    assert c.len() <= 400 && c == std.text.repeat("a", 399)
+    assert clip_why("short") == "short"
+}

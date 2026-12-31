@@ -2,3 +2,4 @@
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 store.a database URL that asks for TLS is refused and others never use it
 store.a database with no free connections is said in words, and other errors as they are
+store.a node's words on its image are kept to 400 bytes, cut at a character's start

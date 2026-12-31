@@ -9,6 +9,7 @@ node.a new state directory is for its owner alone
 node.a node's own fetch the store did not give is asked for again within the same wait, and the person is told only after a second miss or 5 s
 node.a prompt sent as its session gives its slot back is never lost, whatever the timing
 node.a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while
+node.a served workspace of another runtime is told how to keep its work, never to remove it
 node.a slot waits only for this start's word on its own image, through a few failed tries
 node.a unit runs serve with each word quoted as systemd reads it
 node.a workspace that was here before this start is never made again, whatever its record says

@@ -526,6 +526,21 @@ priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log
             if !e.links[i].hello { fail Broke { why: "its room before its hello" } }
             store.note_room(e.links[i].node, memory_mib, disk_mib)?
         },
+        .Image { image, state, why } => {
+            if !e.links[i].hello { fail Broke { why: "its image before its hello" } }
+            let node = e.links[i].node.clone()
+            if store.note_image(node, image, state, why)? {
+                std.Log.log(.Info, "server.engine", "node $node's workspace image $image is $state${if why.is_empty() { "" } else { ": $why" }}", [.Str(telemetry.NODE_ID, node), .Str(telemetry.STATE, state)])
+                // Weighed at once: a session waiting for a machine with its image ready goes on.
+                if e.machines.get_view(node) is .Some(m) {
+                    let changed: store.EngineMachine = m.to_owned()
+                    changed.image_state = state.clone()
+                    changed.image_why = why.clone()
+                    e.machines.insert(node.clone(), changed)
+                }
+                Hub.kick()
+            }
+        },
         .Entries { session, entries } => {
             if !e.links[i].hello { fail Broke { why: "entries before its hello" } }
             on_entries(mut e, i, session, entries)?
@@ -673,12 +688,24 @@ priv fn placed(mut e: Engine, session_id: str, turn: str, current: str, mut load
         .Nowhere => {
             if !e.links.is_empty() {
                 let keeps = !stale.is_empty() && stale.any({ x => x != current })
-                let why = if keeps { "no machine can take this session now: the ones connected keep a workspace of it that lost its work to another; export it (mend export), and the session waits for another machine" } else { "the prompt waits: ${fits_said(session_fits(session_id)?, "", true)}" }
-                say_waiting(mut e, session_id, turn, .NoMachine, why)?
+                let fits = session_fits(session_id)?
+                let code = if keeps { api.Waiting.NoMachine } else { image_wait(fits) }
+                // On a machine's image, it says what is happening; otherwise which machine cannot, and why.
+                let image_words = image_wait_said(fits, code)
+                let why = if keeps { "no machine can take this session now: the ones connected keep a workspace of it that lost its work to another; export it (mend export), and the session waits for another machine" } else if !image_words.is_empty() { image_words } else { "the prompt waits: ${fits_said(fits, "", true)}" }
+                say_waiting(mut e, session_id, turn, code, why)?
             }
             ""
         },
     }
+}
+
+/// What a session nowhere to go waits on: a machine that would take it but for its image being
+/// prepared (`ImagePreparing`), or one whose image failed (`ImageFailed`), before no machine at all.
+priv fn image_wait(fits: Vec<SeenFit>) -> api.Waiting {
+    if fits.any({ f => f.connected && f.fit == session.Fit.ImagePreparing }) { return .ImagePreparing }
+    if fits.any({ f => f.connected && f.fit == session.Fit.ImageFailed }) { return .ImageFailed }
+    .NoMachine
 }
 
 /// Gives the nodes what they need: turns not given on their current channels, questions about

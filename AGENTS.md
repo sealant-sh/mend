@@ -55,7 +55,10 @@ rules describe `main` and do not apply here.
   (`pair.blood`). `docs/blood-machines.md`. It prepares its workspace image itself, in the
   background from its start (`image.blood`): the base built from the Dockerfile `pkg/runtime`
   carries (`base.blood`, tagged by its hash), any other image pulled, and a microVM's root disk;
-  a session that comes meanwhile waits for it. `docs/blood-starts.md`. `words.blood`: its codes that may leave; each of
+  a session that comes meanwhile waits for it. It says how its image stands (`nodeproto.Image`), the
+  server keeps it on the machine's row (migration 22) and places a new session only on a machine
+  whose image is ready (`session.Fit.ImagePreparing`, `ImageFailed`), saying so
+  (`api.Waiting.ImagePreparing`); `mend nodes` and `mend server status` show it. `docs/blood-starts.md`. `words.blood`: its codes that may leave; each of
   `serve`'s tasks provides its own export layer (`serve.blood` says why).
 - `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output,
   and saves the workspace into a store on its own disk (`saver.blood`, `saves.blood`, `watch.blood`),

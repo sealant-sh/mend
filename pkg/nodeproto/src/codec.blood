@@ -197,6 +197,7 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
         },
         .Know { session, turn, .. } => if is_uuid(session) && is_uuid(turn) { .None } else { .Some("id") },
         .NetworkAt { session, why, .. } => if is_uuid(session) && why.len() <= MAX_REASON { .None } else { .Some("network") },
+        .Image { image, state, why } => if image.len() <= MAX_REPO && (state == "ready" || state == "preparing" || state == "failed") && why.len() <= MAX_REASON { .None } else { .Some("image") },
         .Beat | .Room { .. } => .None,
     }
 }

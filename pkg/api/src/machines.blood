@@ -63,6 +63,11 @@ pub struct Machine {
     /// Sessions placed on it, and of those, with a turn open.
     pub sessions: i64 = 0
     pub running: i64 = 0
+    /// Its workspace image, as it said: which, `ready`, `preparing` or `failed` ("" before it said),
+    /// and why, in its words. A machine that is preparing or failed takes no new workspace.
+    @std.Json(omit_empty) pub image: str = ""
+    @std.Json(omit_empty) pub image_state: str = ""
+    @std.Json(omit_empty) pub image_why: str = ""
     /// The server's version and the machine's differ in a way that stops it: what to do.
     @std.Json(omit_empty) pub version_problem: str = ""
     /// Another member's own machine, as an owner sees it: only what it is, whose, and when it was

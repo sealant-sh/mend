@@ -25,6 +25,21 @@ priv fn work_ms() -> u64 needs { std.sys.Process, std.sys.Clock } {
     (now_ns() - t0) / 1_000_000
 }
 
+/// Whether session `sid`'s summary says it waits for `code` (`waiting_reason`, the code: the
+/// `session.waiting` event carries only the words), within `ms`.
+priv fn wait_waiting_reason(port: u16, key: str, sid: str, code: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if (try call(port, "GET", "/summaries", key, "")).ok() is .Some(res) {
+            if (try std.json.decode<api.SummaryList>(res.body)).ok() is .Some(list) {
+                for s in list.sessions { if s.id == sid && s.waiting_reason == code { return true } }
+            }
+        }
+        if now_ns() > deadline { return false }
+        sleep_ms(200)
+    }
+}
+
 @tag("db")
 @timeout(ms: 1_800_000)
 test "a node without its image prepares it in the background, and a prompt sent at once waits for it and completes" {
@@ -53,9 +68,11 @@ test "a node without its image prepares it in the background, and a prompt sent 
         let ran = try {
             let sid = session_on(port, r.key, repo, mut failures)?
             let turn = prompt(port, r.key, sid, "start", mut failures)?
+            check(mut failures, wait_waiting_reason(port, r.key, sid, "image_preparing", 15_000), "while it waits, the session's summary says image_preparing")
             let seen = read_until_settled(port, r.key, sid, turn, 1_500_000)?
             let (text, outcome) = turn_text(seen.view_of(), turn)
-            check(mut failures, wait_said(node_log, "waits for the workspace image", 1, 5_000), "the session waited for the image")
+            // The server holds it back, saying why: its only machine is getting the image ready.
+            check(mut failures, seen.any({ e => e.kind == "session.waiting" && e.data.contains("gets the workspace image ready; it goes on by itself") }), "the session waited for the image, saying so (its machine is getting the workspace image ready): ${std.text.join(seen.map({ e => "${e.kind} ${e.data}" }), " | ")}")
             check(mut failures, outcome == "completed", "the turn completed once the image was ready: $outcome $text")
             let st = image_state_of(r)
             check(mut failures, st.contains("\"state\":\"ready\"") && st.contains(tag), "the node says the image is ready: $st")
@@ -178,7 +195,8 @@ test "an upgrade to a new image: a session whose workspace is here goes on at on
             let k2 = r.kit.clone()
             k2.image = tag.clone()
             let upgraded = Rig { kit: k2, db: r.db.clone(), db_url: r.db_url.clone(), key: r.key.clone(), dir: r.dir.clone() }
-            second = .Some(bg_node_with(upgraded, port, rig_path(r, "node2.log"), [], ["MEND_NODE_TEST_PREPARE_HOLD_MS=60000"])?)
+            // Started again with another `--user` too: the session that is here goes on as its own.
+            second = .Some(bg_node_with(upgraded, port, rig_path(r, "node2.log"), ["--user", "root"], ["MEND_NODE_TEST_PREPARE_HOLD_MS=60000"])?)
             let t0 = now_ns()
             let t2 = prompt(port, r.key, old, "again", mut failures)?
             let (_, o2) = turn_text(read_until_settled(port, r.key, old, t2, 300_000)?.view_of(), t2)
@@ -187,17 +205,78 @@ test "an upgrade to a new image: a session whose workspace is here goes on at on
             check(mut failures, secs < 45, "it did not wait for the new image: $secs s")
             let n2 = std.sys.Fs.read_text(rig_path(r, "node2.log")) ?? ""
             check(mut failures, !n2.contains("waits for the workspace image"), "the old session did not wait for the image")
+            // Its agent ran as the user who owns its files: the replay agent's record is its.
+            let old_owner = in_workspace(r, old, "root", "stat -c %U /tmp/fake-codex.in")?.stdout.trim()
+            check(mut failures, old_owner == "agent", "the old session's agent ran as its workspace's user: $old_owner")
             // A new session waits for the new image, then completes on it.
             let fresh = session_on(port, r.key, repo, mut failures)?
             let t3 = prompt(port, r.key, fresh, "new", mut failures)?
-            let (_, o3) = turn_text(read_until_settled(port, r.key, fresh, t3, 900_000)?.view_of(), t3)
+            check(mut failures, wait_waiting_reason(port, r.key, fresh, "image_preparing", 50_000), "while it waits, the new session's summary says image_preparing")
+            let seen3 = read_until_settled(port, r.key, fresh, t3, 900_000)?
+            let (_, o3) = turn_text(seen3.view_of(), t3)
             check(mut failures, o3 == "completed", "the new session's turn completed on the new image: $o3")
-            check(mut failures, wait_said(rig_path(r, "node2.log"), "waits for the workspace image", 1, 5_000), "the new session waited for the new image")
+            check(mut failures, seen3.any({ e => e.kind == "session.waiting" && e.data.contains("gets the workspace image ready; it goes on by itself") }), "the new session waited for the new image, saying so (its machine is getting the workspace image ready)")
+            // A new workspace is the node's user's now.
+            let new_owner = in_workspace(r, fresh, "root", "stat -c %U /tmp/fake-codex.in")?.stdout.trim()
+            check(mut failures, new_owner == "root", "the new session's agent ran as the node's user now: $new_owner")
         }
         check(mut failures, ran.is_ok() && first.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         if second is .Some(n) { kill_bg(n) }
         kill_bg(srv)
         if !failures.is_empty() { std.sys.Stdio.eprintln("the node started again said:\n${std.sys.Fs.read_text(rig_path(r, "node2.log")) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@timeout(ms: 1_800_000)
+test "a machine whose image could not be prepared is passed over: a new session goes to the one whose image is ready, and the machines say which" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "a machine whose image could not be prepared is passed over: a new session goes to the one whose image is ready, and the machines say which"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        // Node A's image is nowhere: a registry on a port nothing listens on, so each try fails.
+        let k2 = r.kit.clone()
+        k2.image = "127.0.0.1:9/mend-base:nowhere"
+        let broken = Rig { kit: k2, db: r.db.clone(), db_url: r.db_url.clone(), key: r.key.clone(), dir: r.dir.clone() }
+        let a = try bg_node_with(broken, port, rig_path(r, "node-a.log"), [], [])
+        let b = node_b(r)?
+        let nb = try bg_node_b(r, b, port)
+        let ran = try {
+            // Both said how their image stands: A failed, B ready.
+            let deadline = now_ns() + 300_000_000_000
+            let said = loop {
+                let listed = call(port, "GET", "/machines", r.key, "")?.body
+                if listed.contains("\"image_state\":\"failed\"") && listed.contains("\"image_state\":\"ready\"") { break listed }
+                if now_ns() > deadline { break listed }
+                sleep_ms(500)
+            }
+            check(mut failures, said.contains("\"image_state\":\"failed\"") && said.contains("\"image_state\":\"ready\""), "the machines say one image failed and one is ready: $said")
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let t = prompt(port, r.key, sid, "start", mut failures)?
+            let (_, o) = turn_text(read_until_settled(port, r.key, sid, t, 600_000)?.view_of(), t)
+            check(mut failures, o == "completed", "the turn completed on the machine whose image is ready: $o")
+            let node_b_id = db_text(r, "SELECT id::text FROM nodes WHERE name = 'second'")
+            let placed = placements(port, r.key, sid)
+            check(mut failures, !placed.is_empty() && placed[placed.len() - 1].starts_with("$node_b_id#"), "the session went to node B, never to the one whose image failed: ${std.text.show(placed)}")
+        }
+        check(mut failures, ran.is_ok() && a.is_ok() && nb.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if a is .Ok(n) { kill_bg(n) }
+        if nb is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node A said:\n${std.sys.Fs.read_text(rig_path(r, "node-a.log")) ?? ""}") }
         end_rig(r)
         assert report(failures)
     }

@@ -4,6 +4,7 @@ mend.server.a Git login lent to the workspace's proxy: a private clone holds no 
 mend.server.a Restricted project keeps its own repositories, fetched with no login and nothing more, while Standard and a listed host go as before
 mend.server.a collector that is slow, refuses, hangs, is frozen or is dead changes no turn of the real server and node, holds their memory to the queue's bound, and what is lost is counted and said
 mend.server.a landing pushes with the person's Git login: pinned, never forced, once when cut off, asked first in another's project, refused in the forge's words, and no part of the login in any word
+mend.server.a machine whose image could not be prepared is passed over: a new session goes to the one whose image is ready, and the machines say which
 mend.server.a member's feed carries no byte of another's private session running a whole turn, and ends when they are removed
 mend.server.a merge GitHub cannot be reached for ends after ten minutes, back to open in words, and is read again at once
 mend.server.a merge another pull request's limit holds past its ten minutes ends open without GitHub, and keeps the limit's wait

@@ -117,6 +117,11 @@ pub struct MachineRow {
     pub slots: i64
     pub free_memory_mib: Option<i64>
     pub free_disk_mib: Option<i64>
+    /// Its workspace image, as its node said (migration 22): which, `ready`, `preparing` or
+    /// `failed` ("" before it said), and why.
+    pub image: str = ""
+    pub image_state: str = ""
+    pub image_why: str = ""
     /// Seconds since the machine said what it has free, -1 for never.
     pub reported_secs: i64
     /// Seconds since this server last heard it, -1 for never.
@@ -131,7 +136,7 @@ pub struct MachineRow {
 }
 
 priv fn machine_select() -> str {
-    "SELECT n.id::text AS id, n.name, coalesce(n.organization_id::text, '') AS organization_id, coalesce(n.owner_id::text, '') AS owner_id, coalesce(p.name, '') AS owner_name, n.drained_at IS NOT NULL AS drained, n.removing_at IS NOT NULL AS removing, n.max_sessions::bigint AS max_sessions, n.min_memory_mib, n.min_disk_mib, n.platform, n.version, n.slots::bigint AS slots, n.free_memory_mib, n.free_disk_mib, coalesce(extract(epoch FROM now() - n.reported_at)::bigint, -1) AS reported_secs, coalesce(extract(epoch FROM now() - n.last_seen_at)::bigint, -1) AS seen_secs, n.last_addr, (SELECT count(*) FROM sessions s WHERE s.node_id = n.id::text)::bigint AS sessions, (SELECT count(DISTINCT s.id) FROM sessions s JOIN turns t ON t.session_id = s.id WHERE s.node_id = n.id::text AND t.phase <> 'settled')::bigint AS running, extract(epoch FROM now() - n.created_at)::bigint AS created_secs, false AS limited FROM nodes n LEFT JOIN people p ON p.id = n.owner_id"
+    "SELECT n.id::text AS id, n.name, coalesce(n.organization_id::text, '') AS organization_id, coalesce(n.owner_id::text, '') AS owner_id, coalesce(p.name, '') AS owner_name, n.drained_at IS NOT NULL AS drained, n.removing_at IS NOT NULL AS removing, n.max_sessions::bigint AS max_sessions, n.min_memory_mib, n.min_disk_mib, n.platform, n.version, n.slots::bigint AS slots, n.free_memory_mib, n.free_disk_mib, n.image, n.image_state, n.image_why, coalesce(extract(epoch FROM now() - n.reported_at)::bigint, -1) AS reported_secs, coalesce(extract(epoch FROM now() - n.last_seen_at)::bigint, -1) AS seen_secs, n.last_addr, (SELECT count(*) FROM sessions s WHERE s.node_id = n.id::text)::bigint AS sessions, (SELECT count(DISTINCT s.id) FROM sessions s JOIN turns t ON t.session_id = s.id WHERE s.node_id = n.id::text AND t.phase <> 'settled')::bigint AS running, extract(epoch FROM now() - n.created_at)::bigint AS created_secs, false AS limited FROM nodes n LEFT JOIN people p ON p.id = n.owner_id"
 }
 
 /// The machines `g` (`ListMachines`) shows: the organization's and the person's own, and, to an
@@ -317,11 +322,13 @@ pub struct EngineMachine {
     pub slots: i64
     pub free_memory_mib: Option<i64>
     pub free_disk_mib: Option<i64>
+    pub image_state: str = ""
+    pub image_why: str = ""
 }
 
 /// Every machine whose token is live.
 pub fn engine_machines() -> Vec<EngineMachine> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id::text AS id, name, coalesce(organization_id::text, '') AS organization_id, coalesce(owner_id::text, '') AS owner_id, (drained_at IS NOT NULL OR owner_left_at IS NOT NULL) AS drained, max_sessions::bigint AS max_sessions, min_memory_mib, min_disk_mib, platform, slots::bigint AS slots, free_memory_mib, free_disk_mib FROM nodes WHERE revoked_at IS NULL".query_as<EngineMachine>()?
+    sql"SELECT id::text AS id, name, coalesce(organization_id::text, '') AS organization_id, coalesce(owner_id::text, '') AS owner_id, (drained_at IS NOT NULL OR owner_left_at IS NOT NULL) AS drained, max_sessions::bigint AS max_sessions, min_memory_mib, min_disk_mib, platform, slots::bigint AS slots, free_memory_mib, free_disk_mib, image_state, image_why FROM nodes WHERE revoked_at IS NULL".query_as<EngineMachine>()?
 }
 
 /// The machine as `session.fit` weighs it, running `load` sessions.
@@ -334,6 +341,7 @@ pub fn EngineMachine.machine(m: EngineMachine, load: u64) -> session.Machine {
         organization: m.organization_id.clone(), owner: m.owner_id.clone(), drained: m.drained, platform: m.platform.clone(),
         max_sessions: max, load, min_memory_mib: std.num.max(m.min_memory_mib, 0).to_u64(), min_disk_mib: std.num.max(m.min_disk_mib, 0).to_u64(),
         reported, free_memory_mib: std.num.max(m.free_memory_mib ?? 0, 0).to_u64(), free_disk_mib: std.num.max(m.free_disk_mib ?? 0, 0).to_u64(),
+        image_state: m.image_state.clone(), image_why: m.image_why.clone(),
     }
 }
 
@@ -362,6 +370,18 @@ pub fn note_room(node: str, memory_mib: u64, disk_mib: u64) needs { sql.Db } fai
     let m = std.num.min(memory_mib, 1 << 40).to_i64()
     let d = std.num.min(disk_mib, 1 << 40).to_i64()
     let _ = sql"UPDATE nodes SET free_memory_mib = $m, free_disk_mib = $d, reported_at = now(), last_seen_at = now() WHERE id::text = $node".exec()?
+}
+
+/// At most 400 bytes of `why`, cut at a character's start: a node's words may be any language.
+pub fn clip_why(why: str) -> str { if why.len() > 400 { why[0..why.floor_char_boundary(400)].clone() } else { why.clone() } }
+
+/// What `node` said of its workspace image: `image`, `state` (`ready`, `preparing`, `failed`, or ""
+/// for nothing said), and why, at most 400 bytes of it. Whether it changed the row.
+pub fn note_image(node: str, image: str, state: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let s = if state == "ready" || state == "preparing" || state == "failed" { state.clone() } else { "" }
+    let w = clip_why(why)
+    let n = sql"UPDATE nodes SET image = $image, image_state = $s, image_why = $w, image_at = now(), last_seen_at = now() WHERE id::text = $node AND (image, image_state, image_why) IS DISTINCT FROM ($image, $s, $w)".exec()?
+    n > 0
 }
 
 /// This server heard `nodes` just now.

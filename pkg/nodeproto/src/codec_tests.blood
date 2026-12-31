@@ -7,6 +7,7 @@ priv fn every_to_server() -> Vec<ToServer> {
     [
         .Hello { version: VERSION, node: "n0a1b2c3d4e", sessions: [Mark { session: S, last: 9, login: 4 }], program: "0.1.0-blood", platform: "linux/x86_64", slots: 32 },
         .Room { memory_mib: 4_096, disk_mib: 100_000 },
+        .Image { image: "mend-base:ctx-0123456789abcdef", state: "preparing", why: "building the workspace image" },
         .Entries { session: S, entries: [
             Entry { pos: 3, turn: T, body: .Taken },
             Entry { pos: 4, turn: T, body: .Text { text: "λ 👋" } },

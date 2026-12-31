@@ -27,6 +27,7 @@ mend.server.a route's code is its name in lower case, and every one is a word
 mend.server.a sequence or turn number past i64's maximum is refused, never wrapped
 mend.server.a server that says it cannot listen stops the rig's wait at once, and one that listens is seen
 mend.server.a server with no console says how to give it one, at 404
+mend.server.a session waiting on its machines' workspace image reads what is happening, by name, and that it goes on by itself
 mend.server.a session whose work is the commit it started from has nothing to land
 mend.server.a session's own machines are named to its owner alone; a colleague and the record get no name and no numbers
 mend.server.a stream is fed from its cursor, once, and a fill that read before a change keeps it behind

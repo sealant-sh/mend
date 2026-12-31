@@ -34,6 +34,10 @@ pub struct Machine {
     pub reported: bool = false
     pub free_memory_mib: u64 = 0
     pub free_disk_mib: u64 = 0
+    /// How its workspace image stands, as it said: `ready`, `preparing` or `failed` (with `image_why`),
+    /// or "" before it said, which holds nothing up: its node waits for the image itself.
+    pub image_state: str = ""
+    pub image_why: str = ""
 }
 
 /// What a session needs of a machine.
@@ -56,6 +60,10 @@ pub enum Fit {
     NotYours
     Platform
     Drained
+    /// Its workspace image is being prepared: a new workspace there waits for it.
+    ImagePreparing
+    /// Its workspace image could not be prepared; it tries again by itself.
+    ImageFailed
     Full
     LowMemory
     LowDisk
@@ -64,7 +72,9 @@ pub enum Fit {
 }
 
 /// Whether the refusal is about room: a session already there stays despite it.
-pub fn Fit.is_room(f: Fit) -> bool { f == Fit.Fits || f == Fit.Full || f == Fit.LowMemory || f == Fit.LowDisk || f == Fit.Unreported }
+/// A session whose workspace is there stays despite its image's preparation, which only a new
+/// workspace waits for.
+pub fn Fit.is_room(f: Fit) -> bool { f == Fit.Fits || f == Fit.Full || f == Fit.LowMemory || f == Fit.LowDisk || f == Fit.Unreported || f == Fit.ImagePreparing || f == Fit.ImageFailed }
 
 /// Whether machine `m` may run a session that needs `n`.
 pub fn fit(m: Machine, n: Need) -> Fit {
@@ -72,6 +82,8 @@ pub fn fit(m: Machine, n: Need) -> Fit {
     if !m.owner.is_empty() && m.owner != n.owner { return .NotYours }
     if !m.platform.starts_with(n.platform) { return .Platform }
     if m.drained { return .Drained }
+    if m.image_state == "preparing" { return .ImagePreparing }
+    if m.image_state == "failed" { return .ImageFailed }
     if m.max_sessions > 0 && m.load >= m.max_sessions { return .Full }
     if (m.min_memory_mib > 0 || m.min_disk_mib > 0) && !m.reported { return .Unreported }
     if m.min_memory_mib > 0 && m.free_memory_mib < m.min_memory_mib { return .LowMemory }
@@ -87,6 +99,8 @@ pub fn Fit.words(f: Fit, m: Machine) -> str {
         .NotYours => "it is another person's machine",
         .Platform => "it is ${if m.platform.is_empty() { "of a platform it has not said" } else { m.platform }}, and sessions run on Linux",
         .Drained => "it is drained",
+        .ImagePreparing => "it is getting the workspace image ready",
+        .ImageFailed => "its workspace image could not be prepared${if m.image_why.is_empty() { "" } else { ": ${m.image_why}" }}; it tries again by itself",
         .Full => "it runs ${m.load} sessions, its limit",
         .LowMemory => "it said it has ${m.free_memory_mib} MiB of memory free, under its limit of ${m.min_memory_mib} MiB",
         .LowDisk => "it said it has ${m.free_disk_mib} MiB of disk free, under its limit of ${m.min_disk_mib} MiB",

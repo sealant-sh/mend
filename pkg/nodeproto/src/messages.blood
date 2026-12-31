@@ -1,7 +1,7 @@
 namespace nodeproto
 
 /// The message version. Server and node refuse each other's messages when it differs.
-pub const VERSION: u8 = 12
+pub const VERSION: u8 = 13
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
 pub const PATH: str = "/node/channel"
@@ -141,6 +141,9 @@ pub enum ToServer {
     /// What the machine has free for new sessions, in MiB: its memory available, and its disk
     /// where workspaces are kept. Its own word, sent every `ROOM_MS`.
     Room { memory_mib: u64, disk_mib: u64 }
+    /// How the machine's workspace image stands (`node.image`): `image`, and `state` `ready`,
+    /// `preparing` or `failed`, with `why` in a person's words. Sent on each change, and with `Room`.
+    Image { image: str, state: str, why: str }
     /// Entries of a session's log, in order, from just after what the server acknowledged.
     Entries { session: str, entries: Vec<Entry> }
     /// The answer to `Ask`.
