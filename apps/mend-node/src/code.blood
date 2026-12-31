@@ -36,9 +36,9 @@ priv enum Poured {
 /// git's bundle of `path`, written into process `name`'s input as git makes it, a piece at a
 /// time. The guest refuses more while it has `MAX_INPUT` unwritten, and `write_input` waits for
 /// room, so however slow the guest is the node holds one piece and git waits on its pipe.
-priv fn pour(mut c: guesthost.Conn<runtime.Channel>, name: str, path: str) -> Poured needs { std.sys.Process, std.sys.Clock } {
+priv fn pour(mut c: guesthost.Conn<runtime.Channel>, name: str, args: Vec<str>) -> Poured needs { std.sys.Process, std.sys.Clock } {
     let cmd = std.sys.command("git")
-    cmd.args = bundle_args(path)
+    cmd.args = args.clone()
     let started = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
     let child = match move started {
         .Ok(ch) => ch,
@@ -91,7 +91,7 @@ priv fn mib(bytes: u64) -> str { "${bytes / 1_048_576} MiB" }
 /// stopped, what it wrote removed, and git's own words said. Returns the bundle's size.
 priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str) -> u64 needs { std.sys.Process, std.sys.Clock, std.sys.Random } fails { Broke } {
     let name = exec_start(mut c, user, ["sh", "-c", "umask 077 && exec cat > \"$1\"", "mend-bundle", to.clone()], "/", [])?
-    match pour(mut c, name, path) {
+    match pour(mut c, name, bundle_args(path)) {
         .Whole { bytes } => {
             c.done(.CloseInput { name: name.clone() }) catch { e => fail guest_failed("the end of the bundle", e) }
             let wrote = exec_wait(mut c, name, "cat")?
@@ -127,6 +127,88 @@ priv fn is_shallow(path: str) -> bool needs { std.sys.Process } {
     }
 }
 
+// MEASURE (never merged): the old way and `pack-objects | index-pack`, chosen by the file
+// /tmp/mend-measure-clone-way ("old", "pack", or anything else for the new way).
+
+priv fn measure_way() -> str needs { std.sys.Fs } { (std.sys.Fs.read_text("/tmp/mend-measure-clone-way") ?? "").trim() }
+
+/// The old way: today's arguments, each piece of 512 KiB through a `WriteFile` of its own.
+priv fn send_bundle_old(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str) -> u64 needs { std.sys.Process, std.sys.Clock } fails { Broke } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["-C", path.clone(), "bundle", "create", "--quiet", "-", "--all"]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => fail broke("cannot run git: ${std.text.show(e.kind)}") }
+    child.close_stdin()
+    let piece = std.bytes.Bytes.new()
+    let first = true
+    let bytes: u64 = 0
+    let failure: Option<str> = .None
+    let eof = false
+    while !eof && failure.is_none() {
+        let n = try child.read_stdout_some(mut piece)
+        match n {
+            .Ok(0) => eof = true,
+            .Ok(_) => {},
+            .Err(e) => failure = .Some("reading the bundle: ${std.text.show(e.kind)}"),
+        }
+        let max = guestproto.MAX_FILE
+        while failure.is_none() && (piece.len() >= max || (eof && (piece.len() > 0 || first))) {
+            let take = std.num.min(max, piece.len())
+            let data = std.bytes.Bytes.with_capacity(take)
+            data.push_bytes(piece.view_range(0, take))
+            let wrote = try c.done(.WriteFile { path: to.clone(), data: data.into_vec(), mode: 384, user: .Name { name: user.clone() }, append: !first })
+            if wrote is .Err(e) { failure = .Some("writing the bundle: ${show_error(e)}") }
+            first = false
+            bytes += take
+            let rest = piece.len() - take
+            piece.copy_within(0, take, rest)
+            piece.truncate(rest)
+        }
+    }
+    let out = child.close() catch { e => fail broke("git bundle: ${std.text.show(e.kind)}") }
+    if failure is .Some(why) { fail broke(why) }
+    if out.status != (std.sys.Exit.Code { code: 0 }) { fail broke("git bundle create in $path: ${out.stderr.trim()}") }
+    bytes
+}
+
+/// `pack-objects --all --stdout` on the host straight into `index-pack --stdin` in a new
+/// repository at `REPO`, then its refs set and its files checked out. Returns the pack's size and
+/// the milliseconds the refs and the checkout took.
+priv fn pack_in(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str) -> (u64, u64) needs { std.sys.Process, std.sys.Clock, std.sys.Random } fails { Broke } {
+    let hc = std.sys.command("git")
+    hc.args = ["-C", path.clone(), "symbolic-ref", "--short", "HEAD"]
+    let head = std.sys.Process.run(hc) catch { _ => fail broke("git symbolic-ref") }
+    let branch = head.stdout.trim()
+    let rc = std.sys.command("git")
+    rc.args = ["-C", path.clone(), "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"]
+    let refs = std.sys.Process.run(rc) catch { _ => fail broke("git for-each-ref") }
+    need(exec(mut c, user, ["git", "init", "-q", "-b", branch.clone(), REPO], "/", [])?, "git init")?
+    let name = exec_start(mut c, user, ["git", "-C", REPO, "index-pack", "--stdin"], "/", [])?
+    let bytes = match pour(mut c, name, ["-c", "core.bigFileThreshold=8m", "-C", path.clone(), "pack-objects", "--all", "--revs", "--stdout", "--delta-base-offset", "-q"]) {
+        .Whole { bytes } => bytes,
+        .Cut { why, .. } => fail broke("pack-objects: $why"),
+    }
+    c.done(.CloseInput { name: name.clone() }) catch { e => fail guest_failed("the end of the pack", e) }
+    need(exec_wait(mut c, name, "index-pack")?, "git index-pack")?
+    let t = std.sys.Clock.now()
+    let script = "set -e; cd $REPO"
+    for l in refs.stdout.lines() {
+        let parts = l.trim().split(" ")
+        if parts.len() != 2 { continue }
+        let sha = parts[0].clone()
+        let r = parts[1].clone()
+        if r.starts_with("refs/heads/") {
+            let b = r["refs/heads/".len()..].clone()
+            script.push("; git update-ref 'refs/remotes/origin/$b' $sha")
+            if b == branch { script.push("; git update-ref 'refs/heads/$b' $sha") }
+        } else {
+            script.push("; git update-ref '$r' $sha")
+        }
+    }
+    script.push("; git reset -q --hard")
+    need(exec(mut c, user, ["sh", "-c", script], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?, "the refs and the checkout")?
+    (bytes, (std.sys.Clock.now() - t) / 1_000_000)
+}
+
 /// Puts the code from `repo` at `REPO` in the workspace, cloned there by `git` as `user`, and
 /// returns the commit it starts from. A path on this machine goes in as a bundle of its branches.
 /// Run again after a crash, it starts over.
@@ -146,9 +228,18 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) 
         // A shallow clone's bundle names commits it does not hold, and git's clone of it says
         // only "remote did not send all necessary objects": say what to do instead.
         if is_shallow(path) { fail broke(SHALLOW_WORDS) }
+        let way = measure_way()
+        if way == "pack" {
+            let p0 = std.sys.Clock.now()
+            let (pbytes, refs_ms) = pack_in(mut c, user, path)?
+            let all_ms = (std.sys.Clock.now() - p0) / 1_000_000
+            std.Log.log(.Info, "node.start", "the bundle, ${mib(pbytes)}, came in in ${all_ms - refs_ms} ms", [.Str(telemetry.STATE, "start.clone.bundle")])
+            std.Log.log(.Info, "node.start", "git cloned the bundle in $refs_ms ms", [.Str(telemetry.STATE, "start.clone.git")])
+        }
         let bundle = "/tmp/mend-code-${random_hex(6)?}.bundle"
         let t0 = std.sys.Clock.now()
-        let bytes = send_bundle(mut c, user, path, bundle)?
+        let bytes = if way == "pack" { 0 } else if way == "old" { send_bundle_old(mut c, user, path, bundle)? } else { send_bundle(mut c, user, path, bundle)? }
+        if way != "pack" {
         let t1 = std.sys.Clock.now()
         let cloned = exec(mut c, user, ["git", "clone", "--quiet", bundle.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?
         let _ = exec(mut c, user, ["rm", "-f", bundle], "/", [])?
@@ -158,6 +249,7 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) 
         let clone_ms = (std.sys.Clock.now() - t1) / 1_000_000
         std.Log.log(.Info, "node.start", "the bundle, ${mib(bytes)}, came in in $in_ms ms", [.Str(telemetry.STATE, "start.clone.bundle"), .Uint(telemetry.BYTES, bytes), .Uint(telemetry.DURATION_MS, in_ms)])
         std.Log.log(.Info, "node.start", "git cloned the bundle in $clone_ms ms", [.Str(telemetry.STATE, "start.clone.git"), .Uint(telemetry.DURATION_MS, clone_ms)])
+        }
     }
     // The workspace's git never repacks on its own: a repack writes every object again in new
     // packs, and the next save would upload the whole repository again (docs/blood-capture.md).
