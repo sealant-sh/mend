@@ -243,11 +243,10 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
         }
         let s = new_site(kit, [])?
         let failures: Vec<str> = []
-        // A port of its own, far from where the other tests' installs look: while this one is
-        // stopped, one of them could take a port that was free, and the reply followed across
-        // the stop would then go to the wrong server.
-        let rng = seed_of_now()
-        let own_port = 20_000 + next_random(mut rng) % 20_000
+        // The site's own port, free when it was picked and below the kernel's own range: while this
+        // install is stopped, no other test's install looks there, so the reply followed across
+        // the stop never goes to the wrong server.
+        let own_port = s.port
         let ran = try {
             let first = mend_run(s, ["server", "start", "--port", "$own_port", "--image", kit.image.clone()], 400_000)?
             check(mut failures, first.code == 0 && first.err.contains("Mend is running at http://127.0.0.1:$own_port") && first.err.contains("mend project add"), "start from nothing: $first")
@@ -544,8 +543,8 @@ test "a taken port is refused when asked for, and otherwise another is chosen an
         let ran = try {
             // Ports no parallel test looks at: one of those could hold a port here and let go of it
             // between the two starts below.
-            let server_port = pick_port(30_000 + (random_below(10_000) ?? 0), 0) ?? 0
-            let postgres_port = pick_port(20_000 + (random_below(10_000) ?? 0), 0) ?? 0
+            let server_port = pick_port(26_000 + (random_below(6_000) ?? 0), 0) ?? 0
+            let postgres_port = pick_port(20_000 + (random_below(5_000) ?? 0), 0) ?? 0
             let ready = try {
                 private_dirs(s.state)?
                 save_install(s.state, Install { id: random_hex(6)?, made_by: VERSION, server_port, postgres_port })?
