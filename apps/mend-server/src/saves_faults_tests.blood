@@ -53,23 +53,41 @@ priv fn count_of(text: str, marker: str) -> u64 {
     n
 }
 
+/// The rig, its server with a store and its node running, and a session on them. A step that fails
+/// says which it was and why, with what the server and the node said, and what it had started ends.
 priv fn saving(name: str, server_env: Vec<str>, node_env: Vec<str>, mut failures: Vec<str>) -> Option<(Saving, Bg, Bg)> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let .Some(kit) = needs_node(name) else { return .None }
-    let made: Option<(Saving, Bg, Bg)> = try {
-        let r = new_rig(kit)?
-        let repo = rig_path(r, "repo")
+    let .Some(r) = rig_said(kit, mut failures) else { return .None }
+    let repo = rig_path(r, "repo")
+    let made: Result<(), std.sys.IoError> = try {
         std.sys.Fs.make_dir_all(repo)?
         make_repo(repo, "normal", 10)?
         let _ = sh_run("set -e; cd '$repo'; printf '$PLAIN_MARKER\\n' > secret.txt; git add secret.txt; git commit -qm marker")?
-        let port = free_port(r)?
-        let s = Saving { r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: server_env.clone(), node_env: node_env.clone(), sid: "", starts: 0 }
-        let srv = bg_server_env(s)?
-        let node = bg_node_with(r, port, s.node_log, [], s.node_env.clone())?
-        let sid = session_on(port, r.key, repo, mut failures)?
-        s.sid = sid
-        (s, srv, node)
     }
-    made
+    if made is .Err(e) { return saving_failed(r, .None, .None, "the repository", e, mut failures) }
+    let port = match try free_port(r) { .Ok(p) => p, .Err(e) => return saving_failed(r, .None, .None, "a free port", e, mut failures) }
+    let s = Saving { r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: server_env.clone(), node_env: node_env.clone(), sid: "", starts: 0 }
+    let srv = match try bg_server_env(s) { .Ok(b) => b, .Err(e) => return saving_failed(r, .None, .None, "the server", e, mut failures) }
+    let node = match try bg_node_with(r, port, s.node_log, [], s.node_env.clone()) { .Ok(b) => b, .Err(e) => return saving_failed(r, .Some(srv), .None, "the node", e, mut failures) }
+    let sid = match try session_on(port, r.key, repo, mut failures) { .Ok(x) => x, .Err(e) => return saving_failed(r, .Some(srv), .Some(node), "the first session", e, mut failures) }
+    s.sid = sid
+    .Some((s, srv, node))
+}
+
+/// `saving` stopped at `step`: says so, with the server's and the node's logs when they are there,
+/// and ends what it had started, the rig last.
+priv fn saving_failed(r: Rig, srv: Option<Bg>, node: Option<Bg>, step: str, e: std.sys.IoError, mut failures: Vec<str>) -> Option<(Saving, Bg, Bg)> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    if node is .Some(b) { kill_bg(b) }
+    if srv is .Some(b) { kill_bg(b) }
+    let why = "the rig did not start: $step: ${std.text.show(e.kind)} ${e.path}"
+    std.sys.Stdio.eprintln(why)
+    for (part, file) in [("server", "server.log"), ("node", "node.log")] {
+        let said = std.sys.Fs.read_text(rig_path(r, file)) ?? ""
+        if !said.is_empty() { std.sys.Stdio.eprintln("the $part said:\n$said") }
+    }
+    failures.push(why)
+    end_rig(r)
+    .None
 }
 
 /// Ends it all: the processes, then the rig.

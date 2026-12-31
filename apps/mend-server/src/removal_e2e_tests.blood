@@ -372,15 +372,22 @@ test "a saved workspace whose guest does not answer is kept until it does" {
 priv fn no_saves(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let .Some(kit) = needs_node(name) else { return node_unset() }
     let failures: Vec<str> = []
-    let made: Option<(Rig, str, u16)> = try {
-        let r = new_rig(kit)?
+    let .Some(r) = rig_said(kit, mut failures) else { return report(failures) }
+    let made: Result<(str, u16), std.sys.IoError> = try {
         let repo = rig_path(r, "repo")
         std.sys.Fs.make_dir_all(repo)?
         make_repo(repo, "normal", 10)?
         let port = free_port(r)?
-        (r, repo, port)
+        (repo, port)
     }
-    let .Some((r, repo, port)) = made else { return false }
+    let (repo, port) = match made {
+        .Ok(x) => x,
+        .Err(e) => {
+            failures.push("the rig did not start: its repository or a port: ${std.text.show(e.kind)} ${e.path}")
+            end_rig(r)
+            return report(failures)
+        },
+    }
     let log = rig_path(r, "server.log")
     let node_log = rig_path(r, "node.log")
     let srv: Option<Bg> = .None

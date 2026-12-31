@@ -138,6 +138,26 @@ priv fn new_rig(kit: Kit) -> Rig needs { std.sys.Net, std.sys.Dns, std.sys.Poll,
     Rig { kit: kit.clone(), db, db_url, key, dir }
 }
 
+/// A new rig, or `None` once it has said why there is none: a failure here is never silent.
+priv fn rig_said(kit: Kit, mut failures: Vec<str>) -> Option<Rig> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let why = match try rig_or_why(kit) { .Ok(r) => return .Some(r), .Err(w) => w.why }
+    std.sys.Stdio.eprintln("the rig did not start: $why")
+    failures.push("the rig did not start: $why")
+    .None
+}
+
+priv struct RigWhy { why: str }
+
+priv fn rig_or_why(kit: Kit) -> Rig needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs } fails { RigWhy } {
+    new_rig(kit) catch {
+        std.sys.IoError { kind, path } => fail RigWhy { why: "${std.text.show(kind)} $path" },
+        std.sys.Nonzero { output } => fail RigWhy { why: "a command it ran failed: ${output.stderr.trim()}" },
+        store.ControlError.Db { why } => fail RigWhy { why: "its database: $why" },
+        store.ControlError.Held => fail RigWhy { why: "its database is held by another server" },
+        store.ControlError.NeedsTls => fail RigWhy { why: "its database URL asks for TLS" },
+    }
+}
+
 /// The node's id, once it has made one.
 priv fn node_owner(r: Rig) -> str needs { std.sys.Fs } {
     (std.sys.Fs.read_text(std.path.join(rig_path(r, "state"), "node-id")) ?? "").trim()
