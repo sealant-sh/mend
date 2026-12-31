@@ -73,8 +73,13 @@ test "following a turn shows each event once, and only that turn's" {
     assert f.take(ev(4, "turn.running", r#"{"turn_id":"t1"}"#)) == Seen.Old
     assert f.take(ev(6, "turn.text", r#"{"turn_id":"t1","text":"You said:"}"#)) == Seen.Old
     assert f.take(SseEvent { id: .None, kind: "turn.text", data: r#"{"turn_id":"t1","text":"no id"}"# }) == Seen.Other
-    // An event that cannot be read is said as such, never taken for nothing.
-    assert f.take(ev(7, "turn.text", "not json")) == Seen.Unknown { kind: "turn.text" }
+    // A known kind that cannot be read is broken, never taken for nothing, and the cursor stays
+    // before it: nothing after it is taken past it.
+    assert f.take(ev(7, "turn.text", "not json")) is .Broken { kind: "turn.text", seq: 7, .. }
+    assert f.last_seq == 6
+    assert f.take(ev(7, "turn.text", r#"{"turn_id":"t1"}"#)) is .Broken { seq: 7, .. }
+    assert f.last_seq == 6
+    f.last_seq = 7
     assert f.take(ev(8, "turn.stopping", r#"{"turn_id":"t1"}"#)) == Seen.Stopping
     assert f.take(ev(9, "turn.settled", r#"{"turn_id":"t1","outcome":"interrupted","reason":"the agent no longer has it"}"#))
         == Seen.Settled { outcome: "interrupted", reason: "the agent no longer has it" }
@@ -135,8 +140,14 @@ test "items, usage, requests and answers of the followed turn are seen, and a ki
     assert req is .Request { request: api.EventRequest { id: "s:r1", ask: "question", .. } }
     assert f.take(ev(5, "turn.answer", r#"{"turn_id":"t1","request_id":"s:r1","decision":"","answers":[{"question":"Which?","answer":"b"}],"by":"owner"}"#)) == Seen.Answer { by: "owner", decision: "", reason: "" }
     assert f.take(ev(6, "turn.answered", r#"{"turn_id":"t1","request_id":"s:r1","delivered":false,"reason":"gone"}"#)) == Seen.Answered { delivered: false, reason: "gone" }
-    assert f.take(ev(7, "turn.hologram", r#"{"turn_id":"t1"}"#)) == Seen.Unknown { kind: "turn.hologram" }
+    assert f.take(ev(7, "turn.hologram", r#"{"turn_id":"t1"}"#)) == Seen.Unknown { kind: "turn.hologram", first: true }
     assert f.take(ev(8, "login.refused", r#"{"turn_id":"t1","agent":"claude","reason":"401"}"#)) == Seen.LoginRefused { reason: "401" }
+    // Another unknown kind, and the same again: skipped, the cursor past them, said only once.
+    assert f.take(ev(9, "checkpoint.made", r#"{"n":1}"#)) == Seen.Unknown { kind: "checkpoint.made", first: false }
+    assert f.take(ev(10, "turn.hologram", "not even json")) == Seen.Unknown { kind: "turn.hologram", first: false }
+    assert f.last_seq == 10
+    // A known kind a newer server added to, with a word this mend does not know: read as it is.
+    assert f.take(ev(11, "turn.settled", r#"{"turn_id":"t1","outcome":"paused","reason":"r","cost":1}"#)) == Seen.Settled { outcome: "paused", reason: "r" }
 }
 
 test "a wait of the whole session, for a login, is the followed turn's wait" {

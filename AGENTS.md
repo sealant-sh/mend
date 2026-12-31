@@ -100,7 +100,7 @@ rules describe `main` and do not apply here.
   pure, with decoders that take hostile bytes, and the `Store` service. `pkg/capture/disk`: reading
   a directory into it and writing one back, with `openat`-style calls in its own C, a store on
   disk, and which names of a root are each chain's (`select.blood`). `pkg/czstd`: zstd 1.5.7, vendored C. `apps/mend-capture`: both by hand, to measure.
-- `pkg/api`, `pkg/nodeproto`, `pkg/guestproto`, `pkg/wire`: what is said between them; what a client may count on, such as operation ids, is `docs/blood-api.md`.
+- `pkg/api`, `pkg/nodeproto`, `pkg/guestproto`, `pkg/wire`: what is said between them; what a client may count on, such as operation ids and each event's shape, is `docs/blood-api.md`.
 - `pkg/runtime`, `pkg/runtime/docker` and `pkg/runtime/vm`: starting workspaces. `pkg/guesthost`:
   talking to a guest.
 - `apps/mend-runner`: one for each microVM. It gives the monitor a network namespace whose only

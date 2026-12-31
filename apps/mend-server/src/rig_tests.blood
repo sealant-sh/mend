@@ -191,7 +191,7 @@ pub fn end_proxies(state: str) -> str {
 }
 
 /// Removes the node's containers, the scratch database and the rig's directory.
-priv fn end_rig(r: Rig) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+priv fn end_rig(r: Rig) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.test.Asserts } {
     let owner = node_owner(r)
     if r.kit.runtime == "vm" {
         // Each microVM, through the node, which kills its monitor and removes its disks.
@@ -210,7 +210,15 @@ priv fn end_rig(r: Rig) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.
     // The node's state holds files the workspace's user made, so it goes with sh.
     let _ = try sh_run("rm -rf '${r.dir}'")
     let base = try store.pg_config(r.kit.url)
-    if base is .Ok(b) { let _ = try store.drop_scratch(b, r.db) }
+    // The database goes last, and its drop reads every event the real writers wrote: one a client
+    // cannot read fails the test that wrote it.
+    if base is .Ok(b) { dropped_or_said(try store.drop_scratch(b, r.db)) }
+}
+
+/// Fails the test when a rig's database was not dropped cleanly, after saying why.
+priv fn dropped_or_said(r: Result<(), store.ControlError>) needs { std.sys.Stdio, std.test.Asserts } {
+    if r is .Err(e) { std.sys.Stdio.eprintln("the rig's database: ${std.text.show(e)}") }
+    assert r.is_ok()
 }
 
 /// The environment the rig's node runs with: its state, guest, runtime and stand-in Codex.
@@ -300,12 +308,10 @@ priv fn turn_text(seen: [Seen], turn: str) -> (str, str) {
     let marker = "\"turn_id\": \"$turn\""
     for e in seen {
         if !e.data.contains(marker) { continue }
-        if e.kind == "turn.text" {
-            let .Ok(v) = try std.json.decode<api.EventData>(e.data) else { continue }
-            text.push(v.text ?? "")
-        } else if e.kind == "turn.settled" {
-            let .Ok(v) = try std.json.decode<api.EventData>(e.data) else { continue }
-            outcome = "${v.outcome ?? "?"}${if (v.reason ?? "").is_empty() { "" } else { ": ${v.reason ?? ""}" }}"
+        match api.read_event(e.kind, e.data) {
+            .Known(.Text(t)) => text.push(t.text),
+            .Known(.Settled(v)) => outcome = "${v.outcome}${if v.reason.is_empty() { "" } else { ": ${v.reason}" }}",
+            _ => (),
         }
     }
     (text, outcome)

@@ -55,7 +55,7 @@ priv fn count_of(text: str, marker: str) -> u64 {
 
 /// The rig, its server with a store and its node running, and a session on them. A step that fails
 /// says which it was and why, with what the server and the node said, and what it had started ends.
-priv fn saving(name: str, server_env: Vec<str>, node_env: Vec<str>, mut failures: Vec<str>) -> Option<(Saving, Bg, Bg)> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn saving(name: str, server_env: Vec<str>, node_env: Vec<str>, mut failures: Vec<str>) -> Option<(Saving, Bg, Bg)> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } {
     let .Some(kit) = needs_node(name) else { return .None }
     let .Some(r) = rig_said(kit, mut failures) else { return .None }
     let repo = rig_path(r, "repo")
@@ -76,7 +76,7 @@ priv fn saving(name: str, server_env: Vec<str>, node_env: Vec<str>, mut failures
 
 /// `saving` stopped at `step`: says so, with the server's and the node's logs when they are there,
 /// and ends what it had started, the rig last.
-priv fn saving_failed(r: Rig, srv: Option<Bg>, node: Option<Bg>, step: str, e: std.sys.IoError, mut failures: Vec<str>) -> Option<(Saving, Bg, Bg)> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+priv fn saving_failed(r: Rig, srv: Option<Bg>, node: Option<Bg>, step: str, e: std.sys.IoError, mut failures: Vec<str>) -> Option<(Saving, Bg, Bg)> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.test.Asserts } {
     if node is .Some(b) { kill_bg(b) }
     if srv is .Some(b) { kill_bg(b) }
     let why = "the rig did not start: $step: ${std.text.show(e.kind)} ${e.path}"
@@ -91,7 +91,7 @@ priv fn saving_failed(r: Rig, srv: Option<Bg>, node: Option<Bg>, step: str, e: s
 }
 
 /// Ends it all: the processes, then the rig.
-priv fn end_saving(s: Saving, srv: Bg, node: Bg, failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+priv fn end_saving(s: Saving, srv: Bg, node: Bg, failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.test.Asserts } {
     kill_bg(node)
     kill_bg(srv)
     if !failures.is_empty() {

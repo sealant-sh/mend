@@ -184,7 +184,7 @@ priv fn holder_of(r: Rig, sid: str) -> (str, i64) needs { std.sys.Net, std.sys.D
 
 /// The session on node A, its work made and shipped, then node A's machine dead, with or without
 /// a stop first, and the session on node B: what B restores is what A had.
-priv fn resume_after_death(name: str, stop_first: bool) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn resume_after_death(name: str, stop_first: bool) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     // The server's git for checkpoints, from PATH.
     let .Some((s, srv, node)) = saving(name, ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], [], mut failures) else { return node_unset() }
@@ -673,7 +673,7 @@ priv fn number_after(line: str, before: str) -> u64 {
 /// server for the disk store, or the one in front of the S3 stand-in that MEND_MEASURE_COUNT_FILE
 /// counts for S3. MEND_MEASURE_RESUME_NODE_MODULES (`DIR=NAME,...`) makes the session's
 /// repository hold each node_modules as apps/NAME/node_modules (Docker only).
-priv fn measure_resume(name: str, large: bool) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn measure_resume(name: str, large: bool) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, [], [], mut failures) else { return node_unset() }
     let made_b: Option<NodeB> = try node_b(s.r)

@@ -36,11 +36,43 @@ pub fn create_scratch(base: pg.Config, name: str) -> pg.Config needs { std.sys.N
     config
 }
 
-/// Drops database `name`, ending any connection still open to it.
+/// Drops database `name`, ending any connection still open to it. First every event the test
+/// wrote to it is read as a client reads it (`api.read_event`): one of a kind a client knows that
+/// it cannot read fails the test, whichever writer wrote it.
 pub fn drop_scratch(base: pg.Config, name: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { ControlError } {
+    let unread = unreadable_events(base, name)
     let ident = pg.quote_ident(name) catch { e => fail ControlError.Db { why: describe(e) } }
     let c = Control.open(base)?
     let dropped = try { let _ = control_first(mut c, "DROP DATABASE IF EXISTS $ident WITH (FORCE)")? }
     c.close()
     dropped?
+    let bad = unread?
+    if !bad.is_empty() {
+        let said: str = ""
+        for b in bad { said.push(if said.is_empty() { b.clone() } else { "; $b" }) }
+        fail ControlError.Db { why: "events a client cannot read: $said" }
+    }
+}
+
+/// The events of database `name` a client knows the kind of and cannot read, each said with its
+/// session, number, kind and why. None when it has no record.
+priv fn unreadable_events(base: pg.Config, name: str) -> Result<Vec<str>, ControlError> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let config = base.clone()
+    config.database = name.clone()
+    let c = try Control.open(config)
+    let .Ok(conn) = c else { return .Ok([]) }
+    let mine = conn
+    // A database with no record yet reads as one without events.
+    let read = try {
+        let has = control_first(mut mine, "SELECT (to_regclass('session_events') IS NOT NULL)::text")?
+        if has == "true" { control_rows(mut mine, "SELECT session_id::text, seq::text, kind, data::text FROM session_events ORDER BY session_id, seq")? } else { [] }
+    }
+    mine.close()
+    let rows = match read { .Ok(r) => r, .Err(e) => return .Err(e) }
+    let bad: Vec<str> = []
+    for r in rows {
+        if r.len() < 4 { continue }
+        if api.read_event(r[2], r[3]) is .Broken { why, .. } { bad.push("${r[0]} #${r[1]} ${r[2]}: $why") }
+    }
+    .Ok(bad)
 }

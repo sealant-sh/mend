@@ -1,0 +1,91 @@
+namespace store
+
+// A session's record on Postgres, read by bytes as well as rows. Tagged `db`: they need
+// MEND_TEST_DATABASE_URL.
+
+/// Adds `n` `turn.text` events of `bytes` bytes of text each to session `sid`.
+priv fn add_texts(sid: str, n: i64, bytes: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"WITH s AS (UPDATE sessions SET last_seq = last_seq + $n WHERE id = $sid::uuid RETURNING last_seq - $n AS from_seq) INSERT INTO session_events (session_id, seq, kind, data) SELECT $sid::uuid, s.from_seq + g, 'turn.text', jsonb_build_object('turn_id', '00000000-0000-4000-8000-000000000000', 'text', repeat('x', $bytes::int)) FROM s, generate_series(1, $n) g".exec()?
+}
+
+@tag("db")
+test "a session's events read in pages cut by bytes in the query: each once, in order, and one larger than a page alone" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("events by bytes") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (_, sid, _) = a_session()?
+                // 300 events of 10 KB: about a hundred to a page of 1 MiB.
+                add_texts(sid, 300, 10_000)?
+                // One of 2 MiB, then a few small ones.
+                add_texts(sid, 1, 2_097_152)?
+                add_texts(sid, 5, 10)?
+                let last = sql"SELECT last_seq FROM sessions WHERE id = $sid::uuid".scalar<i64>()?
+                let after: i64 = sql"SELECT min(seq) - 1 FROM session_events WHERE session_id = $sid::uuid".scalar<i64>()?
+                let seen: Vec<i64> = []
+                let pages: u64 = 0
+                let alone = false
+                loop {
+                    let page = events_page(sid, after, 256, 1_048_576)?
+                    pages += 1
+                    assert !page.rows.is_empty() || !page.more
+                    let bytes: u64 = 0
+                    for r in page.rows { bytes += r.data.len() }
+                    // A page holds no more than its bound, unless one event alone is larger.
+                    assert bytes <= 1_048_576 || page.rows.len() == 1
+                    if page.rows.len() == 1 && bytes > 2_000_000 { alone = true }
+                    for r in page.rows {
+                        seen.push(r.seq)
+                        after = r.seq
+                    }
+                    if !page.more { break }
+                    assert pages < 100
+                }
+                assert alone
+                assert pages >= 4
+                assert seen.len() == 306
+                for i in 1u64..seen.len() { assert seen[i] == seen[i - 1] + 1 }
+                assert seen[seen.len() - 1] == last
+                // Past the end: nothing, and nothing more.
+                assert events_page(sid, last, 256, 1_048_576)? == EventPage { rows: [], more: false }
+                // A page cut by rows says there is more.
+                let first = events_page(sid, 0, 3, 1_048_576)?
+                assert first.rows.len() == 3 && first.more
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a test database holding an event of a known kind no client can read fails as it is dropped" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("events unreadable") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 2)?
+        let made = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (_, sid, _) = a_session()?
+                // A newer kind is fine; a known one without what every server writes is not.
+                let _ = sql"INSERT INTO session_events (session_id, seq, kind, data) VALUES ($sid::uuid, 1000, 'checkpoint.made', '{\"n\": 1}'::jsonb), ($sid::uuid, 1001, 'turn.text', '{\"turn_id\": \"t\"}'::jsonb)".exec()?
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        let dropped = try drop_scratch(base, name)
+        made?
+        let .Err(ControlError.Db { why }) = dropped else { assert false; return }
+        assert why.contains("#1001 turn.text") && !why.contains("checkpoint.made")
+        // It was dropped all the same.
+        let again = try create_scratch(base, name)
+        assert again.is_ok()
+        drop_scratch(base, name)?
+    }
+}

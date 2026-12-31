@@ -30,14 +30,24 @@ priv fn restart_with(mut s: Saving, srv: Bg, env: Vec<str>, more: [str]) -> Bg n
 }
 
 /// Deletes session `sid` through the API: its preview, then its code. Returns the preview's words.
+/// A session that changed between the two (a save of its last turn registering) is told to look
+/// again with 409 `changed`, and is looked at again, as a person would, a few times at most.
 priv fn delete_by_api(s: Saving, sid: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
-    let shown = call(s.port, "POST", "/sessions/$sid/delete", s.r.key, "{\"confirm\":\"\"}")?
-    let code = json_field(shown.body, "code")
-    check(mut failures, shown.status == 200 && code.len() == 6, "the deletion's preview gives a code: ${shown.status} ${shown.body}")
-    let done = call(s.port, "POST", "/sessions/$sid/delete", s.r.key, "{\"confirm\":\"$code\"}")?
-    check(mut failures, done.status == 200 && done.body.contains("deleting"), "with its code the session is deleted: ${done.status} ${done.body}")
-    shown.body
+    let looks: u64 = 0
+    loop {
+        looks += 1
+        let shown = call(s.port, "POST", "/sessions/$sid/delete", s.r.key, "{\"confirm\":\"\"}")?
+        let code = json_field(shown.body, "code")
+        check(mut failures, shown.status == 200 && code.len() == 6, "the deletion's preview gives a code: ${shown.status} ${shown.body}")
+        let done = call(s.port, "POST", "/sessions/$sid/delete", s.r.key, "{\"confirm\":\"$code\"}")?
+        if done.status == 409 && done.body.contains("\"changed\"") && looks < DELETE_LOOKS { continue }
+        check(mut failures, done.status == 200 && done.body.contains("deleting"), "with its code the session is deleted (look $looks): ${done.status} ${done.body}")
+        return shown.body
+    }
 }
+
+/// How many times a deletion looks again at a session that changed under it.
+priv const DELETE_LOOKS: u64 = 5
 
 priv fn purged(s: Saving, sid: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let deadline = now_ns() + ms * 1_000_000
@@ -60,7 +70,7 @@ priv fn wait_refs(repo: str, owner: str, want: i64, ms: u64) -> bool needs { std
 /// Two sessions of one project, one of them a shallow clone, each checkpointed and landed; packs
 /// put again under a new generation; then each session deleted, its refs and rows gone whichever
 /// of the sweep and the purge comes first, with the server killed between them.
-priv fn landing_and_deleting(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn landing_and_deleting(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let env = landing_env(600)
     env.push("MEND_SERVER_TEST_MARK_WAIT_SECS=15")

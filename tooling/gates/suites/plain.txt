@@ -56,12 +56,16 @@ agent.codex.unknown notifications are counted and unknown requests get method no
 agent.codex.unrelated, duplicate and foreign-thread completions never end the active turn
 api.a Last-Event-ID is a plain decimal that fits in a bigint
 api.a bearer key is taken only in its exact shape
+api.a known kind with a field every server writes missing, or of the wrong type, is broken; an unknown kind is unknown
+api.a newer server's added field is ignored, and a word a field did not have is kept as it is
 api.a project draft reads from JSON with its repositories optional
 api.a uuid is checked by shape
+api.an event of every kind, as each writer writes it today, reads
 api.an operation id is 8 to 64 bytes of letters, digits, '-' and '_'
 api.drafts are refused with a reason
 api.every route has its own id and comes back from it
 api.pairing codes: as shown, forgiving case and the dash, refusing look-alikes
+api.rows an older server wrote, without the fields added since, read with their defaults
 capture.a mark nothing needs ages as an auto does, and is its hour's newest like one
 capture.a rebuild takes the refused capture's place and folds in the ones after it
 capture.a snap folds into the newest capture unless it is the oldest or a mark, and waits for a repair

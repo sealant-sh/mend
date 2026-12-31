@@ -70,6 +70,26 @@ priv fn control_first(mut c: Control, text: str) -> str needs { std.sys.Net, std
     ""
 }
 
+/// Every row of `text`'s result, each as its columns' text ("" for a null).
+priv fn control_rows(mut c: Control, text: str) -> Vec<Vec<str>> needs { std.sys.Net, std.sys.Poll } fails { ControlError } {
+    let results = provide { tls.Disabled } { c.conn.simple_query(text) catch { e => fail ControlError.Db { why: describe(e) } } }
+    let out: Vec<Vec<str>> = []
+    for r in results {
+        for row in r.rows {
+            let cols: Vec<str> = []
+            for cell in row {
+                let text = match cell {
+                    .Some(bytes) => std.text.from_utf8_slice(bytes.view_of()) catch { _ => fail ControlError.Db { why: "a reply that is not UTF-8" } },
+                    .None => "",
+                }
+                cols.push(text)
+            }
+            out.push(cols)
+        }
+    }
+    out
+}
+
 /// Waits for any other migrator, then holds the migration lock until `unlock_migrations`.
 pub fn Control.lock_migrations(mut c: Control) needs { std.sys.Net, std.sys.Poll } fails { ControlError } {
     let _ = control_first(mut c, "SELECT pg_advisory_lock($MIGRATION_LOCK_KEY)")?

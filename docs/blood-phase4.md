@@ -104,7 +104,8 @@ second, once a, b and c are merged, takes each fault below and shows it failing 
 - Events have types: each kind its own shape in `pkg/api`. A client that meets a kind it does not
   know goes on; one it knows and cannot read stops, without moving its cursor first. Saves,
   checkpoints, landings and workspaces changing are events, written in the transaction that changed
-  them. A read is bounded in bytes as well as rows.
+  them. A read is bounded in bytes as well as rows. Types, reading them and the bound: done (`docs/blood-api.md`,
+  "Events"); the new events and the waiting words written again come next.
 - Every route asks `pkg/access`, checked by a test that lists the routes, if a has not done it.
 - Each `silent_try_discard` in the server and the node is fixed where it hides a lost fact, and the
   rest are marked with their reason. One is the node's `noop_ask`, which says "the server hears it is

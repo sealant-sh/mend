@@ -13,6 +13,7 @@ mend.server.a second server on the same database refuses to start while the firs
 mend.server.a server started while a dead one's lease is still being freed waits for it
 mend.server.a server whose lease connection dies stops at once
 mend.server.a session that waits for its login says why as a code: no logins kept, a drained machine, no login
+mend.server.a stream of large events, cut by bytes into batches, gets each one once, in order, and one larger than a batch whole
 mend.server.a stream that reconnects while events commit gets each one once, in order
 mend.server.another person's key gets 404 on every session route, the same as a missing session
 mend.server.health answers at once while API requests wait on a locked table
@@ -40,12 +41,14 @@ store.a register that fails half way changes nothing, and its retry lands
 store.a register writes only the spans that changed, and commits only on live packs read under the guard
 store.a reset link stops working once its maker could no longer give it, or the password changed
 store.a session goes back to the node that still holds its worktree when the node it moved to never took it
+store.a session's events read in pages cut by bytes in the query: each once, in order, and one larger than a page alone
 store.a stop and a prompt at the same time: the prompt is stopped only when it came first, and then the session stops
 store.a stop asked again while its first final save ships is saved once every chain lands
 store.a stop asks the final save and stops the open turn at once, so a prompt sent just after it is not stopped by it
 store.a stop is saved by its own final captures, wherever a rebuild puts them, and never by an earlier stop's
 store.a stop's save is saved only once every head the final save named is on its chain
 store.a takeover racing registers and their copies: nothing lands under the old epoch after the heads it read
+store.a test database holding an event of a known kind no client can read fails as it is dropped
 store.a turn steps through its lease and a restart keeps a turn that was being sent
 store.a turn the server settles closes its requests, open and answered, and no answer waits behind ones whose turn is gone
 store.an empty install's first person is the operator and owns an organization of their own, and the next is neither

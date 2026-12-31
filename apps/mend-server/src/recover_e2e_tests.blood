@@ -47,7 +47,7 @@ priv fn earlier_of(s: Saving, chain: str) -> u64 needs { std.sys.Net, std.sys.Cl
 /// One pack both the conversation and the repository name, lost: `mend saves` lists both chains,
 /// the next prompt does not run until the owner has chosen for each, and then it does, on node B,
 /// with each chain as chosen.
-priv fn shared_lost(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn shared_lost(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, ["MEND_SERVER_RETENTION_TICK_MS=250", "PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], [], mut failures) else { return node_unset() }
     let made_b: Option<NodeB> = try node_b(s.r)
@@ -146,7 +146,7 @@ priv fn lost_beyond(before: str, after: str, named: Vec<str>) -> Vec<str> {
 /// The session on node A: a history of captures, each listed; a stop that saved; then the store
 /// loses the pack `case` names and node A's machine dies. On node B the restore fails and says
 /// why; the owner chooses by the CLI; node B then restores what the choice says.
-priv fn lost_pack(name: str, case: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn lost_pack(name: str, case: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     // Its git from PATH: the checkpoint after the choice is made, and checked.
     let .Some((s, srv, node)) = saving(name, ["MEND_SERVER_RETENTION_TICK_MS=250", "PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], [], mut failures) else { return node_unset() }

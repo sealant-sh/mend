@@ -37,7 +37,7 @@ priv fn poll_raw(l: Lab, id: str, poll: str) -> str needs { std.sys.Process } {
     json_field(curl_lab(l, "-X POST -H 'Content-Type: application/json' -d '{\"poll\":\"$poll\"}' https://mend.test:${l.tls_port}/auth/approvals/$id/poll"), "state")
 }
 
-priv fn pairing_routes(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn pairing_routes(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
     let .Some(l) = start_lab(kit, lk) else { return false }
     let failures: Vec<str> = []
@@ -102,7 +102,7 @@ test "a code works once and by no access key, two approvals at once make one mac
     }
 }
 
-priv fn token_and_removal(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn token_and_removal(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
     // The leave time is well past CI's slowest save and removal, so the connected machine is
     // emptied before it could be cut off; the one asleep is cut off at it.
@@ -184,7 +184,7 @@ test "a token replaced while a turn runs loses nothing and the old one opens not
     }
 }
 
-priv fn whose_machine(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn whose_machine(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
     let .Some(l) = start_lab(kit, lk) else { return false }
     let failures: Vec<str> = []
@@ -284,7 +284,7 @@ priv fn save_of(l: Lab, sid: str) -> str needs { std.sys.Net, std.sys.Dns, std.s
     db_text(l.r, "SELECT save_state FROM sessions WHERE id = '$sid'::uuid")
 }
 
-priv fn owner_left(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn owner_left(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let faketime = std.sys.Env.var("MEND_TEST_FAKETIME") ?? ""
     if faketime.is_empty() {
         std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" moves a machine's clock with libfaketime; set MEND_TEST_FAKETIME to libfaketime.so.1")
@@ -390,7 +390,7 @@ test "a member's own laptops asleep when they leave: one woken within the hour s
     }
 }
 
-priv fn versions(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn versions(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
     let .Some(l) = start_lab(kit, lk) else { return false }
     let failures: Vec<str> = []

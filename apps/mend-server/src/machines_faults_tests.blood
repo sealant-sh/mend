@@ -36,7 +36,7 @@ priv fn serve_until(l: Lab, m: Machine, marker: str) -> str needs { std.sys.Env,
     }
 }
 
-priv fn certificates(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn certificates(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
     let .Some(l) = start_lab(kit, lk) else { return false }
     let failures: Vec<str> = []
@@ -103,7 +103,7 @@ priv struct Faulty {
     sid: str
 }
 
-priv fn faulty(name: str, words: u64, delay: str, host: str, mut failures: Vec<str>) -> Option<Faulty> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn faulty(name: str, words: u64, delay: str, host: str, mut failures: Vec<str>) -> Option<Faulty> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let .Some((kit, lk)) = needs_lab(name, false) else { return .None }
     let .Some(l) = start_lab(kit, lk) else { return .None }
     let made: Option<Faulty> = try {
@@ -124,7 +124,7 @@ priv fn faulty(name: str, words: u64, delay: str, host: str, mut failures: Vec<s
     made
 }
 
-priv fn end_faulty(x: Faulty, failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+priv fn end_faulty(x: Faulty, failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.test.Asserts } {
     kill_bg(x.f.proc)
     end_lab(x.l, [x.m.clone()], failures)
 }
@@ -138,7 +138,7 @@ priv fn turn_once(x: Faulty, turn: str, text: str, words: u64, ms: u64, mut fail
     check(mut failures, starts == 1, "turn $text reached Codex once, not $starts times")
 }
 
-priv fn frozen(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn frozen(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some(x) = faulty(name, 150, "0.1", "127.0.0.1", mut failures) else { return lab_unset(false) && failures.is_empty() }
     let ran = try {
@@ -178,7 +178,7 @@ test "the connection frozen, not cut, each way and both, while a reply streams a
     }
 }
 
-priv fn closing_proxies(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn closing_proxies(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some(x) = faulty(name, 120, "0.1", "127.0.0.1", mut failures) else { return lab_unset(false) && failures.is_empty() }
     let ran = try {
@@ -213,7 +213,7 @@ test "behind a proxy that closes idle connections every 30 s the channel stays, 
     }
 }
 
-priv fn moved_address(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn moved_address(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some(x) = faulty(name, 60, "0.05", "127.0.0.2", mut failures) else { return lab_unset(false) && failures.is_empty() }
     let ran = try {
@@ -244,7 +244,7 @@ test "the server's address changes while its old one goes silent: the machine fi
     }
 }
 
-priv fn asleep(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn asleep(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let faketime = std.sys.Env.var("MEND_TEST_FAKETIME") ?? ""
     if faketime.is_empty() {
         std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" moves a machine's clock with libfaketime; set MEND_TEST_FAKETIME to libfaketime.so.1")

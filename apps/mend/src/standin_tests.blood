@@ -275,3 +275,101 @@ test "a stop whose answer is lost is sent again under the same operation id, and
         assert check_all(failures)
     }
 }
+
+/// Runs `mend <args>` against a stand-in that lists session `sid`, shows turn `t` of it, and
+/// streams `events` as its record. Returns how it ended.
+priv fn attach_against(cli: str, root: str, args: Vec<str>, events: str, mut failures: Vec<str>) -> Ran needs { std.sys.Host } fails { std.sys.IoError } {
+    let config = std.path.join(root, "config")
+    let env = cli_env(config, 5)
+    let (server, port) = listen_local()?
+    let saved = try save_login(config, Saved { server: "http://127.0.0.1:$port", key: TEST_KEY })
+    check(mut failures, saved.is_ok(), "a login was saved for the stand-in")
+    let sid = "0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
+    let heads: Vec<str> = []
+    let ran = try {
+        let c = spawn_cli(cli, env, args, "")?
+        serve_while(server, move c, { head =>
+            if head.starts_with("GET /sessions/$sid/events ") {
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n${hex(events.len())}\r\n$events\r\n0\r\n\r\n"
+            } else if head.starts_with("GET /sessions/$sid ") {
+                http_reply("200 OK", "", "{\"session\":{\"id\":\"$sid\",\"project_id\":\"p\",\"title\":\"\",\"last_seq\":9,\"created_at\":\"\"},\"turns\":[{\"id\":\"t\",\"ordinal\":1,\"prompt\":\"x\",\"phase\":\"running\",\"outcome\":\"\",\"stopping\":false,\"created_at\":\"\"}]}")
+            } else {
+                http_reply("200 OK", "", "{\"sessions\":[{\"id\":\"$sid\",\"project_id\":\"p\",\"title\":\"\",\"last_seq\":9,\"created_at\":\"\"}]}")
+            }
+        }, mut heads)?
+    }
+    std.sys.Net.close_quiet(move server)
+    std.sys.Fs.remove_tree(root) ?? ()
+    ran?
+}
+
+@tag("bin")
+test "an event mend knows and cannot read stops following, non-zero, and says the session goes on; newer kinds are said once and skipped" {
+    provide { std.sys.Host } {
+        let .Some(cli) = needs_cli("an event mend knows and cannot read stops following, non-zero, and says the session goes on; newer kinds are said once and skipped") else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let failures: Vec<str> = []
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-broken-${std.sys.Process.pid()}")
+        let events: str = ""
+        events.push(sse_frame(1, "turn.running", "{\"turn_id\":\"t\"}"))
+        events.push(sse_frame(2, "checkpoint.made", "{\"n\":1}"))
+        events.push(sse_frame(3, "turn.text", "{\"turn_id\":\"t\",\"text\":\"before\"}"))
+        events.push(sse_frame(4, "save.settled", "{\"state\":\"saved\"}"))
+        events.push(sse_frame(5, "turn.text", "{\"turn_id\":\"t\"}"))
+        events.push(sse_frame(6, "turn.text", "{\"turn_id\":\"t\",\"text\":\"after\"}"))
+        let r = attach_against(cli, root, ["attach", "0b9f"], events, mut failures)?
+        check(mut failures, r.code == 1, "it exits 1: $r")
+        check(mut failures, r.out == "before", "what came before the broken event is shown, and nothing after it: ${std.text.show(r.out)}")
+        check(mut failures, r.err.contains("event 5 of its record, turn.text, is not one this mend can read") && r.err.contains("The session goes on") && r.err.contains("mend attach 0b9f2d6e --json"), "it says what stopped and what to do: ${r.err}")
+        check(mut failures, r.err.split("this server is newer").len() == 2, "the newer server is said once: ${r.err}")
+        assert check_all(failures)
+    }
+}
+
+@tag("bin")
+test "with --json, events of kinds mend does not know go to standard output as they came, and the note to standard error" {
+    provide { std.sys.Host } {
+        let .Some(cli) = needs_cli("with --json, events of kinds mend does not know go to standard output as they came, and the note to standard error") else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let failures: Vec<str> = []
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-newer-${std.sys.Process.pid()}")
+        let events: str = ""
+        events.push(sse_frame(1, "turn.running", "{\"turn_id\":\"t\"}"))
+        events.push(sse_frame(2, "checkpoint.made", "{\"n\":1,\"commit\":\"abc\"}"))
+        events.push(sse_frame(3, "turn.settled", "{\"turn_id\":\"t\",\"outcome\":\"completed\"}"))
+        let r = attach_against(cli, root, ["attach", "0b9f", "--json"], events, mut failures)?
+        check(mut failures, r.code == 0, "it completes: $r")
+        check(mut failures, r.out.contains("\"event\":\"checkpoint.made\"") && r.out.contains("\"data\":{\"n\":1,\"commit\":\"abc\"}"), "the unknown event passes through whole: ${r.out}")
+        check(mut failures, r.out.split("\n").len() == 4, "one line for each event: ${r.out}")
+        check(mut failures, !r.out.contains("newer") && r.err.contains("this server is newer"), "the note goes to standard error: ${r.err}")
+        assert check_all(failures)
+    }
+}
+
+@tag("bin")
+test "with --json, an event mend knows and cannot read goes out as it came, and nothing after it, and mend exits 1" {
+    provide { std.sys.Host } {
+        let .Some(cli) = needs_cli("with --json, an event mend knows and cannot read goes out as it came, and nothing after it, and mend exits 1") else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let failures: Vec<str> = []
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-broken-json-${std.sys.Process.pid()}")
+        let events: str = ""
+        events.push(sse_frame(1, "turn.running", "{\"turn_id\":\"t\"}"))
+        events.push(sse_frame(2, "turn.text", "{\"turn_id\":\"t\",\"text\":\"before\"}"))
+        events.push(sse_frame(3, "turn.text", "{\"turn_id\":\"t\",\"words\":\"renamed\"}"))
+        events.push(sse_frame(4, "turn.text", "{\"turn_id\":\"t\",\"text\":\"after\"}"))
+        let r = attach_against(cli, root, ["attach", "0b9f", "--json"], events, mut failures)?
+        check(mut failures, r.code == 1, "it exits 1: $r")
+        let lines = r.out.split("\n")
+        check(mut failures, lines.len() == 4 && lines[2].contains("\"seq\":3") && lines[2].contains("\"data\":{\"turn_id\":\"t\",\"words\":\"renamed\"}"), "the broken event is the last line, whole: ${r.out}")
+        check(mut failures, !r.out.contains("after"), "nothing after it: ${r.out}")
+        check(mut failures, r.err.contains("event 3 of its record, turn.text") && r.err.contains("The event is above, as it came") && !r.err.contains("--json"), "it says what stopped, without sending the person back to --json: ${r.err}")
+        assert check_all(failures)
+    }
+}

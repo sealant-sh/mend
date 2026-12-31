@@ -1,0 +1,79 @@
+namespace api
+
+// Events read by kind. A store test (`pkg/store/src/events_tests.blood`) reads every kind as the
+// store's own writers write it; these are the edges.
+
+priv fn known(kind: str, data: str) -> bool { read_event(kind, data) is .Known(_) }
+
+priv fn is_broken(kind: str, data: str) -> bool { read_event(kind, data) is .Broken { .. } }
+
+test "an event of every kind, as each writer writes it today, reads" {
+    let t = "\"turn_id\": \"5a1d0e2c-0000-4000-8000-000000000001\""
+    let rows: Vec<(str, str)> = [
+        ("turn.queued", "{$t, \"ordinal\": 1, \"prompt\": \"hi\"}"),
+        ("turn.running", "{$t}"),
+        ("turn.text", "{$t, \"text\": \"a\"}"),
+        ("turn.stopping", "{$t}"),
+        ("turn.settled", "{$t, \"outcome\": \"completed\"}"),
+        ("turn.settled", "{$t, \"outcome\": \"interrupted\", \"reason\": \"stopped before it was sent\"}"),
+        ("turn.item", "{$t, \"item\": {\"id\": \"i\", \"cut\": false, \"kind\": \"command\", \"text\": \"ls\", \"title\": \"\", \"detail\": \"{}\", \"failed\": false, \"status\": \"started\", \"agent_type\": \"\"}}"),
+        ("turn.usage", "{$t, \"usage\": {\"input\": 1, \"output\": 2, \"cached\": 0, \"reasoning\": 0}}"),
+        ("turn.request", "{$t, \"request\": {\"id\": \"1/n:a\", \"ask\": \"question\", \"kind\": \"\", \"title\": \"Which?\", \"reason\": \"\", \"deadline\": \"2026-12-31T00:00:00Z\", \"questions\": []}}"),
+        ("turn.answer", "{$t, \"by\": \"owner\", \"answers\": [], \"decision\": \"accept\", \"request_id\": \"1/n:a\"}"),
+        ("turn.answer", "{$t, \"by\": \"server\", \"reason\": \"nobody answered\", \"answers\": [], \"decision\": \"decline\", \"request_id\": \"1/n:a\"}"),
+        ("turn.answered", "{$t, \"reason\": \"\", \"delivered\": true, \"request_id\": \"1/n:a\"}"),
+        ("turn.request_closed", "{$t, \"reason\": \"its turn ended\", \"request_id\": \"1/n:a\"}"),
+        ("session.waiting", "{$t, \"reason\": \"no machine is connected; the prompt waits until one is\"}"),
+        ("session.waiting", "{\"reason\": \"connect a login\"}"),
+        ("session.drained", "{\"why\": \"the machine it runs on is drained\"}"),
+        ("session.idle_stop", "{\"ask\": 3, \"words\": \"stopped after 30 min\"}"),
+        ("session.stopped_no_access", "{\"why\": \"its owner no longer has access\"}"),
+        ("session.deleted", "{\"by\": \"p\", \"lost\": \"\"}"),
+        ("login.refused", "{$t, \"agent\": \"codex\", \"reason\": \"expired\"}"),
+        ("restore.chosen", "{\"n\": 2, \"by\": \"p\", \"from\": 1, \"lost\": \"\", \"chain\": \"c\", \"choice\": \"older\"}"),
+        ("workspace.removed", "{\"inc\": 1, \"node\": \"n1\", \"label\": \"removed\", \"workspace\": \"w\"}"),
+        ("workspace.removed", "{\"inc\": 1, \"node\": \"n1\", \"label\": \"gone\", \"forgotten\": true, \"workspace\": \"w\"}"),
+        ("workspace.discarded", "{\"by\": \"p\", \"lost\": \"x\", \"node\": \"n1\", \"workspace\": \"w\"}"),
+    ]
+    let kinds: Vec<str> = []
+    for (kind, data) in rows {
+        assert known(kind, data)
+        if !kinds.contains(kind) { kinds.push(kind.clone()) }
+    }
+    // Every kind this version knows is among them.
+    for k in event_kinds() { assert kinds.contains(k) }
+}
+
+test "rows an older server wrote, without the fields added since, read with their defaults" {
+    let t = "\"turn_id\": \"t\""
+    // Before `by` and `reason` on an answer, `request_id` on an answered, `agent` on a refusal.
+    let .Known(.Answer(a)) = read_event("turn.answer", "{$t, \"request_id\": \"r\"}") else { assert false; return }
+    assert a.by == "owner" && a.decision.is_empty() && a.answers.is_empty()
+    let .Known(.Answered(d)) = read_event("turn.answered", "{$t, \"delivered\": false}") else { assert false; return }
+    assert !d.delivered && d.request_id.is_empty()
+    let .Known(.Refused(r)) = read_event("login.refused", "{$t, \"reason\": \"expired\"}") else { assert false; return }
+    assert r.agent.is_empty()
+    assert known("workspace.removed", "{\"node\": \"n\", \"workspace\": \"w\"}")
+    assert known("session.idle_stop", "{\"ask\": 1}")
+}
+
+test "a newer server's added field is ignored, and a word a field did not have is kept as it is" {
+    let .Known(.Settled(s)) = read_event("turn.settled", "{\"turn_id\": \"t\", \"outcome\": \"paused\", \"reason\": \"r\", \"cost\": {\"usd\": 1}}") else { assert false; return }
+    assert s.outcome == "paused" && s.reason == "r"
+    let .Known(.Answer(a)) = read_event("turn.answer", "{\"turn_id\": \"t\", \"request_id\": \"r\", \"decision\": \"accept_always\", \"via\": \"phone\"}") else { assert false; return }
+    assert a.decision == "accept_always"
+    assert known("turn.item", "{\"turn_id\": \"t\", \"item\": {\"id\": \"i\", \"kind\": \"hologram\", \"status\": \"shimmering\", \"colour\": \"blue\"}}")
+}
+
+test "a known kind with a field every server writes missing, or of the wrong type, is broken; an unknown kind is unknown" {
+    assert is_broken("turn.text", "{\"turn_id\": \"t\"}")
+    assert is_broken("turn.settled", "{\"outcome\": \"completed\"}")
+    assert is_broken("turn.queued", "{\"turn_id\": \"t\", \"ordinal\": \"one\", \"prompt\": \"p\"}")
+    assert is_broken("turn.answered", "{\"turn_id\": \"t\", \"delivered\": \"yes\"}")
+    assert is_broken("turn.text", "not json")
+    assert is_broken("turn.text", "[1]")
+    let .Broken { kind, why } = read_event("turn.text", "{\"turn_id\": \"t\"}") else { assert false; return }
+    assert kind == "turn.text" && why == "its text is missing, or not a str"
+    assert read_event("checkpoint.made", "{\"n\": 3}") == EventRead.Unknown { kind: "checkpoint.made" }
+    assert read_event("test.tick", "garbage") == EventRead.Unknown { kind: "test.tick" }
+}

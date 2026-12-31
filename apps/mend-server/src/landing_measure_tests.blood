@@ -28,7 +28,7 @@ priv fn measured_turn(s: Saving, text: str, count_file: str, srv: Bg, mut failur
     "turn end to commit $ms ms$conns; server peak ${peak_kib(srv.pid) / 1024} MiB; ${line.replace("mend-server: ", "")}"
 }
 
-priv fn measure_checkpoints(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn measure_checkpoints(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, landing_env(3_600), [], mut failures) else { return node_unset() }
     let count_file = if s.store == "s3" { std.sys.Env.var("MEND_MEASURE_COUNT_FILE") ?? "" } else { "" }

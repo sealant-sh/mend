@@ -234,8 +234,12 @@ pub enum Seen {
     Answered { delivered: bool, reason: str }
     RequestClosed { reason: str }
     LoginRefused { reason: str }
-    /// An event this version of mend does not know, shown as such.
-    Unknown { kind: str }
+    /// An event of a kind this version of mend does not know: a newer server's, skipped.
+    /// `first` says it is the first such this command met, so it is time to say so.
+    Unknown { kind: str, first: bool }
+    /// An event of a kind this version knows whose data it cannot read, at `seq`. The cursor
+    /// stays before it, and following stops.
+    Broken { kind: str, why: str, seq: u64 }
 }
 
 /// Following one turn of a session across reconnects. `last_seq` is the last event seen, sent as
@@ -251,44 +255,49 @@ pub struct Follow {
     pub waited: bool = false
     /// The turn's tokens, as its agent last counted them.
     pub usage: Option<api.Usage> = .None
+    /// That the server is newer than this mend was said already.
+    pub told_newer: bool = false
 }
 
-/// Takes one event. Each sequence number counts once, however often the server sends it.
+/// Takes one event. Each sequence number counts once, however often the server sends it. A
+/// known kind whose data cannot be read leaves the cursor where it was: nothing after it is taken.
 pub fn Follow.take(mut f: Follow, e: SseEvent) -> Seen {
     let .Some(seq) = e.id else { return .Other }
     if seq <= f.last_seq { return .Old }
+    let ev = match api.read_event(e.kind, e.data) {
+        .Known(ev) => ev,
+        .Unknown { kind } => {
+            f.last_seq = seq
+            let first = !f.told_newer
+            f.told_newer = true
+            return .Unknown { kind, first }
+        },
+        .Broken { kind, why } => return .Broken { kind, why, seq },
+    }
     f.last_seq = seq
-    let .Ok(data) = try std.json.decode<api.EventData>(e.data) else { return .Unknown { kind: e.kind.clone() } }
     // A wait of the whole session (for a login, say) is the followed turn's too.
-    if data.turn_id.is_empty() && e.kind == "session.waiting" {
+    if ev is .Waiting(w) && (w.turn_id.is_empty() || w.turn_id == f.turn_id) {
         if f.waited { return .Other }
         f.waited = true
-        return .Waiting { reason: data.reason ?? "the prompt waits" }
+        return .Waiting { reason: w.reason.clone() }
     }
-    if data.turn_id != f.turn_id { return .Other }
-    match e.kind {
-        "turn.running" => .Running,
-        "turn.text" => .Text { text: data.text ?? "" },
-        "turn.stopping" => .Stopping,
-        "session.waiting" => {
-            if f.waited { return .Other }
-            f.waited = true
-            .Waiting { reason: data.reason ?? "no machine is connected" }
+    if ev.turn_id() != f.turn_id { return .Other }
+    match ev {
+        .Running(_) => .Running,
+        .Text(t) => .Text { text: t.text.clone() },
+        .Stopping(_) => .Stopping,
+        .Settled(s) => {
+            f.outcome = .Some(s.outcome.clone())
+            .Settled { outcome: s.outcome.clone(), reason: s.reason.clone() }
         },
-        "turn.settled" => {
-            let outcome = data.outcome ?? "failed"
-            f.outcome = .Some(outcome.clone())
-            .Settled { outcome, reason: data.reason ?? "" }
-        },
-        "turn.item" => match data.item { .Some(i) => .Item { item: i }, .None => .Unknown { kind: e.kind.clone() } },
-        "turn.usage" => match data.usage { .Some(u) => .Usage { usage: u }, .None => .Other },
-        "turn.request" => match data.request { .Some(r) => .Request { request: r }, .None => .Unknown { kind: e.kind.clone() } },
-        "turn.answer" => .Answer { by: data.by ?? "owner", decision: data.decision ?? "", reason: data.reason ?? "" },
-        "turn.answered" => .Answered { delivered: data.delivered ?? false, reason: data.reason ?? "" },
-        "turn.request_closed" => .RequestClosed { reason: data.reason ?? "" },
-        "login.refused" => .LoginRefused { reason: data.reason ?? "" },
-        "turn.queued" => .Other,
-        _ => .Unknown { kind: e.kind.clone() },
+        .Item(i) => .Item { item: i.item.clone() },
+        .TurnUsageOf(u) => .Usage { usage: u.usage },
+        .Request(r) => .Request { request: r.request.clone() },
+        .Answer(a) => .Answer { by: a.by.clone(), decision: a.decision.clone(), reason: a.reason.clone() },
+        .Answered(a) => .Answered { delivered: a.delivered, reason: a.reason.clone() },
+        .Closed(c) => .RequestClosed { reason: c.reason.clone() },
+        .Refused(r) => .LoginRefused { reason: r.reason.clone() },
+        _ => .Other,
     }
 }
 

@@ -45,11 +45,11 @@ priv fn open_access_rig(name: str, extra: Vec<str>, mut failures: Vec<str>) -> O
 }
 
 /// Stops the server, drops the database, and returns what the server wrote to stderr.
-priv fn close_access_rig(move r: AccessRig) -> str needs { std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+priv fn close_access_rig(move r: AccessRig) -> str needs { std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.test.Asserts } {
     let AccessRig { base, db, pool, srv, w: _ } = move r
     let stopped = try stop_server(move srv)
     provide { tls.Disabled } { pool.close() }
-    let _ = try store.drop_scratch(base, db)
+    dropped_or_said(try store.drop_scratch(base, db))
     match stopped { .Ok((_, log)) => log, .Err(_) => "" }
 }
 
