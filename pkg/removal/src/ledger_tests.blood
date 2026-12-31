@@ -104,3 +104,27 @@ test "a label comes from the row, and a removed one never weakens" {
     assert NodeRemoval.Unknown.settle() == NodeRemoval.Refused
     assert NodeRemoval.Acted.settle() == NodeRemoval.Acted
 }
+
+test "a workspace that never held the worktree is abandoned once, asks nothing more, has its asks fenced, and goes as never held" {
+    let two = opened(opened(Row {}))
+    let a = two.abandon()
+    assert a.never_held && a.version == two.version + 1 && a.open() is .None
+    assert a.abandon() == a && label(a) == Label.Removing
+    // Its asks are fenced first, as a discard's are.
+    assert decide(a, false) == Decision.Remove { basis: .NeverHeld } && a.authorize(a.version) == Grant.Asked
+    let f = a.fence(2)
+    assert !f.asked()
+    let .Send { row: sent } = granted(f.authorize(f.version)).issue(1) else {
+        assert false
+        return
+    }
+    let done = sent.complete(1)
+    assert done.removal == Removal.Removed { basis: .NeverHeld } && label(done) == Label.NeverHeld
+    assert done.abandon() == done && label(done.gone()) == Label.NeverHeld
+    // Not over a removal issued, nor over a discard.
+    assert sent.abandon() == sent && Row {}.discard().abandon() == Row {}.discard()
+    // A removal authorized and not sent is void: the evidence moved.
+    let saved = saved_row()
+    let held = granted(saved.authorize(saved.version))
+    assert held.abandon().removal == Removal.None
+}

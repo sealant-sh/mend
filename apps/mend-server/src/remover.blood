@@ -1,7 +1,8 @@
 namespace mend.server
 
-// The remover: removes a workspace once its work is confirmed saved and has stood a while, or
-// once its owner discarded it, and at no other time. It runs on a thread of its own, so a hundred
+// The remover: removes a workspace once its work is confirmed saved and has stood a while, once
+// its owner discarded it, or once it is abandoned, never having held its session's worktree on a
+// node the session is not placed on (docs/blood-capture-step5.md), and at no other time. It runs on a thread of its own, so a hundred
 // removals never hold up a turn. Each removal is two transactions of `pkg/removal` on the row:
 // authorize on the version it read, then issue. The node fetches what is issued
 // (`POST /node/removals`), acts, keeps its answer on its disk and says it (`/node/removed`),
@@ -23,9 +24,16 @@ pub fn remove_after_secs() -> i64 needs { std.sys.Env } {
     match v { .Some(n) if n <= 86_400 * 30 => n.to_i64(), _ => REMOVE_SAVED_AFTER_SECS }
 }
 
-/// One look: fences asked of discarded workspaces' nodes, and each removal due authorized and
-/// issued. Returns how many were issued.
-pub fn remover_once(grace: i64) -> u64 needs { sql.Db, Hub } fails { sql.Error } {
+/// One look: each workspace that never held its worktree, on a node its session is not placed on,
+/// abandoned; fences asked of discarded and abandoned workspaces' nodes; and each removal due
+/// authorized and issued. Returns how many were issued.
+pub fn remover_once(grace: i64) -> u64 needs { std.Log, sql.Db, Hub } fails { sql.Error } {
+    for d in move store.never_held_due(256)? {
+        if !store.abandon_never_held(d.id)? { continue }
+        let .Some(w) = store.workspace_row(d.id)? else { continue }
+        std.Log.log(.Info, "server.remover", "workspace ${w.name} (incarnation ${w.inc}) on node ${w.node_id} never held its session's worktree, and the session is placed elsewhere: it is removed", [.Str(telemetry.SESSION_ID, w.session_id), .Str(telemetry.NODE_ID, w.node_id)])
+        Hub.changed(w.session_id)
+    }
     let _ = store.ask_fences()?
     let issued: u64 = 0
     for d in move store.removals_due(grace, 256)? {

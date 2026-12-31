@@ -15,6 +15,9 @@ pub enum Basis {
     Discarded
     /// The node had nothing of it: it was gone before anyone removed it.
     Missing
+    /// It never held the session's worktree, and the session is placed elsewhere: nothing of the
+    /// session's work was ever its own (`Row.abandon`).
+    NeverHeld
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -43,6 +46,10 @@ pub struct Row {
     pub saved: bool = false
     /// The owner chose to discard what is not saved. Final, and nothing is asked of it after.
     pub discarded: bool = false
+    /// It never held the session's worktree, and the session is placed on another node: the
+    /// server's word, under the session's lock (`Row.abandon`). Final like a discard: nothing is
+    /// asked of it after, and its asks are fenced.
+    pub never_held: bool = false
     /// The asks open, by number; 0 is an empty place. An ask is anything that may change the
     /// workspace's work (a resume, a recovery boot, a flush). It is open from before it is sent
     /// until a status records that the guest took it or a later one.
@@ -110,11 +117,12 @@ pub struct Opened {
     pub ask: u32
 }
 
-/// Opens an ask before it is sent. `None` refuses it: the workspace is removed, discarded, a
+/// Opens an ask before it is sent. `None` refuses it: the workspace is removed, discarded or never
+/// held the worktree, a
 /// removal is issued (whatever its hold: a request already sent cannot be called back) or held,
 /// or `OPEN_ASKS` are open already.
 pub fn Row.open(r: Row) -> Option<Opened> {
-    if r.discarded { return .None }
+    if r.discarded || r.never_held { return .None }
     match r.removal {
         .Removed { .. } | .Issued { .. } => return .None,
         .Authorized { .. } => if r.hold { return .None },
@@ -154,12 +162,29 @@ pub fn Row.discard(r: Row) -> Row {
     next
 }
 
-/// The node's word, for a discarded workspace, that it delivered no ask above `upto` and never
-/// will deliver one at or below it: it closes the asks up to `upto`. Only a discard needs it: the
-/// work an ask under way may have done is the owner's to lose, and a guest that never answers
-/// again would otherwise keep its asks open for good. Without a discard it changes nothing.
+/// The server's word that the workspace never held the session's worktree and the session is
+/// placed on another node, decided under the session's lock, the worktree's and the row's, so no
+/// placement here and no take come between. Nothing of the session's work was ever its own: it is
+/// removed once its asks are fenced. Not over a removal issued or done, nor twice.
+pub fn Row.abandon(r: Row) -> Row {
+    if r.never_held || r.discarded { return r }
+    match r.removal {
+        .Removed { .. } | .Issued { .. } => return r,
+        _ => {},
+    }
+    let next = r.bump()
+    next.never_held = true
+    next
+}
+
+/// The node's word, for a discarded workspace or one that never held the worktree, that it
+/// delivered no ask above `upto` and never will deliver one at or below it: it closes the asks up
+/// to `upto`. Only those need it: the work an ask under way may have done is the owner's to lose,
+/// or there is none, since a workspace that never held the worktree never ran an agent; and a
+/// guest that never answers again would otherwise keep its asks open for good. Otherwise it
+/// changes nothing.
 pub fn Row.fence(r: Row, upto: u32) -> Row {
-    if !r.discarded || r.removal is .Removed { .. } { return r }
+    if !(r.discarded || r.never_held) || r.removal is .Removed { .. } { return r }
     let open = false
     for a in r.asks { if a != 0 && a <= upto { open = true } }
     if !open { return r }
@@ -181,6 +206,7 @@ pub enum Decision {
 pub fn decide(r: Row, gone: bool) -> Decision {
     if gone { return .Remove { basis: .Missing } }
     if r.discarded { return .Remove { basis: .Discarded } }
+    if r.never_held { return .Remove { basis: .NeverHeld } }
     if r.saved && !r.asked() { return .Remove { basis: .Saved } }
     .Keep
 }
@@ -248,7 +274,7 @@ pub fn Row.issue(r: Row, token: u32) -> Issue {
 pub fn Row.complete(r: Row, token: u32) -> Row {
     let .Issued { token: sent } = r.removal else { return r }
     if sent != token { return r }
-    let basis = if r.discarded { Basis.Discarded } else { Basis.Saved }
+    let basis = if r.discarded { Basis.Discarded } else if r.never_held { Basis.NeverHeld } else { Basis.Saved }
     let next = r
     next.version += 1
     next.removal = .Removed { basis }
@@ -301,6 +327,8 @@ pub enum Label {
     Stopped
     /// Removed on the owner's discard.
     Discarded
+    /// Removed: it never held the session's worktree.
+    NeverHeld
 }
 
 pub fn label(r: Row) -> Label {
@@ -309,19 +337,22 @@ pub fn label(r: Row) -> Label {
             .Missing => .Gone,
             .Saved => .Stopped,
             .Discarded => .Discarded,
+            .NeverHeld => .NeverHeld,
         },
         .Issued { .. } | .Authorized { .. } => .Removing,
         .None => {
-            if r.asked() { .Saving } else if r.saved { .Saved } else { .Kept }
+            // Never held: it goes as soon as its asks are fenced, whatever they were.
+            if r.never_held { .Removing } else if r.asked() { .Saving } else if r.saved { .Saved } else { .Kept }
         },
     }
 }
 
-/// Removed labels outrank each other in this order; every other label is 0.
+/// Removed labels outrank each other in this order; every other label is 0. A row is removed on
+/// one basis only, so `NeverHeld` never meets `Stopped` or `Discarded` on one row.
 pub fn Label.rank(l: Label) -> u8 {
     match l {
         .Gone => 1,
-        .Stopped => 2,
+        .Stopped | .NeverHeld => 2,
         .Discarded => 3,
         _ => 0,
     }

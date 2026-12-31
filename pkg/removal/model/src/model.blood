@@ -9,6 +9,12 @@ namespace removal.model
 // reach the node after the server asked about it, an ask after a later one, and a status may be
 // recorded late, twice, or after a newer one (the store's record of an earlier final save is one). README.md beside this package maps each check to
 // CaptureRemovalLedger.tla.
+//
+// With `moves`, the workspace starts as one that never held the session's worktree (a restore
+// that failed or was overtaken), on a node the session is not placed on, and the session may be
+// placed here again, the workspace may take the worktree while it is placed here, and the server
+// may abandon it (`Row.abandon`). Placing, taking and abandoning are each one step: they are made
+// under the session's lock, so none comes between another's look and its write.
 
 pub const TOKENS: u64 = 4
 
@@ -95,6 +101,14 @@ pub struct World {
     pub late_work: bool = false
     pub top_rank: u8 = 0
     pub weakened: bool = false
+    /// `moves` only: the session is placed on this workspace's node, and the workspace took the
+    /// worktree (its row's epoch is above 0). Every other space starts placed and holding.
+    pub placed_here: bool = true
+    pub held: bool = true
+    /// Ghosts: a removal on a row that never held, acted while the session was placed here, or
+    /// while the workspace held the worktree.
+    pub removed_placed: bool = false
+    pub removed_holder: bool = false
     /// A fence the server asked of the node for a discarded workspace (the row's last ask then),
     /// and the one the node made: it delivers no ask at or below it from then on.
     pub fence_req: u32 = 0
@@ -138,6 +152,13 @@ pub enum Act {
     NodeFence
     /// The node's answer reaches the row: the asks up to it close.
     FenceAnswer
+    /// `moves` only: the session is placed here, or on another node.
+    Place { here: bool }
+    /// `moves` only: the workspace takes the worktree, while the session is placed here.
+    Take
+    /// `moves` only: the server abandons a workspace that never held the worktree, on a node the
+    /// session is not placed on.
+    Abandon
 }
 
 pub struct LedgerModel {
@@ -178,6 +199,15 @@ pub struct LedgerModel {
     pub fence_undiscarded: bool = false
     /// The asks close on the server's fence request, before the node fenced.
     pub fence_without_node: bool = false
+    /// The never-held space: placing, taking and abandoning.
+    pub moves: bool = false
+    /// The session is placed on a node whose workspace of it is abandoned and not removed yet.
+    pub place_over_abandon: bool = false
+    /// A workspace is abandoned while the session is placed on its node: as a decision that read
+    /// the placement outside the lock the move takes.
+    pub abandon_while_placed: bool = false
+    /// A workspace is abandoned though it took the worktree.
+    pub abandon_held: bool = false
 }
 
 impl verify.Named<Act> for LedgerModel {
@@ -210,6 +240,9 @@ impl verify.Named<Act> for LedgerModel {
             .FenceAsk => "fence ask",
             .NodeFence => "node fences",
             .FenceAnswer => "fence answer",
+            .Place { here } => if here { "place here" } else { "place away" },
+            .Take => "take",
+            .Abandon => "abandon",
         }
     }
 }
@@ -229,7 +262,8 @@ pub fn issued_token(r: removal.Row) -> u32 {
 
 pub fn write_status(mut n: World, saved: bool) {
     n.statuses += 1
-    n.written[n.statuses.to_u64() - 1] = removal.Status { saved, taken: n.took, seq: n.statuses.to_u32() }
+    // The server counts a status saved only from the workspace that holds the worktree.
+    n.written[n.statuses.to_u64() - 1] = removal.Status { saved: saved && n.held, taken: n.took, seq: n.statuses.to_u32() }
 }
 
 pub fn rank_in(order: Vec<u32>, v: u32) -> u32 {
@@ -529,7 +563,8 @@ pub fn step_raw(m: LedgerModel, s: World, a: Act) -> Option<World> {
             if k > s.node_high { n.node_high = k }
             if k > s.took { n.took = k }
             if k <= s.fenced { n.past_fence = true }
-            if !noop {
+            // An agent runs only in a workspace that took the worktree: the node starts none before.
+            if !noop && s.held {
                 n.running = true
                 n.ran = s.ran | (1u8 << o)
             }
@@ -589,6 +624,8 @@ pub fn step_raw(m: LedgerModel, s: World, a: Act) -> Option<World> {
             n.pending[i] = false
             n.node[i] = .Acted
             if s.present {
+                if s.row.never_held && s.placed_here { n.removed_placed = true }
+                if s.row.never_held && s.held { n.removed_holder = true }
                 if s.asked_since[i] { n.stale_act = true }
                 if !(s.row.removal is .Issued { .. }) { n.untracked_act = true }
                 if (s.dirty || s.running) && (!s.row.discarded || s.late_work) { n.lost_work = true }
@@ -605,7 +642,7 @@ pub fn step_raw(m: LedgerModel, s: World, a: Act) -> Option<World> {
         .FenceAsk => {
             // Once, for the ask the row has last opened: a discarded row opens no more.
             if s.fence_req != 0 || s.row.last_ask == 0 { return .None }
-            if !s.row.discarded && !m.fence_undiscarded { return .None }
+            if !(s.row.discarded || s.row.never_held) && !m.fence_undiscarded { return .None }
             n.fence_req = s.row.last_ask
         },
         .NodeFence => {
@@ -624,6 +661,30 @@ pub fn step_raw(m: LedgerModel, s: World, a: Act) -> Option<World> {
             n.row = next
             if upto > n.fenced { n.fenced = upto }
         },
+        .Place { here } => {
+            if !m.moves || s.placed_here == here { return .None }
+            if here {
+                // Never onto a node whose workspace of the session is abandoned and not removed:
+                // decided under the session's lock, where an abandon is decided too. A removed one
+                // is outside this row: the next workspace there is another row.
+                if s.row.removal is .Removed { .. } || (s.row.never_held && !m.place_over_abandon) { return .None }
+            }
+            n.placed_here = here
+        },
+        .Take => {
+            // Only while the session is placed here, and never on a row abandoned: the take reads
+            // the row under the same lock.
+            if !m.moves || s.held || !s.placed_here || !s.present || s.row.never_held || s.row.removal is .Removed { .. } { return .None }
+            n.held = true
+        },
+        .Abandon => {
+            if !m.moves || s.row.never_held { return .None }
+            if s.placed_here && !m.abandon_while_placed { return .None }
+            if s.held && !m.abandon_held { return .None }
+            let next = s.row.abandon()
+            if next == s.row { return .None }
+            n.row = next
+        },
     }
     if n.row.removal is .Removed { .. } { n.ever_removed = true }
     let shown_rank = shown(m, n).rank()
@@ -633,8 +694,13 @@ pub fn step_raw(m: LedgerModel, s: World, a: Act) -> Option<World> {
 }
 
 impl verify.Model<World, Act> for LedgerModel {
-    fn init(_m: LedgerModel, mut out: Vec<World>) {
+    fn init(m: LedgerModel, mut out: Vec<World>) {
         let none = removal.Status { saved: false, seq: 0 }
+        if m.moves {
+            // A restore that failed or was overtaken: nothing of the session's work is its own.
+            out.push(World { rs: [Remover {}, Remover {}], written: [none, none, none], placed_here: false, held: false, dirty: false })
+            return
+        }
         out.push(World { rs: [Remover {}, Remover {}], written: [none, none, none] })
     }
 
@@ -673,6 +739,12 @@ impl verify.Model<World, Act> for LedgerModel {
         out.push(.FenceAsk)
         out.push(.NodeFence)
         out.push(.FenceAnswer)
+        if m.moves {
+            out.push(.Place { here: true })
+            out.push(.Place { here: false })
+            out.push(.Take)
+            out.push(.Abandon)
+        }
     }
 
     fn step(m: LedgerModel, s: World, a: Act) -> Option<World> {
@@ -682,6 +754,8 @@ impl verify.Model<World, Act> for LedgerModel {
     }
 
     fn check(m: LedgerModel, s: World, mut broken: Vec<verify.FailureId>) {
+        if s.removed_placed { flag(m, mut broken, "never-held removed where placed") }
+        if s.removed_holder { flag(m, mut broken, "removed while it holds the worktree") }
         if s.stale_send { flag(m, mut broken, "sent on stale evidence") }
         if s.stale_act { flag(m, mut broken, "asked before removal") }
         if s.untracked_act { flag(m, mut broken, "removed while not issued") }

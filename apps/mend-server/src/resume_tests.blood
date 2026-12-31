@@ -224,6 +224,16 @@ priv fn holder_look(r: Rig, sid: str) -> Result<(str, i64), str> needs { std.sys
     }
 }
 
+/// Waits until `q`, one text from the rig's database, reads `want`.
+priv fn wait_db_text(r: Rig, q: str, want: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if db_text(r, q) == want { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(250)
+    }
+}
+
 /// `holder_look`, as the holder and epoch alone: ("", -1) when it could not look, saying why.
 priv fn holder_of(r: Rig, sid: str) -> (str, i64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     match holder_look(r, sid) {
@@ -698,6 +708,13 @@ test "a machine back after another's restore failed, or while another restores, 
             check(mut failures, kept1.stdout == "not saved, one\n", "node A goes on with the work it had not saved: ${kept1.stdout}${kept1.stderr}")
             let held2 = holder_words(r, s.sid, holder_a.clone(), epoch_a)
             check(mut failures, held2.is_empty(), "the worktree is node A's, as it was: $held2")
+            // Node B's workspace never held the worktree, and the session is node A's again: the
+            // server abandons it, its asks are fenced, and node B removes it on its own checks.
+            let abandoned = "SELECT coalesce(string_agg(basis, ',' ORDER BY inc), '') FROM workspaces WHERE session_id = '${s.sid}'::uuid AND node_id <> '$node_a_id' AND removal = 'removed'"
+            check(mut failures, wait_db_text(r, abandoned, "never_held", 180_000), "node B's workspace is removed as never held: '${db_text(r, abandoned)}'")
+            check(mut failures, wait_said(b.log, "removed (incarnation", 1, 60_000), "node B removed its workspace")
+            let left1 = in_workspace_b(r, b, s.sid, "agent", "true")?
+            check(mut failures, left1.status != (std.sys.Exit.Code { code: 0 }), "nothing of node B's workspace is left to run in")
             // 2. Cut off again with more work not saved; node B restores this time, and waits
             // before its take while node A comes back.
             cut_off(cut)
@@ -720,9 +737,13 @@ test "a machine back after another's restore failed, or while another restores, 
             check(mut failures, held3.is_empty(), "node B's take was refused, the session being node A's again: $held3")
             let b_said = std.sys.Fs.read_text(b.log) ?? ""
             check(mut failures, !b_said.contains("took the worktree under epoch"), "node B never took the worktree")
-            // Node B's workspace held nothing of the session's: it is no stale workspace.
+            // Node B's workspace held nothing of the session's: it is no stale workspace, nor one
+            // kept waiting for its machine's word, and it goes as never held too.
             let sv = saves_body(port, r.key, s.sid)
             check(mut failures, !sv.contains("another workspace took over"), "node B's workspace is not kept as stale: $sv")
+            check(mut failures, !sv.contains("kept until its machine says how it went"), "node B's workspace is not kept for its machine's word: $sv")
+            check(mut failures, wait_db_text(r, abandoned, "never_held,never_held", 180_000), "node B's second workspace is removed as never held: '${db_text(r, abandoned)}'")
+            check(mut failures, wait_said(b.log, "removed (incarnation", 2, 60_000), "node B removed its second workspace")
         }
         check(mut failures, ran.is_ok() || !failures.is_empty(), "ran without errors: ${std.text.show(ran)}")
         if nb is .Some(x) { kill_bg(x) }

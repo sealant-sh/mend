@@ -620,7 +620,8 @@ pub fn workspace_view(w: store.WsRow, save: store.SaveRow, stale: [store.StaleRo
         .Gone => if w.forgotten { "gone · its machine was forgotten; work after its last registered save is lost" } else { "gone · it was lost on its own; work after its last registered save is lost" },
         .Stopped => "stopped · its work is saved, and the next prompt brings it back",
         .Discarded => "discarded · ${w.discard_lost}",
-        .Removing => if w.discarded { "discarded · being removed" } else { "saved · being removed; the next prompt brings it back from the saves" },
+        .Removing => if w.discarded { "discarded · being removed" } else if w.never_held { "never used · it never held the session's work, and is being removed" } else { "saved · being removed; the next prompt brings it back from the saves" },
+        .NeverHeld => "never used · it never held the session's work, and was removed",
         .Saved => {
             let left = grace - w.evidence_secs
             if left > 0 { "saved · removed in ${(left + 59) / 60} min unless the session goes on" } else { "saved · removed soon" }
@@ -632,7 +633,7 @@ pub fn workspace_view(w: store.WsRow, save: store.SaveRow, stale: [store.StaleRo
         },
     }
     let can: Vec<str> = []
-    if l.rank() == 0 && !w.discarded {
+    if l.rank() == 0 && !w.discarded && !w.never_held {
         can.push("discard")
         if is_stale { can.push("export") }
     }

@@ -41,11 +41,13 @@ pub struct Saves {
     pub restoring: bool
     pub keep: Option<guestproto.Keep>
     pub platform: str
+    /// A process was started in the workspace.
+    pub started: bool = false
 }
 
 pub fn Conn.saves<S: ?Discard + Stream>(mut c: Conn<S>) -> Saves needs { std.sys.Clock } fails { Error } {
     match c.call(.Saves)? {
-        .Saves { chains, frozen, restoring, keep, platform } => Saves { chains, frozen, restoring, keep, platform },
+        .Saves { chains, frozen, restoring, keep, platform, started } => Saves { chains, frozen, restoring, keep, platform, started },
         .Failed { error } => fail Error.Refused { error },
         other => fail Error.Unexpected { reply: std.text.show(other) },
     }

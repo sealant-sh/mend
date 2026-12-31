@@ -1,0 +1,12 @@
+namespace store
+
+/// A workspace that never held its session's worktree, on a node the session is no longer placed
+/// on: the server abandons it (`removal.Row.abandon`, `store.abandon_never_held`), and it is
+/// removed on the basis `never_held`. The `workspaces` table and the writer of its `epoch`
+/// (`take_placed`) came in one migration and one change, so no row is at epoch 0 for having been
+/// made before epochs were written.
+pub const M0023_NEVER_HELD: str = r#"
+ALTER TABLE workspaces ADD COLUMN never_held boolean NOT NULL DEFAULT false;
+ALTER TABLE workspaces DROP CONSTRAINT workspaces_basis_check;
+ALTER TABLE workspaces ADD CONSTRAINT workspaces_basis_check CHECK (basis IN ('', 'saved', 'discarded', 'missing', 'never_held'));
+"#

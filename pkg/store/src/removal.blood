@@ -58,17 +58,18 @@ pub struct WsRow {
     pub discarded_secs: i64
     pub forgotten: bool
     pub removed_secs: i64
+    pub never_held: bool
 }
 
 priv fn ws_select() -> str {
-    "SELECT id::text AS id, session_id::text AS session_id, node_id, name, inc, version, saved, discarded, ask0, ask1, ask2, ask3, last_ask, taken, seq, removal, token, auth_version, basis, coalesce(hold_until > now(), false) AS held, next_token, epoch, fence_upto, extract(epoch FROM now() - evidence_at)::bigint AS evidence_secs, kept_why, discard_lost, coalesce(discarded_by::text, '') AS discarded_by, coalesce(extract(epoch FROM now() - discarded_at)::bigint, -1) AS discarded_secs, forgotten, coalesce(extract(epoch FROM now() - removed_at)::bigint, -1) AS removed_secs FROM workspaces"
+    "SELECT id::text AS id, session_id::text AS session_id, node_id, name, inc, version, saved, discarded, ask0, ask1, ask2, ask3, last_ask, taken, seq, removal, token, auth_version, basis, coalesce(hold_until > now(), false) AS held, next_token, epoch, fence_upto, extract(epoch FROM now() - evidence_at)::bigint AS evidence_secs, kept_why, discard_lost, coalesce(discarded_by::text, '') AS discarded_by, coalesce(extract(epoch FROM now() - discarded_at)::bigint, -1) AS discarded_secs, forgotten, coalesce(extract(epoch FROM now() - removed_at)::bigint, -1) AS removed_secs, never_held FROM workspaces"
 }
 
 priv fn u32_of(v: i64) -> u32 { if v < 0 { 0 } else if v > 4_294_967_295 { std.u32.MAX } else { v.to_u64().to_u32() } }
 
 /// The row as `pkg/removal` holds it.
 pub fn WsRow.row(w: WsRow) -> removal.Row {
-    let basis: removal.Basis = match w.basis { "discarded" => .Discarded, "missing" => .Missing, _ => .Saved }
+    let basis: removal.Basis = match w.basis { "discarded" => .Discarded, "missing" => .Missing, "never_held" => .NeverHeld, _ => .Saved }
     let rm: removal.Removal = match w.removal {
         "authorized" => .Authorized { token: u32_of(w.token), version: u32_of(w.auth_version) },
         "issued" => .Issued { token: u32_of(w.token) },
@@ -76,7 +77,7 @@ pub fn WsRow.row(w: WsRow) -> removal.Row {
         _ => .None,
     }
     removal.Row {
-        version: u32_of(w.version), saved: w.saved, discarded: w.discarded,
+        version: u32_of(w.version), saved: w.saved, discarded: w.discarded, never_held: w.never_held,
         asks: [u32_of(w.ask0), u32_of(w.ask1), u32_of(w.ask2), u32_of(w.ask3)],
         last_ask: u32_of(w.last_ask), taken: u32_of(w.taken), seq: u32_of(w.seq),
         removal: rm, hold: w.held, next_token: u32_of(w.next_token),
@@ -90,7 +91,7 @@ priv fn write_ws(tx: sql.Tx, id: str, was: removal.Row, r: removal.Row) needs { 
         .None => ("none", 0, 0, ""),
         .Authorized { token, version } => ("authorized", token.to_i64(), version.to_i64(), ""),
         .Issued { token } => ("issued", token.to_i64(), 0, ""),
-        .Removed { basis } => ("removed", 0, 0, match basis { .Saved => "saved", .Discarded => "discarded", .Missing => "missing" }),
+        .Removed { basis } => ("removed", 0, 0, match basis { .Saved => "saved", .Discarded => "discarded", .Missing => "missing", .NeverHeld => "never_held" }),
     }
     let v = r.version.to_i64()
     let moved = r.version != was.version
@@ -104,7 +105,7 @@ priv fn write_ws(tx: sql.Tx, id: str, was: removal.Row, r: removal.Row) needs { 
     let nt = r.next_token.to_i64()
     let hold = r.hold
     let removed = kind == "removed"
-    let _ = tx.exec(sql"UPDATE workspaces SET version = $v, saved = ${r.saved}, discarded = ${r.discarded}, ask0 = $a0, ask1 = $a1, ask2 = $a2, ask3 = $a3, last_ask = $la, taken = $tk, seq = $sq, removal = $kind, token = $token, auth_version = $auth, basis = $basis, next_token = $nt, hold_until = CASE WHEN $hold THEN now() + make_interval(secs => ${HOLD_SECS}) ELSE NULL END, evidence_at = CASE WHEN $moved THEN now() ELSE evidence_at END, removed_at = CASE WHEN $removed AND removed_at IS NULL THEN now() ELSE removed_at END WHERE id = $id::uuid")?
+    let _ = tx.exec(sql"UPDATE workspaces SET version = $v, saved = ${r.saved}, discarded = ${r.discarded}, never_held = ${r.never_held}, ask0 = $a0, ask1 = $a1, ask2 = $a2, ask3 = $a3, last_ask = $la, taken = $tk, seq = $sq, removal = $kind, token = $token, auth_version = $auth, basis = $basis, next_token = $nt, hold_until = CASE WHEN $hold THEN now() + make_interval(secs => ${HOLD_SECS}) ELSE NULL END, evidence_at = CASE WHEN $moved THEN now() ELSE evidence_at END, removed_at = CASE WHEN $removed AND removed_at IS NULL THEN now() ELSE removed_at END WHERE id = $id::uuid")?
 }
 
 /// How long a remover holds an authorized removal before another may take it.
@@ -209,12 +210,13 @@ pub fn label_name(l: removal.Label) -> str {
         .Gone => "gone",
         .Stopped => "stopped",
         .Discarded => "discarded",
+        .NeverHeld => "never_held",
     }
 }
 
 // The remover.
 
-/// A workspace the remover may take: one discarded, or saved with nothing asked and either stood
+/// A workspace the remover may take: one discarded or abandoned, or saved with nothing asked and either stood
 /// `grace_secs` since its evidence moved or lost the worktree to another, with no turn of its
 /// session queued, sent or running on its node: a prompt that waits runs in the workspace there.
 @derive(sql.Row, Eq, Show)
@@ -224,13 +226,13 @@ pub struct Due {
 }
 
 pub fn removals_due(grace_secs: i64, limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT x.id::text AS id, x.version FROM workspaces x LEFT JOIN worktrees w ON w.session_id = x.session_id JOIN sessions s ON s.id = x.session_id WHERE x.removal IN ('none', 'authorized') AND NOT x.forgotten AND (x.removal = 'none' OR x.hold_until IS NULL OR x.hold_until <= now()) AND x.ask0 = 0 AND x.ask1 = 0 AND x.ask2 = 0 AND x.ask3 = 0 AND (x.refused_at IS NULL OR x.refused_at <= now() - interval '60 seconds') AND (x.discarded OR (x.saved AND (x.evidence_at <= now() - make_interval(secs => CASE WHEN EXISTS (SELECT 1 FROM nodes n WHERE n.id::text = x.node_id AND n.drained_at IS NOT NULL) THEN 0 ELSE $grace_secs END) OR (x.epoch > 0 AND coalesce(w.holder, '') <> x.node_id || '/' || x.name)))) AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id = x.session_id AND s.node_id = x.node_id AND (t.phase IN ('sending', 'running') OR (t.phase = 'queued' AND NOT x.discarded))) ORDER BY x.evidence_at LIMIT $limit".query_as<Due>()?
+    sql"SELECT x.id::text AS id, x.version FROM workspaces x LEFT JOIN worktrees w ON w.session_id = x.session_id JOIN sessions s ON s.id = x.session_id WHERE x.removal IN ('none', 'authorized') AND NOT x.forgotten AND (x.removal = 'none' OR x.hold_until IS NULL OR x.hold_until <= now()) AND x.ask0 = 0 AND x.ask1 = 0 AND x.ask2 = 0 AND x.ask3 = 0 AND (x.refused_at IS NULL OR x.refused_at <= now() - interval '60 seconds') AND (x.discarded OR x.never_held OR (x.saved AND (x.evidence_at <= now() - make_interval(secs => CASE WHEN EXISTS (SELECT 1 FROM nodes n WHERE n.id::text = x.node_id AND n.drained_at IS NOT NULL) THEN 0 ELSE $grace_secs END) OR (x.epoch > 0 AND coalesce(w.holder, '') <> x.node_id || '/' || x.name)))) AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id = x.session_id AND s.node_id = x.node_id AND (t.phase IN ('sending', 'running') OR (t.phase = 'queued' AND NOT x.discarded))) ORDER BY x.evidence_at LIMIT $limit".query_as<Due>()?
 }
 
-/// Discarded workspaces with asks open that their node has not been asked to fence: each is asked
-/// to fence up to its last ask.
+/// Discarded or abandoned workspaces with asks open that their node has not been asked to fence:
+/// each is asked to fence up to its last ask.
 pub fn ask_fences() -> u64 needs { sql.Db } fails { sql.Error } {
-    sql"UPDATE workspaces SET fence_upto = last_ask WHERE discarded AND removal <> 'removed' AND NOT forgotten AND fence_upto < last_ask AND (ask0 <> 0 OR ask1 <> 0 OR ask2 <> 0 OR ask3 <> 0)".exec()?.to_u64()
+    sql"UPDATE workspaces SET fence_upto = last_ask WHERE (discarded OR never_held) AND removal <> 'removed' AND NOT forgotten AND fence_upto < last_ask AND (ask0 <> 0 OR ask1 <> 0 OR ask2 <> 0 OR ask3 <> 0)".exec()?.to_u64()
 }
 
 /// Authorizes the removal of row `id` decided on version `read`. Returns its token, or none.
@@ -273,7 +275,7 @@ pub fn issue_removal(id: str, token: u32) -> bool needs { sql.Db } fails { sql.E
 }
 
 @derive(sql.Row, Eq, Show)
-priv struct IssuedRow { session_id: str, name: str, inc: i64, token: i64, basis: str, discarded: bool }
+priv struct IssuedRow { session_id: str, name: str, inc: i64, token: i64, basis: str, discarded: bool, never_held: bool }
 
 @derive(sql.Row, Eq, Show)
 priv struct FenceRow { session_id: str, name: str, inc: i64, fence_upto: i64 }
@@ -281,10 +283,10 @@ priv struct FenceRow { session_id: str, name: str, inc: i64, fence_upto: i64 }
 /// What the ledger asks of node `node`: every removal issued to it, and every fence.
 pub fn removals_for(node: str) -> nodeproto.Removals needs { sql.Db } fails { sql.Error } {
     let out = nodeproto.Removals {}
-    for r in move sql"SELECT session_id::text AS session_id, name, inc, token, basis, discarded FROM workspaces WHERE node_id = $node AND removal = 'issued' AND NOT forgotten ORDER BY evidence_at LIMIT 256".query_as<IssuedRow>()? {
-        out.removals.push(nodeproto.RemovalAsk { session: r.session_id, workspace: r.name, inc: r.inc.to_u64(), token: r.token.to_u64(), basis: if r.discarded { "discarded" } else { "saved" } })
+    for r in move sql"SELECT session_id::text AS session_id, name, inc, token, basis, discarded, never_held FROM workspaces WHERE node_id = $node AND removal = 'issued' AND NOT forgotten ORDER BY evidence_at LIMIT 256".query_as<IssuedRow>()? {
+        out.removals.push(nodeproto.RemovalAsk { session: r.session_id, workspace: r.name, inc: r.inc.to_u64(), token: r.token.to_u64(), basis: if r.discarded { "discarded" } else if r.never_held { "never_held" } else { "saved" } })
     }
-    for f in move sql"SELECT session_id::text AS session_id, name, inc, fence_upto FROM workspaces WHERE node_id = $node AND discarded AND removal <> 'removed' AND NOT forgotten AND fence_upto > 0 AND (ask0 <> 0 OR ask1 <> 0 OR ask2 <> 0 OR ask3 <> 0) LIMIT 256".query_as<FenceRow>()? {
+    for f in move sql"SELECT session_id::text AS session_id, name, inc, fence_upto FROM workspaces WHERE node_id = $node AND (discarded OR never_held) AND removal <> 'removed' AND NOT forgotten AND fence_upto > 0 AND (ask0 <> 0 OR ask1 <> 0 OR ask2 <> 0 OR ask3 <> 0) LIMIT 256".query_as<FenceRow>()? {
         out.fences.push(nodeproto.FenceAsk { session: f.session_id, workspace: f.name, inc: f.inc.to_u64(), upto: f.fence_upto.to_u64() })
     }
     out
@@ -333,7 +335,7 @@ pub fn report_removed(session: str, node: str, inc: i64, token: u64, outcome: Ou
             let _ = tx.exec(sql"UPDATE worktrees SET holder = '' WHERE session_id = $session::uuid AND holder = $holder")?
             let _ = tx.exec(sql"DELETE FROM node_logs WHERE session_id = $session::uuid AND node_id = $node")?
             let _ = tx.exec(sql"DELETE FROM stale_workspaces WHERE session_id = $session::uuid AND node_id = $node AND workspace = $name")?
-            let b = match basis { .Saved => "stopped", .Discarded => "discarded", .Missing => "gone" }
+            let b = match basis { .Saved => "stopped", .Discarded => "discarded", .Missing => "gone", .NeverHeld => "never_held" }
             let _ = append_event(tx, session, "", "workspace.removed", sql"jsonb_build_object('node', $node::text, 'workspace', $name::text, 'inc', $inc::bigint, 'label', $b::text)")?
         }
         true
@@ -354,6 +356,45 @@ pub fn report_fenced(session: str, node: str, inc: i64, upto: u64) -> bool needs
         let _ = tx.exec(sql"DELETE FROM workspace_asks WHERE workspace_id = $wid::uuid AND ask <= $u")?
         true
     })?
+}
+
+// A workspace that never held its worktree.
+
+/// Workspaces that may never have held their session's worktree, on a node the session is not
+/// placed on: what `abandon_never_held` decides on, under the locks. Its epoch is 0: the take
+/// writes the epoch it gives on the workspace's row in the same transaction (`take_placed`), so
+/// one at 0 never took the worktree, never had a save of the session registered, and never ran an
+/// agent, which the node starts only after the take.
+pub fn never_held_due(limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT x.id::text AS id, x.version FROM workspaces x JOIN sessions s ON s.id = x.session_id WHERE x.removal IN ('none', 'authorized') AND NOT x.discarded AND NOT x.never_held AND NOT x.forgotten AND x.epoch = 0 AND s.node_id <> x.node_id ORDER BY x.evidence_at LIMIT $limit".query_as<Due>()?
+}
+
+/// Abandons workspace row `id` (`removal.Row.abandon`) when it never held its session's worktree
+/// and the session is placed on another node, both read under the session's lock, the worktree's
+/// and the row's: a placement on its node (`move_session`) and a take (`take_placed`) take the
+/// session's lock too, and refuse a row abandoned, so neither comes between. Returns whether it
+/// was abandoned.
+pub fn abandon_never_held(id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(seen) = workspace_row(id)? else { return false }
+    let session = seen.session_id.clone()
+    sql.tx({ mut tx =>
+        let .Some(placed) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $session::uuid FOR UPDATE")? else { return false }
+        let holder = tx.scalar_opt<str>(sql"SELECT holder FROM worktrees WHERE session_id = $session::uuid FOR UPDATE")? ?? ""
+        let select = ws_select()
+        let .Some(w) = tx.query_opt<WsRow>(sql"${sql.frag(select)} WHERE id = $id::uuid AND session_id = $session::uuid FOR UPDATE")? else { return false }
+        if w.epoch != 0 || w.forgotten || w.removal == "removed" || placed == w.node_id || holder == "${w.node_id}/${w.name}" { return false }
+        let r = w.row()
+        let next = r.abandon()
+        if next == r { return false }
+        write_ws(tx, id, r, next)?
+        true
+    })?
+}
+
+/// Whether node `node` keeps a workspace of `session`, not removed, that the server abandoned:
+/// the session is never placed there until it is removed. Read under the session's lock.
+pub fn abandoned_on(tx: sql.Tx, session: str, node: str) -> bool needs { sql.Db } fails { sql.Error } {
+    tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM workspaces WHERE session_id = $session::uuid AND node_id = $node AND removal <> 'removed' AND never_held)")?
 }
 
 /// Records the lease's epoch workspace `holder` (`<node>/<name>`) of `session` took.
@@ -390,7 +431,7 @@ priv struct EndRow { node_id: str, blocked: bool, ended: bool, present: bool }
 
 pub fn not_there(id: str) -> NotThere needs { sql.Db } fails { sql.Error } {
     let out = NotThere { blocked: [], ended: [] }
-    for r in move sql"SELECT x.node_id, bool_or(x.removal <> 'removed' AND (x.discarded OR x.removal = 'issued' OR (x.epoch > 0 AND coalesce(w.holder, '') <> x.node_id || '/' || x.name))) AS blocked, bool_and(x.removal = 'removed' OR x.discarded OR x.removal = 'issued') AS ended, bool_or(x.removal <> 'removed') AS present FROM workspaces x LEFT JOIN worktrees w ON w.session_id = x.session_id WHERE x.session_id = $id::uuid GROUP BY x.node_id".query_as<EndRow>()? {
+    for r in move sql"SELECT x.node_id, bool_or(x.removal <> 'removed' AND (x.discarded OR x.never_held OR x.removal = 'issued' OR (x.epoch > 0 AND coalesce(w.holder, '') <> x.node_id || '/' || x.name))) AS blocked, bool_and(x.removal = 'removed' OR x.discarded OR x.never_held OR x.removal = 'issued') AS ended, bool_or(x.removal <> 'removed') AS present FROM workspaces x LEFT JOIN worktrees w ON w.session_id = x.session_id WHERE x.session_id = $id::uuid GROUP BY x.node_id".query_as<EndRow>()? {
         if r.blocked { out.blocked.push(r.node_id.clone()) }
         if r.ended { out.ended.push(r.node_id.clone()) }
         if r.present { out.present.push(r.node_id.clone()) }
