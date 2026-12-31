@@ -6,5 +6,6 @@ Package {
         Dep { name: "egress", caps: [] }
         Dep { name: "linux", caps: [], allow_ffi: true }
     ]
+    test_deps: [Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }]
     test_caps: [.Env, .Stdio, .Random, .Net, .Scheduler]
 }

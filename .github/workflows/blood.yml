@@ -71,6 +71,14 @@ jobs:
       # Every later step is offline and refuses a package.lock that is out of date.
       - run: blood pkg fetch
       - run: blood --frozen check
+      # `check` accepts what `build` can refuse (Blood 0.0.28 refused mend-node's cmd_serve only at
+      # build): every program is built here too.
+      - name: Build every program
+        run: |
+          mkdir -p out/all
+          for e in mend.main mend.server.main node.main proxy.main guest.main runner.main mendcap.main; do
+            blood --frozen build "$e" -o "out/all/$e"
+          done
       # What each suite runs, read from blood's JSON against tooling/gates/suites/: a test that is
       # skipped, refused, cached, missing or not on the list fails the step.
       - name: Every test that needs nothing but Blood
@@ -728,11 +736,16 @@ jobs:
           echo "2a542df32eac02ee17b9d844fb2aa1de00dafa5476579ba8a3ba862e9d572ea0  prometheus-3.15.0.linux-amd64.tar.gz" | sha256sum -c
           tar -xzf prometheus-3.15.0.linux-amd64.tar.gz prometheus-3.15.0.linux-amd64/promtool
       - run: blood pkg fetch
+      - name: Build mend-node
+        run: |
+          mkdir -p out
+          blood --frozen build node.main -o out/mend-node
       - name: Telemetry against stand-ins, the Collector and promtool
         shell: bash
         env:
           MEND_OTELCOL_BIN: ${{ runner.temp }}/otelcol/otelcol-contrib
           MEND_PROMTOOL_BIN: ${{ runner.temp }}/prometheus-3.15.0.linux-amd64/promtool
+          MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
         run: python3 -I tooling/gates/gates.py run telemetry
 
   # mend-egress: its OpenSSL binding, the pure policy core, and the built proxy end to end

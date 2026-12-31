@@ -39,6 +39,8 @@ egress.no bytes make the PROXY v2 reader trap
 egress.no bytes make the head parsers trap
 egress.no load, revocation, heartbeat or lapse leaves a revoked or lease-less secret in use
 egress.node.Restricted access lists its hosts, a path makes the proxy see requests, and Standard lists none
+egress.node.a proxy this node stopped is said at Info when the next starts, and one that ended on its own as an error
+egress.node.a proxy's end is read as a trap, out of memory, a signal or a failure
 egress.node.a reply from the admin socket is read whole by its Content-Length
 egress.only origin-form targets without fragments are origin form
 egress.only strict literals are addresses

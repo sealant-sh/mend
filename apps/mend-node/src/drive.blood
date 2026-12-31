@@ -114,7 +114,7 @@ pub fn login_stale(s: Slot) -> bool { withdraw_due(s) || replace_due(s) }
 
 /// Takes a withdrawn login out of the workspace: the process that holds it stops (its turn ends
 /// as interrupted), each of its files is blanked, and the proxy holds no secret of it.
-priv fn withdraw_login(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { runtime.Runtime, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+priv fn withdraw_login(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs } fails { Broke } {
     let .Some(l) = s.login.clone() else { return }
     if !s.st.run.is_empty() { lose_run(mut s, mut c, up, "the login it ran on was withdrawn: ${l.refused}", true)? }
     let user: guestproto.User = .Name { name: s.cfg.user.clone() }
@@ -129,7 +129,7 @@ priv fn withdraw_login(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: 
     }
     s.st.login_version = 0
     save(s)?
-    say("session ${s.st.session}: the login was withdrawn and taken out of its workspace")
+    std.Log.log(.Info, "node.drive", "session ${s.st.session}: the login was withdrawn and taken out of its workspace", [.Str(telemetry.SESSION_ID, s.st.session)])
 }
 
 /// Puts the owner's login in place: its files in the agent's home, when they differ from the ones
@@ -159,7 +159,7 @@ priv fn place_login(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs {
 /// Sends one write the adapter asked for, unless this process already took it. `delivered`
 /// names a turn that the write gives to the agent: it is marked delivered in the same save that
 /// says the write was taken.
-priv fn write(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, bytes: [u8], delivered: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Broke, Lost } {
+priv fn write(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, bytes: [u8], delivered: str) needs { std.Log, std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
     if bytes.is_empty() { return }
     let k = r.asked
     r.asked += 1
@@ -168,7 +168,7 @@ priv fn write(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, b
     save(s)?
     c.write_input(s.st.run, bytes) catch { e => fail Lost { why: "writing to ${agent_name(agent_of(s.st))}: ${show_error(e)}" } }
     if !delivered.is_empty() && s.cfg.hold_turn_write_ms > 0 {
-        say("holding the write of turn $delivered for ${s.cfg.hold_turn_write_ms} ms (MEND_NODE_TEST_HOLD_TURN_WRITE_MS)")
+        std.Log.log(.Info, "node.drive", "holding the write of turn $delivered for ${s.cfg.hold_turn_write_ms} ms (MEND_NODE_TEST_HOLD_TURN_WRITE_MS)")
         let flag = std.sync.WaitFlag.new()
         let _ = flag.wait_timeout(s.cfg.hold_turn_write_ms * 1_000_000)
     }
@@ -228,7 +228,7 @@ priv fn close_requests(mut s: Slot, up: std.sync.Channel<Up>, turn: str, why: st
 }
 
 /// The agent ended turn `turn`: its usage and change go into the log, then its end.
-priv fn finish(mut s: Slot, r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, base: str, turn: str, outcome: session.Outcome, reason: str, refused_login: bool) needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+priv fn finish(mut s: Slot, r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, base: str, turn: str, outcome: session.Outcome, reason: str, refused_login: bool) needs { std.Log, std.sys.Clock, std.sys.Fs } fails { Broke } {
     let .Some(i) = find(s.st, turn) else { return }
     let t = s.st.turns[i].state()
     if t.ended() { return }
@@ -246,7 +246,7 @@ priv fn finish(mut s: Slot, r: Run, mut c: guesthost.Conn<runtime.Channel>, up: 
     // goes first: the server keeps the first it hears.
     if !base.is_empty() { log_entry(mut s, up, turn, .Base { commit: base.clone() }, NO_SRC)? }
     let (n, why) = mark_now(mut c)
-    if n == 0 { say("session ${s.st.session}: no checkpoint after turn $turn: $why") }
+    if n == 0 { std.Log.log(.Warn, "node.drive", "session ${s.st.session}: no checkpoint after turn $turn: $why", [.Str(telemetry.SESSION_ID, s.st.session)]) }
     log_entry(mut s, up, turn, .Checkpoint { n, why }, NO_SRC)?
     let ended = t.finish(outcome) ?? session.NodeTurn { held: .Ended { outcome } }
     turn_to(mut s, up, i, ended, reason)?
@@ -284,7 +284,7 @@ priv fn questions_of(qs: Vec<agent.Question>) -> Vec<nodeproto.Question> {
 }
 
 /// Feeds one record of the agent's output to the adapter and acts on what it says.
-priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, base: str, data: [u8], seq: u64) needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke, Lost } {
+priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, base: str, data: [u8], seq: u64) needs { std.Log, std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
     let out = r.adapter.feed(data)
     write(mut s, mut r, mut c, out.bytes.view_of(), "")?
     let who = agent_name(agent_of(s.st))
@@ -297,7 +297,7 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
             .SessionReady { thread_id } => {
                 r.ready = true
                 if s.asked_ms > 0 {
-                    say("session ${s.st.session}: its agent is ready ${now_ms() - s.asked_ms} ms after its new workspace was asked for")
+                    std.Log.log(.Info, "node.drive", "session ${s.st.session}: its agent is ready ${now_ms() - s.asked_ms} ms after its new workspace was asked for", [.Str(telemetry.SESSION_ID, s.st.session)])
                     s.asked_ms = 0
                 }
                 // Claude's new conversation is the server's to keep once a turn of it began:
@@ -426,7 +426,7 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
 }
 
 /// Gives the process an input: the start of turn `turn`, a stop of it, or an answer.
-priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, input: InputRec) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
+priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, input: InputRec) needs { std.Log, std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
     // Replayed, an input's writes were all taken before: one that would go out now is a turn
     // reaching the agent a second time.
     if !r.live && r.asked >= s.st.writes { fail Lost { why: "the replay of the agent's conversation does not match what was sent" } }
@@ -542,7 +542,7 @@ priv fn start_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { r
 
 /// Attaches to the process and feeds the adapter everything it already said, with the inputs at
 /// the points they were given.
-priv fn resume(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, base: str) -> Run needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke, Lost } {
+priv fn resume(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, base: str) -> Run needs { std.Log, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke, Lost } {
     let ws = workspace_dir(s.cfg.ctx.root, s.st.workspace)
     std.sys.Fs.make_dir_all(std.path.join(ws, "runs")) catch { e => fail io("make", e) }
     let out = Log.open(log_path(ws, s.st.run)) catch { e => fail io("open", e) }
@@ -583,7 +583,7 @@ priv fn resume(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync
 
 /// Gives the agent the answers the person gave to its requests in the running turn. An answer
 /// that cannot reach it any more is said to have missed it.
-priv fn give_answers(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
+priv fn give_answers(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { std.Log, std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
     let ours = if r.active is .Some((o, _)) { o.clone() } else if r.starting is .Some((_, o)) { o.clone() } else { "" }
     let due: Vec<ReqRec> = []
     for x in s.st.requests { if x.state == "answered" { due.push(x.clone()) } }
@@ -619,7 +619,7 @@ priv fn give_answers(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Chan
 
 /// What the session should do next with a ready process: start the next turn, stop one, or give
 /// an answer.
-priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { runtime.Runtime, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
+priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
     // A login withdrawn while the agent runs stops it at once; the drive loop then takes the
     // login out of the workspace.
     if withdraw_due(s) && s.login is .Some(l) { fail Lost { why: "the login it ran on was withdrawn: ${l.refused}" } }
@@ -668,8 +668,8 @@ priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>,
 
 /// The process is lost: the turn the agent had ends as interrupted, and the process is stopped so
 /// a new one, resuming the conversation, can take the next turn.
-priv fn lose_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, why: str, ready: bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Broke } {
-    say("session ${s.st.session}: $why")
+priv fn lose_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, why: str, ready: bool) needs { std.Log, std.sys.Clock, std.sys.Fs } fails { Broke } {
+    std.Log.log(.Info, "node.drive", "session ${s.st.session}: $why", [.Str(telemetry.SESSION_ID, s.st.session)])
     let who = agent_name(agent_of(s.st))
     close_requests(mut s, up, "", "$who went away before the answer reached it: $why")?
     for i in 0..s.st.turns.len() {
@@ -695,7 +695,7 @@ priv fn lose_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sy
         if stop_agent(mut c, s.st.run) {
             s.st.ended.push(s.st.run.clone())
         } else {
-            say("session ${s.st.session}: cannot stop ${s.st.run} now; it is stopped before the next process starts")
+            std.Log.log(.Error, "node.drive", "session ${s.st.session}: cannot stop ${s.st.run} now; it is stopped before the next process starts", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "node.drive.lose_run")])
             s.st.strays.push(s.st.run.clone())
         }
     }
@@ -727,7 +727,7 @@ priv fn wait_login(mut s: Slot, inbox: std.sync.Channel<SlotMsg>, up: std.sync.C
 
 /// Drives the session's agent until it has been idle for `Serve.idle_ms`, or the session left.
 /// Returns false when the link closed.
-priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { Broke } {
+priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Broke } {
     if s.st.doomed { lose_run(mut s, mut c, up, "its process was left in a state that cannot be known", true)? }
     loop {
         if withdraw_due(s) { withdraw_login(mut s, mut c, up)? }
@@ -793,7 +793,7 @@ priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, in
 priv const BROKER_AGAIN_MS: u64 = 15_000
 
 /// Reads the agent's output and gives it inputs until the session is idle long enough.
-priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { Broke, Lost } {
+priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Broke, Lost } {
     let idle_since = now_ms()
     let who = agent_name(agent_of(s.st))
     loop {
@@ -816,7 +816,7 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
         match pump(mut c, mut r.follow, mut r.out, PUMP_MS)? {
             .Idle => {},
             .Lost { why } => {
-                say("session ${s.st.session}: $why; connecting again")
+                std.Log.log(.Warn, "node.drive", "session ${s.st.session}: $why; connecting again", [.Str(telemetry.SESSION_ID, s.st.session)])
                 let _ = reattach(s.st.workspace, mut c, r.follow) catch { b => fail Lost { why: b.why } }
             },
             .Step { step } => match step {

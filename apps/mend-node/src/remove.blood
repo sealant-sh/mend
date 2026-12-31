@@ -20,7 +20,7 @@ pub const REMOVER_MS: u64 = 1_000
 /// kept, the runtime not asked yet). The node says when it waits, so a test can kill it there.
 pub fn remove_hold_file() -> str needs { std.sys.Env } { std.sys.Env.var("MEND_NODE_TEST_REMOVE_HOLD_FILE") ?? "" }
 
-priv fn hold_at(path: str, point: str, ws: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn hold_at(path: str, point: str, ws: str) needs { std.Log, std.sys.Fs, std.sys.Clock } {
     if path.is_empty() { return }
     let said = false
     loop {
@@ -28,7 +28,7 @@ priv fn hold_at(path: str, point: str, ws: str) needs { std.sys.Fs, std.sys.Cloc
         let .Some(t) = text else { return }
         if t.trim() != point { return }
         if !said {
-            say("workspace $ws: its removal holds $point")
+            std.Log.log(.Info, "node.remove", "workspace $ws: its removal holds $point")
             said = true
         }
         std.sys.Clock.sleep(std.time.millis(50))
@@ -44,10 +44,10 @@ priv fn tell_removed(reach: Reach, root: str, ws: str, rec: RemovalRec) -> bool 
 }
 
 /// Keeps `rec` as this node's answer, then says it.
-priv fn keep_answer(reach: Reach, root: str, ws: str, rec: RemovalRec) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn keep_answer(reach: Reach, root: str, ws: str, rec: RemovalRec) needs { std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
     let kept = try ledger_apply(root, ws, .Record { rec: rec.clone() })
     if kept is .Err(b) {
-        say("workspace $ws: its removal's answer cannot be kept: ${b.why}; it is not said")
+        std.Log.log(.Error, "node.remove", "workspace $ws: its removal's answer cannot be kept: ${b.why}; it is not said", [.Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "node.remove.keep_answer")])
         return
     }
     if rec.outcome != "acting" { let _ = tell_removed(reach, root, ws, rec) }
@@ -77,27 +77,27 @@ priv fn forget_session(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, 
 
 /// Finishes a removal begun (`acting`): the books, the runtime, the records. Returns whether it
 /// finished; one that did not is finished on a later round.
-priv fn finish_removal(reach: Reach, root: str, ws: str, rec: RemovalRec, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) -> bool needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+priv fn finish_removal(reach: Reach, root: str, ws: str, rec: RemovalRec, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) -> bool needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
     hold_at(reach.remove_hold_file, "after", ws)
     if !rec.session.is_empty() && !forget_session(up, forgot, rec.session) {
-        say("workspace $ws: its session is still served here; its removal goes on in a moment")
+        std.Log.log(.Info, "node.remove", "workspace $ws: its session is still served here; its removal goes on in a moment")
         return false
     }
     let gone = try runtime.Runtime.remove(ws)
     if gone is .Err(e) {
-        say("workspace $ws: removing it: ${show_runtime(e)}; tried again")
+        std.Log.log(.Warn, "node.remove", "workspace $ws: removing it: ${show_runtime(e)}; tried again")
         return false
     }
     let dir = workspace_dir(root, ws)
     let cleared = try std.sys.Fs.remove_tree(dir)
     if cleared.is_err() && (std.sys.Fs.exists(dir) ?? true) {
-        say("workspace $ws: its records cannot be removed; tried again")
+        std.Log.log(.Error, "node.remove", "workspace $ws: its records cannot be removed; tried again", [.Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "node.remove.finish_removal")])
         return false
     }
     let done = rec.clone()
     done.outcome = "acted"
     keep_answer(reach, root, ws, done)
-    say("workspace $ws: removed (incarnation ${rec.inc}, removal ${rec.token})")
+    std.Log.log(.Info, "node.remove", "workspace $ws: removed (incarnation ${rec.inc}, removal ${rec.token})")
     true
 }
 
@@ -113,11 +113,13 @@ priv fn present(root: str, ws: str) -> bool needs { runtime.Runtime, std.sys.Fs 
 }
 
 /// Acts on one removal the server issued.
-priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let sp = std.Log.span_at(.Info, "node.remove", .None, "removal")
+    defer sp.end()
     let ws = a.workspace.clone()
     if !nodeproto.is_uuid(a.session) || ws != workspace_of(a.session) || a.inc == 0 { return }
     let .Some(l) = load_ledger(root, ws) else {
-        say("workspace $ws: its ledger file cannot be read; its removal waits")
+        std.Log.log(.Error, "node.remove", "workspace $ws: its ledger file cannot be read; its removal waits", [.Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "node.remove.remove_issued")])
         return
     }
     // The same request again: the same answer.
@@ -159,7 +161,7 @@ priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.
         // Not known to be stopped: it may run, and hold work done since it said saved.
         .Err(e) => {
             std.sys.Fs.close_quiet(move lock)
-            say("workspace $ws: cannot see whether it runs: ${show_runtime(e)}; its removal waits")
+            std.Log.log(.Error, "node.remove", "workspace $ws: cannot see whether it runs: ${show_runtime(e)}; its removal waits", [.Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "node.remove.remove_issued")])
             return
         },
     }
@@ -184,7 +186,7 @@ priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.
         let rec = base.clone()
         rec.outcome = "refused"
         rec.why = kept_why.clone()
-        say("workspace $ws: kept: $kept_why")
+        std.Log.log(.Warn, "node.remove", "workspace $ws: kept: $kept_why")
         keep_answer(reach, root, ws, rec)
         return
     }
@@ -197,7 +199,7 @@ priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.
 }
 
 /// Every answer kept and not yet heard, and every removal begun: said, and finished.
-priv fn catch_up(reach: Reach, root: str, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+priv fn catch_up(reach: Reach, root: str, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
     let names = std.sys.Fs.list(ledger_dir(root)) ?? []
     for e in names {
         if !e.name.ends_with(".json") { continue }
@@ -227,7 +229,7 @@ priv fn fence_one(reach: Reach, root: str, f: nodeproto.FenceAsk) needs { std.sy
 }
 
 /// The remover's thread: until `stop` closes.
-pub fn run_remover(reach: Reach, root: str, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>) needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+pub fn run_remover(reach: Reach, root: str, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
     catch_up(reach, root, up, forgot)
     loop {
         let got = stop.recv_timeout(REMOVER_MS * 1_000_000)

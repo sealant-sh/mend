@@ -1,5 +1,6 @@
-# The tests suite `telemetry` runs: what leaves a program, against stand-ins, the OpenTelemetry Collector and promtool
+# The tests suite `telemetry` runs: what leaves a program, against stand-ins, the OpenTelemetry Collector and promtool, and mend-node exporting
 # Written by `gates.py lists --update telemetry`; read by `gates.py run telemetry`.
+node.mend-node serve sends its records to a collector over TLS, and what may not leave stays here
 telemetry.export.a batch on a kept connection the collector closes as it is used is sent on a new one
 telemetry.export.a collector that answers 429 with Retry-After is not asked again before then
 telemetry.export.a dead, refusing, slow, silent or frozen collector and Sentry leave a turn's latency and memory as they were

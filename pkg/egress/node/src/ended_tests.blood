@@ -1,0 +1,38 @@
+namespace egress.node
+
+test "a proxy's end is read as a trap, out of memory, a signal or a failure" {
+    let trap = "a line\nblood trap: bounds_check in proxy:proxy.step at proxy.blood:3: index 5 out of bounds for len 1\nbacktrace:\n"
+    assert ended_of("exit 101", trap, 0, 0) == Ended { kind: "exit.trap", reason: "bounds_check", code: 101 }
+    assert ended_of("exit 101", "no trap said", 0, 0).kind == "exit.failed"
+    assert ended_of("signal 9", "", 3, 4) == Ended { kind: "exit.oom", reason: "sigkill", code: 9 }
+    // A SIGKILL with no new kill by the OOM killer is someone's kill -9.
+    assert ended_of("signal 9", "", 4, 4) == Ended { kind: "exit.signal", reason: "sigkill", code: 9 }
+    assert ended_of("signal 15", "", 0, 0).reason == "sigterm"
+    assert ended_of("exit 3", "", 0, 0).kind == "exit.failed"
+    assert ended_of("exit 0", "", 0, 0).kind == "exit.ok"
+    assert ended_of("garbled", "", 0, 0).kind == "exit.failed"
+}
+
+test "a proxy this node stopped is said at Info when the next starts, and one that ended on its own as an error" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-ended")?
+        let d = tmp.path()
+        let p = Place { dir: d, admin: std.path.join(d, "admin.sock") }
+        let buf = log.Ring.Buffer.new(8)
+        defer buf.close()
+        provide { std.Log.Null, log.Ring(buf) } {
+            std.sys.write_text(file(p, "egress.exit"), "signal 15") ?? ()
+            std.sys.write_text(file(p, "egress.stopped"), "42") ?? ()
+            report_end(p)
+            std.sys.Fs.remove(file(p, "egress.stopped")) ?? ()
+            report_end(p)
+        }
+        let got = buf.snapshot()
+        assert got.len() == 2
+        assert got[0].level == .Info
+        assert got[0].fields.len() == 0
+        assert got[1].level == .Error
+        assert got[1].fields.any { f => f.key == "error.kind" && (f.value is .Str(v) && v == "exit.signal") }
+        std.r#test.TempDir.close(move tmp)?
+    }
+}

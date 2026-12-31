@@ -43,7 +43,7 @@ pub const RESTORE_MS: u64 = 1_800_000
 
 /// Copies the last saves of workspace `from` into the guest of `c`'s, and restores them there
 /// before anything runs. Returns the commit the repository is at.
-pub fn restore_from(mut c: guesthost.Conn<runtime.Channel>, from: str, user: str) -> str needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Broke } {
+pub fn restore_from(mut c: guesthost.Conn<runtime.Channel>, from: str, user: str) -> str needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Broke } {
     let src = connect(from, 20_000)?
     let saves = try src.saves()
     let heads = match saves {
@@ -63,7 +63,7 @@ pub fn restore_from(mut c: guesthost.Conn<runtime.Channel>, from: str, user: str
         .Ok(b) => b,
         .Err(e) => fail guest_failed("copying the saves of $from", e),
     }
-    std.sys.Stdio.eprintln("mend-node: copied $bytes bytes of saves from $from")
+    std.Log.log(.Info, "node.restore", "copied $bytes bytes of saves from $from")
     c.restore(heads, keep_of(user, from, 1), RESTORE_MS) catch { e => fail guest_failed("restoring the saves of $from", e) }
     let head = exec(mut c, user, ["git", "-C", REPO, "rev-parse", "HEAD"], "/", [])?
     if !head.ok() { fail broke("the restored repository has no HEAD: ${head.why()}") }
@@ -72,17 +72,17 @@ pub fn restore_from(mut c: guesthost.Conn<runtime.Channel>, from: str, user: str
 
 /// Says once, for a workspace made before Docker workspaces had a proxy, that it still has
 /// Docker's own network.
-pub fn say_open_network(dir: str, id: str) needs { std.sys.Fs, std.sys.Stdio } {
+pub fn say_open_network(dir: str, id: str) needs { std.Log, std.sys.Fs } {
     let said = std.path.join(dir, "open-network-said")
     if std.sys.Fs.exists(said) ?? false { return }
-    std.sys.Stdio.eprintln("mend-node: workspace $id was made before Docker workspaces went through a proxy, and still has Docker's own network: it can reach this machine and its local network, and --access does not hold for it. Remove it (mend-node rm $id) and make it again to close that.")
+    std.Log.log(.Warn, "node.network", "workspace $id was made before Docker workspaces went through a proxy, and still has Docker's own network: it can reach this machine and its local network, and --access does not hold for it. Remove it (mend-node rm $id) and make it again to close that.")
     let _ = try std.sys.write_text(said, "") // discard: a note that cannot be written only means the warning above is said again next time
 }
 
 /// The workspace `w.id`, launched if it is not running, with its code in. Safe to repeat after a
 /// crash at any point: the container is found by its name and labels, and code that did not
 /// finish going in is brought in again.
-pub fn open_workspace(ctx: Ctx, w: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+pub fn open_workspace(ctx: Ctx, w: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
     let dir = workspace_dir(ctx.root, w.id)
     let rec = match load_workspace(dir)? {
         .Some(r) => {
@@ -104,10 +104,10 @@ pub fn open_workspace(ctx: Ctx, w: Want) -> (WorkspaceRecord, guesthost.Conn<run
     let c = connect(w.id, 20_000)?
     if rec.base.is_empty() && !w.no_code {
         let based = if !w.from.is_empty() {
-            std.sys.Stdio.eprintln("mend-node: restoring ${w.id} from the saves of ${w.from}")
+            std.Log.log(.Info, "node.slot", "restoring ${w.id} from the saves of ${w.from}")
             try restore_from(mut c, w.from, w.user)
         } else {
-            std.sys.Stdio.eprintln("mend-node: bringing ${w.repo} into ${w.id}")
+            std.Log.log(.Info, "node.slot", "bringing ${w.repo} into ${w.id}")
             try { 
                 let b = bring_code(mut c, w.user, w.repo)?
                 c.keep(keep_of(w.user, if w.worktree.is_empty() { w.id.clone() } else { w.worktree.clone() }, w.epoch)) catch { e => fail guest_failed("telling ${w.id} what to save", e) }
@@ -174,7 +174,7 @@ pub fn exit_status(e: guestproto.Exit) -> u8 {
 }
 
 /// `mend-node run`: the command's output as it comes, then its exit status as this program's.
-pub fn cmd_run(ctx: Ctx, w: Want, argv: Vec<str>) -> u8 needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+pub fn cmd_run(ctx: Ctx, w: Want, argv: Vec<str>) -> u8 needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
     let dir = workspace_dir(ctx.root, w.id)
     let lock = lock_workspace(dir)?
     defer std.sys.Fs.close_quiet(move lock)
@@ -401,7 +401,7 @@ pub fn cmd_saves(ctx: Ctx, id: str) -> u8 needs { runtime.Runtime, std.sys.Proce
 }
 
 /// `mend-node thaw NAME`: the processes a final save stopped go on.
-pub fn cmd_thaw(ctx: Ctx, id: str) -> u8 needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+pub fn cmd_thaw(ctx: Ctx, id: str) -> u8 needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Broke } {
     let _ = find_record(ctx, id)?
     let c = connect(id, 10_000)?
     let got = try c.thaw()

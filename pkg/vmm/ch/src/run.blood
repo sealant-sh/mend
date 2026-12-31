@@ -277,6 +277,8 @@ pub fn start_jailed(config: Config, machine: vmm.Machine, argv: Vec<str>, tree: 
     write_private(plan_path, std.json.encode(plan))?
     let run: Vec<str> = [config.runner.clone(), "keep", "--plan", plan_path.clone()]
     let log = std.path.join(dir, "runner.log")
+    // Whether it was moved aside does not matter here: one that could not be waits for the next start.
+    let _ = keep_runner_log(log)
     let pid = linux.Sys.spawn_detached(linux.blob(run).view_of(), linux.blob(["PATH=/usr/bin:/bin"]).view_of(), linux.cpath(log).view_of())
     if pid <= 0 { fail host("cannot start ${config.runner}: errno ${-pid}") }
     await_jailed(machine, pid.to_u64(), log)?
@@ -382,4 +384,17 @@ pub fn await_jailed(m: vmm.Machine, runner: u64, log: str) -> vmm.Handle needs {
         if std.sys.Clock.now() >= deadline { fail host("the runner did not start the monitor within 60 s: ${log_tail(log)}") }
         std.sys.Clock.sleep(std.time.millis(10))
     }
+}
+
+/// The most of a runner's log kept before it is moved aside: 1 MiB, as a proxy's keeper keeps.
+pub const RUNNER_LOG_MAX: u64 = 1_048_576
+
+/// Before a runner opens `path` again, a log past `max` bytes becomes `<path>.1`, over the older
+/// one: so it holds at most twice `max`, and the lines before the last start are kept. Whether it
+/// was moved. One that cannot be read or moved is left: the next start tries again.
+pub fn keep_runner_log(path: str, max: u64 = RUNNER_LOG_MAX) -> bool needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat(path)
+    let .Ok(s) = st else { return false }
+    if s.len <= max { return false }
+    (try std.sys.Fs.rename(path, "$path.1")).is_ok()
 }

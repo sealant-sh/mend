@@ -17,6 +17,9 @@ test "a container has no network, one directory of this machine read-only, and g
     let net = a.find_index { x => x == "--network" } ?? 0
     assert a[net + 1] == "none" && a.filter { x => x == "--network" }.len() == 1
     assert a.contains("no-new-privileges")
+    // The guest's log Docker keeps is bounded: 1 MiB and one older file.
+    let ld = a.find_index { x => x == "--log-driver" } ?? 0
+    assert ld > 0 && a[ld + 1] == "local" && a.contains("max-size=1m") && a.contains("max-file=2")
     let drop = a.find_index { x => x == "--cap-drop" } ?? 0
     assert a[drop + 1] == "ALL"
     let added: Vec<str> = []

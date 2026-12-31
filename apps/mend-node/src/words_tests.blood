@@ -1,0 +1,56 @@
+namespace node
+
+/// The server's sources, from the workspace's root or the package's.
+priv fn source_dir() -> str needs { std.sys.Fs } {
+    for d in ["apps/mend-node/src", "src"] {
+        if std.sys.Fs.exists("$d/words.blood") ?? false { return d.clone() }
+    }
+    "apps/mend-node/src"
+}
+
+/// The literal after `marker` up to its closing quote, when it has no interpolation.
+priv fn literal_after(text: str, at: u64) -> Option<str> {
+    let rest: str = text[at..].clone()
+    let end = rest.find("\"") ?? return .None
+    let w: str = rest[0..end].clone()
+    if w.contains("$") || w.is_empty() { .None } else { .Some(w) }
+}
+
+test "every code the node's sources send is one of its words" {
+    provide { std.sys.Host } {
+        let dir = source_dir()
+        let known = telemetry.Vocabulary.of(words())
+        let missing: Vec<str> = []
+        let seen: u64 = 0
+        for e in std.sys.Fs.list(dir)? {
+            let name = e.name.clone()
+            if !name.ends_with(".blood") || name.ends_with("_tests.blood") { continue }
+            let text = std.sys.Fs.read_text("$dir/$name")?
+            // A span's target and name are the first two literals of its line.
+            for line in text.lines() {
+                if !line.contains("std.Log.span_at(") { continue }
+                let parts = line.split("\"")
+                for k in [1u64, 3] {
+                    if parts.len() > k && !parts[k].contains("$") {
+                        seen += 1
+                        if !known.has(parts[k]) { missing.push("$name: ${parts[k]}") }
+                    }
+                }
+            }
+            for marker in ["std.Log.log(.Info, \"", "std.Log.log(.Warn, \"", "std.Log.log(.Error, \"", "std.Log.log(.Debug, \"", "telemetry.ERROR_KIND, \"", "telemetry.ERROR_PLACE, \"", "telemetry.REASON, \"", "telemetry.STATE, \"", "telemetry.OUTCOME, \""] {
+                let from: u64 = 0
+                while (try text.find_from(marker, from)).ok() is .Some(at) {
+                    from = at + marker.len()
+                    if literal_after(text, from) is .Some(w) {
+                        seen += 1
+                        if !known.has(w) && !missing.contains(w) { missing.push("$name: $w") }
+                    }
+                }
+            }
+        }
+        if !missing.is_empty() { std.sys.Stdio.eprintln("not in words(): ${std.text.join(missing, ", ")}") }
+        assert seen > 30
+        assert missing.is_empty()
+    }
+}
+

@@ -50,7 +50,8 @@ rules describe `main` and do not apply here.
   which capture that is: the server's checkpoint. It reaches its server over TLS (`serve.blood`,
   through `objstore.Tunnel` for the channel), pairs with a code a signed-in person approves and
   keeps a token of its own, replaces it, and installs itself as a user's systemd service
-  (`pair.blood`). `docs/blood-machines.md`.
+  (`pair.blood`). `docs/blood-machines.md`. `words.blood`: its codes that may leave; each of
+  `serve`'s tasks provides its own export layer (`serve.blood` says why).
 - `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output,
   and saves the workspace into a store on its own disk (`saver.blood`, `saves.blood`, `watch.blood`),
   queues each save to ship (`queue.blood`), gives the node the oldest and sweeps what nothing needs
@@ -129,7 +130,8 @@ rules describe `main` and do not apply here.
   `pkg/ossl` is the small OpenSSL 3 binding it does TLS and certificates through, and the crypto
   saves are sealed with (X25519, HKDF, HMAC-SHA-256, AES-256-GCM). On NixOS, source
   `tooling/env-openssl.sh` before building anything that links it. `pkg/egress/node`: how a node
-  runs one proxy for each workspace.
+  runs one proxy for each workspace, and how the last one ended (`ended.blood`: a trap, out of
+  memory from the cgroup's `memory.events`, a signal).
 - `pkg/wait`: waiting in a test for a condition, with a deadline, in place of a fixed sleep.
 - `tooling/gates`: the gates CI runs beside the tests (`gates.py`, proved by `test_gates.py`): the
   lint baseline, pure packages, long sleeps, the `Check` job, and each suite's list of tests

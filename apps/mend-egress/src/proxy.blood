@@ -1328,13 +1328,13 @@ pub fn run(mut p: Proxy, signals: std.sys.SignalWatcher) needs { log.Stderr.Cont
         if now >= last_tick + TICK_MS {
             tick(mut p, now)
             last_tick = now
-            // Its log is a pipe to its keeper, so a line it could not write means the keeper is
-            // gone. It stops, and the node starts a proxy whose log is kept: as before, when
-            // SIGPIPE ended it.
-            if log.Stderr.dropped() > 0 {
-                p.log_lost = true
-                p.stop = true
-            }
+        }
+        // Its log is a pipe to its keeper, so a line it could not write means the keeper is gone.
+        // It stops in the turn of the loop that wrote it, and the node starts a proxy whose log is
+        // kept: as before, when SIGPIPE ended it at the write.
+        if log.Stderr.dropped() > 0 {
+            p.log_lost = true
+            p.stop = true
         }
     }
 }

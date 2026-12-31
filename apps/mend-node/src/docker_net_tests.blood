@@ -54,7 +54,7 @@ priv fn put_tool(r: Net, id: str, path: str) needs { std.sys.Env, std.sys.Proces
 
 // -- What a container reaches, and what it does not -------------------------------------------
 
-priv fn container_only_its_proxy(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn container_only_its_proxy(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let repo = std.r#test.TempDir.with_prefix("mend-dnet-repo")?
     defer std.r#test.TempDir.close(move repo)?
     make_repo(repo.path())?
@@ -231,7 +231,7 @@ test "docker: a container reaches the internet through its proxy alone, and noth
 
 // -- Restricted access, and the workspace CA ---------------------------------------------------
 
-priv fn container_restricted(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn container_restricted(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let repo = std.r#test.TempDir.with_prefix("mend-dnet-repo")?
     defer std.r#test.TempDir.close(move repo)?
     make_repo(repo.path())?
@@ -335,7 +335,7 @@ priv fn d_kill_some(r: Net, id: str, which: Vec<str>, node: u64) needs { std.sys
 /// of a second, for a host it may reach and for one it may not. Checks: every line once, in
 /// order; the allowed host answers or fails, the other is refused every time; the network is
 /// back by the end.
-priv fn d_killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn d_killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let lines: u64 = 50
     let script = "curl -s -o /tmp/dl$round http://web.test/slow?n=60 & for i in $$(seq 1 $lines); do r=$$(curl -sf -m 2 http://web.test/hello || echo fail); o=$$(curl -s -m 2 -o /dev/null -w '%{http_code}' http://api.test/hello); echo \"line $$i $$r $$o\"; sleep 0.1; done; wait"
     let args: Vec<str> = ["run", "--image", r.image.clone(), "--repo", repo.clone(), "--name", id.clone(), "--access", "restricted", "--allow", "web.test", "--", "bash", "-c", script.clone()]
@@ -396,7 +396,7 @@ priv fn d_killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) 
     std.sys.Stdio.eprintln("killed ${std.text.join(which, "+")}: proxy $proxy_before -> $proxy_after, forwarder $fwd_before -> $fwd_after; $fails of $lines requests failed while the network was down")
 }
 
-priv fn d_killed_anywhere(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn d_killed_anywhere(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let repo = std.r#test.TempDir.with_prefix("mend-dnet-repo")?
     defer std.r#test.TempDir.close(move repo)?
     make_repo(repo.path())?
@@ -436,7 +436,7 @@ priv fn d_admin(r: Net, id: str, method: str, route: str, body: str) -> str need
     sh("nsenter --preserve-credentials -U -n -t ${r.host} curl -sS -m 10 --unix-socket ${d_sockets(r, id)}/e -X $method -d '$body' -w ' %{http_code}' http://proxy$route 2>&1")?.stdout.trim()
 }
 
-priv fn d_flooded(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn d_flooded(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let repo = std.r#test.TempDir.with_prefix("mend-dnet-repo")?
     defer std.r#test.TempDir.close(move repo)?
     make_repo(repo.path())?
@@ -509,7 +509,7 @@ test "docker: a workspace that takes every connection, or churns them, stops nei
 
 // -- A workspace made before Docker workspaces had a proxy -----------------------------------
 
-priv fn d_made_before(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn d_made_before(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let repo = std.r#test.TempDir.with_prefix("mend-dnet-repo")?
     defer std.r#test.TempDir.close(move repo)?
     make_repo(repo.path())?

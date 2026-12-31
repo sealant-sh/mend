@@ -1,0 +1,23 @@
+namespace telemetry
+
+// `Said`: how a command a person runs shows the records it reaches. A program's daemon writes
+// records (`serve`), and the lines it shares with a person's commands (`mend-node run` bringing
+// code into a workspace, a proxy's ending found by `ensure`) are records too. Shown to a person,
+// each is the line it always was, `<program>: <message>`, at Info and above; nothing else of a
+// record (its time, level, target, fields) and no span reaches the terminal. Put it where
+// `log.Stderr` would go, under `log.With` and `log.Filter.By`.
+
+/// Writes each record at or above `min_level` as `<program>: <message>` on standard error, and
+/// passes spans on to the layer beneath it.
+pub layer Said(program: str, min_level: std.log.Level): std.Log needs { std.Log, std.sys.Stdio } {
+    fn enabled(level: std.log.Level, target: str) -> bool { log.level_at_least(level, min_level) }
+    fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        if log.level_at_least(level, min_level) { std.sys.Stdio.eprintln("$program: $msg") }
+    }
+    fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
+        std.Log.begin_span(level, target, parent, name, fields)
+    }
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
+        std.Log.end_span(move open, status, fields)
+    }
+}

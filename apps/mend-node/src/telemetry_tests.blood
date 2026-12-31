@@ -1,0 +1,76 @@
+namespace node
+
+// mend-node serve exporting its records over TLS to the stand-in collector of
+// pkg/telemetry/export/testdata/standin.py, with a CA made here. Tagged `telemetry`: CI's
+// telemetry job builds mend-node for it (MEND_NODE_TEST_BIN) and fails on a skip.
+
+priv fn ex_sh(script: str) -> str needs { std.sys.Process } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", script.clone()]
+    c.timeout_ns = 60_000_000_000
+    (std.sys.Process.run_status(c) ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }).stdout.trim()
+}
+
+priv fn ex_pause(ms: u64) {
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(ms * 1_000_000)
+}
+
+priv fn ex_standin() -> str needs { std.sys.Fs } {
+    for c in ["pkg/telemetry/export/testdata/standin.py", "../../pkg/telemetry/export/testdata/standin.py"] {
+        if std.sys.Fs.exists(c) ?? false { return c.clone() }
+    }
+    "pkg/telemetry/export/testdata/standin.py"
+}
+
+@tag("telemetry")
+@timeout(ms: 180_000)
+test "mend-node serve sends its records to a collector over TLS, and what may not leave stays here" {
+    provide { std.sys.Host, ossl.Sys } {
+        let bin = std.sys.Env.var("MEND_NODE_TEST_BIN") ?? ""
+        // A missing node fails the test: a skip would prove nothing.
+        assert !bin.is_empty()
+        let dir = ex_sh("mktemp -d /tmp/mend-node-export.XXXXXX")
+        assert !dir.is_empty()
+        let fails: Vec<str> = []
+        let made: Option<()> = try {
+            let (cert, key) = ossl.make_ca("node-export-test-ca")?
+            std.sys.write_text("$dir/ca.pem", cert)?
+            let ca = ossl.Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key))?
+            let (c, k) = ca.issue("localhost", 7)?
+            ca.free()
+            std.sys.Fs.make_dir_all("$dir/collector")?
+            std.sys.write_text("$dir/collector/cert.pem", c)?
+            std.sys.write_text("$dir/collector/key.pem", k)?
+            // A token the server it names never answers for: the node tries, says so, and goes on.
+            std.sys.write_text("$dir/token", "mendnode_${"0".repeat(64)}")?
+        }
+        if made.is_none() { fails.push("the CA or files could not be made") }
+        let sp = ex_sh("(python3 ${ex_standin()} $dir/collector $$PPID > $dir/collector.out 2>&1 & echo $$!)")
+        let port = loop (i: u64 = 0) {
+            let p = std.num.parse_u64((std.sys.Fs.read_text("$dir/collector/port") ?? "").trim()) ?? 0
+            if p > 0 || i > 400 { break p }
+            ex_pause(25)
+            continue(i + 1)
+        }
+        if port == 0 { fails.push("the collector did not start") }
+        let _ = ex_sh("chmod 600 $dir/token")
+        // The server's address holds a planted name: it is in the node's messages, which stay here.
+        let np = ex_sh("(cd $dir && MEND_NODE_STATE=$dir/state OTEL_EXPORTER_OTLP_ENDPOINT=https://localhost:$port OTEL_EXPORTER_OTLP_CERTIFICATE=$dir/ca.pem MEND_LOG_FORMAT=json setsid '$bin' serve --server https://planted-node-name.invalid:1 --token-file $dir/token > $dir/node.out 2> $dir/node.log & echo $$!)")
+        let got = loop (i: u64 = 0) {
+            let n = ex_sh("ls $dir/collector/got 2>/dev/null | grep -c '[.]path$' || true")
+            if (std.num.parse_u64(n) ?? 0) > 0 && ex_sh("cat $dir/collector/got/*.path 2>/dev/null").contains("/v1/logs") { break true }
+            if i > 600 { break false }
+            ex_pause(50)
+            continue(i + 1)
+        }
+        let _ = ex_sh("kill $np 2>/dev/null; sleep 0.5; kill -9 $np 2>/dev/null; kill $sp 2>/dev/null; true")
+        let bodies = ex_sh("cat $dir/collector/got/*.body 2>/dev/null | strings")
+        if !got { fails.push("no logs reached the collector: ${std.sys.Fs.read_text("$dir/node.log") ?? ""}") }
+        if got && !bodies.contains("mend-node") { fails.push("the logs do not name the node's service") }
+        if bodies.contains("planted-node-name") { fails.push("a name in a message left the machine") }
+        let _ = ex_sh("rm -rf '$dir'")
+        for f in fails { std.sys.Stdio.eprintln("FAIL $f") }
+        assert fails.is_empty()
+    }
+}

@@ -1,0 +1,82 @@
+namespace egress.node
+
+// How the last proxy of a place ended, said once, when it is started again. Its keeper writes
+// `exit N` or `signal N` to `egress.exit`; a trap's kind and function are on the last
+// `blood trap:` line of `egress.log` (the line `pkg/telemetry/src/exit.blood` reads, which this
+// package cannot depend on); and the out-of-memory killer is told from another SIGKILL by the
+// cgroup's `oom_kill` count, which `egress.oom` holds from when the proxy started. That count is
+// the whole cgroup's, the node's and every proxy's in it: a SIGKILL from someone else while another
+// process there was killed for memory reads as `exit.oom`. It is a best guess, not proof.
+
+/// How a proxy ended: its kind (`exit.trap`, `exit.oom`, `exit.signal`, `exit.failed`, `exit.ok`),
+/// a code for it (the trap's kind, or the signal's name), and its status or signal.
+@derive(Eq, Show)
+pub struct Ended {
+    pub kind: str
+    pub reason: str
+    pub code: i64
+}
+
+priv fn signal_name(n: i64) -> str {
+    match n { 9 => "sigkill", 15 => "sigterm", 11 => "sigsegv", 6 => "sigabrt", 2 => "sigint", 7 => "sigbus", _ => "signal" }
+}
+
+/// The kind of a trap on the last `blood trap:` line of `log`, or "".
+pub fn trap_kind(log: str) -> str {
+    let found: str = ""
+    for line in log.lines() {
+        let l: str = line.trim()
+        if !l.starts_with("blood trap: ") { continue }
+        let rest: str = l[12..].clone()
+        let sp = rest.find(" in ") ?? 0
+        if sp > 0 { found = rest[0..sp].clone() }
+    }
+    found
+}
+
+/// How a proxy ended, from what its keeper wrote (`said`), the end of its log, and the cgroup's
+/// `oom_kill` count when it started and now.
+pub fn ended_of(said: str, log: str, oom_before: u64, oom_now: u64) -> Ended {
+    let w = said.trim().split(" ")
+    let n: i64 = if w.len() == 2 { std.num.parse_i64(w[1]) ?? -1 } else { -1 }
+    if w.len() == 2 && w[0] == "signal" {
+        if n == 9 && oom_now > oom_before { return Ended { kind: "exit.oom", reason: "sigkill", code: n } }
+        return Ended { kind: "exit.signal", reason: signal_name(n), code: n }
+    }
+    if n == 0 { return Ended { kind: "exit.ok", reason: "", code: 0 } }
+    if n == 101 {
+        let k = trap_kind(log)
+        if !k.is_empty() { return Ended { kind: "exit.trap", reason: k, code: n } }
+    }
+    Ended { kind: "exit.failed", reason: "", code: n }
+}
+
+/// The `oom_kill` count of this process's cgroup (cgroup v2), or 0 when it cannot be read.
+pub fn oom_kills() -> u64 needs { std.sys.Fs } {
+    let cg = std.sys.Fs.read_text("/proc/self/cgroup") ?? ""
+    for l in cg.lines() {
+        if !l.starts_with("0::") { continue }
+        let rel: str = l[3..].clone()
+        let ev = std.sys.Fs.read_text("/sys/fs/cgroup$rel/memory.events") ?? ""
+        for e in ev.lines() {
+            if e.starts_with("oom_kill ") { return std.num.parse_u64(e[9..].trim()) ?? 0 }
+        }
+    }
+    0
+}
+
+/// Says how the last proxy of `p` ended, when its keeper wrote it: an error, but for a clean exit
+/// and for one this node stopped itself (`stop` marks it with `egress.stopped` before its signal),
+/// which is no ending to report.
+priv fn report_end(p: Place) needs { std.Log, std.sys.Fs } {
+    let said = (std.sys.Fs.read_text(file(p, "egress.exit")) ?? "").trim()
+    if said.is_empty() { return }
+    if std.sys.Fs.exists(file(p, "egress.stopped")) ?? false {
+        std.Log.log(.Info, "node.proxy", "the proxy in ${p.dir} was stopped by this node: $said")
+        return
+    }
+    let before = std.num.parse_u64((std.sys.Fs.read_text(file(p, "egress.oom")) ?? "").trim()) ?? std.u64.MAX
+    let e = ended_of(said, std.sys.Fs.read_text(file(p, "egress.log")) ?? "", before, oom_kills())
+    let level: std.log.Level = if e.kind == "exit.ok" { .Info } else { .Error }
+    std.Log.log(level, "node.proxy", "the proxy in ${p.dir} ended: $said", [.Str("error.kind", e.kind), .Str("error.place", "egress.node.ensure"), .Str("reason", e.reason), .Int("exit_code", e.code)])
+}

@@ -166,7 +166,7 @@ priv fn count_lines(b: std.bytes.Bytes) -> u64 {
 
 // -- A node killed in the middle of a command's output --------------------------------------
 
-priv fn killed_mid_output(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn killed_mid_output(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let state = std.r#test.TempDir.with_prefix("mend-node-state")?
     defer std.r#test.TempDir.close(move state)?
     let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
@@ -245,7 +245,7 @@ test "vm: a node killed mid-output loses and repeats no line, and finds the same
 
 // -- The diff, byte for byte ------------------------------------------------------------------
 
-priv fn diff_keeps_bytes(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn diff_keeps_bytes(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let state = std.r#test.TempDir.with_prefix("mend-node-state")?
     defer std.r#test.TempDir.close(move state)?
     let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
@@ -257,6 +257,10 @@ priv fn diff_keeps_bytes(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.F
     let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "sh", "-c", r"printf 'caf\351\n' > old.txt"]
     let ran = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
     want(ran.status == (std.sys.Exit.Code { code: 0 }), "the run ends well: ${ran.stderr}")?
+    // A person's command says what it shares with `serve` as the line it always was, never as a
+    // record, though its standard error is no terminal: bringing the code in is one such line.
+    want(ran.stderr.contains("mend-node: bringing "), "the run says it brings the code in: ${ran.stderr}")?
+    want(!ran.stderr.lines().any { l => l.trim().starts_with("{") }, "the run says no record as JSON: ${ran.stderr}")?
     let shown = std.sys.spawn_io(node_cmd(k, state.path(), k.docker, ["diff", id.clone()]), std.sys.SpawnOptions.piped())?
     shown.close_stdin()
     let got = std.bytes.Bytes.new()
@@ -448,7 +452,7 @@ priv fn as_user(mut c: guesthost.Conn<runtime.Channel>, user: str, script: str) 
     exec(mut c, user, ["sh", "-c", script.clone()], "/", [])?
 }
 
-priv fn isolation(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, linux.Sys } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn isolation(k: Kit) needs { std.Log, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, linux.Sys } fails { std.sys.IoError, std.Malformed, Broke } {
     let state = std.r#test.TempDir.with_prefix("mend-node-state")?
     defer std.r#test.TempDir.close(move state)?
     let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
@@ -466,7 +470,7 @@ priv fn isolation(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.
 @tag("docker")
 @timeout(ms: 300_000)
 test "the agent cannot reach the guest, another user's login or Docker" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.Log.Null } {
         let .Some(k) = kit("docker") else {
             std.test.skip(SKIP)
             return
@@ -478,7 +482,7 @@ test "the agent cannot reach the guest, another user's login or Docker" {
 @tag("vm")
 @timeout(ms: 300_000)
 test "vm: the agent, and root in the machine, cannot reach the guest; nor the agent another user's login" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.Log.Null } {
         let .Some(k) = kit("vm") else {
             std.test.skip(SKIP_VM)
             return
@@ -488,7 +492,7 @@ test "vm: the agent, and root in the machine, cannot reach the guest; nor the ag
 }
 
 /// Connects to workspace `id` through the kit's own runtime, as a node would, and runs the checks.
-priv fn connect_and_check(k: Kit, state: str, owner: str, id: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, linux.Sys } fails { Broke } {
+priv fn connect_and_check(k: Kit, state: str, owner: str, id: str) needs { std.Log, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, linux.Sys } fails { Broke } {
     if k.runtime == "docker" {
         return provide { runtime.docker.Runtime.Docker(runtime.docker.Config { program: k.docker.clone(), owner: owner.clone() }) } { checked(k, id)? }
     }

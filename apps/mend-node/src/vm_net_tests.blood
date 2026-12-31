@@ -150,7 +150,7 @@ priv fn net_monitor(r: Net, id: str) -> str needs { std.sys.Process } fails { st
 
 /// Runs `cmd` in the network namespace of workspace `id`, with the capabilities its owner has
 /// there: what the node's own user could do to it.
-priv fn in_ws(r: Net, id: str, cmd: str) -> std.sys.Output needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+priv fn in_ws(r: Net, id: str, cmd: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let pid = net_monitor(r, id)?
     sh("python3 '${absolute("apps/mend-runner/testdata")?}/enter.py' $pid $cmd 2>&1")?
 }
@@ -213,7 +213,7 @@ priv fn removed_clean(r: Net, id: str, ns: str) needs { std.sys.Env, std.sys.Pro
 
 // -- What a guest reaches, and what it does not ------------------------------------------------
 
-priv fn reaches_only_its_proxy(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn reaches_only_its_proxy(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let repo = std.r#test.TempDir.with_prefix("mend-net-repo")?
     defer std.r#test.TempDir.close(move repo)?
     make_repo(repo.path())?
@@ -386,7 +386,7 @@ test "vm: a microVM reaches the internet through its proxy alone, and nothing of
 
 // -- Restricted access, and the workspace CA ---------------------------------------------------
 
-priv fn restricted_trusts_ca(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn restricted_trusts_ca(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let repo = std.r#test.TempDir.with_prefix("mend-net-repo")?
     defer std.r#test.TempDir.close(move repo)?
     make_repo(repo.path())?
@@ -471,7 +471,7 @@ priv fn kill_some(r: Net, id: str, which: Vec<str>, node: u64) needs { std.sys.P
 /// Kills, with SIGKILL, each of `which` (`node`, `proxy`, `runner`) of workspace `id` while a
 /// run downloads and writes lines, and checks: every line once, in order, with every
 /// download either the stand-in's answer or a failure; the network back once the node tends it.
-priv fn killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let lines: u64 = 50
     let script = "curl -s -o /tmp/dl$round http://web.test/slow?n=60 & for i in $$(seq 1 $lines); do r=$$(curl -s -m 2 http://web.test/hello || echo fail); echo \"line $$i $$r\"; sleep 0.1; done; wait"
     let args: Vec<str> = ["run", "--image", r.image.clone(), "--repo", repo.clone(), "--name", id.clone(), "--", "bash", "-c", script.clone()]
@@ -537,7 +537,7 @@ priv fn killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) ne
     std.sys.Stdio.eprintln("killed ${std.text.join(which, "+")}: proxy $proxy_before -> $proxy_after, runner $runner_before -> $runner_after; $fails of $lines requests failed while the network was down")
 }
 
-priv fn killed_anywhere(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn killed_anywhere(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let repo = std.r#test.TempDir.with_prefix("mend-net-repo")?
     defer std.r#test.TempDir.close(move repo)?
     make_repo(repo.path())?
@@ -572,7 +572,7 @@ test "vm: the node, the proxy and the runner killed in any combination mid-downl
 
 // -- Twenty at once --------------------------------------------------------------------------
 
-priv fn twenty(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn twenty(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let repo = std.r#test.TempDir.with_prefix("mend-net-repo")?
     defer std.r#test.TempDir.close(move repo)?
     make_repo(repo.path())?

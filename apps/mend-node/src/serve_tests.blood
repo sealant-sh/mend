@@ -68,7 +68,7 @@ priv fn slot_step(mut f: FakeSlot, inbox: std.sync.Channel<SlotMsg>, up: std.syn
 }
 
 test "a prompt sent as its session gives its slot back is never lost, whatever the timing" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.Log.Null } {
         for seed in 1u64..400 {
             let rng = seed
             let d = new_desk(1)
@@ -110,7 +110,7 @@ test "a prompt sent as its session gives its slot back is never lost, whatever t
 }
 
 test "with every slot taken a session waits in line with its messages, and a failed one goes back" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.Log.Null } {
         let d = new_desk(1)
         let inboxes: Vec<std.sync.Channel<SlotMsg>> = Vec.new_linear<std.sync.Channel<SlotMsg>>()
         inboxes.push_linear(std.sync.Channel.new(0))
