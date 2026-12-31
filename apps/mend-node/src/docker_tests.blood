@@ -257,6 +257,10 @@ priv fn diff_keeps_bytes(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.F
     let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "sh", "-c", r"printf 'caf\351\n' > old.txt"]
     let ran = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
     want(ran.status == (std.sys.Exit.Code { code: 0 }), "the run ends well: ${ran.stderr}")?
+    // A person's command says what it shares with `serve` as the line it always was, never as a
+    // record, though its standard error is no terminal: bringing the code in is one such line.
+    want(ran.stderr.contains("mend-node: bringing "), "the run says it brings the code in: ${ran.stderr}")?
+    want(!ran.stderr.lines().any { l => l.trim().starts_with("{") }, "the run says no record as JSON: ${ran.stderr}")?
     let shown = std.sys.spawn_io(node_cmd(k, state.path(), k.docker, ["diff", id.clone()]), std.sys.SpawnOptions.piped())?
     shown.close_stdin()
     let got = std.bytes.Bytes.new()

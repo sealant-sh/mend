@@ -314,7 +314,7 @@ priv fn ensure_locked(cfg: Config, p: Place, access: Access) -> Health needs { s
     // How the last one ended, said before its record goes; then the OOM killer's count it starts at.
     report_end(p)
     let _ = try std.sys.Fs.remove(file(p, "egress.exit"))
-    let _ = try std.sys.Fs.remove(file(p, "egress.stopped"))
+    let _ = try std.sys.Fs.remove(file(p, "egress.stopped")) // discard: no mark is the usual case: the last proxy was not stopped by this node
     let _ = try std.sys.Fs.write_atomic(file(p, "egress.oom"), std.bytes.of_str("${oom_kills()}").view_of()) // discard: without it a SIGKILL is said as a signal, not as out of memory
     let argv: Vec<str> = [cfg.program.clone(), "serve", "--config", file(p, "egress.json"), "--admin", p.admin.clone(), "--lock", file(p, "egress.lock")]
     let env: Vec<str> = ["PATH=/usr/bin:/bin"]

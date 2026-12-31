@@ -276,14 +276,22 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Proc
     // A layer that calls C is provided here, in `main`, and nowhere else. Standard output and
     // error wait for room when a parent left them non-blocking (`stdwrite.Waiting`).
     let code = provide { std.tasks.PoolTasks, linux.Sys, ossl.Sys, stdwrite.Sys, stdwrite.Waiting } {
-        provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()) } {
-            // The worker sends what the queue holds; it never logs, so nothing it does comes back.
-            scope {
-                let worker = fork { telemetry.export.run(q, c) }
-                defer {
-                    q.shutdown()
-                    let _ = std.tasks.Task.join(move worker)
+        if command == "serve" {
+            provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()) } {
+                // The worker sends what the queue holds; it never logs, so nothing it does comes back.
+                scope {
+                    let worker = fork { telemetry.export.run(q, c) }
+                    defer {
+                        q.shutdown()
+                        let _ = std.tasks.Task.join(move worker)
+                    }
+                    node_main(name, command, rest, q, c.min_level)
                 }
+            }
+        } else {
+            // A person's command: what it shares with `serve` is said as the line it always was,
+            // `mend-node: <message>`, never as a record.
+            provide { std.Log.Null, telemetry.Said("mend-node", .Info), log.With(t.fields()), log.Filter.By(t.filter()) } {
                 node_main(name, command, rest, q, c.min_level)
             }
         }
