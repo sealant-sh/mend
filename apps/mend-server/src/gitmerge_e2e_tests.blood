@@ -100,7 +100,7 @@ test "a pull request is merged by the session's owner alone, with the words show
             assert false
             return
         }
-        check(mut failures, wait_said(server_log, "listening on http://127.0.0.1:$port", 1, 60_000), "the server started")
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
         let b64 = lend_basic().replace("Basic ", "")
         let ran: Option<()> = try {
             let base = "https://forge.test:${f.https}"

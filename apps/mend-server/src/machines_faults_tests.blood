@@ -107,7 +107,7 @@ priv fn faulty(name: str, words: u64, delay: str, host: str, mut failures: Vec<s
     let .Some((kit, lk)) = needs_lab(name, false) else { return .None }
     let .Some(l) = start_lab(kit, lk) else { return .None }
     let made: Option<Faulty> = try {
-        let port = spare_port()
+        let port = spare_port()?
         let f = fault_proxy(l, "proxy", host, port, "${l.tls_port}")?
         let m = machine(l, "laptop", false)
         let hosts = std.path.join(m.dir, "hosts")

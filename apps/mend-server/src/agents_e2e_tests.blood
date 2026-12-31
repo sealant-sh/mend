@@ -138,7 +138,7 @@ test "a Claude session of several turns: tools, a question its owner answers thr
             // A question nobody answers is declined by the server, in time, and said so.
             kill_bg(srv)
             srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], ["MEND_SERVER_REQUEST_WAIT_S=3"], server_log)?
-            let _ = wait_said(server_log, "listening on http://127.0.0.1:$port", 2, 60_000)
+            if !wait_listening(server_log, port, 2, 60_000) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "mend-server did not listen again on 127.0.0.1:$port" } }
             let t3 = prompt(port, r.key, sid, "ask and wait", mut failures)?
             let s3 = read_until_settled(port, r.key, sid, t3, 300_000)?
             let (text3, outcome3) = turn_text(s3.view_of(), t3)

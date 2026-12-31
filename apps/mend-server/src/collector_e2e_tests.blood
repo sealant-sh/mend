@@ -140,7 +140,7 @@ test "a collector that is slow, refuses, hangs, is frozen or is dead changes no 
         let node_log = rig_path(r, "node.log")
         // The export as an operator turns it on: only its endpoint and CA, every bound its default.
         let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--metrics-port", "0", "--database-url", r.db_url.clone()], tr_otel(r, sc.port), server_log)?
-        check(mut failures, wait_said(server_log, "listening on http://127.0.0.1:$port", 1, 60_000), "the server listens")
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
         let mport = ce_metrics_port(server_log)
         check(mut failures, mport > 0, "the server said where /metrics answers")
         let node = try bg_node_with(r, port, node_log, [], tr_otel(r, nc.port))

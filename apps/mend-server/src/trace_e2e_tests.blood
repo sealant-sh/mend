@@ -90,7 +90,7 @@ test "a person's request carries its trace to the node that runs its turn, kept 
         let server_log = rig_path(r, "server.log")
         let node_log = rig_path(r, "node.log")
         let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], tr_otel(r, sport), server_log)?
-        check(mut failures, wait_said(server_log, "listening on http://127.0.0.1:$port", 1, 60_000), "the server listens")
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
         let node = try bg_node_with(r, port, node_log, [], tr_otel(r, nport))
         let ran = try {
             let sid = session_on(port, r.key, repo, mut failures)?

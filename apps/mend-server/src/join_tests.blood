@@ -314,6 +314,41 @@ priv fn wait_said(log: str, marker: str, n: u64, ms: u64) -> bool needs { std.sy
     }
 }
 
+/// Whether the server whose log is `log` said, for its `n`th start, that it listens on `port`
+/// ("listening") or that it cannot ("cannot"), within `ms`; "" for neither. A start that cannot
+/// listen says so at once, so a test stops then, not after its whole wait.
+priv fn listen_said(log: str, port: u16, n: u64, ms: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let yes = "listening on http://127.0.0.1:$port"
+    let no = "cannot listen on 127.0.0.1:$port"
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let text = std.sys.Fs.read_text(log) ?? ""
+        let ok = count_in(text, yes)
+        if ok >= n { return "listening" }
+        if ok + count_in(text, no) >= n { return "cannot" }
+        if now_ns() > deadline { return "" }
+        sleep_ms(50)
+    }
+}
+
+priv fn count_in(text: str, marker: str) -> u64 {
+    let count: u64 = 0
+    let from: u64 = 0
+    while (try text.find_from(marker, from)) is .Ok(at) {
+        count += 1
+        from = at + marker.len()
+    }
+    count
+}
+
+/// Whether the server said it listens on `port` for its `n`th start within `ms`. One that says it
+/// cannot is false at once, its words on standard error.
+priv fn wait_listening(log: str, port: u16, n: u64, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let said = listen_said(log, port, n, ms)
+    if said == "cannot" { std.sys.Stdio.eprintln("the server said: cannot listen on 127.0.0.1:$port (its log: $log)") }
+    said == "listening"
+}
+
 /// The server on `port` in the background, once it listens.
 priv fn bg_server(r: Rig, port: u16, log: str, starts: u64) -> Bg needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let deadline = now_ns() + 60_000_000_000
@@ -321,20 +356,21 @@ priv fn bg_server(r: Rig, port: u16, log: str, starts: u64) -> Bg needs { linux.
     loop {
         let b = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], log)?
         tries += 1
-        // Each start says it listens, or that it cannot; a port just freed can take a moment.
-        if wait_said(log, "listening on http://127.0.0.1:$port", starts + 1, 30_000) { return b }
+        // Each start says it listens, or that it cannot: one that cannot ends the rig at once.
+        let said = listen_said(log, port, starts + 1, 30_000)
+        if said == "listening" { return b }
         kill_bg(b)
+        if said == "cannot" { fail std.sys.IoError { kind: .Other { code: 0 }, path: "mend-server: cannot listen on 127.0.0.1:$port" } }
         if now_ns() > deadline { fail std.sys.IoError { kind: .TimedOut, path: "mend-server start" } }
         sleep_ms(200)
     }
 }
 
-/// A port the server can listen on: the one a server bound to port 0 got.
-priv fn free_port(r: Rig) -> u16 needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
-    let probe = start_server_on(r.kit.server, r.db_url, 0)?
-    let port = probe.port
-    let _ = stop_server(move probe)?
-    port
+/// A port the server can listen on (`pkg/testport`): below the kernel's range for outgoing
+/// connections, which a port a server bound to port 0 got is in, and which any connection of our
+/// suites may take before the server listens on it again.
+priv fn free_port(r: Rig) -> u16 needs { std.sys.Fs, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
+    testport.pick("mend-server ${r.dir}")?
 }
 
 priv fn bg_node(r: Rig, port: u16, log: str) -> Bg needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
@@ -619,5 +655,27 @@ test "with two slots, five sessions all run; a third waits for a free slot; an i
         }
         end_rig(r)
         assert report(failures)
+    }
+}
+
+test "a server that says it cannot listen stops the rig's wait at once, and one that listens is seen" {
+    provide { std.sys.Host } {
+        let d = sh_out("mktemp -d /tmp/mend-listen.XXXXXX")
+        assert !d.is_empty()
+        let log = std.path.join(d, "server.log")
+        // As the server says each, in a JSON record.
+        std.sys.Fs.write(log, std.bytes.of_str("{\"level\":\"error\",\"target\":\"server\",\"msg\":\"cannot listen on 127.0.0.1:12345\"}\n"))?
+        let t0 = now_ns()
+        let said = listen_said(log, 12_345, 1, 60_000)
+        let took_ms = (now_ns() - t0) / 1_000_000
+        // Another port's words are not this one's.
+        let other = listen_said(log, 12_346, 1, 200)
+        std.sys.Fs.write(log, std.bytes.of_str("{\"level\":\"info\",\"target\":\"server\",\"msg\":\"listening on http://127.0.0.1:12345\"}\n"))?
+        let up = listen_said(log, 12_345, 1, 60_000)
+        let _ = sh_out("rm -r '$d'")
+        assert said == "cannot"
+        assert took_ms < 5_000
+        assert other == ""
+        assert up == "listening"
     }
 }

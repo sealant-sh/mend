@@ -25,8 +25,10 @@ priv fn bg_server_store(r: Rig, port: u16, log: str, starts: u64, store: str) ->
             argv.push(store.clone())
         }
         let b = start_bg(argv, env, log)?
-        if wait_said(log, "listening on http://127.0.0.1:$port", starts + 1, 30_000) { return b }
+        let said = listen_said(log, port, starts + 1, 30_000)
+        if said == "listening" { return b }
         kill_bg(b)
+        if said == "cannot" { fail std.sys.IoError { kind: .Other { code: 0 }, path: "mend-server: cannot listen on 127.0.0.1:$port" } }
         if now_ns() > deadline { fail std.sys.IoError { kind: .TimedOut, path: "mend-server start" } }
         sleep_ms(200)
     }

@@ -67,21 +67,11 @@ priv fn tooling(name: str) -> str needs { std.sys.Process } {
 }
 
 /// A port nothing listens on now, from a range of the test's own.
-priv fn spare_port() -> u16 needs { std.sys.Net, std.sys.Clock } {
-    loop {
-        // Below the kernel's ephemeral ports (32768 on), and free by a bind without SO_REUSEADDR:
-        // that fails on a listener and on an outgoing connection's end alike. A connect saw only
-        // listeners, and Caddy found its port held by a connection, and the lab did not start.
-        let p = (20_000 + (now_ns() / 7_919) % 12_000).to_u16()
-        let probe = try std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), p), std.sys.ListenOptions { reuse_addr: false })
-        match move probe {
-            .Ok(fd) => {
-                std.sys.Net.close_quiet(move fd)
-                return p
-            },
-            .Err(_) => {},
-        }
-    }
+/// Below the kernel's ephemeral ports, and free by a bind without SO_REUSEADDR (`pkg/testport`):
+/// a connect saw only listeners, and Caddy found its port held by a connection, and the lab did
+/// not start.
+priv fn spare_port() -> u16 needs { std.sys.Fs, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
+    testport.pick("machines lab")?
 }
 
 /// A CA of the test's own, in `dir/NAME-ca.pem`, and a certificate from it for `host`, good for
@@ -208,7 +198,7 @@ priv fn new_lab(kit: Kit, lk: LabKit, leave_secs: u64) -> Lab needs { linux.Sys,
     let caddy: Option<Bg> = .None
     let made: Result<Lab, std.sys.IoError> = try {
         let port = free_port(r)?
-        let tls_port = spare_port()
+        let tls_port = spare_port()?
         make_cert(r.dir, "good", "mend.test", 3)?
         let hosts = rig_path(r, "hosts")
         std.sys.Fs.write(hosts, std.bytes.of_str("127.0.0.1 localhost\n127.0.0.1 mend.test\n"))?

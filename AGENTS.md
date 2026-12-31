@@ -144,6 +144,8 @@ rules describe `main` and do not apply here.
   memory from the cgroup's `memory.events`, a signal), the words the runtimes say a guest's and a
   monitor's end in too (`say_ended`).
 - `pkg/wait`: waiting in a test for a condition, with a deadline, in place of a fixed sleep.
+  `pkg/testport`: the one way a test picks a port to listen on, below the kernel's range for
+  outgoing connections and out of the ports our jobs use by number, never a port-0 listener's.
 - `web/`: the web console, a static TypeScript app (Vite, React, TanStack Router and Query) on the
   kit copied from `main`'s `packages/ui` into `web/ui` (`scripts/kit.mjs check` lists what differs,
   each with its reason). `mend-server --web DIR` reads its build whole into memory and serves it

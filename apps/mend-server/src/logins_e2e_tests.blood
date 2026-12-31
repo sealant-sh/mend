@@ -54,11 +54,15 @@ priv fn until_ms(ms: u64, cond: () -> bool) -> bool needs { std.sys.Clock } {
 }
 
 /// The server with the stand-ins' variables, on `port`.
-priv fn refreshing_server(r: Rig, port: u16, log: str, starts: u64, provider: str, data: str, more: Vec<str>) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+priv fn refreshing_server(r: Rig, port: u16, log: str, starts: u64, provider: str, data: str, more: Vec<str>) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, linux.Sys } fails { std.sys.IoError } {
     let env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_CODEX=bash ${std.path.join(data, "codex-refresher.sh")}", "MEND_TEST_PROVIDER_URL=$provider", "MEND_TEST_PROVIDER_LOG=${std.path.join(r.dir, "refresher.log")}", "MEND_SERVER_TEST_REFRESH_TICK_MS=200"]
     for m in more { env.push(m.clone()) }
     let b = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], env, log)?
-    let _ = wait_said(log, "listening on http://127.0.0.1:$port", starts + 1, 60_000)
+    // A server that cannot listen ends the test at once, in its words.
+    if listen_said(log, port, starts + 1, 60_000) == "cannot" {
+        kill_bg(b)
+        fail std.sys.IoError { kind: .Other { code: 0 }, path: "mend-server: cannot listen on 127.0.0.1:$port" }
+    }
     b
 }
 
@@ -217,7 +221,7 @@ test "a server that cannot run Codex says so as it starts, refuses a subscriptio
         let log = rig_path(r, "server.log")
         let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], ["PATH=/usr/bin:/bin", "MEND_SERVER_CODEX=/nowhere/codex app-server"], log)?
         let ran = try {
-            check(mut failures, wait_said(log, "listening on http://127.0.0.1:$port", 1, 60_000), "the server started")
+            check(mut failures, wait_listening(log, port, 1, 60_000), "the server started")
             check(mut failures, (std.sys.Fs.read_text(log) ?? "").contains("cannot refresh a Codex subscription"), "it said as it started that it cannot refresh a subscription")
             let login = made_up_codex_login(objstore.unix_now() + 7_200, "rt-made-up-1")
             let sub = call(port, "POST", "/logins", r.key, "{\"agent\":\"codex\",\"kind\":\"subscription\",\"secret\":${std.json.encode(login)}}")?

@@ -293,9 +293,10 @@ test "a dead, refusing, slow, silent or frozen collector and Sentry leave a turn
     }
 }
 
-/// A free port on 127.0.0.1, by asking the kernel for one.
-priv fn free_port() -> u64 needs { std.sys.Process } {
-    std.num.parse_u64(st_sh("python3 -c 'import socket; s=socket.socket(); s.bind((\"127.0.0.1\", 0)); print(s.getsockname()[1])'").stdout.trim()) ?? 0
+/// A free port on 127.0.0.1 below the kernel's range for outgoing connections (`pkg/testport`),
+/// 0 for none.
+priv fn free_port() -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Random } {
+    ((try testport.pick("telemetry.export stand-in")).ok() ?? 0).to_u64()
 }
 
 @tag("telemetry")

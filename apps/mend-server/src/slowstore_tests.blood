@@ -12,7 +12,7 @@ priv struct StoreProxy {
     control: str
 }
 
-priv fn store_proxy(dir: str) -> StoreProxy needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+priv fn store_proxy(dir: str) -> StoreProxy needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Net } fails { std.sys.IoError } {
     let endpoint = std.sys.Env.var("MEND_TEST_S3_ENDPOINT") ?? ""
     let hostport = endpoint.replace("http://", "").replace("https://", "")
     let control = std.path.join(dir, "store.faults")
@@ -20,7 +20,7 @@ priv fn store_proxy(dir: str) -> StoreProxy needs { linux.Sys, std.sys.Process, 
     let root = sh_run("git rev-parse --show-toplevel")?.stdout.trim()
     let deadline = now_ns() + 30_000_000_000
     loop {
-        let port = (20_000 + (now_ns() / 1_000) % 9_000).to_u16()
+        let port = testport.pick("store proxy $dir")?
         let p = start_bg(["python3", "-I", std.path.join(root, "tooling/fault-proxy.py"), "127.0.0.1:$port", hostport.clone(), control.clone()], ["PATH=${std.sys.Env.var("PATH") ?? ""}"], std.path.join(dir, "store-proxy.log"))?
         let up_by = now_ns() + 5_000_000_000
         while now_ns() < up_by {

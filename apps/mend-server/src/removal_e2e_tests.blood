@@ -398,7 +398,7 @@ priv fn no_saves(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns,
     let node: Option<Bg> = .None
     let ran = try {
         srv = .Some(start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], ["MEND_SERVER_REMOVE_SAVED_AFTER_SECS=2"], log)?)
-        check(mut failures, wait_said(log, "listening on http://127.0.0.1:$port", 1, 30_000), "the server listens")
+        check(mut failures, wait_listening(log, port, 1, 30_000), "the server listens")
         node = .Some(bg_node(r, port, node_log)?)
         let sid = session_on(port, r.key, repo, mut failures)?
         let t = prompt(port, r.key, sid, "first", mut failures)?
