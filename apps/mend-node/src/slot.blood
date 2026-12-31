@@ -133,6 +133,10 @@ priv struct Slot {
     delivered: u64 = 0
     /// When a workspace that was not here was asked for, until its agent is ready: 0 otherwise.
     asked_ms: u64 = 0
+    /// When the agent's process was started, until it is ready (`start.agent`): 0 otherwise.
+    agent_ms: u64 = 0
+    /// When a prompt was given to the agent, until its first word (`turn.first_word`): 0 otherwise.
+    given_ms: u64 = 0
     /// The owner's login for the session's agent, as the server last sent it. Held in memory
     /// only: a node that starts again is sent it again.
     login: Option<LoginNow> = .None
@@ -555,10 +559,15 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // Made for the newest turn: its runner and its proxy start under that turn's trace.
         let trace = if s.st.turns.is_empty() { "" } else { s.st.turns[s.st.turns.len() - 1].trace.clone() }
         let (secrets, git, lend_version) = lend_of(s)
-        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: s.cfg.access.clone(), secrets, git, lend_version, trace }
         let fresh = load_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace)) ?? .None
         if fresh is .None { s.asked_ms = now_ms() }
+        // The workspace's start, to its guest holding the code: its steps are spans under it
+        // (`start.image` and the rest), and the agent's start comes after (`start.agent`).
+        let start = std.Log.span_at(.Info, "node.start", telemetry.passed_parent(trace), "start", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.RUNTIME, s.cfg.ctx.runtime), .Str(telemetry.STATE, if fresh is .None { "new" } else { "again" })])
+        let under = match start.context() { .Some(c) => telemetry.pass_on(.Some(c), c.is_sampled()), .None => trace }
+        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: s.cfg.access.clone(), secrets, git, lend_version, trace: under, session: s.st.session.clone() }
         let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
+        start.end_with(if opened.is_ok() { .Ok } else { .Error }, [])
         match move opened {
             .Err(b) => {
                 std.Log.log(.Info, "node.slot", "session ${s.st.session}: ${b.why}", [.Str(telemetry.SESSION_ID, s.st.session)])
@@ -711,6 +720,7 @@ priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want) -> (Work
 
 priv fn prepare_once(cfg: Serve, session: str, workspace: str, move w: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
     let dir = workspace_dir(cfg.ctx.root, workspace)
+    let parent = telemetry.passed_parent(w.trace)
     let rec = load_workspace(dir)?
     let based = if rec is .Some(r) { !r.base.is_empty() } else { false }
     let here = based || load_lease(dir).is_some() || cfg.reach.server.is_empty()
@@ -721,7 +731,7 @@ priv fn prepare_once(cfg: Serve, session: str, workspace: str, move w: Want) -> 
             bare.no_code = true
             let (made, c) = open_workspace(cfg.ctx, bare)?
             let conn = c
-            let restored = try restore_from_server(cfg, mut conn, session, workspace, peek)
+            let restored = try restore_from_server(cfg, mut conn, session, workspace, peek, parent)
             let (l, base) = match move restored {
                 .Ok(x) => x,
                 .Err(b) => {

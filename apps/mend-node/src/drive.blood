@@ -379,8 +379,15 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
         match e {
             .SessionReady { thread_id } => {
                 r.ready = true
+                // A start's records: its agent's own start, and the whole of a new workspace's.
+                if s.agent_ms > 0 {
+                    let ms = now_ms() - s.agent_ms
+                    std.Log.log(.Info, "node.start", "session ${s.st.session}: its agent is ready $ms ms after its process started", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.STATE, "start.agent"), .Str(telemetry.RUNTIME, s.cfg.ctx.runtime), .Uint(telemetry.DURATION_MS, ms)])
+                    s.agent_ms = 0
+                }
                 if s.asked_ms > 0 {
-                    std.Log.log(.Info, "node.drive", "session ${s.st.session}: its agent is ready ${now_ms() - s.asked_ms} ms after its new workspace was asked for", [.Str(telemetry.SESSION_ID, s.st.session)])
+                    let ms = now_ms() - s.asked_ms
+                    std.Log.log(.Info, "node.start", "session ${s.st.session}: its agent is ready $ms ms after its new workspace was asked for", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.STATE, "start.ready"), .Str(telemetry.RUNTIME, s.cfg.ctx.runtime), .Uint(telemetry.DURATION_MS, ms)])
                     s.asked_ms = 0
                 }
                 // Claude's new conversation is the server's to keep once a turn of it began:
@@ -419,7 +426,14 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
                     if !r.streamed.contains(item_id) { r.streamed.push(item_id.clone()) }
                     if turn_for(r, turn_id) is .Some(ours) {
                         emit_text(mut s, up, ours, text, Src { run: s.st.run_no, seq, idx })?
-                        if !r.spoke.contains(ours) { r.spoke.push(ours.clone()) }
+                        if !r.spoke.contains(ours) {
+                            r.spoke.push(ours.clone())
+                            if s.given_ms > 0 {
+                                let ms = now_ms() - s.given_ms
+                                std.Log.log(.Info, "node.start", "session ${s.st.session}: the agent's first word came $ms ms after it was given the prompt", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.TURN_ID, ours), .Str(telemetry.STATE, "turn.first_word"), .Str(telemetry.RUNTIME, s.cfg.ctx.runtime), .Uint(telemetry.DURATION_MS, ms)])
+                                s.given_ms = 0
+                            }
+                        }
                     }
                     idx += 1
                 }
@@ -539,6 +553,7 @@ priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, in
     errdefer sp.mark_error()
     let (id, bytes) = r.adapter.start_turn(prompt, input.turn) catch { _ => fail Lost { why: "the adapter refused to start a turn" } }
     r.starting = .Some((id, input.turn.clone()))
+    if r.live { s.given_ms = now_ms() }
     write(mut s, mut r, mut c, bytes.view_of(), input.turn)?
 }
 
@@ -625,6 +640,7 @@ priv fn start_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { s
     if s.login is .Some(l) { for a in l.args { argv.push(a.clone()) } }
     let start = guestproto.Start { name: s.st.run.clone(), argv, env: agent_env(s.cfg.user, vars), cwd: REPO, user, io: .Pipes }
     c.start(start) catch { e => fail Lost { why: "starting ${agent_name(which)}: ${show_error(e)}" } }
+    s.agent_ms = now_ms()
     s.st.started = true
     save(s)?
     say_started(s, which)

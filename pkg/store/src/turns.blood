@@ -25,11 +25,14 @@ pub struct TurnRow {
     pub owner: str = ""
     /// The `traceparent` the turn was queued under, '' for none.
     pub trace: str = ""
+    /// Milliseconds since it was queued, on the database's clock as it was read: how long the
+    /// server held it before it went to a node, said when it does (`turn sent to node`).
+    pub queued_ms: i64 = 0
 }
 
 priv fn turn_select() -> str {
     let created = iso("t.created_at")
-    "SELECT t.id::text AS id, t.session_id::text AS session_id, t.ordinal::bigint AS ordinal, t.prompt, t.phase, t.outcome, t.epoch, t.held, t.stop, t.first_seq, $created AS created_at, coalesce((SELECT r.url FROM sessions s JOIN repositories r ON r.project_id = s.project_id WHERE s.id = t.session_id ORDER BY r.position LIMIT 1), '') AS repo, coalesce((SELECT s.node_id FROM sessions s WHERE s.id = t.session_id), '') AS node, coalesce((SELECT s.agent_thread FROM sessions s WHERE s.id = t.session_id), '') AS thread, coalesce((SELECT s.agent FROM sessions s WHERE s.id = t.session_id), 'codex') AS agent, coalesce((SELECT s.approvals FROM sessions s WHERE s.id = t.session_id), false) AS approvals, coalesce((SELECT s.owner_id::text FROM sessions s WHERE s.id = t.session_id), '') AS owner, t.trace FROM turns t"
+    "SELECT t.id::text AS id, t.session_id::text AS session_id, t.ordinal::bigint AS ordinal, t.prompt, t.phase, t.outcome, t.epoch, t.held, t.stop, t.first_seq, $created AS created_at, coalesce((SELECT r.url FROM sessions s JOIN repositories r ON r.project_id = s.project_id WHERE s.id = t.session_id ORDER BY r.position LIMIT 1), '') AS repo, coalesce((SELECT s.node_id FROM sessions s WHERE s.id = t.session_id), '') AS node, coalesce((SELECT s.agent_thread FROM sessions s WHERE s.id = t.session_id), '') AS thread, coalesce((SELECT s.agent FROM sessions s WHERE s.id = t.session_id), 'codex') AS agent, coalesce((SELECT s.approvals FROM sessions s WHERE s.id = t.session_id), false) AS approvals, coalesce((SELECT s.owner_id::text FROM sessions s WHERE s.id = t.session_id), '') AS owner, t.trace, greatest(0, (extract(epoch FROM clock_timestamp() - t.created_at) * 1000))::bigint AS queued_ms FROM turns t"
 }
 
 pub fn outcome_name(o: session.Outcome) -> str {

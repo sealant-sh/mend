@@ -4,10 +4,14 @@ namespace node
 /// send (`telemetry.Vocabulary`). `words_tests.blood` reads the sources and fails on one missing.
 pub fn words() -> Vec<str> {
     [
+        "again",
+        "docker",
         "ended",
         "failed",
         "first",
+        "local",
         "lost",
+        "new",
         "node",
         "node.drive",
         "node.drive.lose_run",
@@ -24,11 +28,24 @@ pub fn words() -> Vec<str> {
         "node.slot.noop_ask",
         "node.slot.run_slot",
         "node.slot.thaw_if_frozen",
+        "node.start",
         "node.take_up",
         "removal",
         "restore",
+        "server",
         "ship",
+        "skipped",
+        "start",
+        "start.agent",
+        "start.clone",
+        "start.guest",
+        "start.image",
+        "start.ready",
+        "start.restore",
+        "start.runtime",
+        "turn.first_word",
         "turn.give",
+        "vm",
     ]
 }
 

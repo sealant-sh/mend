@@ -340,9 +340,11 @@ priv fn say_restore(reach: Reach, session: str, workspace: str, state: str, faul
 /// Restores the session's registered saves into the new workspace of `c`, then takes the
 /// worktree's lease. Returns the lease and the commit the repository is at: "HEAD" for a
 /// repository with no commit, and "" when none was registered, so its code must be brought in.
-pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, session: str, workspace: str, peek: nodeproto.LeaseGiven) -> (LeaseFile, str) needs { std.Log, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Broke } {
-    let sp = std.Log.span_at(.Info, "node.restore", .None, "restore", [.Str(telemetry.SESSION_ID, session)])
+/// A step of the workspace's start (`start.restore`) under `parent`, the start's.
+pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, session: str, workspace: str, peek: nodeproto.LeaseGiven, parent: Option<std.log.SpanContext> = .None) -> (LeaseFile, str) needs { std.Log, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Broke } {
+    let sp = std.Log.span_at(.Info, "node.start", parent, "start.restore", [.Str(telemetry.RUNTIME, cfg.ctx.runtime), .Str(telemetry.SESSION_ID, session), .Str(telemetry.STATE, "server")])
     defer sp.end()
+    errdefer sp.mark_error()
     let reach = cfg.reach
     let t0 = now_ms()
     let saves = c.saves() catch { e => fail guest_failed("the new workspace's saves", e) }
