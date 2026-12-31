@@ -1,0 +1,8 @@
+- main:
+  - button "Open the sidebar": Toggle Sidebar
+  - text: Mend
+  - heading "New session" [level=1]
+  - heading "No projects yet" [level=2]
+  - text: A session works in a project's repository. Add a project first.
+  - link "Go to Projects":
+    - /url: /p

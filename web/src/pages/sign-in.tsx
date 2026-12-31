@@ -82,7 +82,7 @@ export function SignInPage({ reason, next }: { readonly reason: Reason | undefin
         </InlineAlert>
       ) : reason === "ended" ? (
         <InlineAlert tone="info" title="You were signed out." className="mb-6 max-lg:text-sm">
-          A sign-in ends after 7 days unused, when its password changes, and when an owner removes you. Sign in again to go on.
+          You signed out in another tab, or the sign-in ended: after 7 days unused, when its password changes, or when an owner removes you. Sign in again to go on.
         </InlineAlert>
       ) : null}
       <form aria-label="Sign in" onSubmit={(event) => void submit(event)}>

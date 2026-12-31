@@ -1,0 +1,20 @@
+- dialog "Add project":
+  - form "Add project":
+    - heading "Add project" [level=2]
+    - paragraph: Sessions in it start from this repository, each in a workspace of its own.
+    - group:
+      - text: Name
+      - textbox "Name" [invalid]
+      - alert: Give the project a name.
+    - group:
+      - text: Repository
+      - textbox "Repository" [invalid]:
+        - /placeholder: https://github.com/acme/app.git
+      - alert: Give the repository's URL, or a path on the machine that runs sessions.
+    - group:
+      - switch "Share with everyone in the organization"
+      - text: Share with everyone in the organization
+      - paragraph: They see the project and read its sessions. Off, only you see it. You can change this later.
+    - button "Cancel"
+    - button "Add project"
+  - button "Close"

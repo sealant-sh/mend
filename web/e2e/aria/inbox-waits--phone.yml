@@ -1,0 +1,62 @@
+- dialog "Sidebar":
+  - heading "Sidebar" [level=2]
+  - paragraph: Displays the mobile sidebar.
+  - paragraph: Mend
+  - paragraph: HOST
+  - list "Pages":
+    - listitem:
+      - link "Home":
+        - /url: /
+    - listitem:
+      - link "Projects":
+        - /url: /p
+  - textbox "Search sessions":
+    - /placeholder: Search
+  - link "New session":
+    - /url: /
+  - group "Which sessions":
+    - button "All projects" [pressed]
+    - button "Mine"
+  - button "Waiting on you 4" [expanded]
+  - list "Waiting on you":
+    - listitem:
+      - link "Fix the cart total Asks you · checkout , Waiting on you":
+        - /url: /s/UUID
+      - 'button "Fix the cart total: more"'
+    - listitem:
+      - link "Clone the billing service Asks about your Git login · checkout , Waiting on you":
+        - /url: /s/UUID
+      - 'button "Clone the billing service: more"'
+    - listitem:
+      - link "Speed up the search Your login was refused · checkout , Waiting on you":
+        - /url: /s/UUID
+      - 'button "Speed up the search: more"'
+    - listitem:
+      - link "Tidy the readme Work not saved · checkout · +4 −1 , Completed":
+        - /url: /s/UUID
+      - 'button "Tidy the readme: more"'
+  - button "To review 1" [expanded]
+  - list "To review":
+    - listitem:
+      - link "Move to the new API Completed · checkout · +120 −48 , Completed":
+        - /url: /s/UUID
+      - 'button "Move to the new API: more"'
+  - button "Running 3" [expanded]
+  - list "Running":
+    - listitem:
+      - link "Upgrade the router Its machine isn't answering · checkout , Its machine isn't answering":
+        - /url: /s/UUID
+      - 'button "Upgrade the router: more"'
+    - listitem:
+      - link "Add a dark theme Checking the repositories · checkout , Checking the repositories":
+        - /url: /s/UUID
+      - 'button "Add a dark theme: more"'
+    - listitem:
+      - link "Write the release notes Waiting on Bea Example · checkout , Waiting on Bea Example":
+        - /url: /s/UUID
+      - 'button "Write the release notes: more"'
+  - list:
+    - listitem:
+      - link "Settings":
+        - /url: /settings
+  - button "Ada Lovelace ada , account menu"

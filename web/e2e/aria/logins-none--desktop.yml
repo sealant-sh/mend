@@ -1,0 +1,55 @@
+- list:
+  - listitem:
+    - link "Back to app":
+      - /url: /
+- text: Account
+- list:
+  - listitem:
+    - link "Account":
+      - /url: /settings/account
+  - listitem:
+    - link "Logins":
+      - /url: /settings/logins
+- button "Ada Lovelace ada , account menu"
+- main:
+  - navigation "Breadcrumb":
+    - list:
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem: Account
+      - listitem: Logins
+  - heading "Logins" [level=1]
+  - paragraph: Only you
+  - paragraph: The logins your sessions run on. The server keeps them sealed, gives each workspace only what it needs, and never shows them again.
+  - region "Agent logins":
+    - heading "Agent logins" [level=2]
+    - paragraph: One login for each agent. Each session runs on the login of the person who started it.
+    - paragraph: Codex
+    - text: Not connected. Your Codex sessions wait until you connect a login.
+    - button "Connect Codex…": Connect…
+    - paragraph: Claude Code
+    - text: Not connected. Your Claude Code sessions wait until you connect a login.
+    - button "Connect Claude Code…": Connect…
+  - region "Git logins":
+    - heading "Git logins" [level=2]
+    - paragraph: A token for each forge you clone from. Mend asks the forge whose each token is before it keeps it, then lends it to your sessions' proxies, so a private repository clones and no workspace holds the token. In a project someone else made, Mend asks you first.
+    - paragraph: No Git logins yet
+    - text: GitHub or GitLab, or a server of either of your own.
+    - button "Connect GitHub…"
+    - button "Connect GitLab…"
+  - region "From a terminal":
+    - heading "From a terminal" [level=2]
+    - paragraph: The mend command connects the same logins from a computer of your own, Codex's sign-in included.
+    - paragraph: Codex
+    - paragraph: mend connect codex
+    - button "Copy"
+    - paragraph: Claude Code
+    - paragraph: mend connect claude
+    - button "Copy"
+    - paragraph: GitHub
+    - paragraph: mend connect github
+    - button "Copy"
+    - paragraph: GitLab
+    - paragraph: mend connect gitlab
+    - button "Copy"

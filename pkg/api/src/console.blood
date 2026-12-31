@@ -9,7 +9,7 @@ namespace api
 /// The paths the console's pages answer at. Each is the same page, and the page's own router
 /// decides what it shows. `{id}` and `*rest` are the router's.
 pub fn console_pages() -> Vec<str> {
-    ["/", "/sign-in", "/join", "/reset", "/p/{id}", "/s/{id}", "/settings", "/settings/*rest"]
+    ["/", "/sign-in", "/join", "/reset", "/p", "/p/{id}", "/s/{id}", "/settings", "/settings/*rest"]
 }
 
 /// The path the console's files answer at: `/assets/<name>`, `*file` the rest.

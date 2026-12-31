@@ -1,0 +1,18 @@
+- main:
+  - status: This server keeps no logins. Its operator started it without the key that seals them. Sessions can't run an agent until it does.
+  - region "From a terminal"
+- dialog "Connect your Claude Code login":
+  - form "Connect Claude Code":
+    - heading "Connect your Claude Code login" [level=2]
+    - paragraph: Mend seals it at once and never shows it again.
+    - group "How to connect":
+      - button "Setup token" [pressed]
+      - button "API key"
+    - group:
+      - text: Setup token
+      - textbox "Setup token": made-up-token-for-the-pictures
+      - paragraph: From claude setup-token, on a computer where Claude Code is signed in. It lasts a year.
+    - alert: This server keeps no logins. Its operator started it without the key that seals them (--store-key-file). mend server start does that on its own; ask whoever runs this server.
+    - button "Cancel"
+    - button "Connect login"
+  - button "Close"

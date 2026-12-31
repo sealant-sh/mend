@@ -7,6 +7,6 @@ export const safeNext = (value: unknown): string => {
   if (!value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return "/";
   if ([...value].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f)) return "/";
   const path = value.split(/[?#]/)[0] ?? "/";
-  const ours = path === "/" || path.startsWith("/s/") || path.startsWith("/p/") || path === "/settings" || path.startsWith("/settings/");
+  const ours = path === "/" || path === "/p" || path.startsWith("/s/") || path.startsWith("/p/") || path === "/settings" || path.startsWith("/settings/");
   return ours ? value : "/";
 };

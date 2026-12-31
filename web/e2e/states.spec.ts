@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { invite, signInAs } from "./api.ts";
+import { invite, type Session, signInAs } from "./api.ts";
 import { BUILD_A } from "./builds.ts";
 import { expect, expectAccessible, test, type Fixtures } from "./fixtures.ts";
 import { madeUpPassword, type Person, type Server } from "./rig.ts";
@@ -32,6 +32,8 @@ interface State {
   readonly expects?: ReadonlyArray<RegExp>;
   /** A page the server writes itself, which follows the system's theme with no class of ours. */
   readonly serverPage?: boolean;
+  /** What to do once the page is a phone's, before its pictures: the inbox is in the sidebar there. */
+  readonly onPhone?: (page: Page) => Promise<void>;
 }
 
 const signIn = async (page: Page, server: Server, who: Pick<Person, "login" | "password">) => {
@@ -58,6 +60,32 @@ const newAccount = async (page: Page, login: string) => {
   await page.getByLabel("Login").fill(login);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByLabel("Confirm password").fill(password);
+};
+
+/** A project of Ada's, through the API. */
+const aProject = async ({ server, ada }: Pick<Ctx, "server" | "ada">) => {
+  const op = await signInAs(server, ada);
+  const made = await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] });
+  expect(made.status).toBe(201);
+  return { op, id: made.body.id };
+};
+
+/** Opens the phone's sidebar, where the inbox is. */
+const openSidebar = async (page: Page) => {
+  await page.getByRole("button", { name: "Open the sidebar" }).click();
+  const running = page.getByRole("button", { name: /^Running/ });
+  await expect(running).toBeVisible();
+  // The phone's sidebar is a sheet of its own, with its groups as they start: Running opened, as on a desk.
+  if ((await running.getAttribute("aria-expanded")) === "false") await running.click();
+  await expect(running).toHaveAttribute("aria-expanded", "true");
+};
+
+/** A session with a first prompt: its turn waits for a machine, as the rig has none. */
+const startedSession = async (op: Session, projectId: string, title: string): Promise<string> => {
+  const made = await op.post<{ id: string }>("/sessions", { project_id: projectId, title });
+  expect(made.status).toBe(201);
+  expect((await op.post(`/sessions/${made.body.id}/prompts`, { text: "Go on" })).status).toBe(202);
+  return made.body.id;
 };
 
 /** Ada in a second organization, which the operator made: the console shows organizations. */
@@ -263,7 +291,7 @@ const STATES: ReadonlyArray<State> = [
     says: "Home, one organization: no organization shown",
     reach: async ({ page, server, ada }) => {
       await signIn(page, server, ada);
-      await expect(page.getByRole("heading", { name: "No sessions here yet" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "New session" })).toBeVisible();
     },
   },
   {
@@ -273,6 +301,270 @@ const STATES: ReadonlyArray<State> = [
       await secondOrganization({ server, ada });
       await signIn(page, server, ada);
       await expect(page.getByRole("button", { name: /switch organization/ })).toBeVisible();
+    },
+  },
+  {
+    name: "home-no-projects",
+    says: "New session, before any project",
+    reach: async ({ page, server, ada }) => {
+      await signIn(page, server, ada);
+      await expect(page.getByRole("heading", { name: "No projects yet" })).toBeVisible();
+    },
+  },
+  {
+    name: "home-composer",
+    says: "New session, with a project and no login yet",
+    reach: async ({ page, server, ada }) => {
+      await aProject({ server, ada });
+      await signIn(page, server, ada);
+      await page.getByLabel("The first prompt").fill("Add a test for the cart total");
+      await expect(page.getByText("No Codex login.")).toBeVisible();
+    },
+  },
+  {
+    name: "home-start-failed",
+    says: "New session: the server failed, and the prompt is kept",
+    reach: async ({ page, server, ada }) => {
+      await aProject({ server, ada });
+      await signIn(page, server, ada);
+      await refuse(page, "/sessions", 500, "internal", "the server could not answer");
+      await page.getByLabel("The first prompt").fill("Add a test for the cart total");
+      await page.getByRole("button", { name: "Start session" }).click();
+      await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+    },
+  },
+  {
+    name: "inbox-groups",
+    says: "The inbox with sessions running, to review and done",
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      for (const t of ["Speed up the search", "Fix the cart total"]) await startedSession(op, id, t);
+      const done = await startedSession(op, id, "Tidy the readme");
+      expect((await op.post(`/sessions/${done}/mark`, { done: true })).status).toBe(200);
+      await signIn(page, server, ada);
+      await page.getByRole("button", { name: /^Running/ }).click();
+      await expect(page.getByText("Speed up the search")).toBeVisible();
+    },
+    onPhone: openSidebar,
+  },
+  {
+    name: "inbox-waits",
+    says: "The inbox with sessions waiting for different reasons: on you, on a machine, on the server, on another person",
+    reach: async ({ page, server, ada }) => {
+      const op = await signInAs(server, ada);
+      const me = await op.get<{ person: string }>("/auth/me");
+      const now = Date.now();
+      const at = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+      const summary = (n: number, over: Record<string, unknown>) => ({
+        id: `00000000-0000-4000-8000-00000000000${n}`,
+        project_id: "00000000-0000-4000-8000-0000000000a1",
+        project_name: "checkout",
+        title: "",
+        owner_id: me.body.person,
+        owner_name: "Ada Lovelace",
+        agent: "codex",
+        state: "waiting",
+        waiting_on: "",
+        waiting_reason: "",
+        active_at: at(n),
+        created_at: at(60 + n),
+        last_outcome: "",
+        added: 0,
+        removed: 0,
+        files: 0,
+        landing: "",
+        save: "live",
+        done_at: "",
+        snoozed_until: "",
+        ...over,
+      });
+      const sessions = [
+        summary(1, { title: "Fix the cart total", state: "waiting_on_you", waiting_on: "request" }),
+        summary(2, { title: "Clone the billing service", waiting_on: "git_consent", waiting_reason: "git_consent" }),
+        summary(3, { title: "Speed up the search", waiting_on: "login", waiting_reason: "login_refused", agent: "claude" }),
+        summary(4, { title: "Tidy the readme", state: "completed", save: "not_saved", files: 1, added: 4, removed: 1 }),
+        summary(5, { title: "Upgrade the router", waiting_on: "machine", waiting_reason: "node_silent" }),
+        summary(6, { title: "Add a dark theme", waiting_on: "server", waiting_reason: "git_probe" }),
+        summary(7, { title: "Write the release notes", waiting_on: "login", waiting_reason: "no_login", owner_id: "00000000-0000-4000-8000-0000000000b2", owner_name: "Bea Example" }),
+        summary(8, { title: "Move to the new API", state: "completed", files: 3, added: 120, removed: 48 }),
+      ];
+      // The list as given, and a feed that stays open with nothing to say.
+      await page.route(
+        (url) => url.pathname === "/summaries",
+        (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions, next: "", cursor: "made-up-cursor" }) }),
+      );
+      await page.route(
+        (url) => url.pathname === "/summaries/feed",
+        () => undefined,
+      );
+      await signIn(page, server, ada);
+      await page.getByRole("button", { name: /^Running/ }).click();
+      await expect(page.getByText("Its machine isn't answering").first()).toBeVisible();
+      await expect(page.getByText("Asks about your Git login · checkout")).toBeVisible();
+    },
+    onPhone: openSidebar,
+  },
+  {
+    name: "inbox-reconnecting",
+    says: "The inbox after the server went away",
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      await startedSession(op, id, "Fix the cart total");
+      await signIn(page, server, ada);
+      await page.getByRole("button", { name: /^Running/ }).click();
+      await expect(page.getByText("Fix the cart total")).toBeVisible();
+      await server.stop();
+      await expect(page.getByText("Reconnecting. The list shows what it had.")).toBeVisible({ timeout: 30_000 });
+    },
+  },
+  {
+    name: "inbox-failed",
+    says: "The inbox when the list can't be read",
+    reach: async ({ page, server, ada }) => {
+      await page.route("**/summaries?*", (r) => r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "internal", message: "the server could not answer" }) }));
+      await signIn(page, server, ada);
+      await expect(page.getByText("Mend's server failed to answer.")).toBeVisible({ timeout: 30_000 });
+    },
+  },
+  {
+    name: "session-page",
+    says: "A session's page, until the conversation comes",
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      const s = await startedSession(op, id, "Fix the cart total");
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${s}`);
+      await expect(page.getByRole("heading", { name: "Fix the cart total" })).toBeVisible();
+    },
+  },
+  {
+    name: "projects-empty",
+    says: "Projects, before any",
+    reach: async ({ page, server, ada }) => {
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p`);
+      await expect(page.getByRole("heading", { name: "No projects yet" })).toBeVisible();
+    },
+  },
+  {
+    name: "projects-list",
+    says: "Projects: the table",
+    reach: async ({ page, server, ada }) => {
+      const { op } = await aProject({ server, ada });
+      expect((await op.post("/projects", { name: "billing", repositories: ["https://git.example.com/acme/billing.git"], shared: true })).status).toBe(201);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p`);
+      await expect(page.getByRole("row", { name: /billing/ })).toBeVisible();
+    },
+  },
+  {
+    name: "project-add",
+    says: "Add project, sent with nothing in it",
+    reach: async ({ page, server, ada }) => {
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p`);
+      await page.getByRole("button", { name: "Add project…" }).click();
+      await page.getByRole("button", { name: "Add project", exact: true }).click();
+      await expect(page.getByText("Give the project a name.")).toBeVisible();
+    },
+  },
+  {
+    name: "project-page",
+    says: "A project's page, for an owner",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await expect(page.getByRole("switch", { name: "Shared with everyone in the organization" })).toBeVisible();
+    },
+  },
+  {
+    name: "logins-none",
+    says: "Logins, none connected",
+    reach: async ({ page, server, ada }) => {
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/logins`);
+      await expect(page.getByText("Not connected. Your Codex sessions wait until you connect a login.")).toBeVisible();
+    },
+  },
+  {
+    name: "logins-connected",
+    says: "Logins: an API key, a refused setup token, a GitHub login and a refused GitLab one",
+    reach: async ({ page, server, ada }) => {
+      const now = new Date().toISOString();
+      // The API's GET /logins only: not the page /settings/logins, whose path ends the same.
+      await page.route(
+        (url) => url.pathname === "/logins",
+        (r) =>
+        r.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            logins: [
+              { agent: "codex", kind: "api_key", hint: "1a2b", endpoint_host: "gateway.example.com", state: "ok", connected_at: now },
+              { agent: "claude", kind: "token", hint: "9f8e", state: "refused", why: "the provider answered 401: the token was revoked", connected_at: now },
+            ],
+          }),
+        }),
+      );
+      await page.route(
+        (url) => url.pathname === "/git-logins",
+        (r) =>
+          r.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              logins: [
+                { forge: "github", host: "github.com", account: "octo-cat", hint: "1a2b", scopes: "repo, read:org", expires_at: "2027-06-30T12:00:00Z", state: "ok", checked_at: now, connected_at: now },
+                { forge: "gitlab", host: "git.example.com", account: "tanuki", hint: "3c4d", state: "refused", why: "GitLab answered 401: the token was revoked", checked_at: now, connected_at: now },
+              ],
+            }),
+          }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/logins`);
+      await expect(page.getByText("The provider refused this login.")).toBeVisible();
+      await expect(page.getByText("GitLab at git.example.com refused this token.")).toBeVisible();
+    },
+  },
+  {
+    name: "git-login-sso",
+    says: "Connect a Git login: GitHub took the token, but single sign-on hasn't approved it",
+    reach: async ({ page, server, ada }) => {
+      await page.route(
+        (url) => url.pathname === "/git-logins",
+        (r) =>
+          r.request().method() === "POST"
+            ? r.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "sso", message: "GitHub at github.com took the token, but an organization of yours enforces single sign-on" }) })
+            : r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ logins: [] }) }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/logins`);
+      await page.getByRole("button", { name: "Connect GitHub…" }).click();
+      await page.getByLabel("Personal access token").fill("made-up-token-for-the-pictures");
+      await page.getByRole("button", { name: "Connect login" }).click();
+      await expect(page.getByRole("dialog").getByText("Single sign-on hasn't approved this token.")).toBeVisible();
+    },
+  },
+  {
+    name: "logins-connect",
+    says: "Connect a login: the dialog, on a server that keeps none",
+    reach: async ({ page, server, ada }) => {
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/logins`);
+      await page.getByRole("button", { name: "Connect Claude Code…" }).click();
+      await page.getByLabel("Setup token").fill("made-up-token-for-the-pictures");
+      await page.getByRole("button", { name: "Connect login" }).click();
+      await expect(page.getByRole("dialog").getByText("This server keeps no logins.")).toBeVisible();
+    },
+  },
+  {
+    name: "settings-list",
+    says: "Settings: the phone's list, and Account on a desktop",
+    reach: async ({ page, server, ada }) => {
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings`);
+      await expect(page.getByRole("heading", { name: "Account" }).or(page.getByRole("heading", { name: "Settings" })).first()).toBeAttached();
     },
   },
   {
@@ -351,6 +643,8 @@ const normalize = (aria: string): string =>
     // A password field's value is in the snapshot, though the page shows dots: the rig's made-up
     // ones differ each run.
     .replace(/rig-[0-9a-f]+/g, "PASSWORD")
+    // A session's short id, in the commands that follow it.
+    .replace(/(mend (?:attach|diff)) [0-9a-f]{8}/g, "$1 ID")
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "UUID")
     .replace(/\/url: .*$/gm, (m) => m.replace(/#[0-9a-f]{64}/, "#TOKEN"));
 
@@ -367,6 +661,7 @@ for (const state of STATES) {
     await state.reach({ page, server, ada });
     for (const w of WIDTHS) {
       await page.setViewportSize({ width: w.width, height: w.height });
+      if (w.name === "phone" && state.onPhone !== undefined) await state.onPhone(page);
       // Mouse away from the page, so no picture shows a hover.
       await page.mouse.move(0, 0);
       for (const theme of THEMES) {

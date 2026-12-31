@@ -3,15 +3,25 @@
   - listitem:
     - link "Home":
       - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- paragraph: No sessions yet. Start one with New session.
 - list:
   - listitem:
     - link "Settings":
-      - /url: /settings/account
+      - /url: /settings
 - button "Ada Lovelace ada , account menu"
 - main:
-  - heading "No sessions here yet" [level=1]
-  - text: This version of the console signs you in and manages your account. Sessions and projects come in the next one. Until then, start a session with
-  - code: mend codex
-  - text: or
-  - code: mend claude
-  - text: in a terminal.
+  - heading "New session" [level=1]
+  - heading "No projects yet" [level=2]
+  - text: A session works in a project's repository. Add a project first.
+  - link "Go to Projects":
+    - /url: /p

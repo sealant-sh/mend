@@ -1,0 +1,13 @@
+- main:
+  - button "Open the sidebar": Toggle Sidebar
+  - text: Mend
+  - heading "Settings" [level=1]
+  - region "Account":
+    - heading "Account" [level=2]
+    - list:
+      - listitem:
+        - link "Account":
+          - /url: /settings/account
+      - listitem:
+        - link "Logins":
+          - /url: /settings/logins

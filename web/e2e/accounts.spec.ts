@@ -44,9 +44,9 @@ test("signing in and out works from the keyboard alone", async ({ page, server, 
   await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
   await page.keyboard.type(ada.password);
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("heading", { name: "No sessions here yet" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "New session" })).toBeVisible();
   // Focus moved to the new page's title.
-  await expect(page.getByRole("heading", { name: "No sessions here yet" })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "New session" })).toBeFocused();
   // One organization: no organization's name anywhere on the page.
   await expect(page.getByText("switch organization")).toHaveCount(0);
   await accountButton(page, ada.name).focus();
@@ -84,7 +84,7 @@ test("someone invited makes an account and lands signed in, and the link works o
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByLabel("Confirm password").fill(password);
   await page.getByRole("button", { name: `Join ${org}` }).click();
-  await expect(page.getByRole("heading", { name: "No sessions here yet" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "New session" })).toBeVisible();
   await expect(accountButton(page, "Bea Example")).toBeVisible();
   // Neither the link's secret nor the password stayed anywhere the page keeps things.
   const kept = await page.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage }, url: location.href, cookie: document.cookie }));

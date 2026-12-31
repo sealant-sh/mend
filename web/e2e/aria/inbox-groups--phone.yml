@@ -1,0 +1,35 @@
+- dialog "Sidebar":
+  - heading "Sidebar" [level=2]
+  - paragraph: Displays the mobile sidebar.
+  - paragraph: Mend
+  - paragraph: HOST
+  - list "Pages":
+    - listitem:
+      - link "Home":
+        - /url: /
+    - listitem:
+      - link "Projects":
+        - /url: /p
+  - textbox "Search sessions":
+    - /placeholder: Search
+  - link "New session":
+    - /url: /
+  - group "Which sessions":
+    - button "All projects" [pressed]
+    - button "Mine"
+  - button "Running 2" [expanded]
+  - list "Running":
+    - listitem:
+      - link "Fix the cart total No machine can take it · checkout , No machine can take it":
+        - /url: /s/UUID
+      - 'button "Fix the cart total: more"'
+    - listitem:
+      - link "Speed up the search No machine can take it · checkout , No machine can take it":
+        - /url: /s/UUID
+      - 'button "Speed up the search: more"'
+  - button "Done 1"
+  - list:
+    - listitem:
+      - link "Settings":
+        - /url: /settings
+  - button "Ada Lovelace ada , account menu"

@@ -1,0 +1,19 @@
+- main:
+  - region "From a terminal"
+- dialog "Connect a GitHub login":
+  - form "Connect GitHub":
+    - heading "Connect a GitHub login" [level=2]
+    - paragraph: Mend asks GitHub whose the token is, keeps it sealed, and never shows it again.
+    - group:
+      - text: Host (optional)
+      - textbox "Host (optional)":
+        - /placeholder: github.com
+      - paragraph: For GitHub Enterprise Server, its host name, with :port when it isn't 443. Leave it empty for github.com.
+    - group:
+      - text: Personal access token
+      - textbox "Personal access token": made-up-token-for-the-pictures
+      - paragraph: One you make in your GitHub settings.
+    - alert: Single sign-on hasn't approved this token. GitHub took the token, but an organization of yours enforces single sign-on. On GitHub, open the token, choose Configure SSO, and approve it for that organization. Then connect it again. Nothing was connected.
+    - button "Cancel"
+    - button "Connect login"
+  - button "Close"

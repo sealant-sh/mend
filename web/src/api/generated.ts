@@ -5537,3 +5537,15 @@ export interface EventData {
   readonly "landing.ended": LandingEnded;
   readonly "workspace.placed": WorkspacePlaced;
 }
+
+/** Each frame of the session list's feed (`GET /summaries/feed`), and the schema of its data. */
+export const FEED = {
+ "session.summary": "SessionSummary",
+ "session.gone": "SessionGone"
+} as const;
+
+/** Each feed frame's data. */
+export interface FeedData {
+  readonly "session.summary": SessionSummary;
+  readonly "session.gone": SessionGone;
+}

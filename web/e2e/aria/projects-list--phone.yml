@@ -1,0 +1,22 @@
+- main:
+  - button "Open the sidebar": Toggle Sidebar
+  - text: Mend
+  - heading "Projects" [level=1]
+  - button "Add project…"
+  - paragraph: "2 projects you can see: your own, and those shared with everyone."
+  - table:
+    - rowgroup:
+      - row "Name Who sees it":
+        - columnheader "Name"
+        - columnheader "Who sees it"
+    - rowgroup:
+      - row "checkout Private":
+        - cell "checkout":
+          - link "checkout":
+            - /url: /p/UUID
+        - cell "Private"
+      - row "billing Shared":
+        - cell "billing":
+          - link "billing":
+            - /url: /p/UUID
+        - cell "Shared"
