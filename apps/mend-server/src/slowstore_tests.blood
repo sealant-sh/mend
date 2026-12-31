@@ -64,9 +64,9 @@ priv fn plan_answer(out: str, ms: u64) -> (u16, str, str) needs { std.sys.Fs, st
     }
 }
 
-/// A gauge's value on a `/metrics` page, or -1.
+/// A gauge's value on a `/metrics` page, or -1: its own line, never the `# HELP` line that names it.
 priv fn gauge_of(page: str, name: str) -> i64 {
-    let want = "$name "
+    let want = "\n$name "
     let .Some(k) = (try page.find(want)).ok() else { return -1 }
     let after: str = page[k + want.len()..page.len()].clone()
     let first: str = after.split("\n").get_cloned(0) ?? ""
@@ -76,7 +76,7 @@ priv fn gauge_of(page: str, name: str) -> i64 {
 /// The most store slots `/metrics` said were held, waiting until it says all of them are or `until`
 /// (ms) passes, with what each look saw: store slots and busy API workers. Its port is the one the
 /// server's log says.
-priv fn slots_all_held(log: str, until: u64, t0: u64, mut looks: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
+priv fn slots_all_held(log: str, until: u64, t0: u64, mut looks: Vec<str>, mut busy_then: i64) -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
     let marker = "/metrics, /healthz and /readyz answer on 127.0.0.1:"
     let seen: u64 = 0
     loop {
@@ -94,7 +94,10 @@ priv fn slots_all_held(log: str, until: u64, t0: u64, mut looks: Vec<str>) -> u6
             if held >= 0 {
                 let n = held.to_u64()
                 if n > seen { seen = n }
-                if n >= STORE_SLOTS { return n }
+                if n >= STORE_SLOTS {
+                    busy_then = busy
+                    return n
+                }
             }
         }
         if now_ms() >= until { return seen }
@@ -163,7 +166,10 @@ test "a store that answers nothing holds at most the store's slots: sign-in stil
             // Every slot held, as `/metrics` says, well within the held plans' budget: another plan is
             // told busy at once, and the API answers.
             let looks: Vec<str> = []
-            let held_now = slots_all_held(s.server_log, t0 + PLAN_BUDGET_MS - 8_000, t0, mut looks)
+            let busy_then: i64 = -1
+            let held_now = slots_all_held(s.server_log, t0 + PLAN_BUDGET_MS - 8_000, t0, mut looks, mut busy_then)
+            // Each plan that holds a slot is answered on a worker: the gauge counts them.
+            if held_now == STORE_SLOTS { check(mut failures, busy_then >= STORE_SLOTS.to_i64(), "api_workers_busy counts the workers the plans hold: $busy_then with $STORE_SLOTS slots held; the looks:\n${std.text.join(looks, "\n")}") }
             // What Postgres's sessions wait on, while the plans do: a lock, or nothing.
             let waiting = if held_now == STORE_SLOTS { "" } else { db_text(s.r, "SELECT coalesce(string_agg(state || ' ' || coalesce(wait_event_type, '-') || '/' || coalesce(wait_event, '-') || ' ' || left(regexp_replace(query, '\\s+', ' ', 'g'), 120), E'\\n'), '') FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle'") }
             let pool_said = said_line(s.server_log, "API workers on a task pool")
