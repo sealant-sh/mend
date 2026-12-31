@@ -92,3 +92,31 @@ pub struct Placed {
 pub fn project_placed(project: str) -> Vec<Placed> needs { sql.Db } fails { sql.Error } {
     sql"SELECT s.id::text AS session, s.node_id AS node, coalesce(n.name, '') AS machine FROM sessions s LEFT JOIN nodes n ON n.id::text = s.node_id WHERE s.project_id = $project::uuid AND s.deleted_at IS NULL AND s.node_id <> '' ORDER BY s.created_at LIMIT ${PLACED_MAX + 1}".query_as<Placed>()?
 }
+
+
+/// Writes a `network.refused` event of session `session_id`, from node `node`, in turn `turn_id`
+/// ("" outside one), when the session is placed on that node: another node's word of a session
+/// is never written. The session is locked first, as every writer of its events does.
+pub fn record_refused(session_id: str, node: str, turn_id: str, host: str, code: str, count: u64, words: str, agent_own: str = "") -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(placed) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $session_id::uuid FOR UPDATE")? else { return false }
+        if placed != node { return false }
+        let n = count.to_i64()
+        let _ = append_event(tx, session_id, turn_id, "network.refused", sql"jsonb_build_object('host', $host::text, 'code', $code::text, 'count', $n::bigint, 'words', $words::text) || CASE WHEN $agent_own::text = '' THEN '{}'::jsonb ELSE jsonb_build_object('agent_own', $agent_own::text) END")?
+        true
+    })?
+}
+
+/// The name of session `session_id`'s project, or "" for none.
+pub fn session_project_name(session_id: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT p.name FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $session_id::uuid".scalar_opt<str>()? ?? ""
+}
+
+/// Which of `ids` are sessions that still exist and are on a machine.
+pub fn placed_sessions(ids: Vec<str>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return [] }
+    let list = std.text.join(ids, ",")
+    let kept = sql"SELECT coalesce(string_agg(id::text, ','), '') FROM sessions WHERE id = ANY(string_to_array($list, ',')::uuid[]) AND node_id <> ''".scalar<str>()?
+    if kept.is_empty() { return [] }
+    kept.split(",")
+}

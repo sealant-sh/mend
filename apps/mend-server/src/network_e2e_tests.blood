@@ -241,3 +241,88 @@ test "a workspace that ends while it starts, in a Restricted project, is made ag
         assert report(failures)
     }
 }
+
+
+/// The `network.refused` events of session `sid` so far, read from its record.
+priv fn refusals_of(port: u16, key: str, sid: str) -> Vec<Seen> needs { std.sys.Net, std.sys.Clock } {
+    let seen: Vec<Seen> = []
+    let _ = try read_stream(port, key, sid, .None, mut seen, 2_000, { _ => false })
+    let out: Vec<Seen> = []
+    for e in seen { if e.kind == "network.refused" { out.push(e.clone()) } }
+    out
+}
+
+/// The refusals of `sid` that hold `part`, once there are `n` of them, within `ms`.
+priv fn refusals_with(port: u16, key: str, sid: str, part: str, n: u64, ms: u64) -> Vec<Seen> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let all = refusals_of(port, key, sid)
+        let got: Vec<Seen> = []
+        for e in all { if e.data.contains(part) { got.push(e.clone()) } }
+        if got.len() >= n || now_ns() > deadline { return got }
+        sleep_ms(250)
+    }
+}
+
+@tag("db")
+@timeout(ms: 900_000)
+test "a host a Restricted workspace is refused is said once in its session, with what an owner can do only where one can, and in no log" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a host a Restricted workspace is refused is said once in its session, with what an owner can do only where one can, and in no log"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], [])
+        let ran = try {
+            connect_test_login(port, r.key, test_agent())?
+            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"net\",\"repositories\":[${std.json.encode(repo)}]}")?
+            let pid = json_field(p.body, "id")
+            let s = call(port, "POST", "/sessions", r.key, "{\"project_id\":\"$pid\",\"agent\":\"${test_agent()}\"}")?
+            let sid = json_field(s.body, "id")
+            let t1 = prompt(port, r.key, sid, "first", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
+            check(mut failures, o1 == "completed", "the first turn completed: $o1")
+            let me = call(port, "GET", "/auth/me", r.key, "")?
+            check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")
+            let origin = "http://127.0.0.1:$port"
+            let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            let set = send(port, "POST", "/projects/$pid/network", "", cookie, origin, r#"{"mode":"restricted","hosts":[],"revision":0}"#)?
+            check(mut failures, set.status == 200, "Ada sets it Restricted: ${set.status} ${set.body}")
+            check(mut failures, nw_reached(port, r.key, pid, "1", 60_000).is_some(), "the workspace is on it")
+            // Refused twice, and an address never reachable.
+            check(mut failures, nw_refused(nw_probe(r, sid)), "a public fetch is refused")
+            check(mut failures, nw_refused(nw_probe(r, sid)), "and again")
+            let _ = try in_workspace(r, sid, "agent", "curl -sS -o /dev/null --max-time 10 http://169.254.169.254/ 2>&1; true")
+            let listed = refusals_with(port, r.key, sid, "\"host\": \"pypi.org\"", 1, 60_000)
+            check(mut failures, listed.len() == 1, "the refused host is said, once: ${listed.len()}")
+            let first = listed.get_cloned(0) ?? Seen { seq: 0, kind: "", data: "" }
+            check(mut failures, first.data.contains("\"code\": \"not_listed\"") && first.data.contains("mend project network net allow pypi.org"), "as not listed, with the owner's command: ${first.data}")
+            let meta = refusals_with(port, r.key, sid, "169.254.169.254", 1, 30_000)
+            let m0 = meta.get_cloned(0) ?? Seen { seq: 0, kind: "", data: "" }
+            check(mut failures, m0.data.contains("never_reachable") && !m0.data.contains("mend project"), "a metadata address is said as never reachable, with no command: ${m0.data}")
+            // More of the same, outside a turn: nothing more until the next turn.
+            check(mut failures, nw_refused(nw_probe(r, sid)), "a third time")
+            sleep_ms(12_000) // wait: more than two of the slot's looks (5 s each), which would relay it again; nothing to wait on when nothing comes
+            check(mut failures, refusals_with(port, r.key, sid, "\"host\": \"pypi.org\"", 2, 1_000).len() == 1, "and it is not said again before the next turn")
+            // The host is in the session's record, never in a log of the server's or the node's.
+            check(mut failures, !(std.sys.Fs.read_text(server_log) ?? "").contains("pypi.org"), "the server's log names no refused host")
+            check(mut failures, !(std.sys.Fs.read_text(node_log) ?? "").contains("pypi.org"), "the node's log names no refused host")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        end_rig(r)
+        assert report(failures)
+    }
+}

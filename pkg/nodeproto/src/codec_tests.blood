@@ -179,3 +179,24 @@ test "a network policy names a serial from 1, a mode it knows, and hosts within 
     assert ToNode.Network { session: S, serial: 2, mode: "restricted", hosts: [NetHost { host: "pypi.org" }] }.problem() is .None
     assert ToServer.NetworkAt { session: "not a session", serial: 1 }.problem() == .Some("network")
 }
+
+test "a refusal names a known kind, a host the proxy read, and something to say" {
+    let ok = RefusedHost { host: "pypi.org", code: "not_listed", count: 2 }
+    assert ToServer.Refused { session: S, hosts: [ok.clone()] }.problem() == .None
+    assert ToServer.Refused { session: S, hosts: [RefusedHost { host: "api.anthropic.com", code: "not_listed", count: 1, agent_own: "claude" }] }.problem() == .None
+    // Only that more did not fit is something to say; nothing at all is not.
+    assert ToServer.Refused { session: S, hosts: [], dropped: 3 }.problem() == .None
+    assert ToServer.Refused { session: S, hosts: [] }.problem() == .Some("refused")
+    for bad in [
+        RefusedHost { host: "pypi.org", code: "made_up", count: 1 },
+        RefusedHost { host: "pypi.org", code: "not_listed", count: 0 },
+        RefusedHost { host: "pypi.org", code: "not_listed", count: 1, agent_own: "someone" },
+    ] { assert ToServer.Refused { session: S, hosts: [bad.clone()] }.problem() == .Some("refused") }
+    let long = ""
+    for _ in 0u64..254 { long.push("a") }
+    assert ToServer.Refused { session: S, hosts: [RefusedHost { host: long, code: "not_listed", count: 1 }] }.problem() == .Some("refused")
+    let many: Vec<RefusedHost> = []
+    for _ in 0u64..(MAX_REFUSED_HOSTS + 1) { many.push(ok.clone()) }
+    assert ToServer.Refused { session: S, hosts: many }.problem() == .Some("refused")
+    assert ToServer.Refused { session: "not-a-session", hosts: [ok.clone()] }.problem() == .Some("refused")
+}

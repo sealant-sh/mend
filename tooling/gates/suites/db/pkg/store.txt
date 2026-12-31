@@ -31,6 +31,7 @@ store.a person's stop settles the prompts queued before it, so the session does 
 store.a project's network policy is Standard at revision 0 until a row says otherwise, read only with its own grant
 store.a prompt, an interrupt, a stop and a new session under an operation id act once, and the id answers as they did
 store.a pull request is asked once for a branch while one is asked or open, steps once, and is read again only when someone looked
+store.a refusal is written into a session only by the node it is placed on, and reads as one
 store.a refusal keeps no operation id, an answer sent again is the first, and a deleted session's ids go with it
 store.a register is the chain's compare-and-set: taken, held on a repeat, wrong parent, and a refusal is final
 store.a register that fails half way changes nothing, and its retry lands

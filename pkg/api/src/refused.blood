@@ -1,0 +1,49 @@
+namespace api
+
+// The words a session says of what its workspace's proxy refused (`network.refused`,
+// docs/blood-git-logins.md, 6d): what was refused, and what someone can do about it, only where
+// someone can. Every command they name is the CLI's own, as it parses (`apps/mend`'s tests run
+// each through its parser).
+
+/// The command an owner runs to allow `host` in project `project`'s network policy, as a person
+/// types it: the project's name quoted when the shell would split it or read it.
+pub fn allow_command(project: str, host: str) -> str {
+    "mend project network ${shell_word(project)} allow ${shell_word(host)}"
+}
+
+/// `s` as one word of a POSIX shell: as it is when nothing in it means anything to the shell,
+/// otherwise in single quotes.
+pub fn shell_word(s: str) -> str {
+    let plain = !s.is_empty()
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == ':' || b == '/' || b == '@' || b == ','
+        if !ok { plain = false }
+    }
+    if plain { return s.clone() }
+    "'${s.replace("'", "'\\''")}'"
+}
+
+/// The agent's name as a person reads it.
+pub fn agent_title(agent: str) -> str { if agent == "claude" { "Claude Code" } else if agent == "codex" { "Codex" } else { agent.clone() } }
+
+/// What a person reads of a refusal of `code` for `host` ("" for a name that is not a host) in
+/// project `project`; `agent_own` names the agent that calls the host by itself, or is "". `count`
+/// is never in it.
+pub fn refused_words(code: str, host: str, project: str, agent_own: str = "") -> str {
+    if code == "more" { return "more was refused in this turn than is said one by one" }
+    if host.is_empty() { return "the workspace asked for a name that isn't a host name or an address" }
+    // A host the agent calls by itself, for its own use: said as that, and still with what an owner
+    // can do, since a person's own code may need the same host.
+    if !agent_own.is_empty() && code == "not_listed" {
+        return "${agent_title(agent_own)} itself calls $host, for its own use: it is not on this project's network policy. If your own code needs it, an owner can allow it: ${allow_command(project, host)}"
+    }
+    match code {
+        "not_listed" => "$host is not on this project's network policy. An owner can allow it: ${allow_command(project, host)}",
+        "path_not_listed" => "$host is on this project's network policy only for the paths it lists, and this was another",
+        "not_a_git_fetch" => "only fetches of this project's own repositories reach $host",
+        "git_push_refused" => "a push to $host goes from the server, never from the workspace: land the change with mend land",
+        "never_reachable" => "$host can never be reached from a workspace: private, link-local, loopback and this machine's own addresses are closed to it, whatever the network policy says",
+        _ => "$host was refused",
+    }
+}

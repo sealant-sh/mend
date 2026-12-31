@@ -1,0 +1,83 @@
+namespace egress
+
+test "each refusal is a kind a person acts on, and nothing else is counted" {
+    // Every reason the proxy ends a connection with (apps/mend-egress), and what it counts as: a
+    // new reason must take a row here, so it cannot fall into the wrong words.
+    let counted: Vec<(str, Option<Refusal>)> = [
+        ("not_allowed", .Some(.NotListed)),
+        ("method_or_path_not_allowed", .Some(.PathNotListed)),
+        ("not_a_git_fetch", .Some(.NotAFetch)),
+        ("git_push_refused", .Some(.Push)),
+        ("blocked:private", .Some(.NeverReachable)),
+        ("blocked:metadata", .Some(.NeverReachable)),
+        ("blocked:loopback", .Some(.NeverReachable)),
+    ]
+    for (reason, want) in counted { std.test.assert_eq(reason, refusal_of(reason), want) }
+    // A policy change closing a connection (its next try is counted as what it is then), names
+    // or ports that do not match, the DNS port, a secret out of scope, the proxy's own state, a
+    // malformed request, an upstream that failed: no refusal anyone acts on.
+    for reason in ["revoked", "dns_port", "sni_host_mismatch", "sni_mismatch", "host_port_mismatch", "host_mismatch", "secret_scope",
+                   "bad_client_hello", "bad_framing", "bad_host", "bad_proxy_header", "bad_query", "bad_request", "client_closed", "client_reset",
+                   "client_tls", "closed", "connect_needs_host_port", "connect_not_here", "done", "expected_absolute_http_url", "head_too_large",
+                   "hello_too_large", "invalid_heartbeat", "invalid_policy", "invalid_revoke", "lease_expired", "no_address", "no_destination",
+                   "no_leaf", "no_plan", "no_policy", "no_proxy_header", "not_found", "not_initialized", "not_tls", "nxdomain",
+                   "only_websocket_upgrades", "poller", "reset", "resolve_failed", "revision_behind", "target_not_origin_form", "timeout",
+                   "too_large", "two_host_headers", "upstream_certificate", "upstream_closed", "upstream_tls", "upstream_unavailable", ""] {
+        std.test.assert_eq(reason, refusal_of(reason), Option.None)
+    }
+    for r in [Refusal.NotListed, .PathNotListed, .NotAFetch, .Push, .NeverReachable] { assert refusal_codes().contains(r.code()) }
+}
+
+test "the tally counts each host and kind, keeps a host only as the parser reads it, is read from a cursor, and is bounded" {
+    let t = Tally {}
+    t.note("PyPI.org", "not_allowed", 10)
+    t.note("pypi.org", "not_allowed", 20)
+    t.note("pypi.org", "blocked:private", 30)
+    t.note("pypi.org", "done", 40)
+    assert t.entries.len() == 2
+    assert t.entries[0].host == "pypi.org" && t.entries[0].code == "not_listed" && t.entries[0].count == 2 && t.entries[0].first_ms == 10 && t.entries[0].last_ms == 20
+    assert t.entries[1].code == "never_reachable"
+    // A name that is not a host is kept as none, never as its bytes.
+    for bad in ["a b", "x;rm -rf /", "*.example.com", "\\u{1}", "", "ex ample"] { t.note(bad, "not_allowed", 50) }
+    let none = t.entries.find { e => e.host.is_empty() }
+    assert none is .Some(e) && e.count == 6
+    for e in t.entries { assert !e.host.contains(" ") && !e.host.contains(";") && !e.host.contains("*") }
+    // A cursor gives what changed after it.
+    let all = t.since(0)
+    assert all.entries.len() == 3 && all.seq == t.seq
+    assert t.since(t.seq).entries.is_empty()
+    let at = t.seq
+    t.note("pypi.org", "not_allowed", 60)
+    let after = t.since(at)
+    assert after.entries.len() == 1 && after.entries[0].count == 3
+    // Bounded: when full, the one that changed longest ago goes, so a new host is always seen.
+    let full = Tally {}
+    for i in 0u64..(MAX_REFUSED + 5) { full.note("h$i.example", "not_allowed", i) }
+    assert full.entries.len() == MAX_REFUSED && full.dropped == 5
+    assert (full.entries.find { e => e.host == "h0.example" }) is .None
+    assert (full.entries.find { e => e.host == "h68.example" }) is .Some(_)
+    // One that changes again is kept over one that did not.
+    full.note("h5.example", "not_allowed", 200)
+    full.note("brand-new.example", "not_allowed", 201)
+    assert (full.entries.find { e => e.host == "h5.example" }) is .Some(_)
+    assert (full.entries.find { e => e.host == "h6.example" }) is .None
+    assert (full.entries.find { e => e.host == "brand-new.example" }) is .Some(_)
+}
+
+test "an address no policy opens, refused as not on the list, is counted as never reachable, and a name or a public address as not listed" {
+    let a = Addresses {}
+    for never in ["169.254.169.254", "10.1.2.3", "127.0.0.1", "fe80::1", "[fe80::1]", "fd00::1", "192.168.1.1"] {
+        let r = counted_reason("not_allowed", never, a)
+        std.test.assert_eq(never, refusal_of(r), Option.Some(Refusal.NeverReachable))
+    }
+    // A public address, and a name (where it resolves is not asked), stay not listed.
+    for listed in ["8.8.8.8", "2606:4700::1111", "pypi.org", "metadata.google.internal"] {
+        std.test.assert_eq(listed, counted_reason("not_allowed", listed, a), "not_allowed")
+    }
+    // Any other reason is as it was.
+    assert counted_reason("method_or_path_not_allowed", "10.1.2.3", a) == "method_or_path_not_allowed"
+    // The tally counts it so.
+    let t = Tally {}
+    t.note("169.254.169.254", counted_reason("not_allowed", "169.254.169.254", a), 1)
+    assert t.entries[0].code == "never_reachable" && t.entries[0].host == "169.254.169.254"
+}

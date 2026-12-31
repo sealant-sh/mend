@@ -77,6 +77,22 @@ pub struct NetAt {
     pub on: bool = false
 }
 
+/// What a workspace's proxy refused since a cursor: each host with its kind and count (`host` ""
+/// for a name that is not a host), the cursor to read from next, and how many did not fit.
+@derive(Eq, Show)
+pub struct Refused {
+    pub seq: u64 = 0
+    pub dropped: u64 = 0
+    pub hosts: Vec<RefusedHost> = []
+}
+
+@derive(Eq, Show)
+pub struct RefusedHost {
+    pub host: str = ""
+    pub code: str
+    pub count: u64 = 0
+}
+
 /// A host a project's policy allows: on `ports`, and under `paths` when any are given.
 @derive(std.Json, Eq, Show)
 pub struct NetRule {
@@ -239,4 +255,7 @@ pub shareable service Runtime {
     /// own word, waited for at most `wait_ms`: what a node that starts again, or says hello again,
     /// says is in effect. It reads two files and asks one socket; it never asks the runtime.
     fn network_at(id: str, wait_ms: u64) -> NetAt
+    /// What the workspace's proxy refused since cursor `since`, waited for at most `wait_ms`; an
+    /// empty one with the same cursor when its proxy does not answer.
+    fn refused(id: str, since: u64, wait_ms: u64) -> Refused
 }

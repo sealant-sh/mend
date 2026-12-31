@@ -46,6 +46,7 @@ mend.reconnecting waits longer each time and gives up after the deadline
 mend.short ids are eight characters unless another id shares them
 mend.sizes, in MiB
 mend.text keeps every character while the sequences around it go, however it is cut
+mend.the command a refusal's words name is the CLI's own, and allows that host in that project
 mend.the console is MEND_WEB_DIR, else mend-web next to mend when it holds a build, else none
 mend.the keeper says how the server or the node ended: a trap, out of memory, a signal or a failure
 mend.the property catches a filter that starts afresh at each event

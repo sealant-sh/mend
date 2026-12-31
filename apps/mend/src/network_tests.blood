@@ -30,3 +30,49 @@ test "mend project network reads hosts as a person names them, and changes the p
     let sleepy = network_reach_text(api.NetworkPolicy { project: "p1", mode: "restricted", revision: 3, asleep: 4, more: true })
     assert sleepy.contains("No workspace of it runs now.") && sleepy.contains("4 asleep: each starts on it.") && sleepy.contains("More of its sessions")
 }
+
+/// The words of a POSIX shell command, for the commands a session's words name: plain words and
+/// single-quoted ones, which is all `api.shell_word` writes.
+priv fn shell_words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let quoted = false
+    let any = false
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if quoted {
+            if b == 39 { quoted = false } else { cur.push(line[i..i + 1]) }
+        } else if b == 39 {
+            quoted = true
+            any = true
+        } else if b == 32 {
+            if any || !cur.is_empty() { out.push(cur.clone()) }
+            cur = ""
+            any = false
+        } else if b == 92 && i + 1 < line.len() {
+            cur.push(line[i + 1..i + 2])
+            i += 1
+        } else {
+            cur.push(line[i..i + 1])
+        }
+        i += 1
+    }
+    if any || !cur.is_empty() { out.push(cur.clone()) }
+    out
+}
+
+test "the command a refusal's words name is the CLI's own, and allows that host in that project" {
+    let read = api.NetworkPolicy { project: "p1", mode: "restricted", revision: 3 }
+    for (project, host) in [("web", "pypi.org"), ("my app", "files.example"), ("it's", "registry.npmjs.org")] {
+        let words = api.refused_words("not_listed", host, project)
+        let at = words.find("mend project network ") ?? words.len()
+        let argv = shell_words(words[at..words.len()])
+        std.test.assert_eq(words, argv.view_of()[0..3].to_vec(), ["mend", "project", "network"])
+        std.test.assert_eq(words, argv.get_cloned(3) ?? "", project)
+        assert is_access_command(argv.get_cloned(1) ?? "", argv.get_cloned(2) ?? "")
+        let rest = argv.view_of()[3..argv.len()].to_vec()
+        let draft = network_change(read, rest.get_cloned(1) ?? "", rest).ok() ?? api.NetworkDraft { mode: "", revision: 0 }
+        std.test.assert_eq(words, draft.mode == "restricted" && draft.revision == 3 && (draft.hosts.find { h => h.host == host }) is .Some(_), true)
+    }
+}

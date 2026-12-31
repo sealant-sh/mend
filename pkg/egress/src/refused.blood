@@ -1,0 +1,132 @@
+namespace egress
+
+// What a workspace's proxy refused, counted for its session to say (docs/blood-git-logins.md, 6d).
+// Each refusal is one of a few codes a person can act on, kept with the host it was for: only as
+// this package's own parser reads it as a host name or an address, lowercased; any other name the
+// workspace sent is kept as none at all, never as its bytes. The tally is bounded, and read from a
+// cursor, so the node takes only what is new. Only a refusal someone can act on is counted: a host
+// not on the list, not for this path, not a fetch, a push, or an address no policy opens. A
+// connection a policy change closed (`revoked`) is not one: its next try is refused, and counted,
+// as what it is then. A name or port that does not match its connection, the DNS port and a secret
+// used outside its scope are refusals no one can act on, and are not counted either.
+
+/// The most hosts the tally keeps; past it, the one that changed longest ago goes (the node's
+/// cursor has read it), counted in `dropped`.
+pub const MAX_REFUSED: u64 = 64
+
+/// What a refusal was, in the words a person acts on.
+@derive(Copy, Eq, Show)
+pub enum Refusal {
+    /// Not on the project's list: an owner can allow it.
+    NotListed
+    /// The host is listed, but not for this path or method.
+    PathNotListed
+    /// A host open only for the project's repositories: anything but a fetch of one.
+    NotAFetch
+    /// A push, which goes from the server.
+    Push
+    /// Never reachable from a workspace, whatever the policy says: a private, link-local,
+    /// metadata, loopback or this machine's own address (`blocked:*`).
+    NeverReachable
+}
+
+pub fn Refusal.code(r: Refusal) -> str {
+    match r {
+        .NotListed => "not_listed",
+        .PathNotListed => "path_not_listed",
+        .NotAFetch => "not_a_git_fetch",
+        .Push => "git_push_refused",
+        .NeverReachable => "never_reachable",
+    }
+}
+
+/// Every code, as a session's event may carry it.
+pub fn refusal_codes() -> Vec<str> {
+    ["not_listed", "path_not_listed", "not_a_git_fetch", "git_push_refused", "never_reachable"]
+}
+
+/// What the proxy's reason for ending a connection says, when it is a refusal of a host; `None`
+/// for one that is not (a malformed request, the proxy's own state, the upstream's failure).
+pub fn refusal_of(reason: str) -> Option<Refusal> {
+    if reason == "not_allowed" { return .Some(.NotListed) }
+    if reason == "method_or_path_not_allowed" { return .Some(.PathNotListed) }
+    if reason == "not_a_git_fetch" { return .Some(.NotAFetch) }
+    if reason == "git_push_refused" { return .Some(.Push) }
+    if reason.starts_with("blocked:") { return .Some(.NeverReachable) }
+    .None
+}
+
+/// One host's refusals of one kind. `host` is "" for a name that is not a host.
+@derive(std.Json, Eq, Show)
+pub struct RefusedEntry {
+    pub host: str = ""
+    pub code: str
+    /// How many times since the proxy started.
+    pub count: u64 = 0
+    pub first_ms: u64 = 0
+    pub last_ms: u64 = 0
+    /// The tally's sequence when it last changed: what a reader's cursor compares.
+    pub seq: u64 = 0
+}
+
+/// What a reader gets: the entries changed since its cursor, the cursor to read from next, and
+/// how many refusals did not fit.
+@derive(std.Json, Eq, Show)
+pub struct RefusedDoc {
+    pub seq: u64 = 0
+    pub dropped: u64 = 0
+    pub entries: Vec<RefusedEntry> = []
+}
+
+@derive(Eq, Show)
+pub struct Tally {
+    pub entries: Vec<RefusedEntry> = []
+    pub dropped: u64 = 0
+    pub seq: u64 = 0
+}
+
+/// Counts a connection the proxy refused for `reason` to `raw_host`, at `now_ms`. A reason that
+/// is no refusal of a host is not counted.
+pub fn Tally.note(mut t: Tally, raw_host: str, reason: str, now_ms: u64) {
+    let Some(r) = refusal_of(reason) else { return }
+    let host = normalize_host(raw_host) ?? ""
+    let code = r.code()
+    t.seq += 1
+    for e in mut t.entries {
+        if e.host == host && e.code == code {
+            e.count += 1
+            e.last_ms = now_ms
+            e.seq = t.seq
+            return
+        }
+    }
+    if t.entries.len() >= MAX_REFUSED {
+        // The one that changed longest ago goes: the node read it on an earlier look.
+        let oldest: u64 = 0
+        for i in 1u64..t.entries.len() { if t.entries[i].seq < t.entries[oldest].seq { oldest = i } }
+        let _ = try t.entries.remove(oldest) // discard: oldest is an index of the full tally, which holds MAX_REFUSED entries
+        t.dropped += 1
+    }
+    t.entries.push(RefusedEntry { host, code: code.clone(), count: 1, first_ms: now_ms, last_ms: now_ms, seq: t.seq })
+}
+
+/// The entries changed after `cursor`, with the cursor to read from next.
+pub fn Tally.since(t: Tally, cursor: u64) -> RefusedDoc {
+    let out: Vec<RefusedEntry> = []
+    for e in t.entries { if e.seq > cursor { out.push(e.clone()) } }
+    RefusedDoc { seq: t.seq, dropped: t.dropped, entries: out }
+}
+
+/// The reason a refusal of `host` is counted by. Under Restricted the proxy asks the list before it
+/// looks at an address, so an address no policy opens is refused as `not_allowed`; asked the same
+/// check that gives `blocked:*` (`addrs`), it is counted as that, never with advice that cannot
+/// work. A name is left as it is: where it resolves is not asked here.
+pub fn counted_reason(reason: str, host: str, addrs: Addresses) -> str {
+    if reason != "not_allowed" { return reason.clone() }
+    let bare = if host.starts_with("[") && host.ends_with("]") { host[1..host.len() - 1].clone() } else { host.clone() }
+    let Some(ip) = parse_ip(bare) else { return reason.clone() }
+    match addrs.verdict(ip) {
+        .Refuse(b) => "blocked:${b.text()}",
+        .Allow(_) => reason.clone(),
+    }
+}

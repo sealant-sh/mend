@@ -14054,6 +14054,35 @@
           "state"
         ],
         "description": "`export.changed`: an export of stale workspace `workspace` on machine `node` (named `machine`) moved to `state`\n(`asked`, `uploaded`, then `exported`, `refused` or `failed`), to `branch`, with `commit` once it\nis made; `reason` is written for the person, \"\" when there is nothing to say."
+      },
+      "NetworkRefused": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "default": ""
+          },
+          "code": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          },
+          "words": {
+            "type": "string"
+          },
+          "agent_own": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "code",
+          "words"
+        ],
+        "description": "`network.refused`: the session's workspace's proxy refused `host` (as Mend's own parser reads\nit, lowercased; \"\" for a name that is not a host), of kind `code` (`not_listed`,\n`path_not_listed`, `not_a_git_fetch`, `git_push_refused`, `never_reachable`, or `more` for the\nlast one a turn says), with `words` a person reads and acts on, and `count`, how many times the\nproxy refused it since it started. Said once for each host and kind in a turn (outside a turn,\nonce until the next), at most `NETWORK_REFUSED_PER_TURN` in a turn, the last of them `more`.\n`count` is for a reader's own use and is never in `words`. `agent_own` names the agent (`claude`, `codex`) that calls the host by itself, for\nits own telemetry, feature flags or model list, as Mend measured it; such an event is said once\nin a session, and a reader may show it quietly. It is a mark, never a reason to leave a host\nout: a person's own code may need the same host."
       }
     },
     "securitySchemes": {
@@ -14151,6 +14180,9 @@
     },
     "export.changed": {
       "$ref": "#/components/schemas/ExportChanged"
+    },
+    "network.refused": {
+      "$ref": "#/components/schemas/NetworkRefused"
     }
   },
   "x-mend-feed": {

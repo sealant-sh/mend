@@ -1,0 +1,54 @@
+namespace node
+
+// What the agents Mend runs call by themselves (docs/blood-git-logins.md, 6d): their telemetry,
+// feature flags, model list and update checks. Measured with tooling/agent-hosts/measure.sh, which
+// runs each as Mend does, with no network and a proxy that refuses everything; run it again when
+// an agent's version in images/base changes, and change this table with what it says.
+
+/// The agents' versions and the day the table was measured.
+pub const AGENT_HOSTS_MEASURED: str = "Claude Code 2.1.358 and Codex 0.180.0 (app-server), 2027-01-01"
+
+/// One host an agent calls by itself.
+@derive(Eq, Show)
+pub struct AgentHost {
+    pub agent: str
+    pub host: str
+}
+
+/// The table. Not `github.com`: Codex looks for its updates there, but it is also a forge a person
+/// fetches from, and a refusal of it is said as one.
+pub fn agent_hosts() -> Vec<AgentHost> {
+    [
+        // Claude Code's telemetry and checks, all to its API's host; none with
+        // CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1.
+        AgentHost { agent: "claude", host: "api.anthropic.com" },
+        // Codex's model list (and its API, where it is the provider's), its login's host, and the
+        // API its update check reads.
+        AgentHost { agent: "codex", host: "api.openai.com" },
+        AgentHost { agent: "codex", host: "chatgpt.com" },
+        AgentHost { agent: "codex", host: "api.github.com" },
+    ]
+}
+
+/// The agent that calls `host` by itself, when `agent` is the session's and the refusal is of a
+/// host not on the policy; or "". A mark for the words and the console, never a reason to leave a
+/// refusal unsaid: a person's own code may need the same host.
+pub fn agent_own_of(agent: str, host: str, code: str) -> str {
+    if code != "not_listed" || host.is_empty() { return "" }
+    if (agent_hosts().find { h => h.agent == agent && h.host == host }) is .Some(_) { agent.clone() } else { "" }
+}
+
+/// What Claude Code is told to keep to itself under Restricted, where its own traffic is refused
+/// anyway: none of what it sends besides its API. Under Standard the agent goes as its maker ships
+/// it, as what it reports to its maker is the person's to choose.
+pub const CLAUDE_QUIET: str = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+
+/// The environment `vars` of agent `agent`'s process, with `CLAUDE_QUIET=1` for Claude Code when
+/// its workspace's policy is Restricted, unless the person set it themselves.
+pub fn quiet_env(agent: str, restricted: bool, vars: Vec<str>) -> Vec<str> {
+    let out = vars.clone()
+    if agent != "claude" || !restricted { return out }
+    if (vars.find { v => v.starts_with("$CLAUDE_QUIET=") }) is .Some(_) { return out }
+    out.push("$CLAUDE_QUIET=1")
+    out
+}

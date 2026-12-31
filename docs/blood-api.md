@@ -108,6 +108,29 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
 - `session.waiting` is written when the words a session waits with change, and only then,
   compared in the UPDATE itself. The words never hold what changes by itself, such as a count or a
   time.
+- `network.refused` `{host, code, count, words, agent_own?}`: the session's workspace's proxy
+  refused `host`, as Mend's own parser reads it, lowercased, whole (`""` for a name that isn't a
+  host, never its bytes). `code` is one of:
+  - `not_listed`: an owner can allow it, and `words` give the command, `mend project network
+    <project> allow <host>`, the project's name quoted for a shell;
+  - `path_not_listed`: the host is listed for other paths;
+  - `not_a_git_fetch`: only the project's repositories reach that host;
+  - `git_push_refused`: pushes go from the server, `mend land`;
+  - `never_reachable`: a private, link-local, loopback, metadata or this machine's own address,
+    which no policy opens, so `words` name no command;
+  - `more`: the last a turn says, past its bound (`NETWORK_REFUSED_PER_TURN`, 20); the next
+    turn says what is refused in it again.
+
+  Not every refusal is said: a connection a policy change closed is said as what its next try is,
+  and a name or port that does not match its connection, the DNS port and a secret out of scope
+  are not said at all, as no one can act on them. `count` is how many times the proxy refused that
+  host and kind since it started, for a reader's own use, never in `words`.
+  `agent_own` (`claude`, `codex`) marks a host the session's agent calls by itself, from the
+  node's table of what each agent calls (`apps/mend-node/src/agent_hosts.blood`): a reader may
+  show it quietly, but it is never a reason to hide it, as a person's own code may need the same
+  host, and its `words` say so. Said once for each host and code in a turn, outside a turn once
+  until the next; an `agent_own` host once in the whole session; a session that lives for weeks
+  says a new refusal in each turn. `turn_id` is the turn it was refused in, or `""`.
 
 ## Session summaries
 

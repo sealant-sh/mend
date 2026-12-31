@@ -197,6 +197,15 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
         },
         .Know { session, turn, .. } => if is_uuid(session) && is_uuid(turn) { .None } else { .Some("id") },
         .NetworkAt { session, why, .. } => if is_uuid(session) && why.len() <= MAX_REASON { .None } else { .Some("network") },
+        .Refused { session, hosts, dropped } => {
+            // Nothing to say is no message: some hosts, or only that more did not fit.
+            if !is_uuid(session) || (hosts.is_empty() && dropped == 0) || hosts.len() > MAX_REFUSED_HOSTS { return .Some("refused") }
+            for h in hosts {
+                if h.host.len() > 253 || h.count == 0 || !egress.refusal_codes().contains(h.code) { return .Some("refused") }
+                if h.agent_own != "" && h.agent_own != "claude" && h.agent_own != "codex" { return .Some("refused") }
+            }
+            .None
+        },
         .Image { image, state, why } => if image.len() <= MAX_REPO && (state == "ready" || state == "preparing" || state == "failed") && why.len() <= MAX_REASON { .None } else { .Some("image") },
         .Beat | .Room { .. } => .None,
     }

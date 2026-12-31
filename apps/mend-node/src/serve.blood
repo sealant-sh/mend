@@ -535,6 +535,7 @@ priv fn take_up(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut d: 
             },
             .Know { session, turn, known } => d.answers.push(.Know { session, turn, known }),
             .NetworkAt { session, serial, why, running } => d.answers.push(.NetworkAt { session, serial, why, running }),
+            .Refused { session, hosts, dropped } => d.answers.push(.Refused { session, hosts, dropped }),
             .Idle { slot, gen, seen } => {
                 let .Some(seat) = d.seats.get_view(slot) else { continue }
                 if seat.gen != gen || seat.session.is_empty() { continue }

@@ -371,6 +371,58 @@ saying what happened.
   forge listed, where the workspace's own token fetches a private repository and reaches the forge;
   and Standard, which fetches with it as before, a push never refused by the proxy.
 
+### 6d: a refusal a person can act on
+
+- **The proxy counts what it refused** (`egress.Tally`, `pkg/egress/src/refused.blood`): by host and
+  code, at most 64 hosts; when full, the one that changed longest ago goes (the node's cursor
+  read it), so a new host is always seen. Each refusal is noted where every connection ends
+  (`finish`). A host is kept only as `normalize_host` reads it, lowercased; any other name the
+  workspace sent is kept as none, never its bytes. Only what someone can act on is counted:
+  `not_listed` (an owner can open it), `never_reachable` (`blocked:*` alone: no policy opens it),
+  `path_not_listed`, `not_a_git_fetch` and `git_push_refused`. A connection a policy change closed
+  (`revoked`) is counted as what its next try is; a name or port that does not match its
+  connection, the DNS port and a secret out of scope are not counted. Under Restricted the proxy
+  asks the list before it looks at an address, so an address no policy opens is refused as not on
+  the list; it is counted as `never_reachable` by the same check that gives `blocked:*`
+  (`counted_reason`), never with advice that cannot work. A name is left `not_listed`: where it
+  resolves is not asked. A test holds a row for every
+  reason the proxy has, so a new one cannot fall into the wrong words. The admin socket serves it
+  from a cursor (`GET /v1/refused?since=N`).
+- **The node relays it.** On the slot's own look (every 5 s, in `pump_run` as in its idle loop) it
+  reads what is new (`runtime.refused`; a proxy that started again counts from 0, and is read
+  whole) and sends `ToServer.Refused` (nodeproto 14), at most 32 hosts a message. It marks a host
+  the session's own agent calls by itself (`agent_own`, from `agent_hosts.blood`). A refusal may go
+  unsaid across a node's or a proxy's restart.
+- **The server says it** as `network.refused` (`docs/blood-api.md`): once for each host and code in
+  a turn, outside a turn once until the next, an agent's own host once in the session, and at
+  most 20 in a turn, then one `more` for that turn, with no bound for the session: one that lives
+  for weeks says a new refusal in each turn. Only the node the session is placed on writes it.
+  What a session has said is kept in memory, dropped when it moves to another machine and, on
+  the engine's rounds every ten minutes, when it is deleted or on no machine: a server that starts
+  again may say a host once more. The
+  host is in the session's record, which those who see the session read, and in no log, metric or
+  export: the server's record says how many it said, never which.
+- **What the agents call by themselves** was measured (`tooling/agent-hosts/measure.sh`, not in
+  CI: each agent as Mend runs it, no network, a proxy that refuses everything): Claude Code 2.1.358
+  calls `api.anthropic.com` alone, and none at all with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`;
+  Codex 0.180.0's `app-server` calls `api.openai.com`, `chatgpt.com`, `api.github.com` and
+  `github.com`, and its `analytics.enabled=false` changes none of them, so it is not set.
+  `DISABLE_AUTOUPDATER=1` changes nothing either, and the image's `claude` is root's, so Claude
+  Code cannot update the copy Mend starts: not set. Under Restricted only, Claude Code is started
+  with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, unless the person set it: there its own
+  traffic is refused anyway. A policy that changes under a running agent takes effect at its next
+  start. Under Standard each agent goes as its maker ships it.
+- **Tests:** the tally, its bound, cursor and hosts that are not one (`pkg/egress`); `Refused`'s
+  bounds (`pkg/nodeproto`); the words for each code, with the command only where one helps
+  (`pkg/api`), and the command parsed by `mend`'s own `network_change` (`apps/mend`); what the
+  server says, once per turn, an agent's own once per session, the bound per turn, and a session
+  of a hundred turns still saying what is new (`apps/mend-server`); the console's note, in the
+  server's words with the host's own case, warning or quiet for an agent's own (`web`);
+  only the placed node writes (`pkg/store`, `db`); the table and the switch (`apps/mend-node`); and
+  a rig test (`db`, CI only): a Restricted workspace's refused fetch said once with the owner's
+  command, a metadata address said as never reachable with none, nothing more before the next
+  turn, and the host in neither the server's log nor the node's.
+
 ## PR 5: a pull request on GitHub from a landing
 
 `mend land <session> --pr [--base B] [--title T] [--body TEXT]`, or `mend pr <session>` for the

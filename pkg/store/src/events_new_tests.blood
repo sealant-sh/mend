@@ -346,3 +346,37 @@ test "a delete's code holds once a turn's ask closes after the preview, and a di
         checked?
     }
 }
+
+@tag("db")
+test "a refusal is written into a session only by the node it is placed on, and reads as one" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("refusals") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (_, sid, _) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                // Another node's word of the session is never written.
+                assert !record_refused(sid, "n2", "", "pypi.org", "not_listed", 2, "pypi.org is not on it")?
+                assert kinds_of(sid, "network.refused")? == 0
+                assert record_refused(sid, "n1", "", "pypi.org", "not_listed", 2, "pypi.org is not on it")?
+                assert kinds_of(sid, "network.refused")? == 1
+                let data = last_data(sid, "network.refused")?
+                let read = api.read_event("network.refused", data)
+                assert read is .Known(.NetRefused(r)) && r.host == "pypi.org" && r.code == "not_listed" && r.count == 2 && r.words == "pypi.org is not on it"
+                // A session that is not there.
+                assert !record_refused("00000000-0000-4000-8000-000000000000", "n1", "", "pypi.org", "not_listed", 1, "x")?
+                assert session_project_name(sid)? != ""
+                // What the engine holds of refusals is kept for sessions still on a machine alone.
+                assert placed_sessions([sid.clone(), "00000000-0000-4000-8000-000000000000"])? == [sid.clone()]
+                assert placed_sessions([])?.is_empty()
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
