@@ -1,0 +1,18 @@
+- main:
+  - heading "Machines" [level=1]
+  - heading "No machines yet" [level=2]
+  - text: "A machine runs your sessions: their workspace, the agent, and the commands it runs."
+  - paragraph: "A machine is a Linux computer with Docker, or KVM for microVMs, and Mend installed: its mend command pairs it. macOS machines come later."
+  - alert: This server answers on its own computer only. It listens on HOST, so another computer can't reach it, and a machine reaches its server over HTTPS. Put a reverse proxy with TLS in front of it (docs/blood-machines.md says what it must pass through), open this console at that address, and the command here names it. A machine on this same computer can pair now.
+  - paragraph: "On this computer, run:"
+  - text: mend node pair http://HOST
+  - paragraph: It shows a code and a link. Open the link here, signed in, and approve the code. The machine then shows on this page and takes your sessions; one person's sessions never go to another's machine.
+  - navigation "Tabs":
+    - link "Inbox":
+      - /url: /
+    - link "Projects":
+      - /url: /p
+    - link "Machines":
+      - /url: /m
+    - link "Settings":
+      - /url: /settings

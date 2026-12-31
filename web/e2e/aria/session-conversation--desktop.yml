@@ -7,6 +7,9 @@
   - listitem:
     - link "Projects":
       - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
 - textbox "Search sessions":
   - /placeholder: Search
 - link "New session":
@@ -29,6 +32,12 @@
     - tab "Change"
     - tab "Saves"
   - tabpanel "Conversation":
+    - region "Where it could run":
+      - paragraph: "No machine can run it: none is paired for you or the organization; pair one with mend node pair."
+      - paragraph:
+        - text: You have no machine it may run on.
+        - link "Add a machine":
+          - /url: /m
     - article "Turn 1":
       - paragraph: The cart total skips the discount. Find out why and fix it.
       - paragraph: Looking at how the total is worked out.

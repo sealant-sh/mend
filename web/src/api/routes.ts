@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, DiscardAnswer, DiscardDraft, Done, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, InvitationLook, LandDraft, Landing, LandingList, LoginDraft, LoginList, LoginView, MarkDraft, Me, MergeDraft, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, Saves, Session, SessionDraft, SessionSummary, SignInDraft, Turn } from "./generated.ts";
+import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, DiscardAnswer, DiscardDraft, Done, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, InvitationLook, LandDraft, Landing, LandingList, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, Turn } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -95,3 +95,15 @@ export const discardWork = (id: string, draft: DiscardDraft): Promise<Result<Dis
 
 /** `POST /sessions/{id}/recover`: with no `confirm`, what going on after a lost save loses, and the code; with the code, the choice. */
 export const recoverSaves = (id: string, draft: RecoverDraft): Promise<Result<RecoverAnswer>> => request("Recover", { id, body: draft });
+
+/** `GET /machines`: the machines the person may see, and this server's version. */
+export const listMachines = (): Promise<Result<MachineList>> => request("ListMachines");
+
+/** `POST /machines/{id}`: rename, drain, undrain, limit, or forget (with its code) a machine. */
+export const changeMachine = (id: string, draft: MachineChange): Promise<Result<MachineChanged>> => request("ChangeMachine", { id, body: draft });
+
+/** `POST /machines/{id}/remove`: drained, its workspaces removed, then cut off. */
+export const removeMachine = (id: string): Promise<Result<MachineChanged>> => request("EvictMachine", { id });
+
+/** `GET /sessions/{id}/machines`: where the session runs or would, or why it waits, on the machines the person may use. */
+export const sessionMachines = (id: string): Promise<Result<SessionMachines>> => request("SessionMachines", { id });

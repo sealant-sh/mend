@@ -46,7 +46,7 @@ test("on a phone the tab bar takes the sidebar's place: Inbox is home, New sessi
   // Home is the inbox, with the tab bar and no sidebar.
   await expect(page.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible();
   const tabs = page.getByRole("navigation", { name: "Tabs" });
-  await expect(tabs.getByRole("link")).toHaveText(["Inbox", "Projects", "Settings"]);
+  await expect(tabs.getByRole("link")).toHaveText(["Inbox", "Projects", "Machines", "Settings"]);
   await expect(tabs.getByRole("link", { name: "Inbox" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("complementary", { name: "Sidebar" })).toHaveCount(0);
   await expectAccessible(page);

@@ -6,6 +6,9 @@
   - listitem:
     - link "Projects":
       - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
 - textbox "Search sessions":
   - /placeholder: Search
 - link "New session":

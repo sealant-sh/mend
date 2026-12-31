@@ -1,0 +1,186 @@
+import type { Page, Route } from "@playwright/test";
+
+import { personId, signInAs } from "./api.ts";
+import { expect, expectAccessible, test } from "./fixtures.ts";
+import type { Person, Postgres, Server } from "./rig.ts";
+
+/**
+ * The machines page. The rig runs no machine, so none is connected (a machine is connected only
+ * while its channel is open): a machine is written as the server keeps one, which makes it never
+ * heard from, silent or drained for real, and the page's changes to it are the real server's. A
+ * connected machine, full or too old, is an answer the test serves.
+ */
+
+const signIn = async (page: Page, server: Server, who: Pick<Person, "login" | "password">) => {
+  await page.goto(`${server.url}/sign-in`);
+  await page.getByLabel("Login").fill(who.login);
+  await page.getByLabel("Password", { exact: true }).fill(who.password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("link", { name: "Home" })).toBeVisible();
+};
+
+/** A machine as pairing leaves it, the person's own (`owner`) or the organization's; heard from `seen` ago, or never. */
+const machineRow = (pg: Postgres, server: Server, m: { readonly name: string; readonly owner: string | null; readonly seen: string | null; readonly drained?: boolean }) =>
+  pg.sql(
+    server.db,
+    `INSERT INTO nodes (name, token_sha256, organization_id, owner_id, paired_by, platform, version, slots, last_seen_at, drained_at)
+     SELECT '${m.name}', decode(md5(random()::text) || md5(random()::text), 'hex'), (SELECT id FROM organizations ORDER BY created_at LIMIT 1), ${m.owner === null ? "NULL" : `'${m.owner}'`}, ${m.owner === null ? "NULL" : `'${m.owner}'`},
+       'linux/amd64', '0.1.0-blood', 4, ${m.seen === null ? "NULL" : `now() - interval '${m.seen}'`}, ${m.drained === true ? "now()" : "NULL"}`,
+  );
+
+const item = (page: Page, name: string) => page.getByRole("listitem").filter({ has: page.getByRole("heading", { name, exact: true }) });
+
+test("with no machine, the page is the way in: what a machine is for, the one command, and what happens after", async ({ page, server, ada }) => {
+  await signIn(page, server, ada);
+  await page.getByRole("link", { name: "Machines" }).click();
+  await expect(page.getByRole("heading", { name: "No machines yet" })).toBeVisible();
+  await expect(page.getByText("A machine runs your sessions")).toBeVisible();
+  await expect(page.getByText(/A machine is a Linux computer with Docker, or KVM for microVMs, and Mend installed/)).toBeVisible();
+  // The rig's server answers on 127.0.0.1: another computer couldn't reach it, and the page says so.
+  await expect(page.getByText("This server answers on its own computer only.")).toBeVisible();
+  await expect(page.getByText("On this computer, run:")).toBeVisible();
+  await expect(page.getByLabel("The command to run on the machine")).toHaveText(`mend node pair ${server.url}`);
+  await expect(page.getByText(/Open the link here, signed in, and approve the code/)).toBeVisible();
+  await expectAccessible(page);
+});
+
+test("a machine never heard from, one gone silent and one drained each say so, and sessions wait when no other machine may take them", async ({ page, server, ada, pg }) => {
+  const op = await signInAs(server, ada);
+  const me = await personId(op, ada.login);
+  machineRow(pg, server, { name: "big-box", owner: null, seen: null });
+  machineRow(pg, server, { name: "mac-mini", owner: me, seen: "3 minutes" });
+  machineRow(pg, server, { name: "laptop", owner: me, seen: "1 hour", drained: true });
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/m`);
+  await expect(item(page, "big-box")).toContainText("Paired, but never heard from. Is mend-node running on it?");
+  await expect(item(page, "big-box")).toContainText("The organization's");
+  await expect(item(page, "mac-mini")).toContainText("Not heard from for 3 minutes. What it hadn't saved is only on it. Its sessions wait for it, as no other machine may take them.");
+  await expect(item(page, "mac-mini")).toContainText("Yours");
+  // Drained and silent: the one to act on first leads, the other follows as a fact.
+  await expect(item(page, "laptop").locator("p").first()).toHaveText(/^Not heard from for an hour\./);
+  await expect(item(page, "laptop")).toContainText("Drained: it takes nothing new.");
+  await expectAccessible(page);
+});
+
+test("rename, drain, undrain, sessions at once, remove and forget, each on the real server", async ({ page, server, ada, pg }) => {
+  const op = await signInAs(server, ada);
+  const me = await personId(op, ada.login);
+  machineRow(pg, server, { name: "mac-mini", owner: me, seen: "2 minutes" });
+  machineRow(pg, server, { name: "old-box", owner: me, seen: "3 days" });
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/m`);
+  const mini = item(page, "mac-mini");
+  await mini.getByRole("button", { name: "Rename…" }).click();
+  await mini.getByLabel("Name", { exact: true }).fill("studio");
+  await mini.getByRole("button", { name: "Save" }).click();
+  const studio = item(page, "studio");
+  await expect(studio).toBeVisible();
+  // Drain says what it does before it's pressed.
+  await expect(studio.getByRole("button", { name: "Drain" })).toHaveAccessibleDescription(/it takes nothing new; each session on it is saved and stopped/);
+  await studio.getByRole("button", { name: "Drain" }).click();
+  await expect(studio).toContainText("Drained: it takes nothing new.");
+  await studio.getByRole("button", { name: "Undrain" }).click();
+  await expect(studio.getByRole("button", { name: "Drain" })).toBeVisible();
+  await studio.getByRole("button", { name: "Sessions at once…" }).click();
+  await studio.getByLabel("Sessions it runs at once").fill("2");
+  await studio.getByRole("button", { name: "Save" }).click();
+  await expect(studio).toContainText("Runs 0 of the 2 sessions it runs at once.");
+  // Remove: what it does, in a dialog, and no word to type.
+  await studio.getByRole("button", { name: "Remove…" }).click();
+  const remove = page.getByRole("alertdialog", { name: "Remove studio?" });
+  await expect(remove).toContainText("Each session on it is saved and stopped");
+  await expect(remove.getByRole("textbox")).toHaveCount(0);
+  await remove.getByRole("button", { name: "Remove studio" }).click();
+  await expect(studio).toContainText("Being removed");
+  // Forget, for a machine that won't come back: what is written off, and its word typed.
+  const old = item(page, "old-box");
+  await old.getByRole("button", { name: "Forget…" }).click();
+  const forget = page.getByRole("alertdialog", { name: "Forget old-box?" });
+  await expect(forget).toContainText("written off: nothing.");
+  await expect(forget.getByRole("button", { name: "Forget old-box" })).toBeDisabled();
+  await forget.getByLabel("Type forget to lose it").fill("forget");
+  await forget.getByRole("button", { name: "Forget old-box" }).click();
+  await expect(forget).toHaveCount(0);
+  await expect(item(page, "old-box")).toHaveCount(0);
+});
+
+const json = (r: Route, body: unknown) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+
+test("machines that can't take work come first; two reasons say the first to act on; another member's machine is named, never with a pronoun", async ({ page, server, ada }) => {
+  await page.route(
+    (url) => url.pathname === "/machines",
+    (r) =>
+      json(r, {
+        server_version: "0.2.0",
+        machines: [
+          { id: "a", name: "alpha", whose: "organization", owner: "", state: "connected", seen_secs: 4, slots: 4, sessions: 1, running: 1, free_memory_mib: 12_288, free_disk_mib: 81_920, reported_secs: 20, version: "0.2.0", platform: "linux/amd64" },
+          { id: "b", name: "beta", whose: "organization", owner: "", state: "connected", seen_secs: 2, slots: 2, sessions: 2, running: 2, version: "0.1.0", version_problem: "upgrade mend-node on it to 0.2.0", platform: "linux/amd64" },
+          { id: "c", name: "bea-laptop", whose: "person", owner: "Bea Example", state: "connected", seen_secs: 9, limited: true },
+        ],
+      }),
+  );
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/m`);
+  await expect(item(page, "beta")).toBeVisible();
+  const names = await page.getByRole("heading", { level: 2 }).allTextContents();
+  expect(names[0]).toBe("beta");
+  // Too old and full: the version is the one to act on first; full follows as a fact.
+  await expect(item(page, "beta").locator("p").first()).toHaveText("It takes no new work: it runs 0.1.0, and this server 0.2.0. Upgrade mend-node on it to 0.2.0.");
+  await expect(item(page, "beta")).toContainText("Runs 2 of the 2 sessions it runs at once, 2 with a turn going.");
+  await expect(item(page, "alpha")).toContainText("Connected.");
+  await expect(item(page, "alpha")).toContainText("Runs 1 of the 4 sessions it runs at once, 1 with a turn going.");
+  await expect(item(page, "bea-laptop")).toContainText("Bea Example's own machine. Only Bea Example manages it; you may remove it.");
+  await expect(item(page, "bea-laptop").getByRole("button", { name: "Drain" })).toHaveCount(0);
+  await expect(item(page, "bea-laptop").getByRole("button", { name: "Remove…" })).toBeVisible();
+});
+
+test("a session that waits for a machine says why on its page, with the way to add one", async ({ page, server, ada }) => {
+  const op = await signInAs(server, ada);
+  const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
+  const sid = (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
+  expect((await op.post(`/sessions/${sid}/prompts`, { text: "Go on" })).status).toBe(202);
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${sid}`);
+  const where = page.getByRole("region", { name: "Where it could run" });
+  await expect(where).toContainText("You have no machine it may run on.");
+  await where.getByRole("link", { name: "Add a machine" }).click();
+  await expect(page.getByRole("heading", { name: "No machines yet" })).toBeVisible();
+});
+
+test("draining a machine with turns going asks first, saying how many stop; with none, one press", async ({ page, server, ada }) => {
+  const asked: unknown[] = [];
+  await page.route(
+    (url) => url.pathname === "/machines",
+    (r) =>
+      json(r, {
+        server_version: "0.2.0",
+        machines: [
+          { id: "a", name: "studio", whose: "organization", owner: "", state: "connected", seen_secs: 4, slots: 4, sessions: 2, running: 2, version: "0.2.0" },
+          { id: "b", name: "spare", whose: "organization", owner: "", state: "connected", seen_secs: 4, slots: 4, sessions: 0, running: 0, version: "0.2.0" },
+        ],
+      }),
+  );
+  await page.route(
+    (url) => url.pathname.startsWith("/machines/"),
+    (r) => {
+      asked.push({ path: new URL(r.request().url()).pathname, body: r.request().postDataJSON() as unknown });
+      return json(r, { machine: { id: "a", name: "studio", whose: "organization", owner: "", state: "drained", seen_secs: 4 }, said: "it takes no new session" });
+    },
+  );
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/m`);
+  await item(page, "studio").getByRole("button", { name: "Drain…" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Drain studio?" });
+  await expect(dialog).toContainText("2 turns are going on studio. They stop now, with what they've done saved");
+  await dialog.getByRole("button", { name: "Keep them going" }).click();
+  expect(asked).toHaveLength(0);
+  await expect(item(page, "studio").getByRole("button", { name: "Drain…" })).toBeFocused();
+  await item(page, "studio").getByRole("button", { name: "Drain…" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Drain studio" }).click();
+  await expect.poll(() => asked.length).toBe(1);
+  expect(asked[0]).toEqual({ path: "/machines/a", body: { action: "drain" } });
+  // No turn going: one press, no dialog.
+  await item(page, "spare").getByRole("button", { name: "Drain", exact: true }).click();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await expect.poll(() => asked.length).toBe(2);
+});

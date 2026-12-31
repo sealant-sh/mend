@@ -772,6 +772,55 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "machines-empty",
+    says: "Machines, before any: what a machine is for, the one command, what happens after",
+    reach: async ({ page, server, ada }) => {
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/m`);
+      await expect(page.getByRole("heading", { name: "No machines yet" })).toBeVisible();
+    },
+  },
+  {
+    name: "machines",
+    says: "Machines, the ones that can't take work first, each with why; another member's machine named",
+    reach: async ({ page, server, ada }) => {
+      // Connected machines, as the server answers; the rig runs none.
+      await page.route(
+        (url) => url.pathname === "/machines",
+        (r) =>
+          r.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              server_version: "0.2.0",
+              machines: [
+                { id: "a", name: "studio", whose: "organization", owner: "", state: "connected", seen_secs: 4, slots: 4, sessions: 1, running: 1, free_memory_mib: 12_288, free_disk_mib: 81_920, reported_secs: 20, version: "0.2.0", platform: "linux/amd64", addr: "10.0.0.7" },
+                { id: "b", name: "old-box", whose: "organization", owner: "", state: "connected", seen_secs: 2, slots: 2, sessions: 2, running: 2, version: "0.1.0", version_problem: "upgrade mend-node on it to 0.2.0", platform: "linux/amd64" },
+                { id: "c", name: "mac-mini", whose: "person", owner: "Ada Lovelace", state: "drained, away", seen_secs: 5_400, slots: 4, sessions: 0, running: 0, version: "0.2.0", platform: "darwin/arm64" },
+                { id: "d", name: "bea-laptop", whose: "person", owner: "Bea Example", state: "connected", seen_secs: 9, limited: true },
+              ],
+            }),
+          }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/m`);
+      await expect(page.getByRole("heading", { name: "old-box" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-waits-for-machine",
+    says: "A session that waits for a machine, saying why on its page",
+    reach: async ({ page, server, ada }) => {
+      const op = await signInAs(server, ada);
+      const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
+      expect((await op.post(`/sessions/${sid}/prompts`, { text: "Go on" })).status).toBe(202);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("region", { name: "Where it could run" })).toBeVisible();
+    },
+  },
+  {
     name: "projects-empty",
     says: "Projects, before any",
     reach: async ({ page, server, ada }) => {

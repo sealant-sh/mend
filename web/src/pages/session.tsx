@@ -9,6 +9,7 @@ import type { SessionSummary } from "#/api/generated.ts";
 import { interruptTurn, sendPrompt } from "#/api/routes.ts";
 import { ChangeView } from "#/components/change-view.tsx";
 import { SavesView } from "#/components/saves-view.tsx";
+import { WaitsFor } from "#/components/waits-for.tsx";
 import { ConversationView } from "#/components/conversation.tsx";
 import { GitConsent } from "#/components/git-consent.tsx";
 import { useInbox } from "#/components/inbox-provider.tsx";
@@ -21,6 +22,9 @@ import { landingOf, type Reader, saveOf, stateWord, titleOf } from "#/lib/inbox.
 import { useLiveSession } from "#/lib/use-live-session.ts";
 import { useWide } from "#/lib/wide.ts";
 import { failureWords, type Words } from "#/lib/words.ts";
+
+/** The reasons a session waits that are about machines: the page says where it could run, and why not. */
+const MACHINE_WAITS = new Set(["no_machine", "node_silent", "node_drained"]);
 
 /** The session page's tabs, in order. */
 const VIEWS = ["conversation", "change", "saves"] as const;
@@ -200,6 +204,7 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
       <>
       <div role="tabpanel" id="panel-conversation" aria-labelledby="tab-conversation" data-scroller className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
         <div className="mx-auto grid w-full max-w-conversation gap-4 px-4 pt-6 pb-4 lg:px-6">
+          {s.state === "waiting" && MACHINE_WAITS.has(s.waiting_reason ?? "") ? <WaitsFor session={s.id} /> : null}
           {said === null ? null : (
             <p role="status" className="text-meta text-foreground-2">
               {said}
