@@ -1,0 +1,47 @@
+namespace stdwrite
+
+/// Reads `fd` to its end, 64 KiB at a time and 50 ms apart: a reader slower than the writer, so a
+/// non-blocking writer meets a full pipe again and again.
+priv fn read_slowly(fd: i32) -> std.bytes.Bytes needs { Sys, std.sys.Clock } {
+    let got = std.bytes.Bytes.new()
+    let buf: Vec<u8> = Vec.filled(65_536, 0)
+    loop {
+        let n = Sys.test_read(fd, mut buf.items.slice_mut(0, 65_536))
+        if n <= 0 { return got }
+        got.push_bytes(buf.view_of()[0..n.to_u64()])
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+test "1 MB through a non-blocking pipe whose reader is slow arrives whole, byte for byte" {
+    provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
+        let fds: Vec<i32> = [0, 0]
+        assert Sys.test_pipe(mut fds.items.slice_mut(0, 2)) == 0
+        let r = fds[0]
+        let w = fds[1]
+        let sent = std.bytes.Bytes.new()
+        for i in 0u64..1_048_576 { sent.push_byte((i * 7 % 251).to_u8()) }
+        let got = scope {
+            let reader = fork { read_slowly(r) }
+            let wrote = try put(w, sent.view_of(), "the pipe")
+            let _ = Sys.test_close(w)
+            let got = std.tasks.Task.join_ok(move reader)
+            assert wrote.is_ok()
+            got
+        }
+        let _ = Sys.test_close(r)
+        assert got.len() == sent.len()
+        assert got.view_of() == sent.view_of()
+    }
+}
+
+test "a write to a descriptor that is not open fails, and says which" {
+    provide { std.sys.Host, Sys } {
+        let r = try put(1_000_000, std.bytes.of_str("x").view_of(), "the nowhere")
+        let .Err(e) = r else {
+            assert false
+            return
+        }
+        assert e.path == "the nowhere"
+    }
+}

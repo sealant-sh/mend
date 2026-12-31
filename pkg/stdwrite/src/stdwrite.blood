@@ -1,0 +1,58 @@
+namespace stdwrite
+
+// Writing all of a buffer to standard output or error when they may be non-blocking. A parent
+// (Node, for one) can leave a terminal or a pipe it shares non-blocking; the flag belongs to the
+// open file, so this process must not change it. `std.sys.Stdio.write_out` then fails with
+// "Resource temporarily unavailable" part way, saying nothing of how much went out, so it can be
+// tried again only by repeating bytes. `Waiting` writes through `Sys`: on EAGAIN it waits for
+// room and goes on from where it stopped, so nothing is lost or repeated.
+
+/// The two calls, in `stdwrite.c`. Each returns a count or a negative errno.
+pub shareable extern service Sys {
+    fn write(fd: i32, bytes: [u8]) -> i64 = "sw_write"
+    fn wait_writable(fd: i32, ms: i32) -> i32 = "sw_wait_writable"
+    fn test_pipe(mut out: [i32]) -> i32 = "sw_test_pipe"
+    fn test_read(fd: i32, mut into: [u8]) -> i64 = "sw_test_read"
+    fn test_close(fd: i32) -> i32 = "sw_test_close"
+}
+
+priv const EAGAIN: i64 = 11
+/// macOS's EAGAIN, which is also its EWOULDBLOCK.
+priv const EAGAIN_MACOS: i64 = 35
+/// How long one wait for room lasts before it is waited again: a reader that never reads holds the
+/// writer, as a blocking descriptor would.
+priv const WAIT_MS: i32 = 1_000
+
+/// Writes all of `bytes` to `fd`, waiting for room whenever a non-blocking descriptor has none,
+/// and going on from the first byte not written. Fails on any other error, named `label`.
+pub fn put(fd: i32, bytes: [u8], label: str) needs { Sys } fails { std.sys.IoError } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = Sys.write(fd, bytes[at..bytes.len()])
+        if n > 0 {
+            at += n.to_u64()
+            continue
+        }
+        if n == 0 - EAGAIN || n == 0 - EAGAIN_MACOS {
+            let waited = Sys.wait_writable(fd, WAIT_MS)
+            if waited < 0 { fail std.sys.IoError { kind: .Other { code: 0 - waited }, path: label.clone() } }
+            continue
+        }
+        if n == 0 { fail std.sys.IoError { kind: .Other { code: 0 }, path: label.clone() } }
+        fail std.sys.IoError { kind: .Other { code: (0 - n).to_i32() }, path: label.clone() }
+    }
+}
+
+/// `std.sys.Stdio` whose writes to standard output and error wait for room instead of failing:
+/// provide it inside the host's, as `provide { std.sys.Host, stdwrite.Sys } { provide { stdwrite.Waiting } { .. } }`.
+/// Reading, `is_tty` and the `_no_sigpipe` writes stay the host's.
+pub layer Waiting: std.sys.Stdio needs { std.sys.Stdio, Sys } {
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } { put(1, bytes, "<stdout>")? }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { put(2, bytes, "<stderr>")? }
+    fn eprintln(s: str) {
+        let line = std.bytes.of_str(s)
+        line.push('\n')
+        let _ = try put(2, line.view_of(), "<stderr>") // discard: eprintln has no failure to give, as the host's does not
+    }
+    ..
+}

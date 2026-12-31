@@ -56,7 +56,9 @@ priv fn report(t: Trouble, s: Server) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    // Standard output and error wait for room when a parent left them non-blocking, as Node does
+    // with a terminal it shares: `mend diff` and `mend attach` print the most.
+    provide { std.sys.Host, stdwrite.Sys, stdwrite.Waiting } {
         let args = std.os.args()
         let cmd = parse_args(args) catch {
             u => {
