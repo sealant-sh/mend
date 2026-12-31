@@ -29,6 +29,7 @@ mend.server.a session's own machines are named to its owner alone; a colleague a
 mend.server.a stream is fed from its cursor, once, and a fill that read before a change keeps it behind
 mend.server.a wait is said in seconds, then in minutes
 mend.server.a whole build is read, and its page and files are served with their headers
+mend.server.a workspace's search names where the token is, says each canary it did not find, and refuses an agent that reads root's
 mend.server.after a landing, an agent that committed on it goes on from its head
 mend.server.after a landing, with the agent's head in it and the tree the same, nothing is new
 mend.server.after a landing, work only in the work tree is committed on the last landing, so it fast-forwards

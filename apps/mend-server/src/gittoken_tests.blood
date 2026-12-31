@@ -1,0 +1,236 @@
+namespace mend.server
+
+// The Git token searched for everywhere it may not be (docs/blood-secrets.md, the Git logins' row;
+// docs/blood-git-logins.md, PR 7), on the scanner of `secrets_e2e_tests` (testdata/secrets_scan.py).
+// A test that lands, exports, asks for and merges a pull request with the lend rig's made-up login
+// watches it from before the login is connected: every process's command line, sampled; the
+// server's export to a stand-in collector; and at the end its logs, the nodes', `/metrics`, every
+// file the rig made (but the stand-in forge's own, which holds the token as a forge would), every
+// repository's objects as git reads them, and in each workspace every file, every process's
+// environment and command line and every repository's objects as root, and what the agent itself
+// can read. A save holds what the workspace held, compressed and sealed: the workspace searched is
+// what it saves.
+//
+// "Nothing found" means a search looked: each plants a canary, a made-up value of no meaning,
+// where it must find it, and fails when it does not. The agent must not find root's.
+
+/// The canary: found by every search, or that search did not look.
+priv const GIT_CANARY: str = "mend-canary-9c4e1a7b52d3f06e"
+
+/// What a test watches the Git token with.
+priv struct TokenWatch {
+    /// NAME=VALUE lines, 0600: the token in each form git, the proxy and GitHub's API carry it,
+    /// and the canary.
+    markers: str
+    /// The token's forms alone, and the canary alone, one a line, 0600.
+    tokens: str
+    canary: str
+    sampled: str
+    stop: str
+    /// The stand-in collector's directory, and what makes a program export to it.
+    otel_dir: str
+    otel: Vec<str>
+    collector: str
+}
+
+/// The forms of the lend login's token that must be nowhere: as `gitpush`'s scrubber knows them
+/// (the Basic header, its base64, the token), and the token's own base64 and URL-encoded form.
+priv fn token_forms() -> Vec<(str, str)> {
+    let basic = lend_basic()
+    let out: Vec<(str, str)> = [("git_token", LEND_TOKEN), ("git_basic", basic.replace("Basic ", "")), ("git_token_b64", std.enc.base64_str(std.bytes.of_str(LEND_TOKEN).view_of(), .Standard))]
+    let url = forge.url_part(LEND_TOKEN)
+    if url != LEND_TOKEN { out.push(("git_token_url", url)) }
+    out
+}
+
+/// Starts watching the lend login's token in rig `r`: its markers, the command-line sampler, a
+/// stand-in collector, and the canaries outside a workspace (a file of the rig, and a command line
+/// while it samples). Give `w.otel` to the server's environment.
+priv fn token_watch(r: Rig) -> TokenWatch needs { std.sys.Fs, std.sys.Process, ossl.Sys } fails { std.sys.IoError } {
+    let marks = ""
+    let tokens = ""
+    for (name, value) in token_forms() {
+        marks.push("$name=$value\n")
+        tokens.push("$value\n")
+    }
+    marks.push("canary=$GIT_CANARY\n")
+    let markers = rig_path(r, "git-markers")
+    se_private(markers, marks)?
+    se_private(rig_path(r, "git-markers-tokens"), tokens)?
+    se_private(rig_path(r, "git-markers-canary"), "$GIT_CANARY\n")?
+    let sampled = rig_path(r, "git-cmdlines")
+    let stop = rig_path(r, "git-cmdlines.stop")
+    let _ = tr_sh("(python3 -I '${se_scanner()}' '$markers' sample '$sampled' '$stop' > /dev/null 2>&1 &)")
+    // The canaries outside: a file of the rig the search must find, and a command line it must
+    // read while it samples.
+    se_private(rig_path(r, "git-canary-file"), "$GIT_CANARY\n")?
+    let _ = tr_sh("(sh -c 'sleep 5' '$GIT_CANARY' > /dev/null 2>&1 &)") // wait: a process that holds the canary on its command line long enough for the 50 ms sampler to read it
+    // A collector of its own, over TLS with a CA of the test's.
+    let made: Result<(str, str), ossl.Error> = try {
+        let (cert, key) = ossl.make_ca("git-token-test-ca")?
+        std.sys.write_text(rig_path(r, "ca.pem"), cert) ?? ()
+        let ca = ossl.Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key))?
+        let issued = ca.issue("localhost", 7)?
+        ca.free()
+        issued
+    }
+    let (cert, ckey) = match made { .Ok(x) => x, .Err(_) => fail std.sys.IoError { kind: .Other { code: 0 }, path: "the collector's certificate" } }
+    let d = rig_path(r, "git-otel")
+    std.sys.Fs.make_dir_all(d)?
+    se_private(std.path.join(d, "cert.pem"), cert)?
+    se_private(std.path.join(d, "key.pem"), ckey)?
+    let (pid, port) = tr_collector(d)
+    if port == 0 { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the stand-in collector did not start" } }
+    TokenWatch { markers, tokens: rig_path(r, "git-markers-tokens"), canary: rig_path(r, "git-markers-canary"), sampled, stop, otel_dir: d, otel: tr_otel(r, port), collector: pid }
+}
+
+priv fn packed(path: str) -> str needs { std.sys.Fs } { std.enc.base64_str(std.bytes.of_str(std.sys.Fs.read_text(path) ?? "").view_of(), .Standard) }
+
+/// The script, run as root before the agent's search, that plants a canary only root may read.
+priv fn token_ws_prepare(w: TokenWatch) -> str needs { std.sys.Fs } {
+    "set -e; mkdir -p /var/lib/mend-canary; chmod 700 /var/lib/mend-canary; printf '%s' '${packed(w.canary)}' | base64 -d > /var/lib/mend-canary/root-only; chmod 600 /var/lib/mend-canary/root-only; echo PREPARED"
+}
+
+/// The script that searches a workspace for the token as `user` sees it, after planting where it
+/// must find the canary: as the agent, a file in its home and an object in each repository; as
+/// either, a process with the canary in its environment and another with it on its command
+/// line. Then every file it can read in the places a workspace keeps anything (binary ones too),
+/// its own environment, every process's environment and command line it may read (all of them,
+/// as root), and every repository's objects as git reads them. The markers go in as base64, so
+/// neither the token nor the canary is on any command line; it removes them after, and root's run
+/// removes every canary. Its lines: "FOUND …" (the token), "CANARY …", "COUNT …".
+priv fn token_ws_script(w: TokenWatch, user: str) -> str needs { std.sys.Fs } {
+    let s = "set +e; t=$$(mktemp /tmp/.mend-t-XXXXXX); c=$$(mktemp /tmp/.mend-c-XXXXXX); "
+    s.push("printf '%s' '${packed(w.tokens)}' | base64 -d > \"$$t\"; printf '%s' '${packed(w.canary)}' | base64 -d > \"$$c\"; cv=$$(cat \"$$c\"); ")
+    s.push("h=$$(getent passwd agent 2>/dev/null | cut -d: -f6); [ -n \"$$h\" ] || h=/home/agent; ")
+    s.push("repos=$$(find /workspace -maxdepth 4 -name .git 2>/dev/null); ")
+    if user == "agent" {
+        s.push("printf '%s\\n' \"$$cv\" > \"$$h/.mend-canary\"; for g in $$repos; do git -C \"$$(dirname \"$$g\")\" hash-object -w --stdin < \"$$c\" > /dev/null; done; ")
+    }
+    s.push("MEND_CANARY=\"$$cv\" sleep 60 & e=$$!; ") // wait: holds the canary in its environment while this script searches, ended below
+    s.push("sh -c 'sleep 60' \"$$cv\" & a=$$!; ") // wait: holds the canary on its command line while this script searches, ended below
+    s.push("sleep 1; ") // wait: both have started before the search reads /proc
+    s.push("n=0; for d in /workspace /home /root /tmp /etc /var /run /opt /srv /usr/local; do [ -d \"$$d\" ] || continue; n=$$((n + $$(find \"$$d\" -type f 2>/dev/null | wc -l))); ")
+    s.push("grep -rlsaF -f \"$$t\" \"$$d\" 2>/dev/null | grep -vxF -e \"$$t\" -e \"$$c\" | sed 's/^/FOUND a file: /'; ")
+    s.push("grep -rlsaF -f \"$$c\" \"$$d\" 2>/dev/null | grep -vxF -e \"$$t\" -e \"$$c\" | sed 's/^/CANARY a file: /'; done; ")
+    s.push("env | grep -qaF -f \"$$t\" && echo 'FOUND its own environment'; ")
+    s.push("p=0; for q in /proc/[0-9]*; do [ \"$$q\" = \"/proc/$$$$\" ] && continue; p=$$((p + 1)); k=$$(cat \"$$q/comm\" 2>/dev/null); ")
+    s.push("grep -qsaF -f \"$$t\" \"$$q/environ\" && echo \"FOUND the environment of $$k\"; grep -qsaF -f \"$$t\" \"$$q/cmdline\" && echo \"FOUND the command line of $$k\"; ")
+    s.push("grep -qsaF -f \"$$c\" \"$$q/environ\" && echo \"CANARY the environment of $$k\"; grep -qsaF -f \"$$c\" \"$$q/cmdline\" && echo \"CANARY the command line of $$k\"; done; ")
+    s.push("o=0; for g in $$repos; do o=$$((o + 1)); x=\"git -c safe.directory=* -C $$(dirname \"$$g\")\"; ")
+    s.push("$$x cat-file --batch-all-objects --batch 2>/dev/null | grep -qaF -f \"$$t\" && echo \"FOUND the objects of $$g\"; ")
+    s.push("$$x cat-file --batch-all-objects --batch 2>/dev/null | grep -qaF -f \"$$c\" && echo \"CANARY the objects of $$g\"; done; ")
+    s.push("kill \"$$e\" \"$$a\" 2>/dev/null; ") // kill: this script's own two sleeps, by their $!, inside the workspace's container
+    if user == "root" { s.push("rm -rf /var/lib/mend-canary; rm -f \"$$h/.mend-canary\"; ") }
+    s.push("rm -f \"$$t\" \"$$c\"; echo \"COUNT $$n files, $$p processes, $$o repositories\"; true")
+    s
+}
+
+/// What a workspace's searches found (`prep` root's preparation, `agent`'s and `root`'s search),
+/// named for `where`: each place the token was, and each canary not found where that view must
+/// find it, or found by the agent in root's. Says its counts.
+priv fn token_ws_checked(where: str, prep: std.sys.Output, agent: std.sys.Output, root: std.sys.Output) -> Vec<str> needs { std.sys.Stdio } {
+    let out: Vec<str> = []
+    if !prep.stdout.contains("PREPARED") { out.push("$where: root's canary could not be planted: ${prep.stderr.trim()}") }
+    for (who, o) in [("the agent", agent.clone()), ("root", root.clone())] {
+        let canaries: Vec<str> = []
+        for l in o.stdout.lines() {
+            if l.starts_with("FOUND ") { out.push("$where as $who: ${l[6..]}") }
+            if l.starts_with("CANARY ") { canaries.push(l[7..].clone()) }
+            if l.starts_with("COUNT ") { std.sys.Stdio.eprintln("git token, $where as $who: searched ${l[6..]}") }
+        }
+        if o.status != (std.sys.Exit.Code { code: 0 }) || !o.stdout.contains("COUNT ") { out.push("$where as $who: the search did not run: ${o.stderr.trim()}") }
+        let must: Vec<(str, str)> = [("a file in the agent's home", "/.mend-canary"), ("a process's environment", "the environment of sleep"), ("a process's command line", "the command line of sh"), ("a repository's objects", "the objects of ")]
+        for (what, mark) in must {
+            if !canaries.any({ x => x.contains(mark) }) { out.push("$where as $who: the search did not find the canary in $what: it did not look there") }
+        }
+        let root_only = canaries.any({ x => x.contains("/var/lib/mend-canary/root-only") })
+        if who == "root" && !root_only { out.push("$where as root: the search did not find the canary only root may read") }
+        if who == "the agent" && root_only { out.push("$where as the agent: the agent read the canary only root may read, so its view is not the agent's") }
+    }
+    out
+}
+
+/// Ends watching and says every place the token was found, by name, and every canary a search did
+/// not find: the command lines sampled all the while (and how many times), `logs`, `/metrics` on
+/// `metrics_port`, the collector's export bodies, every file under the rig but the stand-in forge's
+/// and the markers, and every repository's objects there. A search that cannot look (no port, no
+/// body) fails in words. The workspace searches (`token_ws_checked`) are the caller's, in `found`.
+priv fn token_found(w: TokenWatch, r: Rig, logs: Vec<str>, metrics_port: u16, mut found: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Stdio, linux.Sys } {
+    std.sys.write_text(w.stop, "stop") ?? ()
+    let rounds = loop (i: u64 = 0) {
+        let n = std.num.parse_u64((std.sys.Fs.read_text("${w.sampled}.rounds") ?? "").trim()) ?? 0
+        if n > 0 || i > 100 { break n }
+        sleep_ms(100)
+        continue(i + 1)
+    }
+    let canaries: Vec<str> = []
+    for l in (std.sys.Fs.read_text(w.sampled) ?? "").lines() { if l.contains(" holds canary") { canaries.push("command lines") } else { found.push(l.clone()) } }
+    let looked = logs.clone()
+    if metrics_port == 0 { found.push("/metrics was not read: the server said no port for it") } else {
+        let page = try raw_call(metrics_port, "GET", "/metrics", "", "", "")
+        if page is .Ok(p) && !p.body.is_empty() && (try std.sys.Fs.write(rig_path(r, "git-metrics.txt"), std.bytes.of_str(p.body))) is .Ok(_) { looked.push(rig_path(r, "git-metrics.txt")) } else { found.push("/metrics could not be read") }
+    }
+    let bodies = tr_sh("ls '${w.otel_dir}'/got/*.body 2>/dev/null").lines()
+    if bodies.is_empty() { found.push("no export body was taken: the server's export was not searched") }
+    // A body of the canary beside the real ones: the export search must find it.
+    let _ = tr_sh("mkdir -p '${w.otel_dir}/got' && cp '${w.canary}' '${w.otel_dir}/got/zz-canary.body'")
+    for b in bodies { looked.push(b.clone()) }
+    looked.push("${w.otel_dir}/got/zz-canary.body")
+    for l in se_scan(w.markers, "grep", looked) { if l.contains(" holds canary") { canaries.push(if l.contains("zz-canary.body") { "export bodies" } else { "logs" }) } else { found.push(l.clone()) } }
+    // Every file the rig made: the server's store (its repositories and their config, the
+    // exports' bundles), the nodes' state, the egress proxies' policies. Not the stand-in forge,
+    // which keeps the token and was sent it, as a forge is.
+    let mine: Vec<str> = []
+    for e in std.sys.Fs.list(r.dir) ?? [] {
+        if e.name == "forge" || e.name.starts_with("git-markers") || e.name == "git-otel" { continue }
+        mine.push(std.path.join(r.dir, e.name))
+    }
+    for l in se_scan(w.markers, "grep", mine) { if l.contains(" holds canary") { if l.contains("git-canary-file") { canaries.push("the rig's files") } } else { found.push(l.clone()) } }
+    // Every repository of the rig's (the server's own, the nodes'), its objects as git reads them,
+    // compressed or packed: one with a canary blob written into it first.
+    let repos = tr_sh("find '${r.dir}' -path '${r.dir}/forge' -prune -o -type f -name HEAD -print 2>/dev/null | while read h; do d=$$(dirname \"$$h\"); [ -d \"$$d/objects\" ] && echo \"$$d\"; done | sort -u").lines()
+    if repos.is_empty() { found.push("no repository of the rig's was found: their objects were not searched") }
+    if !repos.is_empty() { let _ = tr_sh("GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git --git-dir='${repos[0]}' hash-object -w --stdin < '${w.canary}'") }
+    for d in repos {
+        let git = "GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git --git-dir='$d' cat-file --batch-all-objects --batch 2>/dev/null"
+        if tr_sh("$git | grep -qaF -f '${w.tokens}' && echo yes") == "yes" { found.push("the objects of $d hold the token") }
+        if tr_sh("$git | grep -qaF -f '${w.canary}' && echo yes") == "yes" { canaries.push("objects") }
+    }
+    for (what, name) in [("the sampled command lines", "command lines"), ("the logs and export bodies", "export bodies"), ("the rig's files", "the rig's files"), ("the repositories' objects", "objects")] {
+        if !canaries.contains(name) { found.push("the search of $what did not find the canary: it did not look") }
+    }
+    std.sys.Stdio.eprintln("git token: command lines read $rounds times; ${looked.len()} logs and bodies (${bodies.len()} export bodies); ${mine.len()} places of the rig; ${repos.len()} repositories' objects")
+    let collector = testkill.Its { programs: ["python3"], dir: r.dir.clone() }
+    let _ = testkill.kill(std.num.parse_u64(w.collector) ?? 0, collector, 15)
+    rounds
+}
+
+/// Where the server says its `/metrics` answers, from its log: 0 when it does not say.
+priv fn metrics_port_of(server_log: str) -> u16 needs { std.sys.Process } {
+    (std.num.parse_u64(tr_sh("grep -o '/readyz answer on 127.0.0.1:[0-9]*' '$server_log' | head -1 | sed 's/.*://'")) ?? 0).to_u16()
+}
+
+test "a workspace's search names where the token is, says each canary it did not find, and refuses an agent that reads root's" {
+    provide { std.sys.Host } { token_ws_words() }
+}
+
+priv fn token_ws_words() needs { std.sys.Stdio } {
+    let ok = std.sys.Output { status: .Code { code: 0 }, stdout: "PREPARED\n", stderr: "" }
+    let agent = std.sys.Output { status: .Code { code: 0 }, stdout: "CANARY a file: /home/agent/.mend-canary\nCANARY the environment of sleep\nCANARY the command line of sh\nCANARY the objects of /workspace/repo/.git\nCOUNT 10 files, 4 processes, 1 repositories\n", stderr: "" }
+    let root = std.sys.Output { status: .Code { code: 0 }, stdout: "FOUND a file: /workspace/x\nCANARY a file: /home/agent/.mend-canary\nCANARY a file: /var/lib/mend-canary/root-only\nCANARY the environment of sleep\nCANARY the command line of sh\nCANARY the objects of /workspace/repo/.git\nCOUNT 12 files, 9 processes, 1 repositories\n", stderr: "" }
+    assert token_ws_checked("w", ok, agent, root) == ["w as root: a file: /workspace/x"]
+    // A search that found no canary in a place did not look there.
+    let blind = std.sys.Output { status: .Code { code: 0 }, stdout: "COUNT 0 files, 0 processes, 0 repositories\n", stderr: "" }
+    let said = token_ws_checked("w", ok, blind, root)
+    assert said.len() == 5 && said.any({ x => x.contains("did not find the canary in a repository's objects") })
+    // The agent reading root's canary is not the agent's view.
+    let wide = std.sys.Output { status: .Code { code: 0 }, stdout: "${agent.stdout}CANARY a file: /var/lib/mend-canary/root-only\n", stderr: "" }
+    assert token_ws_checked("w", ok, wide, root).any({ x => x.contains("not the agent's") })
+    // A search that never ran says so.
+    let failed = std.sys.Output { status: .Code { code: 2 }, stdout: "", stderr: "no grep\n" }
+    assert token_ws_checked("w", ok, agent, failed).any({ x => x.contains("as root: the search did not run: no grep") })
+    // The token's forms: the scrubber's, and its own base64.
+    let forms = token_forms()
+    assert forms.len() >= 3 && forms.any({ x => x.0 == "git_token_b64" })
+}
