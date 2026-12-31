@@ -114,7 +114,10 @@ or fail, a Warn record of target `telemetry.export` says how many (dropped becau
 full, not taken by the collector or Sentry, the last failed request's code, and the total since the
 program started), at most once every 10 seconds (`telemetry.export.Losses`). The worker never logs,
 so the program says it on a beat of its own: the server's `run_export_beat`, which also reads the
-counts for `/metrics` each second, and the node's tend loop.
+counts for `/metrics` each second, and the node's tend loop. That record stays on the machine:
+`Export` never queues one of target `telemetry.export`, which with the collector dead would be lost
+too and said again, every 10 seconds for as long as it is dead. An idle program says it once, and
+again only when something else is lost.
 
 ### When a collector or Sentry is down
 

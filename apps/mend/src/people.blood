@@ -25,15 +25,15 @@ pub const ACCESS_HELP: str = """
       mend invite [--owner] [--days N] [--note TEXT] a link that makes whoever opens it a member
       mend invitations [--json]
       mend invitations revoke <invitation id>
-      mend join <link> [--name NAME] [--login LOGIN] a new account, or the one with that login
+      mend join [--name NAME] [--login LOGIN]        a new account, or the one with that login
                                                      and password, logged in on this machine
-      mend join <link> --as-me                       join with the account you are logged in as
+      mend join --as-me                              join with the account you are logged in as
       mend members role <person id> owner|member
       mend members remove <person id>                their sessions are saved and stopped
       mend members reset <person id>                 a one-time password reset link for them
       mend leave
       mend password                                  change your password
-      mend password reset <link>                     set it with a reset link
+      mend password reset                            set it with a reset link
       mend audit [--json] [--after N]                the organization's audit log, for owners
       mend departed [--json]                         what people who left still have here
       mend project share <project> [--private]
@@ -101,6 +101,17 @@ priv struct Secrets {
 }
 
 priv fn secrets_of(a: Args) -> Secrets { Secrets { lines: [], read: false, next: 0, file: a.flags.lookup("--password-file") ?? "", given: [] } }
+
+/// An invitation's or a reset's link: the operand at `at` if one was given, else asked for as
+/// the next secret. The link is a secret: on a command line any process on this machine reads it
+/// while the command runs, and the shell keeps it, so one given there is used and warned of.
+priv fn given_link(a: Args, at: u64, mut s: Secrets, prompt: str) -> str needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty } fails { Done } {
+    if a.operands.get_cloned(at) is .Some(l) {
+        say("the link is a secret: on the command line, anyone on this machine can read it while this runs, and your shell's history keeps it. Next time, give no link and paste it when asked.")
+        return l.clone()
+    }
+    next_secret(mut s, prompt)?.expose().to_owned()
+}
 
 /// The next secret: typed without being shown, or the next line of the file or of standard input.
 /// Never from an argument.
@@ -340,7 +351,7 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
             let draft = api.InvitationDraft { role: role.clone(), days, note: a.flags.lookup("--note") ?? "" }
             let r = act(mut io, at, a, mut secrets, .Post, api.Route.CreateInvitation.pattern(), std.json.encode(draft))?
             let i = expect<api.Invitation>(r, 201)?
-            say("an invitation as $role until ${when(i.expires_at)}, for whoever opens it first: the link follows, and is not shown again. They join with mend join <link>.")
+            say("an invitation as $role until ${when(i.expires_at)}, for whoever opens it first: the link follows, and is not shown again. They run mend join and paste it when asked.")
             out_text("${i.link}\n")
             0
         },
@@ -362,8 +373,8 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
             0
         },
         "join" => {
-            let .Some(token) = link_token(a.operands.get_cloned(0) ?? "") else {
-                say("give the invitation's link: mend join <link>.")
+            let .Some(token) = link_token(given_link(a, 0, mut secrets, "Invitation link: ")?) else {
+                say("give the invitation's link: run mend join --as-me, and paste it when asked.")
                 return 2
             }
             let r = call(mut io, at, .Post, api.Route.AcceptInvitation.pattern(), wire_accept_as(token))?
@@ -397,7 +408,7 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
             if sub == "reset" {
                 let r = act(mut io, at, a, mut secrets, .Post, api.Route.ResetLink.path_for(id), "")?
                 let l = expect<api.Link>(r, 201)?
-                say("a reset link for ${l.expires_in_hours} hours, used once: whoever has it sets the password, so give it to them alone. It follows, and is not shown again. They use it with mend password reset <link>.")
+                say("a reset link for ${l.expires_in_hours} hours, used once: whoever has it sets the password, so give it to them alone. It follows, and is not shown again. They run mend password reset and paste it when asked.")
                 out_text("${l.link}\n")
                 return 0
             }
@@ -412,9 +423,9 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
         },
         "password" => {
             if sub == "reset" || a.operands.get_cloned(0) == .Some("reset") {
-                let link = if sub == "reset" { a.operands.get_cloned(0) ?? "" } else { a.operands.get_cloned(1) ?? "" }
+                let link = given_link(a, if sub == "reset" { 0 } else { 1 }, mut secrets, "Reset link: ")?
                 let .Some(token) = link_token(link) else {
-                    say("give the reset link: mend password reset <link>.")
+                    say("give the reset link: run mend password reset, and paste it when asked.")
                     return 2
                 }
                 let pw = next_secret(mut secrets, "New password: ")?
@@ -583,12 +594,12 @@ priv fn operator_signed(mut io: Io, at: Endpoint, sub: str, a: Args, json: bool)
     2
 }
 
-/// `mend join <link>` for a new account: its name, login and password, then this machine is
+/// `mend join` for a new account: its name, login and password, then this machine is
 /// logged in with the key the server makes for it.
 priv fn join_new(mut io: Io, a: Args, mut secrets: Secrets, saved: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Done } {
-    let link = a.operands.get_cloned(0) ?? ""
+    let link = given_link(a, 0, mut secrets, "Invitation link: ")?
     let .Some(token) = link_token(link) else {
-        say("give the invitation's link: mend join <link>.")
+        say("give the invitation's link: run mend join, and paste it when asked.")
         return 2
     }
     // The server is the link's: http://HOST:PORT/join#…

@@ -214,7 +214,8 @@ why with `// discard:`, and a sleep of a second or more in a test says why with 
 - Every token, password, key, DSN and signed URL is held in `std.Redacted` from where it is read
   (`std.Redacted` does not wipe: keys that must be wiped stay with `pkg/ossl` or
   `std.crypto.Secret`). Nothing is added to what may leave without a change to
-  `pkg/telemetry/src/allow.blood` and its tests.
+  `pkg/telemetry/src/allow.blood` and its tests. `docs/blood-secrets.md` says where each secret
+  may be; a new one gets a row there, and a marker in `secrets_e2e_tests.blood`.
 - Blood's own crypto and TLS are unaudited. Put TLS in front with a reverse proxy, and use OpenSSL
   through `pkg/ossl` for real secrets (Blood 0.0.28 replaced `crypto.openssl` with `crypto.awslc`).
 

@@ -149,9 +149,9 @@ pub struct Invitation {
     pub by: str
     /// The link's secret, shown once when it is made.
     @std.Json(omit_empty)
-    pub token: str = ""
+    @std.Show(show: hidden) pub token: str = ""
     @std.Json(omit_empty)
-    pub link: str = ""
+    @std.Show(show: hidden) pub link: str = ""
 }
 
 @derive(std.Json, std.JsonSchema, Eq, Show)
@@ -163,8 +163,8 @@ pub struct RoleDraft { pub role: str }
 /// A one-time link, shown once.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Link {
-    pub token: str
-    pub link: str
+    @std.Show(show: hidden) pub token: str
+    @std.Show(show: hidden) pub link: str
     pub expires_in_hours: u64
 }
 
@@ -293,8 +293,8 @@ pub struct OrgMade {
     pub id: str
     pub name: str
     /// The first owner's invitation, shown once.
-    pub token: str
-    pub link: str
+    @std.Show(show: hidden) pub token: str
+    @std.Show(show: hidden) pub link: str
 }
 
 @derive(std.Json, std.JsonSchema, Eq, Show)
@@ -326,3 +326,6 @@ pub fn is_hex32(s: str) -> bool {
     }
     true
 }
+
+/// Shows a secret as nothing of it: a link's token, the link itself.
+pub fn hidden(_x: str, mut s: str) { s.push("<redacted>") }

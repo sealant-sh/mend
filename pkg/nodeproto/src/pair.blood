@@ -17,7 +17,7 @@ pub struct ApprovalAsk {
     /// The SHA-256 of the token the machine made, in hex.
     pub key_sha256: str
     /// The hex of 32 random bytes: what it asks after the approval with.
-    pub poll: str
+    @std.Show(show: hidden) pub poll: str
     pub kind: str = "machine"
     pub platform: str = ""
     pub version: str = ""
@@ -34,7 +34,7 @@ pub struct ApprovalGiven {
 }
 
 @derive(std.Json, Eq, Show)
-pub struct ApprovalPoll { pub poll: str }
+pub struct ApprovalPoll { @std.Show(show: hidden) pub poll: str }
 
 @derive(std.Json, Eq, Show)
 pub struct ApprovalNow {

@@ -24,6 +24,7 @@ mend.server.a wait whose write fails is said at the next look, not taken for sai
 mend.server.another person's key gets 404 on every session route, the same as a missing session
 mend.server.health answers at once while API requests wait on a locked table
 mend.server.mend-server forget-node says what is lost, changes nothing without --yes, and with it the node's token opens nothing
+mend.server.no planted secret reaches a log, an export, /metrics, a process's command line or a file others may read
 mend.server.the metrics listener answers healthz, readyz once the lease is held, and metrics counting requests by route, on this machine only
 mend.server.the server, the node or both killed at random moments of a turn: every reply once, every prompt once, every turn settled
 mend.server.two sessions at once: one whose agent never answers does not hold up the other

@@ -9,6 +9,7 @@ telemetry.export.a queue that loses nothing says nothing
 telemetry.export.a span's parent and trace are kept, and a remote parent is marked
 telemetry.export.a trace is kept or dropped whole, by its id, and an unsampled parent keeps nothing
 telemetry.export.an envelope is three lines: its header, the item's header with the event's length, the event
+telemetry.export.an idle program whose export lost records says so once, and then stays quiet until more are lost
 telemetry.export.below the least level nothing is queued, but an error always is
 telemetry.export.nothing lost is not said, and what was is said with its counts
 telemetry.export.what is queued holds no planted secret, prompt, path or name, in any encoding

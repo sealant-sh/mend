@@ -103,7 +103,9 @@ pub layer Export(q: Queue, min_level: std.log.Level): std.Log needs { std.Log, s
     }
     fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
         let eff_ctx = if ctx is .Some { ctx } else { std.sync.Mutex.with(state) { mut st => st.current() } }
-        if log.level_at_least(level, min_level) || (level is .Error) {
+        // The export's word of what it lost stays on this machine (`LOSSES_TARGET`): queued, it
+        // would be lost with the rest, and counted as a loss to say again.
+        if (log.level_at_least(level, min_level) || (level is .Error)) && target != LOSSES_TARGET {
             queue_log(q, level, target, eff_ctx, fields, wall_ns())
         }
         std.Log.emit(level, target, eff_ctx, msg, fields)

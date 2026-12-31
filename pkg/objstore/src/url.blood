@@ -195,3 +195,23 @@ test "plain HTTP only to this machine or a private network" {
         assert url_problem(u).contains("use https://")
     }
 }
+
+/// Where `url` goes, and nothing of what it grants: its scheme and host (`https://store.example`),
+/// or `/store/…` for one of the server's own. A presigned URL carries its signature in its query
+/// and the server's own its token in its path, so a message names a URL only by this.
+pub fn url_place(url: str) -> str {
+    if url.starts_with("/") {
+        let parts = url.split("/")
+        return if parts.len() > 1 && !parts[1].is_empty() { "/${parts[1]}/…" } else { "/…" }
+    }
+    let scheme_end = url.find("://") ?? return "a URL that is not one"
+    let rest: str = url[scheme_end + 3..].clone()
+    let host_end = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == '/' || b == '?' || b == '#' || b == '@' { host_end = i; break }
+    }
+    // A user part names no host: say nothing of it.
+    if host_end < rest.len() && rest.byte(host_end) == '@' { return "${url[0..scheme_end]}://…" }
+    "${url[0..scheme_end]}://${rest[0..host_end]}"
+}

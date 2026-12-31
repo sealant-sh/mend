@@ -73,8 +73,28 @@ pub fn ProjectDraft.problem(d: ProjectDraft) -> str {
     for url in d.repositories {
         if url.trim().is_empty() { return "a repository URL is empty" }
         if url.len() > MAX_URL_BYTES { return "a repository URL is longer than $MAX_URL_BYTES bytes" }
+        if holds_login(url) { return "a repository URL holds a login (a token or password before its @): give it without one, and connect a Git login for its host instead" }
     }
     ""
+}
+
+/// Whether repository URL `url` carries a secret in it: an http(s) URL with any user part (a token
+/// is often given as the user), or another with a password. It would be kept, listed and passed to
+/// git on its command line, where any process on the machine reads it. `git@host:o/r` names a user
+/// and holds no secret.
+pub fn holds_login(url: str) -> bool {
+    let at = url.find("://") ?? return false
+    let scheme: str = url[0..at].clone()
+    let rest: str = url[at + 3..].clone()
+    let end = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == '/' || b == '?' || b == '#' { end = i; break }
+    }
+    let authority: str = rest[0..end].clone()
+    let user_end = authority.rfind("@") ?? return false
+    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") { return true }
+    authority[0..user_end].contains(":")
 }
 
 pub fn SessionDraft.problem(d: SessionDraft) -> str {

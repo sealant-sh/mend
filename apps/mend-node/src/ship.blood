@@ -188,7 +188,7 @@ priv fn object_size(mut c: guesthost.Conn<runtime.Channel>, space: guestproto.Sp
 /// the last segment goes out only once every byte was found to be the key's.
 priv fn put_object(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, mut timing: Timing, space: guestproto.Space, key: capture.format.Key, size: u64, url: str, recipient: [u8]) -> Put needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { guesthost.Error } {
     let full = if url.starts_with("/") { "${reach.server}$url" } else { url.clone() }
-    let .Some(u) = (try objstore.parse_url(full)).ok() else { return .Failed { why: "a URL this node cannot reach: $full" } }
+    let .Some(u) = (try objstore.parse_url(full)).ok() else { return .Failed { why: "a URL this node cannot reach: ${objstore.url_place(full)}" } }
     // A URL of the store's own, not the server's: checked against the store's CA when it has one.
     if !url.starts_with("/") { u.dial.ca_file = reach.store_ca_file.clone() } else { u = server_url(reach.server, reach.server_ca_file, reach.server_hosts_file, url) catch { Broke { why, .. } => return .Failed { why } } }
     u.dial.reuse = reach.store_reuse

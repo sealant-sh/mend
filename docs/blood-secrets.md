@@ -1,0 +1,56 @@
+# Secrets in Blood Mend
+
+What each secret the server, the node, the proxy and the guest hold is, where it is in plain text,
+and where it can and cannot go. "Same user" means a process of the same Unix user, or root: one
+that may read `/proc/<pid>/environ` and the program's own files anyway. Anyone on the machine may
+read a process's command line (`/proc/<pid>/cmdline`), so no secret goes there.
+
+`apps/mend-server/src/secrets_e2e_tests.blood` (the `db` suite, in CI) checks this end to end: a
+server and a node of the rig, each exporting to a stand-in collector, run a session's turns with
+secrets planted (the person's key, the node's token, the master key, an agent login, the database
+password when the rig's has one, given in a 0600 file, and the collector's authorization header).
+Every log, every export body, `/metrics`, every process's command line (read every 50 ms while the
+turns run) and every file of the rig others may read (but what the stand-in collectors were sent,
+whose headers hold the authorization header as a collector's do) is searched for each, by
+`apps/mend-server/testdata/secrets_scan.py`, which reads them from a 0600 file and names a secret
+found by its name, never its value.
+
+## Each secret
+
+| Secret | Enters | Plain text in | Log, error, export, `/metrics` | `Show` | Command line | Another program's environment | Files |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Database URL and password | `--database-url-file` (refused unless 0600), `MEND_DATABASE_URL`, or `--database-url` | `Options.database_url` is `Redacted`; exposed only to open the pool | never: `pg`'s errors and config show it redacted | redacted | only with `--database-url`, which the server warns of when the URL holds a password | none | `mend server`'s install writes it 0600 (`write_private`) and passes the file |
+| Master key | `--store-key-file`, made 0600; an existing file is refused unless 0600 | `Keeping.master`, `LoginKey`: bytes, in no `Show` type | never | — | its path only | none | the key file, 0600 |
+| S3 keys | `MEND_S3_ACCESS_KEY_ID`, `MEND_S3_SECRET_ACCESS_KEY` or `_FILE` (refused unless 0600) | `objstore.S3`, no `Show` | never | — | never | the server's own environment only; git and Codex get an explicit one | the `_FILE` |
+| Presigned URLs and the store's own tokens | made by the server for each object | `nodeproto.Put.url`, `Fetch.url`, `Fetch.data_key`: hidden from `Show` | a node's error names a URL by `objstore.url_place` only (`https://host`, `/store/…`) | hidden | never | none | never written |
+| Agent logins (Codex `auth.json`, API keys, Claude tokens) | the API, `Redacted`; sealed with AES-256-GCM in the database | while the refresher runs, `auth.json` 0600 in a 0700 directory, removed after; in a workspace, the agent's file 0600 | never: reasons quote codes and words, not the secret | `Brokered.value`, `LoginFile.data` hidden | never | Codex's `HOME`/`CODEX_HOME` name the file; the agent sees placeholders, the proxy sets the real header | as above |
+| Git logins (forge tokens) | the API, `Redacted`; sealed | `gitpush` exposes it to build the Basic header | never: git's output is scrubbed of the token, its Basic form and base64 | `GitLend.authorization` hidden | never: config goes by `GIT_CONFIG_*` | **yes, by design**: `GIT_CONFIG_VALUE_n` of the `bash`, `timeout` and `git` the server runs, same user only | never written |
+| Node tokens | made on the node, written 0600 (`write_private`); the server keeps a hash | `Redacted` from the file to the `Authorization` header | never | — | its path only | none | the token file: the node refuses one others may read |
+| People's access keys, cookies, the device secret, pairing polls | headers and the API; the database keeps hashes | `Redacted` in `auth.blood`; `Web.device_secret` is in no `Show` type; `ApprovalAsk.poll`, `ApprovalPoll.poll` hidden | requests are logged by route code only | hidden | never | none | the CLI's `login.json`, 0600 |
+| Invitation and reset links | made once, shown once | `api.Link`, `OrgMade`, `Invitation`: token and link hidden from `Show` | never | hidden | `mend join` and `mend password reset` ask for the link; one given on the command line still works, and is warned of | none | none |
+| The proxy's CA key | `mend-egress ca`, written 0600 in a private directory | `Policy.ca_key`, no `Show`; over the admin socket, 0600 | never | — | its path only | none | the key file, 0600; only `ca.pem` goes into a workspace |
+| OTLP headers, `SENTRY_DSN` | the environment | `Redacted` | never: a failed request is a code | redacted | never | the node's `docker` commands inherit the node's environment: same user only | none |
+| A repository URL with a login in it | — | refused: a project's URL may not hold one (`api.holds_login`); connect a Git login for the host instead | — | — | — | — | — |
+
+## What this changed
+
+- A secret file another user may read or write is refused, as the node's token file already was:
+  the master key, `MEND_S3_SECRET_ACCESS_KEY_FILE` and `--database-url-file`
+  (`private_file_problem`).
+- A project's repository URL that holds a login (an http(s) URL with a user part, or any with a
+  password) is refused. It would have been kept, listed, passed to git on its command line in the
+  guest, and quoted in errors.
+- `--database-url` with a password says that any process on the machine can read it there.
+- `mend join` and `mend password reset` ask for their link instead of taking it on the command line,
+  and warn when one is given there.
+- A node's error about a URL it cannot reach names the URL's place, not its signature or token.
+- Fields that held a secret in a `Show` type are hidden from it, or the type no longer derives it.
+
+## Left as they are
+
+- A Git login is in the environment of the git the server runs (`GIT_CONFIG_VALUE_n`): a process of
+  the same user may read it while the push runs. A 0600 config file would be read the same way.
+- The node's `docker` commands inherit its environment, so the OTLP headers and Sentry's DSN, when
+  set, are in theirs.
+- `guestproto.Request.WriteFile.data` (a file's contents, a login's among them) is shown by `Show`:
+  no code shows a request, and a variant's field cannot be hidden by the derive.
