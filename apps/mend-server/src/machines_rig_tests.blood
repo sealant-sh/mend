@@ -39,7 +39,8 @@ priv struct Lab {
     /// Caddy's port on 127.0.0.1, which `mend.test` names.
     tls_port: u16
     srv: Bg
-    caddy: Bg
+    /// Caddy, once it listens.
+    caddy: Option<Bg>
     /// The CA machines trust, and the one Caddy's certificate is from now.
     ca: str
     /// The CLI's config, logged in with Ada's key.
@@ -68,11 +69,17 @@ priv fn tooling(name: str) -> str needs { std.sys.Process } {
 /// A port nothing listens on now, from a range of the test's own.
 priv fn spare_port() -> u16 needs { std.sys.Net, std.sys.Clock } {
     loop {
-        let p = (21_000 + (now_ns() / 7_919) % 20_000).to_u16()
-        let taken = try std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), p), .Some(std.os.Timespec { sec: 0, nsec: 200_000_000 }))
-        match move taken {
-            .Ok(fd) => std.sys.Net.close_quiet(move fd),
-            .Err(_) => return p,
+        // Below the kernel's ephemeral ports (32768 on), and free by a bind without SO_REUSEADDR:
+        // that fails on a listener and on an outgoing connection's end alike. A connect saw only
+        // listeners, and Caddy found its port held by a connection, and the lab did not start.
+        let p = (20_000 + (now_ns() / 7_919) % 12_000).to_u16()
+        let probe = try std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), p), std.sys.ListenOptions { reuse_addr: false })
+        match move probe {
+            .Ok(fd) => {
+                std.sys.Net.close_quiet(move fd)
+                return p
+            },
+            .Err(_) => {},
         }
     }
 }
@@ -125,25 +132,47 @@ https://mend.test:${l.tls_port} {
 priv fn start_caddy(l: Lab, cert: str) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
     let file = lab_path(l, "Caddyfile")
     std.sys.Fs.write(file, std.bytes.of_str(caddyfile(l, cert)))?
+    // The log goes on across restarts: only what this Caddy writes counts.
+    let earlier = std.sys.Fs.read_text(l.caddy_log) ?? ""
+    let served_before = count_of(earlier, CADDY_SERVES)
+    let taken_before = count_of(earlier, "address already in use")
     let b = start_bg([l.lk.caddy.clone(), "run", "--config", file, "--adapter", "caddyfile"], ["HOME=${l.r.dir}", "XDG_DATA_HOME=${l.r.dir}/caddy-data", "XDG_CONFIG_HOME=${l.r.dir}/caddy-config"], l.caddy_log)?
     let deadline = now_ns() + 30_000_000_000
     loop {
-        let up = try std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), l.tls_port), .Some(std.os.Timespec { sec: 1, nsec: 0 }))
-        match move up {
-            .Ok(fd) => {
-                std.sys.Net.close_quiet(move fd)
-                return b
-            },
-            .Err(_) => {},
+        let said = std.sys.Fs.read_text(l.caddy_log) ?? ""
+        let tail = if said.len() > 1_500 { said[said.len() - 1_500..].clone() } else { said }
+        // Another program took the port between `spare_port` and Caddy: it says so, and stops. A
+        // connect alone would have reached the other program, another lab's Caddy perhaps.
+        if count_of(said, "address already in use") > taken_before {
+            kill_bg(b)
+            fail std.sys.IoError { kind: .Other { code: 98 }, path: "caddy: $PORT_TAKEN ${l.tls_port}, said: $tail" }
+        }
+        if count_of(said, CADDY_SERVES) > served_before {
+            let up = try std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), l.tls_port), .Some(std.os.Timespec { sec: 1, nsec: 0 }))
+            match move up {
+                .Ok(fd) => {
+                    std.sys.Net.close_quiet(move fd)
+                    return b
+                },
+                .Err(_) => {},
+            }
         }
         if now_ns() > deadline {
-            let said = std.sys.Fs.read_text(l.caddy_log) ?? ""
-            let tail = if said.len() > 1_500 { said[said.len() - 1_500..].clone() } else { said }
+            kill_bg(b)
             fail std.sys.IoError { kind: .TimedOut, path: "caddy on port ${l.tls_port}, which said: $tail" }
         }
         sleep_ms(100)
     }
 }
+
+/// What Caddy writes once it listens with its configuration.
+priv const CADDY_SERVES: str = "serving initial configuration"
+
+/// What `start_caddy` says when its port was taken: the lab starts again on another.
+priv const PORT_TAKEN: str = "another program holds port"
+
+/// How many ports a lab tries for Caddy before it gives up.
+priv const LAB_TRIES: u64 = 3
 
 /// The CLI as Ada, with `args`: its exit code, standard output and standard error.
 priv fn cli_as(l: Lab, cfg: str, args: Vec<str>) -> (u8, str, str) needs { std.sys.Process, std.sys.Env } {
@@ -173,35 +202,45 @@ priv fn lab_sign_in(l: Lab, cfg: str, key: str) -> bool needs { std.sys.Process,
 
 priv fn new_lab(kit: Kit, lk: LabKit, leave_secs: u64) -> Lab needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } fails { store.ControlError, std.sys.IoError, std.sys.Nonzero } {
     let r = new_rig(kit)?
-    let port = free_port(r)?
-    let tls_port = spare_port()
-    let l = Lab { r: r.clone(), lk: lk.clone(), port, tls_port, origin: "https://mend.test:$tls_port", cookie: "", srv: Bg { pid: 0 }, caddy: Bg { pid: 0 }, ca: rig_path(r, "good-ca.pem"), cfg: rig_path(r, "cfg"), hosts: rig_path(r, "hosts"), server_log: rig_path(r, "server.log"), caddy_log: rig_path(r, "caddy.log"), access_log: rig_path(r, "access.log") }
-    make_cert(r.dir, "good", "mend.test", 3)?
-    std.sys.Fs.write(l.hosts, std.bytes.of_str("127.0.0.1 localhost\n127.0.0.1 mend.test\n"))?
-    let s = Saving { r: r.clone(), port, store: std.path.join(r.dir, "store"), server_log: l.server_log.clone(), node_log: "", server_env: ["MEND_SERVER_TEST_LEAVE_SECS=$leave_secs", "PATH=${std.sys.Env.var("PATH") ?? ""}", "MEND_ORIGIN=https://mend.test:$tls_port"], node_env: [], sid: "", starts: 0 }
-    l.srv = bg_server_env(s)?
-    // Whatever fails from here, the server, Caddy and the rig go with it: nothing is left running.
-    let rest: Result<(), std.sys.IoError> = try {
-        l.caddy = start_caddy(l, "good")?
+    // Whatever fails from here, what was started goes with it, the rig last: nothing is left
+    // running, and nothing that never started is waited for.
+    let srv: Option<Bg> = .None
+    let caddy: Option<Bg> = .None
+    let made: Result<Lab, std.sys.IoError> = try {
+        let port = free_port(r)?
+        let tls_port = spare_port()
+        make_cert(r.dir, "good", "mend.test", 3)?
+        let hosts = rig_path(r, "hosts")
+        std.sys.Fs.write(hosts, std.bytes.of_str("127.0.0.1 localhost\n127.0.0.1 mend.test\n"))?
+        let s = Saving { r: r.clone(), port, store: std.path.join(r.dir, "store"), server_log: rig_path(r, "server.log"), node_log: "", server_env: ["MEND_SERVER_TEST_LEAVE_SECS=$leave_secs", "PATH=${std.sys.Env.var("PATH") ?? ""}", "MEND_ORIGIN=https://mend.test:$tls_port"], node_env: [], sid: "", starts: 0 }
+        let b = bg_server_env(s)?
+        srv = .Some(b)
+        let l = Lab { r: r.clone(), lk: lk.clone(), port, tls_port, origin: "https://mend.test:$tls_port", cookie: "", srv: b, caddy: .None, ca: rig_path(r, "good-ca.pem"), cfg: rig_path(r, "cfg"), hosts, server_log: rig_path(r, "server.log"), caddy_log: rig_path(r, "caddy.log"), access_log: rig_path(r, "access.log") }
+        let c = start_caddy(l, "good")?
+        caddy = .Some(c)
+        l.caddy = .Some(c)
         std.sys.Fs.make_dir_all(l.cfg)?
         if !lab_sign_in(l, l.cfg, r.key) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "mend login" } }
         // Ada's password, for the approval page: pairing a machine needs her sign-in, not her key.
         l.cookie = password_cookie(l, r.key, "ada", "ada long password 2026")?
         if l.cookie.is_empty() { fail std.sys.IoError { kind: .Other { code: 0 }, path: "Ada's sign-in" } }
+        l
     }
-    if rest is .Err(e) {
-        kill_bg(l.caddy)
-        kill_bg(l.srv)
-        end_rig(r)
-        fail e
+    match made {
+        .Ok(l) => l,
+        .Err(e) => {
+            if caddy is .Some(c) { kill_bg(c) }
+            if srv is .Some(b) { kill_bg(b) }
+            end_rig(r)
+            fail e
+        },
     }
-    l
 }
 
 /// Ends Caddy, the server, every machine's containers and proxies, and the rig.
 priv fn end_lab(l: Lab, machines: Vec<Machine>, failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     for m in machines { end_machine(l, m) }
-    kill_bg(l.caddy)
+    if l.caddy is .Some(c) { kill_bg(c) }
     kill_bg(l.srv)
     if !failures.is_empty() {
         std.sys.Stdio.eprintln("server said:\n${tail_of(std.sys.Fs.read_text(l.server_log) ?? "", 120)}")
@@ -401,8 +440,33 @@ priv fn start_lab(kit: Kit, lk: LabKit) -> Option<Lab> needs { std.sys.Net, std.
 
 /// The lab, with machines being removed cut off after `leave_secs`.
 priv fn start_lab_leaving(kit: Kit, lk: LabKit, leave_secs: u64) -> Option<Lab> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+    let tries: u64 = 1
+    loop {
+        let taken = try lab_or_taken(kit, lk, leave_secs)
+        match taken {
+            .Ok(.Some(l)) => return .Some(l),
+            .Ok(.None) => return .None,
+            .Err(t) => {
+                if tries >= LAB_TRIES {
+                    lab_said("Caddy found its port taken on each of $LAB_TRIES ports: ${t.why}")
+                    return .None
+                }
+                std.sys.Stdio.eprintln("the lab starts again on another port: ${t.why}")
+                tries += 1
+            },
+        }
+    }
+}
+
+/// Caddy's port was taken, as `start_caddy` said.
+priv struct PortTaken { why: str }
+
+/// `new_lab`, or `None` once it has said why there is none; fails only when Caddy's port was taken,
+/// which another port may cure.
+priv fn lab_or_taken(kit: Kit, lk: LabKit, leave_secs: u64) -> Option<Lab> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } fails { PortTaken } {
     let l = new_lab(kit, lk, leave_secs) catch {
         std.sys.IoError { kind, path } => {
+            if path.contains(PORT_TAKEN) { fail PortTaken { why: path } }
             lab_said("${std.text.show(kind)} ${path}")
             return .None
         },

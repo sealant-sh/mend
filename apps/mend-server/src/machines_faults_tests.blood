@@ -57,9 +57,10 @@ priv fn certificates(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sy
             ("renewed", "is not signed by a CA among the roots in ${l.ca}"),
         ]
         for (cert, words) in cases {
-            kill_bg(l.caddy)
+            if l.caddy is .Some(c) { kill_bg(c) }
+            l.caddy = .None
             let _ = try std.sys.Fs.write(l.access_log, [])
-            l.caddy = start_caddy(l, cert)?
+            l.caddy = .Some(start_caddy(l, cert)?)
             let said = serve_until(l, m, words)
             check(mut failures, said.contains("cannot reach the server over TLS: ") && said.contains(words), "a $cert certificate is refused in words: $said")
             check(mut failures, !said.contains("connected to"), "with a $cert certificate the machine does not connect")

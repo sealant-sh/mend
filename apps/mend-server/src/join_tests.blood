@@ -235,9 +235,20 @@ priv fn start_bg(argv: Vec<str>, env: Vec<str>, log: str) -> Bg needs { std.sys.
 }
 
 priv fn kill_bg(b: Bg) needs { std.sys.Process } {
+    // Pid 0 is a `Bg` that never started (a lab's Caddy that could not bind): there is nothing to
+    // end, and `kill -0 0` asks after this test's own process group, which is always there.
+    if b.pid == 0 { return }
     let _ = try std.sys.Process.kill(b.pid, 9)
-    // Gone for good before anything starts again in its place.
-    let _ = try sh_run("while kill -0 ${b.pid} 2>/dev/null; do sleep 0.05; done")
+    // Gone for good before anything starts again in its place. A zombie is gone: it holds no port
+    // and no file, and only its parent can reap it. One that is neither after a minute is said, with
+    // the rig's processes, and the test goes on.
+    let waited = try sh_run("i=0; while kill -0 ${b.pid} 2>/dev/null && [ \"$$(ps -o stat= -p ${b.pid} | cut -c1)\" != Z ]; do i=$$((i + 1)); [ $$i -lt 1200 ] || exit 3; sleep 0.05; done")
+    let ended = match waited { .Ok(o) => o.status == (std.sys.Exit.Code { code: 0 }), .Err(_) => false }
+    if !ended {
+        let ps = try sh_run("ps -o pid,ppid,stat,wchan:28,args -p ${b.pid}")
+        let seen: str = match ps { .Ok(o) => o.stdout.clone(), .Err(_) => "" }
+        let _ = dbg("pid ${b.pid} did not end in 60 s after SIGKILL:\n$seen\nThe rig's processes:\n${rig_processes()}")
+    }
 }
 
 /// Waits until `log` has said `marker` `n` times.
