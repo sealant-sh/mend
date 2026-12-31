@@ -1,0 +1,16 @@
+- main:
+  - tabpanel "Saves":
+    - paragraph: "Part of its saves is lost: the store no longer has some of what the code's last save needs. Nothing runs until you choose how to go on."
+- alertdialog "Go on without 14 files?":
+  - heading "Go on without 14 files?" [level=2]
+  - paragraph: "14 files of the code can't be brought back: what they held was in the part of the store that is lost. The code goes on from its save at 14:05 UTC without them, and what they last held is gone."
+  - paragraph: "These are left out:"
+  - list "Files left out":
+    - listitem: src/cart.ts
+    - listitem: src/tax.ts
+    - listitem: src/discount.ts
+    - listitem: docs/
+    - listitem: and 10 more
+  - paragraph: The agent goes on without them. It won't know they're gone unless you tell it.
+  - button "Not now"
+  - button "Go on without them"

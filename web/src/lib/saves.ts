@@ -45,12 +45,25 @@ export interface Known {
   readonly sinceRead: number;
   readonly answered: boolean;
   readonly leftOn: ReadonlyArray<string | null>;
+  /** The machines of kept workspaces that may hold work no save has. */
+  readonly keptOn?: ReadonlyArray<string>;
+  /** Who chooses how to go on after a lost save: `null` when it is the person reading. */
+  readonly chooser?: string | null;
 }
 
 /** Machines in a sentence: "mac-mini", "mac-mini and big-box", or "another machine" for one unnamed. */
 const machines = (on: ReadonlyArray<string | null>): string => {
   const named = [...new Set(on.map((m) => m ?? "another machine"))];
   return named.length <= 1 ? (named[0] ?? "another machine") : `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
+};
+
+/**
+ * The machines of workspaces kept because their work isn't confirmed saved (`label` `kept`, which
+ * the owner may discard), apart from the work left behind, which says so itself.
+ */
+export const keptBehind = (s: Saves): ReadonlyArray<string> => {
+  const left = new Set((s.stale ?? []).map((w) => w.workspace));
+  return (s.workspaces ?? []).filter((w) => w.label === "kept" && (w.can ?? []).includes("discard") && !left.has(w.workspace)).map((w) => w.node);
 };
 
 /** The work left behind no export has taken: exported work is safe on its branch. */
@@ -62,7 +75,15 @@ export const headline = (s: Saves, known: Known = { sinceRead: 0, answered: true
   const last = read >= 0 ? read + Math.max(0, known.sinceRead) : -1;
   const why = clause(s.why ?? "");
   const left = known.leftOn.length > 0 ? machines(known.leftOn) : "";
+  const keptOn = known.keptOn ?? [];
+  const kept = keptOn.length > 0 ? `${keptOn.length === 1 ? "a workspace" : "workspaces"} kept on ${machines(keptOn)} may hold work that isn't saved` : "";
   const base = ((): { readonly words: string; readonly safe: boolean } => {
+    // A save that lost part of what it needs: nothing runs until the owner chooses.
+    const lost = s.recover ?? [];
+    if (lost.length > 0 && known.answered) {
+      const part = lost.length === 1 ? `${chainName(lost[0]?.chain ?? "").replace(/^T/, "t")}'s last save needs` : "the last saves of some parts need";
+      return { words: known.chooser === null || known.chooser === undefined ? `Part of its saves is lost: the store no longer has some of what ${part}. Nothing runs until you choose how to go on.` : `Part of its saves is lost, and nothing runs until ${known.chooser} chooses how to go on.`, safe: false };
+    }
     // Mend doesn't answer: the sentence says only what was so when it last did.
     if (!known.answered) return { words: last >= 0 ? `Saved ${secsAgo(last)}, when Mend last answered.` : "Mend doesn't answer, so the page can't say whether its work is saved.", safe: false };
     switch (s.state) {
@@ -79,11 +100,13 @@ export const headline = (s: Saves, known: Known = { sinceRead: 0, answered: true
     if (last < 0) return { words: "Nothing to save yet: it saves as it goes once its workspace starts.", safe: true };
     return { words: `Saved ${secsAgo(last)}. It saves as it goes.`, safe: true };
   })();
-  if (left === "") return base;
-  // Work only on another machine is part of the answer, and it isn't safe till exported.
-  if (base.safe && last >= 0 && known.answered && (s.state === "live" || s.state === "saved")) return { words: `Saved ${secsAgo(last)}, but earlier work is only on ${left}.`, safe: false };
-  if (base.safe && last < 0) return { words: `Nothing is saved here yet, and earlier work is only on ${left}.`, safe: false };
-  return { words: `${base.words} Earlier work is only on ${left}.`, safe: false };
+  if (left === "" && kept === "") return base;
+  // Work only on another machine, or a kept workspace's that may be unsaved, is part of the
+  // answer, and it isn't safe till exported or discarded.
+  const elsewhere = [left === "" ? "" : `earlier work is only on ${left}`, kept].filter((x) => x !== "").join(", and ");
+  if (base.safe && last >= 0 && known.answered && (s.state === "live" || s.state === "saved")) return { words: `Saved ${secsAgo(last)}, but ${elsewhere}.`, safe: false };
+  if (base.safe && last < 0) return { words: `Nothing is saved here yet, and ${elsewhere}.`, safe: false };
+  return { words: `${base.words} ${elsewhere.charAt(0).toUpperCase()}${elsewhere.slice(1)}.`, safe: false };
 };
 
 /** What each part of a session's saves holds, in its own words. */
@@ -176,4 +199,49 @@ export const exportRefusal = (f: Failure): ExportRefusal => {
     }
   }
   return { ...failureWords(f, "The export"), fix: null, reread: false };
+};
+
+/** A recover's choice, as a button says it: back to an earlier save, or on without what's lost. */
+export const earlierWords = (chain: string, e: { readonly kind: string; readonly secs: number }): string => `Go back to ${chainName(chain).replace(/^T/, "t")} as saved ${secsAgo(e.secs)}, ${kindWords(e.kind)}`;
+
+export const withoutWords = (chain: string): string => `Go on from ${chainName(chain).replace(/^T/, "t")}'s latest save without the files it can't bring back`;
+
+/** What the next prompt could tell the agent of files a recover left out: unsent, for the person to change. */
+export const tellAgent = (files: ReadonlyArray<string>, count: number): string => {
+  const shown = files.slice(0, 50);
+  const more = count - shown.length;
+  return `After a lost save, these files couldn't be brought back and are missing now: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}. Check what depended on them before you go on.`;
+};
+
+/** A discard that wasn't done, in words; and whether its preview is read again. */
+export const discardRefusal = (f: Failure): Words & { readonly again: boolean } => {
+  if (f.kind === "unreachable") return { title: "Mend doesn't know whether it was discarded.", detail: "The server didn't answer. The saves below say, once read again.", again: false };
+  if (f.kind === "refused") {
+    switch (f.code) {
+      case "changed":
+        return { title: "What's on that machine changed since this opened.", detail: "This is what discarding loses now.", again: true };
+      case "busy":
+        return { title: "A turn runs in it.", detail: "Stop the session first, then discard.", again: false };
+      // The server's own guard beside the page's: the work hasn't left the machine yet.
+      case "export_pending":
+        return { title: "An export of this work is on its way.", detail: "Discard it once that's done: until then the work is only on that machine.", again: false };
+      case "ambiguous":
+        return { title: "Which machine's workspace?", detail: sentence(f.message), again: false };
+    }
+  }
+  return { ...failureWords(f, "The discard"), again: false };
+};
+
+/** A recover that wasn't done, in words. */
+export const recoverRefusal = (f: Failure): Words => {
+  if (f.kind === "unreachable") return { title: "Mend doesn't know whether it went on.", detail: "The server didn't answer. The saves below say, once read again." };
+  if (f.kind === "refused") {
+    switch (f.code) {
+      case "conflict":
+        return { title: "That choice no longer stands.", detail: sentence(f.message) };
+      case "no_store":
+        return { title: "This server keeps no saves.", detail: "Whoever runs it can start it with a store." };
+    }
+  }
+  return failureWords(f, "Going on");
 };

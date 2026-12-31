@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, Done, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, InvitationLook, LandDraft, Landing, LandingList, LoginDraft, LoginList, LoginView, MarkDraft, Me, MergeDraft, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, ResetDraft, Saves, Session, SessionDraft, SessionSummary, SignInDraft, Turn } from "./generated.ts";
+import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, DiscardAnswer, DiscardDraft, Done, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, InvitationLook, LandDraft, Landing, LandingList, LoginDraft, LoginList, LoginView, MarkDraft, Me, MergeDraft, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, Saves, Session, SessionDraft, SessionSummary, SignInDraft, Turn } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -89,3 +89,9 @@ export const listSaves = (id: string): Promise<Result<Saves>> => request("Saves"
 
 /** `POST /sessions/{id}/export`: the work left in `workspace` put on a branch of its own. Each ask is a new export, with a new branch. */
 export const exportWork = (id: string, draft: ExportDraft): Promise<Result<ExportStarted>> => request("Export", { id, body: draft });
+
+/** `POST /sessions/{id}/discard`: with no `confirm`, what discarding a workspace's unsaved work loses, and the code to confirm it; with the code, the discard. */
+export const discardWork = (id: string, draft: DiscardDraft): Promise<Result<DiscardAnswer>> => request("Discard", { id, body: draft });
+
+/** `POST /sessions/{id}/recover`: with no `confirm`, what going on after a lost save loses, and the code; with the code, the choice. */
+export const recoverSaves = (id: string, draft: RecoverDraft): Promise<Result<RecoverAnswer>> => request("Recover", { id, body: draft });

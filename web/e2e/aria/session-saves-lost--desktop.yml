@@ -1,0 +1,41 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- button "Done 1"
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Fix the cart total" [level=1]
+  - paragraph: checkout · Codex
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change"
+    - tab "Saves" [selected]
+  - tabpanel "Saves":
+    - paragraph: "Part of its saves is lost: the store no longer has some of what the code's last save needs. Nothing runs until you choose how to go on."
+    - region "How to go on":
+      - heading "How to go on" [level=2]
+      - paragraph: The code
+      - button "Go back to the code as saved 12 minutes ago, at a turn's end"
+      - button "Go back to the code as saved 40 minutes ago, as it went"
+      - button "Go on from the code's latest save without the files it can't bring back"
+    - group:
+      - text: What is saved
+      - paragraph: Nothing is saved yet.

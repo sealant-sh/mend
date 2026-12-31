@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Failure } from "#/api/client.ts";
 import type { Saves } from "#/api/generated.ts";
 
-import { anyExporting, bytes, chainName, exportRefusal, exportWords, headline, idleWords, leftBehind, machineOf, secsAgo, type Stale } from "./saves.ts";
+import { anyExporting, bytes, chainName, discardRefusal, earlierWords, exportRefusal, exportWords, headline, idleWords, keptBehind, leftBehind, machineOf, recoverRefusal, secsAgo, type Stale, tellAgent, withoutWords } from "./saves.ts";
 
 const saves = (over: Partial<Saves> = {}): Saves => ({ state: "live", label: "saving as it goes", ...over });
 
@@ -102,5 +102,38 @@ describe("the first sentence, kept true while it is looked at", () => {
   it("counts as left behind only work no export has taken", () => {
     const s = saves({ stale: [stale({ workspace: "a", export: "exported" }), stale({ workspace: "b", export: "asked" }), stale({ workspace: "c" })], workspaces: [{ node: "mac-mini", workspace: "b", inc: 1, label: "kept", words: "kept" }] });
     expect(leftBehind(s)).toEqual(["mac-mini", null]);
+  });
+});
+
+describe("after a lost save, and a discard", () => {
+  const lost = saves({ last_secs: 300, recover: [{ chain: "repo", n: 9, lost: 1, earlier: [{ chain: "repo", n: 4, kind: "auto", secs: 720 }] }] });
+
+  it("says nothing runs until the owner chooses, to them and to anyone else", () => {
+    expect(headline(lost, { sinceRead: 0, answered: true, leftOn: [], chooser: null })).toEqual({ words: "Part of its saves is lost: the store no longer has some of what the code's last save needs. Nothing runs until you choose how to go on.", safe: false });
+    expect(headline(lost, { sinceRead: 0, answered: true, leftOn: [], chooser: "Ada Lovelace" }).words).toBe("Part of its saves is lost, and nothing runs until Ada Lovelace chooses how to go on.");
+  });
+
+  it("names each choice by the part and the save, and offers the agent the files left out", () => {
+    expect(earlierWords("repo", { kind: "auto", secs: 720 })).toBe("Go back to the code as saved 12 minutes ago, as it went");
+    expect(withoutWords("home")).toBe("Go on from the agent's home's latest save without the files it can't bring back");
+    expect(tellAgent(["a.ts", "b.ts"], 14)).toBe("After a lost save, these files couldn't be brought back and are missing now: a.ts, b.ts, and 12 more. Check what depended on them before you go on.");
+  });
+
+  it("reads a discard's preview again when what it loses changed, and says a running turn in words", () => {
+    const refused = (code: string): Failure => ({ kind: "refused", status: 409, code, message: "m", retryAfter: null });
+    expect(discardRefusal(refused("changed")).again).toBe(true);
+    expect(discardRefusal(refused("busy"))).toMatchObject({ title: "A turn runs in it.", again: false });
+    expect(discardRefusal(refused("export_pending"))).toMatchObject({ title: "An export of this work is on its way.", again: false });
+    expect(recoverRefusal(refused("conflict")).title).toBe("That choice no longer stands.");
+  });
+});
+
+describe("a kept workspace that may hold unsaved work", () => {
+  const kept = saves({ last_secs: 60, workspaces: [{ node: "mac-mini", workspace: "s-old-1", inc: 1, label: "kept", words: "kept", can: ["discard"] }, { node: "big-box", workspace: "s-new", inc: 1, label: "saving", words: "saving" }] });
+
+  it("is in the first sentence, and isn't safe", () => {
+    expect(keptBehind(kept)).toEqual(["mac-mini"]);
+    expect(headline(kept, { sinceRead: 0, answered: true, leftOn: [], keptOn: keptBehind(kept) })).toEqual({ words: "Saved a minute ago, but a workspace kept on mac-mini may hold work that isn't saved.", safe: false });
+    expect(headline(kept, { sinceRead: 0, answered: true, leftOn: ["big-box"], keptOn: ["mac-mini"] }).words).toBe("Saved a minute ago, but earlier work is only on big-box, and a workspace kept on mac-mini may hold work that isn't saved.");
   });
 });
