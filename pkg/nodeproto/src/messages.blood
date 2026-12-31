@@ -1,7 +1,7 @@
 namespace nodeproto
 
 /// The message version. Server and node refuse each other's messages when it differs.
-pub const VERSION: u8 = 8
+pub const VERSION: u8 = 9
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
 pub const PATH: str = "/node/channel"

@@ -16,10 +16,12 @@ pub fn git_consent_words(host: str) -> str {
 
 pub const GIT_PROBE_WORDS: str = "the prompt waits while the server looks whether this project's repositories can be read with no login"
 
-/// What a session's owner lends now, and why the session waits if it does: the lends, their key
-/// (`""` for none), and the reason and words of a wait.
+/// What a session's owner lends now, and why the session waits if it does: each login to lend
+/// with the repositories it is lent for, still sealed; their key (`""` for none), made of ids,
+/// versions and URLs alone, so the sweep compares it without opening any login; and the reason and
+/// words of a wait.
 pub struct GitNow {
-    pub lends: Vec<nodeproto.GitLend>
+    pub lends: Vec<(store.GitLoginRow, Vec<forge.RepoUrl>)>
     pub key: str
     pub reason: str = ""
     pub words: str = ""
@@ -34,11 +36,10 @@ priv fn consent_of(g: store.SessionGit, repo: store.GitRepoRow, url: forge.RepoU
     .None
 }
 
-/// Works out what session `session_id`'s owner lends now. Each login is opened here, for this
-/// placement only.
-pub fn git_now(k: LoginKey, session_id: str) -> GitNow needs { std.Log, sql.Db, ossl.Sys } fails { sql.Error } {
+/// Works out what session `session_id`'s owner lends now, opening nothing.
+pub fn git_now(session_id: str) -> GitNow needs { sql.Db } fails { sql.Error } {
     let .Some(g) = store.session_git(session_id)? else { return GitNow { lends: [], key: "" } }
-    let lends: Vec<nodeproto.GitLend> = []
+    let lends: Vec<(store.GitLoginRow, Vec<forge.RepoUrl>)> = []
     let keys: Vec<str> = []
     let ask_host = ""
     let probe = false
@@ -57,24 +58,14 @@ pub fn git_now(k: LoginKey, session_id: str) -> GitNow needs { std.Log, sql.Db, 
             .Ask => if ask_host.is_empty() { ask_host = url.authority() },
             .Lend => {
                 let .Some(l) = login else { continue }
-                let opened = try open_git_login(k, l)
-                let token = match move opened {
-                    .Ok(t) => t,
-                    .Err(e) => {
-                        std.Log.log(.Warn, "server.gitlend", "a Git login cannot be opened, so it is not lent: ${e.why}", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.ERROR_KIND, "login.unopened"), .Str(telemetry.ERROR_PLACE, "server.gitlend.git_now")])
-                        continue
-                    },
-                }
-                let kind = forge.Kind.parse(l.forge) ?? .GitHub
-                let auth = forge.basic_auth(kind, token.expose())
                 let found = false
                 for x in mut lends {
-                    if x.host == url.host && x.port == url.port.to_u64() {
-                        if !x.repos.contains(url.path) { x.repos.push(url.path.clone()) }
+                    if x.0.id == l.id {
+                        x.1.push(url.clone())
                         found = true
                     }
                 }
-                if !found { lends.push(nodeproto.GitLend { host: url.host.clone(), port: url.port.to_u64(), repos: [url.path.clone()], authorization: auth }) }
+                if !found { lends.push((l.clone(), [url.clone()])) }
                 keys.push("${l.id}@${l.version}:${url.text()}")
             },
         }
@@ -84,6 +75,30 @@ pub fn git_now(k: LoginKey, session_id: str) -> GitNow needs { std.Log, sql.Db, 
     if !ask_host.is_empty() { return GitNow { lends, key, reason: "git_consent", words: git_consent_words(ask_host) } }
     if probe { return GitNow { lends, key, reason: "git_probe", words: GIT_PROBE_WORDS } }
     GitNow { lends, key }
+}
+
+/// The bindings of `now`, each login opened from its seal for this one message. A login that does
+/// not open is left out, and said.
+pub fn open_lends(k: LoginKey, session_id: str, now: GitNow) -> Vec<nodeproto.GitLend> needs { std.Log, ossl.Sys } {
+    let out: Vec<nodeproto.GitLend> = []
+    for (l, urls) in now.lends {
+        let opened = try open_git_login(k, l)
+        let token = match move opened {
+            .Ok(t) => t,
+            .Err(e) => {
+                std.Log.log(.Warn, "server.gitlend", "a Git login cannot be opened, so it is not lent: ${e.why}", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.ERROR_KIND, "login.unopened"), .Str(telemetry.ERROR_PLACE, "server.gitlend.open_lends")])
+                continue
+            },
+        }
+        let kind = forge.Kind.parse(l.forge) ?? .GitHub
+        let auth = forge.basic_auth(kind, token.expose())
+        // One binding for each host and port; a login is for one host, so its URLs share one.
+        let first = urls[0]
+        let repos: Vec<str> = []
+        for u in urls { if !repos.contains(u.path) { repos.push(u.path.clone()) } }
+        out.push(nodeproto.GitLend { host: first.host.clone(), port: first.port.to_u64(), repos, authorization: auth })
+    }
+    out
 }
 
 /// Gives the node on channel `i` what session `session_id`'s owner lends its workspace now, when
@@ -96,12 +111,14 @@ priv fn ensure_git(mut e: Engine, i: u64, session_id: str) -> (bool, str, str) n
         withdraw_git(mut e, i, session_id)?
         return (true, "", "")
     }
-    let now = git_now(k, session_id)?
+    let now = git_now(session_id)?
     let held = e.links[i].git.lookup(session_id) ?? ""
     if held != now.key {
+        // Only now is a login opened: when something will be sent.
+        let lends = open_lends(k, session_id, now)
         let version = store.next_login_version()?
-        let n = now.lends.len()
-        tell(mut e, i, .Git { session: session_id.clone(), version, git: now.lends.clone() })
+        let n = lends.len()
+        tell(mut e, i, .Git { session: session_id.clone(), version, git: lends })
         e.links[i].git.insert(session_id.clone(), now.key.clone())
         std.Log.log(.Info, "server.gitlend", if n == 0 { "the session's workspace holds no Git login" } else { "the session's workspace is lent $n Git login(s)" }, [.Str(telemetry.SESSION_ID, session_id), .Int(telemetry.REVISION, version.to_i64())])
     }

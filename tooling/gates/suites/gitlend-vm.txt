@@ -1,0 +1,3 @@
+# The tests suite `gitlend-vm` runs: a Git login lent to a microVM workspace's proxy
+# Written by `gates.py lists --update gitlend-vm`; read by `gates.py run gitlend-vm`.
+mend.server.a Git login lent to the workspace's proxy: a private clone holds no token, someone else's project asks first and says nothing to others, a public one asks nothing, LFS is said, and a removed login is taken back

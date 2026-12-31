@@ -70,9 +70,14 @@ against a table of its own:
 
 - **The answer**: `mend project git allow|without <project> [--repository URL]`
   (`POST /projects/{id}/git`, `AnswerGit`: anyone who sees the project, about their own login
-  alone; a key may). It is kept for each repository with its URL normalized as the proxy matches
-  it (`git_consents`); an answer whose URL no longer matches is no answer, so a row edited in
-  place does not carry it to another repository.
+  alone; a key may). Before anything is kept, the CLI shows the person, and them alone, every
+  repository the answer covers by its URL; on a terminal it asks them to type `yes` to allow, and
+  otherwise prints them with the answer. The server answers with the URLs it kept. It is kept for
+  each repository with its URL normalized as the proxy matches it (`git_consents`); an answer
+  whose URL no longer matches is no answer, so a row edited in place does not carry it to another
+  repository. Each answer is in the organization's audit log (`git_login.consented`), with its
+  project, the answer and how many repositories: never a URL, which an owner who does not see the
+  project must not read there.
 - **Who named it**: `repositories.named_by`. The creator's exception holds only for repositories
   the creator named; anyone else's, now or with 4.2c, asks the creator too.
 - **The look with no login** (`prober.blood`, a thread of its own): `info/refs` with no login,
@@ -95,13 +100,22 @@ against a table of its own:
   what is lent changes (`git_now`'s key: each login's id and version and each repository's URL).
   The engine's half-second sweep works it out again for every workspace it lent to, so a login
   removed, refused or connected again, an answer changed, a URL changed, or the owner gone reaches
-  the proxy within a tick, even in an idle workspace. A node's hello says which version each
+  the proxy within a tick, even in an idle workspace. The sweep compares the key alone; a login is
+  opened from its seal only when a message will be sent. A node's hello says which version each
   workspace's proxy holds (`Mark.git`), so a server that started again takes back or gives again.
 - **The node** keeps the bindings beside the agent login, and gives the proxy both at once, at the
   higher of the two versions (`lend_of`): both come from one sequence and each change has a
   version of its own, so it only rises, and the proxy never holds half of a set. The first
   placement happens in `open_workspace`, after the launch and before `bring_code`. An idle
   workspace's proxy is given a change without its guest (`sync_git`).
+- **After a node starts again**, its slots know from their records that the proxy holds the agent
+  login's secrets or Git logins, but not what they are until the server sends them again. Nothing
+  is put in the proxy until both have come, in either order (`broker_plan`): the proxy takes a set
+  whole, so one put there first would take the other out from under a running agent. A withdrawn
+  agent login goes at once all the same, taking with it what is not known: its agent is stopped,
+  and the server gives the rest again.
+- **The node protocol is 9**: `ToNode.Git` and `Mark.git` are new, so a node of an older build is
+  refused in words before any message.
 - **The Basic value**: `x-access-token:<token>` for GitHub, `oauth2:<token>` for GitLab
   (`forge.basic_auth`), opened from its seal for that placement only.
 
@@ -115,6 +129,9 @@ A clone whose `.gitattributes` names `filter=lfs` puts one item on the turn that
 - `pkg/forge` `repo_tests` (3): URLs in the one form they are matched in (and 18 that cannot be
   brokered); the Basic values; every one of the 48 cases of the plan against its table.
 - `pkg/nodeproto`: the message's bounds, and its value never shown.
+- `apps/mend-node` `lend_tests`: after a restart, nothing goes to the proxy until both the login
+  and the Git logins came, in either order, then both at the higher version; a withdrawn login
+  goes at once.
 - `gitlend_e2e_tests` (`db`, Docker), on the real server and node against the stand-in internet's
   forge at `forge.test` (smart HTTP, GitHub's `/user`, DNS), with the node's proxy opened to it
   for tests:
@@ -132,10 +149,12 @@ A clone whose `.gitattributes` names `filter=lfs` puts one item on the turn that
   - The server's and the node's logs hold no part of the login.
   - Seen failing with `forge.plan` planted to lend where it asks.
 
+`gitlend_e2e_tests` runs twice in CI: on Docker in the `db` job, and in microVMs in the `vm` job
+(suite `gitlend-vm`).
+
 ### Not covered by 1c
 
-A microVM workspace (the same proxy and the same `Runtime.broker`; its suite runs in CI's VM jobs
-only). A real GitHub or GitLab.
+A real GitHub or GitLab.
 
 ## 1b: Git logins, connected and checked
 

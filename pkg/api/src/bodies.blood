@@ -506,9 +506,13 @@ pub struct GitAnswerDraft {
     @std.Json(omit_empty) pub repository: str = ""
 }
 
-/// How many repositories the answer was kept for.
+/// How many repositories the answer was kept for, and their URLs, normalized: what the caller
+/// agreed to, shown to them alone.
 @derive(std.Json, std.JsonSchema, Eq, Show)
-pub struct GitAnswered { pub answered: u64 }
+pub struct GitAnswered {
+    pub answered: u64
+    @std.Json(omit_empty) pub repositories: Vec<str> = []
+}
 
 /// An item of a turn on its record (`turn.item`): `kind` is `message`, `reasoning`, `command`,
 /// `file_change`, `tool_call`, `plan`, or `other` for one no version of Mend knows, which keeps the

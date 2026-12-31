@@ -1058,6 +1058,9 @@ jobs:
           set -e
           python3 -I tooling/gates/gates.py run vm --test-timeout 900
           python3 -I tooling/gates/gates.py run vm-join --test-timeout 900
+          # A Git login lent to a microVM workspace's proxy: a private clone, someone else's
+          # project asking first, a public one, LFS, and the login taken back.
+          python3 -I tooling/gates/gates.py run gitlend-vm --test-timeout 1500
           # The same with Claude Code, and the agents suite: a session of several turns with a
           # question, the one refresher, and a member's logins withdrawn.
           MEND_TEST_AGENT=claude python3 -I tooling/gates/gates.py run vm-join --label vm-join-claude --test-timeout 900

@@ -83,23 +83,33 @@ pub struct GitAnswer {
 
 /// Keeps `g`'s person's `answer` (`allow` or `without`) for each of `answers` in `g`'s project
 /// (`AnswerGit`). A repository whose URL is no longer the one read is left as it was: an answer
-/// holds for the URL it was given for. Returns how many were kept, `None` when the grant no longer
-/// stands.
-pub fn put_git_answers(g: access.Grant, answer: str, answers: Vec<GitAnswer>) -> Option<u64> needs { sql.Db } fails { sql.Error } {
+/// holds for the URL it was given for. Returns the normalized URLs kept, `None` when the grant no
+/// longer stands.
+pub fn put_git_answers(g: access.Grant, answer: str, answers: Vec<GitAnswer>) -> Option<Vec<str>> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.AnswerGit || (answer != "allow" && answer != "without") { return .None }
     let person = g.person()
     let project = g.subject()
     sql.tx({ mut tx =>
         if !hold(tx, g)? { return .None }
         let kept: u64 = 0
+        let urls: Vec<str> = []
         for a in answers {
             let rid = a.repository_id.clone()
             let raw = a.raw.clone()
             let url = a.url.clone()
             let n = tx.exec(sql"INSERT INTO git_consents (person_id, project_id, repository_id, url, answer) SELECT $person::uuid, r.project_id, r.id, $url, $answer FROM repositories r WHERE r.id = $rid::uuid AND r.project_id = $project::uuid AND r.url = $raw ON CONFLICT (person_id, repository_id) DO UPDATE SET url = EXCLUDED.url, answer = EXCLUDED.answer, decided_at = now()")?
-            if n > 0 { kept += n.to_u64() }
+            if n > 0 {
+                kept += n.to_u64()
+                urls.push(url.clone())
+            }
         }
-        .Some(kept)
+        // In the organization's log: who, which project, and the answer. Never a repository's URL,
+        // which an owner who does not see the project must not read there.
+        if kept > 0 {
+            let org = g.org()
+            audit(tx, org, person, "git_login.consented", project, sql"jsonb_build_object('answer', $answer::text, 'repositories', $kept::bigint)")?
+        }
+        .Some(urls)
     })?
 }
 

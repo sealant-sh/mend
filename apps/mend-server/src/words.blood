@@ -44,7 +44,7 @@ pub fn words() -> Vec<str> {
         "server.feeder.run_feeder",
         "login.unopened",
         "server.gitlend",
-        "server.gitlend.git_now",
+        "server.gitlend.open_lends",
         "server.gitlogins",
         "server.gitlogins.connect",
         "server.landing",

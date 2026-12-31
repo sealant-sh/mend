@@ -169,11 +169,12 @@ pub fn answer_git_logins(route: api.Route, req: http.Request, g: access.Grant, l
                 answers.push(store.GitAnswer { repository_id: r.id.clone(), raw: r.url.clone(), url: url.text() })
             }
             if !wanted.is_empty() && answers.is_empty() { return not_found() }
-            let .Some(kept) = store.put_git_answers(g, draft.answer, answers)? else { return not_found() }
+            let .Some(urls) = store.put_git_answers(g, draft.answer, answers)? else { return not_found() }
+            let kept = urls.len()
             std.Log.log(.Info, "server.gitlogins", "a person answered about their Git login for $kept of a project's repositories", [.Str(telemetry.PROJECT_ID, g.subject()), .Str(telemetry.OUTCOME, draft.answer)])
             // A turn that waits for the answer goes on.
             Hub.kick()
-            json_reply(200, api.GitAnswered { answered: kept })
+            json_reply(200, api.GitAnswered { answered: kept, repositories: urls })
         },
         .RemoveGitLogin => {
             let host = req.param(0) ?? ""

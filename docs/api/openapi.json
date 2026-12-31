@@ -10019,12 +10019,18 @@
           "answered": {
             "type": "integer",
             "minimum": 0
+          },
+          "repositories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
           "answered"
         ],
-        "description": "How many repositories the answer was kept for."
+        "description": "How many repositories the answer was kept for, and their URLs, normalized: what the caller\nagreed to, shown to them alone."
       },
       "MachineList": {
         "type": "object",

@@ -34,7 +34,7 @@ a server elsewhere, and runs sessions on it.
   | One for another name | `... the certificate HOST shows is for another name: the URL must name the server as its certificate does` |
   | One from a CA not among the roots, or from a CA that replaced the one it trusts | `... is not signed by a CA among the roots in FILE: name its CA in --server-ca-file if it has one of its own` |
   | Its token unknown (removed, or replaced) | `the server does not know this machine's token: the machine was removed, or its token replaced; pair it again with mend node pair URL` |
-  | Another node protocol | `the server refused this machine's version: this machine runs mend-node 0.0.9 (node protocol 7), older than the server's 0.1.0-blood (node protocol 8): upgrade mend-node on this machine to 0.1.0-blood. Its sessions wait meanwhile, and each goes on on another machine at its next prompt` |
+  | Another node protocol | `the server refused this machine's version: this machine runs mend-node 0.0.9 (node protocol 8), older than the server's 0.1.0-blood (node protocol 9): upgrade mend-node on this machine to 0.1.0-blood. Its sessions wait meanwhile, and each goes on on another machine at its next prompt` |
 
   A refusal that will not change by itself waits longer before the next try: 15 s for an unknown
   token, 30 s for TLS, 60 s for a version, and says so once a minute rather than at each try.

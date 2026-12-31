@@ -114,6 +114,15 @@ priv fn waits_for(seen: [Seen], marker: str) -> bool {
     false
 }
 
+/// The audit rows of `action`, as text.
+priv fn audit_rows(db_url: str, action: str) -> str needs { ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let .Ok(cfg) = try store.pg_config(db_url) else { return "" }
+    let .Ok(pool) = try sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg)) else { return "" }
+    let rows = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try sql"SELECT coalesce(string_agg(subject || ' ' || detail::text, E'\n'), '') FROM audit_events WHERE action = $action".scalar<str>()).ok() ?? "" }
+    provide { tls.Disabled } { pool.close() }
+    rows
+}
+
 /// The words session `sid` waits with, as its row keeps them.
 priv fn waiting_words(db_url: str, sid: str) -> str needs { ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let .Ok(cfg) = try store.pg_config(db_url) else { return "" }
@@ -268,14 +277,17 @@ test "a Git login lent to the workspace's proxy: a private clone holds no token,
             let with_login = false
             for l in forge_lines(f, "/smart/private/none.git/") { if !l.contains("auth=-") { with_login = true } }
             check(mut failures, !with_login, "the missing repository was only ever looked at with no login")
-            let ws_dir = std.path.join(rig_path(r, "state"), "docker/workspaces/s-${in_bobs.replace("-", "")}")
+            let ws_dir = std.path.join(rig_path(r, "state"), "${r.kit.runtime}/workspaces/s-${in_bobs.replace("-", "")}")
             check(mut failures, !(std.sys.Fs.exists(ws_dir) ?? false), "no workspace was made for her session in Bob's project before her answer")
             // A login used where it should not have been ends the test here: what follows waits on
             // turns that would never wait right.
             if !failures.is_empty() { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the checks above failed, so the rest was not run" } }
             // She allows it: the turn goes on, and clones with her login.
             let ok = call(port, "POST", "/projects/$bobs/git", r.key, "{\"answer\":\"allow\"}")?
-            check(mut failures, ok.status == 200 && ok.body == "{\"answered\":1}", "Ada allows her login for Bob's project: ${ok.status} ${ok.body}")
+            check(mut failures, ok.status == 200 && ok.body.contains("\"answered\":1") && ok.body.contains("$base/private/app.git"), "Ada allows her login for Bob's project, and the answer names the repository: ${ok.status} ${ok.body}")
+            // The organization's log has her answer, and no repository's URL.
+            let audit = audit_rows(r.db_url, "git_login.consented")
+            check(mut failures, audit.contains("\"answer\": \"allow\"") && !audit.contains("forge.test") && !audit.contains("/smart/"), "the audit log says she allowed it, and names no repository: $audit")
             let s2 = read_until_settled(port, r.key, in_bobs, t2, 300_000)?
             let (_, o2) = turn_text(s2.view_of(), t2)
             check(mut failures, o2 == "completed", "her turn in Bob's project went on once she allowed it: $o2")

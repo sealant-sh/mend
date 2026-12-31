@@ -1011,6 +1011,16 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
     }
 }
 
+/// `s` in lower case, ASCII only.
+priv fn lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    out.to_str() ?? ""
+}
+
 /// A line typed on the terminal, at most 64 bytes, without its newline.
 pub fn typed_line() -> str needs { std.sys.Stdio } {
     let got = std.bytes.Bytes.new()
@@ -1114,13 +1124,45 @@ priv fn project_git(mut io: Io, at: Endpoint, wanted: str, answer: str, reposito
             fail done(2)
         },
     }
-    let body = std.json.encode(api.GitAnswerDraft { answer: answer.clone(), repository: repository.clone() })
+    // What the answer covers, by URL, shown to the person before anything is kept: the
+    // repositories reached over HTTPS, or the one named.
+    let wanted = if repository.is_empty() { "" } else { forge.repo_url(repository).map({ move u => u.text() }) ?? "" }
+    if !repository.is_empty() && wanted.is_empty() {
+        say("${clean_text(repository)} is not a repository reached over HTTPS: only those are answered for.")
+        return 2
+    }
+    let covered: Vec<str> = []
+    for r in project.repositories {
+        let Some(u) = forge.repo_url(r) else { continue }
+        if !wanted.is_empty() && u.text() != wanted { continue }
+        covered.push(u.text())
+    }
+    if covered.is_empty() {
+        say(if wanted.is_empty() { "project ${clean_text(project.name)} has no repository reached over HTTPS: there is nothing to answer for." } else { "project ${clean_text(project.name)} has no repository at ${clean_text(repository)}." })
+        return 1
+    }
+    let verb = if answer == "allow" { "use your Git login for" } else { "clone with no login" }
+    out_text("In project ${clean_text(project.name)}, your sessions would $verb:\n")
+    for u in covered { out_text("  ${clean_text(u)}\n") }
+    if answer == "allow" {
+        out_text("Everyone who sees the project reads what your sessions there hold.\n")
+        if std.sys.Stdio.is_tty(0) {
+            out_text("Allow it? Type yes, or anything else to keep it as it is: ")
+            if lower_ascii(typed_line()) != "yes" {
+                say("nothing was answered.")
+                return 5
+            }
+        }
+    }
+    let body = std.json.encode(api.GitAnswerDraft { answer: answer.clone(), repository: wanted.clone() })
     let got = try call_json<api.GitAnswered>(mut io, at, .Post, api.Route.AnswerGit.path_for(project.id), body, 200)
     match move got {
         .Ok(a) => {
-            if a.answered == 0 { say("project ${clean_text(project.name)} has no repository reached over HTTPS: there is nothing to answer for.") }
-            else if answer == "allow" { say("your Git login may be used for ${a.answered} of project ${clean_text(project.name)}'s repositories: your sessions there clone and fetch with it, and everyone who sees the project reads what they hold.") }
-            else { say("project ${clean_text(project.name)}'s ${a.answered} repositories are cloned with no login in your sessions: one that needs a login does not clone.") }
+            if a.answered == 0 { say("nothing was answered: the project's repositories changed meanwhile. Run it again to see them.") }
+            else {
+                out_text(if answer == "allow" { "allowed for:\n" } else { "cloned with no login:\n" })
+                for u in a.repositories { out_text("  ${clean_text(u)}\n") }
+            }
             0
         },
         .Err(.Status { status: 404, .. }) => {
