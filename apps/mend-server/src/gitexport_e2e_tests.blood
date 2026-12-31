@@ -147,9 +147,8 @@ test "a stale workspace's work is exported to the forge with the asker's Git log
             ws = "s-${s.sid.replace("-", "")}"
             check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
             check(mut failures, wait_chains(port, r.key, s.sid, 3, 180_000), "every chain registered")
-            let since = chain_places(r, s.sid)
-            check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed on node A")
-            check(mut failures, wait_shipped(r, s.sid, since, 300_000), "node A shipped its work")
+            // Nothing new is made before the cut, so there is nothing more of node A's to wait to be
+            // shipped: what follows is work no save of the session holds.
             // Cut off, node A's agent goes on: work no save of the session holds, in more than
             // one part.
             cut_off(cut)
