@@ -154,7 +154,7 @@ priv fn measured_run(pool: sql.pg.Pool, s3: bool, mut failures: Vec<str>) -> boo
             let near = s3_env()
             backend = .S3 { s3: near.clone() }
             // The same bucket through a proxy that adds 40 ms to every round trip.
-            let p = 20_000 + (now_ns() / 1_000) % 20_000
+            let p = 20_000 + (now_ns() / 1_000) % 12_000
             let target = near.endpoint.split(":").get_cloned(2) ?? "9000"
             let root = std.sys.Env.var("MEND_REPO_ROOT") ?? std.sys.Env.var("PWD") ?? "."
             delay = .Some(start_bg(["python3", "-I", std.path.join(root, "tooling/tcp-delay.py"), "$p", target.trim_matches("/"), "40", count_file.clone()], ["PATH=${std.sys.Env.var("PATH") ?? ""}"], "$dir/delay.log")?)

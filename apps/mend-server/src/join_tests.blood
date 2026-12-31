@@ -235,6 +235,9 @@ priv fn start_bg(argv: Vec<str>, env: Vec<str>, log: str) -> Bg needs { std.sys.
 }
 
 priv fn kill_bg(b: Bg) needs { std.sys.Process } {
+    // Pid 0 is a `Bg` that never started (a lab's Caddy that could not bind): there is nothing to
+    // end, and `kill -0 0` asks after this test's own process group, which is always there.
+    if b.pid == 0 { return }
     let _ = try std.sys.Process.kill(b.pid, 9)
     // Gone for good before anything starts again in its place. A zombie is gone: it holds no port
     // and no file, and only its parent can reap it. One that is neither after a minute is said, with
