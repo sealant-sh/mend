@@ -20,6 +20,13 @@ priv fn done(result: str) -> http.Outcome { json_reply(200, api.Done { result: r
 
 priv fn conflict(code: str, message: str) -> http.Outcome { error_reply(409, code, message) }
 
+/// A hash that could not be worked out (`Checked.Unable`): said as what it is, to be tried again,
+/// with an error record that names no login.
+priv fn short_of_memory(place: str) -> http.Outcome needs { std.Log } {
+    std.Log.log(.Error, "server.auth", "a password hash could not be worked out: the machine is short of memory for it (about 128 MiB each)", [.Str(telemetry.ERROR_KIND, "short_of_memory"), .Str(telemetry.ERROR_PLACE, place)])
+    .Reply(http.Response.json(503, api.ErrorBody { error: "short_of_memory", message: SHORT_OF_MEMORY_WORDS }).with_header("Retry-After", "5"))
+}
+
 priv fn busy_hashing() -> http.Outcome {
     .Reply(http.Response.json(503, api.ErrorBody { error: "busy", message: "the server is checking other passwords; try again in a second" }).with_header("Retry-After", "1"))
 }
@@ -103,11 +110,13 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
             if d.old.expose().len() > api.MAX_PASSWORD_BYTES { return error_reply(400, "invalid", "a password has at most ${api.MAX_PASSWORD_BYTES} bytes") }
             let .Some(acct) = store.account_of(a.person)? else { return not_found() }
             if !Hub.hash_begin(HASH_SLOTS) { return busy_hashing() }
-            let right = acct.password_hash.is_empty() || check_password(d.old, acct.password_hash) != Checked.Wrong
-            let fresh: Option<str> = if right { hash_password(d.new) } else { .None }
+            let old: Checked = if acct.password_hash.is_empty() { Checked.Right } else { checked_password(d.old, acct.password_hash) }
+            let right = old == Checked.Right || old == Checked.RightOld
+            let fresh: Option<str> = if right { hashed_password(d.new) } else { .None }
             Hub.hash_end()
+            if old == Checked.Unable { return short_of_memory("server.auth.change_password") }
             if !right { return error_reply(403, "wrong_password", "that is not your current password") }
-            let .Some(h) = fresh else { return error_reply(503, "unavailable", "the password could not be hashed") }
+            let .Some(h) = fresh else { return short_of_memory("server.auth.change_password") }
             let ended = store.set_password(a.person, h, web_id(a), a.person, "changed")?
             end_streams(ended)
             json_reply(200, api.Done { result: "changed", detail: "${ended.len()} other sign-ins ended" })
@@ -330,7 +339,7 @@ enum LoginCheck {
 
 /// Checks `password` for `login` (lowercase), slowed as every sign-in is. The same answer, in
 /// about the same time, for a login that does not exist.
-priv fn check_login(req: http.Request, l: str, password: std.Redacted<str>) -> LoginCheck needs { sql.Db, Hub, ossl.Sys } fails { sql.Error } {
+priv fn check_login(req: http.Request, l: str, password: std.Redacted<str>) -> LoginCheck needs { std.Log, sql.Db, Hub, ossl.Sys } fails { sql.Error } {
     if l.is_empty() || l.len() > 64 || password.expose().len() > api.MAX_PASSWORD_BYTES { return LoginCheck.Wrong }
     let key = failure_key(req, l, Hub.web())
     let wait = store.sign_in_wait(key)?
@@ -341,9 +350,11 @@ priv fn check_login(req: http.Request, l: str, password: std.Redacted<str>) -> L
     let acct = store.account_for_login(l)?
     let stored = match acct { .Some(x) => x.password_hash.clone(), .None => DUMMY_HASH }
     if !Hub.hash_begin(HASH_SLOTS) { return LoginCheck.Later(busy_hashing()) }
-    let checked = check_password(password, stored)
-    let again: Option<str> = if checked == Checked.RightOld { hash_password(password) } else { .None }
+    let checked = checked_password(password, stored)
+    let again: Option<str> = if checked == Checked.RightOld { hashed_password(password) } else { .None }
     Hub.hash_end()
+    // Not known, for a login that exists or not alike: never counted as a failed try.
+    if checked == Checked.Unable { return LoginCheck.Later(short_of_memory("server.auth.sign_in")) }
     let .Some(account) = acct else {
         store.sign_in_failed(key)?
         return LoginCheck.Wrong
@@ -359,7 +370,7 @@ priv fn check_login(req: http.Request, l: str, password: std.Redacted<str>) -> L
 
 /// Signs `login` in with `password`, for this request's browser: the cookies to set, or the reply
 /// that refuses.
-pub fn sign_in(req: http.Request, login: str, password: std.Redacted<str>, org: str) -> Result<(access.Actor, Vec<str>), http.Outcome> needs { sql.Db, Hub, ossl.Sys } fails { sql.Error } {
+pub fn sign_in(req: http.Request, login: str, password: std.Redacted<str>, org: str) -> Result<(access.Actor, Vec<str>), http.Outcome> needs { std.Log, sql.Db, Hub, ossl.Sys } fails { sql.Error } {
     let w = Hub.web()
     let l = login.trim().lower()
     let account = match move check_login(req, l, password)? {
@@ -392,7 +403,7 @@ priv fn accepted_reply(got: store.Accepted, key: str) -> http.Outcome {
 }
 
 /// The routes whose authority is a secret they carry.
-priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let w = Hub.web()
     // A page of another site must not sign a visitor in, set their password or make them join.
     if route != api.Route.PollApproval && route != api.Route.StartApproval && cross_site_write(req, w) { return forbidden("a request from another site is refused") }
@@ -413,9 +424,9 @@ priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs
             if !problem.is_empty() { return error_reply(400, "invalid", problem) }
             if !store.reset_open(token_hash(d.token))? { return not_found() }
             if !Hub.hash_begin(HASH_SLOTS) { return busy_hashing() }
-            let h = hash_password(d.password)
+            let h = hashed_password(d.password)
             Hub.hash_end()
-            let .Some(hash) = h else { return error_reply(503, "unavailable", "the password could not be hashed") }
+            let .Some(hash) = h else { return short_of_memory("server.auth.reset") }
             let .Some((_, ended)) = store.use_reset(token_hash(d.token), hash)? else { return not_found() }
             end_streams(ended)
             json_reply(200, api.Done { result: "set", detail: "every sign-in of the account ended: sign in with the new password" })
@@ -459,9 +470,9 @@ priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs
                     return accepted_reply(store.accept_invitation_as(token_hash(d.token), who, key_hash_of, d.key_name.trim())?, key)
                 }
                 if !Hub.hash_begin(HASH_SLOTS) { return busy_hashing() }
-                let h = hash_password(d.password)
+                let h = hashed_password(d.password)
                 Hub.hash_end()
-                let .Some(hash) = h else { return error_reply(503, "unavailable", "the password could not be hashed") }
+                let .Some(hash) = h else { return short_of_memory("server.auth.invitation") }
                 store.accept_invitation_new(token_hash(d.token), d.name.trim(), login, hash, key_hash_of, d.key_name.trim())?
             }
             accepted_reply(got, key)

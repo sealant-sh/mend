@@ -663,3 +663,59 @@ test "no password, cookie, key or link is in any table, event, audit row, error 
 
 @derive(sql.Row)
 priv struct NameRow { name: str }
+
+
+/// A right password the server cannot hash, for want of memory (each hash takes about 128 MiB),
+/// played by `MEND_SERVER_TEST_HASH_FAILS`.
+@tag("db")
+@tag("access")
+@timeout(ms: 300_000)
+test "a password the server cannot hash for want of memory is answered 503 to try again, never wrong and never counted, for a login that exists or not alike" {
+    provide { ossl.Sys, std.sys.Host } {
+        let name = "a password the server cannot hash for want of memory is answered 503 to try again, never wrong and never counted, for a login that exists or not alike"
+        let .Some((url, bin)) = needs_server(name) else {
+            assert server_unset()
+            return
+        }
+        let failures: Vec<str> = []
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let seeded: Option<(str, str)> = try seed_ada(bin, db_url, pool, mut failures)
+        let started: Result<Server, std.sys.IoError> = if seeded.is_some() { try start_server_env(bin, db_url, [], env_with(["MEND_SERVER_TEST_HASH_FAILS=2"])) } else { .Err(std.sys.IoError { kind: .NotFound, path: "the world's first person" }) }
+        let srv = match move started {
+            .Ok(s) => s,
+            .Err(e) => {
+                provide { tls.Disabled } { pool.close() }
+                store.drop_scratch(base, db)?
+                fail e
+            },
+        }
+        let port = srv.port
+        let origin = "http://127.0.0.1:$port"
+        let ran = try {
+            let right = raw_call(port, "POST", "/auth/sign-in", "", "{\"login\":\"ada\",\"password\":\"$PASSWORD_ADA\"}", "Origin: $origin\r\n")?
+            check(mut failures, right.status == 503 && json_field(right.body, "error") == "short_of_memory", "Ada's right password, not hashed: 503, short of memory: ${right.status} ${right.body}")
+            check(mut failures, right.body.contains("try again in a moment") && !right.body.contains("wrong"), "it says to try again, never that the password is wrong: ${right.body}")
+            check(mut failures, right.head.lower().contains("retry-after:"), "with a Retry-After: ${right.head}")
+            let unknown = raw_call(port, "POST", "/auth/sign-in", "", "{\"login\":\"nobody\",\"password\":\"$PASSWORD_ADA\"}", "Origin: $origin\r\n")?
+            check(mut failures, unknown.status == 503 && json_field(unknown.body, "error") == "short_of_memory", "a login that does not exist answers the same: ${unknown.status} ${unknown.body}")
+            check(mut failures, scalar_text(pool, sql"SELECT coalesce(sum(failures), 0)::text FROM sign_in_failures") == "0", "neither is counted as a failed sign-in")
+            let again = raw_call(port, "POST", "/auth/sign-in", "", "{\"login\":\"ada\",\"password\":\"$PASSWORD_ADA\"}", "Origin: $origin\r\n")?
+            check(mut failures, again.status == 200 && !session_cookie(again.head).is_empty(), "with memory again, Ada signs in: ${again.status} ${again.body}")
+            let wrong = raw_call(port, "POST", "/auth/sign-in", "", "{\"login\":\"ada\",\"password\":\"not ada's password at all\"}", "Origin: $origin\r\n")?
+            check(mut failures, wrong.status == 401, "a wrong password is still wrong: ${wrong.status} ${wrong.body}")
+            check(mut failures, scalar_text(pool, sql"SELECT coalesce(sum(failures), 0)::text FROM sign_in_failures") == "1", "and counted")
+        }
+        let said = try stop_server(move srv)
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        let log = match said { .Ok((_, l)) => l, .Err(_) => "" }
+        check(mut failures, log.contains("short of memory") && log.contains("short_of_memory"), "the server keeps an error record of it: ${log.len()} bytes of log")
+        check(mut failures, !log.contains("nobody") && !log.contains("\"ada\""), "which names no login")
+        assert report(failures)
+    }
+}

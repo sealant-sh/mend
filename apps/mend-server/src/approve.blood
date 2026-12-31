@@ -203,7 +203,7 @@ priv fn pair_form(a: access.Actor, ap: store.ApprovalRow, ask: store.MachineAsk,
 }
 
 /// `GET /approve` and its forms.
-pub fn answer_approve_page(route: api.Route, req: http.Request) -> http.Outcome needs { sql.Db, Hub, ossl.Sys } fails { sql.Error } {
+pub fn answer_approve_page(route: api.Route, req: http.Request) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys } fails { sql.Error } {
     let w = Hub.web()
     let fields = if route == api.Route.ApproveForm { form_fields(req.body_bytes()) } else { Map.new() }
     let code = if route == api.Route.ApproveForm { (fields.lookup("code") ?? "").trim().upper() } else { query_param(req, "code").trim().upper() }

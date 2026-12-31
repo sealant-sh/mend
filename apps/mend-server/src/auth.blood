@@ -12,7 +12,8 @@ namespace mend.server
 pub const SCRYPT: ossl.ScryptCost = ossl.ScryptCost { log_n: 17, r: 8, p: 1 }
 /// The most hashes worked out at once, on the API workers: 256 MiB at most, and with the other slow
 /// work's slots (`API_WORKERS` names them all) never all of the workers. More sign-ins at once are
-/// told to try again in a second.
+/// told to try again in a second. One hash is about 180 ms and 127 MiB, and more at once barely
+/// slow each other: memory is what bounds them (docs/blood-access.md).
 pub const HASH_SLOTS: u64 = 2
 /// The most a stored hash's settings may ask for, so a row that was tampered with cannot take the
 /// machine's memory: 2^20 × 8 × 128 bytes = 1 GiB, refused by OpenSSL past that.
@@ -77,6 +78,9 @@ pub enum Checked {
     Right
     /// Right, and kept with older settings: hash it again.
     RightOld
+    /// Not known: the hash could not be worked out (each takes about 128 MiB, which a small or
+    /// busy machine may not have). Never a wrong password, nor counted as a failed try.
+    Unable
 }
 
 /// A hash no password has, checked when the login is unknown, so an unknown login takes as long
@@ -88,10 +92,26 @@ pub const DUMMY_HASH: str = "$$scrypt$$ln=17,r=8,p=1$$00000000000000000000000000
 pub fn check_password(password: std.Redacted<str>, stored: str) -> Checked needs { ossl.Sys } {
     let s = parse_hash(stored) ?? (parse_hash(DUMMY_HASH) ?? return Checked.Wrong)
     let real = parse_hash(stored).is_some()
-    let got = (try ossl.scrypt(std.bytes.of_str(password.expose()).view_of(), s.salt.view_of(), s.cost, s.hash.len())).ok() ?? return Checked.Wrong
+    let got = (try ossl.scrypt(std.bytes.of_str(password.expose()).view_of(), s.salt.view_of(), s.cost, s.hash.len())).ok() ?? return Checked.Unable
     if !ossl.equal(got.view_of(), s.hash.view_of()) || !real || stored == DUMMY_HASH { return Checked.Wrong }
     if s.cost != SCRYPT { .RightOld } else { .Right }
 }
+
+/// `check_password`, unless a test has the hash fail as a machine short of memory does
+/// (`MEND_SERVER_TEST_HASH_FAILS`).
+pub fn checked_password(password: std.Redacted<str>, stored: str) -> Checked needs { ossl.Sys, Hub } {
+    if Hub.hash_fault() { return Checked.Unable }
+    check_password(password, stored)
+}
+
+/// `hash_password`, unless a test has the hash fail (`MEND_SERVER_TEST_HASH_FAILS`).
+pub fn hashed_password(password: std.Redacted<str>) -> Option<str> needs { ossl.Sys, Hub } {
+    if Hub.hash_fault() { return .None }
+    hash_password(password)
+}
+
+/// The words for a hash that could not be worked out: 503, to be tried again in a moment.
+pub const SHORT_OF_MEMORY_WORDS: str = "the server is short of memory to check your password: try again in a moment"
 
 // Cookies.
 
