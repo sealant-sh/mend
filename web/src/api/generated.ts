@@ -3,7 +3,7 @@
 /* oxlint-disable */
 
 /** The API's revision: the SHA-256 of the document, as pkg/api/src/revision.blood says it. */
-export const API_REVISION = "381f9af1a066b545cd31709f9a3ed578d6c14f1a6304f592d4f83197fd40e0bc";
+export const API_REVISION = "526b6907f40527d6542166680d4c8808785620faae16eb18f04a0a5c2a0b3b89";
 
 /** `GET /health`, which needs no key. `version` is the server's, and `node` the id of the node
  * whose channel is open, or empty when none is. `console` is what the server does with its web
@@ -950,6 +950,11 @@ export type SummaryList = {
     readonly files: number;
     /** Its last landing's state, or "". */
     readonly landing: string;
+    /** It worked on since its last landing that pushed: its newest checkpoint is past the one that
+     * landing took, with another tree. A landed session that works on comes back to review; one
+     * whose newest checkpoint holds nothing new since the landing does not. False when no landing
+     * pushed. */
+    readonly since_landing?: boolean;
     /** Where its work's save stands: `live`, `stopping`, `saving`, `saved`, or `not_saved` (its
      * last save failed: work is at risk until a save succeeds). */
     readonly save: string;
@@ -998,6 +1003,11 @@ export type SessionSummary = {
   readonly files: number;
   /** Its last landing's state, or "". */
   readonly landing: string;
+  /** It worked on since its last landing that pushed: its newest checkpoint is past the one that
+   * landing took, with another tree. A landed session that works on comes back to review; one
+   * whose newest checkpoint holds nothing new since the landing does not. False when no landing
+   * pushed. */
+  readonly since_landing?: boolean;
   /** Where its work's save stands: `live`, `stopping`, `saving`, `saved`, or `not_saved` (its
    * last save failed: work is at risk until a save succeeds). */
   readonly save: string;
@@ -1016,6 +1026,42 @@ export type SessionGone = {
 export type MarkDraft = {
   readonly done?: boolean;
   readonly snoozed_until?: string;
+};
+
+/** A span of a session's record: events after `after` and up to `upto`, at most 256 of them and
+ * 1 MiB, with `more` when the span holds more; `last_seq` is the record's latest when it was read. */
+export type RecordPage = {
+  readonly events: ReadonlyArray<{
+    readonly seq: number;
+    readonly event: string;
+    readonly data: unknown;
+  }>;
+  readonly more: boolean;
+  readonly last_seq: number;
+};
+
+/** `GET /sessions/{id}/change`: the files of a change, in git's order, at most 10,000 of them
+ * (`cut` when there were more), and the checkpoint it was read at. */
+export type ChangeList = {
+  readonly checkpoint: number;
+  readonly files: ReadonlyArray<{
+    /** Its path, as text. A path that is not UTF-8 is shown with its bad bytes replaced, and its
+     * bytes in `path_hex`; its diff is in the whole one. */
+    readonly path: string;
+    readonly path_hex?: string;
+    /** Where it came from, when it was renamed or copied. */
+    readonly old_path?: string;
+    readonly old_path_hex?: string;
+    /** `added`, `modified`, `deleted`, `renamed`, `copied` or `type_changed`. */
+    readonly status: string;
+    readonly added: number;
+    readonly removed: number;
+    /** Its contents are not text: no lines are counted, and its diff says only that it changed. */
+    readonly binary: boolean;
+  }>;
+  readonly cut?: boolean;
+  /** Turns that settled after the checkpoint and have none of their own yet. */
+  readonly behind?: string;
 };
 
 /** Every failure answers with this body. */
@@ -1229,7 +1275,7 @@ export type WorkspacePlaced = {
 };
 
 /** Each body's schema, as the client checks an answer against it (`conforms`). */
-export const SCHEMAS: Readonly<Record<string, import("./conforms.ts").Schema>> = {"Health":{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"version":{"type":"string"},"node":{"type":"string"},"console":{"type":"string"}}},"ProjectList":{"type":"object","required":["projects"],"properties":{"projects":{"type":"array","items":{"type":"object","required":["id","name","repositories","created_at"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"repositories":{"type":"array","items":{"type":"string"}},"created_at":{"type":"string"},"shared":{"type":"boolean"}}}}}},"ProjectDraft":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"repositories":{"type":"array","items":{"type":"string"}},"shared":{"type":"boolean"}}},"Project":{"type":"object","required":["id","name","repositories","created_at"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"repositories":{"type":"array","items":{"type":"string"}},"created_at":{"type":"string"},"shared":{"type":"boolean"}}},"SessionList":{"type":"object","required":["sessions"],"properties":{"sessions":{"type":"array","items":{"type":"object","required":["id","project_id","title","last_seq","created_at"],"properties":{"id":{"type":"string"},"project_id":{"type":"string"},"title":{"type":"string"},"last_seq":{"type":"integer"},"created_at":{"type":"string"},"state":{"type":"string"},"workspace":{"type":"string"},"agent":{"type":"string"},"approvals":{"type":"boolean"}}}}}},"SessionDraft":{"type":"object","required":["project_id"],"properties":{"project_id":{"type":"string"},"title":{"type":"string"},"agent":{"type":"string"},"approvals":{"type":"boolean"}}},"Session":{"type":"object","required":["id","project_id","title","last_seq","created_at"],"properties":{"id":{"type":"string"},"project_id":{"type":"string"},"title":{"type":"string"},"last_seq":{"type":"integer"},"created_at":{"type":"string"},"state":{"type":"string"},"workspace":{"type":"string"},"agent":{"type":"string"},"approvals":{"type":"boolean"}}},"SessionDetail":{"type":"object","required":["session","turns"],"properties":{"session":{"type":"object","required":["id","project_id","title","last_seq","created_at"],"properties":{"id":{"type":"string"},"project_id":{"type":"string"},"title":{"type":"string"},"last_seq":{"type":"integer"},"created_at":{"type":"string"},"state":{"type":"string"},"workspace":{"type":"string"},"agent":{"type":"string"},"approvals":{"type":"boolean"}}},"turns":{"type":"array","items":{"type":"object","required":["id","ordinal","prompt","phase","stopping","created_at"],"properties":{"id":{"type":"string"},"ordinal":{"type":"integer"},"prompt":{"type":"string"},"phase":{"type":"string"},"outcome":{"type":["string","null"]},"stopping":{"type":"boolean"},"created_at":{"type":"string"},"first_seq":{"type":"integer"}}}},"requests":{"type":"array","items":{"type":"object","required":["id","turn_id","ask","kind","title","state","deadline"],"properties":{"id":{"type":"string"},"turn_id":{"type":"string"},"ask":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},"reason":{"type":"string"},"questions":{"type":"array","items":{"type":"object","required":["id","text"],"properties":{"id":{"type":"string"},"header":{"type":"string"},"text":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}}}},"state":{"type":"string"},"deadline":{"type":"string"}}}}}},"PromptDraft":{"type":"object","required":["text"],"properties":{"text":{"type":"string"}}},"Turn":{"type":"object","required":["id","ordinal","prompt","phase","stopping","created_at"],"properties":{"id":{"type":"string"},"ordinal":{"type":"integer"},"prompt":{"type":"string"},"phase":{"type":"string"},"outcome":{"type":["string","null"]},"stopping":{"type":"boolean"},"created_at":{"type":"string"},"first_seq":{"type":"integer"}}},"InterruptResult":{"type":"object","required":["result"],"properties":{"result":{"type":"string"},"turn_id":{"type":["string","null"]}}},"Saves":{"type":"object","required":["state","label"],"properties":{"state":{"type":"string"},"label":{"type":"string"},"why":{"type":"string"},"workspace_kept":{"type":"boolean"},"last_secs":{"type":"integer"},"chains":{"type":"array","items":{"type":"object","required":["chain","n","kind","secs"],"properties":{"chain":{"type":"string"},"n":{"type":"integer"},"kind":{"type":"string"},"secs":{"type":"integer"}}}},"restore":{"type":"string"},"restore_why":{"type":"string"},"stale":{"type":"array","items":{"type":"object","required":["workspace","label","unsaved","since_secs"],"properties":{"workspace":{"type":"string"},"label":{"type":"string"},"unsaved":{"type":"integer"},"since_secs":{"type":"integer"},"can":{"type":"array","items":{"type":"string"}},"export":{"type":"string"},"branch":{"type":"string"},"commit":{"type":"string"},"export_why":{"type":"string"}}}},"workspaces":{"type":"array","items":{"type":"object","required":["node","workspace","inc","label","words"],"properties":{"node":{"type":"string"},"workspace":{"type":"string"},"inc":{"type":"integer"},"label":{"type":"string"},"words":{"type":"string"},"can":{"type":"array","items":{"type":"string"}},"discarded_by":{"type":"string"},"discarded_secs":{"type":"integer"},"removed_secs":{"type":"integer"}}}},"idle_at":{"type":"string"},"idle_words":{"type":"string"},"store":{"type":"object","properties":{"bytes":{"type":"integer"},"only":{"type":"integer"},"captures":{"type":"integer"},"packs":{"type":"integer"},"deleting":{"type":"integer"}}},"recover":{"type":"array","items":{"type":"object","required":["chain","n","lost"],"properties":{"chain":{"type":"string"},"n":{"type":"integer"},"lost":{"type":"integer"},"earlier":{"type":"array","items":{"type":"object","required":["chain","n","kind","secs"],"properties":{"chain":{"type":"string"},"n":{"type":"integer"},"kind":{"type":"string"},"secs":{"type":"integer"}}}},"can":{"type":"array","items":{"type":"string"}}}}},"chosen":{"type":"array","items":{"type":"string"}}}},"ExportDraft":{"type":"object","required":["workspace"],"properties":{"workspace":{"type":"string"}}},"ExportStarted":{"type":"object","required":["workspace","branch"],"properties":{"workspace":{"type":"string"},"branch":{"type":"string"}}},"DiscardDraft":{"type":"object","properties":{"workspace":{"type":"string"},"node":{"type":"string"},"confirm":{"type":"string"}}},"DiscardAnswer":{"type":"object","required":["result","node","workspace","label","lost"],"properties":{"result":{"type":"string"},"node":{"type":"string"},"workspace":{"type":"string"},"label":{"type":"string"},"lost":{"type":"string"},"code":{"type":"string"}}},"DeleteDraft":{"type":"object","properties":{"confirm":{"type":"string"}}},"DeleteAnswer":{"type":"object","required":["result","lost"],"properties":{"result":{"type":"string"},"lost":{"type":"string"},"code":{"type":"string"},"busy":{"type":"string"},"workspaces":{"type":"integer"},"captures":{"type":"integer"}}},"RecoverDraft":{"type":"object","required":["chain","choice"],"properties":{"chain":{"type":"string"},"choice":{"type":"string"},"n":{"type":"integer"},"confirm":{"type":"string"}}},"RecoverAnswer":{"type":"object","required":["result","chain","choice","from","lost"],"properties":{"result":{"type":"string"},"chain":{"type":"string"},"choice":{"type":"string"},"from":{"type":"integer"},"n":{"type":"integer"},"lost":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"files_count":{"type":"integer"},"code":{"type":"string"}}},"StoreBytes":{"type":"object","properties":{"bytes":{"type":"integer"},"only":{"type":"integer"},"captures":{"type":"integer"},"packs":{"type":"integer"},"deleting":{"type":"integer"}}},"CheckpointList":{"type":"object","required":["base","checkpoints"],"properties":{"base":{"type":"string"},"checkpoints":{"type":"array","items":{"type":"object","required":["n","state","made_by"],"properties":{"n":{"type":"integer"},"state":{"type":"string"},"why":{"type":"string"},"commit":{"type":"string"},"tree":{"type":"string"},"head":{"type":"string"},"branch":{"type":"string"},"made_by":{"type":"string"},"turn":{"type":"integer"},"turn_id":{"type":"string"},"foreign_count":{"type":"integer"},"foreign":{"type":"array","items":{"type":"string"}},"notes":{"type":"array","items":{"type":"string"}},"made_at":{"type":"string"}}}}}},"LandDraft":{"type":"object","properties":{"name":{"type":"string"}}},"Landing":{"type":"object","required":["id","branch","state","words","asked_at"],"properties":{"id":{"type":"string"},"branch":{"type":"string"},"state":{"type":"string"},"words":{"type":"string"},"why":{"type":"string"},"checkpoint":{"type":"integer"},"commit":{"type":"string"},"mend_commit":{"type":"boolean"},"repository":{"type":"string"},"asked_at":{"type":"string"},"done_at":{"type":"string"}}},"LandingList":{"type":"object","required":["landings"],"properties":{"landings":{"type":"array","items":{"type":"object","required":["id","branch","state","words","asked_at"],"properties":{"id":{"type":"string"},"branch":{"type":"string"},"state":{"type":"string"},"words":{"type":"string"},"why":{"type":"string"},"checkpoint":{"type":"integer"},"commit":{"type":"string"},"mend_commit":{"type":"boolean"},"repository":{"type":"string"},"asked_at":{"type":"string"},"done_at":{"type":"string"}}}}}},"AnswerDraft":{"type":"object","required":["request"],"properties":{"request":{"type":"string"},"decision":{"type":"string"},"answers":{"type":"array","items":{"type":"object","required":["question","answer"],"properties":{"question":{"type":"string"},"answer":{"type":"string"}}}}}},"AnswerResult":{"type":"object","required":["state"],"properties":{"state":{"type":"string"}}},"SignInDraft":{"type":"object","required":["login","password"],"properties":{"login":{"type":"string"},"password":{"type":"string"},"organization":{"type":"string"}}},"Me":{"type":"object","required":["person","name","organization","organization_name","role","operator","via"],"properties":{"person":{"type":"string"},"name":{"type":"string"},"login":{"type":"string"},"organization":{"type":"string"},"organization_name":{"type":"string"},"role":{"type":"string"},"operator":{"type":"boolean"},"via":{"type":"string"},"organizations":{"type":"array","items":{"type":"object","required":["id","name","role"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"role":{"type":"string"}}}},"origin":{"type":"string"},"single_organization":{"type":"boolean"}}},"Done":{"type":"object","required":["result"],"properties":{"result":{"type":"string"},"detail":{"type":"string"}}},"SwitchDraft":{"type":"object","required":["organization"],"properties":{"organization":{"type":"string"}}},"PasswordDraft":{"type":"object","required":["new"],"properties":{"old":{"type":"string"},"new":{"type":"string"}}},"ResetDraft":{"type":"object","required":["token","password"],"properties":{"token":{"type":"string"},"password":{"type":"string"}}},"TokenDraft":{"type":"object","required":["token"],"properties":{"token":{"type":"string"}}},"InvitationLook":{"type":"object","required":["organization","role","state"],"properties":{"organization":{"type":"string"},"role":{"type":"string"},"state":{"type":"string"}}},"AcceptDraft":{"type":"object","required":["token"],"properties":{"token":{"type":"string"},"name":{"type":"string"},"login":{"type":"string"},"password":{"type":"string"},"key_name":{"type":"string"}}},"Accepted":{"type":"object","required":["person","organization","role"],"properties":{"person":{"type":"string"},"organization":{"type":"string"},"role":{"type":"string"},"key":{"type":"string"}}},"Org":{"type":"object","required":["id","name","role","members"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"role":{"type":"string"},"members":{"type":"array","items":{"type":"object","required":["person","name","role","joined_at"],"properties":{"person":{"type":"string"},"name":{"type":"string"},"login":{"type":"string"},"role":{"type":"string"},"joined_at":{"type":"string"}}}}}},"InvitationDraft":{"type":"object","properties":{"role":{"type":"string"},"days":{"type":"integer"},"note":{"type":"string"}}},"Invitation":{"type":"object","required":["id","role","state","created_at","expires_at","by"],"properties":{"id":{"type":"string"},"role":{"type":"string"},"state":{"type":"string"},"note":{"type":"string"},"created_at":{"type":"string"},"expires_at":{"type":"string"},"by":{"type":"string"},"token":{"type":"string"},"link":{"type":"string"}}},"InvitationList":{"type":"object","required":["invitations"],"properties":{"invitations":{"type":"array","items":{"type":"object","required":["id","role","state","created_at","expires_at","by"],"properties":{"id":{"type":"string"},"role":{"type":"string"},"state":{"type":"string"},"note":{"type":"string"},"created_at":{"type":"string"},"expires_at":{"type":"string"},"by":{"type":"string"},"token":{"type":"string"},"link":{"type":"string"}}}}}},"RoleDraft":{"type":"object","required":["role"],"properties":{"role":{"type":"string"}}},"Link":{"type":"object","required":["token","link","expires_in_hours"],"properties":{"token":{"type":"string"},"link":{"type":"string"},"expires_in_hours":{"type":"integer"}}},"AuditPage":{"type":"object","required":["events"],"properties":{"events":{"type":"array","items":{"type":"object","required":["id","at","actor","actor_name","action","subject","detail"],"properties":{"id":{"type":"integer"},"at":{"type":"string"},"actor":{"type":"string"},"actor_name":{"type":"string"},"action":{"type":"string"},"subject":{"type":"string"},"detail":{"type":"string"}}}}}},"Departed":{"type":"object","required":["projects","sessions"],"properties":{"projects":{"type":"array","items":{"type":"object","required":["id","name","creator","creator_name"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"creator":{"type":"string"},"creator_name":{"type":"string"}}}},"sessions":{"type":"array","items":{"type":"object","required":["person","name","session","save"],"properties":{"person":{"type":"string"},"name":{"type":"string"},"session":{"type":"string"},"save":{"type":"string"},"why":{"type":"string"},"on":{"type":"array","items":{"type":"string"}}}}}}},"ShareDraft":{"type":"object","required":["shared"],"properties":{"shared":{"type":"boolean"}}},"KeyList":{"type":"object","required":["keys"],"properties":{"keys":{"type":"array","items":{"type":"object","required":["id","name","organization","created_at","state"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"organization":{"type":"string"},"created_at":{"type":"string"},"expires_at":{"type":"string"},"state":{"type":"string"},"key":{"type":"string"}}}}}},"KeyDraft":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"days":{"type":"integer"}}},"Key":{"type":"object","required":["id","name","organization","created_at","state"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"organization":{"type":"string"},"created_at":{"type":"string"},"expires_at":{"type":"string"},"state":{"type":"string"},"key":{"type":"string"}}},"OperatorOrgList":{"type":"object","required":["organizations"],"properties":{"organizations":{"type":"array","items":{"type":"object","required":["id","name","members","owners","open_sessions","max_open_sessions","created_at"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"members":{"type":"integer"},"owners":{"type":"integer"},"open_sessions":{"type":"integer"},"max_open_sessions":{"type":"integer"},"created_at":{"type":"string"}}}}}},"OrgDraft":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"days":{"type":"integer"}}},"OrgMade":{"type":"object","required":["id","name","token","link"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"token":{"type":"string"},"link":{"type":"string"}}},"LimitDraft":{"type":"object","required":["max_open_sessions"],"properties":{"max_open_sessions":{"type":"integer"}}},"OperatorPeople":{"type":"object","required":["people"],"properties":{"people":{"type":"array","items":{"type":"object","required":["id","name","organizations","operator","disabled"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"login":{"type":"string"},"organizations":{"type":"integer"},"operator":{"type":"boolean"},"disabled":{"type":"boolean"}}}}}},"ApprovalDraft":{"type":"object","required":["machine","key_sha256","poll"],"properties":{"machine":{"type":"string"},"key_sha256":{"type":"string"},"poll":{"type":"string"},"kind":{"type":"string"},"platform":{"type":"string"},"version":{"type":"string"}}},"ApprovalStarted":{"type":"object","required":["id","code","url","expires_in_secs"],"properties":{"id":{"type":"string"},"code":{"type":"string"},"url":{"type":"string"},"expires_in_secs":{"type":"integer"}}},"PollDraft":{"type":"object","required":["poll"],"properties":{"poll":{"type":"string"}}},"ApprovalState":{"type":"object","required":["state"],"properties":{"state":{"type":"string"}}},"LoginList":{"type":"object","required":["logins"],"properties":{"logins":{"type":"array","items":{"type":"object","required":["agent","kind","state","connected_at"],"properties":{"agent":{"type":"string"},"kind":{"type":"string"},"hint":{"type":"string"},"endpoint_host":{"type":"string"},"state":{"type":"string"},"why":{"type":"string"},"expires_at":{"type":"string"},"refreshed_at":{"type":"string"},"refresh_error":{"type":"string"},"connected_at":{"type":"string"}}}}}},"LoginDraft":{"type":"object","required":["agent","kind","secret"],"properties":{"agent":{"type":"string"},"kind":{"type":"string"},"secret":{"type":"string"},"endpoint":{"type":"string"}}},"LoginView":{"type":"object","required":["agent","kind","state","connected_at"],"properties":{"agent":{"type":"string"},"kind":{"type":"string"},"hint":{"type":"string"},"endpoint_host":{"type":"string"},"state":{"type":"string"},"why":{"type":"string"},"expires_at":{"type":"string"},"refreshed_at":{"type":"string"},"refresh_error":{"type":"string"},"connected_at":{"type":"string"}}},"GitLoginList":{"type":"object","required":["logins"],"properties":{"logins":{"type":"array","items":{"type":"object","required":["forge","host","account","state","checked_at","connected_at"],"properties":{"forge":{"type":"string"},"host":{"type":"string"},"account":{"type":"string"},"hint":{"type":"string"},"scopes":{"type":"string"},"expires_at":{"type":"string"},"state":{"type":"string"},"why":{"type":"string"},"checked_at":{"type":"string"},"connected_at":{"type":"string"}}}}}},"GitLoginDraft":{"type":"object","required":["forge","token"],"properties":{"forge":{"type":"string"},"host":{"type":"string"},"token":{"type":"string"}}},"GitLoginView":{"type":"object","required":["forge","host","account","state","checked_at","connected_at"],"properties":{"forge":{"type":"string"},"host":{"type":"string"},"account":{"type":"string"},"hint":{"type":"string"},"scopes":{"type":"string"},"expires_at":{"type":"string"},"state":{"type":"string"},"why":{"type":"string"},"checked_at":{"type":"string"},"connected_at":{"type":"string"}}},"GitAnswerDraft":{"type":"object","required":["answer"],"properties":{"answer":{"type":"string"},"repository":{"type":"string"}}},"GitAnswered":{"type":"object","required":["answered"],"properties":{"answered":{"type":"integer"},"repositories":{"type":"array","items":{"type":"string"}}}},"MachineList":{"type":"object","required":["machines"],"properties":{"machines":{"type":"array","items":{"type":"object","required":["id","name","whose","state"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"whose":{"type":"string"},"owner":{"type":"string"},"state":{"type":"string"},"seen_secs":{"type":"integer"},"addr":{"type":"string"},"version":{"type":"string"},"platform":{"type":"string"},"slots":{"type":"integer"},"max_sessions":{"type":"integer"},"min_memory_mib":{"type":"integer"},"min_disk_mib":{"type":"integer"},"free_memory_mib":{"type":"integer"},"free_disk_mib":{"type":"integer"},"reported_secs":{"type":"integer"},"sessions":{"type":"integer"},"running":{"type":"integer"},"version_problem":{"type":"string"},"limited":{"type":"boolean"}}}},"server_version":{"type":"string"}}},"MachineChange":{"type":"object","required":["action"],"properties":{"action":{"type":"string"},"name":{"type":"string"},"sessions":{"type":"integer"},"memory_mib":{"type":"integer"},"disk_mib":{"type":"integer"},"confirm":{"type":"string"}}},"MachineChanged":{"type":"object","required":["machine","said"],"properties":{"machine":{"type":"object","required":["id","name","whose","state"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"whose":{"type":"string"},"owner":{"type":"string"},"state":{"type":"string"},"seen_secs":{"type":"integer"},"addr":{"type":"string"},"version":{"type":"string"},"platform":{"type":"string"},"slots":{"type":"integer"},"max_sessions":{"type":"integer"},"min_memory_mib":{"type":"integer"},"min_disk_mib":{"type":"integer"},"free_memory_mib":{"type":"integer"},"free_disk_mib":{"type":"integer"},"reported_secs":{"type":"integer"},"sessions":{"type":"integer"},"running":{"type":"integer"},"version_problem":{"type":"string"},"limited":{"type":"boolean"}}},"said":{"type":"string"},"lost":{"type":"array","items":{"type":"string"}},"code":{"type":"string"}}},"SessionMachines":{"type":"object","required":["machines","said"],"properties":{"machines":{"type":"array","items":{"type":"object","required":["id","name","connected"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"connected":{"type":"boolean"},"why_not":{"type":"string"},"here":{"type":"boolean"}}}},"said":{"type":"string"}}},"SummaryList":{"type":"object","required":["sessions","next","cursor"],"properties":{"sessions":{"type":"array","items":{"type":"object","required":["id","project_id","project_name","title","owner_id","owner_name","agent","state","waiting_on","waiting_reason","active_at","created_at","last_outcome","added","removed","files","landing","save","done_at","snoozed_until"],"properties":{"id":{"type":"string"},"project_id":{"type":"string"},"project_name":{"type":"string"},"title":{"type":"string"},"owner_id":{"type":"string"},"owner_name":{"type":"string"},"agent":{"type":"string"},"state":{"type":"string"},"waiting_on":{"type":"string"},"waiting_reason":{"type":"string"},"active_at":{"type":"string"},"created_at":{"type":"string"},"last_outcome":{"type":"string"},"added":{"type":"integer"},"removed":{"type":"integer"},"files":{"type":"integer"},"landing":{"type":"string"},"save":{"type":"string"},"done_at":{"type":"string"},"snoozed_until":{"type":"string"}}}},"next":{"type":"string"},"cursor":{"type":"string"}}},"SessionSummary":{"type":"object","required":["id","project_id","project_name","title","owner_id","owner_name","agent","state","waiting_on","waiting_reason","active_at","created_at","last_outcome","added","removed","files","landing","save","done_at","snoozed_until"],"properties":{"id":{"type":"string"},"project_id":{"type":"string"},"project_name":{"type":"string"},"title":{"type":"string"},"owner_id":{"type":"string"},"owner_name":{"type":"string"},"agent":{"type":"string"},"state":{"type":"string"},"waiting_on":{"type":"string"},"waiting_reason":{"type":"string"},"active_at":{"type":"string"},"created_at":{"type":"string"},"last_outcome":{"type":"string"},"added":{"type":"integer"},"removed":{"type":"integer"},"files":{"type":"integer"},"landing":{"type":"string"},"save":{"type":"string"},"done_at":{"type":"string"},"snoozed_until":{"type":"string"}}},"SessionGone":{"type":"object","required":["id"],"properties":{"id":{"type":"string"}}},"MarkDraft":{"type":"object","properties":{"done":{"type":"boolean"},"snoozed_until":{"type":"string"}}},"ErrorBody":{"type":"object","required":["error","message"],"properties":{"error":{"type":"string"},"message":{"type":"string"}}},"TurnQueued":{"type":"object","required":["turn_id","ordinal","prompt"],"properties":{"turn_id":{"type":"string"},"ordinal":{"type":"integer"},"prompt":{"type":"string"}}},"TurnOnly":{"type":"object","required":["turn_id"],"properties":{"turn_id":{"type":"string"}}},"TurnText":{"type":"object","required":["turn_id","text"],"properties":{"turn_id":{"type":"string"},"text":{"type":"string"}}},"TurnSettled":{"type":"object","required":["turn_id","outcome"],"properties":{"turn_id":{"type":"string"},"outcome":{"type":"string"},"reason":{"type":"string"}}},"TurnItem":{"type":"object","required":["turn_id","item"],"properties":{"turn_id":{"type":"string"},"item":{"type":"object","required":["id","kind","status"],"properties":{"id":{"type":"string"},"kind":{"type":"string"},"status":{"type":"string"},"agent_type":{"type":"string"},"title":{"type":"string"},"text":{"type":"string"},"failed":{"type":"boolean"},"cut":{"type":"boolean"},"detail":{"type":"string"}}}}},"TurnUsage":{"type":"object","required":["turn_id","usage"],"properties":{"turn_id":{"type":"string"},"usage":{"type":"object","properties":{"input":{"type":"integer"},"output":{"type":"integer"},"cached":{"type":"integer"},"reasoning":{"type":"integer"}}}}},"TurnRequest":{"type":"object","required":["turn_id","request"],"properties":{"turn_id":{"type":"string"},"request":{"type":"object","required":["id","ask","kind","title"],"properties":{"id":{"type":"string"},"ask":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},"reason":{"type":"string"},"questions":{"type":"array","items":{"type":"object","required":["id","text"],"properties":{"id":{"type":"string"},"header":{"type":"string"},"text":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}}}},"deadline":{"type":"string"}}}}},"TurnAnswer":{"type":"object","required":["turn_id","request_id"],"properties":{"turn_id":{"type":"string"},"request_id":{"type":"string"},"decision":{"type":"string"},"answers":{"type":"array","items":{"type":"object","required":["question","answer"],"properties":{"question":{"type":"string"},"answer":{"type":"string"}}}},"by":{"type":"string"},"reason":{"type":"string"}}},"TurnAnswered":{"type":"object","required":["turn_id","delivered"],"properties":{"turn_id":{"type":"string"},"request_id":{"type":"string"},"delivered":{"type":"boolean"},"reason":{"type":"string"}}},"RequestClosed":{"type":"object","required":["turn_id"],"properties":{"turn_id":{"type":"string"},"request_id":{"type":"string"},"reason":{"type":"string"}}},"SessionWaiting":{"type":"object","required":["reason"],"properties":{"turn_id":{"type":"string"},"reason":{"type":"string"}}},"SessionStopped":{"type":"object","required":["why"],"properties":{"why":{"type":"string"}}},"SessionIdleStop":{"type":"object","required":["ask"],"properties":{"ask":{"type":"integer"},"words":{"type":"string"}}},"SessionDeleted":{"type":"object","required":["by"],"properties":{"by":{"type":"string"},"lost":{"type":"string"}}},"LoginRefused":{"type":"object","required":["reason"],"properties":{"turn_id":{"type":"string"},"agent":{"type":"string"},"reason":{"type":"string"}}},"RestoreChosen":{"type":"object","required":["chain","choice"],"properties":{"chain":{"type":"string"},"choice":{"type":"string"},"from":{"type":"integer"},"n":{"type":"integer"},"by":{"type":"string"},"lost":{"type":"string"}}},"WorkspaceRemoved":{"type":"object","required":["node","workspace"],"properties":{"node":{"type":"string"},"workspace":{"type":"string"},"inc":{"type":"integer"},"label":{"type":"string"},"forgotten":{"type":"boolean"}}},"WorkspaceDiscarded":{"type":"object","required":["node","workspace"],"properties":{"node":{"type":"string"},"workspace":{"type":"string"},"by":{"type":"string"},"lost":{"type":"string"}}},"SaveSettled":{"type":"object","required":["ask","state"],"properties":{"ask":{"type":"integer"},"state":{"type":"string"},"reason":{"type":"string"}}},"CheckpointMade":{"type":"object","required":["n","commit"],"properties":{"n":{"type":"integer"},"commit":{"type":"string"}}},"LandingStarted":{"type":"object","required":["landing","branch"],"properties":{"landing":{"type":"string"},"branch":{"type":"string"}}},"LandingEnded":{"type":"object","required":["landing","branch","state"],"properties":{"landing":{"type":"string"},"branch":{"type":"string"},"state":{"type":"string"},"commit":{"type":"string"},"reason":{"type":"string"}}},"WorkspacePlaced":{"type":"object","required":["node","workspace"],"properties":{"node":{"type":"string"},"workspace":{"type":"string"},"inc":{"type":"integer"}}}};
+export const SCHEMAS: Readonly<Record<string, import("./conforms.ts").Schema>> = {"Health":{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"version":{"type":"string"},"node":{"type":"string"},"console":{"type":"string"}}},"ProjectList":{"type":"object","required":["projects"],"properties":{"projects":{"type":"array","items":{"type":"object","required":["id","name","repositories","created_at"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"repositories":{"type":"array","items":{"type":"string"}},"created_at":{"type":"string"},"shared":{"type":"boolean"}}}}}},"ProjectDraft":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"repositories":{"type":"array","items":{"type":"string"}},"shared":{"type":"boolean"}}},"Project":{"type":"object","required":["id","name","repositories","created_at"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"repositories":{"type":"array","items":{"type":"string"}},"created_at":{"type":"string"},"shared":{"type":"boolean"}}},"SessionList":{"type":"object","required":["sessions"],"properties":{"sessions":{"type":"array","items":{"type":"object","required":["id","project_id","title","last_seq","created_at"],"properties":{"id":{"type":"string"},"project_id":{"type":"string"},"title":{"type":"string"},"last_seq":{"type":"integer"},"created_at":{"type":"string"},"state":{"type":"string"},"workspace":{"type":"string"},"agent":{"type":"string"},"approvals":{"type":"boolean"}}}}}},"SessionDraft":{"type":"object","required":["project_id"],"properties":{"project_id":{"type":"string"},"title":{"type":"string"},"agent":{"type":"string"},"approvals":{"type":"boolean"}}},"Session":{"type":"object","required":["id","project_id","title","last_seq","created_at"],"properties":{"id":{"type":"string"},"project_id":{"type":"string"},"title":{"type":"string"},"last_seq":{"type":"integer"},"created_at":{"type":"string"},"state":{"type":"string"},"workspace":{"type":"string"},"agent":{"type":"string"},"approvals":{"type":"boolean"}}},"SessionDetail":{"type":"object","required":["session","turns"],"properties":{"session":{"type":"object","required":["id","project_id","title","last_seq","created_at"],"properties":{"id":{"type":"string"},"project_id":{"type":"string"},"title":{"type":"string"},"last_seq":{"type":"integer"},"created_at":{"type":"string"},"state":{"type":"string"},"workspace":{"type":"string"},"agent":{"type":"string"},"approvals":{"type":"boolean"}}},"turns":{"type":"array","items":{"type":"object","required":["id","ordinal","prompt","phase","stopping","created_at"],"properties":{"id":{"type":"string"},"ordinal":{"type":"integer"},"prompt":{"type":"string"},"phase":{"type":"string"},"outcome":{"type":["string","null"]},"stopping":{"type":"boolean"},"created_at":{"type":"string"},"first_seq":{"type":"integer"}}}},"requests":{"type":"array","items":{"type":"object","required":["id","turn_id","ask","kind","title","state","deadline"],"properties":{"id":{"type":"string"},"turn_id":{"type":"string"},"ask":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},"reason":{"type":"string"},"questions":{"type":"array","items":{"type":"object","required":["id","text"],"properties":{"id":{"type":"string"},"header":{"type":"string"},"text":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}}}},"state":{"type":"string"},"deadline":{"type":"string"}}}}}},"PromptDraft":{"type":"object","required":["text"],"properties":{"text":{"type":"string"}}},"Turn":{"type":"object","required":["id","ordinal","prompt","phase","stopping","created_at"],"properties":{"id":{"type":"string"},"ordinal":{"type":"integer"},"prompt":{"type":"string"},"phase":{"type":"string"},"outcome":{"type":["string","null"]},"stopping":{"type":"boolean"},"created_at":{"type":"string"},"first_seq":{"type":"integer"}}},"InterruptResult":{"type":"object","required":["result"],"properties":{"result":{"type":"string"},"turn_id":{"type":["string","null"]}}},"Saves":{"type":"object","required":["state","label"],"properties":{"state":{"type":"string"},"label":{"type":"string"},"why":{"type":"string"},"workspace_kept":{"type":"boolean"},"last_secs":{"type":"integer"},"chains":{"type":"array","items":{"type":"object","required":["chain","n","kind","secs"],"properties":{"chain":{"type":"string"},"n":{"type":"integer"},"kind":{"type":"string"},"secs":{"type":"integer"}}}},"restore":{"type":"string"},"restore_why":{"type":"string"},"stale":{"type":"array","items":{"type":"object","required":["workspace","label","unsaved","since_secs"],"properties":{"workspace":{"type":"string"},"label":{"type":"string"},"unsaved":{"type":"integer"},"since_secs":{"type":"integer"},"can":{"type":"array","items":{"type":"string"}},"export":{"type":"string"},"branch":{"type":"string"},"commit":{"type":"string"},"export_why":{"type":"string"}}}},"workspaces":{"type":"array","items":{"type":"object","required":["node","workspace","inc","label","words"],"properties":{"node":{"type":"string"},"workspace":{"type":"string"},"inc":{"type":"integer"},"label":{"type":"string"},"words":{"type":"string"},"can":{"type":"array","items":{"type":"string"}},"discarded_by":{"type":"string"},"discarded_secs":{"type":"integer"},"removed_secs":{"type":"integer"}}}},"idle_at":{"type":"string"},"idle_words":{"type":"string"},"store":{"type":"object","properties":{"bytes":{"type":"integer"},"only":{"type":"integer"},"captures":{"type":"integer"},"packs":{"type":"integer"},"deleting":{"type":"integer"}}},"recover":{"type":"array","items":{"type":"object","required":["chain","n","lost"],"properties":{"chain":{"type":"string"},"n":{"type":"integer"},"lost":{"type":"integer"},"earlier":{"type":"array","items":{"type":"object","required":["chain","n","kind","secs"],"properties":{"chain":{"type":"string"},"n":{"type":"integer"},"kind":{"type":"string"},"secs":{"type":"integer"}}}},"can":{"type":"array","items":{"type":"string"}}}}},"chosen":{"type":"array","items":{"type":"string"}}}},"ExportDraft":{"type":"object","required":["workspace"],"properties":{"workspace":{"type":"string"}}},"ExportStarted":{"type":"object","required":["workspace","branch"],"properties":{"workspace":{"type":"string"},"branch":{"type":"string"}}},"DiscardDraft":{"type":"object","properties":{"workspace":{"type":"string"},"node":{"type":"string"},"confirm":{"type":"string"}}},"DiscardAnswer":{"type":"object","required":["result","node","workspace","label","lost"],"properties":{"result":{"type":"string"},"node":{"type":"string"},"workspace":{"type":"string"},"label":{"type":"string"},"lost":{"type":"string"},"code":{"type":"string"}}},"DeleteDraft":{"type":"object","properties":{"confirm":{"type":"string"}}},"DeleteAnswer":{"type":"object","required":["result","lost"],"properties":{"result":{"type":"string"},"lost":{"type":"string"},"code":{"type":"string"},"busy":{"type":"string"},"workspaces":{"type":"integer"},"captures":{"type":"integer"}}},"RecoverDraft":{"type":"object","required":["chain","choice"],"properties":{"chain":{"type":"string"},"choice":{"type":"string"},"n":{"type":"integer"},"confirm":{"type":"string"}}},"RecoverAnswer":{"type":"object","required":["result","chain","choice","from","lost"],"properties":{"result":{"type":"string"},"chain":{"type":"string"},"choice":{"type":"string"},"from":{"type":"integer"},"n":{"type":"integer"},"lost":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"files_count":{"type":"integer"},"code":{"type":"string"}}},"StoreBytes":{"type":"object","properties":{"bytes":{"type":"integer"},"only":{"type":"integer"},"captures":{"type":"integer"},"packs":{"type":"integer"},"deleting":{"type":"integer"}}},"CheckpointList":{"type":"object","required":["base","checkpoints"],"properties":{"base":{"type":"string"},"checkpoints":{"type":"array","items":{"type":"object","required":["n","state","made_by"],"properties":{"n":{"type":"integer"},"state":{"type":"string"},"why":{"type":"string"},"commit":{"type":"string"},"tree":{"type":"string"},"head":{"type":"string"},"branch":{"type":"string"},"made_by":{"type":"string"},"turn":{"type":"integer"},"turn_id":{"type":"string"},"foreign_count":{"type":"integer"},"foreign":{"type":"array","items":{"type":"string"}},"notes":{"type":"array","items":{"type":"string"}},"made_at":{"type":"string"}}}}}},"LandDraft":{"type":"object","properties":{"name":{"type":"string"}}},"Landing":{"type":"object","required":["id","branch","state","words","asked_at"],"properties":{"id":{"type":"string"},"branch":{"type":"string"},"state":{"type":"string"},"words":{"type":"string"},"why":{"type":"string"},"checkpoint":{"type":"integer"},"commit":{"type":"string"},"mend_commit":{"type":"boolean"},"repository":{"type":"string"},"asked_at":{"type":"string"},"done_at":{"type":"string"}}},"LandingList":{"type":"object","required":["landings"],"properties":{"landings":{"type":"array","items":{"type":"object","required":["id","branch","state","words","asked_at"],"properties":{"id":{"type":"string"},"branch":{"type":"string"},"state":{"type":"string"},"words":{"type":"string"},"why":{"type":"string"},"checkpoint":{"type":"integer"},"commit":{"type":"string"},"mend_commit":{"type":"boolean"},"repository":{"type":"string"},"asked_at":{"type":"string"},"done_at":{"type":"string"}}}}}},"AnswerDraft":{"type":"object","required":["request"],"properties":{"request":{"type":"string"},"decision":{"type":"string"},"answers":{"type":"array","items":{"type":"object","required":["question","answer"],"properties":{"question":{"type":"string"},"answer":{"type":"string"}}}}}},"AnswerResult":{"type":"object","required":["state"],"properties":{"state":{"type":"string"}}},"SignInDraft":{"type":"object","required":["login","password"],"properties":{"login":{"type":"string"},"password":{"type":"string"},"organization":{"type":"string"}}},"Me":{"type":"object","required":["person","name","organization","organization_name","role","operator","via"],"properties":{"person":{"type":"string"},"name":{"type":"string"},"login":{"type":"string"},"organization":{"type":"string"},"organization_name":{"type":"string"},"role":{"type":"string"},"operator":{"type":"boolean"},"via":{"type":"string"},"organizations":{"type":"array","items":{"type":"object","required":["id","name","role"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"role":{"type":"string"}}}},"origin":{"type":"string"},"single_organization":{"type":"boolean"}}},"Done":{"type":"object","required":["result"],"properties":{"result":{"type":"string"},"detail":{"type":"string"}}},"SwitchDraft":{"type":"object","required":["organization"],"properties":{"organization":{"type":"string"}}},"PasswordDraft":{"type":"object","required":["new"],"properties":{"old":{"type":"string"},"new":{"type":"string"}}},"ResetDraft":{"type":"object","required":["token","password"],"properties":{"token":{"type":"string"},"password":{"type":"string"}}},"TokenDraft":{"type":"object","required":["token"],"properties":{"token":{"type":"string"}}},"InvitationLook":{"type":"object","required":["organization","role","state"],"properties":{"organization":{"type":"string"},"role":{"type":"string"},"state":{"type":"string"}}},"AcceptDraft":{"type":"object","required":["token"],"properties":{"token":{"type":"string"},"name":{"type":"string"},"login":{"type":"string"},"password":{"type":"string"},"key_name":{"type":"string"}}},"Accepted":{"type":"object","required":["person","organization","role"],"properties":{"person":{"type":"string"},"organization":{"type":"string"},"role":{"type":"string"},"key":{"type":"string"}}},"Org":{"type":"object","required":["id","name","role","members"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"role":{"type":"string"},"members":{"type":"array","items":{"type":"object","required":["person","name","role","joined_at"],"properties":{"person":{"type":"string"},"name":{"type":"string"},"login":{"type":"string"},"role":{"type":"string"},"joined_at":{"type":"string"}}}}}},"InvitationDraft":{"type":"object","properties":{"role":{"type":"string"},"days":{"type":"integer"},"note":{"type":"string"}}},"Invitation":{"type":"object","required":["id","role","state","created_at","expires_at","by"],"properties":{"id":{"type":"string"},"role":{"type":"string"},"state":{"type":"string"},"note":{"type":"string"},"created_at":{"type":"string"},"expires_at":{"type":"string"},"by":{"type":"string"},"token":{"type":"string"},"link":{"type":"string"}}},"InvitationList":{"type":"object","required":["invitations"],"properties":{"invitations":{"type":"array","items":{"type":"object","required":["id","role","state","created_at","expires_at","by"],"properties":{"id":{"type":"string"},"role":{"type":"string"},"state":{"type":"string"},"note":{"type":"string"},"created_at":{"type":"string"},"expires_at":{"type":"string"},"by":{"type":"string"},"token":{"type":"string"},"link":{"type":"string"}}}}}},"RoleDraft":{"type":"object","required":["role"],"properties":{"role":{"type":"string"}}},"Link":{"type":"object","required":["token","link","expires_in_hours"],"properties":{"token":{"type":"string"},"link":{"type":"string"},"expires_in_hours":{"type":"integer"}}},"AuditPage":{"type":"object","required":["events"],"properties":{"events":{"type":"array","items":{"type":"object","required":["id","at","actor","actor_name","action","subject","detail"],"properties":{"id":{"type":"integer"},"at":{"type":"string"},"actor":{"type":"string"},"actor_name":{"type":"string"},"action":{"type":"string"},"subject":{"type":"string"},"detail":{"type":"string"}}}}}},"Departed":{"type":"object","required":["projects","sessions"],"properties":{"projects":{"type":"array","items":{"type":"object","required":["id","name","creator","creator_name"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"creator":{"type":"string"},"creator_name":{"type":"string"}}}},"sessions":{"type":"array","items":{"type":"object","required":["person","name","session","save"],"properties":{"person":{"type":"string"},"name":{"type":"string"},"session":{"type":"string"},"save":{"type":"string"},"why":{"type":"string"},"on":{"type":"array","items":{"type":"string"}}}}}}},"ShareDraft":{"type":"object","required":["shared"],"properties":{"shared":{"type":"boolean"}}},"KeyList":{"type":"object","required":["keys"],"properties":{"keys":{"type":"array","items":{"type":"object","required":["id","name","organization","created_at","state"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"organization":{"type":"string"},"created_at":{"type":"string"},"expires_at":{"type":"string"},"state":{"type":"string"},"key":{"type":"string"}}}}}},"KeyDraft":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"days":{"type":"integer"}}},"Key":{"type":"object","required":["id","name","organization","created_at","state"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"organization":{"type":"string"},"created_at":{"type":"string"},"expires_at":{"type":"string"},"state":{"type":"string"},"key":{"type":"string"}}},"OperatorOrgList":{"type":"object","required":["organizations"],"properties":{"organizations":{"type":"array","items":{"type":"object","required":["id","name","members","owners","open_sessions","max_open_sessions","created_at"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"members":{"type":"integer"},"owners":{"type":"integer"},"open_sessions":{"type":"integer"},"max_open_sessions":{"type":"integer"},"created_at":{"type":"string"}}}}}},"OrgDraft":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"days":{"type":"integer"}}},"OrgMade":{"type":"object","required":["id","name","token","link"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"token":{"type":"string"},"link":{"type":"string"}}},"LimitDraft":{"type":"object","required":["max_open_sessions"],"properties":{"max_open_sessions":{"type":"integer"}}},"OperatorPeople":{"type":"object","required":["people"],"properties":{"people":{"type":"array","items":{"type":"object","required":["id","name","organizations","operator","disabled"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"login":{"type":"string"},"organizations":{"type":"integer"},"operator":{"type":"boolean"},"disabled":{"type":"boolean"}}}}}},"ApprovalDraft":{"type":"object","required":["machine","key_sha256","poll"],"properties":{"machine":{"type":"string"},"key_sha256":{"type":"string"},"poll":{"type":"string"},"kind":{"type":"string"},"platform":{"type":"string"},"version":{"type":"string"}}},"ApprovalStarted":{"type":"object","required":["id","code","url","expires_in_secs"],"properties":{"id":{"type":"string"},"code":{"type":"string"},"url":{"type":"string"},"expires_in_secs":{"type":"integer"}}},"PollDraft":{"type":"object","required":["poll"],"properties":{"poll":{"type":"string"}}},"ApprovalState":{"type":"object","required":["state"],"properties":{"state":{"type":"string"}}},"LoginList":{"type":"object","required":["logins"],"properties":{"logins":{"type":"array","items":{"type":"object","required":["agent","kind","state","connected_at"],"properties":{"agent":{"type":"string"},"kind":{"type":"string"},"hint":{"type":"string"},"endpoint_host":{"type":"string"},"state":{"type":"string"},"why":{"type":"string"},"expires_at":{"type":"string"},"refreshed_at":{"type":"string"},"refresh_error":{"type":"string"},"connected_at":{"type":"string"}}}}}},"LoginDraft":{"type":"object","required":["agent","kind","secret"],"properties":{"agent":{"type":"string"},"kind":{"type":"string"},"secret":{"type":"string"},"endpoint":{"type":"string"}}},"LoginView":{"type":"object","required":["agent","kind","state","connected_at"],"properties":{"agent":{"type":"string"},"kind":{"type":"string"},"hint":{"type":"string"},"endpoint_host":{"type":"string"},"state":{"type":"string"},"why":{"type":"string"},"expires_at":{"type":"string"},"refreshed_at":{"type":"string"},"refresh_error":{"type":"string"},"connected_at":{"type":"string"}}},"GitLoginList":{"type":"object","required":["logins"],"properties":{"logins":{"type":"array","items":{"type":"object","required":["forge","host","account","state","checked_at","connected_at"],"properties":{"forge":{"type":"string"},"host":{"type":"string"},"account":{"type":"string"},"hint":{"type":"string"},"scopes":{"type":"string"},"expires_at":{"type":"string"},"state":{"type":"string"},"why":{"type":"string"},"checked_at":{"type":"string"},"connected_at":{"type":"string"}}}}}},"GitLoginDraft":{"type":"object","required":["forge","token"],"properties":{"forge":{"type":"string"},"host":{"type":"string"},"token":{"type":"string"}}},"GitLoginView":{"type":"object","required":["forge","host","account","state","checked_at","connected_at"],"properties":{"forge":{"type":"string"},"host":{"type":"string"},"account":{"type":"string"},"hint":{"type":"string"},"scopes":{"type":"string"},"expires_at":{"type":"string"},"state":{"type":"string"},"why":{"type":"string"},"checked_at":{"type":"string"},"connected_at":{"type":"string"}}},"GitAnswerDraft":{"type":"object","required":["answer"],"properties":{"answer":{"type":"string"},"repository":{"type":"string"}}},"GitAnswered":{"type":"object","required":["answered"],"properties":{"answered":{"type":"integer"},"repositories":{"type":"array","items":{"type":"string"}}}},"MachineList":{"type":"object","required":["machines"],"properties":{"machines":{"type":"array","items":{"type":"object","required":["id","name","whose","state"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"whose":{"type":"string"},"owner":{"type":"string"},"state":{"type":"string"},"seen_secs":{"type":"integer"},"addr":{"type":"string"},"version":{"type":"string"},"platform":{"type":"string"},"slots":{"type":"integer"},"max_sessions":{"type":"integer"},"min_memory_mib":{"type":"integer"},"min_disk_mib":{"type":"integer"},"free_memory_mib":{"type":"integer"},"free_disk_mib":{"type":"integer"},"reported_secs":{"type":"integer"},"sessions":{"type":"integer"},"running":{"type":"integer"},"version_problem":{"type":"string"},"limited":{"type":"boolean"}}}},"server_version":{"type":"string"}}},"MachineChange":{"type":"object","required":["action"],"properties":{"action":{"type":"string"},"name":{"type":"string"},"sessions":{"type":"integer"},"memory_mib":{"type":"integer"},"disk_mib":{"type":"integer"},"confirm":{"type":"string"}}},"MachineChanged":{"type":"object","required":["machine","said"],"properties":{"machine":{"type":"object","required":["id","name","whose","state"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"whose":{"type":"string"},"owner":{"type":"string"},"state":{"type":"string"},"seen_secs":{"type":"integer"},"addr":{"type":"string"},"version":{"type":"string"},"platform":{"type":"string"},"slots":{"type":"integer"},"max_sessions":{"type":"integer"},"min_memory_mib":{"type":"integer"},"min_disk_mib":{"type":"integer"},"free_memory_mib":{"type":"integer"},"free_disk_mib":{"type":"integer"},"reported_secs":{"type":"integer"},"sessions":{"type":"integer"},"running":{"type":"integer"},"version_problem":{"type":"string"},"limited":{"type":"boolean"}}},"said":{"type":"string"},"lost":{"type":"array","items":{"type":"string"}},"code":{"type":"string"}}},"SessionMachines":{"type":"object","required":["machines","said"],"properties":{"machines":{"type":"array","items":{"type":"object","required":["id","name","connected"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"connected":{"type":"boolean"},"why_not":{"type":"string"},"here":{"type":"boolean"}}}},"said":{"type":"string"}}},"SummaryList":{"type":"object","required":["sessions","next","cursor"],"properties":{"sessions":{"type":"array","items":{"type":"object","required":["id","project_id","project_name","title","owner_id","owner_name","agent","state","waiting_on","waiting_reason","active_at","created_at","last_outcome","added","removed","files","landing","save","done_at","snoozed_until"],"properties":{"id":{"type":"string"},"project_id":{"type":"string"},"project_name":{"type":"string"},"title":{"type":"string"},"owner_id":{"type":"string"},"owner_name":{"type":"string"},"agent":{"type":"string"},"state":{"type":"string"},"waiting_on":{"type":"string"},"waiting_reason":{"type":"string"},"active_at":{"type":"string"},"created_at":{"type":"string"},"last_outcome":{"type":"string"},"added":{"type":"integer"},"removed":{"type":"integer"},"files":{"type":"integer"},"landing":{"type":"string"},"since_landing":{"type":"boolean"},"save":{"type":"string"},"done_at":{"type":"string"},"snoozed_until":{"type":"string"}}}},"next":{"type":"string"},"cursor":{"type":"string"}}},"SessionSummary":{"type":"object","required":["id","project_id","project_name","title","owner_id","owner_name","agent","state","waiting_on","waiting_reason","active_at","created_at","last_outcome","added","removed","files","landing","save","done_at","snoozed_until"],"properties":{"id":{"type":"string"},"project_id":{"type":"string"},"project_name":{"type":"string"},"title":{"type":"string"},"owner_id":{"type":"string"},"owner_name":{"type":"string"},"agent":{"type":"string"},"state":{"type":"string"},"waiting_on":{"type":"string"},"waiting_reason":{"type":"string"},"active_at":{"type":"string"},"created_at":{"type":"string"},"last_outcome":{"type":"string"},"added":{"type":"integer"},"removed":{"type":"integer"},"files":{"type":"integer"},"landing":{"type":"string"},"since_landing":{"type":"boolean"},"save":{"type":"string"},"done_at":{"type":"string"},"snoozed_until":{"type":"string"}}},"SessionGone":{"type":"object","required":["id"],"properties":{"id":{"type":"string"}}},"MarkDraft":{"type":"object","properties":{"done":{"type":"boolean"},"snoozed_until":{"type":"string"}}},"RecordPage":{"type":"object","required":["events","more","last_seq"],"properties":{"events":{"type":"array","items":{"type":"object","required":["seq","event","data"],"properties":{"seq":{"type":"integer"},"event":{"type":"string"},"data":{}}}},"more":{"type":"boolean"},"last_seq":{"type":"integer"}}},"ChangeList":{"type":"object","required":["checkpoint","files"],"properties":{"checkpoint":{"type":"integer"},"files":{"type":"array","items":{"type":"object","required":["path","status","added","removed","binary"],"properties":{"path":{"type":"string"},"path_hex":{"type":"string"},"old_path":{"type":"string"},"old_path_hex":{"type":"string"},"status":{"type":"string"},"added":{"type":"integer"},"removed":{"type":"integer"},"binary":{"type":"boolean"}}}},"cut":{"type":"boolean"},"behind":{"type":"string"}}},"ErrorBody":{"type":"object","required":["error","message"],"properties":{"error":{"type":"string"},"message":{"type":"string"}}},"TurnQueued":{"type":"object","required":["turn_id","ordinal","prompt"],"properties":{"turn_id":{"type":"string"},"ordinal":{"type":"integer"},"prompt":{"type":"string"}}},"TurnOnly":{"type":"object","required":["turn_id"],"properties":{"turn_id":{"type":"string"}}},"TurnText":{"type":"object","required":["turn_id","text"],"properties":{"turn_id":{"type":"string"},"text":{"type":"string"}}},"TurnSettled":{"type":"object","required":["turn_id","outcome"],"properties":{"turn_id":{"type":"string"},"outcome":{"type":"string"},"reason":{"type":"string"}}},"TurnItem":{"type":"object","required":["turn_id","item"],"properties":{"turn_id":{"type":"string"},"item":{"type":"object","required":["id","kind","status"],"properties":{"id":{"type":"string"},"kind":{"type":"string"},"status":{"type":"string"},"agent_type":{"type":"string"},"title":{"type":"string"},"text":{"type":"string"},"failed":{"type":"boolean"},"cut":{"type":"boolean"},"detail":{"type":"string"}}}}},"TurnUsage":{"type":"object","required":["turn_id","usage"],"properties":{"turn_id":{"type":"string"},"usage":{"type":"object","properties":{"input":{"type":"integer"},"output":{"type":"integer"},"cached":{"type":"integer"},"reasoning":{"type":"integer"}}}}},"TurnRequest":{"type":"object","required":["turn_id","request"],"properties":{"turn_id":{"type":"string"},"request":{"type":"object","required":["id","ask","kind","title"],"properties":{"id":{"type":"string"},"ask":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},"reason":{"type":"string"},"questions":{"type":"array","items":{"type":"object","required":["id","text"],"properties":{"id":{"type":"string"},"header":{"type":"string"},"text":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}}}},"deadline":{"type":"string"}}}}},"TurnAnswer":{"type":"object","required":["turn_id","request_id"],"properties":{"turn_id":{"type":"string"},"request_id":{"type":"string"},"decision":{"type":"string"},"answers":{"type":"array","items":{"type":"object","required":["question","answer"],"properties":{"question":{"type":"string"},"answer":{"type":"string"}}}},"by":{"type":"string"},"reason":{"type":"string"}}},"TurnAnswered":{"type":"object","required":["turn_id","delivered"],"properties":{"turn_id":{"type":"string"},"request_id":{"type":"string"},"delivered":{"type":"boolean"},"reason":{"type":"string"}}},"RequestClosed":{"type":"object","required":["turn_id"],"properties":{"turn_id":{"type":"string"},"request_id":{"type":"string"},"reason":{"type":"string"}}},"SessionWaiting":{"type":"object","required":["reason"],"properties":{"turn_id":{"type":"string"},"reason":{"type":"string"}}},"SessionStopped":{"type":"object","required":["why"],"properties":{"why":{"type":"string"}}},"SessionIdleStop":{"type":"object","required":["ask"],"properties":{"ask":{"type":"integer"},"words":{"type":"string"}}},"SessionDeleted":{"type":"object","required":["by"],"properties":{"by":{"type":"string"},"lost":{"type":"string"}}},"LoginRefused":{"type":"object","required":["reason"],"properties":{"turn_id":{"type":"string"},"agent":{"type":"string"},"reason":{"type":"string"}}},"RestoreChosen":{"type":"object","required":["chain","choice"],"properties":{"chain":{"type":"string"},"choice":{"type":"string"},"from":{"type":"integer"},"n":{"type":"integer"},"by":{"type":"string"},"lost":{"type":"string"}}},"WorkspaceRemoved":{"type":"object","required":["node","workspace"],"properties":{"node":{"type":"string"},"workspace":{"type":"string"},"inc":{"type":"integer"},"label":{"type":"string"},"forgotten":{"type":"boolean"}}},"WorkspaceDiscarded":{"type":"object","required":["node","workspace"],"properties":{"node":{"type":"string"},"workspace":{"type":"string"},"by":{"type":"string"},"lost":{"type":"string"}}},"SaveSettled":{"type":"object","required":["ask","state"],"properties":{"ask":{"type":"integer"},"state":{"type":"string"},"reason":{"type":"string"}}},"CheckpointMade":{"type":"object","required":["n","commit"],"properties":{"n":{"type":"integer"},"commit":{"type":"string"}}},"LandingStarted":{"type":"object","required":["landing","branch"],"properties":{"landing":{"type":"string"},"branch":{"type":"string"}}},"LandingEnded":{"type":"object","required":["landing","branch","state"],"properties":{"landing":{"type":"string"},"branch":{"type":"string"},"state":{"type":"string"},"commit":{"type":"string"},"reason":{"type":"string"}}},"WorkspacePlaced":{"type":"object","required":["node","workspace"],"properties":{"node":{"type":"string"},"workspace":{"type":"string"},"inc":{"type":"integer"}}}};
 
 /** Every operation of the API, by its id: method, path, parameters, body and answers by status. */
 export const OPERATIONS = {
@@ -1251,7 +1297,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/projects",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -1299,7 +1351,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/projects",
   "body": "ProjectDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "201": {
     "kind": "json",
@@ -1361,7 +1419,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/sessions",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -1412,6 +1476,11 @@ export const OPERATIONS = {
   "params": [
    {
     "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   },
+   {
+    "name": "traceparent",
     "in": "header",
     "required": false
    }
@@ -1489,6 +1558,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -1546,6 +1620,11 @@ export const OPERATIONS = {
    },
    {
     "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   },
+   {
+    "name": "traceparent",
     "in": "header",
     "required": false
    }
@@ -1628,6 +1707,11 @@ export const OPERATIONS = {
     "name": "Mend-Operation",
     "in": "header",
     "required": false
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -1701,6 +1785,11 @@ export const OPERATIONS = {
     "name": "Last-Event-ID",
     "in": "header",
     "required": false
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -1766,6 +1855,16 @@ export const OPERATIONS = {
     "name": "turn",
     "in": "query",
     "required": false
+   },
+   {
+    "name": "path",
+    "in": "query",
+    "required": false
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -1776,7 +1875,8 @@ export const OPERATIONS = {
     "kind": "json",
     "schema": "ErrorBody",
     "codes": [
-     "invalid"
+     "invalid",
+     "path_not_text"
     ]
    },
    "401": {
@@ -1798,7 +1898,8 @@ export const OPERATIONS = {
     "schema": "ErrorBody",
     "codes": [
      "not_found",
-     "no_checkpoint"
+     "no_checkpoint",
+     "no_file"
     ]
    },
    "409": {
@@ -1850,6 +1951,11 @@ export const OPERATIONS = {
    },
    {
     "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   },
+   {
+    "name": "traceparent",
     "in": "header",
     "required": false
    }
@@ -1920,6 +2026,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -1974,6 +2085,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -2053,6 +2169,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -2130,6 +2251,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -2206,6 +2332,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -2282,6 +2413,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -2336,6 +2472,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -2394,6 +2535,11 @@ export const OPERATIONS = {
    },
    {
     "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   },
+   {
+    "name": "traceparent",
     "in": "header",
     "required": false
    }
@@ -2480,6 +2626,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -2594,7 +2745,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/auth/sign-out",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -2642,7 +2799,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/auth/me",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -2690,7 +2853,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/auth/switch",
   "body": "SwitchDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -2752,7 +2921,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/auth/password",
   "body": "PasswordDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -3019,7 +3194,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/org",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -3067,7 +3248,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/org/invitations",
   "body": "InvitationDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "201": {
     "kind": "json",
@@ -3129,7 +3316,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/org/invitations",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -3182,6 +3375,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -3236,6 +3434,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -3311,6 +3514,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -3368,7 +3576,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/org/leave",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -3429,6 +3643,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -3483,6 +3702,11 @@ export const OPERATIONS = {
     "name": "after",
     "in": "query",
     "required": false
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -3532,7 +3756,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/org/departed",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -3585,6 +3815,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -3660,6 +3895,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -3709,7 +3949,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/keys",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -3757,7 +4003,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/keys",
   "body": "KeyDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "201": {
     "kind": "json",
@@ -3824,6 +4076,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4068,7 +4325,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/operator/organizations",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -4116,7 +4379,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/operator/organizations",
   "body": "OrgDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "201": {
     "kind": "json",
@@ -4183,6 +4452,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4251,6 +4525,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4300,7 +4579,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/operator/people",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -4353,6 +4638,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4407,6 +4697,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4471,6 +4766,11 @@ export const OPERATIONS = {
    },
    {
     "name": "Mend-Operation",
+    "in": "header",
+    "required": false
+   },
+   {
+    "name": "traceparent",
     "in": "header",
     "required": false
    }
@@ -4544,7 +4844,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/logins",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -4592,7 +4898,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/logins",
   "body": "LoginDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "201": {
     "kind": "json",
@@ -4661,6 +4973,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4710,7 +5027,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/machines",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -4763,6 +5086,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4838,6 +5166,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4892,6 +5225,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -4950,6 +5288,11 @@ export const OPERATIONS = {
    {
     "name": "limit",
     "in": "query",
+    "required": false
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
     "required": false
    }
   ],
@@ -5015,6 +5358,11 @@ export const OPERATIONS = {
    },
    {
     "name": "Last-Event-ID",
+    "in": "header",
+    "required": false
+   },
+   {
+    "name": "traceparent",
     "in": "header",
     "required": false
    }
@@ -5084,6 +5432,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -5147,7 +5500,13 @@ export const OPERATIONS = {
   "method": "GET",
   "path": "/git-logins",
   "body": null,
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "200": {
     "kind": "json",
@@ -5195,7 +5554,13 @@ export const OPERATIONS = {
   "method": "POST",
   "path": "/git-logins",
   "body": "GitLoginDraft",
-  "params": [],
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
   "answers": {
    "201": {
     "kind": "json",
@@ -5273,6 +5638,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -5327,6 +5697,11 @@ export const OPERATIONS = {
     "name": "id",
     "in": "path",
     "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
    }
   ],
   "answers": {
@@ -5382,6 +5757,167 @@ export const OPERATIONS = {
     "codes": [
      "unavailable",
      "no_logins"
+    ]
+   }
+  }
+ },
+ "Record": {
+  "id": "Record",
+  "method": "GET",
+  "path": "/sessions/{id}/record",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   },
+   {
+    "name": "after",
+    "in": "query",
+    "required": false
+   },
+   {
+    "name": "upto",
+    "in": "query",
+    "required": false
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "RecordPage"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "Change": {
+  "id": "Change",
+  "method": "GET",
+  "path": "/sessions/{id}/change",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   },
+   {
+    "name": "turn",
+    "in": "query",
+    "required": false
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "ChangeList"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found",
+     "no_checkpoint"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "running",
+     "refused",
+     "no_base"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable",
+     "making",
+     "busy",
+     "too_slow",
+     "no_store"
     ]
    }
   }
@@ -5488,6 +6024,8 @@ export interface Answers {
   readonly ConnectGitLogin: GitLoginView;
   readonly RemoveGitLogin: GitLoginList;
   readonly AnswerGit: GitAnswered;
+  readonly Record: RecordPage;
+  readonly Change: ChangeList;
 }
 
 /** Each event kind this version knows, and the schema of its data (`api.read_event`). */
@@ -5548,4 +6086,16 @@ export interface EventData {
   readonly "landing.started": LandingStarted;
   readonly "landing.ended": LandingEnded;
   readonly "workspace.placed": WorkspacePlaced;
+}
+
+/** Each frame of the session list's feed (`GET /summaries/feed`), and the schema of its data. */
+export const FEED = {
+ "session.summary": "SessionSummary",
+ "session.gone": "SessionGone"
+} as const;
+
+/** Each feed frame's data. */
+export interface FeedData {
+  readonly "session.summary": SessionSummary;
+  readonly "session.gone": SessionGone;
 }
