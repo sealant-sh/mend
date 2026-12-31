@@ -726,3 +726,26 @@ pub struct MergeDraft {
 
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct PullRequestList { pub pull_requests: Vec<PullRequest> }
+
+/// A host a Restricted network policy allows: an exact name or address, lowercase, never a
+/// wildcard; on `ports` (443 when none are given), and only under `paths` when any are.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct NetworkHost {
+    pub host: str
+    pub ports: Vec<u64> = [443]
+    @std.Json(omit_empty) pub paths: Vec<str> = []
+}
+
+/// A project's network policy (docs/blood-git-logins.md, 6). `standard`: the public internet,
+/// less private, metadata and host addresses. `restricted`: only `hosts`, with what every
+/// workspace keeps whatever the policy says (its agent's login, its Git logins and its project's
+/// repositories, fetched). Revision 0 is the Standard every project has until an owner changes it.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct NetworkPolicy {
+    pub project: str
+    pub mode: str
+    pub hosts: Vec<NetworkHost> = []
+    pub revision: u64
+    @std.Json(omit_empty) pub changed_by: str = ""
+    @std.Json(omit_empty) pub changed_at: str = ""
+}

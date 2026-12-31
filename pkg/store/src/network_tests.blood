@@ -1,0 +1,39 @@
+namespace store
+
+@tag("db")
+test "a project's network policy is Standard at revision 0 until a row says otherwise, read only with its own grant" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("network policies") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let ada = create_person("Ada", key_of(1), "")?.id
+                let project = p_create_project(ada, "web", ["/tmp/repo"])?
+                let read = grant_as(ada, .ReadNetwork, project.id)? ?? fail sql.Error.NotFound
+                let fresh = network_policy(read)? ?? fail sql.Error.NotFound
+                assert fresh == NetworkRow { project: project.id.clone(), mode: "standard", hosts: "[]", revision: 0, changed_by: "", changed_at: "" }
+                // A grant for another action reads nothing.
+                let other = grant_as(ada, .ReadProject, project.id)? ?? fail sql.Error.NotFound
+                assert network_policy(other)? is .None
+                let hosts = r#"[{"host": "pypi.org", "ports": [443]}]"#
+                let _ = sql"INSERT INTO network_policies (project_id, mode, hosts, revision, changed_by) VALUES (${project.id}::uuid, 'restricted', $hosts::jsonb, 3, $ada::uuid)".exec()?
+                let set = network_policy(read)? ?? fail sql.Error.NotFound
+                assert set.mode == "restricted" && set.revision == 3 && set.changed_by == ada && set.hosts.contains("pypi.org") && !set.changed_at.is_empty()
+                // The row holds only what a policy is: a mode it knows, a list, a revision from 1.
+                assert (try sql"UPDATE network_policies SET mode = 'open' WHERE project_id = ${project.id}::uuid".exec()).is_err()
+                assert (try sql"UPDATE network_policies SET hosts = '{}'::jsonb WHERE project_id = ${project.id}::uuid".exec()).is_err()
+                assert (try sql"UPDATE network_policies SET revision = 0 WHERE project_id = ${project.id}::uuid".exec()).is_err()
+                // Someone outside the organization gets no grant to read it.
+                let bob = create_person("Bob", key_of(2), "")?
+                assert grant_as(bob.id, .ReadNetwork, project.id)? is .None
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

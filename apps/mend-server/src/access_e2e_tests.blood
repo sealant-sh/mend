@@ -317,6 +317,7 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .Departed => .Some(.ListOrphans),
         .ShareProject => .Some(.ShareProject),
         .TakeOver => .Some(.TakeOver),
+        .NetworkPolicy => .Some(.ReadNetwork),
         .ListKeys => .Some(.ListKeys),
         .CreateKey => .Some(.CreateKey),
         .RevokeKey => .Some(.RevokeKey),

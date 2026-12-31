@@ -1,0 +1,18 @@
+namespace mend.server
+
+// A project's network policy as the API shows it (docs/blood-git-logins.md, 6).
+
+/// The view of `r`, or why its stored hosts do not read: a row this server wrote always does, so
+/// one that does not is said, never shown as a policy with no hosts.
+pub fn network_view(r: store.NetworkRow) -> std.Result<api.NetworkPolicy, str> {
+    let hosts: Option<Vec<api.NetworkHost>> = try std.json.decode<Vec<api.NetworkHost>>(r.hosts)
+    let .Some(hs) = hosts else { return .Err("the network policy of project ${r.project} holds hosts that do not read") }
+    .Ok(api.NetworkPolicy {
+        project: r.project.clone(),
+        mode: r.mode.clone(),
+        hosts: hs,
+        revision: if r.revision < 0 { 0 } else { r.revision.to_u64() },
+        changed_by: r.changed_by.clone(),
+        changed_at: r.changed_at.clone(),
+    })
+}

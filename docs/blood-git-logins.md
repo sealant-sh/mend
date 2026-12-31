@@ -54,6 +54,60 @@ login), `packages/domain/src/workbench/access-policy.ts` and the project secrets
 
 Each later PR brings its own migration.
 
+## 6: a project's network policy, from the server
+
+A project's network policy is held by the server and sent to each workspace's proxy as a whole
+document at a revision, in place of the node's `--access` and `--allow`. **Standard**: the public
+internet, never a private, metadata or host address. **Restricted**: only the hosts listed, with
+what every workspace keeps whatever the policy says: its agent's brokered login on its own host and
+port, its Git logins' hosts for their fetches, and its project's repositories, fetched. Only the
+organization's owners change it, signed in, never by key; anyone who sees the project reads it. A
+change reaches running workspaces at once, and what it no longer allows is closed. A proxy keeps its
+last policy while the server is away and fails closed if it never had one. A refused host is said in
+the session, with how an owner allows it.
+
+Most of the enforcement is the proxy's already: it takes a whole policy at a revision and refuses one
+behind its own, answers 503 `not_initialized` until it has one, refuses all but Standard's open
+traffic once its lease lapses, and closes every open connection the policy no longer allows
+(`still_allowed`). The pieces are the server's rows, the way from the server to the proxy, and
+saying what happened.
+
+1. **6a: the rows, access and `GET`.** Migration 20, `network_policies` (below). No write route:
+   one that nothing enforced would be a policy that does not hold.
+2. **6b: the policy reaches the proxy, and says it did.** `PUT /projects/{id}/network` and the
+   CLI's writes, with nodeproto `Network` (a new protocol version: a node too old for it is never
+   given a Restricted project's workspace, and is told why), `network.json` beside each workspace
+   (written beside and renamed; one that cannot be read is no policy, so the proxy fails closed
+   and the session says so), one pure `apply(stored, incoming)` with a model, one counter the node
+   owns for the proxy's revision, and an acknowledgement once the proxy swapped a revision in and
+   its sweep ran. `GET` then says how many running workspaces are on the current revision, and
+   which are not and why. The model covers the acknowledgement: the server never shows a revision
+   as in effect that a proxy is not on.
+3. **6c: what Restricted keeps.** The project's repositories as fetch-only rules, and the proof that
+   a Restricted session with no list at all (its agent on an API key at a custom endpoint and
+   port) runs a turn, saves and comes back on another node.
+4. **6d: a refusal a person can act on.** The proxy's 403 words, a bounded tally of refused hosts,
+   `Refused` from the node and the session event `network.refused`. A host the agent named is shown
+   only when our own parser reads it as a host name or an address, lowercased and bounded; otherwise
+   "a name that isn't a host".
+
+### 6a: the rows, access and `GET`
+
+- **`network_policies`** (migration 20): `project_id` (its key, gone with the project), `mode`
+  (`standard` or `restricted`), `hosts` (jsonb, `[{"host", "ports", "paths"}]`, at most 256),
+  `revision` (from 1, grown by every change and never used again), `changed_by`, `changed_at`. No
+  row is Standard at revision 0.
+- **Access** (`pkg/access`): `ReadNetwork`, anyone who sees the project; `ChangeNetwork`, an owner
+  who sees it, and only signed in (`needs_sign_in`): a wider policy is a way out of every workspace
+  of the project, so a stolen key must not open it. `docs/blood-access.md` has both rows.
+- **`GET /projects/{id}/network`** (route 66): `NetworkPolicy` `{project, mode, hosts, revision,
+  changed_by, changed_at}`. Hosts the store holds that do not read are an error (500
+  `unreadable`), never a policy with none.
+- **`mend project network <project> [--json]`** says it: Standard, or Restricted with each host,
+  its ports and its paths.
+- **Tests**: the access table and its walk (`access`), the store's read with its own grant only and
+  the row's checks (`db`), the view and the CLI's words (plain).
+
 ## PR 5: a pull request on GitHub from a landing
 
 `mend land <session> --pr [--base B] [--title T] [--body TEXT]`, or `mend pr <session>` for the

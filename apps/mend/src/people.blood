@@ -11,7 +11,7 @@ pub const ACCESS_COMMANDS: str = " whoami keys org invite invitations join membe
 
 pub fn is_access_command(first: str, second: str) -> bool {
     if first.is_empty() || first.contains(" ") { return false }
-    if first == "project" { return second == "share" || second == "take-over" }
+    if first == "project" { return second == "share" || second == "take-over" || second == "network" }
     ACCESS_COMMANDS.contains(" $first ")
 }
 
@@ -37,6 +37,7 @@ pub const ACCESS_HELP: str = """
       mend audit [--json] [--after N]                the organization's audit log, for owners
       mend departed [--json]                         what people who left still have here
       mend project share <project> [--private]
+      mend project network <project> [--json]        what its workspaces may reach
       mend project take-over <project id>            a private project of someone who left
       mend operator orgs | people [--json]
       mend operator org add <name>                   an organization, and its first owner's link
@@ -261,7 +262,7 @@ pub fn access_command(words: Vec<str>, at: Option<Endpoint>) -> u8 needs { std.s
 priv fn access_in(mut io: Io, words: Vec<str>, saved: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Done } {
     let first = words.get_cloned(0) ?? ""
     let second = words.get_cloned(1) ?? ""
-    let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "take-over", "orgs", "people", "org", "disable"]
+    let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "take-over", "network", "orgs", "people", "org", "disable"]
     let sub = if subs.contains(second) { second.clone() } else { "" }
     let a = parse_words(words, if sub.is_empty() { 1 } else { 2 })?
     if a.switches.contains("--help") {
@@ -480,6 +481,12 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
                 let r = call(mut io, at, .Post, api.Route.ShareProject.path_for(id), std.json.encode(api.ShareDraft { shared }))?
                 let d = expect<api.Done>(r, 200)?
                 say(if d.result == "unchanged" { "it already is." } else if shared { "shared with the organization: everyone in it reads its sessions." } else { "private: only you see it." })
+                return 0
+            }
+            if sub == "network" {
+                let r = call(mut io, at, .Get, api.Route.NetworkPolicy.path_for(id), "")?
+                let p = expect<api.NetworkPolicy>(r, 200)?
+                if json { put_json(r.body) } else { out_text(network_text(p)) }
                 return 0
             }
             let r = call(mut io, at, .Post, api.Route.TakeOver.path_for(id), "")?
@@ -718,4 +725,20 @@ priv fn wire_accept_as(token: str) -> str { std.json.encode(TokenWire { token: t
 
 priv fn wire_accept_new(token: str, name: str, login: str, pw: std.Redacted<str>, key_name: str) -> str {
     std.json.encode(AcceptWire { token: token.clone(), name: name.clone(), login: login.clone(), password: pw.expose().to_owned(), key_name: key_name.clone() })
+}
+
+/// A project's network policy, as `mend project network` says it.
+pub fn network_text(p: api.NetworkPolicy) -> str {
+    let since = if p.revision == 0 { "as every project starts" } else { "revision ${p.revision}, changed ${p.changed_at}" }
+    if p.mode != "restricted" {
+        return "Standard ($since): its workspaces reach the public internet, never a private, metadata or host address.\n"
+    }
+    let out = "Restricted ($since): its workspaces reach only these hosts, and what every workspace keeps (its agent's login, its Git logins, and its repositories, to fetch them).\n"
+    if p.hosts.is_empty() { return "${out}No host is listed.\n" }
+    for h in p.hosts {
+        let ports: Vec<str> = []
+        for n in h.ports { ports.push("$n") }
+        out.push("  ${h.host}:${std.text.join(ports, ",")}${if h.paths.is_empty() { "" } else { " under ${std.text.join(h.paths, ", ")}" }}\n")
+    }
+    out
 }
