@@ -205,7 +205,7 @@ priv fn walk_body(r: api.Route, w: World, asker: Who) -> str {
     match r {
         .SendPrompt => r#"{"text":"hi"}"#,
         .Export => r#"{"workspace":"s-x"}"#,
-        .Discard | .DeleteSession | .Land => "{}",
+        .Discard | .DeleteSession | .Land | .AskPullRequest => "{}",
         .Recover => r#"{"chain":"repo","choice":"without"}"#,
         .CreateProject => r#"{"name":"walk","repositories":["https://example.com/w.git"]}"#,
         .ChangeRole => r#"{"role":"member"}"#,
@@ -296,6 +296,8 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .Checkpoints => .Some(.ReadSession),
         .Land => .Some(.Land),
         .Landings => .Some(.ReadSession),
+        .AskPullRequest => .Some(.Land),
+        .PullRequests => .Some(.ReadSession),
         .SignOut => .Some(.SignOut),
         .Me => .Some(.ReadOrg),
         .SwitchOrg => .Some(.SwitchOrg),

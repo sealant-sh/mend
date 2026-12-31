@@ -97,7 +97,8 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
 - What changes besides turns is on the record too, each written in the transaction that changed
   it, once: `save.settled` (a stop's final save saved or not), `checkpoint.made`,
   `landing.started` and `landing.ended` (however the landing ended: the server's own steps, the
-  node's word on its mark, or a machine that was lost), and `workspace.placed`. Their reasons are
+  node's word on its mark, or a machine that was lost), `pull_request.changed` (a pull request on
+  GitHub made, refused, failed, or read again as merged or closed), and `workspace.placed`. Their reasons are
   the server's words for each state; what a machine, the store or git said stays on the thing's
   own route (`mend saves`, `mend land`).
 - `session.waiting` is written when the words a session waits with change, and only then,

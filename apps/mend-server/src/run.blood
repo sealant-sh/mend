@@ -567,6 +567,7 @@ pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sy
             // holds up a turn, a register or a landing's push.
             let cfg = LandCfg {
                 die_at: std.sys.Env.var("MEND_SERVER_TEST_LANDING_DIE") ?? "",
+                pull_read_secs: (std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_PULL_READ_SECS") ?? "") ?? PULL_READ_SECS.to_u64()).to_i64(),
                 mark_wait: (std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_MARK_WAIT_SECS") ?? "") ?? MARK_WAIT_SECS.to_u64()).to_i64(),
             }
             // The tests sweep often, to see refs of deleted sessions go whichever comes first.

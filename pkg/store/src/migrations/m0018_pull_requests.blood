@@ -1,0 +1,37 @@
+namespace store
+
+/// Pull requests on GitHub from a session's landings (docs/blood-git-logins.md, PR 5). Migrations
+/// 15, 16 and 17 are the trace's (#2320), the record's (#2321) and an export to a URL's (#2323).
+pub const M0018_PULL_REQUESTS: str = r#"
+CREATE TABLE pull_requests (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id uuid NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    landing_id uuid REFERENCES landings (id) ON DELETE SET NULL,
+    -- The repository's URL as the push went to it, normalized.
+    repository text NOT NULL CHECK (length(repository) BETWEEN 1 AND 2048),
+    head text NOT NULL CHECK (length(head) BETWEEN 1 AND 255),
+    -- Empty until the repository's default branch is read, when none was named.
+    base text NOT NULL DEFAULT '' CHECK (length(base) <= 255),
+    title text NOT NULL DEFAULT '' CHECK (length(title) <= 256),
+    body text NOT NULL DEFAULT '' CHECK (length(body) <= 60000),
+    -- Who asked: their Git login makes it and reads it.
+    by_id uuid REFERENCES people (id) ON DELETE SET NULL,
+    number bigint NOT NULL DEFAULT 0 CHECK (number >= 0),
+    url text NOT NULL DEFAULT '' CHECK (length(url) <= 2048),
+    state text NOT NULL DEFAULT 'asked' CHECK (state IN ('asked', 'open', 'merged', 'closed', 'refused', 'failed')),
+    why text NOT NULL DEFAULT '' CHECK (length(why) <= 2000),
+    asked_at timestamptz NOT NULL DEFAULT now(),
+    -- When GitHub was last read for it, and when someone last looked: an open one is read again
+    -- when someone looks, at most once a minute.
+    read_at timestamptz,
+    looked_at timestamptz,
+    -- Nothing is asked of GitHub for it before this: a rate limit's own time, or a while after
+    -- GitHub could not be reached.
+    not_before timestamptz,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+-- One asked or open pull request for a session's branch into a base: a closed or merged one is
+-- not the one there, and a new one may be asked.
+CREATE UNIQUE INDEX pull_requests_live ON pull_requests (session_id, head, base) WHERE state IN ('asked', 'open');
+CREATE INDEX pull_requests_due ON pull_requests (state) WHERE state IN ('asked', 'open');
+"#

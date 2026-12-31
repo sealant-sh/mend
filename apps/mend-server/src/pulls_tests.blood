@@ -1,0 +1,51 @@
+namespace mend.server
+
+test "a wait is said in seconds, then in minutes" {
+    assert wait_words(30) == "30 seconds"
+    assert wait_words(119) == "119 seconds"
+    assert wait_words(120) == "2 minutes"
+    assert wait_words(601) == "11 minutes"
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a pull request's step the server's store cannot keep waits, saying so, and is not asked again at every tick" {
+    let buf = log.Ring.Buffer.new(64)
+    defer buf.close()
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null, log.Ring(buf) } {
+        let .Some(url) = store.test_database_url("a pull request step that cannot be kept") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?
+                let p = store.create_project(store.grant_as(ada.id, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["https://github.com/octo-org/app.git"], false)? ?? fail sql.Error.NotFound
+                let sid = (store.create_session(store.grant_as(ada.id, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "")? ?? fail sql.Error.NotFound).id
+                let .Some(pid) = sql"INSERT INTO pull_requests (session_id, repository, head, by_id) VALUES ($sid::uuid, 'https://github.com/octo-org/app.git', 'mend/x', ${ada.id}::uuid) RETURNING id::text".scalar_opt<str>()? else { fail sql.Error.NotFound }
+                let row = store.pull_of(sid, pid)? ?? fail sql.Error.NotFound
+                assert store.due_pulls(60)?.len() == 1
+                // A base past what the table holds: the store refuses the step.
+                let took = step(row, "asked", "open", 3, "https://github.com/octo-org/app/pull/3", "b".repeat(300), "", "open on GitHub as #3")?
+                let now = store.pull_of(sid, pid)? ?? fail sql.Error.NotFound
+                let waits = sql"SELECT not_before > now() + interval '20 seconds' FROM pull_requests WHERE id = $pid::uuid".scalar<bool>()?
+                (took, now.state.clone(), now.why.clone(), waits, store.due_pulls(60)?.len())
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let (took, state, why, waits, due) = got?
+        assert took
+        assert state == "asked"
+        assert why.contains("could not keep what GitHub said")
+        assert waits
+        assert due == 0
+        let recs = buf.snapshot()
+        assert recs.any({ r => r.target == "server.pulls" && r.fields.any({ f => f.key == telemetry.ERROR_KIND && f.value is .Str(v) && v == "db.error" }) })
+    }
+}

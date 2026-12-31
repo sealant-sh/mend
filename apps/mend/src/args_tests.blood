@@ -137,3 +137,13 @@ test "project git takes an answer, a project and perhaps one repository" {
     assert refused(["project", "git", "allow"]) == "project git allow needs a project."
     assert refused(["project", "git", "allow", "a", "b"]) == "project git takes one project."
 }
+
+test "a pull request is asked with mend pr, or with mend land --pr, and its flags go only with it" {
+    assert parsed(["pr", "abc"])? == Cmd.Pr { session: "abc", json: false }
+    assert parsed(["pr", "abc", "--base", "release", "--title", "Fix it", "--body", "Because.", "--no-wait"])? == Cmd.Pr { session: "abc", base: "release", title: "Fix it", body: "Because.", json: false, wait: false }
+    assert parsed(["pr", "abc", "--list", "--json"])? == Cmd.Pr { session: "abc", list: true, json: true }
+    assert refused(["pr", "abc", "--list", "--base", "main"]).contains("--list asks for nothing")
+    assert parsed(["land", "abc", "--pr", "--base", "main"])? == Cmd.Land { session: "abc", name: "", json: false, pr: true, base: "main" }
+    assert refused(["land", "abc", "--title", "Fix"]).contains("go with --pr")
+    assert parsed(["land", "abc"])? == Cmd.Land { session: "abc", name: "", json: false }
+}

@@ -71,6 +71,9 @@ pub enum Body {
     GitLoginView
     GitAnswerDraft
     GitAnswered
+    PullRequestDraft
+    PullRequest
+    PullRequestList
     MachineList
     MachineChange
     MachineChanged
@@ -85,7 +88,7 @@ pub enum Body {
 }
 
 pub fn Body.all() -> Vec<Body> {
-    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .RecordPage, .ChangeList, .ErrorBody]
+    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .RecordPage, .ChangeList, .ErrorBody]
 }
 
 /// The body's name, as the API document's `components.schemas` holds it.
@@ -157,6 +160,9 @@ pub fn Body.name(b: Body) -> str {
         .GitLoginView => "GitLoginView",
         .GitAnswerDraft => "GitAnswerDraft",
         .GitAnswered => "GitAnswered",
+        .PullRequestDraft => "PullRequestDraft",
+        .PullRequest => "PullRequest",
+        .PullRequestList => "PullRequestList",
         .MachineList => "MachineList",
         .MachineChange => "MachineChange",
         .MachineChanged => "MachineChanged",
@@ -240,6 +246,9 @@ pub fn Body.schema(b: Body) -> std.json.Value {
         .GitLoginView => std.JsonSchema.json_schema<GitLoginView>(),
         .GitAnswerDraft => std.JsonSchema.json_schema<GitAnswerDraft>(),
         .GitAnswered => std.JsonSchema.json_schema<GitAnswered>(),
+        .PullRequestDraft => std.JsonSchema.json_schema<PullRequestDraft>(),
+        .PullRequest => std.JsonSchema.json_schema<PullRequest>(),
+        .PullRequestList => std.JsonSchema.json_schema<PullRequestList>(),
         .MachineList => std.JsonSchema.json_schema<MachineList>(),
         .MachineChange => std.JsonSchema.json_schema<MachineChange>(),
         .MachineChanged => std.JsonSchema.json_schema<MachineChanged>(),
@@ -325,6 +334,9 @@ pub fn Body.reads(b: Body, text: str) -> bool {
         .GitLoginView => reads_as<GitLoginView>(text),
         .GitAnswerDraft => reads_as<GitAnswerDraft>(text),
         .GitAnswered => reads_as<GitAnswered>(text),
+        .PullRequestDraft => reads_as<PullRequestDraft>(text),
+        .PullRequest => reads_as<PullRequest>(text),
+        .PullRequestList => reads_as<PullRequestList>(text),
         .MachineList => reads_as<MachineList>(text),
         .MachineChange => reads_as<MachineChange>(text),
         .MachineChanged => reads_as<MachineChanged>(text),

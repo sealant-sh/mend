@@ -27,6 +27,9 @@ pub const PUSHERS: u64 = 3
 /// `mark_wait` shortens the wait for a mark.
 pub struct LandCfg {
     pub die_at: str = ""
+    /// How often an open pull request is read again from GitHub, at most (`PULL_READ_SECS`;
+    /// shorter for tests).
+    pub pull_read_secs: i64 = PULL_READ_SECS
     pub mark_wait: i64 = MARK_WAIT_SECS
 }
 
@@ -201,7 +204,17 @@ pub fn pusher_once(r: Repos, cfg: LandCfg, logins: Option<LoginKey>) -> bool nee
         Hub.push_end(slot)
         pushed?
     }
-    sent?
+    if sent? { return true }
+    // Pull requests on GitHub (`pulls.blood`): made when asked, read again when someone looked.
+    let pulls = store.due_pulls(cfg.pull_read_secs)?
+    let done = try first_taken(pulls) { p =>
+        let slot = "pull:${p.id}"
+        if !Hub.push_begin(slot, PUSHERS) { return false }
+        let did = try push_pull(logins, p)
+        Hub.push_end(slot)
+        did?
+    }
+    done?
 }
 
 /// Offers `items` to `take` in order, going on past each it did nothing with, until one is taken:

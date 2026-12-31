@@ -21,6 +21,7 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: TRACE_MIGRATION, name: "trace", up: M0015_TRACE },
         sql.Migration { version: 16, name: "since_landing", up: M0016_SINCE_LANDING },
         sql.Migration { version: 17, name: "export_urls", up: M0017_EXPORT_URLS },
+        sql.Migration { version: 18, name: "pull_requests", up: M0018_PULL_REQUESTS },
     ]
 }
 

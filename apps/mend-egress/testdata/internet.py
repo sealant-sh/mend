@@ -20,6 +20,16 @@ A UDP echo listens too, on the port ports.json calls "udp".
   /ws               a WebSocket that echoes text frames
   /git/...          files under DIR/git
   /api/v3/user      GitHub's: 200 with the login `octo-cat` for Bearer <DIR/smart-token>, else 401
+  /api/v3/repos/O/R[/pulls[/N]]
+                    GitHub's pull requests, as its REST documentation (2022-11-28) gives them,
+                    for the repositories under DIR/smart (O is `private` or `open`), with the
+                    same Bearer token: the repository (default branch `main`), the open pull
+                    requests from `head` into `base`, one made (422 when one is open already, or
+                    the branch has no commits the base lacks), and one by its number. They are
+                    kept in DIR/pulls.json, which a test edits to merge or close one as GitHub
+                    would.
+  /private/R.git/... and /open/R.git/...: the same as /smart/private/... and /smart/open/...,
+                    where GitHub keeps a repository (`/<owner>/<name>.git`)
   /smart/...        smart HTTP by `git http-backend` over DIR/smart, as a forge serves it:
                     a repository under smart/private/ answers 401 unless Authorization is Basic
                     with the password in DIR/smart-token; receive-pack is on, so a push that
@@ -165,8 +175,16 @@ async def serve_http(reader, writer, scheme):
                     writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
                 await writer.drain()
                 continue
+            if path.startswith("/api/v3/repos/"):
+                await gh_pulls(writer, method, target, auth, body_in)
+                continue
             if path.startswith("/smart/"):
                 await smart(writer, method, target, headers, body_in)
+                continue
+            # The same repositories where GitHub keeps them, /<owner>/<repo>.git, for the pull
+            # requests' tests: a GitHub URL names a repository by owner and name alone.
+            if path.startswith(("/private/", "/open/")) and ".git/" in path:
+                await smart(writer, method, "/smart" + target, headers, body_in)
                 continue
             if path.startswith("/git/"):
                 fp = os.path.normpath(os.path.join(DIR, "git", path[5:]))
@@ -201,6 +219,93 @@ async def read_chunked(reader):
             return out
         out += await reader.readexactly(size)
         await reader.readexactly(2)
+
+
+def gh_reply(writer, status, doc):
+    reason = {200: "OK", 201: "Created", 401: "Unauthorized", 404: "Not Found", 422: "Unprocessable Entity"}.get(status, "OK")
+    body = json.dumps(doc).encode()
+    writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nX-GitHub-Api-Version-Selected: 2022-11-28\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+
+
+def gh_pull_doc(owner, repo, p, host):
+    return {
+        "url": f"https://{host}/api/v3/repos/{owner}/{repo}/pulls/{p['number']}", "id": p["number"] + 1000,
+        "html_url": f"https://{host}/{owner}/{repo}/pull/{p['number']}", "number": p["number"],
+        "state": p["state"], "locked": False, "title": p["title"], "body": p["body"],
+        "merged_at": p.get("merged_at"), "merged": p.get("merged_at") is not None,
+        "head": {"label": f"{owner}:{p['head']}", "ref": p["head"], "sha": p.get("sha", "")},
+        "base": {"label": f"{owner}:{p['base']}", "ref": p["base"]}, "draft": False,
+    }
+
+
+async def gh_pulls(writer, method, target, auth, body_in):
+    from urllib.parse import urlsplit, parse_qs, unquote
+    try:
+        with open(os.path.join(DIR, "smart-token")) as f:
+            token = f.read().strip()
+    except OSError:
+        token = ""
+    if not token or auth != f"Bearer {token}":
+        gh_reply(writer, 401, {"message": "Bad credentials", "documentation_url": "https://docs.github.com/rest"})
+        await writer.drain()
+        return
+    u = urlsplit(target)
+    parts = [unquote(x) for x in u.path.split("/")[4:]]
+    query = parse_qs(u.query)
+    if len(parts) < 2 or ".." in parts or not os.path.isdir(os.path.join(DIR, "smart", parts[0], parts[1] + ".git")):
+        gh_reply(writer, 404, {"message": "Not Found"})
+        await writer.drain()
+        return
+    owner, repo = parts[0], parts[1]
+    host = "forge.test"
+    store = os.path.join(DIR, "pulls.json")
+    try:
+        with open(store) as f:
+            pulls = json.load(f)
+    except (OSError, ValueError):
+        pulls = []
+    mine = [p for p in pulls if p["owner"] == owner and p["repo"] == repo]
+    if len(parts) == 2 and method == "GET":
+        gh_reply(writer, 200, {"id": 1, "name": repo, "full_name": f"{owner}/{repo}", "private": owner == "private", "default_branch": "main", "allow_merge_commit": True, "allow_squash_merge": True, "allow_rebase_merge": False})
+    elif len(parts) == 3 and parts[2] == "pulls" and method == "GET":
+        head = query.get("head", [""])[0]
+        base = query.get("base", [""])[0]
+        state = query.get("state", ["open"])[0]
+        out = [gh_pull_doc(owner, repo, p, host) for p in mine
+               if (not head or f"{owner}:{p['head']}" == head) and (not base or p["base"] == base) and (state == "all" or p["state"] == state)]
+        gh_reply(writer, 200, out)
+    elif len(parts) == 3 and parts[2] == "pulls" and method == "POST":
+        ask = json.loads(body_in or b"{}")
+        head, base = ask.get("head", ""), ask.get("base", "")
+        if any(p["head"] == head and p["base"] == base and p["state"] == "open" for p in mine):
+            gh_reply(writer, 422, {"message": "Validation Failed", "errors": [{"resource": "PullRequest", "code": "custom", "message": f"A pull request already exists for {owner}:{head}."}], "documentation_url": "https://docs.github.com/rest/pulls/pulls#create-a-pull-request", "status": "422"})
+        else:
+            git = os.path.join(DIR, "smart", owner, repo + ".git")
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "HOME": DIR}
+            proc = await asyncio.create_subprocess_exec("git", "-C", git, "rev-parse", "--verify", "--quiet", f"refs/heads/{head}", env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            sha, _ = await proc.communicate()
+            base_ok = await (await asyncio.create_subprocess_exec("git", "-C", git, "rev-parse", "--verify", "--quiet", f"refs/heads/{base}", env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)).wait() == 0
+            if not base_ok:
+                gh_reply(writer, 422, {"message": "Validation Failed", "errors": [{"resource": "PullRequest", "field": "base", "code": "invalid"}], "status": "422"})
+            elif not sha.strip():
+                gh_reply(writer, 422, {"message": "Validation Failed", "errors": [{"resource": "PullRequest", "code": "custom", "message": f"No commits between {base} and {head}"}], "status": "422"})
+            else:
+                number = max([p["number"] for p in pulls] + [0]) + 1
+                p = {"owner": owner, "repo": repo, "number": number, "state": "open", "title": ask.get("title", ""), "body": ask.get("body", ""), "head": head, "base": base, "sha": sha.decode().strip(), "merged_at": None}
+                pulls.append(p)
+                with open(store + ".tmp", "w") as f:
+                    json.dump(pulls, f)
+                os.replace(store + ".tmp", store)
+                gh_reply(writer, 201, gh_pull_doc(owner, repo, p, host))
+    elif len(parts) == 4 and parts[2] == "pulls" and parts[3].isdigit() and method == "GET":
+        found = [p for p in mine if p["number"] == int(parts[3])]
+        if found:
+            gh_reply(writer, 200, gh_pull_doc(owner, repo, found[0], host))
+        else:
+            gh_reply(writer, 404, {"message": "Not Found"})
+    else:
+        gh_reply(writer, 404, {"message": "Not Found"})
+    await writer.drain()
 
 
 def smart_allowed(path, auth):

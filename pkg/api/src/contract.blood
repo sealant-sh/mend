@@ -229,6 +229,8 @@ priv fn route_contract(r: Route) -> Contract {
         .ConnectGitLogin => plain([ok(201, .GitLoginView)], .Json(.GitLoginDraft), [f(400, "refused"), f(400, "sso"), f(502, "unchecked"), f(503, "busy"), f(503, "no_logins")]),
         .RemoveGitLogin => on_id([ok(200, .GitLoginList)], .None, []),
         .AnswerGit => on_id([ok(200, .GitAnswered)], .Json(.GitAnswerDraft), [f(503, "no_logins")]),
+        .AskPullRequest => with_op(on_id([ok(202, .PullRequest)], .Json(.PullRequestDraft), join([store_faults(), [f(409, "no_landing"), f(409, "not_github"), f(409, "git_login"), f(409, "git_consent"), f(409, "git_without"), f(400, "invalid")]]))),
+        .PullRequests => on_id([ok(200, .PullRequestList)], .None, store_faults()),
         .ListMachines => plain([ok(200, .MachineList)], .None, []),
         .ChangeMachine => on_id([ok(200, .MachineChanged)], .Json(.MachineChange), [f(409, "removing")]),
         .EvictMachine => on_id([ok(200, .MachineChanged)], .None, []),

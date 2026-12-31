@@ -1,0 +1,188 @@
+namespace mend.server
+
+// A pull request on GitHub from a landing (docs/blood-git-logins.md, PR 5), on the real server,
+// node and store against the stand-in forge of `gitlend_e2e_tests`, whose GitHub API follows the
+// REST documentation (2022-11-28) for repositories and pull requests. Open pull requests are read
+// again every 2 s here (`MEND_SERVER_TEST_PULL_READ_SECS`), a minute in production.
+
+/// The stand-in GitHub's pull requests, as its file keeps them.
+priv fn gh_pulls(f: LendForge) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(std.path.join(f.dir, "pulls.json")) ?? "[]" }
+
+/// Sets pull request `number` on the stand-in GitHub to `state`, merged or not, as a person
+/// there would.
+priv fn gh_set(f: LendForge, number: u64, state: str, merged: bool) -> bool needs { std.sys.Process } {
+    // Single quotes only: the script goes inside the shell's double quotes.
+    let at = if merged { "'2026-12-31T12:00:00Z'" } else { "None" }
+    let py = "import json,sys; p=sys.argv[1]; d=json.load(open(p)); [x.update(state='$state', merged_at=$at) for x in d if x['number']==$number]; json.dump(d, open(p,'w'))"
+    let got = try sh_run("python3 -I -c \"$py\" '${f.dir}/pulls.json'")
+    got is .Ok(o) && o.status == (std.sys.Exit.Code { code: 0 })
+}
+
+/// Pull request `id` of session `sid` once its state is not `asked`, or is `want`, within `ms`.
+priv fn pull_becomes(port: u16, key: str, sid: str, id: str, want: str, ms: u64) -> Option<api.PullRequest> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let body = (try call(port, "GET", "/sessions/$sid/pull-requests", key, "")).ok().map { move r => r.body } ?? ""
+        let v: Option<api.PullRequestList> = try std.json.decode<api.PullRequestList>(body)
+        if v is .Some(l) && (l.pull_requests.find { p => p.id == id }) is .Some(p) {
+            if (want.is_empty() && p.state != "asked") || p.state == want { return .Some(p) }
+        }
+        if now_ns() > deadline { return .None }
+        sleep_ms(500)
+    }
+}
+
+@derive(std.Json)
+priv struct PullChangedData { state: str = "" }
+
+/// The states session `sid`'s record says its pull requests moved to, in order, read a span at a
+/// time (`/record`; `/events` is a stream that does not end).
+priv fn pull_states(port: u16, key: str, sid: str) -> Vec<str> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    let after: u64 = 0
+    for _ in 0..64 {
+        let r = call(port, "GET", "/sessions/$sid/record?after=$after", key, "")?
+        let page: Option<api.RecordPage> = try std.json.decode<api.RecordPage>(r.body)
+        let .Some(pg) = page else { return out }
+        for e in pg.events {
+            if e.event == "pull_request.changed" {
+                let d: Option<PullChangedData> = try std.json.decode<PullChangedData>(std.json.encode(e.data))
+                out.push(d.map { move x => x.state.clone() } ?? "?")
+            }
+            after = e.seq
+        }
+        if !pg.more || pg.events.is_empty() { return out }
+    }
+    out
+}
+
+priv fn ask_pull_now(port: u16, key: str, sid: str, body: str, op: str) -> Option<api.PullRequest> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let r = if op.is_empty() { call(port, "POST", "/sessions/$sid/pull-requests", key, body)? } else { call_with(port, "POST", "/sessions/$sid/pull-requests", key, body, "${api.OPERATION_HEADER}: $op\r\n")? }
+    let v: Option<api.PullRequest> = try std.json.decode<api.PullRequest>(r.body)
+    if r.status != 202 { return .None }
+    v
+}
+
+@tag("db")
+@timeout(ms: 1_800_000)
+test "a pull request on GitHub from a landing: made once with the commit's words, an open one found again, a closed one never taken, and merged when GitHub says so" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a pull request on GitHub from a landing"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r0) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let f = match try start_lend_forge(r0, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r0)
+                fail e
+            },
+        }
+        let image = match try image_trusting(r0, f.ca) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the forge's image: ${std.text.show(e)}")
+                end_lend_forge(f)
+                end_rig(r0)
+                fail e
+            },
+        }
+        let rk = r0.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r0.db.clone(), db_url: r0.db_url.clone(), key: r0.key.clone(), dir: r0.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let started: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg(
+                [r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--store", rig_path(r, "store"), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()],
+                ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_PULL_READ_SECS=2"],
+                server_log,
+            )?
+            let node = bg_node_with(r, port, rig_path(r, "node.log"), [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = started else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_said(server_log, "listening on http://127.0.0.1:$port", 1, 60_000), "the server started")
+        let b64 = lend_basic().replace("Basic ", "")
+        let ran: Option<()> = try {
+            // Where GitHub keeps a repository: by owner and name alone.
+            let base = "https://forge.test:${f.https}"
+            connect_test_login(port, r.key, "codex")?
+            let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, g.status == 201, "Ada connects her Git login: ${g.status} ${g.body}")
+            let own = project_on(port, r.key, "own", "$base/private/app.git", mut failures)?
+            let sid = worked(r, port, r.key, own, "her own project", mut failures)?
+            // Before a landing pushed, there is nothing to ask for.
+            let early = call(port, "POST", "/sessions/$sid/pull-requests", r.key, "{}")?
+            check(mut failures, early.status == 409 && early.body.contains("no_landing"), "no pull request before a landing: ${early.status} ${early.body}")
+            let first = land_and_wait(port, r.key, sid, "first", mut failures)?
+            check(mut failures, first is .Some(l) && l.state == "pushed", "it lands: ${std.text.show(first)}")
+            // Asked, under an operation id: made once, with the landing commit's words.
+            let asked = ask_pull_now(port, r.key, sid, "{}", "pull-op-0001")?
+            check(mut failures, asked is .Some(p) && p.state == "asked" && p.head == "mend/first", "a pull request is asked: ${std.text.show(asked)}")
+            let again = ask_pull_now(port, r.key, sid, "{}", "pull-op-0001")?
+            check(mut failures, again is .Some(p2) && asked is .Some(p1) && p2.id == p1.id, "asked again under the same operation id, it answers the same: ${std.text.show(again)}")
+            let .Some(a) = asked else { fail std.sys.IoError { kind: .Other { code: 0 }, path: "no pull request was asked" } }
+            let open = pull_becomes(port, r.key, sid, a.id, "", 180_000)
+            check(mut failures, open is .Some(p) && p.state == "open" && p.number == 1 && p.url.contains("/private/app/pull/1") && p.base == "main", "it is open on GitHub as #1 into main: ${std.text.show(open)}")
+            let made = gh_pulls(f)
+            check(mut failures, made.contains("\"head\": \"mend/first\"") && made.contains("Work of Mend session"), "GitHub has it, titled from the landing commit's subject: $made")
+            // Nothing of the session's own words, or of the server, goes to GitHub.
+            check(mut failures, !made.contains("her own project") && !made.contains("hello") && !made.contains("127.0.0.1"), "no session words or server address in what GitHub got: $made")
+            // Asked again, with no id: the open one is the one there.
+            let third = ask_pull_now(port, r.key, sid, "{}", "")?
+            check(mut failures, third is .Some(p3) && p3.id == a.id, "an open one is found again, not made twice: ${std.text.show(third)}")
+            check(mut failures, count_of(gh_pulls(f), "\"number\"") == 1, "GitHub has one pull request: ${gh_pulls(f)}")
+            // Closed on GitHub: read so when someone looks, and a new ask makes a new one.
+            check(mut failures, gh_set(f, 1, "closed", false), "the stand-in closes #1")
+            let closed = pull_becomes(port, r.key, sid, a.id, "closed", 120_000)
+            check(mut failures, closed is .Some(p) && p.words.contains("closed without merging"), "it reads closed once someone looks: ${std.text.show(closed)}")
+            let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'more\\n' >> landed.txt")?
+            let second = land_and_wait(port, r.key, sid, "first", mut failures)?
+            check(mut failures, second is .Some(l) && l.state == "pushed", "it lands again to the same branch: ${std.text.show(second)}")
+            let renewed = ask_pull_now(port, r.key, sid, "{\"title\":\"Fix the login loop\",\"body\":\"Asked by hand.\"}", "")?
+            check(mut failures, renewed is .Some(p) && p.id != a.id && p.title == "Fix the login loop", "a closed one is never the one there: a new one is asked: ${std.text.show(renewed)}")
+            if renewed is .Some(n) {
+                let open2 = pull_becomes(port, r.key, sid, n.id, "", 180_000)
+                check(mut failures, open2 is .Some(p) && p.state == "open" && p.number == 2, "it is open as #2: ${std.text.show(open2)}")
+                check(mut failures, gh_pulls(f).contains("\"title\": \"Fix the login loop\"") && gh_pulls(f).contains("Asked by hand."), "with the title and body given")
+                // Merged on GitHub.
+                check(mut failures, gh_set(f, 2, "closed", true), "the stand-in merges #2")
+                let merged = pull_becomes(port, r.key, sid, n.id, "merged", 120_000)
+                check(mut failures, merged is .Some(p) && p.words.contains("merged"), "it reads merged once someone looks: ${std.text.show(merged)}")
+            }
+            // Its record says each change, in order: #1 open then closed, #2 open then merged.
+            let states = pull_states(port, r.key, sid)?
+            check(mut failures, states == ["open", "closed", "open", "merged"], "the session's record says each change in order: ${std.text.show(states)}")
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        kill_bg(node)
+        kill_bg(srv)
+        end_lend_forge(f)
+        let log = std.sys.Fs.read_text(server_log) ?? ""
+        check(mut failures, !log.contains(LEND_TOKEN) && !log.contains(b64), "the server's log holds no part of the login")
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("--- server\n$log--- node\n${std.sys.Fs.read_text(rig_path(r, "node.log")) ?? ""}--- forge\n${std.sys.Fs.read_text(std.path.join(f.dir, "seen.log")) ?? ""}--- pulls\n${gh_pulls(f)}---")
+        }
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        assert report(failures)
+    }
+}

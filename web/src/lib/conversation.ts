@@ -115,6 +115,21 @@ const landingWords = (state: string, branch: string, reason: string): string => 
   }
 };
 
+/** What became of a pull request on GitHub, in words; its link waits for the landings' own view. */
+const pullWords = (state: string, n: number | undefined, head: string, base: string, reason: string): string => {
+  const which = n === undefined || n === 0 ? "The pull request" : `Pull request #${n}`;
+  switch (state) {
+    case "open":
+      return `${which} is open: ${head} into ${base === "" ? "the default branch" : base}.`;
+    case "merged":
+      return `${which} was merged.`;
+    case "closed":
+      return `${which} was closed without merging.`;
+    default:
+      return reason === "" ? `${which} ended: ${state}.` : sentence(reason);
+  }
+};
+
 /** The conversation after event `e`. An event already folded (a stream that follows on) changes nothing. */
 export const fold = (c: Conversation, e: SessionEvent): Conversation => {
   if (e.seq <= c.lastSeq) return c;
@@ -199,6 +214,11 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
       return c;
     case "landing.ended":
       return note(c, e.seq, e.kind, landingWords(e.data.state, e.data.branch, e.data.reason ?? ""), e.data.state === "pushed" || e.data.state === "nothing" ? "plain" : "warning");
+    case "pull_request.changed": {
+      const d = e.data;
+      const ok = d.state === "open" || d.state === "merged" || d.state === "closed";
+      return note(c, e.seq, e.kind, pullWords(d.state, d.number, d.head, d.base ?? "", d.reason ?? ""), ok ? "plain" : "warning");
+    }
     case "workspace.placed": {
       // A move is a placement on another machine than the last one. `inc` counts the session's
       // workspaces on one machine, so a workspace made again on the same machine is no move.
