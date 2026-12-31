@@ -161,8 +161,8 @@ test("a preview that comes after the person typed a title fills only the rest, a
   await expect(form.getByLabel("Title")).toHaveValue("My own title");
   // Emptied by hand, the description says it goes with none, before the ask.
   await form.getByLabel("Description").fill("");
-  await expect(form.getByText("Left empty, it has no description.")).toBeVisible();
-  await expect(form.getByLabel("Description")).toHaveAccessibleDescription(/Left empty, it has no description\./);
+  await expect(form.getByText("Left empty, it goes with no description.")).toBeVisible();
+  await expect(form.getByLabel("Description")).toHaveAccessibleDescription(/Left empty, it goes with no description\./);
   await form.getByRole("button", { name: "Ask GitHub for it" }).click();
   await expect(form.getByRole("alert")).toContainText("Connect a Git login first.");
   expect(sent).toEqual([{ landing, base: "main", title: "My own title", body: "" }]);
@@ -195,6 +195,42 @@ test("a preview that can't be read leaves an untouched description out, so the s
   await form.getByRole("button", { name: "Ask GitHub for it" }).click();
   await expect(form.getByRole("alert")).toContainText("Connect a Git login first.");
   expect(sent).toEqual([{ landing, base: "", title: "My own title" }]);
+});
+
+test("an ask made while the preview is still being read leaves the untouched description out, so the server's words go", async ({ page, server, ada, pg }) => {
+  const { sid } = await githubSession(server, ada);
+  const landing = pushed(pg, server, sid, "mend/fix-cart");
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/pull-requests/preview`,
+    async (r) => {
+      // Held past the ask: a preview waiting for a diff slot.
+      await held;
+      return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ landing, head: "mend/fix-cart", base: "main", title: "T", body: "B", from: "commits" }) });
+    },
+  );
+  const sent: unknown[] = [];
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/pull-requests`,
+    (r) => {
+      if (r.request().method() !== "POST") return r.continue();
+      sent.push(r.request().postDataJSON() as unknown);
+      return r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "git_login", message: "connect a login" }) });
+    },
+  );
+  await signIn(page, server, ada);
+  await changeTab(page, server, sid);
+  await page.getByRole("button", { name: "Open a pull request" }).click();
+  const form = page.getByRole("form", { name: "A pull request from mend/fix-cart" });
+  await expect(form).toContainText("Reading what it would say");
+  await form.getByLabel("Title").fill("My own title");
+  await form.getByRole("button", { name: "Ask GitHub for it" }).click();
+  await expect(form.getByRole("alert")).toContainText("Connect a Git login first.");
+  expect(sent).toEqual([{ landing, base: "", title: "My own title" }]);
+  release();
 });
 
 test("when the agent's commits say nothing, the form says the words are Mend's own, so the person can write better ones", async ({ page, server, ada, pg }) => {

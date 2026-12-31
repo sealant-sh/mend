@@ -117,14 +117,14 @@ export const readPreview = (session: string, landing: string, base: string): Pro
 };
 
 /**
- * What an ask sends as the description: none for one left empty (GitHub allows it), once the
- * person or the preview has set it; left out, so the server sends its own words, only when the
- * preview couldn't be read and the person never touched it.
+ * What an ask sends as the description: as it stands, none for one left empty (GitHub allows
+ * it), once the person or the preview has set it. Left out, so the server sends its own words,
+ * whenever neither has: the preview still being read, or not read at all, and the field untouched.
  */
-export const draftBody = (body: string, previewFailed: boolean, touched: boolean): string | undefined => (previewFailed && !touched ? undefined : body);
+export const draftBody = (body: string, previewFilled: boolean, touched: boolean): string | undefined => (!previewFilled && !touched ? undefined : body);
 
 /** What a description left empty says it sends: the server's words only when it is left out. */
-export const bodyNote = (from: "commits" | "mend" | null, serverFills: boolean): string => (serverFills ? emptyWords(from) : "Left empty, it has no description.");
+export const bodyNote = (from: "commits" | "mend" | null, serverFills: boolean): string => (serverFills ? emptyWords(from) : "Left empty, it goes with no description.");
 
 /** Whose words the server sends in place of a field left empty, by the preview's `from`. */
 export const emptyWords = (from: "commits" | "mend" | null): string =>

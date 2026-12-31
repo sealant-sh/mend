@@ -270,7 +270,7 @@ function PullForm({ session, projectId, landing, onClose }: { readonly session: 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     // A description left out gets the server's words; one sent as "" goes with none.
-    const sent = draftBody(body, preview === "failed", edited.current.body);
+    const sent = draftBody(body, preview === "read" || preview === "mend", edited.current.body);
     const draft = { landing: landing.id, base: base.trim(), title: title.trim(), ...(sent === undefined ? {} : { body: sent }) };
     const key = JSON.stringify(draft);
     const opId = op !== null && op.draft === key ? op.id : newOperation();
@@ -320,7 +320,7 @@ function PullForm({ session, projectId, landing, onClose }: { readonly session: 
           />
           {body.trim() === "" && preview !== "reading" ? (
             <p id={`${id}-body-empty`} className="text-meta text-foreground-2">
-              {bodyNote(from, preview === "failed" && !edited.current.body)}
+              {bodyNote(from, preview !== "read" && preview !== "mend" && !edited.current.body)}
             </p>
           ) : null}
           <FieldDescription id={`${id}-words`} aria-live="polite">
