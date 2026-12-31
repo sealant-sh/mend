@@ -76,6 +76,14 @@ takes `#12`, `!12` or `12`. Every word names the forge.
   false`), `GET .../merge_requests/:iid`, and `PUT .../merge_requests/:iid/merge` with `sha` (the
   head the person saw), `squash`, and `should_remove_source_branch: false`. Mend never asks for
   `merge_when_pipeline_succeeds`, `auto_merge` or a merge train.
+- **The branch it goes into is asked first.** GitLab makes a merge request into a branch that is
+  not there (CE 18.0.1 answered 201, `preparing`), where GitHub refuses one (422). So before one is
+  made, `GET /projects/:id/repository/branches/:branch`, the name one URL-encoded segment
+  (`feature%2Fx`), with the same login and through the same guard. A 404 says the branch is
+  missing only because the project was read a moment before with that login: the person reads
+  "there is no branch trunk on GitLab to merge into: name another with --base", and nothing is
+  made. Any other answer holds nothing up: the merge request is asked for, and GitLab says what it
+  says.
 - **Only the project's own branch.** A project's list of merge requests holds those into it from
   a fork too, and anyone who may fork it can open one from their own `mend/fix`. GitHub's ask
   names `owner:branch`, so it cannot; GitLab's names the branch alone. A merge request is the

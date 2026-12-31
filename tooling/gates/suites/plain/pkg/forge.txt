@@ -27,6 +27,7 @@ forge.git's words keep no part of a login: the token, its Basic form, its base64
 forge.making a merge request: made, open already, no such base, or refused
 forge.making one: made, one open already, nothing to pull, no such base, and the rest
 forge.only open pull requests are found: a closed or merged one is never the one there
+forge.the branch a merge request goes into is asked first, its name one path segment, and only a 404 says it is not there
 forge.the check sends the token in the forge's own header, and nowhere else
 forge.the forge's reason on its remote: lines is read, as a failed push keeps them
 forge.the merge method is the one named when the repository allows it, or its only one, and never a guess
