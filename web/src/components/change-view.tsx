@@ -1,0 +1,398 @@
+import { InlineAlert } from "@mend/ui/components/banner";
+import { Button } from "@mend/ui/components/ui/button";
+import { NativeSelect, NativeSelectOption } from "@mend/ui/components/ui/native-select";
+import { cn } from "@mend/ui/lib/utils";
+import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+
+import type { Failure } from "#/api/client.ts";
+import type { ChangeList } from "#/api/generated.ts";
+import { columnsOf, type DiffLine, parseDiff, ReadQueue, readChange, readDiff, retryable } from "#/lib/change.ts";
+import type { Conversation } from "#/lib/conversation.ts";
+import { failureWords, sentence, type Words } from "#/lib/words.ts";
+
+/**
+ * A session's change (main's `change-view.tsx` and `diff-file.tsx`): the files of its newest
+ * checkpoint, or of one turn's, each folded under a header with its path and counts; a file's diff
+ * is read only when it is opened. Reads go through one queue for the page, two at a time, so the
+ * server's own limit is never shown as an error (lib/change.ts). A list read again, when a turn
+ * ends, replaces the one shown only once it has come: open files stay open, the page keeps its
+ * place, and an open file's diff is read again in place.
+ */
+
+/** How much of a big change is drawn at first, and how much more on each frame once the rest is asked for. */
+const FIRST_FILES = 300;
+const FIRST_LINES = 2_000;
+const MORE_FILES = 500;
+const MORE_LINES = 1_000;
+/** Drawn in parts of this many, each its own component: a step draws only the part it adds. */
+const PART = 500;
+
+/**
+ * The first `first` of `total` things to draw, and a way to draw the rest: `step` more a frame,
+ * so a big list never holds the page for long.
+ */
+const useDrawn = (total: number, first: number, step: number): readonly [number, () => void] => {
+  const [drawn, setDrawn] = useState(first);
+  const [growing, setGrowing] = useState(false);
+  useEffect(() => {
+    if (!growing) return;
+    if (drawn >= total) {
+      setGrowing(false);
+      return;
+    }
+    const frame = requestAnimationFrame(() => setDrawn((d) => d + step));
+    return () => cancelAnimationFrame(frame);
+  }, [growing, drawn, total, step]);
+  return [Math.min(drawn, total), () => setGrowing(true)];
+};
+
+/**
+ * How much of a big list is drawn, and "Show the rest" until all of it is. Once it is, the button
+ * gives way to a line that takes the focus the button had, without scrolling to it.
+ */
+function DrawnSoFar({ drawn, total, noun, onRest }: { readonly drawn: number; readonly total: number; readonly noun: string; readonly onRest: () => void }) {
+  const [asked, setAsked] = useState(false);
+  const done = useRef<HTMLParagraphElement>(null);
+  const all = drawn >= total;
+  useEffect(() => {
+    if (all && asked && (document.activeElement === null || document.activeElement === document.body)) done.current?.focus({ preventScroll: true });
+  }, [all, asked]);
+  if (all)
+    return asked ? (
+      <p ref={done} tabIndex={-1} className="text-center text-meta text-foreground-2 outline-none">
+        All {total.toLocaleString("en")} {noun} shown.
+      </p>
+    ) : null;
+  return (
+    <div className="grid justify-items-center gap-1">
+      <p className="text-meta text-foreground-2">
+        {drawn.toLocaleString("en")} of {total.toLocaleString("en")} {noun} shown.
+      </p>
+      <Button
+        variant="outline"
+        size="sm"
+        className="max-lg:h-11"
+        onClick={() => {
+          setAsked(true);
+          onRest();
+        }}
+      >
+        Show the rest
+      </Button>
+    </div>
+  );
+}
+
+/** A failure's words, and whether the person may try again. */
+type Failed = Words & { readonly retry: boolean };
+
+const failed = (f: Failure): Failed => ({ ...changeWords(f), retry: retryable(f) });
+
+function FailedAlert({ failure, onRetry }: { readonly failure: Failed; readonly onRetry: () => void }) {
+  return (
+    <InlineAlert tone="info" title={failure.title}>
+      {failure.detail}
+      {failure.retry ? (
+        <span className="mt-2 block">
+          <Button variant="outline" size="sm" className="max-lg:h-11" onClick={onRetry}>
+            Try again
+          </Button>
+        </span>
+      ) : null}
+    </InlineAlert>
+  );
+}
+
+type ChangeFile = ChangeList["files"][number];
+
+const STATUS: Readonly<Record<string, { readonly mark: string; readonly words: string }>> = {
+  added: { mark: "A", words: "added" },
+  modified: { mark: "M", words: "changed" },
+  deleted: { mark: "D", words: "deleted" },
+  renamed: { mark: "R", words: "renamed" },
+  copied: { mark: "C", words: "copied" },
+  type_changed: { mark: "T", words: "changed type" },
+};
+
+/** What a refusal of the change says, in words: the server's own, which are written for a person. */
+export const changeWords = (f: Failure): Words => {
+  if (f.kind === "refused") {
+    switch (f.code) {
+      case "no_checkpoint":
+        return { title: "No change yet.", detail: f.message === "" ? "The end of the first turn makes the session's first checkpoint." : sentence(f.message) };
+      case "running":
+        return { title: "That turn hasn't ended.", detail: sentence(f.message) };
+      // The queue waits for these on its own: one that comes back here has spent its tries.
+      case "making":
+        return { title: "The checkpoint is still being made.", detail: "This page waited for it for a while and stopped. Try again in a moment." };
+      case "busy":
+        return { title: "The server is still busy.", detail: "This page waited for it for a while and stopped. Try again in a moment." };
+      case "no_base":
+      case "refused":
+        return { title: "Mend can't show this change.", detail: sentence(f.message) };
+      case "too_large":
+        return { title: "Too large to show here.", detail: "mend diff shows it in a terminal." };
+      case "path_not_text":
+        return { title: "This file's name isn't text.", detail: "Its diff is in the whole change: mend diff shows it." };
+      case "no_file":
+        return { title: "This file isn't in the change any more.", detail: "The change moved on; open it again from the list." };
+    }
+  }
+  return failureWords(f, "Reading the change");
+};
+
+const dirAndName = (path: string): { readonly dir: string; readonly name: string } => {
+  const at = path.lastIndexOf("/");
+  return at < 0 ? { dir: "", name: path } : { dir: path.slice(0, at + 1), name: path.slice(at + 1) };
+};
+
+export function ChangeView({ session, conversation }: { readonly session: string; readonly conversation: Conversation }) {
+  const queue = useMemo(() => new ReadQueue(2), []);
+  const [turn, setTurn] = useState<number | null>(null);
+  // The last list read, and the last failure, each for the turn it was read for: a list read again
+  // replaces the one shown only when it comes, and a failure then shows above what is kept.
+  const [list, setList] = useState<{ readonly turn: number | null; readonly list: ChangeList } | null>(null);
+  const [failure, setFailure] = useState<{ readonly turn: number | null; readonly failure: Failed } | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const turns = [...conversation.turns.values()].filter((t) => t.phase === "settled").sort((a, b) => a.ordinal - b.ordinal);
+  // A turn that ends makes a checkpoint: the list is read again when the number of ended turns moves.
+  const ended = turns.length;
+
+  useEffect(() => {
+    let live = true;
+    void queue
+      .run(
+        () => readChange(session, turn),
+        () => live && setWaiting(true),
+      )
+      .then((r) => {
+        if (!live) return;
+        setWaiting(false);
+        if (r.ok) {
+          setList({ turn, list: r.data });
+          setFailure(null);
+        } else setFailure({ turn, failure: failed(r.failure) });
+      });
+    return () => {
+      live = false;
+    };
+  }, [queue, session, turn, ended, attempt]);
+
+  const shown = list !== null && list.turn === turn ? list.list : null;
+  const failing = failure !== null && failure.turn === turn ? failure.failure : null;
+  const files = shown === null ? [] : shown.files;
+  const [drawn, drawRest] = useDrawn(files.length, FIRST_FILES, MORE_FILES);
+  const added = files.reduce((n, f) => n + f.added, 0);
+  const removed = files.reduce((n, f) => n + f.removed, 0);
+
+  return (
+    <div className="grid gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-row text-foreground-2" aria-live="polite">
+          {shown === null ? (failing !== null ? "" : waiting ? "The server is busy; reading the change when it can…" : "Reading the change…") : `${files.length === 1 ? "1 file" : `${files.length} files`}, +${added} −${removed}${shown.cut === true ? " (the first 10,000)" : ""}`}
+        </p>
+        {/* Always there, so the first turn to end moves nothing on the page. */}
+        <label className="flex items-center gap-2 text-row text-foreground-2">
+          Show
+          <NativeSelect value={turn === null ? "" : String(turn)} onChange={(e) => setTurn(e.target.value === "" ? null : Number(e.target.value))} aria-label="Which change">
+            <NativeSelectOption value="">The whole session</NativeSelectOption>
+            {turns.map((t) => (
+              <NativeSelectOption key={t.id} value={String(t.ordinal)}>
+                Turn {t.ordinal}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </label>
+      </div>
+      {shown !== null && shown.behind !== undefined && shown.behind !== "" ? <p className="text-meta text-foreground-2">{sentence(shown.behind)}</p> : null}
+      {failing === null ? null : <FailedAlert failure={failing} onRetry={() => setAttempt((a) => a + 1)} />}
+      {shown === null ? null : files.length === 0 ? (
+        <p className="text-row text-foreground-2">No files changed.</p>
+      ) : (
+        <>
+          {/* Block flow, not a grid: a part added lays out only itself. Clipped to its corners with
+              `overflow: clip`, which, unlike `hidden`, is no scroll container, so a file's header
+              sticks to the panel's top; and, being none, it takes `min-w-0` to stay a grid item as
+              wide as the view. A part paints nothing outside itself, so the rings inside are drawn
+              inset. */}
+          <div className="min-w-0 overflow-clip rounded-xl border [&>div:first-child>section:first-child]:border-t-0">
+            {Array.from({ length: Math.ceil(drawn / PART) }, (_, n) => (
+              <FilePart key={n} files={files} from={n * PART} to={Math.min((n + 1) * PART, drawn)} session={session} turn={turn} checkpoint={shown.checkpoint} queue={queue} />
+            ))}
+          </div>
+          <DrawnSoFar drawn={drawn} total={files.length} noun="files" onRest={drawRest} />
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Files `from` to `to` of a list: drawn again only when the list, or what of it is drawn, changes. */
+const FilePart = memo(function FilePart({ files, from, to, session, turn, checkpoint, queue }: { readonly files: ReadonlyArray<ChangeFile>; readonly from: number; readonly to: number; readonly session: string; readonly turn: number | null; readonly checkpoint: number; readonly queue: ReadQueue }) {
+  // A part off the screen is neither laid out nor painted until it comes near (`content-visibility`),
+  // sized meanwhile by its rows, about 41 px each, then by its last real size.
+  return (
+    <div className="[content-visibility:auto]" style={{ containIntrinsicBlockSize: `auto ${(to - from) * 41}px` }}>
+      {files.slice(from, to).map((f) => (
+        // By path, not checkpoint: a list read again keeps each file's state, open or not.
+        <FileDiff key={`${turn ?? "all"}:${f.path}`} session={session} turn={turn} checkpoint={checkpoint} file={f} queue={queue} />
+      ))}
+    </div>
+  );
+});
+
+function FileDiff({ session, turn, checkpoint, file, queue }: { readonly session: string; readonly turn: number | null; readonly checkpoint: number; readonly file: ChangeFile; readonly queue: ReadQueue }) {
+  const [open, setOpen] = useState(false);
+  // The diff last read, of the checkpoint it was read at: one of an earlier checkpoint stays shown
+  // while the file is read again. A failure is of one try (`attempt`) at one checkpoint.
+  const [diff, setDiff] = useState<{ readonly text: string; readonly checkpoint: number } | null>(null);
+  const [failure, setFailure] = useState<{ readonly failure: Failed; readonly key: string } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [waiting, setWaiting] = useState(false);
+  const key = `${checkpoint}:${attempt}`;
+  const current = diff !== null && diff.checkpoint === checkpoint;
+  const failing = failure !== null && failure.key === key ? failure.failure : null;
+  const bodyId = useId();
+  const status = STATUS[file.status] ?? { mark: "?", words: file.status };
+  const { dir, name } = dirAndName(file.path);
+
+  // Read when open and not read at this checkpoint, nor failed at this try.
+  const wanted = open && !current && failing === null;
+  useEffect(() => {
+    if (!wanted) return;
+    let live = true;
+    void queue
+      .run(
+        () => readDiff(session, file.path, turn),
+        () => live && setWaiting(true),
+      )
+      .then((r) => {
+        if (!live) return;
+        setWaiting(false);
+        if (r.ok) {
+          setDiff({ text: r.data, checkpoint });
+          setFailure(null);
+        } else setFailure({ failure: failed(r.failure), key });
+      });
+    return () => {
+      live = false;
+    };
+  }, [wanted, key, checkpoint, queue, session, file.path, turn]);
+
+  const toggle = () => {
+    // A file opened again after a failure is read again.
+    if (!open && failure !== null) setAttempt((a) => a + 1);
+    setOpen(!open);
+  };
+
+  return (
+    <section aria-label={file.path} className="min-w-0 border-t bg-background">
+      <div className="sticky top-0 z-10 flex min-h-10 items-center gap-2.5 bg-background pr-3 pl-3">
+        <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={toggle} className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset max-lg:min-h-11">
+          {open ? <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-foreground-2" /> : <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-foreground-2" />}
+          <span aria-hidden className="w-4 shrink-0 font-mono text-meta text-foreground-2">
+            {status.mark}
+          </span>
+          <span className="min-w-0 truncate font-mono text-meta">
+            {file.old_path === undefined || file.old_path === "" ? null : <span className="text-foreground-2">{file.old_path} → </span>}
+            <span className="text-foreground-2">{dir}</span>
+            <span className="text-foreground">{name}</span>
+          </span>
+          <span className="sr-only">, {status.words}</span>
+        </button>
+        <span className="shrink-0 font-mono text-meta">
+          {file.binary ? (
+            <span className="text-foreground-2">binary</span>
+          ) : (
+            <>
+              <span className="text-success">+{file.added}</span> <span className="text-destructive">−{file.removed}</span>
+            </>
+          )}
+        </span>
+      </div>
+      {open ? (
+        <div id={bodyId} className="border-t">
+          {failing !== null ? (
+            <div className="p-3">
+              <FailedAlert failure={failing} onRetry={() => setAttempt((a) => a + 1)} />
+            </div>
+          ) : current ? null : (
+            <p className="px-4 py-3 text-meta text-foreground-2" aria-live="polite">
+              {waiting ? "The server is busy; reading the diff when it can…" : diff === null ? "Reading the diff…" : "The change moved on: reading this file's diff again…"}
+            </p>
+          )}
+          {diff === null ? null : <DiffLines text={diff.text} path={file.path} />}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function DiffLines({ text, path }: { readonly text: string; readonly path: string }) {
+  const lines = useMemo(() => parseDiff(text), [text]);
+  // As wide as its longest line, in the font's columns, beside the number columns (8, 8 and 3) and
+  // the text's right padding: every part the same, so a long line's color runs under all its text.
+  const width = useMemo(() => `calc(${19 + lines.reduce((most, l) => Math.max(most, columnsOf(l.text)), 0)}ch + 1rem)`, [lines]);
+  const [drawn, drawRest] = useDrawn(lines.length, FIRST_LINES, MORE_LINES);
+  if (lines.length === 0) return <p className="px-4 py-3 text-meta text-foreground-2">No lines changed.</p>;
+  return (
+    <>
+      {/* Long lines scroll sideways: the box takes focus, so a keyboard scrolls it too (WCAG 2.1.1;
+          axe's scrollable-region-focusable). */}
+      {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
+      <div className="overflow-x-auto outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset" tabIndex={0} role="group" aria-label={`Diff of ${path}`}>
+        {Array.from({ length: Math.ceil(drawn / PART) }, (_, n) => (
+          <LinePart key={n} lines={lines} from={n * PART} to={Math.min((n + 1) * PART, drawn)} width={width} />
+        ))}
+      </div>
+      {lines.length > FIRST_LINES ? (
+        <div className="border-t px-4 py-3">
+          <DrawnSoFar drawn={drawn} total={lines.length} noun="lines" onRest={drawRest} />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** Lines `from` to `to` of a diff, as their own rows: drawn again only when what of it is drawn changes. */
+const LinePart = memo(function LinePart({ lines, from, to, width }: { readonly lines: ReadonlyArray<DiffLine>; readonly from: number; readonly to: number; readonly width: string }) {
+  // A table of its own, laid out by its columns' set widths: a part added lays out only itself, and
+  // the parts' columns line up.
+  return (
+    // Off the screen, neither laid out nor painted until it comes near; about 16 px a line till then.
+    // It paints nothing outside itself (`content-visibility` contains its paint), so it is as wide as
+    // its table, in the table's own font, for the box around to scroll.
+    <div className="min-w-full font-mono text-xs [content-visibility:auto]" style={{ containIntrinsicBlockSize: `auto ${(to - from) * 16}px`, width }}>
+    <table className="w-full table-fixed border-collapse font-mono text-xs">
+      <colgroup>
+        <col className="w-[8ch]" />
+        <col className="w-[8ch]" />
+        <col className="w-[3ch]" />
+        <col />
+      </colgroup>
+      <tbody>
+      {lines.slice(from, to).map((l, i) => (
+        <tr
+          // A line's place is its name: the diff doesn't change while it is shown.
+          // oxlint-disable-next-line no-array-index-key
+          key={from + i}
+          className={cn(l.kind === "added" && "bg-success/10", l.kind === "removed" && "bg-destructive/10", l.kind === "hunk" && "bg-muted text-foreground-2")}
+        >
+          <td className="px-2 text-right whitespace-nowrap text-foreground-2 select-none">{l.old ?? ""}</td>
+          <td className="px-2 text-right whitespace-nowrap text-foreground-2 select-none">{l.new ?? ""}</td>
+          <td className="pl-1 text-foreground-2 select-none" aria-hidden>
+            {l.kind === "added" ? "+" : l.kind === "removed" ? "−" : ""}
+          </td>
+          <td className={cn("pr-4 whitespace-pre text-foreground", l.kind === "note" && "text-foreground-2 italic")}>
+            {l.kind === "added" ? <span className="sr-only">Added: </span> : l.kind === "removed" ? <span className="sr-only">Removed: </span> : null}
+            {l.text}
+          </td>
+        </tr>
+      ))}
+      </tbody>
+    </table>
+    </div>
+  );
+});

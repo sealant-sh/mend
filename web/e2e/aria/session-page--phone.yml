@@ -4,11 +4,15 @@
   - heading "Fix the cart total" [level=1]
   - paragraph: checkout · Codex
   - text: No machine can take it
-  - article "Turn 1":
-    - paragraph: Go on
-    - paragraph: Queued.
-  - status: No machine is connected; the prompt waits until one is.
-  - paragraph
+  - tablist "What to show":
+    - tab "Conversation" [selected]
+    - tab "Change"
+  - tabpanel "Conversation":
+    - article "Turn 1":
+      - paragraph: Go on
+      - paragraph: Queued.
+    - status: No machine is connected; the prompt waits until one is.
+    - paragraph
   - paragraph: Its prompt hasn't been sent yet.
   - button "Take back prompt"
   - textbox "Message to the agent":

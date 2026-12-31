@@ -29,17 +29,21 @@
   - heading "Clean the build" [level=1]
   - paragraph: checkout · Codex
   - text: Waiting on you
-  - article "Turn 1":
-    - paragraph: Clean the build and run the tests.
-    - paragraph: The build folder holds old output. I'll clear it first.
-    - region "The agent asks to go on":
-      - paragraph: The agent asks first
-      - paragraph: rm -rf build
-      - paragraph: To start from a clean build.
-      - button "Approve once"
-      - button "Always allow in this session"
-      - button "Deny"
-  - paragraph
+  - tablist "What to show":
+    - tab "Conversation" [selected]
+    - tab "Change"
+  - tabpanel "Conversation":
+    - article "Turn 1":
+      - paragraph: Clean the build and run the tests.
+      - paragraph: The build folder holds old output. I'll clear it first.
+      - region "The agent asks to go on":
+        - paragraph: The agent asks first
+        - paragraph: rm -rf build
+        - paragraph: To start from a clean build.
+        - button "Approve once"
+        - button "Always allow in this session"
+        - button "Deny"
+    - paragraph
   - paragraph: A prompt you send now runs after this turn.
   - button "Stop turn"
   - textbox "Message to the agent":

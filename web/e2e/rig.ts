@@ -127,7 +127,12 @@ export interface ServerOptions {
    * stop never refuses one in flight and fails the test on the console's error.
    */
   readonly settle?: () => Promise<void>;
+  /** A store and repositories of its own (`--store`, `--repos`, with the key), so it answers a session's change. */
+  readonly keepsChanges?: boolean;
 }
+
+/** Where a server with `keepsChanges` keeps its repositories: `<repos>/<project>.git` is a project's. */
+export const reposOf = (scratch: string, port: number): string => join(scratch, `repos-${port}`);
 
 /** 4.2b's stand-in forge: GitHub's and GitLab's `/user` over TLS, every token made up. */
 const FORGE_PY = fileURLToPath(new URL("../../apps/mend-server/testdata/forge.py", import.meta.url));
@@ -207,9 +212,10 @@ export const startServer = async (db: string, web: string, scratch: string, opti
   let child: ChildProcess | null = null;
   const launch = async (dir: string) => {
     const fd = openSync(logPath, "a");
-    const keyArgs = options.keepsLogins === true ? ["--store-key-file", join(scratch, `master-${port}.key`)] : [];
+    const keyArgs = options.keepsLogins === true || options.keepsChanges === true ? ["--store-key-file", join(scratch, `master-${port}.key`)] : [];
+    const changeArgs = options.keepsChanges === true ? ["--store", join(scratch, `store-${port}`), "--repos", reposOf(scratch, port)] : [];
     const forgeArgs = options.forge === undefined ? [] : ["--forge-host", "forge.localhost", "--forge-host", "gitlab.localhost", "--forge-ca-file", options.forge.caFile];
-    child = spawn(SERVER_BIN, ["--listen", `127.0.0.1:${port}`, "--database-url", db, "--web", dir, ...keyArgs, ...forgeArgs], {
+    child = spawn(SERVER_BIN, ["--listen", `127.0.0.1:${port}`, "--database-url", db, "--web", dir, ...keyArgs, ...changeArgs, ...forgeArgs], {
       // A clean environment: nothing of the machine's own Mend reaches the server under test.
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", MEND_LOG_FORMAT: "json", HOME: scratch, ...(process.env["LD_LIBRARY_PATH"] === undefined ? {} : { LD_LIBRARY_PATH: process.env["LD_LIBRARY_PATH"] }) },
       stdio: ["ignore", fd, fd],

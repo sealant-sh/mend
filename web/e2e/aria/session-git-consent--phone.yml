@@ -4,17 +4,21 @@
   - heading "Fix the cart total" [level=1]
   - paragraph: checkout · Codex
   - text: Waiting on you
-  - article "Turn 1":
-    - paragraph: Fix the cart total.
-    - paragraph: Queued.
-  - region "May your Git login be used?":
-    - paragraph: May your Git login be used for this project's repositories?
-    - paragraph: "Someone else made this project, and everyone who sees it reads what this session holds. So Mend asks before your login reads these for the session:"
-    - list:
-      - listitem: /srv/repos/checkout
-    - button "Allow"
-    - button "Clone without my login"
-  - paragraph
+  - tablist "What to show":
+    - tab "Conversation" [selected]
+    - tab "Change"
+  - tabpanel "Conversation":
+    - article "Turn 1":
+      - paragraph: Fix the cart total.
+      - paragraph: Queued.
+    - region "May your Git login be used?":
+      - paragraph: May your Git login be used for this project's repositories?
+      - paragraph: "Someone else made this project, and everyone who sees it reads what this session holds. So Mend asks before your login reads these for the session:"
+      - list:
+        - listitem: /srv/repos/checkout
+      - button "Allow"
+      - button "Clone without my login"
+    - paragraph
   - paragraph: Its prompt hasn't been sent yet.
   - button "Take back prompt"
   - textbox "Message to the agent":
