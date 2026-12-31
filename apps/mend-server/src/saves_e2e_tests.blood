@@ -238,17 +238,21 @@ test "a session's work leaves its workspace, a stop says saved, and what the ser
         }
         let r = new_rig(kit)?
         let failures: Vec<str> = []
-        let repo = rig_path(r, "repo")
-        std.sys.Fs.make_dir_all(repo)?
-        make_repo(repo, "normal", 20)?
-        let _ = sh_run("set -e; cd '$repo'; printf '$PLAIN_MARKER\\n' > secret.txt; mkdir -p node_modules/pkg; head -c 3000000 /dev/urandom > node_modules/pkg/blob.bin; printf 'x' > node_modules/pkg/index.js; git add secret.txt; git commit -qm marker")?
-        let store = store_for(r)
-        let port = free_port(r)?
         let server_log = rig_path(r, "server.log")
         let node_log = rig_path(r, "node.log")
-        let srv = bg_server_store(r, port, server_log, 0, store)?
-        let node = try bg_node(r, port, node_log)
+        // Every step after the rig is inside the `try`: a failing one is said with its path, the
+        // node's and server's words follow, and what started is ended.
+        let srv: Option<Bg> = .None
+        let node: Option<Bg> = .None
         let ran = try {
+            let repo = rig_path(r, "repo")
+            std.sys.Fs.make_dir_all(repo)?
+            make_repo(repo, "normal", 20)?
+            let _ = sh_run("set -e; cd '$repo'; printf '$PLAIN_MARKER\\n' > secret.txt; mkdir -p node_modules/pkg; head -c 3000000 /dev/urandom > node_modules/pkg/blob.bin; printf 'x' > node_modules/pkg/index.js; git add secret.txt; git commit -qm marker")?
+            let store = store_for(r)
+            let port = free_port(r)?
+            srv = .Some(bg_server_store(r, port, server_log, 0, store)?)
+            node = .Some(bg_node(r, port, node_log)?)
             let sid = session_on(port, r.key, repo, mut failures)?
             let t1 = prompt(port, r.key, sid, "first", mut failures)?
             let s1 = read_until_settled(port, r.key, sid, t1, 300_000)?
@@ -296,9 +300,9 @@ test "a session's work leaves its workspace, a stop says saved, and what the ser
             // The same as a person types it: where the saves are, a stop that waits, and the word.
             cli_saves(r, port, sid, mut failures)?
         }
-        if node is .Ok(n) { kill_bg(n) }
-        kill_bg(srv)
-        check(mut failures, node.is_ok() && ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Some(n) { kill_bg(n) }
+        if srv is .Some(s) { kill_bg(s) }
+        check(mut failures, ran.is_ok(), "ran without I/O errors, each step: ${std.text.show(ran)}")
         if !failures.is_empty() {
             let said_node = std.sys.Fs.read_text(node_log) ?? ""
             let said_server = std.sys.Fs.read_text(server_log) ?? ""
