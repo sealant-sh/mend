@@ -1,0 +1,15 @@
+namespace mend.server
+
+test "a project's network policy shows as stored, and hosts that do not read are said, never shown as none" {
+    let r = store.NetworkRow { project: "p1", mode: "restricted", hosts: r#"[{"host": "pypi.org", "ports": [443]}, {"host": "files.example", "ports": [443, 8443], "paths": ["/dist/"]}]"#, revision: 4, changed_by: "ada", changed_at: "2026-12-31T10:00:00.000000Z" }
+    let .Ok(v) = network_view(r) else { assert false; return }
+    assert v.mode == "restricted" && v.revision == 4 && v.hosts.len() == 2
+    assert v.hosts[1] == api.NetworkHost { host: "files.example", ports: [443, 8443], paths: ["/dist/"] }
+    // A host with no ports is on 443.
+    let bare = network_view(store.NetworkRow { project: "p1", mode: "restricted", hosts: r#"[{"host": "pypi.org"}]"#, revision: 1, changed_by: "", changed_at: "" })
+    assert bare is .Ok(b) && b.hosts[0].ports == [443]
+    let fresh = network_view(store.NetworkRow { project: "p1", mode: "standard", hosts: "[]", revision: 0, changed_by: "", changed_at: "" })
+    assert fresh is .Ok(f) && f.hosts.is_empty() && f.revision == 0
+    let broken = network_view(store.NetworkRow { project: "p1", mode: "restricted", hosts: r#"{"host": 1}"#, revision: 2, changed_by: "", changed_at: "" })
+    assert broken is .Err(why) && why.contains("do not read")
+}

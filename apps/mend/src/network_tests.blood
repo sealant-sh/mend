@@ -1,0 +1,12 @@
+namespace mend
+
+test "mend project network says Standard as every project starts, and Restricted with each host" {
+    let standard = network_text(api.NetworkPolicy { project: "p1", mode: "standard", revision: 0 })
+    assert standard.starts_with("Standard (as every project starts)")
+    let none = network_text(api.NetworkPolicy { project: "p1", mode: "restricted", revision: 2, changed_at: "2026-12-31T10:00:00Z" })
+    assert none.contains("Restricted (revision 2, changed 2026-12-31T10:00:00Z)") && none.contains("No host is listed.")
+    let some = network_text(api.NetworkPolicy { project: "p1", mode: "restricted", revision: 3, changed_at: "t", hosts: [api.NetworkHost { host: "pypi.org" }, api.NetworkHost { host: "files.example", ports: [443, 8443], paths: ["/dist/"] }] })
+    assert some.contains("  pypi.org:443\n") && some.contains("  files.example:443,8443 under /dist/\n")
+    // Until 6b, a machine's own flags may be stricter, and the words say so.
+    for s in [standard, none, some] { assert s.ends_with(FLAGS_STRICTER) }
+}

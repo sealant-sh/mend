@@ -1,0 +1,24 @@
+namespace store
+
+// A project's network policy (docs/blood-git-logins.md, 6): its row in `network_policies`, or the
+// Standard at revision 0 every project has until an owner changes it.
+
+@derive(sql.Row, Eq, Show)
+pub struct NetworkRow {
+    pub project: str
+    pub mode: str
+    /// The hosts, as the row's jsonb: `[{"host", "ports", "paths"}]`.
+    pub hosts: str
+    pub revision: i64
+    pub changed_by: str
+    pub changed_at: str
+}
+
+/// Project `g.subject()`'s network policy (`ReadNetwork`), or `None` when the grant is for another
+/// action or the project is gone.
+pub fn network_policy(g: access.Grant) -> Option<NetworkRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ReadNetwork { return .None }
+    let project = g.subject()
+    let changed = iso("n.changed_at")
+    sql"SELECT p.id::text AS project, coalesce(n.mode, 'standard') AS mode, coalesce(n.hosts, '[]'::jsonb)::text AS hosts, coalesce(n.revision, 0) AS revision, coalesce(n.changed_by::text, '') AS changed_by, coalesce(${sql.frag(changed)}, '') AS changed_at FROM projects p LEFT JOIN network_policies n ON n.project_id = p.id WHERE p.id = $project::uuid".query_opt<NetworkRow>()?
+}

@@ -1,0 +1,19 @@
+namespace store
+
+/// A project's network policy, held by the server and sent to each workspace's proxy as a
+/// revision (docs/blood-git-logins.md, 6). No row is Standard at revision 0. Migration 19 is merging
+/// pull requests' (#2337).
+pub const M0020_NETWORK_POLICIES: str = r#"
+CREATE TABLE network_policies (
+    project_id uuid PRIMARY KEY REFERENCES projects (id) ON DELETE CASCADE,
+    mode text NOT NULL DEFAULT 'standard' CHECK (mode IN ('standard', 'restricted')),
+    -- The hosts Restricted allows beyond what every workspace keeps (its agent's login, its Git
+    -- logins, its project's repositories): [{"host", "ports", "paths"}], each host exact and
+    -- lowercase.
+    hosts jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(hosts) = 'array' AND jsonb_array_length(hosts) <= 256),
+    -- Grows with every change and is never used again: a proxy takes a policy only ahead of its own.
+    revision bigint NOT NULL CHECK (revision >= 1),
+    changed_by uuid REFERENCES people (id) ON DELETE SET NULL,
+    changed_at timestamptz NOT NULL DEFAULT now()
+);
+"#

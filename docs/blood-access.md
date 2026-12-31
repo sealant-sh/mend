@@ -40,6 +40,8 @@ someone in the same organization; anything in another organization is hidden fro
 | List and revoke invitations, read the audit log, list departed members' private projects | an owner | hidden | yes |
 | Read a project, start a session in it | a member who sees it | refused | yes |
 | Share a project, or make it private | an owner who sees it | refused | yes |
+| Read a project's network policy, and how far it has reached | anyone who sees the project | refused | yes |
+| Change a project's network policy | an owner who sees it | refused | no |
 | Take over a private project whose creator left | an owner | refused if they see it | yes |
 | Read a session: detail, events, diff, checkpoints, landings, saves | a member who sees its project, or its owner | | yes |
 | Send a turn, interrupt, land, export, discard, delete, recover | the session's owner | refused | yes |

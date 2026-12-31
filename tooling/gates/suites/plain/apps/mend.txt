@@ -31,6 +31,7 @@ mend.escape sequences, controls and carriage returns are removed
 mend.every command reads its flags and operands
 mend.following a turn shows each event once, and only that turn's
 mend.items, usage, requests and answers of the followed turn are seen, and a kind no version knows is shown
+mend.mend project network says Standard as every project starts, and Restricted with each host
 mend.mend server refuses what it cannot use, saying why
 mend.mend server's commands read their flags
 mend.only plain http to this machine is taken as a server

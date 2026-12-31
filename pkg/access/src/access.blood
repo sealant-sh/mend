@@ -82,6 +82,12 @@ pub enum Action {
     ShareProject
     /// Make a private project of a person who left one's own.
     TakeOver
+    /// Read its network policy, and how far the workspaces running now have it: anyone who sees
+    /// the project (docs/blood-git-logins.md, 6).
+    ReadNetwork
+    /// Change its network policy: an organization's owner who sees it, signed in, never by key,
+    /// since a wider policy is a way out of every workspace of the project.
+    ChangeNetwork
     // A session's.
     ReadSession
     /// Send a turn, or interrupt one.
@@ -135,7 +141,7 @@ pub enum Action {
 
 pub fn Action.all() -> Vec<Action> {
     [.ListProjects, .CreateProject, .ListSessions, .ReadOrg, .Invite, .ListInvites, .RevokeInvite, .ReadAudit, .ListOrphans,
-     .ReadProject, .AnswerGit, .CreateSession, .ShareProject, .TakeOver,
+     .ReadProject, .AnswerGit, .CreateSession, .ShareProject, .TakeOver, .ReadNetwork, .ChangeNetwork,
      .ReadSession, .Steer, .StopSession, .Land, .MergePullRequest, .Export, .Discard, .DeleteSession, .Recover,
      .ChangeRole, .RemoveMember, .Leave, .ResetLink,
      .ListKeys, .CreateKey, .RevokeKey, .ChangePassword, .SignOut, .SwitchOrg, .ApproveMachine, .ConnectLogin, .ListLogins, .RemoveLogin,
@@ -150,7 +156,7 @@ pub enum Kind { Org, Project, Session, Member, Own, Machine, Server }
 pub fn Action.kind(a: Action) -> Kind {
     match a {
         .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .Invite | .ListInvites | .RevokeInvite | .ReadAudit | .ListOrphans | .ListMachines => .Org,
-        .ReadProject | .AnswerGit | .CreateSession | .ShareProject | .TakeOver => .Project,
+        .ReadProject | .AnswerGit | .CreateSession | .ShareProject | .TakeOver | .ReadNetwork | .ChangeNetwork => .Project,
         .ReadSession | .Steer | .StopSession | .Land | .MergePullRequest | .Export | .Discard | .DeleteSession | .Recover | .AnswerRequest => .Session,
         .ChangeRole | .RemoveMember | .Leave | .ResetLink => .Member,
         .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .SignOut | .SwitchOrg | .ApproveMachine | .ConnectLogin | .ListLogins | .RemoveLogin => .Own,
@@ -188,11 +194,12 @@ priv fn sees_project(a: Actor, org: str, creator: str, shared: bool) -> bool {
 
 /// What an access key may never do, whoever's it is (ADR 0023): make, list or revoke keys, change
 /// a password, approve a machine or its pairing (the machine outlives the key), invite, issue a reset, switch organizations, sign out a browser,
+/// widen a project's network policy,
 /// act as the operator, or change who owns an organization. A stolen key cannot make itself a way
 /// in that outlives it. These need the person's own sign-in.
 pub fn Action.needs_sign_in(a: Action) -> bool {
     match a {
-        .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .ApproveMachine | .PairMachine | .Invite | .ResetLink | .SwitchOrg | .SignOut | .ChangeRole | .OperatorRead | .OperatorWrite => true,
+        .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .ApproveMachine | .PairMachine | .Invite | .ResetLink | .SwitchOrg | .SignOut | .ChangeRole | .ChangeNetwork | .OperatorRead | .OperatorWrite => true,
         _ => false,
     }
 }
@@ -241,9 +248,9 @@ priv fn decide_person(a: Actor, act: Action, t: Target) -> Verdict {
             }
             if !sees { return .Hidden }
             match act {
-                .ReadProject | .AnswerGit | .CreateSession => .Allow,
+                .ReadProject | .AnswerGit | .CreateSession | .ReadNetwork => .Allow,
                 // Its creator chose when they made it; after that only an owner who sees it.
-                .ShareProject => if owner { .Allow } else { .Refused },
+                .ShareProject | .ChangeNetwork => if owner { .Allow } else { .Refused },
                 _ => .Hidden,
             }
         },

@@ -9,7 +9,7 @@ pub fn is_people_route(r: api.Route) -> bool {
     match r {
         .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation
         | .GetOrg | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
-        | .Audit | .Departed | .ShareProject | .TakeOver | .ListKeys | .CreateKey | .RevokeKey
+        | .Audit | .Departed | .ShareProject | .TakeOver | .NetworkPolicy | .ListKeys | .CreateKey | .RevokeKey
         | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm
         | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorPeople | .OperatorReset | .OperatorDisable => true,
         _ => false,
@@ -51,6 +51,7 @@ pub fn people_access(r: api.Route) -> RouteAccess {
         .Departed => .Asks { action: .ListOrphans, subject: .Caller },
         .ShareProject => .Asks { action: .ShareProject, subject: .Path },
         .TakeOver => .Asks { action: .TakeOver, subject: .Path },
+        .NetworkPolicy => .Asks { action: .ReadNetwork, subject: .Path },
         .ListKeys => .Asks { action: .ListKeys, subject: .Caller },
         .CreateKey => .Asks { action: .CreateKey, subject: .Caller },
         .RevokeKey => .Asks { action: .RevokeKey, subject: .Caller },
@@ -61,7 +62,7 @@ pub fn people_access(r: api.Route) -> RouteAccess {
 }
 
 /// Answers a route of people and access.
-pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     if route == api.Route.ApprovePage || route == api.Route.ApproveForm { return answer_approve_page(route, req)? }
     if people_access(route) == RouteAccess.Secret { return answer_secret(route, req)? }
     let a = match caller_of(req, route.method())? {
@@ -198,6 +199,16 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
             }
         },
         .TakeOver => if store.take_over(g)? { done("taken over") } else { not_found() },
+        .NetworkPolicy => {
+            let .Some(row) = store.network_policy(g)? else { return not_found() }
+            match network_view(row) {
+                .Ok(v) => json_reply(200, v),
+                .Err(why) => {
+                    std.Log.log(.Error, "server.network", why, [.Str(telemetry.ERROR_KIND, "store.unreadable"), .Str(telemetry.ERROR_PLACE, "server.network.view")])
+                    error_reply(500, "unreadable", "this project's network policy could not be read")
+                },
+            }
+        },
         .ListKeys => {
             let out: Vec<api.Key> = []
             for k in store.list_keys(g)? { out.push(key_view(k.clone())) }
