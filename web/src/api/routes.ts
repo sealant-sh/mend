@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, DiscardAnswer, DiscardDraft, Done, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, LandDraft, Landing, LandingList, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, Org, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, RoleDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, Turn } from "./generated.ts";
+import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, DiscardAnswer, DiscardDraft, Done, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, LandDraft, Landing, LandingList, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, Org, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, RoleDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, Turn } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -50,6 +50,12 @@ export const createProject = (draft: ProjectDraft): Promise<Result<Project>> => 
 
 /** `POST /projects/{id}/share`: shared with the organization, or private to its creator. */
 export const shareProject = (id: string, shared: boolean): Promise<Result<Done>> => request("ShareProject", { id, body: { shared } });
+
+/** `GET /projects/{id}/network`: the project's network policy, and how far it has reached its running workspaces. */
+export const getNetwork = (id: string): Promise<Result<NetworkPolicy>> => request("NetworkPolicy", { id });
+
+/** `POST /projects/{id}/network`: the whole policy, at the revision read; 409 `stale` when another change came first. */
+export const setNetwork = (id: string, draft: NetworkDraft): Promise<Result<NetworkPolicy>> => request("SetNetwork", { id, body: draft });
 
 /** `POST /sessions`, under operation id `op`: sent again, it makes the one session. */
 export const createSession = (draft: SessionDraft, op: string): Promise<Result<Session>> => request("CreateSession", { body: draft, operation: op });

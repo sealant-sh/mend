@@ -890,6 +890,42 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "project-network",
+    says: "A project's network policy, Restricted to two hosts, with a running workspace not on it yet",
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      expect((await op.post(`/projects/${id}/network`, { mode: "restricted", hosts: [{ host: "pypi.org" }, { host: "files.example", ports: [443, 8443], paths: ["/dist/"] }], revision: 0 })).status).toBe(200);
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      // How far it reached, as a server with machines answers; the rig runs none.
+      await page.route(
+        (url) => url.pathname === `/projects/${id}/network`,
+        async (route) => {
+          const real = await route.fetch();
+          const body = (await real.json()) as Record<string, unknown>;
+          await route.fulfill({ response: real, json: { ...body, workspaces: 3, current: 2, asleep: 1, behind: [{ session: sid, machine: "mac-mini", why: "on mac-mini, which is not connected: it keeps the policy it had until it is" }] } });
+        },
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await expect(page.getByRole("list", { name: "Not on it yet" })).toContainText("Fix the cart total");
+    },
+  },
+  {
+    name: "project-network-change",
+    says: "An owner changing a project's network policy: Restricted, a host listed and another being added",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("region", { name: "Network" }).getByRole("button", { name: "Change…" }).click();
+      const form = page.getByRole("form", { name: "Change the network policy" });
+      await form.getByRole("radio", { name: /^Restricted:/ }).click();
+      await form.getByLabel("Host", { exact: true }).fill("pypi.org");
+      await form.getByRole("button", { name: "Add a host" }).click();
+      await expect(form.getByRole("group", { name: "Host 2" })).toBeVisible();
+    },
+  },
+  {
     name: "logins-none",
     says: "Logins, none connected",
     reach: async ({ page, server, ada }) => {

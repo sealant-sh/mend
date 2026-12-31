@@ -10,11 +10,11 @@ import { useBlocker } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
 import type { Invitation, InvitationList } from "#/api/generated.ts";
-import { changeRole, createInvitation, getOrg, leaveOrg, listInvitations, removeMember, resetLink, revokeInvitation } from "#/api/routes.ts";
+import { changeRole, createInvitation, leaveOrg, listInvitations, removeMember, resetLink, revokeInvitation } from "#/api/routes.ts";
 import { QueryError, QueryPending } from "#/components/route-screens.tsx";
 import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
 import { invitationState, leavingWords, type Member, peopleRefusal, type PeopleRefusal, removalWords, roleWord, who } from "#/lib/people.ts";
-import { failureOf, read } from "#/lib/queries.ts";
+import { failureOf, orgQuery, read } from "#/lib/queries.ts";
 import { meQuery } from "#/lib/session.ts";
 import { day } from "#/lib/time.ts";
 
@@ -24,7 +24,6 @@ import { day } from "#/lib/time.ts";
  * reset links and remove. Two people may share a name, so each is said with their login.
  */
 
-const orgQuery = () => queryOptions({ queryKey: ["org"], queryFn: () => read(getOrg()), retry: false });
 const invitationsQuery = () => queryOptions({ queryKey: ["invitations"], queryFn: () => read(listInvitations()), retry: false });
 
 export function PeopleSettings() {

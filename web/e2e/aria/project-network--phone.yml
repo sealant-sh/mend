@@ -1,0 +1,36 @@
+- main:
+  - link "Back to Projects":
+    - /url: /p
+  - heading "checkout" [level=1]
+  - region "Repository":
+    - heading "Repository" [level=2]
+    - paragraph: Repository
+    - text: /srv/repos/checkout
+    - paragraph: Added
+    - text: DAY
+  - region "Who sees it":
+    - heading "Who sees it" [level=2]
+    - paragraph: Shared with everyone in the organization
+    - text: Only the person who added it sees it and its sessions.
+    - switch "Shared with everyone in the organization"
+  - region "Network":
+    - heading "Network" [level=2]
+    - paragraph: Where its workspaces may connect.
+    - paragraph: Restricted
+    - text: "Only the hosts listed, and what every workspace keeps whatever the policy says: its agent's login, its Git logins, and the project's repositories, fetched."
+    - button "Change…"
+    - paragraph: Hosts it reaches
+    - list "Hosts it reaches":
+      - listitem: pypi.org · port 443
+      - listitem: files.example · ports 443, 8443, only /dist/
+    - paragraph: Where it's in effect
+    - status:
+      - paragraph: "On it now: 2 of 3 running workspaces."
+      - paragraph: "1 session asleep: it starts on it."
+    - list "Not on it yet":
+      - listitem:
+        - link "Fix the cart total":
+          - /url: /s/UUID
+        - text: ": On mac-mini, which is not connected: it keeps the policy it had until it is."
+    - paragraph: Last changed
+    - text: DAY, by Ada Lovelace (ada)

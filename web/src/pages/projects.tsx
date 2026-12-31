@@ -15,6 +15,7 @@ import type { Failure } from "#/api/client.ts";
 import type { Me, Project } from "#/api/generated.ts";
 import { createProject, shareProject } from "#/api/routes.ts";
 import { NotFoundScreen, QueryError, QueryPending } from "#/components/route-screens.tsx";
+import { NetworkSection } from "#/components/network-policy.tsx";
 import { PhoneBack, PhoneBackBar } from "#/components/phone-tabs.tsx";
 import { SettingRow, SettingSection } from "#/components/settings/settings-page.tsx";
 import { failureOf, projectsQuery } from "#/lib/queries.ts";
@@ -277,6 +278,7 @@ export function ProjectPage({ id, me }: { readonly id: string; readonly me: Me }
             control={<Switch aria-label="Shared with everyone in the organization" checked={p.shared === true} disabled={!owner || pending} onCheckedChange={(v) => void change(v)} />}
           />
         </SettingSection>
+        <NetworkSection project={p.id} owner={owner} />
       </div>
     </div>
   );
