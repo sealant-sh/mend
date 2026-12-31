@@ -61,3 +61,15 @@ test "a route's code is its name in lower case, and every one is a word" {
     let known = telemetry.Vocabulary.of(route_codes())
     for r in api.Route.all() { assert known.has(route_code(r.id())) }
 }
+
+test "every route the front serves has an id of its own: the API's, the node's, the captures' and the machines'" {
+    let ids: Vec<u32> = [NODE_ROUTE_ID, TOKEN_ROUTE, TOKEN_CONFIRM_ROUTE]
+    for id in LEASE_ROUTE..(MARKED_ROUTE + 1) { ids.push(id) }
+    for r in api.Route.all() { ids.push(r.id()) }
+    let seen: Vec<u32> = []
+    let twice: Vec<u32> = []
+    for id in ids {
+        if seen.contains(id) { twice.push(id) } else { seen.push(id) }
+    }
+    std.test.assert_eq("route ids used twice", twice, [])
+}

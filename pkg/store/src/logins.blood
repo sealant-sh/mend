@@ -125,15 +125,17 @@ pub fn login_of(owner: str, agent: str) -> Option<LoginRow> needs { sql.Db } fai
     sql"${sql.frag(select)} WHERE l.owner_id = $owner::uuid AND l.agent = $agent".query_opt<LoginRow>()?
 }
 
-/// Removes `g`'s person's login for `agent` (`RemoveLogin`). Returns whether there was one. A
-/// refresh in flight finds it gone and keeps nothing.
-pub fn remove_login(g: access.Grant, agent: str) -> bool needs { sql.Db } fails { sql.Error } {
-    if g.action() != access.Action.RemoveLogin { return false }
+/// Removes `g`'s person's login for `agent` (`RemoveLogin`). Returns the logins that remain, or
+/// `None` when there was none to remove. A refresh in flight finds it gone and keeps nothing.
+pub fn remove_login(g: access.Grant, agent: str) -> Option<Vec<LoginRow>> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.RemoveLogin { return .None }
     let owner = g.person()
     sql.tx({ mut tx =>
-        if !hold(tx, g)? { return false }
+        if !hold(tx, g)? { return .None }
         let n = tx.exec(sql"DELETE FROM agent_logins WHERE owner_id = $owner::uuid AND agent = $agent")?
-        n > 0
+        if n == 0 { return .None }
+        let select = login_select()
+        .Some(tx.query_as<LoginRow>(sql"${sql.frag(select)} WHERE l.owner_id = $owner::uuid ORDER BY l.agent")?)
     })?
 }
 

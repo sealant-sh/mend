@@ -9,6 +9,7 @@ pub const USAGE: str = """
     usage:
       mend-server [--listen ADDR:PORT] [--database-url URL | --database-url-file FILE]
                   [--store DIR|s3 --store-key-file FILE] [--repos DIR] [--origin URL] [--web DIR]
+                  [--forge-host HOST]... [--forge-ca-file FILE]
       mend-server create-person --name NAME [--key-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server create-node --name NAME [--token-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server forget-node --node ID [--yes] [--database-url URL | --database-url-file FILE]
@@ -40,6 +41,9 @@ pub const USAGE: str = """
     it, MEND_WEB_DIR. The server reads it whole as it starts, and serves it at /. A console it
     cannot serve (missing, half copied, or built for another API) stops nothing: the server says
     why in its log, and the console's pages say how to fix it.
+    A person's Git login is checked with its forge before it is kept, and the server reaches only
+    forges on the public internet: --forge-host names a host of your own network it may reach too
+    (a GitLab of your own), and --forge-ca-file the CAs such a forge is signed by.
     set-password sets a person's password, and with --login what they sign in as, from the
     first line of standard input, and ends their browser sign-ins. Whoever can reach the
     server's database can do this, so it asks for no other proof. api-doc writes the API's
@@ -96,6 +100,13 @@ pub struct Options {
     pub origin: str = ""
     /// The web console's build (`web/dist`): this, else MEND_WEB_DIR. Empty: no console.
     pub web: str = ""
+    /// Forge hosts of the operator's own network the server may reach to check a Git login
+    /// (`--forge-host`, again for each): only these are let past the address guard, which keeps
+    /// every other forge on the public internet.
+    pub forge_hosts: Vec<str> = []
+    /// A PEM file of the CAs a forge of the operator's own is signed by (`--forge-ca-file`), in
+    /// place of the machine's roots.
+    pub forge_ca_file: str = ""
 }
 
 /// `a.b.c.d:port` as an IPv4 address in host byte order and a port. Only an IPv4 literal is
@@ -198,6 +209,12 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             o.web = value.to_owned()
         } else if flag == "--repos" && o.command is .Serve {
             o.repos = value.to_owned()
+        } else if flag == "--forge-host" && o.command is .Serve {
+            let Some(h) = egress.normalize_host(value) else { fail BadArgs {} }
+            if egress.is_ip_host(h) { fail BadArgs {} }
+            if !o.forge_hosts.contains(h) { o.forge_hosts.push(h) }
+        } else if flag == "--forge-ca-file" && o.command is .Serve {
+            o.forge_ca_file = value.to_owned()
         } else if flag == "--origin" && o.command is .Serve {
             if !origin_ok(value) { fail BadArgs {} }
             o.origin = value.to_owned()

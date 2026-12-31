@@ -1,0 +1,87 @@
+namespace forge
+
+priv const TOKEN: str = "ghp_madeuptoken0001forgecheck"
+
+test "a forge's place: its host and its API, and never an address" {
+    let gh = place(.GitHub, "")?
+    assert gh.host == "github.com" && gh.api == "https://api.github.com"
+    let ghe = place(.GitHub, "Git.Example.COM")?
+    assert ghe.host == "git.example.com" && ghe.api == "https://git.example.com/api/v3"
+    let gl = place(.GitLab, "")?
+    assert gl.host == "gitlab.com" && gl.api == "https://gitlab.com/api/v4"
+    let own = place(.GitLab, "gitlab.example.org")?
+    assert own.api == "https://gitlab.example.org/api/v4"
+    let port = place(.GitLab, "gitlab.example.org:8443")?
+    assert port.host == "gitlab.example.org" && port.port == 8443 && port.api == "https://gitlab.example.org:8443/api/v4"
+    assert port.authority() == "gitlab.example.org:8443" && own.authority() == "gitlab.example.org"
+    assert place(.GitHub, "github.com:443")?.api == "https://api.github.com"
+    assert place(.GitHub, "github.com:8443")?.api == "https://github.com:8443/api/v3"
+    for bad in ["10.0.0.1", "[::1]", "::1", "10.0.0.1:443", "https://github.com", "github.com/x", "a b", "*.github.com", "localhost", "a..b", "git@github.com", "github.com:0", "github.com:99999"] {
+        std.test.assert_eq(bad, (try place(.GitHub, bad)).is_err(), true)
+    }
+    assert Kind.parse("github") == .Some(.GitHub) && Kind.parse("gitlab") == .Some(.GitLab) && Kind.parse("GitHub") == .None
+}
+
+test "a token is 8 to 4,096 visible characters, and only its last four are ever shown" {
+    assert token_ok(TOKEN)
+    for bad in ["", "short", "has space in it", "tab\there-x", "line\nbreak-x", "é-unicode-token"] {
+        std.test.assert_eq(bad, token_ok(bad), false)
+    }
+    let long = std.text.join(Vec.filled(4_097, "a"), "")
+    assert !token_ok(long)
+    assert hint(TOKEN) == "heck"
+}
+
+test "the check sends the token in the forge's own header, and nowhere else" {
+    let gh = user_ask(place(.GitHub, "")?, TOKEN)
+    assert gh.method == "GET" && gh.url == "https://api.github.com/user"
+    assert !gh.url.contains(TOKEN)
+    let with: Vec<str> = []
+    for (k, v) in gh.headers { if v.contains(TOKEN) { with.push(k.clone()) } }
+    assert with == ["Authorization"]
+    let gl = user_ask(place(.GitLab, "")?, TOKEN)
+    assert gl.url == "https://gitlab.com/api/v4/user"
+    let gl_with: Vec<str> = []
+    for (k, v) in gl.headers { if v.contains(TOKEN) { gl_with.push(k.clone()) } }
+    assert gl_with == ["PRIVATE-TOKEN"]
+}
+
+test "an answer is read for whose the token is, its scopes and when it lapses, or as no word on it" {
+    let gh = place(.GitHub, "")?
+    let gl = place(.GitLab, "")?
+    let none: Vec<u8> = []
+    let ok = std.bytes.of_str(r#"{"login": "octo-cat", "id": 1}"#)
+    assert read_user(gh, 200, [("X-OAuth-Scopes", "repo, read:org"), ("github-authentication-token-expiration", "2027-01-31 00:00:00 UTC")], ok.view_of())
+        == .Good { account: "octo-cat", scopes: "repo, read:org", expires_at: "2027-01-31T00:00:00Z" }
+    assert read_user(gh, 200, [], ok.view_of()) == .Good { account: "octo-cat", scopes: "", expires_at: "" }
+    assert read_user(gl, 200, [], std.bytes.of_str(r#"{"username": "tanuki", "id": 2}"#).view_of()) == .Good { account: "tanuki", scopes: "", expires_at: "" }
+    assert read_user(gh, 401, [], none.view_of()) == .Refused
+    assert read_user(gh, 403, [], none.view_of()) == .Refused
+    assert read_user(gh, 403, [("X-RateLimit-Remaining", "0")], none.view_of()) is .Unknown { .. }
+    // GitHub's secondary rate limit: a 403 with Retry-After, requests left or not.
+    assert read_user(gh, 403, [("Retry-After", "60"), ("X-RateLimit-Remaining", "4999")], none.view_of()) is .Unknown { .. }
+    // An organization enforcing SSO: the token is fine, and waits for approval on GitHub.
+    assert read_user(gh, 403, [("X-GitHub-SSO", "required; url=https://github.com/orgs/acme/sso?authorization_request=x")], none.view_of()) == .NeedsSso
+    assert read_user(gl, 403, [("X-GitHub-SSO", "required")], none.view_of()) == .Refused
+    for status in [429u16, 404, 500, 502, 301, 204] {
+        std.test.assert_eq("status $status", read_user(gh, status, [], ok.view_of()) is .Unknown { .. }, true)
+    }
+    for body in ["", "not json", "[]", r#"{"login": ""}"#, r#"{"login": 7}"#, r#"{"login": "has space"}"#, r#"{"username": "tanuki"}"#] {
+        std.test.assert_eq(body, read_user(gh, 200, [], std.bytes.of_str(body).view_of()) is .Unknown { .. }, true)
+    }
+    // A body past the bound is not read.
+    let big = std.bytes.of_str(std.text.join(Vec.filled(ANSWER_MAX + 1, " "), ""))
+    assert read_user(gh, 200, [], big.view_of()) is .Unknown { .. }
+    // Scopes that are not one plain line are dropped.
+    assert read_user(gh, 200, [("x-oauth-scopes", "repo\u{1}")], ok.view_of()) == .Good { account: "octo-cat", scopes: "", expires_at: "" }
+}
+
+test "GitHub's expiry in each form it may come in, and nothing for another" {
+    assert github_expiry("2027-01-31 00:00:00 UTC") == "2027-01-31T00:00:00Z"
+    assert github_expiry("2027-01-31 08:30:00 +0200") == "2027-01-31T08:30:00+02:00"
+    assert github_expiry("2027-01-31 08:30:00 -0700") == "2027-01-31T08:30:00-07:00"
+    assert github_expiry("2027-01-31 08:30:00") == "2027-01-31T08:30:00Z"
+    for bad in ["", "tomorrow", "2027-1-31 00:00:00 UTC", "2027-01-31T00:00:00Z", "2027-01-31 00:00:00 CET", "2027-01-31 00:00:00 +02"] {
+        std.test.assert_eq(bad, github_expiry(bad), "")
+    }
+}

@@ -66,6 +66,9 @@ pub enum Body {
     LoginList
     LoginDraft
     LoginView
+    GitLoginList
+    GitLoginDraft
+    GitLoginView
     MachineList
     MachineChange
     MachineChanged
@@ -74,7 +77,7 @@ pub enum Body {
 }
 
 pub fn Body.all() -> Vec<Body> {
-    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .ErrorBody]
+    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .ErrorBody]
 }
 
 /// The body's name, as the API document's `components.schemas` holds it.
@@ -141,6 +144,9 @@ pub fn Body.name(b: Body) -> str {
         .LoginList => "LoginList",
         .LoginDraft => "LoginDraft",
         .LoginView => "LoginView",
+        .GitLoginList => "GitLoginList",
+        .GitLoginDraft => "GitLoginDraft",
+        .GitLoginView => "GitLoginView",
         .MachineList => "MachineList",
         .MachineChange => "MachineChange",
         .MachineChanged => "MachineChanged",
@@ -213,6 +219,9 @@ pub fn Body.schema(b: Body) -> std.json.Value {
         .LoginList => std.JsonSchema.json_schema<LoginList>(),
         .LoginDraft => std.JsonSchema.json_schema<LoginDraft>(),
         .LoginView => std.JsonSchema.json_schema<LoginView>(),
+        .GitLoginList => std.JsonSchema.json_schema<GitLoginList>(),
+        .GitLoginDraft => std.JsonSchema.json_schema<GitLoginDraft>(),
+        .GitLoginView => std.JsonSchema.json_schema<GitLoginView>(),
         .MachineList => std.JsonSchema.json_schema<MachineList>(),
         .MachineChange => std.JsonSchema.json_schema<MachineChange>(),
         .MachineChanged => std.JsonSchema.json_schema<MachineChanged>(),
@@ -287,6 +296,9 @@ pub fn Body.reads(b: Body, text: str) -> bool {
         .LoginList => reads_as<LoginList>(text),
         .LoginDraft => reads_as<LoginDraft>(text),
         .LoginView => reads_as<LoginView>(text),
+        .GitLoginList => reads_as<GitLoginList>(text),
+        .GitLoginDraft => reads_as<GitLoginDraft>(text),
+        .GitLoginView => reads_as<GitLoginView>(text),
         .MachineList => reads_as<MachineList>(text),
         .MachineChange => reads_as<MachineChange>(text),
         .MachineChanged => reads_as<MachineChanged>(text),

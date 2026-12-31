@@ -31,6 +31,15 @@ pub struct Dial {
     pub ca_hint: str = "MEND_S3_CA_FILE"
     /// Plain HTTP only to this machine, not to a private network too.
     pub plain_loopback: bool = false
+    /// Connect only to an address on the public internet: for a place a person named (a forge),
+    /// which must not be a way into the server's own network. Every address the name gives is
+    /// checked (`egress.Addresses.verdict`, nothing opened: loopback, private, link-local,
+    /// carrier-grade NAT, metadata, NAT64, IPv4 inside IPv6, 0.0.0.0/8 and the rest), and only one
+    /// that passes is connected to.
+    pub public_only: bool = false
+    /// Hosts the operator names, for which `public_only` is lifted: a forge of their own network.
+    /// Each is a host, never a range.
+    pub let_through: Vec<str> = []
 }
 
 /// Where the machine's roots are kept: Debian, Ubuntu and NixOS, Fedora and RHEL, Alpine,

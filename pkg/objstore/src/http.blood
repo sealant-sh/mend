@@ -247,6 +247,17 @@ priv fn connect(u: Url, deadline_ms: u64) -> i32 needs { std.sys.Net, std.sys.Po
         let place = if u.dial.plain_loopback { "not on this machine" } else { "not on this machine or a private network" }
         fail HttpError.NotAllowed { why: "http://${u.authority} is ${std.text.join(found.map { ip => ip.text() }, ", ")}, $place: use https://" }
     }
+    if u.dial.public_only && !u.dial.let_through.contains(u.host) {
+        let public = egress.Addresses {}
+        let open: Vec<egress.Ip> = []
+        for ip in ips {
+            if public.verdict(ip) is .Allow(n) { open.push(n) }
+        }
+        if open.is_empty() {
+            fail HttpError.NotAllowed { why: "${u.host} is ${std.text.join(found.map { ip => ip.text() }, ", ")}, not on the public internet" }
+        }
+        ips = open
+    }
     let whys: Vec<str> = []
     for i in 0..ips.len() {
         let now = now_ms()
@@ -346,7 +357,9 @@ priv fn open_at(method: str, u: Url, headers: Vec<(str, str)>, length: u64, with
         ctx.free()
         digest = d
     }
-    let key = if u.dial.reuse { "${if u.tls { "https" } else { "http" }}|${u.host}|${u.port}|$digest" } else { "" }
+    // A connection made under the address guard is kept apart from one made without it.
+    let guard = if u.dial.public_only { "|public" } else { "" }
+    let key = if u.dial.reuse { "${if u.tls { "https" } else { "http" }}|${u.host}|${u.port}|$digest$guard" } else { "" }
     let head_only = method == "HEAD"
     if take_kept && !key.is_empty() {
         if ossl.pool_take(key, IDLE_MS) is .Some((raw, tls)) {

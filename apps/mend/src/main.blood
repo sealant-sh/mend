@@ -144,7 +144,7 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>) -> u8 needs { std.sys.En
             .Answer { session, request, decision, answers, json } => answer(mut io, at, session, request, decision, answers, json)?,
             .ConnectReady { agent, kind, endpoint } => connect_send(mut io, at, agent, kind, secret, endpoint)?,
             .Logins { json } => logins(mut io, at, json)?,
-            .LoginsRemove { agent } => logins_remove(mut io, at, agent)?,
+            .LoginsRemove { agent, host } => logins_remove(mut io, at, agent, host)?,
             .Send { session, json, .. } => send(mut io, at, session, prompt, json)?,
             .Attach { session, json } => attach(mut io, at, session, json)?,
             .Stop { session, json, save, wait } => if save { stop_save(mut io, at, session, json, wait)? } else { stop(mut io, at, session, json)? },
@@ -1350,6 +1350,16 @@ priv fn codex_login_of_mends_own() -> std.Redacted<str> needs { std.sys.Env, std
 
 /// `mend connect`: reads or makes the login, then sends it with the saved login.
 priv fn connect(agent: str, api_key: bool, endpoint: str, from_file: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Tty, std.sys.Process, std.sys.Random } {
+    if agent == "github" || agent == "gitlab" {
+        let who = if agent == "github" { "GitHub" } else { "GitLab" }
+        if std.sys.Stdio.is_tty(0) { std.sys.Stdio.eprintln("Make a personal access token on $who that may read the repositories your projects use (and push, to land), and paste it here.") }
+        let token = read_secret("$who token: ", 4_096)
+        if token.expose().is_empty() {
+            say("no token was given, so nothing was connected.")
+            return 2
+        }
+        return with_login(.ConnectReady { agent: agent.clone(), kind: "git", endpoint: endpoint.clone() }, token)
+    }
     let who = if agent == "claude" { "Claude" } else { "Codex" }
     let (kind, secret) = if api_key {
         ("api_key", read_secret("$who API key: ", 4_096))
@@ -1370,6 +1380,7 @@ priv fn connect(agent: str, api_key: bool, endpoint: str, from_file: str) -> u8 
 }
 
 priv fn connect_send(mut io: Io, at: Endpoint, agent: str, kind: str, secret: std.Redacted<str>, endpoint: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    if kind == "git" { return git_connect_send(mut io, at, agent, secret, endpoint)? }
     // `api.LoginDraft` holds its secret as a `std.Redacted`, which encodes as nothing of it: the
     // body is written from a wire struct of its own, as the password's are.
     let body = std.json.encode(LoginWire { agent: agent.clone(), kind: kind.clone(), secret: secret.expose().to_owned(), endpoint: endpoint.clone() })
@@ -1389,6 +1400,31 @@ priv fn connect_send(mut io: Io, at: Endpoint, agent: str, kind: str, secret: st
     }
 }
 
+/// `mend connect github|gitlab`: the token goes in its one body, checked by the server with the
+/// forge before it is kept.
+priv fn git_connect_send(mut io: Io, at: Endpoint, forge_name: str, token: std.Redacted<str>, host: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    // `api.GitLoginDraft` holds its token as a `std.Redacted`, which encodes as nothing of it: the
+    // body is written from a wire struct of its own.
+    let body = std.json.encode(GitLoginWire { forge: forge_name.clone(), host: host.clone(), token: token.expose().to_owned() })
+    let got = try call_json<api.GitLoginView>(mut io, at, .Post, api.Route.ConnectGitLogin.pattern(), body, 201)
+    match move got {
+        .Ok(v) => {
+            let lapses = if v.expires_at.is_empty() { "" } else { ", until ${when(v.expires_at)}" }
+            say("connected your ${forge_words(v.forge)} login at ${clean_text(v.host)}, as ${clean_text(v.account)} (token ····${clean_text(v.hint)}$lapses), in place of any you had there. Mend keeps it for private clones, which come next: then your sessions' Git requests use it through their proxy, and no workspace holds it.")
+            0
+        },
+        .Err(t) => {
+            if t is .Status { status, message, .. } && (status == 400 || status == 502 || status == 503) {
+                say(if status == 400 { "the server refused the token: ${clean_text(message)}" } else { clean_text(message) })
+                return if status == 400 { 2 } else { 1 }
+            }
+            fail t.clone()
+        },
+    }
+}
+
+priv fn forge_words(f: str) -> str { if f == "gitlab" { "GitLab" } else { "GitHub" } }
+
 priv fn agent_words(a: str) -> str { if a == "claude" { "Claude" } else { "Codex" } }
 
 priv fn kind_words(kind: str, hint: str, host: str) -> str {
@@ -1403,13 +1439,25 @@ priv fn kind_words(kind: str, hint: str, host: str) -> str {
 /// `mend logins`.
 priv fn logins(mut io: Io, at: Endpoint, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
     let list = call_json<api.LoginList>(mut io, at, .Get, api.Route.ListLogins.pattern(), "", 200)?
+    let git = call_json<api.GitLoginList>(mut io, at, .Get, api.Route.ListGitLogins.pattern(), "", 200)?
     if json {
         for l in list.logins { out_text("${std.json.encode(l)}\n") }
+        for l in git.logins { out_text("${std.json.encode(l)}\n") }
         return 0
     }
-    if list.logins.is_empty() {
-        say("you have no logins yet. Connect one with mend connect codex or mend connect claude.")
+    if list.logins.is_empty() && git.logins.is_empty() {
+        say("you have no logins yet. Connect one with mend connect codex or mend connect claude, and a Git login with mend connect github or mend connect gitlab.")
         return 0
+    }
+    if !git.logins.is_empty() {
+        let grows: Vec<Vec<str>> = [["FORGE", "HOST", "ACCOUNT", "TOKEN", "STATE", "SINCE (UTC)"]]
+        for g in git.logins {
+            let state = if g.state == "refused" { "refused by the forge: ${clean_text(g.why)}; connect it again" } else if !g.expires_at.is_empty() { "ok; lapses ${when(g.expires_at)}" } else { "ok" }
+            grows.push([forge_words(g.forge), clean_text(g.host), clean_text(g.account), "····${clean_text(g.hint)}", state, when(g.connected_at)])
+        }
+        print_table(grows)
+        if list.logins.is_empty() { return 0 }
+        out_text("\n")
     }
     let rows: Vec<Vec<str>> = [["AGENT", "LOGIN", "STATE", "SINCE (UTC)"]]
     for l in list.logins {
@@ -1421,7 +1469,30 @@ priv fn logins(mut io: Io, at: Endpoint, json: bool) -> u8 needs { std.sys.Stdio
 }
 
 /// `mend logins remove`.
-priv fn logins_remove(mut io: Io, at: Endpoint, agent: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+priv fn logins_remove(mut io: Io, at: Endpoint, agent: str, host: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    if agent == "github" || agent == "gitlab" {
+        let kind = forge.Kind.parse(agent) ?? .GitHub
+        let p = match try forge.place(kind, host) {
+            .Ok(p) => p,
+            .Err(e) => {
+                say(clean_text(e.why))
+                return 2
+            },
+        }
+        let at_host = p.authority()
+        let gone = try call_json<api.GitLoginList>(mut io, at, .Post, api.Route.RemoveGitLogin.path_for(at_host), "{}", 200)
+        return match move gone {
+            .Ok(_) => {
+                say("removed your ${kind.words()} login at $at_host; Git requests there go with no login from now on. The token stays valid on ${kind.words()} until you revoke it there.")
+                0
+            },
+            .Err(.Status { status: 404, .. }) => {
+                say("you have no ${kind.words()} login at $at_host.")
+                1
+            },
+            .Err(t) => fail t,
+        }
+    }
     let got = try call_json<api.LoginList>(mut io, at, .Post, api.Route.RemoveLogin.path_for(agent), "{}", 200)
     match move got {
         .Ok(_) => {
@@ -1434,6 +1505,14 @@ priv fn logins_remove(mut io: Io, at: Endpoint, agent: str) -> u8 needs { std.sy
         },
         .Err(t) => fail t,
     }
+}
+
+/// `POST /git-logins`'s body as it goes on the wire, its token as it is.
+@derive(std.Json)
+priv struct GitLoginWire {
+    forge: str
+    @std.Json(omit_empty) host: str = ""
+    token: str
 }
 
 /// `POST /logins`'s body as it goes on the wire, its secret as it is.

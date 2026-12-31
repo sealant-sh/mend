@@ -1,0 +1,88 @@
+namespace store
+
+// A person's Git logins, in `git_logins`: one for each forge host, sealed by the server before it
+// reaches here (`sealed`), so nothing in this package holds a token in the clear. A login is its
+// person's, follows them into every organization, and is only ever used for their own work. The
+// grants are those of agent logins (`ConnectLogin`, `ListLogins`, `RemoveLogin`): one's own, and
+// an access key may.
+
+@derive(sql.Row, Eq, Show)
+pub struct GitLoginRow {
+    pub id: str
+    pub owner_id: str
+    pub forge: str
+    pub host: str
+    pub api_url: str
+    pub sealed: Vec<u8>
+    pub version: i64
+    pub account: str
+    pub hint: str
+    pub scopes: str
+    /// When the token lapses, as the forge said, "" when it did not.
+    pub expires_at: str
+    pub state: str
+    pub why: str
+    pub checked_at: str
+    pub created_at: str
+}
+
+priv fn git_login_select() -> str {
+    let exp = iso("g.expires_at")
+    let ch = iso("g.checked_at")
+    let cr = iso("g.created_at")
+    "SELECT g.id::text AS id, g.owner_id::text AS owner_id, g.forge, g.host, g.api_url, g.sealed, g.version, g.account, g.hint, g.scopes, coalesce($exp, '') AS expires_at, g.state, g.why, $ch AS checked_at, $cr AS created_at FROM git_logins g"
+}
+
+/// What a person connects: their Git login for `host`, checked with its forge and sealed under
+/// `id`.
+pub struct GitLoginDraft {
+    pub id: str
+    pub owner: str
+    pub forge: str
+    pub host: str
+    pub api_url: str
+    pub sealed: Vec<u8>
+    pub account: str
+    pub hint: str
+    pub scopes: str
+    /// RFC 3339, or "" when the forge did not say.
+    pub expires_at: str = ""
+}
+
+/// Connects a Git login for `g`'s person (`ConnectLogin`): it replaces their login for that host,
+/// whatever its state, at a new version. Returns it; `None` when the grant no longer stands.
+pub fn put_git_login(g: access.Grant, d: GitLoginDraft) -> Option<GitLoginRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ConnectLogin || g.person() != d.owner { return .None }
+    sql.tx({ mut tx =>
+        // The person's row first, then theirs: one connect at a time for each person.
+        let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = ${d.owner}::uuid FOR UPDATE")?
+        if !hold(tx, g)? { return .None }
+        let _ = tx.exec(sql"DELETE FROM git_logins WHERE owner_id = ${d.owner}::uuid AND host = ${d.host}")?
+        let exp = d.expires_at.clone()
+        let _ = tx.exec(sql"INSERT INTO git_logins (id, owner_id, forge, host, api_url, sealed, version, account, hint, scopes, expires_at) VALUES (${d.id}::uuid, ${d.owner}::uuid, ${d.forge}, ${d.host}, ${d.api_url}, ${d.sealed}, nextval('agent_login_versions'), ${d.account}, ${d.hint}, ${d.scopes}, NULLIF($exp, '')::timestamptz)")?
+        let select = git_login_select()
+        .Some(tx.query_one<GitLoginRow>(sql"${sql.frag(select)} WHERE g.id = ${d.id}::uuid")?)
+    })?
+}
+
+/// `g`'s person's Git logins (`ListLogins`).
+pub fn git_logins_of(g: access.Grant) -> Vec<GitLoginRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ListLogins { return [] }
+    let owner = g.person()
+    let select = git_login_select()
+    sql"${sql.frag(select)} WHERE g.owner_id = $owner::uuid ORDER BY g.host".query_as<GitLoginRow>()?
+}
+
+/// Removes `g`'s person's Git login for `host` (`RemoveLogin`). Returns the logins that remain,
+/// or `None` when there was none to remove.
+pub fn remove_git_login(g: access.Grant, host: str) -> Option<Vec<GitLoginRow>> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.RemoveLogin { return .None }
+    let owner = g.person()
+    sql.tx({ mut tx =>
+        if !hold(tx, g)? { return .None }
+        let n = tx.exec(sql"DELETE FROM git_logins WHERE owner_id = $owner::uuid AND host = $host")?
+        if n == 0 { return .None }
+        let select = git_login_select()
+        .Some(tx.query_as<GitLoginRow>(sql"${sql.frag(select)} WHERE g.owner_id = $owner::uuid ORDER BY g.host")?)
+    })?
+}

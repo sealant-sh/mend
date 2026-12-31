@@ -126,7 +126,10 @@ rules describe `main` and do not apply here.
 - `pkg/vmm`: the `Vmm` service, `pkg/vmm/ch` for Cloud Hypervisor v54, and `pkg/vmm/marrow` for Marrow.
 - `apps/mend-egress` and `pkg/egress`: a workspace's only way to the network, and its pure rules;
   `git.blood`: the Git login the proxy sets on fetches of named repositories, and pushes refused
-  (`docs/blood-git-logins.md`).
+  (`docs/blood-git-logins.md`). `pkg/forge`: GitHub and GitLab, pure: a forge's place, the check
+  of a token and its answer. `apps/mend-server/src/gitlogins.blood`: a person's Git logins,
+  checked with their forge through `objstore`'s address guard (`Dial.public_only`, which keeps a
+  host a member names off the server's own network unless `--forge-host` names it) and sealed.
   `pkg/ossl` is the small OpenSSL 3 binding it does TLS and certificates through, and the crypto
   saves are sealed with (X25519, HKDF, HMAC-SHA-256, AES-256-GCM). On NixOS, source
   `tooling/env-openssl.sh` before building anything that links it. `pkg/egress/node`: how a node

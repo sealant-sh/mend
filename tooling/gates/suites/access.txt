@@ -1,5 +1,6 @@
 # The tests suite `access` runs: people, organizations and access on the real server
 # Written by `gates.py lists --update access`; read by `gates.py run access`.
+mend.server.a Git login is checked with its forge, sealed, shown as whose it is, replaced and removed, by its own person alone, and its token is in no table, answer or log
 mend.server.a person removed while they send prompts and read a stream: their streams end at once, nothing of theirs commits after, and their sessions are saved and stopped
 mend.server.a token of one kind where another is wanted opens nothing, and a cookie from another site is refused before anything is read
 mend.server.every route, as each of five people by key and by sign-in and as no one: a refusal answers as missing, or 403 for what they see, and changes nothing
@@ -8,3 +9,4 @@ mend.server.no password, cookie, key or link is in any table, event, audit row, 
 mend.server.one invitation accepted eight times at once makes one member, and two owners demoting each other at once leave one owner
 mend.server.something in another organization answers in the time a missing thing does
 mend.server.ten thousand wrong passwords and a hundred sign-ins at once: others' requests stay fast and the server's memory stays bounded
+mend.server.the server checks a Git login only with a forge on the public internet or one its operator names, every failure reads the same, and checks run one for each person and two at once at most

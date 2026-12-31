@@ -20,13 +20,14 @@ pub enum Cmd {
     /// `mend answer <session> [--request ID] (--accept | --accept-session | --decline | --cancel |
     /// <answer>...)`.
     Answer { session: str, request: str, decision: str, answers: Vec<str>, json: bool }
-    /// `mend connect codex|claude [--api-key] [--endpoint URL] [--from-file FILE]`.
+    /// `mend connect codex|claude [--api-key] [--endpoint URL] [--from-file FILE]`, and
+    /// `mend connect github|gitlab [--host HOST]`, whose host goes in `endpoint`.
     Connect { agent: str, api_key: bool, endpoint: str, from_file: str }
     /// What `Connect` came to once the secret was read, which goes beside it, redacted.
     ConnectReady { agent: str, kind: str, endpoint: str }
-    /// `mend logins [--json]`, and `mend logins remove <agent>`.
+    /// `mend logins [--json]`, and `mend logins remove <agent> [--host HOST]`.
     Logins { json: bool }
-    LoginsRemove { agent: str }
+    LoginsRemove { agent: str, host: str = "" }
     Send { session: str, prompt: Option<str>, json: bool }
     Attach { session: str, json: bool }
     Stop { session: str, json: bool, save: bool = false, wait: bool = true }
@@ -366,10 +367,16 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             .Answer { session, request: w.values.lookup("--request") ?? "", decision: decisions.get_cloned(0) ?? "", answers, json: w.json }
         },
         "connect" => {
-            let w = words(args, 1, topic, ["--api-key", "--endpoint", "--from-file"])?
+            let w = words(args, 1, topic, ["--api-key", "--endpoint", "--from-file", "--host"])?
             if w.help { return .Help { topic } }
-            let agent = one(w, topic, "an agent: codex or claude")?
-            if agent != "codex" && agent != "claude" { fail usage("connect connects codex or claude, not $agent.", topic) }
+            let agent = one(w, topic, "an agent, codex or claude, or a forge, github or gitlab")?
+            let host = w.values.lookup("--host") ?? ""
+            if agent == "github" || agent == "gitlab" {
+                if w.switches.contains("--api-key") || w.values.lookup("--endpoint").is_some() || w.values.lookup("--from-file").is_some() { fail usage("connect $agent takes --host and nothing else.", topic) }
+                return .Connect { agent, api_key: false, endpoint: host, from_file: "" }
+            }
+            if !host.is_empty() { fail usage("--host goes with github or gitlab.", topic) }
+            if agent != "codex" && agent != "claude" { fail usage("connect connects codex, claude, github or gitlab, not $agent.", topic) }
             let api_key = w.switches.contains("--api-key")
             let endpoint = w.values.lookup("--endpoint") ?? ""
             let from_file = w.values.lookup("--from-file") ?? ""
@@ -378,14 +385,17 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             .Connect { agent, api_key, endpoint, from_file }
         },
         "logins" => {
-            let w = words(args, 1, topic, ["--json"])?
+            let w = words(args, 1, topic, ["--json", "--host"])?
             if w.help { return .Help { topic } }
             let sub = w.operands.get_cloned(0) ?? ""
+            let host = w.values.lookup("--host") ?? ""
             if sub.is_empty() { return .Logins { json: w.json } }
             if sub != "remove" { fail usage("logins has no command called $sub.", topic) }
             let agent = w.operands.get_cloned(1) ?? ""
-            if (agent != "codex" && agent != "claude") || w.operands.len() != 2 { fail usage("logins remove takes one agent: codex or claude.", topic) }
-            .LoginsRemove { agent }
+            let known = agent == "codex" || agent == "claude" || agent == "github" || agent == "gitlab"
+            if !known || w.operands.len() != 2 { fail usage("logins remove takes one of codex, claude, github or gitlab.", topic) }
+            if !host.is_empty() && (agent == "codex" || agent == "claude") { fail usage("--host goes with github or gitlab.", topic) }
+            .LoginsRemove { agent, host }
         },
         "send" => {
             let w = words(args, 1, topic, ["--json"])?
@@ -652,14 +662,23 @@ pub fn help_for(topic: str) -> Option<str> {
             --api-key takes an API key instead, typed without showing it or from standard
             input, billed per token. --endpoint names a gateway it goes to, an https URL.
 
+            mend connect github and mend connect gitlab take a personal access token, typed
+            without showing it or from standard input, for github.com or gitlab.com, or the
+            forge at --host (gitlab.example.com, with :PORT when not 443). The server checks it
+            with the forge first, and keeps whose account it is. It is kept for private clones,
+            which come next: then their proxy adds it to your sessions' Git requests, and no
+            workspace holds it.
+
             """,
         "logins" => """
             Usage: mend logins [--json]
                    mend logins remove codex|claude
+                   mend logins remove github|gitlab [--host <host>]
 
-            Lists your logins: which agent, which kind, and whether the provider still takes
-            it, never the secret. remove forgets one; sessions that need it wait for another.
-            A removed API key stays valid with its provider until you revoke it there.
+            Lists your logins: which agent or forge, which kind or account, and whether it is
+            still taken, never the secret. remove forgets one; sessions that need it wait for
+            another. A removed key or token stays valid with its provider until you revoke it
+            there.
 
             """,
         "codex" => """

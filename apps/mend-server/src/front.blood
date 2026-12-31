@@ -196,12 +196,13 @@ pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Opti
 /// The routes of a person's logins: they seal and open them.
 priv fn is_login_route(id: u32) -> bool {
     id == api.Route.ListLogins.id() || id == api.Route.ConnectLogin.id() || id == api.Route.RemoveLogin.id()
+        || id == api.Route.ListGitLogins.id() || id == api.Route.ConnectGitLogin.id() || id == api.Route.RemoveGitLogin.id()
 }
 
 /// `GET /logins`, `POST /logins` and `POST /logins/{agent}/remove`: the caller's own logins.
 /// Connecting one with an access key is allowed: it is the person's own, and `mend login`'s key
 /// is how the CLI acts for them (docs/blood-agents.md).
-priv fn answer_logins(meta: http.RequestMeta, req: http.Request, logins: Option<LoginKey>) -> http.Outcome needs { sql.Db, Hub, ossl.Sys, std.sys.Clock } fails { sql.Error } {
+priv fn answer_logins(meta: http.RequestMeta, req: http.Request, logins: Option<LoginKey>) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { sql.Error } {
     let .Some(route) = api.Route.from_id(meta.route_id) else { return not_found() }
     let actor = match move person_of(req, route.method())? { .Ok(a) => a, .Err(r) => return r }
     let .Some(act) = route_action(route) else { return not_found() }
@@ -209,6 +210,7 @@ priv fn answer_logins(meta: http.RequestMeta, req: http.Request, logins: Option<
         .Ok(g) => g,
         .Err(refused) => return refused,
     }
+    if route == .ListGitLogins || route == .ConnectGitLogin || route == .RemoveGitLogin { return answer_git_logins(route, req, g, logins)? }
     let person = g.person()
     match route {
         .ListLogins => {
@@ -238,9 +240,12 @@ priv fn answer_logins(meta: http.RequestMeta, req: http.Request, logins: Option<
         .RemoveLogin => {
             let agent = req.param(0) ?? ""
             if agent != "codex" && agent != "claude" { return not_found() }
-            if !store.remove_login(g, agent)? { return not_found() }
+            let .Some(left) = store.remove_login(g, agent)? else { return not_found() }
             Hub.kick()
-            json_reply(200, api.LoginList { logins: [] })
+            // The logins that remain, so a client that shows the answer shows the person's others.
+            let out: Vec<api.LoginView> = []
+            for r in move left { out.push(login_view(r)) }
+            json_reply(200, api.LoginList { logins: out })
         },
         _ => not_found(),
     }

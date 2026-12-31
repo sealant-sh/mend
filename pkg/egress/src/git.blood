@@ -160,10 +160,19 @@ pub fn git_push_target(target: str) -> bool {
     low.contains("receive-pack")
 }
 
-/// What the proxy does with `method` `target` on `host`:`port`.
+/// Whether any Git binding names `host`, on any port.
+pub fn Policy.git_host(p: Policy, host: str) -> bool {
+    for g in p.git {
+        if g.host == host { return true }
+    }
+    false
+}
+
+/// What the proxy does with `method` `target` on `host`:`port`. A push to a bound host is refused
+/// on every port, so the person is told to land rather than sent a forge's redirect.
 pub fn Policy.git_request(p: Policy, host: str, port: u16, method: str, target: str) -> GitVerdict {
+    if p.git_host(host) && git_push_target(target) { return .Refuse { code: .Push } }
     let Some(i) = p.git_index(host, port) else { return .Pass }
-    if git_push_target(target) { return .Refuse { code: .Push } }
     let g = p.git[i]
     for r in g.repos {
         let refs = method == "GET" && target == "$r/info/refs?service=git-upload-pack"

@@ -66,6 +66,15 @@ test "a fetch of a bound repository gets the login, and nothing else does" {
     assert p.git_request("github.test", 80, "POST", "/acme/app.git/git-upload-pack") == .Pass
 }
 
+test "a push to a bound host is refused on every port, and to other hosts goes as the policy says" {
+    let p = git_policy("standard", "")?
+    for port in [443u16, 80, 8443, 22] {
+        std.test.assert_eq("port $port", p.git_request("github.test", port, "POST", "/acme/app.git/git-receive-pack"), PUSH)
+        std.test.assert_eq("port $port", p.git_request("github.test", port, "GET", "/acme/other/info/refs?service=git-receive-pack"), PUSH)
+    }
+    assert p.git_request("gitlab.test", 443, "POST", "/acme/app.git/git-receive-pack") == .Pass
+}
+
 test "a push is refused in every form, to any repository of the host" {
     let p = git_policy("standard", "")?
     for (method, target) in [

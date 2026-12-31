@@ -12,6 +12,7 @@ egress.a head is found by a scan that resumes where it stopped
 egress.a plain request parses and re-encodes as it came
 egress.a policy re-sent at the revocation's revision cannot bring back what it revoked
 egress.a push is refused in every form, to any repository of the host
+egress.a push to a bound host is refused on every port, and to other hosts goes as the policy says
 egress.a query the resolver builds parses as a client query
 egress.a reply round-trips through the resolver's reader and is truncated when too big
 egress.a request reads the same to the check and to the upstream
@@ -88,6 +89,7 @@ objstore.plain HTTP only to this machine or a private network
 objstore.plain HTTP to a public address is refused before anything is sent, and says to use https
 objstore.resolv.conf names at most three servers, and 127.0.0.1 when it names none
 objstore.the disk store: a token puts one object once, private to the server, and reads come back through the key
+objstore.under the address guard no address off the public internet is connected to, by name or literal, unless the operator names the host
 objstore.unix seconds of a wall time
 ossl.a CA must be a CA and own its key
 ossl.a client refuses a wrong host, an unknown CA and an expired leaf

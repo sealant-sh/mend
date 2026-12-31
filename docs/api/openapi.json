@@ -7060,6 +7060,337 @@
           }
         ]
       }
+    },
+    "/git-logins": {
+      "get": {
+        "operationId": "ListGitLogins",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitLoginList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "ConnectGitLogin",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitLoginDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitLoginView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid, refused, sso",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid",
+              "refused",
+              "sso"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "413": {
+            "description": "Content Too Large: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "too_large"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "502": {
+            "description": "Status 502: unchecked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unchecked"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable, busy, no_logins",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable",
+              "busy",
+              "no_logins"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/git-logins/{id}/remove": {
+      "post": {
+        "operationId": "RemoveGitLogin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitLoginList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -9397,6 +9728,137 @@
           "connected_at"
         ],
         "description": "A login as its person sees it, never its secret. `state` is `ok` or `refused`, with the\nprovider's words in `why`. `expires_at` (UTC) is when the copies' access token lapses, for a\nsubscription; the server refreshes it before then. `refresh_error` is the last refresh's\nfailure, when it is still being tried."
+      },
+      "GitLoginList": {
+        "type": "object",
+        "properties": {
+          "logins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "forge": {
+                  "type": "string"
+                },
+                "host": {
+                  "type": "string"
+                },
+                "account": {
+                  "type": "string"
+                },
+                "hint": {
+                  "type": "string",
+                  "default": ""
+                },
+                "scopes": {
+                  "type": "string",
+                  "default": ""
+                },
+                "expires_at": {
+                  "type": "string",
+                  "default": ""
+                },
+                "state": {
+                  "type": "string"
+                },
+                "why": {
+                  "type": "string",
+                  "default": ""
+                },
+                "checked_at": {
+                  "type": "string"
+                },
+                "connected_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "forge",
+                "host",
+                "account",
+                "state",
+                "checked_at",
+                "connected_at"
+              ],
+              "description": "A Git login as its person sees it, never its token: whose account the forge said it is, the\nlast four characters of the token, its scopes when the forge says them, and when it lapses.\n`state` is `ok`, or `refused` once the forge refused it."
+            }
+          }
+        },
+        "required": [
+          "logins"
+        ]
+      },
+      "GitLoginDraft": {
+        "type": "object",
+        "properties": {
+          "forge": {
+            "type": "string",
+            "description": "`github` or `gitlab`."
+          },
+          "host": {
+            "type": "string",
+            "default": "",
+            "description": "The forge's host, with :PORT when not 443; \"\" for github.com or gitlab.com."
+          },
+          "token": {
+            "type": "string",
+            "format": "password",
+            "writeOnly": true,
+            "description": "A personal access token, checked with the forge before it is kept."
+          }
+        },
+        "required": [
+          "forge",
+          "token"
+        ]
+      },
+      "GitLoginView": {
+        "type": "object",
+        "properties": {
+          "forge": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string",
+            "default": ""
+          },
+          "scopes": {
+            "type": "string",
+            "default": ""
+          },
+          "expires_at": {
+            "type": "string",
+            "default": ""
+          },
+          "state": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string",
+            "default": ""
+          },
+          "checked_at": {
+            "type": "string"
+          },
+          "connected_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "forge",
+          "host",
+          "account",
+          "state",
+          "checked_at",
+          "connected_at"
+        ],
+        "description": "A Git login as its person sees it, never its token: whose account the forge said it is, the\nlast four characters of the token, its scopes when the forge says them, and when it lapses.\n`state` is `ok`, or `refused` once the forge refused it."
       },
       "MachineList": {
         "type": "object",

@@ -105,8 +105,8 @@ pub enum Action {
     SwitchOrg
     /// Approve a machine's `mend login`: a key for it.
     ApproveMachine
-    /// Connect, list and remove one's own agent logins (Codex, Claude). A key may: `mend connect`
-    /// must not ask for a password each time.
+    /// Connect, list and remove one's own logins: agent logins (Codex, Claude) and Git logins
+    /// (GitHub, GitLab). A key may: `mend connect` must not ask for a password each time.
     ConnectLogin
     ListLogins
     RemoveLogin
