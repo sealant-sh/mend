@@ -2,7 +2,7 @@ import { InlineAlert } from "@mend/ui/components/banner";
 import { Lump } from "@mend/ui/components/lump";
 import { PromptInput } from "@mend/ui/components/prompt-input";
 import { Button } from "@mend/ui/components/ui/button";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { newOperation } from "#/api/client.ts";
 import type { SessionSummary } from "#/api/generated.ts";
@@ -72,10 +72,34 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
     setSettled(last.outcome === "completed" ? "The agent finished its turn." : last.outcome === "failed" ? "The agent's turn failed." : "The turn stopped.");
   }, [lastEnded, last]);
 
-  // Follow the newest part as it comes, unless the person has scrolled up to read.
+  // Earlier turns put in front keep the turn the person was reading where it was, in every
+  // browser: the scroller's own anchoring is off (Safari has none), and the page moves itself.
+  const anchor = useRef<{ readonly el: Element; readonly top: number } | null>(null);
+  const prepended = useRef<Conversation | null>(null);
+  const showEarlier = () => {
+    const scroller = end.current?.closest("[data-scroller]") ?? null;
+    if (scroller !== null) {
+      const view = scroller.getBoundingClientRect().top;
+      const first = [...scroller.querySelectorAll("article")].find((a) => a.getBoundingClientRect().bottom > view);
+      anchor.current = first === undefined ? null : { el: first, top: first.getBoundingClientRect().top };
+    }
+    live.loadEarlier();
+  };
+  useLayoutEffect(() => {
+    const a = anchor.current;
+    if (a === null || live.reading === "reading") return;
+    anchor.current = null;
+    if (live.reading === "failed") return;
+    prepended.current = c;
+    const scroller = a.el.closest("[data-scroller]");
+    if (scroller !== null && a.el.isConnected) scroller.scrollTop += a.el.getBoundingClientRect().top - a.top;
+  }, [c, live.reading]);
+
+  // Follow the newest part as it comes, unless the person has scrolled up to read; never for
+  // earlier turns put in front.
   useEffect(() => {
     const el = end.current;
-    if (el === null) return;
+    if (el === null || prepended.current === c) return;
     const scroller = el.closest("[data-scroller]") ?? document.scrollingElement;
     if (scroller === null) return;
     const near = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
@@ -106,7 +130,7 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
           {saveOf(s) === "not_saved" ? "Work not saved" : stateWord(s, me)}
         </span>
       </header>
-      <div data-scroller className="min-h-0 flex-1 overflow-y-auto">
+      <div data-scroller className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
         <div className="mx-auto grid w-full max-w-conversation gap-4 px-4 pt-6 pb-4 lg:px-6">
           {said === null ? null : (
             <p role="status" className="text-meta text-foreground-2">
@@ -122,6 +146,14 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
             <InlineAlert title="This session is gone." role="alert">
               It was deleted, or you no longer see its project.
             </InlineAlert>
+          ) : null}
+          {live.earlier ? (
+            <div className="grid justify-items-center gap-1">
+              <Button variant="outline" size="sm" className="max-lg:h-11" disabled={live.reading === "reading"} onClick={showEarlier}>
+                {live.reading === "reading" ? "Reading earlier turns…" : "Show earlier turns"}
+              </Button>
+              {live.reading === "failed" ? <p className="text-meta text-warning">The earlier turns couldn't be read. Try again.</p> : null}
+            </div>
           ) : null}
           {live.status === "loading" ? null : c.entries.length === 0 ? (
             <p className="text-row text-foreground-2">No prompts yet. {mine ? "Send the first below." : `${s.owner_name} hasn't sent one yet.`}</p>

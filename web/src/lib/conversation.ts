@@ -79,9 +79,20 @@ export interface Conversation {
   readonly lastSeq: number;
   /** The machine the session's last workspace was placed on: a placement elsewhere is a move. */
   readonly node: string | null;
+  /**
+   * The first placement this conversation saw with no machine before it (a page that starts later
+   * doesn't know the last one): `prepend` says the move when the earlier page's machine was another.
+   */
+  readonly firstPlaced: { readonly seq: number; readonly node: string; readonly at: number } | null;
+  /**
+   * Events of turns this conversation doesn't hold yet: a page that starts at a later turn's first
+   * event meets the end of an earlier turn, which went on after it. They are put in place when the
+   * earlier turns are read (`prepend`).
+   */
+  readonly orphans: ReadonlyArray<SessionEvent>;
 }
 
-export const EMPTY: Conversation = { entries: [], turns: new Map(), waiting: null, lastSeq: 0, node: null };
+export const EMPTY: Conversation = { entries: [], turns: new Map(), waiting: null, lastSeq: 0, node: null, firstPlaced: null, orphans: [] };
 
 /** An event as the stream gives it: its sequence number, its kind, its data (checked to read). */
 export type SessionEvent = { [K in EventKind]: { readonly seq: number; readonly kind: K; readonly data: EventData[K] } }[EventKind];
@@ -137,7 +148,12 @@ export const fold = (c: Conversation, e: SessionEvent): Conversation => {
   return { ...next, lastSeq: e.seq };
 };
 
+/** The turn an event of a turn is of: every `turn.*` kind but `turn.queued`, which makes it. */
+const turnOf = (e: SessionEvent): string | null => (e.kind.startsWith("turn.") && e.kind !== "turn.queued" ? (e.data as { readonly turn_id: string }).turn_id : null);
+
 const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
+  const of = turnOf(e);
+  if (of !== null && !c.turns.has(of)) return { ...c, orphans: [...c.orphans, e] };
   switch (e.kind) {
     case "turn.queued": {
       if (c.turns.has(e.data.turn_id)) return c;
@@ -223,7 +239,7 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
       // A move is a placement on another machine than the last one. `inc` counts the session's
       // workspaces on one machine, so a workspace made again on the same machine is no move.
       const moved = c.node !== null && c.node !== e.data.node;
-      const placed = { ...c, node: e.data.node };
+      const placed = { ...c, node: e.data.node, firstPlaced: c.node === null && c.firstPlaced === null ? { seq: e.seq, node: e.data.node, at: c.entries.length } : c.firstPlaced };
       return moved ? note(placed, e.seq, e.kind, `It moved to another machine, ${e.data.node}.`) : placed;
     }
   }
@@ -252,3 +268,24 @@ export const oldestOpen = (c: Conversation): Turn | undefined => [...c.turns.val
 
 /** Whether a turn is under way (queued, running or stopping): the composer queues the next one after it. */
 export const busy = (c: Conversation): boolean => [...c.turns.values()].some((t) => t.phase !== "settled");
+
+/**
+ * `older` (a span of the record before `newer` started) in front of `newer`: its turns and notes
+ * first, then `newer`'s; then the events `newer` kept for turns it didn't hold, in their order,
+ * now that their turns may be there. What `newer` says now (its wait, its last event) stands.
+ */
+export const prepend = (older: Conversation, newer: Conversation): Conversation => {
+  const turns = new Map(older.turns);
+  for (const [id, t] of newer.turns) turns.set(id, t);
+  const seen = new Set(older.entries.flatMap((e) => (e.kind === "turn" ? [e.id] : [])));
+  const entries = [...older.entries, ...newer.entries.filter((e) => e.kind !== "turn" || !seen.has(e.id))];
+  // A move across the pages' boundary: the newer page's first placement, on another machine than the older page's last.
+  const moved = newer.firstPlaced !== null && older.node !== null && older.node !== newer.firstPlaced.node ? newer.firstPlaced : null;
+  // Where it fell among the newer page's entries, less those the older page already holds.
+  const at = moved === null ? 0 : older.entries.length + newer.entries.slice(0, moved.at).filter((e) => e.kind !== "turn" || !seen.has(e.id)).length;
+  const movedNote: Entry | null = moved === null ? null : { kind: "note", note: { seq: moved.seq, kind: "workspace.placed", words: `It moved to another machine, ${moved.node}.`, tone: "plain" } };
+  const placedEntries = movedNote === null ? entries : [...entries.slice(0, at), movedNote, ...entries.slice(at)];
+  let merged: Conversation = { entries: placedEntries, turns, waiting: newer.waiting, lastSeq: newer.lastSeq, node: newer.node ?? older.node, firstPlaced: older.firstPlaced ?? (older.node === null ? newer.firstPlaced : null), orphans: [] };
+  for (const e of [...older.orphans, ...newer.orphans].sort((a, b) => a.seq - b.seq)) merged = foldOne(merged, e);
+  return merged;
+};

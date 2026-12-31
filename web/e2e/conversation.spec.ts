@@ -1,9 +1,9 @@
 import type { Page } from "@playwright/test";
 
-import { appendEvent, askedFor, invite, type Session, signInAs } from "./api.ts";
+import { appendEvent, askedFor, invite, type Session, settle, signInAs } from "./api.ts";
 import { BUILD_A } from "./builds.ts";
 import { expect, expectAccessible, test } from "./fixtures.ts";
-import { madeUpPassword, type Person, type Server } from "./rig.ts";
+import { madeUpPassword, type Person, type Postgres, type Server } from "./rig.ts";
 
 /**
  * A session's conversation: followed live from its record, and the composer that keeps a prompt
@@ -171,6 +171,87 @@ test("a stop whose answer was lost, and then a stop of the next turn, stop both"
   await expect(page.getByRole("article", { name: "Turn 2" })).toContainText("Stopped before it was sent.");
   const detail = await op.get<{ turns: Array<{ phase: string; outcome?: string | null }> }>(`/sessions/${id}`);
   expect(detail.body.turns.map((t) => `${t.phase} ${t.outcome ?? ""}`)).toEqual(["settled interrupted", "settled interrupted"]);
+});
+
+/** A session of `n` turns, each answered and settled, with a reply `lines` lines long. */
+const settledTurns = async (server: Server, ada: Person, pg: Postgres, n: number, lines = 1) => {
+  const { op, id } = await session(server, ada);
+  for (let k = 1; k <= n; k += 1) {
+    const turn = await prompted(op, id, `Prompt number ${k}`);
+    appendEvent(pg, server, id, turn, "turn.text", { turn_id: turn, text: Array.from({ length: lines }, (_, l) => `Line ${l + 1} of reply ${k}.`).join("\n\n") });
+    settle(pg, server, id, turn);
+  }
+  return id;
+};
+
+/** Where turn `n`'s article sits in the window, to the pixel. */
+const topOf = (page: Page, n: number) => page.getByRole("article", { name: `Turn ${n}`, exact: true }).evaluate((a) => Math.round(a.getBoundingClientRect().top));
+
+test("a long session opens with its newest turns, and reads the earlier ones when asked", async ({ page, server, ada, pg }) => {
+  const id = await settledTurns(server, ada, pg, 12);
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${id}`);
+  await expect(page.getByRole("article", { name: "Turn 12", exact: true })).toBeVisible();
+  await expect(page.getByRole("article", { name: "Turn 3", exact: true })).toBeVisible();
+  await expect(page.getByRole("article", { name: "Turn 2", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Show earlier turns" }).click();
+  await expect(page.getByRole("article", { name: "Turn 1", exact: true })).toContainText("Prompt number 1");
+  await expect(page.getByRole("article", { name: "Turn 2", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Show earlier turns" })).toHaveCount(0);
+  // In order, oldest first.
+  await expect(page.getByRole("article")).toHaveCount(12);
+  await expect(page.getByRole("article").first()).toHaveAccessibleName("Turn 1");
+});
+
+test("earlier turns put in front leave the turn being read where it was, without the scroller's own anchoring", async ({ page, server, ada, pg }) => {
+  const id = await settledTurns(server, ada, pg, 12, 6);
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${id}`);
+  const scroller = page.locator("[data-scroller]");
+  // Safari keeps no place of its own: the page holds it, so Chrome's is off here too.
+  expect(await scroller.evaluate((el) => getComputedStyle(el).overflowAnchor)).toBe("none");
+  await expect(page.getByRole("article", { name: "Turn 12", exact: true })).toBeVisible();
+  // Up to the top, where the button is, reading turn 3.
+  await scroller.evaluate((el) => el.scrollTo({ top: 0 }));
+  const before = await topOf(page, 3);
+  await page.getByRole("button", { name: "Show earlier turns" }).click();
+  await expect(page.getByRole("article", { name: "Turn 1", exact: true })).toBeAttached();
+  expect(Math.abs((await topOf(page, 3)) - before)).toBeLessThanOrEqual(1);
+});
+
+test("earlier turns put in front of a short conversation aren't followed to its end", async ({ page, server, ada, pg }) => {
+  const id = await settledTurns(server, ada, pg, 12);
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${id}`);
+  await expect(page.getByRole("article", { name: "Turn 12", exact: true })).toBeVisible();
+  // A window just short of the last ten turns: read from the top, the page is still near its end,
+  // where it follows the newest.
+  const scroller = page.locator("[data-scroller]");
+  const over = await scroller.evaluate((el) => el.scrollHeight - el.clientHeight);
+  const size = page.viewportSize() ?? { width: 1280, height: 720 };
+  await page.setViewportSize({ width: size.width, height: size.height + over - 80 });
+  await scroller.evaluate((el) => el.scrollTo({ top: 0 }));
+  expect(await scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(160);
+  const before = await topOf(page, 3);
+  await page.getByRole("button", { name: "Show earlier turns" }).click();
+  await expect(page.getByRole("article", { name: "Turn 1", exact: true })).toBeAttached();
+  // Wait past a frame, so a follow that ran late would have moved it.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  expect(Math.abs((await topOf(page, 3)) - before)).toBeLessThanOrEqual(1);
+});
+
+test("a turn still running behind more than ten queued prompts is on the page, with its request", async ({ page, server, ada, pg }) => {
+  const { op, id } = await session(server, ada);
+  const first = await prompted(op, id, "Prompt number 1");
+  for (let n = 2; n <= 12; n += 1) await prompted(op, id, `Prompt number ${n}`);
+  appendEvent(pg, server, id, first, "turn.running", { turn_id: first });
+  askedFor(pg, server, id, first, { id: "r1", ask: "approval", kind: "command", title: "rm -rf build" });
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${id}`);
+  await expect(page.getByRole("article", { name: "Turn 1", exact: true })).toContainText("Prompt number 1");
+  await expect(page.getByRole("region", { name: "The agent asks to go on" })).toContainText("rm -rf build");
+  await expect(page.getByRole("article", { name: "Turn 12", exact: true })).toBeAttached();
+  await expect(page.getByRole("button", { name: "Show earlier turns" })).toHaveCount(0);
 });
 
 test("a prompt the server didn't take stays in the composer, and the same text sent again makes one turn", async ({ page, server, ada }) => {

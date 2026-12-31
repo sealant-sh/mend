@@ -1,7 +1,7 @@
 import { conforms } from "#/api/conforms.ts";
 import { EVENTS, type EventKind, SCHEMAS } from "#/api/generated.ts";
 
-import { type Conversation, EMPTY, fold, type SessionEvent } from "./conversation.ts";
+import { type Conversation, EMPTY, fold, prepend, type SessionEvent } from "./conversation.ts";
 import { backoffMs, SseParser } from "./sse.ts";
 import type { Words } from "./words.ts";
 
@@ -26,7 +26,14 @@ export interface SessionState {
   readonly conversation: Conversation;
   readonly words: Words | null;
   readonly newer: boolean;
+  /** Whether turns older than those shown are left to read ("Show earlier turns"). */
+  readonly earlier: boolean;
+  /** An earlier page being read, or what stopped it. */
+  readonly reading: "idle" | "reading" | "failed";
 }
+
+/** How many turns a page opens with, and reads at a time going back: the newest first. */
+export const WINDOW = 10;
 
 const QUIET_MS = 4_000;
 const CHURN_MS = 10_000;
@@ -47,7 +54,12 @@ const readEvent = (kind: EventKind, seq: number, text: string): SessionEvent | n
 };
 
 export class LiveSession {
-  private state: SessionState = { status: "loading", conversation: EMPTY, words: null, newer: false };
+  private state: SessionState = { status: "loading", conversation: EMPTY, words: null, newer: false, earlier: false, reading: "idle" };
+  /** Each turn's first event, oldest first, as the session's detail gave them when the page opened. */
+  private firsts: number[] = [];
+  /** The last event not yet read going back: everything up to it is older than what is shown. */
+  private upto = 0;
+  private opened = false;
   private readonly listeners = new Set<() => void>();
   private abort: AbortController | null = null;
   /** The last event's id the stream gave, folded or skipped: where it follows on from. */
@@ -107,8 +119,75 @@ export class LiveSession {
     if (this.state.status !== "live") this.set({ status: "live", words: null });
   }
 
+  /**
+   * Where the page starts: the first event of the last `WINDOW` turns, by the session's detail
+   * (`GET /sessions/{id}`), or of the oldest turn not settled, if that is earlier: a turn running,
+   * and a request waiting in it, behind more than `WINDOW` queued prompts are on the page. Older
+   * turns wait for "Show earlier turns". A detail that can't be read starts from the beginning,
+   * which is slower but whole.
+   */
+  private async open(signal: AbortSignal) {
+    if (this.opened) return;
+    this.opened = true;
+    // The first event of the oldest turn not settled; none is Infinity.
+    let open = Number.POSITIVE_INFINITY;
+    try {
+      const r = await this.fetcher(`/sessions/${encodeURIComponent(this.id)}`, { credentials: "same-origin", cache: "no-store", signal, headers: { Accept: "application/json" } });
+      if (!r.ok) return;
+      const detail = (await r.json()) as { readonly turns?: ReadonlyArray<{ readonly first_seq?: number; readonly phase?: string }> };
+      const turns = (detail.turns ?? []).flatMap((t) => (typeof t.first_seq === "number" && t.first_seq > 0 ? [{ first: t.first_seq, open: typeof t.phase === "string" && t.phase !== "settled" }] : []));
+      this.firsts = turns.map((t) => t.first).sort((a, b) => a - b);
+      open = Math.min(...turns.filter((t) => t.open).map((t) => t.first));
+    } catch {
+      return;
+    }
+    if (this.firsts.length <= WINDOW) return;
+    const start = Math.min(this.firsts[this.firsts.length - WINDOW] ?? 1, open);
+    if (start <= (this.firsts[0] ?? 1)) return;
+    this.upto = start - 1;
+    this.lastId = String(this.upto);
+    this.set({ conversation: { ...EMPTY, lastSeq: this.upto }, earlier: true });
+  }
+
+  /** Reads the `WINDOW` turns before those shown, a page of the record at a time, and puts them in front. */
+  async loadEarlier(): Promise<void> {
+    if (!this.state.earlier || this.state.reading === "reading") return;
+    const shownFrom = this.upto + 1;
+    const before = this.firsts.filter((f) => f < shownFrom);
+    const from = before.length > WINDOW ? (before[before.length - WINDOW] ?? 1) : 1;
+    this.set({ reading: "reading" });
+    let older: Conversation = { ...EMPTY, lastSeq: from - 1 };
+    let after = from - 1;
+    try {
+      for (;;) {
+        const r = await this.fetcher(`/sessions/${encodeURIComponent(this.id)}/record?after=${after}&upto=${this.upto}`, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
+        if (!r.ok) throw new Error(`status ${r.status}`);
+        const page = (await r.json()) as { readonly events?: ReadonlyArray<{ readonly seq: number; readonly event: string; readonly data: unknown }>; readonly more?: boolean };
+        for (const raw of page.events ?? []) {
+          if (raw.event in EVENTS) {
+            const e = readEvent(raw.event as EventKind, raw.seq, JSON.stringify(raw.data));
+            if (e === null) throw new Error(`${raw.event} ${raw.seq}`);
+            older = fold(older, e);
+          }
+          after = raw.seq;
+        }
+        if (page.more !== true || (page.events ?? []).length === 0) break;
+      }
+    } catch {
+      this.set({ reading: "failed" });
+      return;
+    }
+    this.upto = from - 1;
+    this.set({ conversation: prepend(older, this.state.conversation), earlier: this.upto > 0, reading: "idle" });
+  }
+
   private async run(generation: number): Promise<void> {
     const over = () => this.stopped || generation !== this.generation;
+    if (!this.opened) {
+      this.abort = new AbortController();
+      await this.open(this.abort.signal);
+      if (over()) return;
+    }
     while (!over()) {
       if (this.churn > 0) {
         await this.sleep(backoffMs(this.churn - 1));
@@ -128,7 +207,8 @@ export class LiveSession {
         case "ahead":
           // Another database's ids: the record is read again from its start.
           this.lastId = null;
-          this.set({ conversation: EMPTY });
+          this.upto = 0;
+          this.set({ conversation: EMPTY, earlier: false });
           this.churn += 1;
           continue;
         case "ended":

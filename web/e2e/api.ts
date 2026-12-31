@@ -66,6 +66,12 @@ export const appendEvent = (pg: Postgres, server: Server, sid: string, turn: str
   );
 };
 
+/** Turn `turn` settled as the server settles it: its event, and its row. */
+export const settle = (pg: Postgres, server: Server, sid: string, turn: string, outcome: "completed" | "failed" | "interrupted" = "completed"): void => {
+  appendEvent(pg, server, sid, turn, "turn.settled", { turn_id: turn, outcome });
+  pg.sql(server.db, `UPDATE turns SET phase = 'settled', outcome = '${outcome}', settled_at = now() WHERE id = '${turn}'`);
+};
+
 /** A request of the agent's, open on turn `turn`, as the server keeps it and writes it. */
 export const askedFor = (pg: Postgres, server: Server, sid: string, turn: string, r: { id: string; ask: "approval" | "question"; kind: string; title: string; reason?: string; questions?: ReadonlyArray<{ id: string; text: string; options?: ReadonlyArray<string> }> }) => {
   const questions = JSON.stringify(r.questions ?? []).replace(/'/g, "''");
