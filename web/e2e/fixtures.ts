@@ -97,9 +97,13 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       await forge.stop();
     }
   },
-  server: async ({ pg, scratch, keepsLogins, forge }, use, info) => {
+  server: async ({ pg, scratch, keepsLogins, forge, page }, use, info) => {
     const db = pg.database(info.title.toLowerCase().slice(0, 30));
-    const server = await startServer(db, BUILD_A, scratch, { keepsLogins, ...(forge === null ? {} : { forge }) });
+    // Before any stop, the page's files still loading finish, so no test fails on a font the stop refused.
+    const settle = async () => {
+      await page.evaluate(() => document.fonts.ready.then(() => undefined)).catch(() => undefined);
+    };
+    const server = await startServer(db, BUILD_A, scratch, { keepsLogins, settle, ...(forge === null ? {} : { forge }) });
     try {
       await use(server);
     } finally {

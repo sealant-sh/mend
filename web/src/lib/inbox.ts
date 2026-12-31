@@ -84,6 +84,12 @@ const LANDINGS: ReadonlyMap<string, Landing> = new Map([
 export const landingOf = (state: string): Landing | null =>
   state === "" ? null : (LANDINGS.get(state) ?? { words: state.charAt(0).toUpperCase() + state.slice(1).replace(/_/g, " "), landed: false, going: false });
 
+/**
+ * Whether the session worked on past its last landing that pushed (`since_landing`): its
+ * newest checkpoint is past the one that landing took. A server too old to say says no.
+ */
+export const sinceLanding = (s: SessionSummary): boolean => s.since_landing === true;
+
 /** The group of session `s`, for person `me`, at time `now`. */
 export const groupOf = (s: SessionSummary, me: Reader, now: number): Group => {
   // Work at risk is on the person who owns it, whatever else the session does.
@@ -94,9 +100,9 @@ export const groupOf = (s: SessionSummary, me: Reader, now: number): Group => {
   if (waitsOn(s, me)) return "waiting";
   const landing = landingOf(s.landing);
   if (ACTIVE.has(s.state) || landing?.going === true) return "running";
-  // A landed change is done. Work after a landing stays out of review until it lands again: the
-  // summary does not say which checkpoint the landing took.
-  return s.files > 0 && landing?.landed !== true ? "review" : "done";
+  // A landed change is done, until the session works on past it (`since_landing`): then the new
+  // work is to review.
+  return s.files > 0 && (landing?.landed !== true || sinceLanding(s)) ? "review" : "done";
 };
 
 /** The state, as one sentence-case word or two (DESIGN.md §4), for the one reading it. */
@@ -138,6 +144,7 @@ export const rowLine = (s: SessionSummary, me: Reader): string => {
     if (waitsOn(s, me)) return s.waiting_on === "request" || s.state === "waiting_on_you" ? "Asks you" : waitWords(s.waiting_reason);
     // A session at rest says how its landing went, if it has one, in place of how its turn ended.
     const landing = ACTIVE.has(s.state) ? null : landingOf(s.landing);
+    if (landing?.landed === true && sinceLanding(s)) return "Changed since landing";
     return landing === null ? stateWord(s, me) : landing.words;
   })();
   const parts = [status, s.project_name];

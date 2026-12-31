@@ -74,6 +74,12 @@ describe("the inbox's groups", () => {
     expect(groupOf(s({ state: "completed", files: 2, added: 10, removed: 1 }), ME, NOW)).toBe("review");
     expect(groupOf(s({ state: "completed", files: 2, landing: "pushed" }), ME, NOW)).toBe("done");
     expect(groupOf(s({ state: "completed", files: 2, landing: "nothing" }), ME, NOW)).toBe("done");
+    // A landed session that worked on past it comes back to review, and says so.
+    const workedOn = { ...s({ state: "completed", files: 3, added: 5, removed: 0, landing: "pushed" }), since_landing: true };
+    expect(groupOf(workedOn, ME, NOW)).toBe("review");
+    expect(rowLine(workedOn, ME)).toBe("Changed since landing · checkout · +5 −0");
+    const landedOnly = { ...s({ state: "completed", files: 3, landing: "pushed" }), since_landing: false };
+    expect(groupOf(landedOnly, ME, NOW)).toBe("done");
     // A landing that did not land leaves the change to review; one under way is running.
     expect(groupOf(s({ state: "completed", files: 2, landing: "failed" }), ME, NOW)).toBe("review");
     expect(groupOf(s({ state: "completed", files: 2, landing: "refused" }), ME, NOW)).toBe("review");

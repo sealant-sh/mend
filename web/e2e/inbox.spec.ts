@@ -166,10 +166,17 @@ test("a session's change waits for review, and leaves it once the server says it
   await openGroup(page, "Done");
   await expect(sidebar(page).getByRole("button", { name: /^To review/ })).toHaveCount(0);
   await expect(row).toContainText("Landed · checkout · +10 −1");
+  // It works on past the landing: a checkpoint with another tree brings it back to review.
+  pg.sql(server.db, `UPDATE checkpoints SET tree_id = repeat('c', 40) WHERE n = 1 AND worktree_id = (SELECT id FROM worktrees WHERE session_id = '${sid}')`);
+  pg.sql(server.db, `INSERT INTO checkpoints (worktree_id, n, state, commit_id, tree_id, files, added, removed, made_at) SELECT id, 2, 'made', repeat('d', 40), repeat('e', 40), 3, 14, 1, now() FROM worktrees WHERE session_id = '${sid}'`);
+  await openGroup(page, "To review");
+  await expect(row).toContainText("Changed since landing · checkout · +14 −1");
+  // And back to the landing as it stood, for the session's page.
+  pg.sql(server.db, `DELETE FROM checkpoints WHERE n = 2 AND worktree_id = (SELECT id FROM worktrees WHERE session_id = '${sid}')`);
+  await openGroup(page, "Done");
+  await expect(row).toContainText("Landed · checkout · +10 −1");
   await row.click();
   await expect(page.getByText("Landed", { exact: true })).toBeVisible();
-  // The page it opened has its files, so the server's stop at the end refuses nothing in flight.
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
 });
 
 test("a prompt the server took, whose answer was lost, and then edited, is sent again as a prompt of its own", async ({ page, server, ada }) => {

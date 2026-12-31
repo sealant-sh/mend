@@ -22,23 +22,16 @@
 - button "Ada Lovelace ada , account menu"
 - main:
   - heading "Fix the cart total" [level=1]
+  - paragraph: checkout · Codex
   - text: No machine can take it
-  - region "Session":
-    - heading "Session" [level=2]
-    - paragraph: Project
-    - text: checkout
-    - paragraph: Agent
-    - text: Codex
-    - paragraph: Last activity
-    - text: just now
-    - paragraph: Change
-    - text: No change yet.
-  - region "Follow it from a terminal":
-    - heading "Follow it from a terminal" [level=2]
-    - paragraph: The conversation comes to the console next. Until then, the mend command shows it as it goes, and its change.
-    - paragraph: The conversation
-    - paragraph: mend attach ID
-    - button "Copy"
-    - paragraph: The change
-    - paragraph: mend diff ID
-    - button "Copy"
+  - article "Turn 1":
+    - paragraph: Go on
+    - paragraph: Queued.
+  - status: No machine is connected; the prompt waits until one is.
+  - paragraph
+  - paragraph: Its prompt hasn't been sent yet.
+  - button "Take back prompt"
+  - textbox "Message to the agent":
+    - /placeholder: Queue the next prompt
+  - text: Codex
+  - button "Send" [disabled]

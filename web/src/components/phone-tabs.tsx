@@ -1,6 +1,7 @@
 import { buttonVariants } from "@mend/ui/components/ui/button";
 import { cn } from "@mend/ui/lib/utils";
 import { Link } from "@tanstack/react-router";
+import type { ReactNode } from "react";
 import { ChevronLeftIcon, FolderIcon, InboxIcon, SettingsIcon, SquarePenIcon } from "lucide-react";
 
 import type { Me } from "#/api/generated.ts";
@@ -37,6 +38,24 @@ export function PhoneBack({ to, label }: { readonly to: "/" | "/p"; readonly lab
     <Link to={to} aria-label={`Back to ${label}`} className={cn(buttonVariants({ variant: "ghost", size: "icon-touch" }), "-ml-2 shrink-0")}>
       <ChevronLeftIcon aria-hidden className="size-5" />
     </Link>
+  );
+}
+
+/**
+ * A page that draws its own header (`ownsBack`) and has none yet, or never will: loading, not
+ * found, or failed to load. On a phone, a bar with only the way back, so there is always one.
+ */
+export function PhoneBackBar({ to, label, children }: { readonly to: "/" | "/p"; readonly label: string; readonly children: ReactNode }) {
+  const wide = useWide();
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {wide ? null : (
+        <header className="flex h-header shrink-0 items-center border-b px-4">
+          <PhoneBack to={to} label={label} />
+        </header>
+      )}
+      {children}
+    </div>
   );
 }
 

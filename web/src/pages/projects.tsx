@@ -15,7 +15,7 @@ import type { Failure } from "#/api/client.ts";
 import type { Me, Project } from "#/api/generated.ts";
 import { createProject, shareProject } from "#/api/routes.ts";
 import { NotFoundScreen, QueryError, QueryPending } from "#/components/route-screens.tsx";
-import { PhoneBack } from "#/components/phone-tabs.tsx";
+import { PhoneBack, PhoneBackBar } from "#/components/phone-tabs.tsx";
 import { SettingRow, SettingSection } from "#/components/settings/settings-page.tsx";
 import { failureOf, projectsQuery } from "#/lib/queries.ts";
 import { day } from "#/lib/time.ts";
@@ -234,11 +234,11 @@ export function ProjectPage({ id, me }: { readonly id: string; readonly me: Me }
   const queryClient = useQueryClient();
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<Words | null>(null);
-  if (projects.isPending) return <QueryPending what="the project" />;
-  if (projects.isError) return <QueryError failure={failureOf(projects.error)} what="the project" retry={() => void projects.refetch()} retrying={projects.isFetching} />;
+  if (projects.isPending) return <PhoneBackBar to="/p" label="Projects"><QueryPending what="the project" /></PhoneBackBar>;
+  if (projects.isError) return <PhoneBackBar to="/p" label="Projects"><QueryError failure={failureOf(projects.error)} what="the project" retry={() => void projects.refetch()} retrying={projects.isFetching} /></PhoneBackBar>;
   const p = projects.data.projects.find((x) => x.id === id);
   // Not among those the person sees: as a missing one, whatever the reason (docs/blood-access.md).
-  if (p === undefined) return <NotFoundScreen />;
+  if (p === undefined) return <PhoneBackBar to="/p" label="Projects"><NotFoundScreen /></PhoneBackBar>;
   const owner = me.role === "owner";
   const change = async (shared: boolean) => {
     setPending(true);

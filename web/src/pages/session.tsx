@@ -1,55 +1,246 @@
-import { CopyField } from "@mend/ui/components/copy-field";
+import { InlineAlert } from "@mend/ui/components/banner";
 import { Lump } from "@mend/ui/components/lump";
+import { PromptInput } from "@mend/ui/components/prompt-input";
+import { Button } from "@mend/ui/components/ui/button";
+import { useEffect, useRef, useState } from "react";
 
+import { newOperation } from "#/api/client.ts";
+import type { SessionSummary } from "#/api/generated.ts";
+import { interruptTurn, sendPrompt } from "#/api/routes.ts";
+import { ConversationView } from "#/components/conversation.tsx";
+import { GitConsent } from "#/components/git-consent.tsx";
 import { useInbox } from "#/components/inbox-provider.tsx";
-import { PhoneBack } from "#/components/phone-tabs.tsx";
+import { PhoneBack, PhoneBackBar } from "#/components/phone-tabs.tsx";
 import { NotFoundScreen, QueryPending } from "#/components/route-screens.tsx";
-import { SettingRow, SettingSection } from "#/components/settings/settings-page.tsx";
 import { lumpOf } from "#/components/sidebar-inbox.tsx";
+import { busy, type Conversation, oldestOpen, type Turn } from "#/lib/conversation.ts";
+import { loadDraft, saveDraft } from "#/lib/drafts.ts";
 import { landingOf, type Reader, saveOf, stateWord, titleOf } from "#/lib/inbox.ts";
-import { since } from "#/lib/time.ts";
+import { useLiveSession } from "#/lib/use-live-session.ts";
+import { useWide } from "#/lib/wide.ts";
+import { failureWords, type Words } from "#/lib/words.ts";
 
 /**
- * A session, as its summary tells it: what it is, where it has got to, and its change. The
- * conversation, the change itself and the terminal come in the pieces after this one
- * (docs/blood-phase4.md, 4.2a); until then the page says how to follow it from a terminal.
+ * A session: its conversation, followed live from its record, and the composer. A prompt stays in
+ * the composer until the server has taken it (202), under one operation id while it is unchanged,
+ * so a send tried again makes one turn; an edit gets a new id. Losing the connection says so above
+ * the conversation and never hides the composer or what it holds. Only the session's owner may
+ * send, stop or answer (docs/blood-access.md); anyone else who sees it reads it.
  */
+
+const AGENT_NAMES: Readonly<Record<string, string>> = { codex: "Codex", claude: "Claude Code" };
+
+/** What the page says while it is not live: nothing for a live one. */
+const streamWords = (status: string): string | null => {
+  switch (status) {
+    case "loading":
+      return "Reading the conversation…";
+    case "reconnecting":
+      return "Reconnecting. The conversation shows what it had.";
+    default:
+      return null;
+  }
+};
+
+/** The last turn: the one a stop stops. */
+const lastTurn = (c: Conversation): Turn | undefined => [...c.turns.values()].at(-1);
+
 export function SessionPage({ id, me }: { readonly id: string; readonly me: Reader }) {
   const inbox = useInbox();
   const s = inbox.sessions.get(id);
   if (s === undefined) {
-    if (inbox.status === "loading") return <QueryPending what="the session" />;
-    // Not among those the person sees: as a missing one (docs/blood-access.md).
-    return <NotFoundScreen />;
+    // Not among those the person sees: as a missing one (docs/blood-access.md). Either way, a way back.
+    return <PhoneBackBar to="/" label="Inbox">{inbox.status === "loading" ? <QueryPending what="the session" /> : <NotFoundScreen />}</PhoneBackBar>;
   }
-  const short = s.id.slice(0, 8);
+  return <SessionView s={s} me={me} />;
+}
+
+function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reader }) {
+  const live = useLiveSession(s.id);
+  const c = live.conversation;
+  const mine = s.owner_id === me.id;
   const landing = landingOf(s.landing);
+  const said = streamWords(live.status);
+  const end = useRef<HTMLDivElement>(null);
+  const [settled, setSettled] = useState("");
+
+  // A turn that ends is said once to a screen reader: not every piece of streaming text.
+  const last = lastTurn(c);
+  const lastEnded = last?.phase === "settled" ? `${last.id}:${last.outcome}` : "";
+  useEffect(() => {
+    if (lastEnded === "" || last === undefined) return;
+    setSettled(last.outcome === "completed" ? "The agent finished its turn." : last.outcome === "failed" ? "The agent's turn failed." : "The turn stopped.");
+  }, [lastEnded, last]);
+
+  // Follow the newest part as it comes, unless the person has scrolled up to read.
+  useEffect(() => {
+    const el = end.current;
+    if (el === null) return;
+    const scroller = el.closest("[data-scroller]") ?? document.scrollingElement;
+    if (scroller === null) return;
+    const near = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
+    if (near) el.scrollIntoView({ block: "end" });
+  }, [c]);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex h-header shrink-0 items-center gap-2 border-b px-4 lg:px-6">
         <PhoneBack to="/" label="Inbox" />
         <Lump status={lumpOf(s, me)} />
-        <h1 tabIndex={-1} data-page-title className="truncate text-lead font-semibold text-foreground outline-none">
-          {titleOf(s)}
-        </h1>
-        <span className={saveOf(s) === "not_saved" || stateWord(s, me) === "Waiting on you" ? "ml-auto text-row whitespace-nowrap text-warning" : "ml-auto text-row whitespace-nowrap text-muted-foreground"}>
+        <div className="min-w-0">
+          <h1 tabIndex={-1} data-page-title className="truncate text-lead font-semibold text-foreground outline-none">
+            {titleOf(s)}
+          </h1>
+          <p className="truncate text-meta text-foreground-2">
+            {s.project_name} · {AGENT_NAMES[s.agent] ?? s.agent}
+            {mine ? "" : ` · ${s.owner_name}`}
+            {landing === null ? null : (
+              <>
+                {" · "}
+                <span>{landing.words}</span>
+              </>
+            )}
+          </p>
+        </div>
+        <span className={saveOf(s) === "not_saved" || stateWord(s, me) === "Waiting on you" ? "ml-auto text-row whitespace-nowrap text-warning" : "ml-auto text-row whitespace-nowrap text-foreground-2"}>
           {saveOf(s) === "not_saved" ? "Work not saved" : stateWord(s, me)}
         </span>
       </header>
-      <div className="mx-auto w-full max-w-settings pt-6 pb-16 lg:px-8">
-        <SettingSection title="Session">
-          <SettingRow label="Project" description={s.project_name} />
-          <SettingRow label="Agent" description={s.agent === "claude" ? "Claude Code" : "Codex"} />
-          {s.owner_id === me.id ? null : <SettingRow label="Started by" description={s.owner_name} />}
-          <SettingRow label="Last activity" description={since(s.active_at === "" ? s.created_at : s.active_at)} />
-          <SettingRow label="Change" description={s.files === 0 ? "No change yet." : `${s.files === 1 ? "1 file" : `${s.files} files`}, +${s.added} −${s.removed}`} />
-          {landing === null ? null : <SettingRow label="Landing" description={landing.words} />}
-        </SettingSection>
-        <SettingSection title="Follow it from a terminal" description="The conversation comes to the console next. Until then, the mend command shows it as it goes, and its change.">
-          <SettingRow label="The conversation" control={<CopyField value={`mend attach ${short}`} />} layout="stack" />
-          <SettingRow label="The change" control={<CopyField value={`mend diff ${short}`} />} layout="stack" />
-        </SettingSection>
+      <div data-scroller className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto grid w-full max-w-conversation gap-4 px-4 pt-6 pb-4 lg:px-6">
+          {said === null ? null : (
+            <p role="status" className="text-meta text-foreground-2">
+              {said}
+            </p>
+          )}
+          {live.status === "broken" && live.words !== null ? (
+            <InlineAlert title={live.words.title} role="alert">
+              {live.words.detail}
+            </InlineAlert>
+          ) : null}
+          {live.status === "gone" ? (
+            <InlineAlert title="This session is gone." role="alert">
+              It was deleted, or you no longer see its project.
+            </InlineAlert>
+          ) : null}
+          {live.status === "loading" ? null : c.entries.length === 0 ? (
+            <p className="text-row text-foreground-2">No prompts yet. {mine ? "Send the first below." : `${s.owner_name} hasn't sent one yet.`}</p>
+          ) : (
+            <ConversationView conversation={c} of={{ id: s.id, owner: mine, ownerName: s.owner_name }} />
+          )}
+          {/* The Git login question is the owner's alone, where the prompt waits; anyone else reads the words it waits with. */}
+          {mine && s.waiting_on === "git_consent" ? (
+            <GitConsent projectId={s.project_id} />
+          ) : c.waiting === null ? null : (
+            <p role="status" className="text-meta text-foreground-2">
+              {c.waiting.words}
+            </p>
+          )}
+          <div ref={end} />
+          {/* Said once when a turn ends, for a screen reader; the page shows it as it happens. */}
+          <p aria-live="polite" className="sr-only">
+            {settled}
+          </p>
+        </div>
       </div>
+      <div className="mx-auto w-full max-w-conversation px-4 pb-4 lg:px-6">
+        {mine ? <Composer s={s} person={me.id} conversation={c} /> : <p className="rounded-xl border px-4 py-3 text-row text-foreground-2">Only {s.owner_name} can send prompts to this session. You see it as it goes.</p>}
+      </div>
+    </div>
+  );
+}
+
+function Composer({ s, person, conversation }: { readonly s: SessionSummary; readonly person: string; readonly conversation: Conversation }) {
+  const [text, setText] = useState(() => loadDraft(person, s.id));
+  const [op, setOp] = useState<{ readonly text: string; readonly id: string } | null>(null);
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<Words | null>(null);
+  // A stop's id is the turn's it was made for: one tried again for that turn goes under it, and a
+  // stop for another turn gets its own, or the server would answer it with the first stop's "done".
+  const [stopOp, setStopOp] = useState<{ readonly turn: string; readonly id: string } | null>(null);
+  const [stopFailure, setStopFailure] = useState<Words | null>(null);
+  // The kit's field empties itself as it submits; the prompt stays until the server took it, so
+  // that one emptying, straight after a submit, is not taken.
+  const submitted = useRef(false);
+  useEffect(() => saveDraft(person, text, s.id), [person, text, s.id]);
+  const running = busy(conversation);
+  // A stop stops the oldest open turn: a queued one is taken back before it is sent.
+  const target = oldestOpen(conversation);
+  const stopping = target?.phase === "stopping";
+  const takeBack = target?.phase === "queued";
+  const wide = useWide();
+
+  const send = async (value: string) => {
+    const t = value.trim();
+    if (pending || t === "") return;
+    // One id for this text, however many times it is tried; an edit is another prompt.
+    const id = op !== null && op.text === value ? op.id : newOperation();
+    setOp({ text: value, id });
+    setPending(true);
+    setFailure(null);
+    const r = await sendPrompt(s.id, t, id);
+    setPending(false);
+    if (r.ok) {
+      setText("");
+      setOp(null);
+      return;
+    }
+    setFailure(failureWords(r.failure, "Sending the prompt"));
+  };
+
+  const stop = async () => {
+    if (target === undefined) return;
+    const id = stopOp !== null && stopOp.turn === target.id ? stopOp.id : newOperation();
+    setStopOp({ turn: target.id, id });
+    setStopFailure(null);
+    const r = await interruptTurn(s.id, id);
+    if (r.ok) {
+      setStopOp(null);
+      return;
+    }
+    setStopFailure(failureWords(r.failure, takeBack ? "Taking the prompt back" : "Stopping the turn"));
+  };
+
+  return (
+    <div className="grid gap-2">
+      {failure === null ? null : (
+        <InlineAlert title="The prompt wasn't sent." role="alert">
+          {failure.detail} It is kept below; send it again when you're ready.
+        </InlineAlert>
+      )}
+      {stopFailure === null ? null : (
+        <InlineAlert title={stopFailure.title} role="alert">
+          {stopFailure.detail}
+        </InlineAlert>
+      )}
+      {running ? (
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-meta text-foreground-2">{stopping ? "Stopping the turn…" : takeBack ? "Its prompt hasn't been sent yet." : "A prompt you send now runs after this turn."}</p>
+          <Button variant="outline" size="sm" className="max-lg:h-11" disabled={stopping} onClick={() => void stop()}>
+            {takeBack ? "Take back prompt" : "Stop turn"}
+          </Button>
+        </div>
+      ) : null}
+      <PromptInput
+        size={wide ? "default" : "touch"}
+        label="Message to the agent"
+        placeholder={running ? "Queue the next prompt" : "Reply to the agent"}
+        harness={AGENT_NAMES[s.agent] ?? s.agent}
+        value={text}
+        onValueChange={(next) => {
+          if (submitted.current && next === "") {
+            submitted.current = false;
+            return;
+          }
+          submitted.current = false;
+          setText(next);
+        }}
+        onSubmit={() => {
+          submitted.current = true;
+          void send(text);
+        }}
+        blocked={pending}
+      />
     </div>
   );
 }

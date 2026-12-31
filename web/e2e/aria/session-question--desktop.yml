@@ -1,0 +1,52 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- button "Waiting on you 1" [expanded]
+- list "Waiting on you":
+  - listitem:
+    - link "Add the discount rule Asks you · checkout , Waiting on you":
+      - /url: /s/UUID
+    - 'button "Add the discount rule: more"'
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Add the discount rule" [level=1]
+  - paragraph: checkout · Codex
+  - text: Waiting on you
+  - article "Turn 1":
+    - paragraph: Add the discount rule from the ticket.
+    - region "The agent's question":
+      - paragraph: The agent has a question
+      - group "Which discount comes first when both apply?":
+        - text: Which discount comes first when both apply?
+        - radiogroup "Which discount comes first when both apply?":
+          - radio "Percentage"
+          - text: Percentage
+          - radio "Fixed amount"
+          - text: Fixed amount
+          - radio "Something else"
+          - text: Something else
+      - button "Send answer"
+  - paragraph
+  - paragraph: A prompt you send now runs after this turn.
+  - button "Stop turn"
+  - textbox "Message to the agent":
+    - /placeholder: Queue the next prompt
+  - text: Codex
+  - button "Send" [disabled]

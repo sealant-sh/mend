@@ -1,0 +1,48 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- button "Waiting on you 1" [expanded]
+- list "Waiting on you":
+  - listitem:
+    - link "Clean the build Asks you · checkout , Waiting on you":
+      - /url: /s/UUID
+    - 'button "Clean the build: more"'
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Clean the build" [level=1]
+  - paragraph: checkout · Codex
+  - text: Waiting on you
+  - article "Turn 1":
+    - paragraph: Clean the build and run the tests.
+    - paragraph: The build folder holds old output. I'll clear it first.
+    - region "The agent asks to go on":
+      - paragraph: The agent asks first
+      - paragraph: rm -rf build
+      - paragraph: To start from a clean build.
+      - button "Approve once"
+      - button "Always allow in this session"
+      - button "Deny"
+  - paragraph
+  - paragraph: A prompt you send now runs after this turn.
+  - button "Stop turn"
+  - textbox "Message to the agent":
+    - /placeholder: Queue the next prompt
+  - text: Codex
+  - button "Send" [disabled]

@@ -7,7 +7,6 @@ import { NotFoundScreen, PendingScreen, RouteErrorScreen, UpdatedScreen } from "
 import { SettingsList } from "#/components/settings/settings-nav.tsx";
 import { HomePage } from "#/pages/home.tsx";
 import { ProjectPage, ProjectsPage } from "#/pages/projects.tsx";
-import { SessionPage } from "#/pages/session.tsx";
 import { JoinPage } from "#/pages/join.tsx";
 import { ResetPage } from "#/pages/reset.tsx";
 import { type Reason, SignInPage } from "#/pages/sign-in.tsx";
@@ -135,9 +134,16 @@ const sessionRoute = createRoute({
   component: function Session() {
     const { id } = sessionRoute.useParams();
     const me = useSuspenseQuery(meQuery()).data;
-    return <SessionPage id={id} me={readerOf(me)} />;
+    return (
+      <Suspense fallback={<PendingScreen />}>
+        <SessionPage id={id} me={readerOf(me)} />
+      </Suspense>
+    );
   },
 });
+
+/** The session page, loaded when a session is opened: the conversation and its kit stay out of the first load. */
+const SessionPage = lazy(async () => ({ default: (await import("#/pages/session.tsx")).SessionPage }));
 
 const projectsRoute = createRoute({ getParentRoute: () => appRoute, path: "/p", component: ProjectsPage });
 

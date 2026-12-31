@@ -1,4 +1,4 @@
-import type { Person, Server } from "./rig.ts";
+import type { Person, Postgres, Server } from "./rig.ts";
 
 /**
  * The rig acting as a person through the server's own API, as a browser would: signed in with a
@@ -56,3 +56,20 @@ export const personId = async (operator: Session, login: string): Promise<string
   if (id === undefined) throw new Error(`no person ${login} in ${JSON.stringify(r.body)}`);
   return id;
 };
+
+/** An event on session `sid`'s record (of turn `turn`, or "" for the session's), as the server writes one (`store.append_event`). */
+export const appendEvent = (pg: Postgres, server: Server, sid: string, turn: string, kind: string, data: unknown): void => {
+  const json = JSON.stringify(data).replace(/'/g, "''");
+  pg.sql(
+    server.db,
+    `WITH s AS (UPDATE sessions SET last_seq = last_seq + 1 WHERE id = '${sid}' RETURNING id, last_seq) INSERT INTO session_events (session_id, seq, kind, turn_id, data) SELECT s.id, s.last_seq, '${kind}', ${turn === "" ? "NULL" : `'${turn}'`}, '${json}'::jsonb FROM s`,
+  );
+};
+
+/** A request of the agent's, open on turn `turn`, as the server keeps it and writes it. */
+export const askedFor = (pg: Postgres, server: Server, sid: string, turn: string, r: { id: string; ask: "approval" | "question"; kind: string; title: string; reason?: string; questions?: ReadonlyArray<{ id: string; text: string; options?: ReadonlyArray<string> }> }) => {
+  const questions = JSON.stringify(r.questions ?? []).replace(/'/g, "''");
+  pg.sql(server.db, `INSERT INTO agent_requests (session_id, id, turn_id, node_id, ask, kind, title, reason, questions, state, deadline) VALUES ('${sid}', '${r.id}', '${turn}', 'rig-node', '${r.ask}', '${r.kind}', '${r.title.replace(/'/g, "''")}', '${(r.reason ?? "").replace(/'/g, "''")}', '${questions}'::jsonb, 'open', now() + interval '1 hour')`);
+  appendEvent(pg, server, sid, turn, "turn.request", { turn_id: turn, request: { id: r.id, ask: r.ask, kind: r.kind, title: r.title, reason: r.reason ?? "", questions: r.questions ?? [] } });
+};
+
