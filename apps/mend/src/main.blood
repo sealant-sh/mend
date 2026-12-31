@@ -902,7 +902,8 @@ priv fn follow(mut io: Io, at: Endpoint, mut f: Follow, short: str, json: bool) 
             .Broken { kind, why, seq } => {
                 out.end_line()
                 // The session is the server's: it goes on whatever this mend can read of it.
-                say("stopped following session $short: event $seq of its record, ${clean_text(kind)}, is not one this mend can read (${clean_text(why)}). The session goes on. Run mend attach $short --json to see the record as it is, or update mend.")
+                let next = if json { "The event is above, as it came. Update mend to follow past it." } else { "Run mend attach $short --json to see the event as it came, or update mend to follow past it." }
+                say("stopped following session $short: event $seq of its record, ${clean_text(kind)}, is not one this mend can read (${clean_text(why)}). The session goes on. $next")
                 fail done(1)
             },
             .Lost { why } => {
@@ -941,19 +942,22 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
             let raw = e.data.clone()
             let seen = f.take(e)
             if seen is .Old || seen is .Other { continue }
-            if seen is .Broken { kind, why, seq } { return .Broken { kind: kind.clone(), why: why.clone(), seq } }
+            // A broken event's own number: the cursor stays before it.
+            let at_seq = match seen { .Broken { seq, .. } => seq, _ => f.last_seq }
             if json {
                 let (text, outcome, reason): (Option<str>, Option<str>, Option<str>) = match seen {
                     .Text { text } => (.Some(text.clone()), .None, .None),
                     .Settled { outcome, reason } => (.None, .Some(outcome.clone()), if reason.is_empty() { .None } else { .Some(reason.clone()) }),
                     _ => (.None, .None, .None),
                 }
-                let line = EventLine { session_id: f.session_id.clone(), seq: f.last_seq, event: kind, turn_id: f.turn_id.clone(), text, outcome, reason }
+                let line = EventLine { session_id: f.session_id.clone(), seq: at_seq, event: kind, turn_id: f.turn_id.clone(), text, outcome, reason }
                 // The event's own data goes with it, whole: items, usage and requests included.
                 let encoded = std.json.encode(line)
                 let valid = (try std.json.Doc.parse_bytes(std.bytes.of_str(raw).view_of())).is_ok()
                 if valid && encoded.ends_with("}") { out_text("${encoded[0..encoded.len() - 1]},\"data\":$raw}\n") } else { out_text("$encoded\n") }
             }
+            // With --json it went out as it came, above; nothing after it does.
+            if seen is .Broken { kind, why, seq } { return .Broken { kind: kind.clone(), why: why.clone(), seq } }
             match seen {
                 .Text { text } => if !json { out.put(text) },
                 .Stopping => if !json {

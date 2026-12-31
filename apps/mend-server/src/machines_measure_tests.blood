@@ -28,7 +28,7 @@ priv fn turn_times(l: Lab, sid: str, turn: str, from_ns: u64) -> (u64, u64) need
     }
 }
 
-priv fn measure_link(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn measure_link(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let .Some((kit, lk)) = needs_lab(name, true) else { return lab_unset(true) }
     let .Some(l) = start_lab(kit, lk) else { return false }
     let failures: Vec<str> = []

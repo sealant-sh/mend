@@ -274,7 +274,7 @@ priv fn test_seed(fresh: u64) -> u64 needs { std.sys.Env } {
     std.num.parse_u64(v.trim()) ?? fresh
 }
 
-priv fn kept_whole(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn kept_whole(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, retaining_env(3_600, []), [], mut failures) else { return node_unset() }
     let seed = test_seed(0x2026_1230_1617 ^ now_ns())
@@ -385,7 +385,7 @@ priv fn restart(s: Saving, srv: Bg) -> Bg needs { std.sys.Process, std.sys.Fs, s
 /// Retention killed at each of its steps, frozen in another, two looks at once after a restart,
 /// against a store that refuses deletes, is slow and answers for objects already gone: once it all
 /// settles, every kept capture restores whole and nothing a capture names is missing.
-priv fn killed_retention(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn killed_retention(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let env = retaining_env(3_600, ["MEND_SERVER_TEST_RETENTION_PAUSE_MS=2000", "MEND_SERVER_TEST_STORE_DELETE_FAULTS=refuse*4,slow3000*2,gone*4"])
     let .Some((s, srv0, node)) = saving(name, env, [], mut failures) else { return node_unset() }
@@ -480,7 +480,7 @@ priv fn idle_events(r: Rig, sid: str) -> i64 needs { std.sys.Net, std.sys.Dns, s
 /// A day with nothing asked, by the clock moved on: the session stops as a person's stop does, a
 /// dev server in it with it; then a prompt goes on from its saves. Then a server off for a day, a
 /// prompt as the stop begins, and a machine away when the time comes.
-priv fn idle_stops(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn idle_stops(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv0, node0)) = saving(name, retaining_env(3, ["MEND_SERVER_IDLE_STOP_SECS=86400"]), [], mut failures) else { return node_unset() }
     let srv = srv0
@@ -556,7 +556,7 @@ test "the idle stop: a day with nothing asked stops the session as a stop does, 
 }
 
 /// A final save that fails keeps the workspace and is not asked again every second.
-priv fn idle_unsaved(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn idle_unsaved(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, retaining_env(3, ["MEND_SERVER_IDLE_STOP_SECS=86400"]), [], mut failures) else { return node_unset() }
     let ran = try {
@@ -606,7 +606,7 @@ priv fn code_in(text: str) -> str {
 /// code and deletes nothing; with the code it deletes. The workspace goes by the removal ledger,
 /// the saves the session alone named go from the store, the other session's stay whole, and no
 /// row of it is left but the one that says who deleted it.
-priv fn deleted(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn deleted(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, retaining_env(3_600, []), [], mut failures) else { return node_unset() }
     let ran = try {
@@ -680,7 +680,7 @@ test "deleting a session by the CLI: what is lost said first, a code that change
 /// A session whose turn waits on its person is never stopped as idle, however long ago anything
 /// was asked of it; when the request's day ends, the server declines it, the turn settles, and
 /// from then the idle stop counts as for any session (docs/blood-agents.md, "The deadline").
-priv fn idle_waits_on_person(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn idle_waits_on_person(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, retaining_env(3, ["MEND_SERVER_IDLE_STOP_SECS=86400"]), [], mut failures) else { return node_unset() }
     let ran = try {

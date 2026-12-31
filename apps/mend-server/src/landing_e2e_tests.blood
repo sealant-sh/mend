@@ -79,7 +79,7 @@ priv fn server_repos_fsck(s: Saving) -> str needs { std.sys.Process, std.sys.Env
 /// agent's commit and the work it left uncommitted as the owner's commit on `mend/<name>`, which
 /// real git clones, while the session's branch never moves; and once the session is stopped and
 /// its workspace gone, the diff is the same, and landing again finds nothing new.
-priv fn checkpoints_and_landing(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn checkpoints_and_landing(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
     if cli.is_empty() {
@@ -197,7 +197,7 @@ priv fn landed_refs(s: Saving) -> u64 needs { std.sys.Process, std.sys.Env } {
 /// Landings asked twice at once, killed at each step and asked again, onto a branch that moved,
 /// while a turn runs, just after the work changed, and while the machine is frozen: each lands
 /// once, says why when it does not, never forces, and the session's branch never moves.
-priv fn landing_faults(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn landing_faults(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let env = landing_env(600)
     env.push("MEND_SERVER_TEST_MARK_WAIT_SECS=20")

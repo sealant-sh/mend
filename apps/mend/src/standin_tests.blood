@@ -349,3 +349,27 @@ test "with --json, events of kinds mend does not know go to standard output as t
         assert check_all(failures)
     }
 }
+
+@tag("bin")
+test "with --json, an event mend knows and cannot read goes out as it came, and nothing after it, and mend exits 1" {
+    provide { std.sys.Host } {
+        let .Some(cli) = needs_cli("with --json, an event mend knows and cannot read goes out as it came, and nothing after it, and mend exits 1") else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let failures: Vec<str> = []
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-broken-json-${std.sys.Process.pid()}")
+        let events: str = ""
+        events.push(sse_frame(1, "turn.running", "{\"turn_id\":\"t\"}"))
+        events.push(sse_frame(2, "turn.text", "{\"turn_id\":\"t\",\"text\":\"before\"}"))
+        events.push(sse_frame(3, "turn.text", "{\"turn_id\":\"t\",\"words\":\"renamed\"}"))
+        events.push(sse_frame(4, "turn.text", "{\"turn_id\":\"t\",\"text\":\"after\"}"))
+        let r = attach_against(cli, root, ["attach", "0b9f", "--json"], events, mut failures)?
+        check(mut failures, r.code == 1, "it exits 1: $r")
+        let lines = r.out.split("\n")
+        check(mut failures, lines.len() == 4 && lines[2].contains("\"seq\":3") && lines[2].contains("\"data\":{\"turn_id\":\"t\",\"words\":\"renamed\"}"), "the broken event is the last line, whole: ${r.out}")
+        check(mut failures, !r.out.contains("after"), "nothing after it: ${r.out}")
+        check(mut failures, r.err.contains("event 3 of its record, turn.text") && r.err.contains("The event is above, as it came") && !r.err.contains("--json"), "it says what stopped, without sending the person back to --json: ${r.err}")
+        assert check_all(failures)
+    }
+}

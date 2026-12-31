@@ -60,7 +60,7 @@ priv fn wait_refs(repo: str, owner: str, want: i64, ms: u64) -> bool needs { std
 /// Two sessions of one project, one of them a shallow clone, each checkpointed and landed; packs
 /// put again under a new generation; then each session deleted, its refs and rows gone whichever
 /// of the sweep and the purge comes first, with the server killed between them.
-priv fn landing_and_deleting(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn landing_and_deleting(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let env = landing_env(600)
     env.push("MEND_SERVER_TEST_MARK_WAIT_SECS=15")

@@ -89,7 +89,7 @@ priv fn wait_label(s: Saving, inc: u64, label: str, ms: u64) -> (bool, str) need
 /// The session stopped with work only the stop saves, read saved, its workspace removed with
 /// nothing of it left, and the next prompt going on from the saves with the same files and
 /// conversation.
-priv fn removed_after_stop(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn removed_after_stop(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, removing_env(6), [], mut failures) else { return node_unset() }
     let ran = try {
@@ -156,7 +156,7 @@ priv fn removed_events(r: Rig, sid: str) -> i64 needs { std.sys.Net, std.sys.Dns
 /// A removal held at `before` and `after` while the node is frozen, then killed, and the server
 /// killed with it issued; a prompt sent while it is held. It finishes once, with one answer,
 /// leaves nothing, and the prompt goes on in a new workspace from the final save.
-priv fn removal_killed(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn removal_killed(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let hold_path = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/hold-${now_ns()}"
     let .Some((s, srv0, node0)) = saving(name, removing_env(3), ["MEND_NODE_TEST_REMOVE_HOLD_FILE=$hold_path"], mut failures) else { return node_unset() }
@@ -230,7 +230,7 @@ test "a removal whose node is frozen, killed before and after it acts, and whose
 }
 
 /// A prompt within the grace goes on in the same workspace, which then stays.
-priv fn prompt_in_grace(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn prompt_in_grace(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, removing_env(20), [], mut failures) else { return node_unset() }
     let ran = try {
@@ -266,7 +266,7 @@ test "a prompt soon after a stop goes on in the same workspace, which stays" {
 /// A store out of reach: the stop is not saved and the workspace is kept whatever the time; the
 /// person reads why; another person cannot discard it; its owner does, through the CLI, with the
 /// code it shows, and it goes.
-priv fn store_away(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn store_away(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
     if cli.is_empty() {
@@ -329,7 +329,7 @@ test "a workspace whose save cannot reach the store is kept, says why, and goes 
 
 /// A saved workspace whose guest stops answering when the remover comes: the node keeps it, says
 /// why, and removes it once the guest answers again.
-priv fn guest_silent(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn guest_silent(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     if (std.sys.Env.var("MEND_NODE_TEST_RUNTIME") ?? "") == "vm" {
         std.sys.Stdio.eprintln("\"$name\" pauses a container: Docker only")
@@ -369,7 +369,7 @@ test "a saved workspace whose guest does not answer is kept until it does" {
 }
 
 /// A server that keeps no saves: a stop says so, and the workspace is never removed.
-priv fn no_saves(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn no_saves(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } {
     let .Some(kit) = needs_node(name) else { return node_unset() }
     let failures: Vec<str> = []
     let .Some(r) = rig_said(kit, mut failures) else { return report(failures) }
@@ -443,7 +443,7 @@ priv fn turn_ms(port: u16, key: str, sid: str, text: str, mut failures: Vec<str>
 
 /// `MEND_REMOVAL_COUNT` (100) sessions, each with a turn and a stop, removed at once, while
 /// another session's turns go on: each turn's time before and during the removals.
-priv fn hundred(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn hundred(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let count: u64 = std.num.parse_u64(std.sys.Env.var("MEND_REMOVAL_COUNT") ?? "100") ?? 100
     let failures: Vec<str> = []
     let .Some((s, srv, node0)) = saving(name, removing_env(5), [], mut failures) else { return node_unset() }
@@ -571,13 +571,13 @@ test "mend-server forget-node says what is lost, changes nothing without --yes, 
         check(mut failures, gone == 0 && said2.contains("forgot node far"), "with --yes it forgets the node: $said2")
         let after = nodes_of(db_url)
         check(mut failures, after.len() == 1 && after[0].revoked && after[0].forgotten, "its token is revoked and the node forgotten: ${std.text.show(after)}")
-        let _ = try store.drop_scratch(base, db)
+        dropped_or_said(try store.drop_scratch(base, db))
         assert report(failures)
     }
 }
 
 /// A node forgotten while it is connected: a machine given up on that answers after all.
-priv fn forgotten_live(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+priv fn forgotten_live(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, [], [], mut failures) else { return node_unset() }
     let made_b: Option<NodeB> = try node_b(s.r)
@@ -619,7 +619,7 @@ test "a node forgotten while it is connected gets nothing more, and its session 
 
 /// A deleted session's workspace goes as soon as its slot has nothing to do, not after the slot's
 /// idle time: here ten minutes, against a deadline of one.
-priv fn removed_before_idle(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn removed_before_idle(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, [], ["MEND_NODE_TEST_IDLE_MS=600000"], mut failures) else { return node_unset() }
     let ran = try {
