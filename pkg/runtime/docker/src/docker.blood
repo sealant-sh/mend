@@ -264,7 +264,7 @@ priv fn make_dirs(cfg: Config, id: str) needs { std.sys.Fs, linux.Sys } fails { 
 }
 
 /// The proxy of a container that has one runs with its policy: the one there, or a new one.
-priv fn keep_proxy(cfg: Config, id: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, linux.Sys } fails { runtime.Error } {
+priv fn keep_proxy(cfg: Config, id: str) needs { std.Log, std.sys.Fs, std.sys.Process, std.sys.Clock, linux.Sys } fails { runtime.Error } {
     make_dirs(cfg, id)?
     let access = recorded_access(cfg, id)?
     let _ = egress.node.ensure(cfg.egress, egress_place(cfg, id), access) catch { e => fail egress_failed(e) }
@@ -282,7 +282,7 @@ priv fn remove_network(cfg: Config, id: str) needs { std.sys.Fs, std.sys.Clock, 
 
 /// Docker's runtime, through the `docker` program. See the package README for why the program
 /// and not the Engine API.
-pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.sys.Process, std.sys.Fs, std.sys.Clock, linux.Sys } {
+pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.sys.Process, std.sys.Fs, std.sys.Clock, linux.Sys } {
     fn prepare(image: str) -> runtime.Image fails { runtime.Error } {
         if image.is_empty() || image.starts_with("-") { fail runtime.Error.Invalid { why: "image $image" } }
         let have = docker(config, ["image", "inspect", "--format", "{{.Id}}", image.clone()])?

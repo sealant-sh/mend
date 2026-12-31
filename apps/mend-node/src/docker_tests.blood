@@ -448,7 +448,7 @@ priv fn as_user(mut c: guesthost.Conn<runtime.Channel>, user: str, script: str) 
     exec(mut c, user, ["sh", "-c", script.clone()], "/", [])?
 }
 
-priv fn isolation(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, linux.Sys } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn isolation(k: Kit) needs { std.Log, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, linux.Sys } fails { std.sys.IoError, std.Malformed, Broke } {
     let state = std.r#test.TempDir.with_prefix("mend-node-state")?
     defer std.r#test.TempDir.close(move state)?
     let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
@@ -466,7 +466,7 @@ priv fn isolation(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.
 @tag("docker")
 @timeout(ms: 300_000)
 test "the agent cannot reach the guest, another user's login or Docker" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.Log.Null } {
         let .Some(k) = kit("docker") else {
             std.test.skip(SKIP)
             return
@@ -478,7 +478,7 @@ test "the agent cannot reach the guest, another user's login or Docker" {
 @tag("vm")
 @timeout(ms: 300_000)
 test "vm: the agent, and root in the machine, cannot reach the guest; nor the agent another user's login" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.Log.Null } {
         let .Some(k) = kit("vm") else {
             std.test.skip(SKIP_VM)
             return
@@ -488,7 +488,7 @@ test "vm: the agent, and root in the machine, cannot reach the guest; nor the ag
 }
 
 /// Connects to workspace `id` through the kit's own runtime, as a node would, and runs the checks.
-priv fn connect_and_check(k: Kit, state: str, owner: str, id: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, linux.Sys } fails { Broke } {
+priv fn connect_and_check(k: Kit, state: str, owner: str, id: str) needs { std.Log, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, linux.Sys } fails { Broke } {
     if k.runtime == "docker" {
         return provide { runtime.docker.Runtime.Docker(runtime.docker.Config { program: k.docker.clone(), owner: owner.clone() }) } { checked(k, id)? }
     }

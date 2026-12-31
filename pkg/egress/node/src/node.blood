@@ -292,14 +292,14 @@ priv fn one_at_a_time(p: Place) -> std.sys.Fs.Lock needs { linux.Sys, std.sys.Fs
 /// The workspace's proxy runs with its policy: the one there, or a new one. A proxy that is
 /// gone is started again with the same listeners, so the workspace's network comes back; until
 /// then it has none.
-pub fn ensure(cfg: Config, p: Place, access: Access) -> Health needs { linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+pub fn ensure(cfg: Config, p: Place, access: Access) -> Health needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
     let lock = one_at_a_time(p)?
     let r = try ensure_locked(cfg, p, access)
     std.sys.Fs.Lock.release(move lock)
     r?
 }
 
-priv fn ensure_locked(cfg: Config, p: Place, access: Access) -> Health needs { linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+priv fn ensure_locked(cfg: Config, p: Place, access: Access) -> Health needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
     let _ = ca_cert(cfg, p)?
     if holds(p) {
         // It runs, or a node that stopped a moment ago was starting it.
@@ -311,7 +311,10 @@ priv fn ensure_locked(cfg: Config, p: Place, access: Access) -> Health needs { l
     }
     keeper_gone(p)?
     write_private(file(p, "egress.json"), config_doc(cfg, p))?
+    // How the last one ended, said before its record goes; then the OOM killer's count it starts at.
+    report_end(p)
     let _ = try std.sys.Fs.remove(file(p, "egress.exit"))
+    let _ = try std.sys.Fs.write_atomic(file(p, "egress.oom"), std.bytes.of_str("${oom_kills()}").view_of()) // discard: without it a SIGKILL is said as a signal, not as out of memory
     let argv: Vec<str> = [cfg.program.clone(), "serve", "--config", file(p, "egress.json"), "--admin", p.admin.clone(), "--lock", file(p, "egress.lock")]
     let env: Vec<str> = ["PATH=/usr/bin:/bin"]
     // Its keeper keeps its log to 1 MiB and one older file: it logs a line for every

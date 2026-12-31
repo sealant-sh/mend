@@ -1,0 +1,14 @@
+namespace egress.node
+
+test "a proxy's end is read as a trap, out of memory, a signal or a failure" {
+    let trap = "a line\nblood trap: bounds_check in proxy:proxy.step at proxy.blood:3: index 5 out of bounds for len 1\nbacktrace:\n"
+    assert ended_of("exit 101", trap, 0, 0) == Ended { kind: "exit.trap", reason: "bounds_check", code: 101 }
+    assert ended_of("exit 101", "no trap said", 0, 0).kind == "exit.failed"
+    assert ended_of("signal 9", "", 3, 4) == Ended { kind: "exit.oom", reason: "sigkill", code: 9 }
+    // A SIGKILL with no new kill by the OOM killer is someone's kill -9.
+    assert ended_of("signal 9", "", 4, 4) == Ended { kind: "exit.signal", reason: "sigkill", code: 9 }
+    assert ended_of("signal 15", "", 0, 0).reason == "sigterm"
+    assert ended_of("exit 3", "", 0, 0).kind == "exit.failed"
+    assert ended_of("exit 0", "", 0, 0).kind == "exit.ok"
+    assert ended_of("garbled", "", 0, 0).kind == "exit.failed"
+}

@@ -19,7 +19,7 @@ test "a reply from the admin socket is read whole by its Content-Length" {
 }
 
 /// `ensure`, as text: "" when it held, else why not.
-priv fn ensured(cfg: Config, p: Place) -> str needs { linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn ensured(cfg: Config, p: Place) -> str needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let r = try ensure(cfg, p, Access {})
     match r {
         .Ok(_) => "",
@@ -30,7 +30,7 @@ priv fn ensured(cfg: Config, p: Place) -> str needs { linux.Sys, std.sys.Fs, std
 @tag("egress")
 @timeout(ms: 180_000)
 test "four at once on one workspace start one proxy, and none takes the one still starting for one that is ending" {
-    provide { std.sys.Host, linux.Sys, std.tasks.PoolTasks } {
+    provide { std.sys.Host, linux.Sys, std.tasks.PoolTasks, std.Log.Null } {
         let bin = std.sys.Env.var("MEND_EGRESS_BIN") ?? ""
         if bin.is_empty() {
             std.sys.Stdio.eprintln("SKIPPED (not passed): four ensures at once run the built mend-egress; set MEND_EGRESS_BIN to it")

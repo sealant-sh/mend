@@ -271,6 +271,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Proc
         telemetry.export.Config { service: "mend-node", version: VERSION }
     }
     c.codes = words()
+    c.codes.append_move(ending_words())
     let q = telemetry.export.Queue.of(c)
     // A layer that calls C is provided here, in `main`, and nowhere else. Standard output and
     // error wait for room when a parent left them non-blocking (`stdwrite.Waiting`).

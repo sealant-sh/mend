@@ -445,7 +445,7 @@ priv fn runner_gone(cfg: Config, id: str, ms: u64) needs { std.sys.Fs, std.sys.C
 }
 
 /// Starts the monitor of `rec` and waits for its guest.
-priv fn boot(cfg: Config, rec: Record, guest: str) needs { vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+priv fn boot(cfg: Config, rec: Record, guest: str) needs { std.Log, vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
     let dir = workspace_dir(cfg, rec.id)
     preflight(cfg, rec.memory_mib)?
     let key = image_key(rec.image_id) ?? fail runtime.Error.Invalid { why: "image id ${rec.image_id}" }
@@ -510,7 +510,7 @@ priv fn network_up(cfg: Config, id: str) -> bool needs { linux.Sys, std.sys.Cloc
 /// proxy. A runner that is gone is replaced by one that adopts the monitor and binds the
 /// listeners again in its namespace; a proxy that is gone is started again on them. Until then
 /// the guest has no network, never another one.
-priv fn keep_network(cfg: Config, rec: Record) needs { vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+priv fn keep_network(cfg: Config, rec: Record) needs { std.Log, vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
     let dir = workspace_dir(cfg, rec.id)
     if !runner_answers(cfg, rec.id) {
         let plan = std.path.join(dir, "runner.json")
@@ -529,7 +529,7 @@ priv fn keep_network(cfg: Config, rec: Record) needs { vmm.Vmm, linux.Sys, std.s
 
 /// Gets the guest of a running monitor to answer: it may still wait for its settings, when the
 /// node that started it stopped before giving them.
-priv fn reach(cfg: Config, rec: Record, mon: Monitor, guest: str) needs { vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+priv fn reach(cfg: Config, rec: Record, mon: Monitor, guest: str) needs { std.Log, vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
     keep_network(cfg, rec)?
     if answers(cfg, rec.id) { return }
     let key = image_key(rec.image_id) ?? fail runtime.Error.Invalid { why: "image id ${rec.image_id}" }
@@ -595,7 +595,7 @@ priv fn gone_within(h: vmm.Handle, m: vmm.Machine, ms: u64) -> bool needs { vmm.
 /// The microVM runtime: each workspace a Cloud Hypervisor (or other `vmm.Vmm`) machine with the
 /// node's guest as PID 1. A monitor outlives the node that started it; a node that starts again
 /// finds it by its record and the pid and start time it keeps.
-pub layer Runtime.Vm(config: Config): runtime.Runtime needs { vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     fn prepare(image: str) -> runtime.Image fails { runtime.Error } {
         if image.is_empty() || image.starts_with("-") { fail runtime.Error.Invalid { why: "image $image" } }
         let have = run(config.docker, ["image", "inspect", "--format", "{{.Id}}", image.clone()], 60_000)?
@@ -702,7 +702,7 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { vmm.Vmm, linux.Sys
     }
 }
 
-priv fn launch_locked(cfg: Config, spec: runtime.Spec) -> runtime.Workspace needs { vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
+priv fn launch_locked(cfg: Config, spec: runtime.Spec) -> runtime.Workspace needs { std.Log, vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
     let dir = workspace_dir(cfg, spec.id)
     let rec = match find(cfg, spec.id)? {
         .Some((r, mon)) => {
