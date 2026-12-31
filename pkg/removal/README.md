@@ -92,7 +92,7 @@ smallest bound at which it is caught, in the row named.
 
 | TLA+ case | Here | Row | Caught by | Found at (tokens, statuses) |
 | :--- | :--- | :--- | :--- | :--- |
-| `broken-issue-skips-evidence` | `issue_skips_evidence` | removers | `sent on stale evidence` | 1, 1 |
+| `broken-issue-skips-evidence` | `issue_skips_evidence`, with `open_keeps_authorization`: alone it lets nothing through, since anything that moves the evidence voids an authorization not yet sent (`Row.bump`) | removers | `sent on stale evidence` | 1, 1 |
 | `broken-reissue-on-stale-decision` | `authorize_on_stale_read`: there is no reissue, so the stale decision is the one authorized | removers | `sent on stale evidence` | 1, 1 |
 | `broken-observe-while-issued` | `ask_while_issued` | removers | `asked before removal` | 1, 1 |
 | `broken-release-over-unknown` | `reissue_over_unknown`: a takeover sends a second request while the first is unknown | removers | `removed while not issued` | 2, 0 |

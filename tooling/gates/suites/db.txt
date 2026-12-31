@@ -75,8 +75,11 @@ store.registers, takeovers, moves, reports, asks, statuses and removals of one s
 store.retention keeps today's rule, deletes only what no capture of any session names, and each generation once
 store.someone else's project, session and turns read as missing
 store.someone removed from their last organization joins again with the account they had
+store.the conformance catches a write_ws that leaves next_token, and a fence that leaves the asks it closed
 store.the derive cache keeps many rows in a few statements, an empty value and a key given twice among them
 store.the idle stop: due after its time with nothing asked, stops as a person's stop, and a prompt as it begins is never lost
 store.the last owner stays, and leaving one's only organization is refused
 store.the lease: the first holder takes it, keeps its epoch, and another takes it only by force with the heads
 store.the migrations make every table, apply once and stay recorded
+store.the store's ledger writers take the model's every step, from every state of the small space
+store.the store's ledger writers take the model's steps along seeded walks at the full bounds

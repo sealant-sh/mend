@@ -1,0 +1,296 @@
+namespace store
+
+// The removal ledger's model against the store's own writers on Postgres. Tagged `db`: they need
+// MEND_TEST_DATABASE_URL.
+//
+// `verify`'s conformance runs a `Sut` through trait methods, which may not reach a database, so
+// the walk is the test's own. Every state the model reaches is set on a real workspace row and its
+// asks; each action the store implements is done by the store's own call (`open_ask`,
+// `discard_row`, `authorize_removal`, `issue_removal`, `report_fenced`); and the row and the asks
+// it leaves are compared with the model's `step_raw` from that state. The rest of the model (the
+// node, the guest, the ghosts) has no table.
+
+/// The model's actions the store does, from state `s`.
+priv fn store_acts(s: removal.model.World) -> Vec<removal.model.Act> {
+    let out: Vec<removal.model.Act> = [.Open { o: 0 }, .Open { o: 1 }, .Discard, .FenceAnswer]
+    for r in 0u8..2 {
+        out.push(.Auth { r })
+        out.push(.Issue { r })
+    }
+    let _ = s
+    out
+}
+
+priv fn act_name(a: removal.model.Act) -> str { verify.Named.action_name(removal.model.LedgerModel { removers: 1, askers: 1, max_tokens: 2, max_statuses: 2 }, a) }
+
+/// Sets workspace `wid` to `r`, and its open asks to `r`'s, as a writer the faults leave alone.
+priv fn set_state(wid: str, r: removal.Row) needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let _ = tx.exec(sql"SELECT set_config('mend.writer', 'test', true)")?
+        let (kind, token, auth, basis): (str, i64, i64, str) = match r.removal {
+            .None => ("none", 0, 0, ""),
+            .Authorized { token, version } => ("authorized", token.to_i64(), version.to_i64(), ""),
+            .Issued { token } => ("issued", token.to_i64(), 0, ""),
+            .Removed { basis } => ("removed", 0, 0, match basis { .Saved => "saved", .Discarded => "discarded", .Missing => "missing" }),
+        }
+        let (v, a0, a1, a2, a3, la, tk, sq, nt, hold) = (r.version.to_i64(), r.asks[0].to_i64(), r.asks[1].to_i64(), r.asks[2].to_i64(), r.asks[3].to_i64(), r.last_ask.to_i64(), r.taken.to_i64(), r.seq.to_i64(), r.next_token.to_i64(), r.hold)
+        let _ = tx.exec(sql"UPDATE workspaces SET version = $v, saved = ${r.saved}, discarded = ${r.discarded}, ask0 = $a0, ask1 = $a1, ask2 = $a2, ask3 = $a3, last_ask = $la, taken = $tk, seq = $sq, removal = $kind, token = $token, auth_version = $auth, basis = $basis, next_token = $nt, hold_until = CASE WHEN $hold THEN now() + interval '1 hour' ELSE NULL END WHERE id = $wid::uuid")?
+        // The one incarnation the model holds: any other a step made goes.
+        let _ = tx.exec(sql"DELETE FROM workspace_asks WHERE workspace_id IN (SELECT id FROM workspaces WHERE session_id = (SELECT session_id FROM workspaces WHERE id = $wid::uuid))")?
+        let _ = tx.exec(sql"DELETE FROM workspaces WHERE session_id = (SELECT session_id FROM workspaces WHERE id = $wid::uuid) AND id <> $wid::uuid")?
+        for a in r.asks {
+            if a == 0 { continue }
+            let n = a.to_i64()
+            let _ = tx.exec(sql"INSERT INTO workspace_asks (workspace_id, ask, kind, ref) VALUES ($wid::uuid, $n, 'turn', 'ask-' || $n::text)")?
+        }
+    })?
+}
+
+priv fn row_of_ws(wid: str) -> removal.Row needs { sql.Db } fails { sql.Error } {
+    let select = ws_select()
+    (sql"${sql.frag(select)} WHERE id = $wid::uuid".query_one<WsRow>()?).row()
+}
+
+/// The asks open on the table, and on the row, each lowest first.
+priv fn table_asks(wid: str) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<i64> = []
+    for r in sql"SELECT ask AS n FROM workspace_asks WHERE workspace_id = $wid::uuid ORDER BY ask".query_as<NumRow>()? { out.push(r.n) }
+    out
+}
+
+priv fn row_asks(r: removal.Row) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for a in r.asks { if a != 0 { out.push(a.to_i64()) } }
+    out.sort()
+    out
+}
+
+@derive(sql.Row)
+priv struct NumRow { n: i64 }
+
+/// Where the store's ledger lives in a test: a session, its workspace on `n1`, its owner.
+priv struct Bench {
+    sid: str
+    wid: str
+    inc: i64
+    owner: str
+}
+
+priv fn bench() -> Bench needs { sql.Db } fails { sql.Error } {
+    let (owner, sid, _) = a_session()?
+    let .Opened { inc, .. } = open_ask(sid, "n1", "turn", "first")? else { fail sql.Error.NotFound }
+    let i = inc.to_i64()
+    let wid = sql"SELECT id::text FROM workspaces WHERE session_id = $sid::uuid AND node_id = 'n1' AND inc = $i".scalar<str>()?
+    Bench { sid, wid, inc: i, owner }
+}
+
+/// Does `a` from model state `s` with the store's own call, on `b`'s row set to `s`, and says how
+/// the row and the asks it leaves differ from the model's, or nothing. `None` when the model takes
+/// no such step from `s`, or one the store has no call for (a token past the model's bound).
+priv fn edge(m: removal.model.LedgerModel, b: Bench, s: removal.model.World, a: removal.model.Act) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let .Some(want) = removal.model.step_raw(m, s, a) else { return .None }
+    match a {
+        .Auth { r } => {
+            let me = s.rs[r.to_u64()]
+            if s.row.authorize(me.read) is .Granted { token, .. } && (token.to_u64() >= removal.model.TOKENS || token > m.max_tokens) { return .None }
+        },
+        _ => (),
+    }
+    // An ask of a removed row opens a new incarnation, which the model, of one, does not hold.
+    if a is .Open { .. } && s.row.removal is .Removed { .. } { return .None }
+    set_state(b.wid, s.row)?
+    match a {
+        .Open { .. } => { let _ = open_ask(b.sid, "n1", "turn", "new")? },
+        .Discard => {
+            let (sid, wid, owner) = (b.sid.clone(), b.wid.clone(), b.owner.clone())
+            sql.tx({ mut tx =>
+                let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
+                let select = ws_select()
+                let w = tx.query_one<WsRow>(sql"${sql.frag(select)} WHERE id = $wid::uuid FOR UPDATE")?
+                discard_row(tx, owner, sid, w, "everything")?
+            })?
+        },
+        .Auth { r } => { let _ = authorize_removal(b.wid, s.rs[r.to_u64()].read.to_i64())? },
+        .Issue { r } => { let _ = issue_removal(b.wid, s.rs[r.to_u64()].token)? },
+        .FenceAnswer => { let _ = report_fenced(b.sid, "n1", b.inc, s.fence_done.to_u64())? },
+        _ => return .None,
+    }
+    let got = row_of_ws(b.wid)?
+    let asks = table_asks(b.wid)?
+    let said: str = ""
+    if got != want.row { said.push("the row: the store left ${std.text.show(got)}, the model ${std.text.show(want.row)}") }
+    if asks != row_asks(want.row) { said.push("${if said.is_empty() { "" } else { "; " }}the asks: the store left ${std.text.show(asks)}, the model ${std.text.show(row_asks(want.row))}") }
+    if said.is_empty() { .None } else { .Some("${act_name(a)} from ${std.text.show(s.row)}: $said") }
+}
+
+/// Every store-backed step from every state of `m`'s space, explored whole. The first ten that
+/// differ.
+priv fn conform_whole(m: removal.model.LedgerModel, b: Bench) -> (u64, Vec<str>) needs { sql.Db } {
+    let ex = verify.spec<removal.model.LedgerModel, removal.model.World, removal.model.Act>(m.clone()).try_explore(.{ name: "removal-pg" })
+    let space = ex.space
+    let bad: Vec<str> = []
+    let edges: u64 = 0
+    // Each row once: the store sees only the row, so states that share one share their edges.
+    let seen: Set<str> = Set.new()
+    for i in 0u64..space.states_len() {
+        let .Some(s) = space.get_cloned(i) else { continue }
+        for a in store_acts(s) {
+            let key = "${std.text.show(s.row)}|${std.text.show(a)}|${s.rs[0].read}|${s.rs[1].read}|${s.rs[0].token}|${s.rs[1].token}|${s.fence_done}|${s.discards}|${std.text.show(s.rs[0].pc)}|${std.text.show(s.rs[1].pc)}"
+            if !seen.insert(key) { continue }
+            let r = try edge(m, b, s, a)
+            let said = match r {
+                .Ok(.None) => { edges += 1; continue },
+                .Ok(.Some(x)) => x,
+                .Err(e) => "${act_name(a)} from ${std.text.show(s.row)}: the store failed with ${std.text.show(e)}",
+            }
+            edges += 1
+            if bad.len() < 10 { bad.push(said) }
+        }
+    }
+    (edges, bad)
+}
+
+priv fn small() -> removal.model.LedgerModel { removal.model.LedgerModel { removers: 1, askers: 1, max_tokens: 2, max_statuses: 2 } }
+
+/// A planted bug, at the database, for the writers the store has: `write_ws` that leaves
+/// `next_token` as it was, or a fence that closes the row's asks but leaves them in the table. (A
+/// fence that drops one ask past its own could never show: it is for the row's last ask, and no ask
+/// is open above that.)
+priv const FAULT_NEXT_TOKEN: str = r#"
+CREATE FUNCTION test_keep_next_token() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF current_setting('mend.writer', true) IS DISTINCT FROM 'test' THEN NEW.next_token := OLD.next_token; END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER test_keep_next_token BEFORE UPDATE ON workspaces FOR EACH ROW EXECUTE FUNCTION test_keep_next_token();
+"#
+
+priv const FAULT_FENCE_KEEPS_ASKS: str = r#"
+CREATE FUNCTION test_fence_keeps_asks() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF current_setting('mend.writer', true) IS DISTINCT FROM 'test' THEN RETURN NULL; END IF;
+    RETURN OLD;
+END $$;
+CREATE TRIGGER test_fence_keeps_asks BEFORE DELETE ON workspace_asks FOR EACH ROW EXECUTE FUNCTION test_fence_keeps_asks();
+"#
+
+/// `conform_whole` on a fresh database, with `fault` planted first ("" for none).
+priv fn conform_with(url: str, name: str, fault: str) -> (u64, Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { ControlError, sql.Error } {
+    let (base, db, pool) = scratch_pool(url, 2)?
+    let got = try {
+        let b = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { bench() catch { e => fail ControlError.Db { why: std.text.show(e) } } }
+        if !fault.is_empty() {
+            let config = base.clone()
+            config.database = db.clone()
+            let admin = provide { tls.Disabled, crypto.Unaudited } { pg.connect(config) catch { e => fail ControlError.Db { why: describe(e) } } }
+            let planted = provide { tls.Disabled } { try admin.simple_query(fault) }
+            provide { tls.Disabled } { admin.close() }
+            if planted.is_err() { fail ControlError.Db { why: "the fault was not planted" } }
+        }
+        provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { conform_whole(small(), b) }
+    }
+    let _ = name
+    provide { tls.Disabled } { pool.close() }
+    drop_scratch(base, db)?
+    if got is .Err(ControlError.Db { why }) { std.sys.Stdio.eprintln("ledger conformance did not run: $why") }
+    got?
+}
+
+@tag("db")
+@timeout(ms: 600_000)
+test "the store's ledger writers take the model's every step, from every state of the small space" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("ledger conformance") else {
+            assert database_unset()
+            return
+        }
+        let (edges, bad) = conform_with(url, "whole", "")?
+        std.sys.Stdio.eprintln("ledger conformance: $edges steps of the store's against the model's")
+        for b in bad { std.sys.Stdio.eprintln("differs: $b") }
+        assert edges > 100
+        assert bad.is_empty()
+    }
+}
+
+@tag("db")
+@timeout(ms: 600_000)
+test "the conformance catches a write_ws that leaves next_token, and a fence that leaves the asks it closed" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("ledger conformance faults") else {
+            assert database_unset()
+            return
+        }
+        let (_, token) = conform_with(url, "next_token", FAULT_NEXT_TOKEN)?
+        for b in token { std.sys.Stdio.eprintln("next_token: $b") }
+        assert !token.is_empty() && token.any({ b => b.starts_with("authorize") && b.contains("next_token") })
+        let (_, fence) = conform_with(url, "fence", FAULT_FENCE_KEEPS_ASKS)?
+        for b in fence { std.sys.Stdio.eprintln("fence: $b") }
+        assert !fence.is_empty() && fence.any({ b => b.starts_with("fence answer") && b.contains("the asks") })
+    }
+}
+
+/// The seed for the walks: `MEND_TEST_SEED` to run one again, else a fresh one, said either way.
+priv fn walk_seed() -> u64 needs { std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let fresh = 0x2026_1231_0000 ^ std.sys.Clock.now()
+    let seed = match std.sys.Env.var("MEND_TEST_SEED") { .Some(v) => std.num.parse_u64(v.trim()) ?? fresh, .None => fresh }
+    std.sys.Stdio.eprintln("ledger walks: MEND_TEST_SEED=$seed runs them again")
+    seed
+}
+
+/// A step of a 64-bit LCG: the walks' own dice, the same for the same seed.
+priv fn roll(x: u64) -> u64 { x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) }
+
+@tag("db")
+@timeout(ms: 600_000)
+test "the store's ledger writers take the model's steps along seeded walks at the full bounds" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("ledger walks") else {
+            assert database_unset()
+            return
+        }
+        let seed = walk_seed()
+        let (base, db, pool) = scratch_pool(url, 2)?
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let b = bench()?
+                let bad: Vec<str> = []
+                let checked: u64 = 0
+                let walks: u64 = 0
+                let x = seed
+                let until = std.sys.Clock.now() + 60_000_000_000
+                // Each bound of the model's own suites, in turn.
+                let ms: Vec<removal.model.LedgerModel> = [
+                    removal.model.LedgerModel { removers: 2, askers: 1, max_tokens: 3, max_statuses: 3 },
+                    removal.model.LedgerModel { removers: 1, askers: 2, max_tokens: 2, max_statuses: 3 },
+                ]
+                while std.sys.Clock.now() < until && bad.is_empty() {
+                    let m = ms[walks % 2].clone()
+                    walks += 1
+                    let firsts: Vec<removal.model.World> = []
+                    verify.Model.init(m, mut firsts)
+                    let s = firsts[0].clone()
+                    for _ in 0u64..64 {
+                        let acts: Vec<removal.model.Act> = []
+                        verify.Model.actions(m, s, mut acts)
+                        let next: Vec<(removal.model.Act, removal.model.World)> = []
+                        for a in acts { if verify.Model.step(m, s, a) is .Some(n) { next.push((a, n)) } }
+                        if next.is_empty() { break }
+                        x = roll(x)
+                        let (a, n) = next[(x >> 33) % next.len()].clone()
+                        if store_acts(s).contains(a) && edge(m, b, s, a)? is .Some(said) { bad.push(said) }
+                        if store_acts(s).contains(a) { checked += 1 }
+                        s = n
+                    }
+                }
+                (walks, checked, bad)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, db)?
+        let (walks, checked, bad) = got?
+        std.sys.Stdio.eprintln("ledger walks: $walks walks, $checked of the store's steps")
+        for d in bad { std.sys.Stdio.eprintln("differs (seed $seed): $d") }
+        assert checked > 100
+        assert bad.is_empty()
+    }
+}
