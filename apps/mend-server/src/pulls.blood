@@ -346,6 +346,14 @@ pub fn push_pull(logins: Option<LoginKey>, p: store.PullRow) -> bool needs { std
     let facts = match got { .Ok((s, h, b)) => match forge.read_facts(kind, s, h, b.view_of()) { .Ok(f) => f, .Err(said) => return said_on(p, said)? }, .Err(said) => return said_on(p, said)? }
     store.pull_facts(p.id, "", std.text.join(facts.ways, ","))?
     let base = if !p.base.is_empty() { p.base.clone() } else { facts.default_branch.clone() }
+    // GitLab makes a merge request into a branch that is not there: the branch is asked first,
+    // with the same login and address guard. A 404 says it is missing only because the project
+    // was read just now; any other answer holds nothing up, and GitLab says what it says.
+    if forge.base_ask(place, r, base, tk) is .Some(ask) {
+        let seen = match gh_send(k, ask, "", kind) { .Ok((s, _, _)) => forge.gl_read_branch(s), .Err(_) => forge.BranchSeen.Unknown }
+        if seen == forge.BranchSeen.Missing { return said_on(p, forge.gl_no_base(base, "404 base"))? }
+        if seen == forge.BranchSeen.Unknown { std.Log.log(.Info, "server.pulls", "pull request ${p.id}: whether branch $base is there could not be told; the merge request is asked for anyway", [.Str(telemetry.SESSION_ID, p.session_id)]) }
+    }
     let found = find_open(k, place, r, p.head, base, tk)
     match found {
         .Ok(.Some(pull)) => return opened_as(p, pull, base)?,

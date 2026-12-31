@@ -88,6 +88,19 @@ test "a merge request GitLab is still checking is neither mergeable nor blocked:
     assert gl_read_mr(200, [], std.bytes.of_str(ONE_MR.replace("\"opened\"", "\"merged\"").replace("\"mergeable\"", "\"checking\""))) is .Ok(d) && !d.checking
 }
 
+test "the branch a merge request goes into is asked first, its name one path segment, and only a 404 says it is not there" {
+    let gl = (try place(.GitLab, "gitlab.example.com")).ok() ?? return
+    let a = gl_branch_ask(gl, GlProject { path: "group/sub/app" }, "feature/x", "tok")
+    assert a.method == "GET" && a.url == "https://gitlab.example.com/api/v4/projects/group%2Fsub%2Fapp/repository/branches/feature%2Fx"
+    assert gl_read_branch(200) == BranchSeen.There && gl_read_branch(404) == BranchSeen.Missing
+    assert gl_read_branch(403) == BranchSeen.Unknown && gl_read_branch(429) == BranchSeen.Unknown && gl_read_branch(502) == BranchSeen.Unknown
+    assert gl_no_base("trunk", "404 base").words == "there is no branch trunk on GitLab to merge into: name another with --base"
+    // GitHub refuses a pull request into a branch that is not there itself: nothing is asked first.
+    let gh = (try place(.GitHub, "github.com")).ok() ?? return
+    assert base_ask(gh, RepoRef { kind: .GitHub, path: "o/r" }, "main", "tok").is_none()
+    assert base_ask(gl, RepoRef { kind: .GitLab, path: "g/app" }, "main", "tok") is .Some(_)
+}
+
 test "making a merge request: made, open already, no such base, or refused" {
     assert gl_read_made(201, [], std.bytes.of_str(ONE_MR), "main") is .Made(m) && m.number == 12
     assert gl_read_made(409, [], std.bytes.of_str(r#"{"message":["Another open merge request already exists for this source branch: !12"]}"#), "main") == .Exists

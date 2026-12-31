@@ -3,7 +3,8 @@ namespace forge
 // GitLab's merge requests, pure, beside GitHub's pull requests (`pulls.blood`): the requests the
 // server makes with the Git login of the person asking, and what each answer says
 // (docs/blood-git-logins.md, GitLab). Answers follow GitLab's REST API v4: `GET /projects/:id`,
-// `GET /projects/:id/merge_requests`, `POST /projects/:id/merge_requests`,
+// `GET /projects/:id/repository/branches/:branch`, `GET /projects/:id/merge_requests`,
+// `POST /projects/:id/merge_requests`,
 // `GET /projects/:id/merge_requests/:iid` and `PUT /projects/:id/merge_requests/:iid/merge`. A
 // project is named by its whole path, of any depth, URL-encoded. No answer's body is shown to a
 // person: each has words of its own.
@@ -38,6 +39,38 @@ pub fn gl_project_ask(p: Place, r: GlProject, token: str) -> Ask {
 /// The open merge requests from `branch` into `base`.
 pub fn gl_open_ask(p: Place, r: GlProject, branch: str, base: str, token: str) -> Ask {
     Ask { method: "GET", url: "${project_base(p, r)}/merge_requests?state=opened&source_branch=${url_part(branch)}&target_branch=${url_part(base)}&per_page=30", headers: gl_headers(token) }
+}
+
+/// The project's branch `name`, the one a merge request is to go into: GitLab makes a merge request
+/// into a branch that is not there (CE 18.0.1 answered 201), so it is asked first. The name is one
+/// path segment, URL-encoded (`feature/x` is `feature%2Fx`).
+pub fn gl_branch_ask(p: Place, r: GlProject, name: str, token: str) -> Ask {
+    Ask { method: "GET", url: "${project_base(p, r)}/repository/branches/${url_part(name)}", headers: gl_headers(token) }
+}
+
+/// What the branch's answer says.
+@derive(Copy, Eq, Show)
+pub enum BranchSeen {
+    There
+    /// 404, read right after the project with the same login: the project is there and seen, so
+    /// what is not is the branch.
+    Missing
+    /// Any other answer: nothing is known, and nothing is held up for it. GitLab says what it
+    /// says when the merge request is made.
+    Unknown
+}
+
+pub fn gl_read_branch(status: u16) -> BranchSeen {
+    match status {
+        200 => .There,
+        404 => .Missing,
+        _ => .Unknown,
+    }
+}
+
+/// The words of a merge request into a branch that is not there.
+pub fn gl_no_base(base: str, detail: str) -> Said {
+    Said { words: "there is no branch $base on GitLab to merge into: name another with --base", again: false, detail: detail.clone() }
 }
 
 /// One merge request by its number in the project (`iid`).
@@ -210,7 +243,7 @@ pub fn gl_read_made(status: u16, headers: Vec<(str, str)>, body: [u8], base: str
     }
     let said = gl_message(body)
     if status == 409 || said.contains("already exists") { return .Exists }
-    if said.contains("target_branch") || said.contains("branch not found") || said.contains("does not exist") { return .Refused(Said { words: "there is no branch $base on GitLab to merge into: name another with --base", again: false, detail: "$status base" }) }
+    if said.contains("target_branch") || said.contains("branch not found") || said.contains("does not exist") { return .Refused(gl_no_base(base, "$status base")) }
     if status == 400 || status == 422 { return .Refused(Said { words: "GitLab refused the merge request as it was asked", again: false, detail: "$status" }) }
     .Refused(gl_refusal(status, headers, body))
 }
