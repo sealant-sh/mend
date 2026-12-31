@@ -4,5 +4,6 @@ removal.a fence closes a discarded workspace's asks up to it, and nothing else
 removal.a label comes from the row, and a removed one never weakens
 removal.a removal goes out only on the evidence it was decided on
 removal.a status closes the asks up to the one its guest took, and an older status changes nothing
+removal.a workspace that never held the worktree is abandoned once, asks nothing more, has its asks fenced, and goes as never held
 removal.an ask is refused once a removal is issued, whatever its hold, and voids one not sent
 removal.asks are numbered without limit, and at most four are open at once

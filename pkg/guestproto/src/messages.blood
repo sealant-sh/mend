@@ -328,7 +328,8 @@ pub enum Reply {
     Failed { error: Error }
     Saved { heads: Vec<Head> }
     /// `platform` is the workspace's userland (`linux-x86_64-gnu`): which build chain is its.
-    Saves { chains: Vec<Chain>, frozen: bool, restoring: bool, keep: Option<Keep>, platform: str }
+    /// `started`: a process was started in the workspace, by anyone: a restore would be too late.
+    Saves { chains: Vec<Chain>, frozen: bool, restoring: bool, keep: Option<Keep>, platform: str, started: bool = false }
     /// Bytes of an object, and its whole size.
     Object { data: Vec<u8>, size: u64 }
     Restored { heads: Vec<Head> }

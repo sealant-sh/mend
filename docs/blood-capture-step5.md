@@ -98,7 +98,7 @@ first is the one it takes. For an incarnation the node has nothing of, a no-op i
 
 ## The removal
 
-`store.removals_due` lists the rows the remover may take: discarded, or saved with nothing asked
+`store.removals_due` lists the rows the remover may take: discarded, abandoned (below), or saved with nothing asked
 and either stood the grace since the evidence last moved or lost the worktree to another, never
 refused in the last minute, and with no turn of the session queued, sent or running on that node (a prompt that waits runs in the workspace there). For each, one
 transaction authorizes on the version it read (`Row.authorize`, after `removal.decide` again on
@@ -116,7 +116,8 @@ lock:
 3. On `saved`: the guest is asked, in the call that also closes it to every new process, whether
    its work is saved now (`Close { require_saved }`). No, or no answer while it runs: `refused`
    with why, and the server releases it, says why to the person, and asks again a minute later. A
-   workspace that is not running cannot change, and goes on.
+   workspace that is not running cannot change, and goes on. On `never_held`: the node's own
+   checks (below), any of which keeps it, with why.
 4. `acting` is kept. From here it is finished whatever happens, after a restart too.
 5. The channel's thread forgets the session's books and removes its directory, so nothing of the
    old workspace's log is sent after the server forgot it (`Up.Forget`); a slot that still serves
@@ -177,12 +178,49 @@ it (below).
 
 **Retry now.** `mend stop --save` asked again is a retry: `mend saves` says so beside `not saved`.
 
+## A workspace that never held its worktree
+
+A restore that failed or was overtaken leaves a workspace on its node that never held the
+session's worktree: the session went back to the node that holds it (`store.move_back`), or
+elsewhere. Nothing removed it: it never reported a status (a node ships nothing of a workspace
+with no lease's file), so it was never `saved`, and the asks of the turns it was sent stayed open.
+Each such restore left a container and its disk for good, and the Saves tab said "saving ·
+workspace kept until its machine says how it went".
+
+Its row's epoch says it. The take is the one way a workspace gets the worktree, and it writes the
+epoch it gives on the workspace's row in the same transaction, making the row if no ask made it
+(`take_placed`); so a row at epoch 0 never took the worktree, never had a save of the session
+registered, and never ran an agent, which the node starts only after the take and the `Keep`. The
+`workspaces` table and that write came in one change (#2274), so no row is at 0 for being older.
+
+- **Abandon** (`Row.abandon`, `store.abandon_never_held`, the remover on each look). A row at epoch
+  0, not discarded, removed or forgotten, of a session placed on another node, is abandoned: read
+  under the session's lock, the worktree's and the row's. It is final like a discard: nothing is
+  asked of it after (`Row.open`), its asks are fenced (`Row.fence`, as a discard's), and it is
+  removed on the basis `never_held` (`removal.decide`). Its label is `removing` until it is gone,
+  then `never_held` ("never used · it never held the session's work, and was removed"), ranked
+  with `stopped`; it cannot be discarded.
+- **Never placed there meanwhile.** A move of the session onto the node (`move_session`) is refused
+  under the session's lock while its workspace there is abandoned and not removed, and a take on
+  an abandoned row takes nothing. So the server never tells a node to remove the workspace it has
+  just been given; once it is removed, the node may take the session again, in a workspace of its
+  own. The model has the placement, the take and the abandon, and three planted bugs for them:
+  a placement over an abandoned row, an abandon decided on a placement read outside the move's
+  lock, and an abandon of a workspace that took the worktree (`pkg/removal/model`, the `moves`
+  space; the store's writers conform to it on Postgres).
+- **The node's own checks** (`never_held_why`), on what it and the guest know alone, whatever the
+  server says: it keeps the workspace, with why, when the lease's file is there, when its record
+  has a base (a node cut off between the record and the lease's file holds the worktree with no
+  lease's file), when an agent was started for the session, when the workspace does not run (its
+  guest cannot answer), when its guest keeps saves (`Keep`), or when any process ran in it
+  (`Saves.started`). Node protocol 15: a node before it would act on `never_held` as a discard.
+
 ## Labels
 
 Computed from the row (`removal.label`), never stored, in `GET /sessions/{id}/saves` (`workspaces`,
 each with a `label`, the words a person reads and what they can do) and `GET /sessions` (`workspace`:
 the newest workspace's). `mend saves` prints each. Removed ones
-rank `gone` below `stopped` below `discarded`, and a removed one never changes.
+rank `gone` below `stopped` (and `never_held`, beside it) below `discarded`, and a removed one never changes.
 
 ## A node that never comes back
 

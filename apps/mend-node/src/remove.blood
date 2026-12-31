@@ -7,7 +7,11 @@ namespace node
 // For a request on `saved`, the workspace's guest is asked first, in the same call that closes it
 // to every new process, whether its work is saved now (`Close`): one that says no, or that runs
 // and does not answer, is kept, and the server hears why. A request on `discarded` goes on
-// whatever the guest says. Then `acting` is kept, and from there the removal is finished whatever
+// whatever the guest says. A request on `never_held` (the server's word that the workspace never
+// held its session's worktree) is checked here too, on what this node and the guest know alone,
+// and kept with why when any of it says otherwise: the lease's file, a base in the workspace's
+// record, an agent started for the session, and from the guest, which must run and answer, what it
+// keeps and whether any process ran in it (`never_held_why`). Then `acting` is kept, and from there the removal is finished whatever
 // happens, also after this node starts again: the session's records leave the channel's books,
 // the runtime removes the container or microVM with its volume or disk, its proxy and network,
 // and this node's records of it go. Only `acted` is said. A request for an incarnation this node
@@ -165,8 +169,8 @@ priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.
             return
         },
     }
-    let kept_why: str = ""
-    if running {
+    let kept_why: str = if a.basis == "never_held" { never_held_why(root, ws, a.session, running) } else { "" }
+    if kept_why.is_empty() && running {
         let opened = try connect(ws, 10_000)
         match move opened {
             .Ok(c) => {
@@ -196,6 +200,43 @@ priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.
     keep_answer(reach, root, ws, acting)
     let _ = finish_removal(reach, root, ws, acting, up, forgot)
     std.sys.Fs.close_quiet(move lock)
+}
+
+/// Why a workspace the server says never held its worktree is kept, from this node's own records
+/// and its guest's word: "" when nothing says it held it, or ran anything.
+priv fn never_held_why(root: str, ws: str, session: str, running: bool) -> str needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let dir = workspace_dir(root, ws)
+    if load_lease(dir).is_some() { return "it holds the worktree's lease here" }
+    let rec = try load_workspace(dir)
+    match rec {
+        .Ok(.Some(r)) => if !r.base.is_empty() { return "its record says the session's code or saves are in it" },
+        .Ok(.None) => {},
+        .Err(_) => return "its record cannot be read",
+    }
+    let st = try load_state(session_dir(root, session))
+    match st {
+        .Ok(.Some(x)) => if x.started { return "an agent was started in it" },
+        .Ok(.None) => {},
+        .Err(_) => return "its session's record cannot be read",
+    }
+    if !running { return "it does not run, so its guest cannot say what it keeps" }
+    let opened = try connect(ws, 10_000)
+    match move opened {
+        .Ok(c) => {
+            let conn = c
+            let looked = try conn.saves()
+            hang_up(conn)
+            match looked {
+                .Ok(sv) => {
+                    if sv.keep.is_some() { return "its guest keeps saves of the session" }
+                    if sv.started { return "a process ran in it" }
+                    ""
+                },
+                .Err(e) => "no answer from the workspace: ${show_error(e)}",
+            }
+        },
+        .Err(b) => "no answer from the workspace: ${b.why}",
+    }
 }
 
 /// Every answer kept and not yet heard, and every removal begun: said, and finished.

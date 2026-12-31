@@ -6,13 +6,14 @@ namespace store
 // `verify`'s conformance runs a `Sut` through trait methods, which may not reach a database, so
 // the walk is the test's own. Every state the model reaches is set on a real workspace row and its
 // asks; each action the store implements is done by the store's own call (`open_ask`,
-// `discard_row`, `authorize_removal`, `issue_removal`, `report_fenced`); and the row and the asks
-// it leaves are compared with the model's `step_raw` from that state. The rest of the model (the
+// `discard_row`, `authorize_removal`, `issue_removal`, `report_fenced`, and in the never-held space
+// `abandon_never_held` and `move_session`); and the row and the asks it leaves, and where the
+// session is placed, are compared with the model's `step_raw` from that state. The rest of the model (the
 // node, the guest, the ghosts) has no table.
 
 /// The model's actions the store does, from state `s`.
 priv fn store_acts(s: removal.model.World) -> Vec<removal.model.Act> {
-    let out: Vec<removal.model.Act> = [.Open { o: 0 }, .Open { o: 1 }, .Discard, .FenceAnswer]
+    let out: Vec<removal.model.Act> = [.Open { o: 0 }, .Open { o: 1 }, .Discard, .FenceAnswer, .Abandon, .Place { here: true }]
     for r in 0u8..2 {
         out.push(.Auth { r })
         out.push(.Issue { r })
@@ -31,10 +32,10 @@ priv fn set_state(wid: str, r: removal.Row) needs { sql.Db } fails { sql.Error }
             .None => ("none", 0, 0, ""),
             .Authorized { token, version } => ("authorized", token.to_i64(), version.to_i64(), ""),
             .Issued { token } => ("issued", token.to_i64(), 0, ""),
-            .Removed { basis } => ("removed", 0, 0, match basis { .Saved => "saved", .Discarded => "discarded", .Missing => "missing" }),
+            .Removed { basis } => ("removed", 0, 0, match basis { .Saved => "saved", .Discarded => "discarded", .Missing => "missing", .NeverHeld => "never_held" }),
         }
         let (v, a0, a1, a2, a3, la, tk, sq, nt, hold) = (r.version.to_i64(), r.asks[0].to_i64(), r.asks[1].to_i64(), r.asks[2].to_i64(), r.asks[3].to_i64(), r.last_ask.to_i64(), r.taken.to_i64(), r.seq.to_i64(), r.next_token.to_i64(), r.hold)
-        let _ = tx.exec(sql"UPDATE workspaces SET version = $v, saved = ${r.saved}, discarded = ${r.discarded}, ask0 = $a0, ask1 = $a1, ask2 = $a2, ask3 = $a3, last_ask = $la, taken = $tk, seq = $sq, removal = $kind, token = $token, auth_version = $auth, basis = $basis, next_token = $nt, hold_until = CASE WHEN $hold THEN now() + interval '1 hour' ELSE NULL END WHERE id = $wid::uuid")?
+        let _ = tx.exec(sql"UPDATE workspaces SET version = $v, saved = ${r.saved}, discarded = ${r.discarded}, never_held = ${r.never_held}, ask0 = $a0, ask1 = $a1, ask2 = $a2, ask3 = $a3, last_ask = $la, taken = $tk, seq = $sq, removal = $kind, token = $token, auth_version = $auth, basis = $basis, next_token = $nt, hold_until = CASE WHEN $hold THEN now() + interval '1 hour' ELSE NULL END WHERE id = $wid::uuid")?
         // The one incarnation the model holds: any other a step made goes.
         let _ = tx.exec(sql"DELETE FROM workspace_asks WHERE workspace_id IN (SELECT id FROM workspaces WHERE session_id = (SELECT session_id FROM workspaces WHERE id = $wid::uuid))")?
         let _ = tx.exec(sql"DELETE FROM workspaces WHERE session_id = (SELECT session_id FROM workspaces WHERE id = $wid::uuid) AND id <> $wid::uuid")?
@@ -44,6 +45,25 @@ priv fn set_state(wid: str, r: removal.Row) needs { sql.Db } fails { sql.Error }
             let _ = tx.exec(sql"INSERT INTO workspace_asks (workspace_id, ask, kind, ref) VALUES ($wid::uuid, $n, 'turn', 'ask-' || $n::text)")?
         }
     })?
+}
+
+/// Where the model's session is placed, and whether its workspace took the worktree: on `n1`, or
+/// on `n2`; the row's epoch 1 and the worktree held by it, or 0 and held by none.
+priv fn set_place(b: Bench, s: removal.model.World) needs { sql.Db } fails { sql.Error } {
+    let (sid, wid) = (b.sid.clone(), b.wid.clone())
+    let node = if s.placed_here { "n1" } else { "n2" }
+    let epoch: i64 = if s.held { 1 } else { 0 }
+    let holder = if s.held { "n1/${workspace_name(sid)}" } else { "" }
+    sql.tx({ mut tx =>
+        let _ = tx.exec(sql"SELECT set_config('mend.writer', 'test', true)")?
+        let _ = tx.exec(sql"UPDATE sessions SET node_id = $node WHERE id = $sid::uuid")?
+        let _ = tx.exec(sql"UPDATE worktrees SET holder = $holder, epoch = $epoch WHERE session_id = $sid::uuid")?
+        let _ = tx.exec(sql"UPDATE workspaces SET epoch = $epoch WHERE id = $wid::uuid")?
+    })?
+}
+
+priv fn placed_on(sid: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT node_id FROM sessions WHERE id = $sid::uuid".scalar<str>()?
 }
 
 priv fn row_of_ws(wid: str) -> removal.Row needs { sql.Db } fails { sql.Error } {
@@ -88,7 +108,15 @@ priv fn bench() -> Bench needs { sql.Db } fails { sql.Error } {
 /// the row and the asks it leaves differ from the model's, or nothing. `None` when the model takes
 /// no such step from `s`, or one the store has no call for (a token past the model's bound).
 priv fn edge(m: removal.model.LedgerModel, b: Bench, s: removal.model.World, a: removal.model.Act) -> Option<str> needs { sql.Db } fails { sql.Error } {
-    let .Some(want) = removal.model.step_raw(m, s, a) else { return .None }
+    // In the never-held space a placement or an abandon the model refuses is done too: the store
+    // must refuse it as well, leaving all as it was. A placement onto a removed row is outside the
+    // model, of one row.
+    let refusable = m.moves && (a == removal.model.Act.Abandon || (a == removal.model.Act.Place { here: true } && !s.placed_here && !(s.row.removal is .Removed { .. })))
+    let stepped = removal.model.step_raw(m, s, a)
+    let want: removal.model.World = match stepped {
+        .Some(n) => n,
+        .None => if refusable { s.clone() } else { return .None },
+    }
     match a {
         .Auth { r } => {
             let me = s.rs[r.to_u64()]
@@ -99,6 +127,7 @@ priv fn edge(m: removal.model.LedgerModel, b: Bench, s: removal.model.World, a: 
     // An ask of a removed row opens a new incarnation, which the model, of one, does not hold.
     if a is .Open { .. } && s.row.removal is .Removed { .. } { return .None }
     set_state(b.wid, s.row)?
+    set_place(b, s)?
     match a {
         .Open { .. } => { let _ = open_ask(b.sid, "n1", "turn", "new")? },
         .Discard => {
@@ -113,6 +142,11 @@ priv fn edge(m: removal.model.LedgerModel, b: Bench, s: removal.model.World, a: 
         .Auth { r } => { let _ = authorize_removal(b.wid, s.rs[r.to_u64()].read.to_i64())? },
         .Issue { r } => { let _ = issue_removal(b.wid, s.rs[r.to_u64()].token)? },
         .FenceAnswer => { let _ = report_fenced(b.sid, "n1", b.inc, s.fence_done.to_u64())? },
+        .Abandon => { let _ = abandon_never_held(b.wid)? },
+        .Place { here } => {
+            if !here { return .None }
+            let _ = move_session(b.sid, "n2", "n1", "the model's move")?
+        },
         _ => return .None,
     }
     let got = row_of_ws(b.wid)?
@@ -120,6 +154,8 @@ priv fn edge(m: removal.model.LedgerModel, b: Bench, s: removal.model.World, a: 
     let said: str = ""
     if got != want.row { said.push("the row: the store left ${std.text.show(got)}, the model ${std.text.show(want.row)}") }
     if asks != row_asks(want.row) { said.push("${if said.is_empty() { "" } else { "; " }}the asks: the store left ${std.text.show(asks)}, the model ${std.text.show(row_asks(want.row))}") }
+    let here = placed_on(b.sid)? == "n1"
+    if here != want.placed_here { said.push("${if said.is_empty() { "" } else { "; " }}the placement: the store left it ${if here { "here" } else { "away" }}, the model ${if want.placed_here { "here" } else { "away" }}") }
     if said.is_empty() { .None } else { .Some("${act_name(a)} from ${std.text.show(s.row)}: $said") }
 }
 
@@ -135,7 +171,7 @@ priv fn conform_whole(m: removal.model.LedgerModel, b: Bench) -> (u64, Vec<str>)
     for i in 0u64..space.states_len() {
         let .Some(s) = space.get_cloned(i) else { continue }
         for a in store_acts(s) {
-            let key = "${std.text.show(s.row)}|${std.text.show(a)}|${s.rs[0].read}|${s.rs[1].read}|${s.rs[0].token}|${s.rs[1].token}|${s.fence_done}|${s.discards}|${std.text.show(s.rs[0].pc)}|${std.text.show(s.rs[1].pc)}"
+            let key = "${std.text.show(s.row)}|${std.text.show(a)}|${s.placed_here}|${s.held}|${s.rs[0].read}|${s.rs[1].read}|${s.rs[0].token}|${s.rs[1].token}|${s.fence_done}|${s.discards}|${std.text.show(s.rs[0].pc)}|${std.text.show(s.rs[1].pc)}"
             if !seen.insert(key) { continue }
             let r = try edge(m, b, s, a)
             let said = match r {
@@ -151,6 +187,9 @@ priv fn conform_whole(m: removal.model.LedgerModel, b: Bench) -> (u64, Vec<str>)
 }
 
 priv fn small() -> removal.model.LedgerModel { removal.model.LedgerModel { removers: 1, askers: 1, max_tokens: 2, max_statuses: 2 } }
+
+/// The never-held space, small.
+priv fn small_moves() -> removal.model.LedgerModel { removal.model.LedgerModel { removers: 1, askers: 1, max_tokens: 2, max_statuses: 2, moves: true } }
 
 /// A planted bug, at the database, for the writers the store has: `write_ws` that leaves
 /// `next_token` as it was, or a fence that closes the row's asks but leaves them in the table. (A
@@ -175,7 +214,7 @@ CREATE TRIGGER test_fence_keeps_asks BEFORE DELETE ON workspace_asks FOR EACH RO
 "#
 
 /// `conform_whole` on a fresh database, with `fault` planted first ("" for none).
-priv fn conform_with(url: str, name: str, fault: str) -> (u64, Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { ControlError, sql.Error } {
+priv fn conform_with(url: str, name: str, fault: str, m: removal.model.LedgerModel = small()) -> (u64, Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { ControlError, sql.Error } {
     let (base, db, pool) = scratch_pool(url, 2)?
     let got = try {
         let b = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { bench() catch { e => fail ControlError.Db { why: std.text.show(e) } } }
@@ -187,7 +226,7 @@ priv fn conform_with(url: str, name: str, fault: str) -> (u64, Vec<str>) needs {
             provide { tls.Disabled } { admin.close() }
             if planted.is_err() { fail ControlError.Db { why: "the fault was not planted" } }
         }
-        provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { conform_whole(small(), b) }
+        provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { conform_whole(m, b) }
     }
     let _ = name
     provide { tls.Disabled } { pool.close() }
@@ -206,6 +245,22 @@ test "the store's ledger writers take the model's every step, from every state o
         }
         let (edges, bad) = conform_with(url, "whole", "")?
         std.sys.Stdio.eprintln("ledger conformance: $edges steps of the store's against the model's")
+        for b in bad { std.sys.Stdio.eprintln("differs: $b") }
+        assert edges > 100
+        assert bad.is_empty()
+    }
+}
+
+@tag("db")
+@timeout(ms: 600_000)
+test "the store's abandon of a workspace that never held its worktree, and its placement, take the model's every step" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("ledger conformance, never held") else {
+            assert database_unset()
+            return
+        }
+        let (edges, bad) = conform_with(url, "never held", "", small_moves())?
+        std.sys.Stdio.eprintln("ledger conformance, never held: $edges steps of the store's against the model's")
         for b in bad { std.sys.Stdio.eprintln("differs: $b") }
         assert edges > 100
         assert bad.is_empty()
