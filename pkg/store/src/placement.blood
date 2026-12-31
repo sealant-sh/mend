@@ -75,16 +75,32 @@ pub enum Taken {
     Lease(Lease)
     /// The session is not placed on this node.
     NotHere
+    /// The worktree's heads are not the ones the taker restored: nothing is taken, and it
+    /// restores the heads it has now before it asks again.
+    Moved { heads: Vec<HeadJson> }
+}
+
+/// A set of heads as it is compared: each chain, its capture and its id, in order.
+priv fn heads_key(hs: [HeadJson]) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in hs { out.push("${h.chain} ${h.n} ${h.id}") }
+    out.sort()
+    out
 }
 
 /// Gives worktree `w` of session `session` to `holder`, `<node>/<workspace>`: it keeps it if it
-/// holds it, and takes it, the epoch rising, only while the session is placed on `node`.
-pub fn take_placed(session: str, node: str, holder: str) -> Taken needs { sql.Db } fails { sql.Error } {
+/// holds it, and takes it, the epoch rising, only while the session is placed on `node`. With
+/// `restored`, the heads its workspace restored, only while they are the worktree's heads, all of
+/// them, under the worktree's lock: the take is a restore's last step, and one whose heads moved
+/// since takes nothing (`Moved`).
+pub fn take_placed(session: str, node: str, holder: str, restored: Option<Vec<HeadJson>> = .None) -> Taken needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
         let .Some(placed) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $session::uuid FOR UPDATE")? else { return Taken.NotHere }
         let .Some(w) = tx.query_opt<TakeRow2>(sql"SELECT id::text AS id, epoch, holder, heads::text AS heads FROM worktrees WHERE session_id = $session::uuid FOR UPDATE")? else { return Taken.NotHere }
+        let now = decode_heads(w.heads)
+        if restored is .Some(r) && heads_key(r) != heads_key(now) { return Taken.Moved { heads: now } }
         if w.holder == holder && w.epoch > 0 {
-            return Taken.Lease(.Held { epoch: w.epoch.to_u64().to_u32(), heads: decode_heads(w.heads), taken: false })
+            return Taken.Lease(.Held { epoch: w.epoch.to_u64().to_u32(), heads: now, taken: false })
         }
         if placed != node { return Taken.NotHere }
         let wid = w.id.clone()

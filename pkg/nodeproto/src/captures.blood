@@ -13,6 +13,10 @@ pub struct LeaseAsk {
     /// what it restores before it takes the worktree, so a restore that cannot be done leaves the
     /// old workspace holding it.
     pub peek: bool = false
+    /// The heads the asking workspace restored, all the peek gave: the worktree is taken only
+    /// while they are its heads, else 409 `moved` and nothing is taken. Empty: taken as it is,
+    /// for a workspace that restored nothing (a new session, or one whose code is brought in).
+    pub restored: Vec<ChainHead> = []
 }
 
 /// One chain's head on the server.

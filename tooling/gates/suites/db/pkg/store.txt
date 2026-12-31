@@ -36,6 +36,7 @@ store.a register is the chain's compare-and-set: taken, held on a repeat, wrong 
 store.a register that fails half way changes nothing, and its retry lands
 store.a register writes only the spans that changed, and commits only on live packs read under the guard
 store.a reset link stops working once its maker could no longer give it, or the password changed
+store.a restore's take is its last step: only while the heads it restored are the worktree's, all of them, and only while the session is placed there
 store.a session goes back to the node that still holds its worktree when the node it moved to never took it
 store.a session is gone to those who saw it by its project when it is made private or deleted, and to no one else
 store.a session's events read in pages cut by bytes in the query: each once, in order, and one larger than a page alone

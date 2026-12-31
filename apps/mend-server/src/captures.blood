@@ -176,9 +176,17 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             let holder = "$node/${ask.workspace}"
             // Taken only by the node the session is placed on (`session.place`): a lapsed lease is
             // not an ended holder.
-            let given = match (if ask.peek { store.peek_placed(ask.session, node, holder)? } else { store.take_placed(ask.session, node, holder)? }) {
+            // A take the restore's last step asks only while the heads it restored are the
+            // worktree's (`LeaseAsk.restored`).
+            let restored: Option<Vec<store.HeadJson>> = if ask.restored.is_empty() { .None } else {
+                let hs: Vec<store.HeadJson> = []
+                for h in ask.restored { hs.push(store.HeadJson { chain: h.chain.clone(), id: h.id.clone(), n: h.n, kind: h.kind.clone() }) }
+                .Some(hs)
+            }
+            let given = match (if ask.peek { store.peek_placed(ask.session, node, holder)? } else { store.take_placed(ask.session, node, holder, restored)? }) {
                 .Lease(l) => l,
                 .NotHere => return refuse(409, "elsewhere", "this session runs on another node"),
+                .Moved { .. } => return refuse(409, "moved", "the worktree's heads moved since this workspace restored them: restore the heads it has now, then ask again"),
             }
             match given {
                 .Held { epoch, heads, taken } => {

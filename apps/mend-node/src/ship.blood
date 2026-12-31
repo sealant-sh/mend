@@ -153,6 +153,28 @@ pub fn lease_for(reach: Reach, session: str, workspace: str) -> nodeproto.LeaseG
     post_json<nodeproto.LeaseAsk, nodeproto.LeaseGiven>(reach, "/node/lease", ask, 30_000) catch { a => fail broke("the server gave no lease for $workspace: ${a.status} ${a.why}") }
 }
 
+/// What a take of a restored workspace came to.
+pub enum Took {
+    Given(nodeproto.LeaseGiven)
+    /// The worktree's heads are not the ones restored: nothing was taken.
+    Moved
+}
+
+/// The worktree's lease for `workspace`, which restored `restored` (every head the peek gave):
+/// taken only while they are its heads, as the restore's last step, so a restore that cannot
+/// be done never leaves the worktree taken (`LeaseAsk.restored`).
+pub fn take_restored(reach: Reach, session: str, workspace: str, restored: Vec<nodeproto.ChainHead>) -> Took needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } fails { Broke } {
+    let ask = nodeproto.LeaseAsk { session: session.clone(), workspace: workspace.clone(), restored: restored.clone() }
+    let got = try post_json<nodeproto.LeaseAsk, nodeproto.LeaseGiven>(reach, "/node/lease", ask, 30_000)
+    match move got {
+        .Ok(g) => Took.Given(g),
+        .Err(a) => {
+            if a.status == 409 && a.why.contains("\"moved\"") { return Took.Moved }
+            fail broke("the server gave no lease for $workspace: ${a.status} ${a.why}")
+        },
+    }
+}
+
 /// Where a capture's ship spent its time: reading from the guest, and in all.
 pub struct Timing {
     pub read_ns: u64 = 0

@@ -757,7 +757,7 @@ pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u6
             let keep: Option<guestproto.Keep> = if sv.keep is .Some(k) { .Some(guestproto.Keep { repo: k.repo.clone(), home: k.home.clone(), user: k.user.clone(), worktree: k.worktree.clone(), epoch: k.epoch }) } else { .None }
             .Some(.Saves { chains: list, frozen: sv.is_frozen, restoring: sv.restoring, keep, platform: platform_key() })
         },
-        .Restore { heads, keep } => {
+        .Restore { heads, keep, keep_now } => {
             if sv.restoring && sv.restore_pid > 0 {
                 // One is running: the same is waited for, another is asked again later.
                 if heads != sv.restore_heads { return .Some(failed(.Busy)) }
@@ -779,7 +779,7 @@ pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u6
             }
             let texts: Vec<HeadText> = []
             for h in heads { texts.push(HeadText { chain: h.chain.clone(), id: hex_of(h.id.view_of()), n: h.n }) }
-            let e = write_restore(sv.state, RestoreFile { heads: texts, keep: kf })
+            let e = write_restore(sv.state, RestoreFile { heads: texts, keep: kf, keep_now })
             if e != 0 { return .Some(failed(.System { errno: e.to_i32() })) }
             for c in mut sv.chains { c.watch.close() }
             sv.chains = []
