@@ -107,12 +107,15 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
 ## Session summaries
 
 What a list of sessions shows, and how a page keeps it right without reading anyone's record
-(`pkg/store/src/summaries.blood`, migration 14):
+(`pkg/store/src/summaries.blood`, migrations 14 and 16):
 
 - `GET /summaries?after=&limit=` is the person's sessions newest first, at most 500 a page, with
   `next` (the id to go on after) and `cursor`. A summary is a session's state, what it waits on,
-  its last turn's outcome, its change's counts, its last landing, its save (`not_saved`: its last
-  save failed, and its work is at risk) and the person's own marks. It reads no content: no event,
+  its last turn's outcome, its change's counts, its last landing, whether it worked on since its
+  last landing that pushed (`since_landing`: its newest checkpoint is past the one that landing
+  took, with another tree; false when no landing pushed, or when the newest checkpoint holds
+  nothing new), its save (`not_saved`: its last save failed, and its work is at risk) and the
+  person's own marks. A landed session that works on comes back to review by `since_landing`. It reads no content: no event,
   prompt, reply, diff, request text or reason. A test holds the plans of the list and of a look
   to that.
 - `GET /summaries/feed?cursor=` follows the list from its cursor as SSE: `session.summary` (the

@@ -46,6 +46,9 @@ pub struct SummaryRow {
     pub files: i64
     /// Its last landing's state, or "".
     pub landing: str
+    /// It changed since its last landing that pushed: the newest checkpoint is past the one that
+    /// landing took, with another tree. False with no such landing.
+    pub since_landing: bool
     /// `sessions.save_state`: `not_saved` when its last save failed.
     pub save: str
     /// The person's own marks on it.
@@ -73,6 +76,7 @@ priv struct LookRow {
     removed: i64
     files: i64
     landing: str
+    since_landing: bool
     save: str
     done_at: str
     snoozed_until: str
@@ -86,13 +90,13 @@ priv struct LookRow {
 
 /// The columns of a summary, from `s` (sessions), `p` (its project), `o` (its owner) and `m` (the
 /// person's marks). Each lateral reads only the columns it names: phases, outcomes, a request's
-/// state, a checkpoint's counts, a landing's state.
+/// state, a checkpoint's counts and tree, a landing's state, and the tree its last push took.
 priv fn summary_columns() -> str {
     let active = iso("s.activity_at")
     let created = iso("s.created_at")
     let done = iso("m.done_at")
     let snoozed = iso("m.snoozed_until")
-    "s.id::text AS id, s.project_id::text AS project_id, p.name AS project_name, s.title, s.owner_id::text AS owner_id, o.name AS owner_name, s.agent, CASE WHEN ot.phase IS NULL THEN (CASE WHEN lt.outcome IS NULL THEN 'idle' WHEN lt.outcome = 'completed' THEN 'completed' WHEN lt.outcome = 'failed' THEN 'failed' ELSE 'stopped' END) WHEN ot.stop THEN 'stopping' WHEN rq.open THEN 'waiting_on_you' WHEN ot.phase IN ('sending', 'running') THEN 'running' WHEN s.waiting THEN 'waiting' ELSE 'starting' END AS state, CASE WHEN ot.phase IS NULL THEN '' WHEN rq.open THEN 'request' WHEN NOT s.waiting THEN '' WHEN s.waiting_code IN ('no_login', 'login_refused') THEN 'login' WHEN s.waiting_code = 'no_logins_kept' THEN 'operator' WHEN s.waiting_code = 'git_consent' THEN 'git_consent' WHEN s.waiting_code IN ('no_machine', 'node_silent', 'node_drained') THEN 'machine' WHEN s.waiting_code IN ('git_probe', 'removal_holds') THEN 'server' ELSE 'other' END AS waiting_on, CASE WHEN ot.phase IS NOT NULL AND NOT rq.open AND s.waiting THEN s.waiting_code ELSE '' END AS waiting_reason, $active AS active_at, $created AS created_at, coalesce(lt.outcome, '') AS last_outcome, coalesce(cp.added, 0)::bigint AS added, coalesce(cp.removed, 0)::bigint AS removed, coalesce(cp.files, 0)::bigint AS files, coalesce(ld.state, '') AS landing, s.save_state AS save, coalesce($done, '') AS done_at, coalesce($snoozed, '') AS snoozed_until"
+    "s.id::text AS id, s.project_id::text AS project_id, p.name AS project_name, s.title, s.owner_id::text AS owner_id, o.name AS owner_name, s.agent, CASE WHEN ot.phase IS NULL THEN (CASE WHEN lt.outcome IS NULL THEN 'idle' WHEN lt.outcome = 'completed' THEN 'completed' WHEN lt.outcome = 'failed' THEN 'failed' ELSE 'stopped' END) WHEN ot.stop THEN 'stopping' WHEN rq.open THEN 'waiting_on_you' WHEN ot.phase IN ('sending', 'running') THEN 'running' WHEN s.waiting THEN 'waiting' ELSE 'starting' END AS state, CASE WHEN ot.phase IS NULL THEN '' WHEN rq.open THEN 'request' WHEN NOT s.waiting THEN '' WHEN s.waiting_code IN ('no_login', 'login_refused') THEN 'login' WHEN s.waiting_code = 'no_logins_kept' THEN 'operator' WHEN s.waiting_code = 'git_consent' THEN 'git_consent' WHEN s.waiting_code IN ('no_machine', 'node_silent', 'node_drained') THEN 'machine' WHEN s.waiting_code IN ('git_probe', 'removal_holds') THEN 'server' ELSE 'other' END AS waiting_on, CASE WHEN ot.phase IS NOT NULL AND NOT rq.open AND s.waiting THEN s.waiting_code ELSE '' END AS waiting_reason, $active AS active_at, $created AS created_at, coalesce(lt.outcome, '') AS last_outcome, coalesce(cp.added, 0)::bigint AS added, coalesce(cp.removed, 0)::bigint AS removed, coalesce(cp.files, 0)::bigint AS files, coalesce(ld.state, '') AS landing, coalesce(lp.checkpoint_n IS NOT NULL AND cp.n > lp.checkpoint_n AND cp.tree_id <> coalesce(lk.tree_id, ''), false) AS since_landing, s.save_state AS save, coalesce($done, '') AS done_at, coalesce($snoozed, '') AS snoozed_until"
 }
 
 priv fn summary_from(person: str) -> sql.Query {
@@ -101,7 +105,7 @@ priv fn summary_from(person: str) -> sql.Query {
 
 /// The joins a summary reads, ending where the person is bound.
 priv fn summary_from_text() -> str {
-    "FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people o ON o.id = s.owner_id LEFT JOIN LATERAL (SELECT t.phase, t.stop FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled' ORDER BY t.ordinal LIMIT 1) ot ON true LEFT JOIN LATERAL (SELECT t.outcome FROM turns t WHERE t.session_id = s.id AND t.phase = 'settled' ORDER BY t.ordinal DESC LIMIT 1) lt ON true LEFT JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM agent_requests r WHERE r.session_id = s.id AND r.state = 'open') AS open) rq ON true LEFT JOIN LATERAL (SELECT c.added, c.removed, c.files FROM checkpoints c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id AND c.state = 'made' ORDER BY c.n DESC LIMIT 1) cp ON true LEFT JOIN LATERAL (SELECT l.state FROM landings l WHERE l.session_id = s.id ORDER BY l.seq DESC LIMIT 1) ld ON true LEFT JOIN session_marks m ON m.session_id = s.id AND m.person_id = "
+    "FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people o ON o.id = s.owner_id LEFT JOIN LATERAL (SELECT t.phase, t.stop FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled' ORDER BY t.ordinal LIMIT 1) ot ON true LEFT JOIN LATERAL (SELECT t.outcome FROM turns t WHERE t.session_id = s.id AND t.phase = 'settled' ORDER BY t.ordinal DESC LIMIT 1) lt ON true LEFT JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM agent_requests r WHERE r.session_id = s.id AND r.state = 'open') AS open) rq ON true LEFT JOIN LATERAL (SELECT c.n, c.tree_id, c.added, c.removed, c.files FROM checkpoints c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id AND c.state = 'made' ORDER BY c.n DESC LIMIT 1) cp ON true LEFT JOIN LATERAL (SELECT l.state FROM landings l WHERE l.session_id = s.id ORDER BY l.seq DESC LIMIT 1) ld ON true LEFT JOIN LATERAL (SELECT l.checkpoint_n FROM landings l WHERE l.session_id = s.id AND l.state = 'pushed' ORDER BY l.seq DESC LIMIT 1) lp ON true LEFT JOIN LATERAL (SELECT c.tree_id FROM checkpoints c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id AND c.n = lp.checkpoint_n LIMIT 1) lk ON true LEFT JOIN session_marks m ON m.session_id = s.id AND m.person_id = "
 }
 
 /// A page of the list: the summaries, the id to go on after, and the feed's cursor from before
@@ -239,7 +243,7 @@ pub fn feed_look(g: access.Grant, cursor: str) -> Looked needs { sql.Db } fails 
             last_k = r.k.clone()
             last_id = r.id.clone()
             if r.sees {
-                shown.push(SummaryRow { id: r.id.clone(), project_id: r.project_id.clone(), project_name: r.project_name.clone(), title: r.title.clone(), owner_id: r.owner_id.clone(), owner_name: r.owner_name.clone(), agent: r.agent.clone(), state: r.state.clone(), waiting_on: r.waiting_on.clone(), waiting_reason: r.waiting_reason.clone(), active_at: r.active_at.clone(), created_at: r.created_at.clone(), last_outcome: r.last_outcome.clone(), added: r.added, removed: r.removed, files: r.files, landing: r.landing.clone(), save: r.save.clone(), done_at: r.done_at.clone(), snoozed_until: r.snoozed_until.clone() })
+                shown.push(SummaryRow { id: r.id.clone(), project_id: r.project_id.clone(), project_name: r.project_name.clone(), title: r.title.clone(), owner_id: r.owner_id.clone(), owner_name: r.owner_name.clone(), agent: r.agent.clone(), state: r.state.clone(), waiting_on: r.waiting_on.clone(), waiting_reason: r.waiting_reason.clone(), active_at: r.active_at.clone(), created_at: r.created_at.clone(), last_outcome: r.last_outcome.clone(), added: r.added, removed: r.removed, files: r.files, landing: r.landing.clone(), since_landing: r.since_landing, save: r.save.clone(), done_at: r.done_at.clone(), snoozed_until: r.snoozed_until.clone() })
             } else if r.deleted && could_see(tx, person, org, r.id)? {
                 gone.push(r.id.clone())
             } else if r.hidden {

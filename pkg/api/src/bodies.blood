@@ -578,6 +578,11 @@ pub struct SessionSummary {
     pub files: u64
     /// Its last landing's state, or "".
     pub landing: str
+    /// It worked on since its last landing that pushed: its newest checkpoint is past the one that
+    /// landing took, with another tree. A landed session that works on comes back to review; one
+    /// whose newest checkpoint holds nothing new since the landing does not. False when no landing
+    /// pushed.
+    pub since_landing: bool = false
     /// Where its work's save stands: `live`, `stopping`, `saving`, `saved`, or `not_saved` (its
     /// last save failed: work is at risk until a save succeeds).
     pub save: str

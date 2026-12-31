@@ -491,7 +491,9 @@ priv fn column_writes() -> Vec<(str, str)> {
         ("c.removed", "UPDATE checkpoints SET removed = removed + 1 WHERE worktree_id IN (SELECT id FROM worktrees WHERE session_id = $$1)"),
         ("c.files", "UPDATE checkpoints SET files = files + 1 WHERE worktree_id IN (SELECT id FROM worktrees WHERE session_id = $$1)"),
         ("c.n", "UPDATE checkpoints SET n = n + 1000 WHERE worktree_id IN (SELECT id FROM worktrees WHERE session_id = $$1)"),
+        ("c.tree_id", "UPDATE checkpoints SET tree_id = 'feedfacefeedfacefeedfacefeedfacefeedface' WHERE worktree_id IN (SELECT id FROM worktrees WHERE session_id = $$1)"),
         ("l.state", "UPDATE landings SET state = 'failed' WHERE session_id = $$1"),
+        ("l.checkpoint_n", "UPDATE landings SET checkpoint_n = checkpoint_n + 1 WHERE session_id = $$1"),
         ("l.seq", "an identity, never written"),
         ("m.done_at", "written only by mark_session, which moves the mark's own touched_xid"),
         ("m.snoozed_until", "written only by mark_session, which moves the mark's own touched_xid"),
@@ -522,6 +524,10 @@ priv fn column_writes() -> Vec<(str, str)> {
         ("cp.removed", "the lateral's output"),
         ("cp.files", "the lateral's output"),
         ("ld.state", "the lateral's output"),
+        ("cp.n", "the lateral's output"),
+        ("cp.tree_id", "the lateral's output"),
+        ("lp.checkpoint_n", "the lateral's output"),
+        ("lk.tree_id", "the lateral's output"),
     ]
 }
 
@@ -748,6 +754,69 @@ test "a waiting summary says who must act and why: an owner, the operator, a mac
                 clear_waiting(sid)?
                 let idle = listed(carol, "", 10)?.rows.find { x => x.id == sid } ?? fail sql.Error.NotFound
                 assert idle.waiting_on == "" && idle.waiting_reason == ""
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+/// The summary of `sid` in `person`'s list, and whether a look from `cursor` sent it.
+priv fn landed_view(person: str, sid: str, cursor: str) -> (bool, bool, str) needs { sql.Db } fails { sql.Error } {
+    let page = listed(person, "", 100)?
+    let row = page.rows.find { r => r.id == sid } ?? fail sql.Error.NotFound
+    let l = look(person, cursor)?
+    let sent = l.rows.any { r => r.id == sid && r.since_landing == row.since_landing }
+    (row.since_landing, sent, l.cursor.clone())
+}
+
+@tag("db")
+test "a landed session that works on reads as changed since its landing, and not once it lands again or its newest checkpoint holds nothing new" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("summaries since landing") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 2)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (_, carol, _, sid) = two_people()?
+                whole_turn(carol, sid, "p", 1)?
+                let w = worktree_of(sid)? ?? fail sql.Error.NotFound
+                let wid = w.id
+                let cursor = listed(carol, "", 100)?.cursor
+                let tree_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                let tree_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                // A checkpoint, and no landing yet: nothing to be changed since.
+                let _ = sql"INSERT INTO checkpoints (worktree_id, n, state, algo, commit_id, tree_id) VALUES (${wid}::uuid, 1, 'made', 'sha1', '0123456789abcdef0123456789abcdef01234567', $tree_a)".exec()?
+                let (none, _, c0) = landed_view(carol, sid, cursor)?
+                assert !none
+                // It lands checkpoint 1.
+                let _ = sql"INSERT INTO landings (session_id, by_id, branch, state, checkpoint_n, when_secs) VALUES (${sid}::uuid, ${carol}::uuid, 'mend/one', 'pushed', 1, 0)".exec()?
+                let (landed, sent1, c1) = landed_view(carol, sid, c0)?
+                assert !landed && sent1
+                // It works on, and checkpoint 2 has another tree: changed since its landing, and the
+                // feed says so.
+                let _ = sql"INSERT INTO checkpoints (worktree_id, n, state, algo, commit_id, tree_id) VALUES (${wid}::uuid, 2, 'due', 'sha1', '', '')".exec()?
+                let _ = sql"UPDATE checkpoints SET state = 'made', commit_id = '1123456789abcdef0123456789abcdef01234567', tree_id = $tree_b WHERE worktree_id = ${wid}::uuid AND n = 2".exec()?
+                let (worked, sent2, c2) = landed_view(carol, sid, c1)?
+                assert worked && sent2
+                // It lands again, checkpoint 2, as a landing moves from pushing to pushed.
+                let _ = sql"INSERT INTO landings (session_id, by_id, branch, state, checkpoint_n, when_secs) VALUES (${sid}::uuid, ${carol}::uuid, 'mend/one', 'pushing', 2, 0)".exec()?
+                let _ = sql"UPDATE landings SET state = 'pushed' WHERE session_id = ${sid}::uuid AND checkpoint_n = 2".exec()?
+                let (again, sent3, c3) = landed_view(carol, sid, c2)?
+                assert !again && sent3
+                // A checkpoint with nothing new since the landing: the same tree.
+                let _ = sql"INSERT INTO checkpoints (worktree_id, n, state, algo, commit_id, tree_id) VALUES (${wid}::uuid, 3, 'made', 'sha1', '2123456789abcdef0123456789abcdef01234567', $tree_b)".exec()?
+                let (same, _, _) = landed_view(carol, sid, c3)?
+                assert !same
+                // A landing that did not push is not one to be changed since.
+                let _ = sql"INSERT INTO checkpoints (worktree_id, n, state, algo, commit_id, tree_id) VALUES (${wid}::uuid, 4, 'made', 'sha1', '3123456789abcdef0123456789abcdef01234567', $tree_a)".exec()?
+                let _ = sql"INSERT INTO landings (session_id, by_id, branch, state, checkpoint_n, when_secs) VALUES (${sid}::uuid, ${carol}::uuid, 'mend/one', 'failed', 4, 0)".exec()?
+                let (failed_landing, _, _) = landed_view(carol, sid, c3)?
+                assert failed_landing
             }
         }
         provide { tls.Disabled } { pool.close() }
