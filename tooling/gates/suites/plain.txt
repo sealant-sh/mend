@@ -69,8 +69,8 @@ api.every secret a request takes is write-only, and a reply holds one only where
 api.no console page or file answers at an API route's path, or the other way round
 api.pairing codes: as shown, forgiving case and the dash, refusing look-alikes
 api.rows an older server wrote, without the fields added since, read with their defaults
-api.the eight schemas written by hand name what their structs encode, and require what their decodes require
 api.the matcher sees an overlap that is there
+api.the nine schemas written by hand name what their structs encode, and require what their decodes require
 capture.a mark nothing needs ages as an auto does, and is its hour's newest like one
 capture.a rebuild takes the refused capture's place and folds in the ones after it
 capture.a snap folds into the newest capture unless it is the oldest or a mark, and waits for a repair
@@ -195,6 +195,7 @@ egress.a head is found by a scan that resumes where it stopped
 egress.a plain request parses and re-encodes as it came
 egress.a policy re-sent at the revocation's revision cannot bring back what it revoked
 egress.a push is refused in every form, to any repository of the host
+egress.a push to a bound host is refused on every port, and to other hosts goes as the policy says
 egress.a query the resolver builds parses as a client query
 egress.a reply round-trips through the resolver's reader and is truncated when too big
 egress.a request reads the same to the check and to the upstream
@@ -249,6 +250,11 @@ egress.two names, two name extensions, an address or a bad name is refused
 egress.under Restricted access the host is open for fetches alone, unless a rule opens it
 egress.websocket upgrades and keep-alive are read from the tokens
 egress.what a response may not echo back: the header, its base64 and the password in it
+forge.GitHub's expiry in each form it may come in, and nothing for another
+forge.a forge's place: its host and its API, and never an address
+forge.a token is 8 to 4,096 visible characters, and only its last four are ever shown
+forge.an answer is read for whose the token is, its scopes and when it lapses, or as no word on it
+forge.the check sends the token in the forge's own header, and nowhere else
 gitdata.a pattern made to take exponential time is cut off by its budget
 gitdata.fuzz: no bytes make a ref, config, index, ignore, attributes, loose or pack parser trap
 gitdata.line endings convert as git's convert.c converts them
@@ -330,6 +336,7 @@ mend.a wait of the whole session, for a login, is the followed turn's wait
 mend.an error answer becomes trouble with its message
 mend.an unended sequence gives up after MAX_SEQUENCE characters and drops what it held
 mend.bytes that are not UTF-8 become one replacement character each
+mend.connect and logins take a forge, and its host
 mend.escape sequences, controls and carriage returns are removed
 mend.every command reads its flags and operands
 mend.following a turn shows each event once, and only that turn's
@@ -341,6 +348,7 @@ mend.plain text, newlines, tabs and Unicode pass through
 mend.private files are written whole with mode 0600, and a secret once made is kept
 mend.random bytes in random pieces come out safe and the same as in one piece
 mend.reconnecting waits longer each time and gives up after the deadline
+mend.server.a Git login opens only as its own row, person, forge and host, and under its own key
 mend.server.a build larger than the bound is refused before it is all read
 mend.server.a console that cannot be served says why, and its pages say how to fix it, at 503
 mend.server.a database URL gets another database name
@@ -363,6 +371,7 @@ mend.server.an unborn HEAD commits the tree on nothing
 mend.server.events render as SSE frames with the sequence number as their id
 mend.server.every code the server's sources send is one of its words
 mend.server.every route asks what the walk's own table says it asks
+mend.server.every route the front serves has an id of its own: the API's, the node's, the captures' and the machines'
 mend.server.health says the server's version and the node that is connected
 mend.server.the agent's own commit is pushed as it is when it holds the whole change
 mend.server.the command line is read strictly
@@ -427,6 +436,7 @@ objstore.plain HTTP only to this machine or a private network
 objstore.plain HTTP to a public address is refused before anything is sent, and says to use https
 objstore.resolv.conf names at most three servers, and 127.0.0.1 when it names none
 objstore.the disk store: a token puts one object once, private to the server, and reads come back through the key
+objstore.under the address guard no address off the public internet is connected to, by name or literal, unless the operator names the host
 objstore.unix seconds of a wall time
 ossl.a CA must be a CA and own its key
 ossl.a client refuses a wrong host, an unknown CA and an expired leaf

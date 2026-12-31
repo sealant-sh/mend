@@ -82,10 +82,12 @@ to a workspace yet: 1c does, and until then the CLI says the login is kept for p
   `ConnectLogin`, `ListLogins` and `RemoveLogin`, which `pkg/access` already decides for oneself
   alone.
 - **One check at a time for each person, and two in all**, each bounded to 10 s, released by a
-  `defer`. A check holds an API worker while the forge answers; the server has four, and password
-  hashes may hold two, so two in all leaves the rest free. One more is told to try again in a
+  `defer`. A check holds an API worker while the forge answers. The server has four, and password
+  hashes may hold two of them, so at the worst, with two hashes and two checks running, no worker
+  is left for anyone else until one ends (within 10 s). One more check is told to try again in a
   second (503, `Retry-After: 1`). A member who names a slow host again and again holds one worker,
-  not both.
+  not both. A wait on another server should hold no API worker at all; that is for the work on
+  readiness, not this PR.
 
 ### The server is not a way into its own network
 

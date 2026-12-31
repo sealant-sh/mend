@@ -240,9 +240,12 @@ priv fn answer_logins(meta: http.RequestMeta, req: http.Request, logins: Option<
         .RemoveLogin => {
             let agent = req.param(0) ?? ""
             if agent != "codex" && agent != "claude" { return not_found() }
-            if !store.remove_login(g, agent)? { return not_found() }
+            let .Some(left) = store.remove_login(g, agent)? else { return not_found() }
             Hub.kick()
-            json_reply(200, api.LoginList { logins: [] })
+            // The logins that remain, so a client that shows the answer shows the person's others.
+            let out: Vec<api.LoginView> = []
+            for r in move left { out.push(login_view(r)) }
+            json_reply(200, api.LoginList { logins: out })
         },
         _ => not_found(),
     }

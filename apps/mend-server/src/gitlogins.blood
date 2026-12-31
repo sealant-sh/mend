@@ -93,7 +93,7 @@ pub fn answer_git_logins(route: api.Route, req: http.Request, g: access.Grant, l
                 .Ok(d) => d,
                 .Err(refusal) => return refusal,
             }
-            let token = std.Redacted.new(draft.token.trim())
+            let token = std.Redacted.new(draft.token.expose().trim())
             let .Some(kind) = forge.Kind.parse(draft.forge) else { return error_reply(400, "invalid", "a Git login is for github or gitlab") }
             let p = match try forge.place(kind, draft.host) {
                 .Ok(p) => p,

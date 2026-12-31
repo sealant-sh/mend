@@ -1403,7 +1403,9 @@ priv fn connect_send(mut io: Io, at: Endpoint, agent: str, kind: str, secret: st
 /// `mend connect github|gitlab`: the token goes in its one body, checked by the server with the
 /// forge before it is kept.
 priv fn git_connect_send(mut io: Io, at: Endpoint, forge_name: str, token: std.Redacted<str>, host: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
-    let body = std.json.encode(api.GitLoginDraft { forge: forge_name.clone(), host: host.clone(), token: token.expose().to_owned() })
+    // `api.GitLoginDraft` holds its token as a `std.Redacted`, which encodes as nothing of it: the
+    // body is written from a wire struct of its own.
+    let body = std.json.encode(GitLoginWire { forge: forge_name.clone(), host: host.clone(), token: token.expose().to_owned() })
     let got = try call_json<api.GitLoginView>(mut io, at, .Post, api.Route.ConnectGitLogin.pattern(), body, 201)
     match move got {
         .Ok(v) => {
@@ -1503,6 +1505,14 @@ priv fn logins_remove(mut io: Io, at: Endpoint, agent: str, host: str) -> u8 nee
         },
         .Err(t) => fail t,
     }
+}
+
+/// `POST /git-logins`'s body as it goes on the wire, its token as it is.
+@derive(std.Json)
+priv struct GitLoginWire {
+    forge: str
+    @std.Json(omit_empty) host: str = ""
+    token: str
 }
 
 /// `POST /logins`'s body as it goes on the wire, its secret as it is.

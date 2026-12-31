@@ -167,6 +167,12 @@ test "a Git login is checked with its forge, sealed, shown as whose it is, repla
             check(mut failures, again.status == 404, "removed once: ${again.status}")
             let after = call(w.port, "GET", "/git-logins", ada.key, "")?
             check(mut failures, after.body.contains("\"host\":\"$gh\"") && !after.body.contains("\"host\":\"$gl\""), "one left: ${after.body}")
+            // Removing an agent login answers the logins that remain too.
+            let codex = call(w.port, "POST", "/logins", ada.key, "{\"agent\":\"codex\",\"kind\":\"api_key\",\"secret\":\"sk-made-up-for-gitlogins-0001\"}")?
+            let claude = call(w.port, "POST", "/logins", ada.key, "{\"agent\":\"claude\",\"kind\":\"api_key\",\"secret\":\"sk-ant-api03-made-up-gitlogins-0002\"}")?
+            check(mut failures, codex.status == 201 && claude.status == 201, "two agent logins: ${codex.status} ${claude.status} ${claude.body}")
+            let less = call(w.port, "POST", "/logins/codex/remove", ada.key, "{}")?
+            check(mut failures, less.status == 200 && less.body.contains("\"agent\":\"claude\"") && !less.body.contains("\"agent\":\"codex\""), "removing the Codex login answers the Claude one that remains: ${less.status} ${less.body}")
             // Where each token went: to the forge's `/user`, in its own header, and nowhere else.
             forge_log = forge_seen(f)
             for line in forge_log.lines() {
