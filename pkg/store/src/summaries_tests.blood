@@ -734,17 +734,22 @@ test "a waiting summary says who must act and why: an owner, the operator, a mac
                 let (_, carol, _, sid) = two_people()?
                 let t = p_queue_prompt(carol, sid, "go")? ?? fail sql.Error.NotFound
                 let seen: Vec<str> = []
-                for code in ["no_login", "login_refused", "no_logins_kept", "git_consent", "no_machine", "node_silent", "node_drained", "git_probe", "removal_holds", "store_slow", "something_newer"] {
+                // Every code there is (`api.Waiting`), each mapped to who must act, and one this
+                // server does not know.
+                let want: Vec<str> = []
+                let codes: Vec<str> = []
+                for w in api.Waiting.all() {
+                    codes.push(w.code())
+                    want.push("${w.code()}=${w.on()}/${w.code()}/waiting")
+                }
+                codes.push("something_newer")
+                want.push("something_newer=other/something_newer/waiting")
+                for code in codes {
                     let _ = mark_waiting_for(sid, t.id, "the prompt waits: $code", code)?
                     let r = listed(carol, "", 10)?.rows.find { x => x.id == sid } ?? fail sql.Error.NotFound
                     seen.push("$code=${r.waiting_on}/${r.waiting_reason}/${r.state}")
                 }
-                assert seen == [
-                    "no_login=login/no_login/waiting", "login_refused=login/login_refused/waiting", "no_logins_kept=operator/no_logins_kept/waiting",
-                    "git_consent=git_consent/git_consent/waiting", "no_machine=machine/no_machine/waiting", "node_silent=machine/node_silent/waiting",
-                    "node_drained=machine/node_drained/waiting", "git_probe=server/git_probe/waiting", "removal_holds=server/removal_holds/waiting",
-                    "store_slow=server/store_slow/waiting", "something_newer=other/something_newer/waiting",
-                ]
+                assert seen == want
                 // The reason alone moving is a change the feed sends: both are a machine's.
                 let at = listed(carol, "", 10)?.cursor
                 let _ = mark_waiting_for(sid, t.id, "the prompt waits: no_machine", "no_machine")?

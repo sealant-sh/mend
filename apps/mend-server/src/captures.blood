@@ -290,7 +290,7 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             if said {
                 // Said once when it starts waiting, in words that never change while it does (no
                 // time): the page works out how long. Any other word ends the wait.
-                if word.state == STORE_SLOW { let _ = store.mark_waiting_for(word.session, "", STORE_WAIT_WORDS, STORE_SLOW)? } else { store.clear_waiting_of(word.session, STORE_SLOW)? }
+                if word.state == STORE_SLOW { let _ = store.mark_waiting_for(word.session, "", STORE_WAIT_WORDS, api.Waiting.StoreSlow.code())? } else { store.clear_waiting_of(word.session, api.Waiting.StoreSlow.code())? }
                 Hub.changed(word.session)
             }
             node_reply(200, nodeproto.SaveState { state: if said { "noted" } else { "elsewhere" } })

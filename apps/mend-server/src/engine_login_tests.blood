@@ -37,12 +37,12 @@ test "a session that waits for its login says why as a code: no logins kept, a d
         store.drop_scratch(base, db)?
         let (any_ok, kept, drained, drained_words, none) = got?
         assert !any_ok
-        assert kept == "no_logins_kept"
+        assert kept == .Some(api.Waiting.NoLoginsKept)
         // The machine's drain is said as that, not as a login the person lacks.
-        assert drained == "node_drained"
+        assert drained == .Some(api.Waiting.NodeDrained)
         assert drained_words.contains("drained")
-        assert none == "no_login"
-        for r in [kept, drained, none] { assert login_reasons().contains(r) }
+        assert none == .Some(api.Waiting.NoLogin)
+        for r in [kept, drained, none] { assert r is .Some(w) && login_reasons().contains(w.code()) }
     }
 }
 
@@ -73,17 +73,17 @@ test "a session's wait is one record for each change of reason and one event for
                 let sid = (store.create_session(store.grant_as(ada.id, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "")? ?? fail sql.Error.NotFound).id
                 let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new() }
                 // A hundred looks with nothing changed.
-                for _ in 0u64..100 { say_waiting(mut e, sid, "", "no_machine", "the prompt waits: no machine can run it now (box: it is full)")? }
+                for _ in 0u64..100 { say_waiting(mut e, sid, "", .NoMachine, "the prompt waits: no machine can run it now (box: it is full)")? }
                 let first = (waits_of(sid)?, buf.snapshot().len())
                 // The words change, for the same reason: an event, no record.
-                for _ in 0u64..100 { say_waiting(mut e, sid, "", "no_machine", "the prompt waits: no machine can run it now (box: it is drained)")? }
+                for _ in 0u64..100 { say_waiting(mut e, sid, "", .NoMachine, "the prompt waits: no machine can run it now (box: it is drained)")? }
                 let words = (waits_of(sid)?, buf.snapshot().len())
                 // The reason changes: one of each.
-                for _ in 0u64..100 { say_waiting(mut e, sid, "", "no_login", "the prompt waits for your Codex login")? }
+                for _ in 0u64..100 { say_waiting(mut e, sid, "", .NoLogin, "the prompt waits for your Codex login")? }
                 let reason = (waits_of(sid)?, buf.snapshot().len())
                 // A server started again knows nothing it said: the same wait is a record, never an event.
                 let again = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new() }
-                say_waiting(mut again, sid, "", "no_login", "the prompt waits for your Codex login")?
+                say_waiting(mut again, sid, "", .NoLogin, "the prompt waits for your Codex login")?
                 let restarted = (waits_of(sid)?, buf.snapshot().len())
                 (first, words, reason, restarted)
             }
@@ -130,14 +130,14 @@ test "a session's wait follows its reason through every machine leaving and comi
                 let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new() }
                 // It waits for a login; every machine goes, and it waits for one, as the engine says
                 // it with none connected; one comes back, and the login is still missing.
-                say_waiting(mut e, sid, t1, "no_login", login)?
-                say_waiting(mut e, sid, t1, "no_machine", store.NO_MACHINE_WORDS)?
-                say_waiting(mut e, sid, t1, "no_login", login)?
+                say_waiting(mut e, sid, t1, .NoLogin, login)?
+                say_waiting(mut e, sid, t1, .NoMachine, store.NO_MACHINE_WORDS)?
+                say_waiting(mut e, sid, t1, .NoLogin, login)?
                 let back = words_of(sid)?
                 // Interrupted while it waits, then a prompt again, waiting for the same reason.
                 let _ = store.request_stop(store.grant_as(ada.id, .Steer, sid)? ?? fail sql.Error.NotFound, sid)?
                 let t2 = (store.queue_prompt(store.grant_as(ada.id, .Steer, sid)? ?? fail sql.Error.NotFound, sid, "two")? ?? fail sql.Error.NotFound).id
-                say_waiting(mut e, sid, t2, "no_login", login)?
+                say_waiting(mut e, sid, t2, .NoLogin, login)?
                 let turns = sql"SELECT string_agg(coalesce(data->>'turn_id', ''), ',' ORDER BY seq) FROM session_events WHERE session_id = $sid::uuid AND kind = 'session.waiting'".scalar<str>()?
                 (back, turns, t1, t2, buf.snapshot().len())
             }
@@ -200,8 +200,8 @@ test "a wait whose write fails is said at the next look, not taken for said" {
             if !planted { fail sql.Error.Internal }
             provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new() }
-                let first = try say_waiting(mut e, sid, "", "no_machine", store.NO_MACHINE_WORDS)
-                say_waiting(mut e, sid, "", "no_machine", store.NO_MACHINE_WORDS)?
+                let first = try say_waiting(mut e, sid, "", .NoMachine, store.NO_MACHINE_WORDS)
+                say_waiting(mut e, sid, "", .NoMachine, store.NO_MACHINE_WORDS)?
                 (first.is_err(), waits_of(sid)?, words_of(sid)?)
             }
         }

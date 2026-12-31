@@ -137,6 +137,17 @@ export const generate = (text) => {
   for (const [k, v] of Object.entries(feed)) out.push(`  readonly ${JSON.stringify(k)}: ${v};`);
   out.push("}");
   out.push("");
+  const waiting = d["x-mend-waiting"] ?? { waiting_reason: [], waiting_on: [] };
+  out.push("/** Every code this version's `SessionSummary.waiting_reason` says (`api.Waiting`). A newer server may say another: read it as text. */");
+  out.push(`export const WAITING_REASONS = ${JSON.stringify(waiting.waiting_reason)} as const;`);
+  out.push("");
+  out.push("export type WaitingReason = (typeof WAITING_REASONS)[number];");
+  out.push("");
+  out.push("/** Every `SessionSummary.waiting_on` this version says. */");
+  out.push(`export const WAITING_ON = ${JSON.stringify(waiting.waiting_on)} as const;`);
+  out.push("");
+  out.push("export type WaitingOn = (typeof WAITING_ON)[number];");
+  out.push("");
   return out.join("\n");
 };
 

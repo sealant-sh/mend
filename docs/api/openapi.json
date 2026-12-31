@@ -13568,5 +13568,28 @@
     "session.gone": {
       "$ref": "#/components/schemas/SessionGone"
     }
+  },
+  "x-mend-waiting": {
+    "waiting_reason": [
+      "no_login",
+      "login_refused",
+      "no_logins_kept",
+      "git_consent",
+      "no_machine",
+      "node_silent",
+      "node_drained",
+      "git_probe",
+      "removal_holds",
+      "store_slow"
+    ],
+    "waiting_on": [
+      "request",
+      "login",
+      "operator",
+      "git_consent",
+      "machine",
+      "server",
+      "other"
+    ]
   }
 }

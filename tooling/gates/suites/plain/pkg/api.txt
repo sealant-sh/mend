@@ -14,6 +14,7 @@ api.check_reply holds an answer to the body its contract names, field by field
 api.drafts are refused with a reason
 api.every route has its own id and comes back from it
 api.every secret a request takes is write-only, and a reply holds one only where it shows it once
+api.every waiting code is its own, and each says who must act with a word the summary says
 api.no console page or file answers at an API route's path, or the other way round
 api.pairing codes: as shown, forgiving case and the dash, refusing look-alikes
 api.rows an older server wrote, without the fields added since, read with their defaults

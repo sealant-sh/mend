@@ -222,6 +222,17 @@ pub fn openapi() -> str {
     feed.push("session.summary", ref_to("SessionSummary"))
     feed.push("session.gone", ref_to("SessionGone"))
     doc.push("x-mend-feed", feed.finish())
+    // Every code a summary's `waiting_reason` says and every `waiting_on`, from `api.Waiting`: a
+    // client knows at build time which codes it has words for. Not an `enum` in the schema, which
+    // would refuse a newer server's code: a client reads one it does not know as it did before.
+    let waiting = obj()
+    let codes_v: Vec<std.json.Value> = []
+    for c in waiting_codes() { codes_v.push(s(c)) }
+    waiting.push("waiting_reason", list(codes_v))
+    let on_v: Vec<std.json.Value> = []
+    for o in waiting_on_all() { on_v.push(s(o)) }
+    waiting.push("waiting_on", list(on_v))
+    doc.push("x-mend-waiting", waiting.finish())
     let out: str = ""
     pretty(doc.finish(), 0, mut out)
     out.push("\n")

@@ -1,4 +1,4 @@
-import type { Me, SessionSummary } from "#/api/generated.ts";
+import type { Me, SessionSummary, WaitingReason } from "#/api/generated.ts";
 
 /**
  * The inbox, read from the session summaries (`GET /summaries` and its feed), never from a
@@ -32,19 +32,25 @@ const ACTIVE = new Set(["starting", "running", "waiting", "stopping", "waiting_o
  * code this console does not know is a plain "Waiting". Whose the wait is comes from `waiting_on`
  * (`waitIsMine`), not from the reason.
  */
-const WAIT_WORDS: ReadonlyMap<string, string> = new Map([
-  ["no_login", "Needs your login"],
-  ["login_refused", "Your login was refused"],
-  ["git_consent", "Asks about your Git login"],
-  ["no_logins_kept", "Server keeps no logins"],
-  ["no_machine", "No machine can take it"],
-  ["node_silent", "Its machine isn't answering"],
-  ["node_drained", "Moving to another machine"],
-  ["removal_holds", "Finishing its last clean-up"],
-  ["git_probe", "Checking the repositories"],
-]);
+/**
+ * Words for every code this version's server says (`WaitingReason`, from the API document's
+ * `x-mend-waiting`): a code the server adds and these lack fails the type check.
+ */
+const WAIT_WORDS: Readonly<Record<WaitingReason, string>> = {
+  no_login: "Needs your login",
+  login_refused: "Your login was refused",
+  git_consent: "Asks about your Git login",
+  no_logins_kept: "Server keeps no logins",
+  no_machine: "No machine can take it",
+  node_silent: "Its machine isn't answering",
+  node_drained: "Moving to another machine",
+  removal_holds: "Finishing its last clean-up",
+  git_probe: "Checking the repositories",
+  store_slow: "Waiting for the store",
+};
 
-export const waitWords = (reason: string): string => WAIT_WORDS.get(reason) ?? "Waiting";
+/** A newer server's code, or any other string, reads as "Waiting", as before. */
+export const waitWords = (reason: string): string => (Object.hasOwn(WAIT_WORDS, reason) ? WAIT_WORDS[reason as WaitingReason] : "Waiting");
 
 /**
  * Whether a wait is on the person reading, by `waiting_on` (who must act): the owner's own request,

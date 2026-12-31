@@ -1,0 +1,15 @@
+namespace api
+
+test "every waiting code is its own, and each says who must act with a word the summary says" {
+    let codes = waiting_codes()
+    let seen: Vec<str> = []
+    for c in codes {
+        assert !seen.contains(c)
+        seen.push(c.clone())
+    }
+    assert codes.len() == Waiting.all().len()
+    for w in Waiting.all() { assert waiting_on_all().contains(w.on()) }
+    // `request` and `other` are said by the summary itself, never by a code.
+    assert !(Waiting.all().any { w => w.on() == "request" || w.on() == "other" })
+    assert codes.contains("store_slow") && Waiting.StoreSlow.on() == "server"
+}

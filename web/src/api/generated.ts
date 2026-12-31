@@ -3,7 +3,7 @@
 /* oxlint-disable */
 
 /** The API's revision: the SHA-256 of the document, as pkg/api/src/revision.blood says it. */
-export const API_REVISION = "d458a429b2a4e7b30bd8f66d283715bd990148d5799ce0d934dcefca654dd69c";
+export const API_REVISION = "f0399b8ded7792cc059333456bbdcc9d4c376c7fb139a0507af16408395de028";
 
 /** `GET /health`, which needs no key. `version` is the server's, and `node` the id of the node
  * whose channel is open, or empty when none is. `console` is what the server does with its web
@@ -1020,8 +1020,9 @@ export type SummaryList = {
     readonly waiting_on: string;
     /** Why it waits, as the server's code, the one `session.waiting` carries: `no_machine`,
      * `node_silent`, `node_drained`, `removal_holds`, `no_login`, `no_logins_kept`,
-     * `login_refused`, `git_consent`, `git_probe`, or a newer one. "" for a request, or when it
-     * does not wait. */
+     * `login_refused`, `git_consent`, `git_probe`, `store_slow` (its restore waits for the store to
+     * give back its files; the session reads `waiting` then, though its turn was sent), or a
+     * newer one. "" for a request, or when it does not wait. */
     readonly waiting_reason: string;
     /** When it was last active, at most `ACTIVITY_SECS` late while a reply streams (UTC). */
     readonly active_at: string;
@@ -1073,8 +1074,9 @@ export type SessionSummary = {
   readonly waiting_on: string;
   /** Why it waits, as the server's code, the one `session.waiting` carries: `no_machine`,
    * `node_silent`, `node_drained`, `removal_holds`, `no_login`, `no_logins_kept`,
-   * `login_refused`, `git_consent`, `git_probe`, or a newer one. "" for a request, or when it
-   * does not wait. */
+   * `login_refused`, `git_consent`, `git_probe`, `store_slow` (its restore waits for the store to
+   * give back its files; the session reads `waiting` then, though its turn was sent), or a
+   * newer one. "" for a request, or when it does not wait. */
   readonly waiting_reason: string;
   /** When it was last active, at most `ACTIVITY_SECS` late while a reply streams (UTC). */
   readonly active_at: string;
@@ -6537,3 +6539,13 @@ export interface FeedData {
   readonly "session.summary": SessionSummary;
   readonly "session.gone": SessionGone;
 }
+
+/** Every code this version's `SessionSummary.waiting_reason` says (`api.Waiting`). A newer server may say another: read it as text. */
+export const WAITING_REASONS = ["no_login","login_refused","no_logins_kept","git_consent","no_machine","node_silent","node_drained","git_probe","removal_holds","store_slow"] as const;
+
+export type WaitingReason = (typeof WAITING_REASONS)[number];
+
+/** Every `SessionSummary.waiting_on` this version says. */
+export const WAITING_ON = ["request","login","operator","git_consent","machine","server","other"] as const;
+
+export type WaitingOn = (typeof WAITING_ON)[number];

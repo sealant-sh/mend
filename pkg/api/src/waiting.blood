@@ -1,0 +1,71 @@
+namespace api
+
+/// Why a session waits, as its summary's `waiting_reason` says: the one place the codes live. The
+/// server says a wait only with one of these; the summary maps each to who must act
+/// (`waiting_on`); the API document lists both (`x-mend-waiting`). A client reads a code it does
+/// not know as a newer server's, never as an error.
+@derive(Eq, Show)
+pub enum Waiting {
+    /// No login of its owner for its agent.
+    NoLogin
+    /// Its owner's login was refused.
+    LoginRefused
+    /// The server keeps no logins: it was started without its key.
+    NoLoginsKept
+    /// Its owner answers whether their Git login may be used.
+    GitConsent
+    /// No machine can take it.
+    NoMachine
+    /// The machine it runs on is not answering.
+    NodeSilent
+    /// The machine it ran on is drained: it goes on on another.
+    NodeDrained
+    /// The server is checking its repositories.
+    GitProbe
+    /// Its last workspace is being removed.
+    RemovalHolds
+    /// Its restore waits for the store to give back its files.
+    StoreSlow
+}
+
+pub fn Waiting.all() -> Vec<Waiting> {
+    [.NoLogin, .LoginRefused, .NoLoginsKept, .GitConsent, .NoMachine, .NodeSilent, .NodeDrained, .GitProbe, .RemovalHolds, .StoreSlow]
+}
+
+/// The code `session.waiting` carries and the summary's `waiting_reason` says.
+pub fn Waiting.code(w: Waiting) -> str {
+    match w {
+        .NoLogin => "no_login",
+        .LoginRefused => "login_refused",
+        .NoLoginsKept => "no_logins_kept",
+        .GitConsent => "git_consent",
+        .NoMachine => "no_machine",
+        .NodeSilent => "node_silent",
+        .NodeDrained => "node_drained",
+        .GitProbe => "git_probe",
+        .RemovalHolds => "removal_holds",
+        .StoreSlow => "store_slow",
+    }
+}
+
+/// Who must act for it to go on: the summary's `waiting_on`.
+pub fn Waiting.on(w: Waiting) -> str {
+    match w {
+        .NoLogin | .LoginRefused => "login",
+        .NoLoginsKept => "operator",
+        .GitConsent => "git_consent",
+        .NoMachine | .NodeSilent | .NodeDrained => "machine",
+        .GitProbe | .RemovalHolds | .StoreSlow => "server",
+    }
+}
+
+/// Every `waiting_on` a summary says: `request` (an agent's request) and `other` (a code this
+/// server does not map) beside those of `Waiting.on`, in this order; "" when it does not wait.
+pub fn waiting_on_all() -> Vec<str> { ["request", "login", "operator", "git_consent", "machine", "server", "other"] }
+
+/// Every code `waiting_reason` says, in `Waiting.all()`'s order.
+pub fn waiting_codes() -> Vec<str> {
+    let out: Vec<str> = []
+    for w in Waiting.all() { out.push(w.code()) }
+    out
+}

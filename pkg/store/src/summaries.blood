@@ -88,6 +88,18 @@ priv struct LookRow {
     k: str
 }
 
+/// Who must act for each waiting code, from `api.Waiting`, the one place the codes live: a code
+/// added there is mapped here with it.
+priv fn waiting_on_cases() -> str {
+    let out: Vec<str> = []
+    for on in api.waiting_on_all() {
+        let codes: Vec<str> = []
+        for w in api.Waiting.all() { if w.on() == on { codes.push("'${w.code()}'") } }
+        if !codes.is_empty() { out.push("WHEN s.waiting_code IN (${std.text.join(codes, ", ")}) THEN '$on'") }
+    }
+    std.text.join(out, " ")
+}
+
 /// The columns of a summary, from `s` (sessions), `p` (its project), `o` (its owner) and `m` (the
 /// person's marks). Each lateral reads only the columns it names: phases, outcomes, a request's
 /// state, a checkpoint's counts and tree, a landing's state, and the tree its last push took.
@@ -96,7 +108,7 @@ priv fn summary_columns() -> str {
     let created = iso("s.created_at")
     let done = iso("m.done_at")
     let snoozed = iso("m.snoozed_until")
-    "s.id::text AS id, s.project_id::text AS project_id, p.name AS project_name, s.title, s.owner_id::text AS owner_id, o.name AS owner_name, s.agent, CASE WHEN ot.phase IS NULL THEN (CASE WHEN lt.outcome IS NULL THEN 'idle' WHEN lt.outcome = 'completed' THEN 'completed' WHEN lt.outcome = 'failed' THEN 'failed' ELSE 'stopped' END) WHEN ot.stop THEN 'stopping' WHEN rq.open THEN 'waiting_on_you' WHEN s.waiting AND s.waiting_code = 'store_slow' THEN 'waiting' WHEN ot.phase IN ('sending', 'running') THEN 'running' WHEN s.waiting THEN 'waiting' ELSE 'starting' END AS state, CASE WHEN ot.phase IS NULL THEN '' WHEN rq.open THEN 'request' WHEN NOT s.waiting THEN '' WHEN s.waiting_code IN ('no_login', 'login_refused') THEN 'login' WHEN s.waiting_code = 'no_logins_kept' THEN 'operator' WHEN s.waiting_code = 'git_consent' THEN 'git_consent' WHEN s.waiting_code IN ('no_machine', 'node_silent', 'node_drained') THEN 'machine' WHEN s.waiting_code IN ('git_probe', 'removal_holds', 'store_slow') THEN 'server' ELSE 'other' END AS waiting_on, CASE WHEN ot.phase IS NOT NULL AND NOT rq.open AND s.waiting THEN s.waiting_code ELSE '' END AS waiting_reason, $active AS active_at, $created AS created_at, coalesce(lt.outcome, '') AS last_outcome, coalesce(cp.added, 0)::bigint AS added, coalesce(cp.removed, 0)::bigint AS removed, coalesce(cp.files, 0)::bigint AS files, coalesce(ld.state, '') AS landing, coalesce(lp.checkpoint_n IS NOT NULL AND cp.n > lp.checkpoint_n AND cp.tree_id <> coalesce(lk.tree_id, ''), false) AS since_landing, s.save_state AS save, coalesce($done, '') AS done_at, coalesce($snoozed, '') AS snoozed_until"
+    "s.id::text AS id, s.project_id::text AS project_id, p.name AS project_name, s.title, s.owner_id::text AS owner_id, o.name AS owner_name, s.agent, CASE WHEN ot.phase IS NULL THEN (CASE WHEN lt.outcome IS NULL THEN 'idle' WHEN lt.outcome = 'completed' THEN 'completed' WHEN lt.outcome = 'failed' THEN 'failed' ELSE 'stopped' END) WHEN ot.stop THEN 'stopping' WHEN rq.open THEN 'waiting_on_you' WHEN s.waiting AND s.waiting_code = '${api.Waiting.StoreSlow.code()}' THEN 'waiting' WHEN ot.phase IN ('sending', 'running') THEN 'running' WHEN s.waiting THEN 'waiting' ELSE 'starting' END AS state, CASE WHEN ot.phase IS NULL THEN '' WHEN rq.open THEN 'request' WHEN NOT s.waiting THEN '' ${waiting_on_cases()} ELSE 'other' END AS waiting_on, CASE WHEN ot.phase IS NOT NULL AND NOT rq.open AND s.waiting THEN s.waiting_code ELSE '' END AS waiting_reason, $active AS active_at, $created AS created_at, coalesce(lt.outcome, '') AS last_outcome, coalesce(cp.added, 0)::bigint AS added, coalesce(cp.removed, 0)::bigint AS removed, coalesce(cp.files, 0)::bigint AS files, coalesce(ld.state, '') AS landing, coalesce(lp.checkpoint_n IS NOT NULL AND cp.n > lp.checkpoint_n AND cp.tree_id <> coalesce(lk.tree_id, ''), false) AS since_landing, s.save_state AS save, coalesce($done, '') AS done_at, coalesce($snoozed, '') AS snoozed_until"
 }
 
 priv fn summary_from(person: str) -> sql.Query {
