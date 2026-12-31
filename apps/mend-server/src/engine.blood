@@ -461,6 +461,9 @@ priv fn on_entries(mut e: Engine, i: u64, session_id: str, entries: Vec<nodeprot
             e.active.insert(id.clone(), mine)
         }
     }
+    // Counted as each settles, for `/metrics`: a count that never goes down, as a deleted session's
+    // rows would make one read from the database.
+    for o in a.outcomes { Hub.note_turn(o) }
     for id in a.settled {
         // Said under the turn's trace, when the engine still held it.
         let trace = match e.active.remove(id) { .Some(x) => x.trace.clone(), .None => "" }

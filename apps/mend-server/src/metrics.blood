@@ -39,9 +39,9 @@ pub fn metrics_page(s: Scrape) -> str fails { metrics.Error } {
             }
         }
         req.close()
-        let turns = r.counter_vec("turns_settled_total", "Turns settled, by outcome.", ["outcome"])?
-        for o in s.facts.settled {
-            let added = try turns.add([o.outcome.clone()], if o.n < 0 { 0 } else { o.n.to_u64() })
+        let turns = r.counter_vec("turns_settled_total", "Turns a machine settled, by outcome, since the server started.", ["outcome"])?
+        for (k, n) in s.tallies.turns {
+            let added = try turns.add([k.clone()], n)
             if added is .Err(e) {
                 turns.close()
                 fail e
@@ -59,8 +59,8 @@ pub fn metrics_page(s: Scrape) -> str fails { metrics.Error } {
         refreshes.close()
         gauge(r, "turns_queued", "Turns waiting to be sent to a machine.", s.facts.queued)?
         gauge(r, "oldest_queued_seconds", "How long the oldest queued turn has waited.", s.facts.oldest_queued_s)?
-        gauge(r, "workspaces_unsaved", "Workspaces whose work is not saved yet.", s.facts.unsaved)?
-        gauge(r, "oldest_unsaved_seconds", "How long ago the workspace whose work is unsaved the longest last had a capture registered.", s.facts.oldest_unsaved_s)?
+        gauge(r, "sessions_not_saved", "Sessions whose last save failed: their work is at risk.", s.facts.not_saved)?
+        gauge(r, "oldest_not_saved_seconds", "How long the session whose save failed the longest ago has been so.", s.facts.oldest_not_saved_s)?
         gauge(r, "db_connections_in_use", "The database pool's connections in use.", s.pool_in_use.to_i64())?
         gauge(r, "db_connections_idle", "The database pool's idle connections.", s.pool_idle.to_i64())?
         gauge(r, "db_connections_max", "The most connections the database pool opens.", s.pool_max.to_i64())?
@@ -77,7 +77,39 @@ pub fn metrics_page(s: Scrape) -> str fails { metrics.Error } {
     let page = r.export_prometheus()
     r.close()
     built?
-    page
+    "$page${duration_text(s.tallies.durations)}"
+}
+
+/// `mend_server_request_duration_seconds`, a histogram by route code, in Prometheus text: the
+/// buckets were counted as requests were answered (`Hub.note_duration`, `duration_bounds()`).
+pub fn duration_text(durations: Vec<(str, Vec<u64>, u64, u64)>) -> str {
+    if durations.is_empty() { return "" }
+    let name = "mend_server_request_duration_seconds"
+    let out = "# HELP $name How long API requests took to answer, by route.\n# TYPE $name histogram\n"
+    let bounds = duration_bounds()
+    for (route, buckets, n, sum) in durations {
+        for i in 0..bounds.len() {
+            out.push("${name}_bucket{route=\"$route\",le=\"${seconds_text(bounds[i])}\"} ${buckets[i]}\n")
+        }
+        out.push("${name}_bucket{route=\"$route\",le=\"+Inf\"} $n\n")
+        out.push("${name}_sum{route=\"$route\"} ${seconds_text(sum)}\n")
+        out.push("${name}_count{route=\"$route\"} $n\n")
+    }
+    out
+}
+
+/// `micros` as seconds, with no more digits than it holds: `0.01`, `2.5`, `60`.
+pub fn seconds_text(micros: u64) -> str {
+    let whole = micros / 1_000_000
+    let frac = micros % 1_000_000
+    if frac == 0 { return "$whole" }
+    let digits = "${frac + 1_000_000}"
+    let f: str = digits[1..].clone()
+    let end = loop (i: u64 = f.len()) {
+        if i == 0 || f.byte(i - 1) != '0' { break i }
+        continue(i - 1)
+    }
+    "$whole.${f[0..end]}"
 }
 
 priv fn gauge(r: metrics.Registry, name: str, help: str, value: i64) fails { metrics.Error } {

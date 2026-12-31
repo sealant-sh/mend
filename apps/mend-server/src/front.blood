@@ -176,6 +176,7 @@ pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Opti
         // How many workers are answering now, for `/metrics`.
         Hub.note_busy(1)
         defer Hub.note_busy(-1)
+        let started_ns = std.sys.Clock.now()
         provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             // A client's trace is taken only from a person's request, and only its ids
             // (telemetry/src/trace.blood); a lookup that fails takes none.
@@ -219,6 +220,7 @@ pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Opti
                 },
             }
             Hub.note_request(route_code(meta.route_id), outcome_status(out))
+            Hub.note_duration(route_code(meta.route_id), (std.sys.Clock.now() - started_ns) / 1_000)
             out
         }
     }

@@ -110,5 +110,5 @@ store.the lease: the first holder takes it, keeps its epoch, and another takes i
 store.the migrations make every table, apply once and stay recorded
 store.the store's ledger writers take the model's every step, from every state of the small space
 store.the store's ledger writers take the model's steps along seeded walks at the full bounds
-store.what metrics read of the database: turns settled by outcome, the queue and its oldest, and the workspace unsaved the longest
+store.what metrics read of the database: the queue and its oldest, and only sessions whose save failed as work at risk
 store.while a long transaction runs, a change is sent once, not at every look

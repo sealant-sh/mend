@@ -108,6 +108,8 @@ pub struct Applied {
     /// Turns the node's log moved to running, and turns it settled.
     pub running: Vec<str> = []
     pub settled: Vec<str> = []
+    /// How each of `settled` came out, in the same order: `completed`, `failed`, `interrupted`.
+    pub outcomes: Vec<str> = []
     /// The agents whose login the provider refused, by these entries.
     pub refused_logins: Vec<str> = []
     /// The session runs on another node: nothing was applied, and the node is told so.
@@ -153,6 +155,7 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>, 
         let skipped: u64 = 0
         let running: Vec<str> = []
         let settled: Vec<str> = []
+        let outcomes: Vec<str> = []
         let refused_logins: Vec<str> = []
         for e in entries {
             if e.pos <= pos {
@@ -186,6 +189,7 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>, 
                     touch(tx, session_id)?
                     let _ = append_event(tx, session_id, turn_id, "turn.settled", settled_data(turn_id, o, without_nul(reason)))?
                     settled.push(turn_id.clone())
+                    outcomes.push(outcome_name(o))
                 },
                 .Item { id, kind, status, agent_type, title, text, failed, data, cut } => {
                     let .Some(t) = held_turn(tx, session_id, turn_id)? else { continue }
@@ -231,7 +235,7 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>, 
         }
         let at = pos.to_i64()
         let _ = tx.exec(sql"UPDATE node_logs SET pos = $at WHERE session_id = $session_id::uuid AND node_id = $node")?
-        .Some(Applied { upto: pos, skipped, gap: false, running, settled, refused_logins })
+        .Some(Applied { upto: pos, skipped, gap: false, running, settled, outcomes, refused_logins })
     })?
 }
 

@@ -381,10 +381,11 @@ port has no `/metrics`, and no kind of key opens it (`apps/mend-server/src/metri
 
   | Metric | What |
   | :--- | :--- |
-  | `requests_total{route,status}` | API requests answered, by route and status class (`2xx`, `4xx`, `5xx`) |
-  | `turns_settled_total{outcome}` | turns settled: `completed`, `failed`, `interrupted` (from the database) |
+  | `requests_total{route,status}` | API requests answered, by route and status class (`2xx`, `4xx`, `5xx`; `aborted` for one that answered nothing) |
+  | `request_duration_seconds{route}` | a histogram of how long API requests took, buckets from 10 ms to 60 s |
+  | `turns_settled_total{outcome}` | turns a machine settled: `completed`, `failed`, `interrupted`, counted as each settles (a turn stopped before it reached a machine is not) |
   | `turns_queued`, `oldest_queued_seconds` | turns waiting to be sent, and how long the oldest has waited |
-  | `workspaces_unsaved`, `oldest_unsaved_seconds` | workspaces whose work is not saved, and how long ago the one unsaved the longest last had a capture registered (or was made): the work at risk |
+  | `sessions_not_saved`, `oldest_not_saved_seconds` | sessions whose last save failed (`save_state = 'not_saved'`, what the inbox shows as at risk), and how long the oldest has been so; an idle session with its work captured is not one |
   | `db_connections_in_use`, `_idle`, `_max` | the database pool |
   | `lease_held` | 1 when this server holds the engine lease and has recovered its turns |
   | `event_streams` | event streams open |
@@ -393,8 +394,10 @@ port has no `/metrics`, and no kind of key opens it (`apps/mend-server/src/metri
   | `login_refreshes_total{outcome}` | logins' refreshes: `refreshed`, `failed`, `refused` (the login is marked refused) |
   | `retention_last_look_seconds`, `retention_dropped_total` | seconds since retention last looked (-1 before it has), and the captures it dropped |
 
-  Counts kept in memory (`Hub.tallies`: requests, refreshes, retention, the lease) start again
-  with the server; those read from the database at each scrape (`store.metric_facts`) do not.
+  Counts kept in memory (`Hub.tallies`: requests and their durations, settled turns, refreshes,
+  retention, the lease, busy workers) start again with the server, as Prometheus expects of a
+  counter; the gauges read from the database at each scrape (`store.metric_facts`: the queue,
+  sessions not saved) do not.
 
 ### `blood-lint.json`
 

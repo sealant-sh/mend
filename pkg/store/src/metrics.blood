@@ -12,23 +12,20 @@ pub struct OutcomeCount {
 /// The database's side of `/metrics`.
 @derive(Eq, Show)
 pub struct MetricFacts {
-    /// Turns settled, by outcome: `completed`, `failed`, `interrupted`.
-    pub settled: Vec<OutcomeCount> = []
     /// Turns queued, and how long the oldest has waited, in seconds.
     pub queued: i64 = 0
     pub oldest_queued_s: i64 = 0
-    /// Workspaces whose work is not saved (not saved, not discarded, not removed), and how long
-    /// ago the oldest of them last had a capture registered (or was made, with none): the work
-    /// that is at risk the longest.
-    pub unsaved: i64 = 0
-    pub oldest_unsaved_s: i64 = 0
+    /// Sessions whose last save failed (`save_state = 'not_saved'`, what the inbox shows as at
+    /// risk), and how long ago the oldest of them was last reported so (or its save asked): work
+    /// at risk. A session idle with its work captured, or saving, is not one.
+    pub not_saved: i64 = 0
+    pub oldest_not_saved_s: i64 = 0
 }
 
 pub fn metric_facts() -> MetricFacts needs { sql.Db } fails { sql.Error } {
-    let settled = sql"SELECT coalesce(outcome, 'none') AS outcome, count(*)::bigint AS n FROM turns WHERE phase = 'settled' GROUP BY 1 ORDER BY 1".query_as<OutcomeCount>()?
     let queued = sql"SELECT count(*)::bigint FROM turns WHERE phase = 'queued'".scalar<i64>()?
     let oldest_queued_s = sql"SELECT coalesce(extract(epoch FROM now() - min(created_at))::bigint, 0) FROM turns WHERE phase = 'queued'".scalar<i64>()?
-    let unsaved = sql"SELECT count(*)::bigint FROM workspaces WHERE removal <> 'removed' AND NOT saved AND NOT discarded".scalar<i64>()?
-    let oldest_unsaved_s = sql"SELECT coalesce(max(extract(epoch FROM now() - coalesce((SELECT max(c.registered_at) FROM captures c JOIN worktrees t ON t.id = c.worktree_id WHERE t.session_id = w.session_id), w.created_at)))::bigint, 0) FROM workspaces w WHERE w.removal <> 'removed' AND NOT w.saved AND NOT w.discarded".scalar<i64>()?
-    MetricFacts { settled, queued, oldest_queued_s, unsaved, oldest_unsaved_s }
+    let not_saved = sql"SELECT count(*)::bigint FROM sessions WHERE deleted_at IS NULL AND save_state = 'not_saved'".scalar<i64>()?
+    let oldest_not_saved_s = sql"SELECT coalesce(max(extract(epoch FROM now() - coalesce(save_reported_at, save_asked_at, active_at)))::bigint, 0) FROM sessions WHERE deleted_at IS NULL AND save_state = 'not_saved'".scalar<i64>()?
+    MetricFacts { queued, oldest_queued_s, not_saved, oldest_not_saved_s }
 }

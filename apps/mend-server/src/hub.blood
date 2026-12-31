@@ -96,6 +96,11 @@ pub struct Tallies {
     pub requests: Vec<(str, u64)> = []
     /// Logins' refreshes by outcome (`refreshed`, `failed`, `refused`).
     pub refreshes: Vec<(str, u64)> = []
+    /// Turns a machine settled, by outcome (`completed`, `failed`, `interrupted`).
+    pub turns: Vec<(str, u64)> = []
+    /// API requests answered, by route code, as a sum of seconds and a count each, and in the
+    /// fixed buckets of `duration_bounds()` (cumulative counts), for `/metrics`'s histogram.
+    pub durations: Vec<(str, Vec<u64>, u64, u64)> = []
     /// When retention last looked, on the system clock (0 for never), and what its looks dropped.
     pub retention_ms: u64 = 0
     pub retention_dropped: u64 = 0
@@ -187,6 +192,10 @@ pub shareable service Hub {
     fn note_request(route: str, status: u16)
     /// A login's refresh came out as `outcome`.
     fn note_refresh(outcome: str)
+    /// A machine settled a turn as `outcome`.
+    fn note_turn(outcome: str)
+    /// A request of route `route` took `micros` to answer.
+    fn note_duration(route: str, micros: u64)
     /// Retention looked at `now_ms`, and dropped `dropped` captures.
     fn note_retention(now_ms: u64, dropped: u64)
     /// The engine holds the lease and has recovered its turns, or no longer does.
@@ -467,6 +476,14 @@ pub layer mend.server.Hub.Memory: Hub {
 
     fn note_refresh(outcome: str) {
         std.sync.Shared.with_mutex(st, { mut s => s.tallies.refreshes = counted(s.tallies.refreshes, outcome) })
+    }
+
+    fn note_turn(outcome: str) {
+        std.sync.Shared.with_mutex(st, { mut s => s.tallies.turns = counted(s.tallies.turns, outcome) })
+    }
+
+    fn note_duration(route: str, micros: u64) {
+        std.sync.Shared.with_mutex(st, { mut s => s.tallies.durations = timed(s.tallies.durations, route, micros) })
     }
 
     fn note_retention(now_ms: u64, dropped: u64) {
@@ -780,8 +797,10 @@ priv fn mark_behind(st: std.sync.Shared<std.sync.Mutex<HubState>>, bell: std.syn
     bell.store(1, .Release)
 }
 
-/// A status's class, as `/metrics` counts requests by: `2xx`, `3xx`, `4xx` or `5xx`.
+/// A status's class, as `/metrics` counts requests by: `2xx`, `3xx`, `4xx` or `5xx`, and
+/// `aborted` for one that answered nothing (0).
 pub fn status_class(status: u16) -> str {
+    if status == 0 { return "aborted" }
     if status >= 500 { "5xx" } else if status >= 400 { "4xx" } else if status >= 300 { "3xx" } else { "2xx" }
 }
 
@@ -798,5 +817,32 @@ pub fn counted(tally: Vec<(str, u64)>, key: str) -> Vec<(str, u64)> {
         }
     }
     if !found { out.push((key.clone(), 1)) }
+    out
+}
+
+/// The upper bounds of `/metrics`' request duration buckets, in microseconds: 10 ms to 60 s.
+pub fn duration_bounds() -> Vec<u64> { [10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_500_000, 5_000_000, 10_000_000, 30_000_000, 60_000_000] }
+
+/// `durations` with one more request of `route`, taking `micros`: its count in each bucket it
+/// falls under, its count, and its sum in microseconds.
+pub fn timed(durations: Vec<(str, Vec<u64>, u64, u64)>, route: str, micros: u64) -> Vec<(str, Vec<u64>, u64, u64)> {
+    let bounds = duration_bounds()
+    let out: Vec<(str, Vec<u64>, u64, u64)> = []
+    let found = false
+    for (r, buckets, n, sum) in durations {
+        if r == route {
+            found = true
+            let b: Vec<u64> = []
+            for i in 0..bounds.len() { b.push(buckets[i] + if micros <= bounds[i] { 1 } else { 0 }) }
+            out.push((r.clone(), b, n + 1, sum + micros))
+        } else {
+            out.push((r.clone(), buckets.clone(), n, sum))
+        }
+    }
+    if !found {
+        let b: Vec<u64> = []
+        for i in 0..bounds.len() { b.push(if micros <= bounds[i] { 1 } else { 0 }) }
+        out.push((route.clone(), b, 1, micros))
+    }
     out
 }
