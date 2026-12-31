@@ -406,7 +406,7 @@ port has no `/metrics`, and no kind of key opens it (`apps/mend-server/src/metri
   | `lease_held` | 1 when this server holds the engine lease and has recovered its turns |
   | `event_streams` | event streams open |
   | `api_workers_busy`, `api_workers_max` | API requests a worker is answering now, and the workers (`API_WORKERS`): at the most, a request waits |
-  | `slots_held{kind}`, `slots_max{kind}` | slots of slow work held, and how many there are: `verify_bulk`, `verify_small`, `derive`, `diff`, `hash`, `forge`, `push`. At the most, more of that work waits or is refused. A new kind is a row in `Hub.slots_held` and one in `slot_bounds()` |
+  | `slots_held{kind}`, `slots_max{kind}` | slots of slow work held, and how many there are: `verify_bulk`, `verify_small`, `derive`, `diff`, `hash`, `forge`, `push`, `store` (the store's slow calls on API workers) and `recover` (those of them that are recovers' walks). At the most, more of that work waits or is refused. A new kind is a row in `Hub.slots_held` and one in `slot_bounds()` |
   | `nodes_connected` | machines whose channel is open and said hello |
   | `login_refreshes_total{outcome}` | logins' refreshes: `refreshed`, `failed`, `refused` (the login is marked refused) |
   | `retention_last_look_seconds`, `retention_dropped_total` | seconds since retention last looked (-1 before it has), and the captures it dropped |

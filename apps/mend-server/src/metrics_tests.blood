@@ -93,6 +93,10 @@ test "every kind of slot the hub counts has its bound, in the same order, and no
         assert Hub.diff_begin("a-made-up-person", DIFF_SLOTS, DIFF_EACH)
         let rows = slot_rows(Hub.slots_held())
         assert rows.any { r => r.0 == "diff" && r.1 == 1 && r.2 == DIFF_SLOTS }
+        // A recover's walk holds a store slot and a recover one.
+        assert Hub.store_begin(true, STORE_SLOTS, RECOVER_SLOTS)
+        let walking = slot_rows(Hub.slots_held())
+        assert walking.any { r => r.0 == "store" && r.1 == 1 && r.2 == STORE_SLOTS } && walking.any { r => r.0 == "recover" && r.1 == 1 && r.2 == RECOVER_SLOTS }
         // A kind with no bound reads 0 for it, never another's.
         assert slot_rows([("made_up", 3)]) == [("made_up", 3, 0)]
     }

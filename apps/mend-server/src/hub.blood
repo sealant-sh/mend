@@ -530,6 +530,9 @@ pub layer mend.server.Hub.Memory: Hub {
                 ("hash", s.hashes),
                 ("forge", s.forging.len()),
                 ("push", s.pushing.len()),
+                // The store's slow calls on API workers, of which `recover` are recovers' walks.
+                ("store", s.storing),
+                ("recover", s.recovering),
             ]
         })
     }
