@@ -9,8 +9,7 @@ import type { Person, Postgres, Server } from "./rig.ts";
  * writes events (each turn a run, text in pieces, a step every twenty, the end), and opened in the
  * browser. What each measures goes on the test's annotations and the console's output: how long
  * until the last turn shows, the longest gap between two frames while it read, how long typing
- * takes in the composer once it shows. The page reads the whole record (paging by /record is the
- * next piece). Their bounds
+ * takes in the composer once it shows, and how long the earlier turns take to read. Their bounds
  * are loose: they are here to say where it hurts, and to fail if it gets far worse.
  */
 
@@ -44,6 +43,8 @@ const heavySession = async (server: Server, ada: Person, pg: Postgres, perTurn: 
     );
   }
   pg.sql(server.db, `UPDATE sessions SET last_seq = (SELECT max(seq) FROM session_events WHERE session_id = '${sid}') WHERE id = '${sid}'`);
+  // Each turn's row settled too, as its last event says: the page starts at the oldest open turn.
+  pg.sql(server.db, `UPDATE turns SET phase = 'settled', outcome = 'completed', settled_at = now() WHERE session_id = '${sid}'`);
   const events = Number(pg.sql(server.db, `SELECT count(*) FROM session_events WHERE session_id = '${sid}'`));
   const lastTen = Number(pg.sql(server.db, `SELECT count(*) FROM session_events e JOIN turns t ON t.id = e.turn_id WHERE e.session_id = '${sid}' AND t.ordinal > ${TURNS - 10}`));
   return { sid, events, lastTen };
@@ -101,7 +102,7 @@ const shownAfter = (page: Page, url: string, turn: string, text: string): Promis
 
 const longest = (page: Page) => page.evaluate(() => Math.round((window as unknown as { mendLongest: number }).mendLongest));
 
-/** Opens the session, and measures until its last turn's last piece shows, and the typing. */
+/** Opens the session, and measures until its last turn's last piece shows, the typing, and the earlier turns read. */
 const measure = async (page: Page, sid: string, lastPiece: string) => {
   // Timed in the page, checked on every frame: Playwright's own expect polls at growing steps
   // (0, 100, 350, 850, 1850 ms…), which would round every measure up to one of them.
@@ -112,16 +113,32 @@ const measure = async (page: Page, sid: string, lastPiece: string) => {
   const typed = Date.now();
   await box.pressSequentially("Typing into a session that holds twenty thousand events.", { delay: 0 });
   const toType = Date.now() - typed;
-  return { toLastTurn, freeze, toType };
+  // The ten turns before, read when asked.
+  await page.evaluate(() => {
+    (window as unknown as { mendLongest: number }).mendLongest = 0;
+  });
+  const toEarlier = await page.evaluate(
+    (name) =>
+      new Promise<number>((done) => {
+        const start = performance.now();
+        const button = [...document.querySelectorAll("button")].find((b) => b.textContent === "Show earlier turns");
+        button?.click();
+        const look = () => (document.querySelector(`article[aria-label="${name}"]`) === null ? requestAnimationFrame(look) : done(Math.round(performance.now() - start)));
+        requestAnimationFrame(look);
+      }),
+    `Turn ${TURNS - 10}`,
+  );
+  const earlierFreeze = await longest(page);
+  return { toLastTurn, freeze, toType, toEarlier, earlierFreeze };
 };
 
 const report = (name: string, events: number, lastTen: number, m: Awaited<ReturnType<typeof measure>>) => {
-  const said = `${name}: ${events} events, ${lastTen} in the last ten turns: last turn shown after ${m.toLastTurn} ms; longest frame gap opening ${m.freeze} ms; 60 keys typed in ${m.toType} ms`;
+  const said = `${name}: ${events} events, ${lastTen} in the last ten turns: last turn shown after ${m.toLastTurn} ms; longest frame gap opening ${m.freeze} ms; 60 keys typed in ${m.toType} ms; ten earlier turns read in ${m.toEarlier} ms (longest frame gap ${m.earlierFreeze} ms)`;
   test.info().annotations.push({ type: "measured", description: said });
   console.log(`heavy: ${said}`);
 };
 
-test("a session of 20,000 events opens and shows its last turn, and the composer stays usable", async ({ page, server, ada, pg }) => {
+test("a session of 20,000 events opens with its last turns, the composer stays usable, and earlier turns read when asked", async ({ page, server, ada, pg }) => {
   test.setTimeout(240_000);
   const { sid, events, lastTen } = await heavySession(server, ada, pg, { small: 199, lastTen: 199 });
   await watchFrames(page, server, ada);

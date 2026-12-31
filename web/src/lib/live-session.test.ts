@@ -17,11 +17,14 @@ const stream = (text: string, open = false) =>
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
-/** A fake server: each request takes the next answer, and is written down. */
-const serve = (answers: Array<() => Response>) => {
+/** A fake server: the session's detail as `detail` says, and each stream request takes the next answer, written down. */
+const serve = (answers: Array<() => Response>, detail: unknown = { turns: [] }, record: (url: string) => Response = () => json(404, { error: "not_found", message: "no" })) => {
   const asked: Array<{ url: string; lastId: string | null }> = [];
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    asked.push({ url: String(input), lastId: new Headers(init?.headers).get("Last-Event-ID") });
+    const url = String(input);
+    if (/^\/sessions\/[^/]+$/.test(url)) return json(200, detail);
+    if (url.includes("/record?")) return record(url);
+    asked.push({ url, lastId: new Headers(init?.headers).get("Last-Event-ID") });
     const next = answers.shift();
     if (next === undefined) return new Promise<Response>(() => {});
     return next();
@@ -57,6 +60,7 @@ describe("a session followed live", () => {
 
   it("stops before an event of a known kind that doesn't read, and says which", async () => {
     const { fetcher } = serve([() => stream(frame(1, "turn.queued", { turn_id: "t1", ordinal: 1, prompt: "p" }) + frame(2, "turn.text", { turn_id: 7 }))]);
+
     const s = new LiveSession("s1", fetcher, async () => {}, () => 0);
     s.start();
     await settle(s, () => s.snapshot().status === "broken");
@@ -81,5 +85,69 @@ describe("a session followed live", () => {
     await settle(s, () => asked.length >= 4);
     expect(waits.slice(0, 3).map((w) => w >= 1000)).toEqual([true, true, true]);
     expect(waits[1] ?? 0).toBeGreaterThanOrEqual(2000);
+  });
+
+  it("opens at the oldest turn not settled when it is older than the last ten", async () => {
+    // Turn 1 runs; turns 2 to 12 are queued behind it. Each turn is one event here.
+    const all = Array.from({ length: 12 }, (_, i) => ({ seq: i + 1, event: "turn.queued", data: { turn_id: `t${i + 1}`, ordinal: i + 1, prompt: `prompt ${i + 1}` } }));
+    const detail = { turns: all.map((e, i) => ({ first_seq: e.seq, phase: i === 0 ? "running" : "queued" })) };
+    const { fetcher, asked } = serve([() => stream(all.map((e) => frame(e.seq, e.event, e.data)).join(""), true)], detail);
+    const s = new LiveSession("s1", fetcher, async () => {}, () => 0);
+    s.start();
+    for (let i = 0; i < 200 && s.snapshot().conversation.turns.size < 12; i += 1) await new Promise((r) => setTimeout(r, 5));
+    expect(asked[0]?.lastId).toBeNull();
+    expect(s.snapshot().conversation.turns.size).toBe(12);
+    expect(s.snapshot().earlier).toBe(false);
+    s.stop();
+  });
+
+  it("opens at the oldest turn not settled, and leaves the settled ones before it for later", async () => {
+    const all = Array.from({ length: 14 }, (_, i) => ({ seq: i + 1, event: "turn.queued", data: { turn_id: `t${i + 1}`, ordinal: i + 1, prompt: `prompt ${i + 1}` } }));
+    // Turns 1 and 2 settled, 3 running, the rest queued: the page starts at turn 3, not turn 5.
+    const detail = { turns: all.map((e, i) => ({ first_seq: e.seq, phase: i < 2 ? "settled" : i === 2 ? "running" : "queued" })) };
+    const { fetcher, asked } = serve([() => stream(all.slice(2).map((e) => frame(e.seq, e.event, e.data)).join(""), true)], detail);
+    const s = new LiveSession("s1", fetcher, async () => {}, () => 0);
+    s.start();
+    for (let i = 0; i < 200 && s.snapshot().conversation.turns.size < 12; i += 1) await new Promise((r) => setTimeout(r, 5));
+    expect(asked[0]?.lastId).toBe("2");
+    expect([...s.snapshot().conversation.turns.keys()][0]).toBe("t3");
+    expect(s.snapshot().earlier).toBe(true);
+    s.stop();
+  });
+
+  it("opens with the newest turns, and reads the earlier ones a page at a time when asked", async () => {
+    // 12 turns, each three events: queued, text, settled; turn n's first event is 3n-2.
+    const ev = (n: number) => [
+      { seq: 3 * n - 2, event: "turn.queued", data: { turn_id: `t${n}`, ordinal: n, prompt: `prompt ${n}` } },
+      { seq: 3 * n - 1, event: "turn.text", data: { turn_id: `t${n}`, text: `reply ${n}` } },
+      { seq: 3 * n, event: "turn.settled", data: { turn_id: `t${n}`, outcome: "completed" } },
+    ];
+    const all = Array.from({ length: 12 }, (_, i) => ev(i + 1)).flat();
+    const detail = { turns: Array.from({ length: 12 }, (_, i) => ({ first_seq: 3 * (i + 1) - 2 })) };
+    const asks: string[] = [];
+    const record = (url: string) => {
+      asks.push(url.split("?")[1] ?? "");
+      const q = new URLSearchParams(url.split("?")[1]);
+      const after = Number(q.get("after"));
+      const upto = Number(q.get("upto"));
+      const span = all.filter((e) => e.seq > after && e.seq <= upto);
+      // Pages of four, to read past `more`.
+      return json(200, { events: span.slice(0, 4), more: span.length > 4, last_seq: 36 });
+    };
+    const live = all.filter((e) => e.seq >= 7).map((e) => frame(e.seq, e.event, e.data)).join("");
+    const { fetcher, asked } = serve([() => stream(live, true)], detail, record);
+    const s = new LiveSession("s1", fetcher, async () => {}, () => 0);
+    s.start();
+    for (let i = 0; i < 200 && s.snapshot().conversation.turns.size < 10; i += 1) await new Promise((r) => setTimeout(r, 5));
+    // The stream starts at the first event of the last ten turns: turn 3's, 7.
+    expect(asked[0]?.lastId).toBe("6");
+    expect([...s.snapshot().conversation.turns.keys()]).toEqual(["t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10", "t11", "t12"]);
+    expect(s.snapshot().earlier).toBe(true);
+    await s.loadEarlier();
+    expect([...s.snapshot().conversation.turns.keys()].slice(0, 3)).toEqual(["t1", "t2", "t3"]);
+    expect(s.snapshot().conversation.turns.get("t1")?.parts).toEqual([{ kind: "text", text: "reply 1" }]);
+    expect(s.snapshot().earlier).toBe(false);
+    expect(asks).toEqual(["after=0&upto=6", "after=4&upto=6"]);
+    s.stop();
   });
 });

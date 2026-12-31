@@ -4,7 +4,7 @@ import { consentWords } from "#/components/git-consent.tsx";
 import { safeUrl } from "#/components/rich-text.tsx";
 import { answerWords, requestOutcome } from "#/components/request-card.tsx";
 
-import { busy, type Conversation, EMPTY, fold, openRequest, type SessionEvent } from "./conversation.ts";
+import { busy, type Conversation, EMPTY, fold, openRequest, prepend, type SessionEvent } from "./conversation.ts";
 import { markdownBlocks } from "./markdown-blocks.ts";
 
 const all = (events: ReadonlyArray<SessionEvent>): Conversation => events.reduce(fold, EMPTY);
@@ -155,5 +155,73 @@ describe("what the agent wrote, drawn as Markdown", () => {
     expect(safeUrl("javascript:alert(1)")).toBe("");
     expect(safeUrl("data:text/html,hi")).toBe("");
     expect(safeUrl("/relative")).toBe("");
+  });
+});
+
+describe("a record read a page at a time", () => {
+  // Turn 2 is queued while turn 1 runs: turn 1's text and end come after turn 2's first event.
+  const record = (): SessionEvent[] => {
+    seq = 0;
+    return [
+      ev("turn.queued", { turn_id: "t1", ordinal: 1, prompt: "first" }),
+      ev("turn.running", { turn_id: "t1" }),
+      ev("turn.text", { turn_id: "t1", text: "Working on " }),
+      ev("turn.queued", { turn_id: "t2", ordinal: 2, prompt: "second" }),
+      ev("turn.text", { turn_id: "t1", text: "the first." }),
+      ev("turn.item", { turn_id: "t1", item: { id: "i1", kind: "command", status: "finished", title: "npm test" } }),
+      ev("turn.settled", { turn_id: "t1", outcome: "completed" }),
+      ev("turn.running", { turn_id: "t2" }),
+      ev("turn.text", { turn_id: "t2", text: "On the second." }),
+    ];
+  };
+
+  it("is the same conversation whole, or split at a later turn's first event and put together", () => {
+    const events = record();
+    const whole = events.reduce(fold, EMPTY);
+    const at = 4; // turn 2's first event
+    const older = events.filter((e) => e.seq < at).reduce(fold, EMPTY);
+    const newer = events.filter((e) => e.seq >= at).reduce(fold, { ...EMPTY, lastSeq: at - 1 });
+    // The newer page met turn 1's end without turn 1: kept for later, not lost.
+    expect(newer.orphans.map((e) => e.seq)).toEqual([5, 6, 7]);
+    const joined = prepend(older, newer);
+    expect(joined.entries).toEqual(whole.entries);
+    expect([...joined.turns.entries()]).toEqual([...whole.turns.entries()]);
+    expect(joined.orphans).toEqual([]);
+    expect(joined.lastSeq).toBe(whole.lastSeq);
+  });
+
+  it("says a move across a page's edge once, where it fell, wherever the record is cut", () => {
+    seq = 0;
+    const events = [
+      ev("workspace.placed", { node: "n-a", workspace: "w", inc: 1 }),
+      ev("turn.queued", { turn_id: "t1", ordinal: 1, prompt: "first" }),
+      ev("turn.running", { turn_id: "t1" }),
+      ev("workspace.placed", { node: "n-a", workspace: "w", inc: 2 }),
+      ev("turn.settled", { turn_id: "t1", outcome: "completed" }),
+      ev("turn.queued", { turn_id: "t2", ordinal: 2, prompt: "second" }),
+      ev("workspace.placed", { node: "n-b", workspace: "w", inc: 1 }),
+      ev("turn.running", { turn_id: "t2" }),
+      ev("landing.ended", { landing: "l", branch: "mend/x", state: "pushed" }),
+    ];
+    const whole = events.reduce(fold, EMPTY);
+    expect(whole.entries.map((e) => (e.kind === "note" ? e.note.words : e.id))).toEqual(["t1", "t2", "It moved to another machine, n-b.", "Landed on mend/x."]);
+    for (let at = 2; at <= events.length; at += 1) {
+      const older = events.filter((e) => e.seq < at).reduce(fold, EMPTY);
+      const newer = events.filter((e) => e.seq >= at).reduce(fold, { ...EMPTY, lastSeq: at - 1 });
+      const joined = prepend(older, newer);
+      expect(joined.entries, `cut at ${at}`).toEqual(whole.entries);
+      expect(joined.node).toBe("n-b");
+    }
+  });
+
+  it("keeps a turn's events until its page arrives, through two pages", () => {
+    const events = record();
+    const whole = events.reduce(fold, EMPTY);
+    const first = events.filter((e) => e.seq < 2).reduce(fold, EMPTY);
+    const middle = events.filter((e) => e.seq >= 2 && e.seq < 4).reduce(fold, { ...EMPTY, lastSeq: 1 });
+    const last = events.filter((e) => e.seq >= 4).reduce(fold, { ...EMPTY, lastSeq: 3 });
+    const joined = prepend(first, prepend(middle, last));
+    expect(joined.entries).toEqual(whole.entries);
+    expect([...joined.turns.entries()]).toEqual([...whole.turns.entries()]);
   });
 });
