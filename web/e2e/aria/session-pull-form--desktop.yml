@@ -47,7 +47,7 @@
         - listitem:
           - text: mend/fix-cart Pushed just now
           - paragraph: Commit 4f1c2d9, the agent's own, to https://github.com/acme/checkout.git.
-          - form "A pull request from mend/fix-cart":
+          - form "A pull or merge request from mend/fix-cart":
             - group:
               - text: Title
               - textbox "Title":
@@ -66,7 +66,7 @@
               - text: Connect a Git login first. Mend pushes with your own Git login for this repository's host, and you have none that works there. Connect one, then try again.
               - link "Connect a Git login in Settings":
                 - /url: /settings/logins
-            - button "Ask GitHub for it"
+            - button "Ask for it"
             - button "Cancel"
     - paragraph
     - text: Show

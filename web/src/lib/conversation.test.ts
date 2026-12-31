@@ -262,3 +262,11 @@ describe("a record read a page at a time", () => {
     expect([...joined.turns.entries()]).toEqual([...whole.turns.entries()]);
   });
 });
+
+describe("a merge request on GitLab", () => {
+  it("is called a merge request, numbered as GitLab numbers it", () => {
+    seq = 0;
+    const c = [ev("pull_request.changed", { pull_request: "p", forge: "gitlab", state: "open", head: "mend/x", base: "main", number: 12, url: "https://gitlab.com/o/r/-/merge_requests/12" })].reduce(fold, EMPTY);
+    expect(c.entries.map((e) => (e.kind === "note" ? e.note.words : ""))).toEqual(["Merge request !12 is open: mend/x into main."]);
+  });
+});

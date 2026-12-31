@@ -11,9 +11,9 @@ import type { Person, Postgres, Server } from "./rig.ts";
 export const REPO = "https://github.com/acme/checkout.git";
 
 /** A session of a project whose repository is on GitHub, by its URL. */
-export const githubSession = async (server: Server, ada: Person, shared = false) => {
+export const githubSession = async (server: Server, ada: Person, shared = false, repo = REPO) => {
   const op = await signInAs(server, ada);
-  const project = await op.post<{ id: string }>("/projects", { name: "checkout", repositories: [REPO], shared });
+  const project = await op.post<{ id: string }>("/projects", { name: "checkout", repositories: [repo], shared });
   expect(project.status).toBe(201);
   const made = await op.post<{ id: string }>("/sessions", { project_id: project.body.id, title: "Fix the cart total" });
   expect(made.status).toBe(201);
@@ -29,11 +29,14 @@ export const pushed = (pg: Postgres, server: Server, sid: string, branch: string
      SELECT id, owner_id, '${branch}', 'pushed', 1, '4f1c2d9e8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e', 1767175200, now() FROM sessions WHERE id = '${sid}' RETURNING id) SELECT id FROM made`,
   );
 
-/** A pull request from landing `landing`, open on GitHub, as a pusher leaves it: not to be read again before tomorrow. */
-export const openPull = (pg: Postgres, server: Server, sid: string, landing: string, number: number, more: { readonly methods?: string; readonly head?: string; readonly mergeWhy?: string } = {}) =>
+/**
+ * A pull request from landing `landing`, open on GitHub, as a pusher leaves it: not to be read again
+ * before tomorrow. A `head` given was read from the forge now, after the landing pushed.
+ */
+export const openPull = (pg: Postgres, server: Server, sid: string, landing: string, number: number, more: { readonly methods?: string; readonly head?: string; readonly mergeWhy?: string; readonly forge?: "github" | "gitlab"; readonly why?: string } = {}) =>
   pg.sql(
     server.db,
-    `WITH made AS (INSERT INTO pull_requests (session_id, landing_id, repository, head, base, title, body, by_id, number, url, state, read_at, not_before, methods, head_sha, merge_why)
+    `WITH made AS (INSERT INTO pull_requests (session_id, landing_id, repository, head, base, title, body, by_id, number, url, state, read_at, not_before, methods, head_sha, head_read_at, merge_why, forge, why)
      SELECT id, '${landing}', '${REPO}', 'mend/fix-cart', 'main', 'Take the discount off before tax', 'The total took tax on the discount.', owner_id, ${number}, 'https://github.com/acme/checkout/pull/${number}', 'open', now(), now() + interval '1 day',
-       '${more.methods ?? ""}', '${more.head ?? ""}', '${(more.mergeWhy ?? "").replace(/'/g, "''")}' FROM sessions WHERE id = '${sid}' RETURNING id) SELECT id FROM made`,
+       '${more.methods ?? ""}', '${more.head ?? ""}', ${(more.head ?? "") === "" ? "NULL" : "now()"}, '${(more.mergeWhy ?? "").replace(/'/g, "''")}', '${more.forge ?? "github"}', '${(more.why ?? "").replace(/'/g, "''")}' FROM sessions WHERE id = '${sid}' RETURNING id) SELECT id FROM made`,
   );

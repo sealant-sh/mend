@@ -75,10 +75,10 @@ export const land = (id: string, draft: LandDraft, op: string): Promise<Result<L
 /** `GET /sessions/{id}/landings`: the session's landings, newest first. */
 export const listLandings = (id: string): Promise<Result<LandingList>> => request("Landings", { id });
 
-/** `POST /sessions/{id}/pull-requests`, under operation id `op`: a pull request on GitHub from a landing; sent again, the one asked. */
+/** `POST /sessions/{id}/pull-requests`, under operation id `op`: a pull request on GitHub, or a merge request on GitLab, from a landing; sent again, the one asked. */
 export const askPullRequest = (id: string, draft: PullRequestDraft, op: string): Promise<Result<PullRequest>> => request("AskPullRequest", { id, body: draft, operation: op });
 
-/** `GET /sessions/{id}/pull-requests`: the session's pull requests; the open ones are read again from GitHub when looked at. */
+/** `GET /sessions/{id}/pull-requests`: the session's pull requests; the open ones are read again from their forge when looked at. */
 export const listPullRequests = (id: string): Promise<Result<PullRequestList>> => request("PullRequests", { id });
 
 /** `POST /sessions/{id}/pull-requests/merge`, under operation id `op`: the session's owner merges an open pull request, as its head was when they looked. */

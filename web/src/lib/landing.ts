@@ -68,7 +68,7 @@ export const pullRefusal = (f: Failure): Refusal => {
       case "no_landing":
         return plain("No landing has pushed yet.", "Land the change first: a pull request is made from the branch a landing pushed.");
       case "not_github":
-        return plain("Pull requests are made on GitHub only.", sentence(f.message));
+        return plain("Mend makes these on GitHub and GitLab only.", sentence(f.message));
       case "invalid":
         return plain("That can't be asked.", sentence(f.message));
     }
@@ -80,7 +80,7 @@ export const pullRefusal = (f: Failure): Refusal => {
 /** A landing still going: the lander moves it on its own. */
 export const going = (l: Landing): boolean => l.state === "marking" || l.state === "deriving" || l.state === "committing" || l.state === "pushing";
 
-/** A pull request still there on GitHub, being asked for, or being merged: the one there for its landing. */
+/** A pull request still there on its forge, being asked for, or being merged: the one there for its landing. */
 export const live = (p: PullRequest): boolean => p.state === "asked" || p.state === "open" || p.state === "merging";
 
 /**
@@ -98,9 +98,9 @@ export const LANDED: Readonly<Record<string, string>> = { pushed: "Pushed", noth
 export const landingState = (l: Landing): string => LANDED[l.state] ?? sentence(l.words);
 
 /** A pull request's state in a word. */
-export const PULLED: Readonly<Record<string, string>> = { asked: "Asked of GitHub", open: "Open", merging: "Merging", merged: "Merged", closed: "Closed", refused: "Refused", failed: "Failed" };
+export const PULLED: Readonly<Record<string, string>> = { asked: "Asked for", open: "Open", merging: "Merging", merged: "Merged", closed: "Closed", refused: "Refused", failed: "Failed" };
 
-export const pullState = (p: PullRequest): string => PULLED[p.state] ?? sentence(p.state);
+export const pullState = (p: PullRequest): string => (p.state === "asked" ? `Asked of ${forgeName(forgeOf(p))}` : (PULLED[p.state] ?? sentence(p.state)));
 
 const resolve = (ref: string) => SCHEMAS[ref.replace("#/components/schemas/", "")];
 
@@ -130,16 +130,25 @@ export const bodyNote = (from: "commits" | "mend" | null, serverFills: boolean):
 export const emptyWords = (from: "commits" | "mend" | null): string =>
   from === "mend" ? "Left empty, Mend's own words are sent." : from === "commits" ? "Left empty, the agent's own words are sent." : "Left empty, the agent's own words are sent, or Mend's when it has none.";
 
-/** A merge method in GitHub's own words, for a choice, and as a phrase, for the confirmation. */
-export const METHODS: Readonly<Record<string, { readonly choice: string; readonly phrase: string }>> = {
-  merge: { choice: "Create a merge commit", phrase: "with a merge commit" },
-  squash: { choice: "Squash and merge", phrase: "squashed into one commit" },
-  rebase: { choice: "Rebase and merge", phrase: "rebased onto it" },
-};
+/** The forge a pull request is on: GitHub when it names none (a server older than GitLab's). */
+export const forgeOf = (p: { readonly forge?: string }): "github" | "gitlab" => (p.forge === "gitlab" ? "gitlab" : "github");
 
-export const methodChoice = (m: string): string => METHODS[m]?.choice ?? m;
+/** The forge by name, the request by its forge's name, and its number as the forge writes it. */
+export const forgeName = (f: "github" | "gitlab"): string => (f === "gitlab" ? "GitLab" : "GitHub");
 
-export const methodPhrase = (m: string): string => METHODS[m]?.phrase ?? `by ${m}`;
+export const requestNoun = (f: "github" | "gitlab"): string => (f === "gitlab" ? "merge request" : "pull request");
+
+export const numbered = (f: "github" | "gitlab", n: number): string => (f === "gitlab" ? `!${n}` : `#${n}`);
+
+/**
+ * The ways a pull request's repository allows to merge it, each with what it does, in the server's
+ * words (`ways`): "with a merge commit", "squashed into one commit, then fast-forward". A server
+ * older than `ways` gives `methods` alone, and then the way's own name stands.
+ */
+export const waysOf = (p: PullRequest): ReadonlyArray<{ readonly way: string; readonly words: string }> => p.ways ?? (p.methods ?? []).map((m) => ({ way: m, words: m }));
+
+/** A way's words as a choice: their first letter a capital. */
+export const wayChoice = (words: string): string => (words === "" ? words : `${words.charAt(0).toUpperCase()}${words.slice(1)}`);
 
 /** A merge that wasn't asked, in words. */
 export const mergeRefusal = (f: Failure): Refusal & { readonly reread: boolean } => {
@@ -156,7 +165,7 @@ export const mergeRefusal = (f: Failure): Refusal & { readonly reread: boolean }
       case "not_open":
         return { ...plain("It isn't open any more.", sentence(f.message)), reread: true };
       case "not_github":
-        return { ...plain("Pull requests are merged on GitHub only.", sentence(f.message)), reread: false };
+        return { ...plain("Mend merges these on GitHub and GitLab only.", sentence(f.message)), reread: false };
     }
     if (f.status >= 500 || f.status === 429) return { ...failureWords(f, "The merge"), fix: null, again: true, reread: false };
   }

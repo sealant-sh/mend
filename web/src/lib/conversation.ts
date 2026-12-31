@@ -130,9 +130,10 @@ const landingWords = (state: string, branch: string, reason: string): string => 
   }
 };
 
-/** What became of a pull request on GitHub, in words; its link waits for the landings' own view. */
-const pullWords = (state: string, n: number | undefined, head: string, base: string, reason: string): string => {
-  const which = n === undefined || n === 0 ? "The pull request" : `Pull request #${n}`;
+/** What became of a pull request on GitHub, or a merge request on GitLab, in words; its link waits for the landings' own view. */
+const pullWords = (forge: string, state: string, n: number | undefined, head: string, base: string, reason: string): string => {
+  const gitlab = forge === "gitlab";
+  const which = n === undefined || n === 0 ? (gitlab ? "The merge request" : "The pull request") : gitlab ? `Merge request !${n}` : `Pull request #${n}`;
   switch (state) {
     case "open":
       return `${which} is open: ${head} into ${base === "" ? "the default branch" : base}.`;
@@ -239,7 +240,7 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
     case "pull_request.changed": {
       const d = e.data;
       const ok = d.state === "open" || d.state === "merging" || d.state === "merged" || d.state === "closed";
-      return note({ ...c, landingSeq: e.seq }, e.seq, e.kind, pullWords(d.state, d.number, d.head, d.base ?? "", d.reason ?? ""), ok ? "plain" : "warning");
+      return note({ ...c, landingSeq: e.seq }, e.seq, e.kind, pullWords(d.forge ?? "github", d.state, d.number, d.head, d.base ?? "", d.reason ?? ""), ok ? "plain" : "warning");
     }
     case "workspace.placed": {
       // A move is a placement on another machine than the last one. `inc` counts the session's
