@@ -29,10 +29,12 @@ priv fn sm_times(port: u16, key: str, sid: str, turn: str, from_ns: u64) -> (u64
     }
 }
 
-/// Removes what a cold start must make again: the image's tag, and a microVM's root disks built
-/// from it, which this rig's node keeps under its own directory.
+/// Removes what a cold start must make again: the image under every tag it has, so its layers go
+/// and a pull fetches them all (a tag alone is pulled back in a few ms, its layers still here),
+/// and a microVM's root disks built from it, which this rig's node keeps under its own directory.
+/// The other cases' image is the same one, so `cold` runs last.
 priv fn sm_forget_image(r: Rig, image: str) needs { std.sys.Process } {
-    let _ = sh_out("docker rmi -f '$image' >/dev/null 2>&1; find '${r.dir}' -path '*/images/*.ext4' -delete 2>/dev/null; true")
+    let _ = sh_out("id=$$(docker image inspect --format '{{.Id}}' '$image' 2>/dev/null); [ -n \"$$id\" ] && docker rmi -f \"$$id\" >/dev/null 2>&1; find '${r.dir}' -path '*/images/*.ext4' -delete 2>/dev/null; true")
 }
 
 /// One case: `n` new sessions on a node of a rig of its own. Each start's line goes in `lines`.

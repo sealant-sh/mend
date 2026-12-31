@@ -25,7 +25,13 @@ priv fn put_piece(mut c: guesthost.Conn<runtime.Channel>, user: str, to: str, pi
 
 /// Streams a bundle of every branch of the repository at `path` into the workspace at `to`,
 /// as `user`, a piece at a time.
-priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str) needs { std.sys.Process, std.sys.Clock } fails { Broke } {
+/// Returns, in ns, the time spent waiting for git's bundle and the time spent putting its pieces in
+/// the guest, and how many pieces and bytes (the measuring PR's split of `start.clone`).
+priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str) -> (u64, u64, u64, u64) needs { std.sys.Process, std.sys.Clock } fails { Broke } {
+    let made_ns: u64 = 0
+    let put_ns: u64 = 0
+    let pieces: u64 = 0
+    let bytes: u64 = 0
     let cmd = std.sys.command("git")
     cmd.args = ["-C", path.clone(), "bundle", "create", "--quiet", "-", "--all"]
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => fail broke("cannot run git: ${std.text.show(e.kind)}") }
@@ -35,7 +41,9 @@ priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str
     let failure: Option<str> = .None
     let eof = false
     while !eof && failure.is_none() {
+        let r0 = std.sys.Clock.now()
         let n = try child.read_stdout_some(mut piece)
+        made_ns += std.sys.Clock.now() - r0
         match n {
             .Ok(0) => eof = true,
             .Ok(_) => {},
@@ -44,7 +52,11 @@ priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str
         let max = guestproto.MAX_FILE
         while failure.is_none() && (piece.len() >= max || (eof && (piece.len() > 0 || first))) {
             let take = std.num.min(max, piece.len())
+            let p0 = std.sys.Clock.now()
             failure = put_piece(mut c, user, to, piece.view_range(0, take), first)
+            put_ns += std.sys.Clock.now() - p0
+            pieces += 1
+            bytes += take
             first = false
             let rest = piece.len() - take
             piece.copy_within(0, take, rest)
@@ -54,12 +66,13 @@ priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str
     let out = child.close() catch { e => fail broke("git bundle: ${std.text.show(e.kind)}") }
     if failure is .Some(why) { fail broke(why) }
     if out.status != (std.sys.Exit.Code { code: 0 }) { fail broke("git bundle create in $path: ${out.stderr.trim()}") }
+    (made_ns, put_ns, pieces, bytes)
 }
 
 /// Puts the code from `repo` at `REPO` in the workspace, cloned there by `git` as `user`, and
 /// returns the commit it starts from. A path on this machine goes in as a bundle of its branches.
 /// Run again after a crash, it starts over.
-pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
+pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) -> str needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
     need(exec(mut c, user, ["rm", "-rf", REPO], "/", [])?, "clear $REPO")?
     if is_url(repo) {
         // An image with git-lfs would fetch LFS objects during the clone, through the proxy, which
@@ -69,8 +82,15 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) 
     } else {
         let path = std.sys.Fs.resolve(repo) catch { _ => fail broke("no repository at $repo") }
         let bundle = "/tmp/mend-code-${random_hex(6)?}.bundle"
-        send_bundle(mut c, user, path, bundle)?
-        let cloned = exec(mut c, user, ["git", "clone", "--quiet", bundle.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?
+        let (made_ns, put_ns, pieces, bytes) = send_bundle(mut c, user, path, bundle)?
+        let g0 = std.sys.Clock.now()
+        let cloned = exec(mut c, user, ["git", "clone", "--quiet", bundle.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1", "GIT_TRACE_PERFORMANCE=1"])?
+        let perf: Vec<str> = []
+        for l in (cloned.err.to_str() ?? "").lines() { if l.contains("performance:") && l.contains("git command") && perf.len() < 12 { perf.push(l.trim()) } }
+        std.Log.log(.Info, "node.start", "clone split: git's own times: ${std.text.join(perf, " | ")}")
+        let git_ms = (std.sys.Clock.now() - g0) / 1_000_000
+        // MEASURE (never merged): the clone of a path, split.
+        std.Log.log(.Info, "node.start", "clone split: waited for git's bundle ${made_ns / 1_000_000} ms, put $pieces pieces ($bytes bytes) in the guest in ${put_ns / 1_000_000} ms, git clone of the bundle in the guest $git_ms ms", [.Str(telemetry.STATE, "start.clone.split"), .Uint(telemetry.BYTES, bytes), .Uint(telemetry.COUNT, pieces), .Uint(telemetry.DURATION_MS, git_ms)])
         let _ = exec(mut c, user, ["rm", "-f", bundle], "/", [])?
         need(cloned, "git clone of the bundle of $path")?
     }
