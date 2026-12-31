@@ -238,9 +238,12 @@ proxy that started again has them back. A proxy that does not answer when it is 
 started again and given them again, up to three gives (`egress.node.broker_ensured`, whose rule is
 `after_give`): before, a proxy killed a moment before a turn's prompt failed the turn ("Codex did
 not start"), though nothing had reached the agent. Giving a proxy secrets sends nothing to the
-agent, so a prompt is never given twice. One that answers and refuses is not tried again; one that
-stays down fails in the give's own words. `ensure` starts a proxy again, the same way, when it
-answered and stopped answering before it took its policy.
+agent, so a prompt is never given twice. Whether it was down is the give's own outcome, never a
+later look: no HTTP answer is down, a status is a refusal (not tried again), and a missing CA fails
+at once. A proxy is started again only for a workspace that runs, by `tend`'s own check; any other
+gets one give and its words, so no proxy is started that nothing would stop. One that stays down
+fails in the give's own words. `ensure` starts a proxy again, the same way, when it answered and
+then gave no HTTP answer as it was given its policy.
 
 To settle the Codex subscription row, with a real login, on a machine with a node: connect a
 subscription, change `placement` so that its `auth.json` holds placeholder JWTs with the same
