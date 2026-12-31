@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import { accountProblems, loginProblem, newPasswordProblems } from "./accounts.ts";
+import { nextAttempt } from "./attempt.ts";
 import { takeFragmentSecret } from "./fragment.ts";
 import { safeNext } from "./next.ts";
 import { buildOfPage, isLoadFailure } from "./updated.ts";
 import { failureWords, sentence, waitWords } from "./words.ts";
 import { signInWords } from "#/pages/sign-in.tsx";
+import { forgeAt, gitConnectWords, gitLoginLine } from "#/pages/git-logins.tsx";
 import { article, spentWords } from "#/pages/join.tsx";
 
 const TOKEN = "a".repeat(64);
@@ -116,5 +118,77 @@ describe("an invitation's words", () => {
     expect(article("member")).toBe("a member");
     expect(spentWords("revoked")).toBe("An owner revoked it.");
     expect(spentWords("frozen")).toBe("It is frozen.");
+  });
+});
+
+describe("a Git login's words", () => {
+  const refusal = (status: number, code: string, message = "") => ({ kind: "refused" as const, status, code, message, retryAfter: null });
+  const now = new Date("2026-12-31T12:00:00Z");
+  const login = { forge: "github", host: "github.com", account: "octo-cat", hint: "1a2b", state: "ok", checked_at: "2026-12-31T11:59:50Z", connected_at: "2026-12-31T11:59:50Z" };
+
+  it("names a forge's own host by the forge alone, and another with it", () => {
+    expect(forgeAt("github", "github.com")).toBe("GitHub");
+    expect(forgeAt("gitlab", "")).toBe("GitLab");
+    expect(forgeAt("github", "git.example.com:8443")).toBe("GitHub at git.example.com:8443");
+  });
+
+  it("says whose a login is, and its expiry and scopes only when the forge said them", () => {
+    expect(gitLoginLine(login, now)).toBe("octo-cat on github.com, a token ending 1a2b, connected just now.");
+    expect(gitLoginLine({ ...login, expires_at: "2027-06-30T12:00:00Z", scopes: "repo, read:org" }, now)).toBe(
+      "octo-cat on github.com, a token ending 1a2b, connected just now. It lapses on 30 Jun 2027. Its scopes: repo, read:org.",
+    );
+  });
+
+  it("gives each of the server's codes words of its own", () => {
+    expect(gitConnectWords(refusal(400, "refused"), "github", "").title).toBe("GitHub refused the token.");
+    expect(gitConnectWords(refusal(400, "refused"), "gitlab", "git.example.com").title).toBe("GitLab at git.example.com refused the token.");
+    expect(gitConnectWords(refusal(400, "sso"), "github", "").detail).toContain("choose Configure SSO");
+    expect(gitConnectWords(refusal(502, "unchecked"), "github", "").title).toBe("Mend couldn't check the token with github.com.");
+    expect(gitConnectWords(refusal(502, "unchecked"), "gitlab", "git.example.com").detail).toContain("Nothing there answered as GitLab does.");
+    expect(gitConnectWords(refusal(503, "busy"), "github", "").title).toBe("Mend is checking another Git login.");
+    expect(gitConnectWords(refusal(503, "no_logins"), "github", "").title).toBe("This server keeps no logins.");
+    expect(gitConnectWords(refusal(400, "invalid", "'a/b' is not a host name: give the host alone, like github.com"), "github", "a/b")).toEqual({
+      title: "Mend didn't take this login.",
+      detail: "'a/b' is not a host name: give the host alone, like github.com.",
+    });
+  });
+
+  it("leaves no answer of the server's to a refusal it does not know", () => {
+    expect(gitConnectWords({ kind: "unreachable" }, "github", "").title).toBe("Mend's server didn't answer.");
+  });
+});
+
+describe("a start's operation ids", () => {
+  const ids = () => {
+    let n = 0;
+    return () => `op-${++n}`;
+  };
+  const input = { project: "p1", agent: "codex", text: "Fix the cart" };
+
+  it("sends a try again unchanged under the same ids", () => {
+    const id = ids();
+    const first = nextAttempt(null, input, id);
+    expect(first).toEqual({ create: "op-1", prompt: "op-2", session: null, made: input });
+    expect(nextAttempt(first, input, id)).toBe(first);
+    const made = { ...first, session: "s1" };
+    expect(nextAttempt(made, input, id)).toBe(made);
+  });
+
+  it("gives a new session's ids when the text, project or agent changed before it was made", () => {
+    for (const changed of [{ text: "Fix the cart total" }, { project: "p2" }, { agent: "claude" }]) {
+      const id = ids();
+      const first = nextAttempt(null, input, id);
+      const next = nextAttempt(first, { ...input, ...changed }, id);
+      expect(next.create).toBe("op-3");
+      expect(next.prompt).toBe("op-4");
+      expect(next.session).toBeNull();
+    }
+  });
+
+  it("keeps the session it made, and gives an edited prompt an id of its own", () => {
+    const id = ids();
+    const made = { ...nextAttempt(null, input, id), session: "s1" };
+    const next = nextAttempt(made, { ...input, text: "Fix the cart total" }, id);
+    expect(next).toEqual({ create: "op-1", prompt: "op-3", session: "s1", made: { ...input, text: "Fix the cart total" } });
   });
 });

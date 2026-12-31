@@ -1,0 +1,48 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- paragraph: No sessions yet. Start one with New session.
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Projects" [level=1]
+  - button "Add project…"
+  - paragraph: "2 projects you can see: your own, and those shared with everyone."
+  - table:
+    - rowgroup:
+      - row "Name Repository Who sees it Added":
+        - columnheader "Name"
+        - columnheader "Repository"
+        - columnheader "Who sees it"
+        - columnheader "Added"
+    - rowgroup:
+      - row "checkout /srv/repos/checkout Private 31 Dec 2026":
+        - cell "checkout":
+          - link "checkout":
+            - /url: /p/UUID
+        - cell "/srv/repos/checkout"
+        - cell "Private"
+        - cell "31 Dec 2026"
+      - row "billing https://git.example.com/acme/billing.git Shared 31 Dec 2026":
+        - cell "billing":
+          - link "billing":
+            - /url: /p/UUID
+        - cell "https://git.example.com/acme/billing.git"
+        - cell "Shared"
+        - cell "31 Dec 2026"

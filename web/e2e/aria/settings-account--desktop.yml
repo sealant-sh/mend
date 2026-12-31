@@ -1,24 +1,34 @@
-- paragraph: Mend
-- paragraph: HOST
-- list "Pages":
-  - listitem:
-    - link "Home":
-      - /url: /
 - list:
   - listitem:
-    - link "Settings":
+    - link "Back to app":
+      - /url: /
+- text: Account
+- list:
+  - listitem:
+    - link "Account":
       - /url: /settings/account
+  - listitem:
+    - link "Logins":
+      - /url: /settings/logins
 - button "Ada Lovelace ada , account menu"
 - main:
-  - navigation "Breadcrumb": Settings Account
+  - navigation "Breadcrumb":
+    - list:
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem: Account
+      - listitem: Account
   - heading "Account" [level=1]
   - paragraph: Only you
   - paragraph: Who you are on this server, and what you sign in with.
-  - term: Name
-  - definition: Ada Lovelace
-  - term: Login
-  - definition: ada
-  - term: Role
-  - definition: Owner
-  - term: Server
-  - definition: You are this server's operator.
+  - region "Profile":
+    - heading "Profile" [level=2]
+    - paragraph: Name
+    - text: Ada Lovelace
+    - paragraph: Login
+    - text: ada
+    - paragraph: Role
+    - text: Owner
+    - paragraph: Server
+    - text: You are this server's operator.

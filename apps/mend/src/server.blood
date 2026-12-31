@@ -26,19 +26,30 @@ pub struct Programs {
     pub web: str = ""
 }
 
-/// The directory `mend server start` gives the server as its console: `MEND_WEB_DIR` when set, else
-/// `mend-web` next to mend when it holds a build (its `manifest.json`), else none ("").
-pub fn web_choice(given: str, beside: str, beside_built: bool) -> str {
-    if !given.is_empty() { return given.clone() }
+/// The directory `mend server start` gives the server as its console: `MEND_WEB_DIR` when set,
+/// made absolute against `here` (the directory mend runs in: the keeper and the server start
+/// elsewhere, where a relative path names something else), else `mend-web` next to mend when it
+/// holds a build (its `manifest.json`), else none ("").
+pub fn web_choice(given: str, here: str, beside: str, beside_built: bool) -> str {
+    if !given.is_empty() {
+        if given.starts_with("/") { return std.path.normalize(given) }
+        return std.path.normalize(std.path.join(here, given))
+    }
     if beside_built { beside.clone() } else { "" }
 }
 
-/// Where the web console is, by `web_choice`.
-pub fn web_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// Where the web console is, by `web_choice`. The directory mend runs in is `PWD`, as `absolute`
+/// takes it; a relative `MEND_WEB_DIR` without one is refused rather than guessed.
+pub fn web_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Stuck } {
     let me = std.sys.Process.self_path() ?? ""
     let beside = if me.is_empty() { "" } else { std.path.join(std.path.parent(me) ?? ".", "mend-web") }
     let built = !beside.is_empty() && (std.sys.Fs.exists(std.path.join(beside, "manifest.json")) ?? false)
-    web_choice(std.sys.Env.var("MEND_WEB_DIR") ?? "", beside, built)
+    let given = std.sys.Env.var("MEND_WEB_DIR") ?? ""
+    let here = std.sys.Env.var("PWD") ?? ""
+    if !given.is_empty() && !given.starts_with("/") && !here.starts_with("/") {
+        fail stuck("cannot tell the current directory, so give MEND_WEB_DIR as an absolute path.")
+    }
+    web_choice(given, here, beside, built)
 }
 
 /// What `mend server status` says of the console, by `/health`'s word for it. A server older than
@@ -109,7 +120,7 @@ pub fn find_programs() -> Programs needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     if !(std.sys.Fs.exists(egress) ?? false) {
         fail stuck("cannot find mend-egress at $egress, the proxy every workspace reaches the network through. Put it next to mend-node, or set MEND_NODE_EGRESS to it.")
     }
-    Programs { server: server.clone(), node: node.clone(), guest, server_version: version_of(server)?, node_version: version_of(node)?, web: web_dir() }
+    Programs { server: server.clone(), node: node.clone(), guest, server_version: version_of(server)?, node_version: version_of(node)?, web: web_dir()? }
 }
 
 /// Which agents this machine has a login of its own for, by whether their files are there: their

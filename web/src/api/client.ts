@@ -56,7 +56,16 @@ export interface CallOptions {
   readonly method?: "GET" | "POST";
   readonly body?: unknown;
   readonly signal?: AbortSignal;
+  /** The request's operation id (`Mend-Operation`): sent again under it, it acts once. */
+  readonly operation?: string;
 }
+
+/** A new operation id: 16 random bytes in hex, made once for each thing a person asks. */
+export const newOperation = (): string => {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+};
 
 /**
  * Calls the API at `path` on this origin, with the sign-in cookie, and reads its answer. `check`
@@ -70,7 +79,11 @@ export const call = async <T>(path: string, check: (v: unknown, status: number) 
       method,
       credentials: "same-origin",
       cache: "no-store",
-      headers: options.body === undefined ? { Accept: "application/json" } : { Accept: "application/json", "Content-Type": "application/json" },
+      headers: {
+        Accept: "application/json",
+        ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(options.operation === undefined ? {} : { "Mend-Operation": options.operation }),
+      },
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
@@ -110,10 +123,11 @@ type AnswerOf<Op extends OperationId> = Op extends keyof Answers ? Answers[Op] :
  */
 export const request = <Op extends OperationId>(
   op: Op,
-  options: { readonly id?: string; readonly body?: BodyOf<Op>; readonly signal?: AbortSignal } = {},
+  options: { readonly id?: string; readonly body?: BodyOf<Op>; readonly signal?: AbortSignal; readonly operation?: string } = {},
 ): Promise<Result<AnswerOf<Op>>> => {
   const o = OPERATIONS[op];
-  const path = options.id === undefined ? o.path : o.path.replace("{id}", encodeURIComponent(options.id));
+  // A ':' stays as it is: a path may hold one, and a Git login's host names its port with one.
+  const path = options.id === undefined ? o.path : o.path.replace("{id}", encodeURIComponent(options.id).replaceAll("%3A", ":"));
   const answers = o.answers as Readonly<Record<string, { readonly kind: string; readonly schema?: string | null }>>;
   const check = (v: unknown, status: number): string | null => {
     // A status the document does not name for this operation is no answer this client can read.
@@ -128,5 +142,6 @@ export const request = <Op extends OperationId>(
     method: o.method === "POST" ? "POST" : "GET",
     ...(options.body === undefined ? (o.method === "POST" ? { body: {} } : {}) : { body: options.body }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
+    ...(options.operation === undefined ? {} : { operation: options.operation }),
   });
 };

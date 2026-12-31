@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { Accepted, AcceptDraft, Done, InvitationLook, Me, ResetDraft, SignInDraft } from "./generated.ts";
+import type { Accepted, AcceptDraft, Done, GitLoginDraft, GitLoginList, GitLoginView, InvitationLook, LoginDraft, LoginList, LoginView, MarkDraft, Me, Project, ProjectDraft, ProjectList, ResetDraft, Session, SessionDraft, SessionSummary, SignInDraft, Turn } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -23,3 +23,39 @@ export const acceptInvitation = (draft: AcceptDraft): Promise<Result<Accepted>> 
 
 /** `POST /auth/reset`: a new password from a reset link. */
 export const useResetLink = (draft: ResetDraft): Promise<Result<Done>> => request("UseReset", { body: draft });
+
+/** `GET /logins`: the person's own logins, never their secrets. */
+export const listLogins = (): Promise<Result<LoginList>> => request("ListLogins");
+
+/** `POST /logins`: connects a login of the person's own, replacing the one for that agent. */
+export const connectLogin = (draft: LoginDraft): Promise<Result<LoginView>> => request("ConnectLogin", { body: draft });
+
+/** `POST /logins/{agent}/remove`. */
+export const removeLogin = (agent: "codex" | "claude"): Promise<Result<LoginList>> => request("RemoveLogin", { id: agent });
+
+/** `GET /git-logins`: the person's own Git logins, never their tokens. */
+export const listGitLogins = (): Promise<Result<GitLoginList>> => request("ListGitLogins");
+
+/** `POST /git-logins`: a Git login checked with its forge, replacing the one for that host. */
+export const connectGitLogin = (draft: GitLoginDraft): Promise<Result<GitLoginView>> => request("ConnectGitLogin", { body: draft });
+
+/** `POST /git-logins/{host}/remove`: answers the Git logins that remain. */
+export const removeGitLogin = (host: string): Promise<Result<GitLoginList>> => request("RemoveGitLogin", { id: host });
+
+/** `GET /projects`: the projects the person sees. */
+export const listProjects = (): Promise<Result<ProjectList>> => request("ListProjects");
+
+/** `POST /projects`. */
+export const createProject = (draft: ProjectDraft): Promise<Result<Project>> => request("CreateProject", { body: draft });
+
+/** `POST /projects/{id}/share`: shared with the organization, or private to its creator. */
+export const shareProject = (id: string, shared: boolean): Promise<Result<Done>> => request("ShareProject", { id, body: { shared } });
+
+/** `POST /sessions`, under operation id `op`: sent again, it makes the one session. */
+export const createSession = (draft: SessionDraft, op: string): Promise<Result<Session>> => request("CreateSession", { body: draft, operation: op });
+
+/** `POST /sessions/{id}/prompts`, under operation id `op`: sent again, the prompt is queued once. */
+export const sendPrompt = (id: string, text: string, op: string): Promise<Result<Turn>> => request("SendPrompt", { id, body: { text }, operation: op });
+
+/** `POST /sessions/{id}/mark`: done, or snoozed until a time, for this person alone. */
+export const markSession = (id: string, mark: MarkDraft): Promise<Result<SessionSummary>> => request("MarkSession", { id, body: mark });

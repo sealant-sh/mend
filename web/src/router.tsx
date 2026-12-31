@@ -4,10 +4,14 @@ import { type ComponentType, lazy, Suspense, useEffect, useSyncExternalStore } f
 
 import { AppFrame } from "#/components/app-frame.tsx";
 import { NotFoundScreen, PendingScreen, RouteErrorScreen, UpdatedScreen } from "#/components/route-screens.tsx";
+import { SettingsList } from "#/components/settings/settings-nav.tsx";
 import { HomePage } from "#/pages/home.tsx";
+import { ProjectPage, ProjectsPage } from "#/pages/projects.tsx";
+import { SessionPage } from "#/pages/session.tsx";
 import { JoinPage } from "#/pages/join.tsx";
 import { ResetPage } from "#/pages/reset.tsx";
 import { type Reason, SignInPage } from "#/pages/sign-in.tsx";
+import { readerOf } from "#/lib/inbox.ts";
 import { isSignedOut, meQuery } from "#/lib/session.ts";
 import { isUpdated, onUpdated } from "#/lib/updated.ts";
 
@@ -87,13 +91,53 @@ const appRoute = createRoute({
   },
 });
 
-const homeRoute = createRoute({ getParentRoute: () => appRoute, path: "/", component: HomePage });
-
-const settingsRoute = createRoute({
+const homeRoute = createRoute({
   getParentRoute: () => appRoute,
-  path: "/settings",
-  beforeLoad: ({ location }) => {
-    if (location.pathname === "/settings" || location.pathname === "/settings/") throw redirect({ to: "/settings/account" });
+  path: "/",
+  component: function Home() {
+    const me = useSuspenseQuery(meQuery()).data;
+    return <HomePage person={me.person} />;
+  },
+});
+
+const settingsRoute = createRoute({ getParentRoute: () => appRoute, path: "/settings" });
+
+/** `/settings`: on a phone, the list of settings; on a desktop, Account, the first of them. */
+const settingsIndexRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/",
+  component: function SettingsIndex() {
+    const Account = accountPage;
+    return (
+      <>
+        <SettingsList />
+        <div className="flex min-h-0 flex-1 flex-col max-lg:hidden">
+          <Account />
+        </div>
+      </>
+    );
+  },
+});
+
+const sessionRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/s/$id",
+  component: function Session() {
+    const { id } = sessionRoute.useParams();
+    const me = useSuspenseQuery(meQuery()).data;
+    return <SessionPage id={id} me={readerOf(me)} />;
+  },
+});
+
+const projectsRoute = createRoute({ getParentRoute: () => appRoute, path: "/p", component: ProjectsPage });
+
+const projectRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/p/$id",
+  component: function Project() {
+    const { id } = projectRoute.useParams();
+    const me = useSuspenseQuery(meQuery()).data;
+    return <ProjectPage id={id} me={me} />;
   },
 });
 
@@ -114,13 +158,17 @@ const lazyPage = (load: () => Promise<ComponentType>) => {
   };
 };
 
-const accountRoute = createRoute({
+const accountPage = lazyPage(async () => (await import("#/pages/settings-account.tsx")).AccountSettings);
+
+const accountRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/account", component: accountPage });
+
+const loginsRoute = createRoute({
   getParentRoute: () => settingsRoute,
-  path: "/account",
-  component: lazyPage(async () => (await import("#/pages/settings-account.tsx")).AccountSettings),
+  path: "/logins",
+  component: lazyPage(async () => (await import("#/pages/settings-logins.tsx")).LoginsSettings),
 });
 
-const routeTree = rootRoute.addChildren([signInRoute, joinRoute, resetRoute, appRoute.addChildren([homeRoute, settingsRoute.addChildren([accountRoute])])]);
+const routeTree = rootRoute.addChildren([signInRoute, joinRoute, resetRoute, appRoute.addChildren([homeRoute, sessionRoute, projectsRoute, projectRoute, settingsRoute.addChildren([settingsIndexRoute, accountRoute, loginsRoute])])]);
 
 export const makeRouter = (queryClient: QueryClient) =>
   createRouter({

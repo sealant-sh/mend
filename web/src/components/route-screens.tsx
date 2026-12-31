@@ -8,7 +8,9 @@ import { type ErrorComponentProps, Link, useRouter } from "@tanstack/react-route
 import { RefreshCw, SearchX } from "lucide-react";
 import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 
+import type { Failure } from "#/api/client.ts";
 import { isLoadFailure, markUpdated, servedBuild, type ServedBuild } from "#/lib/updated.ts";
+import { failureWords } from "#/lib/words.ts";
 
 /**
  * The router's default screens (pending, error, not found) and the screen for a page whose build
@@ -160,5 +162,32 @@ export function NotFoundScreen() {
         </EmptyContent>
       </Empty>
     </SheetPage>
+  );
+}
+
+/** A read in progress, inside a page: one quiet line, as a status. */
+export function QueryPending({ what }: { readonly what: string }) {
+  return (
+    <p role="status" className="px-4 py-3 text-row text-muted-foreground lg:px-0">
+      Loading {what}
+    </p>
+  );
+}
+
+/** A read that failed, inside a page: what happened, in the console's words, and Try again. */
+export function QueryError({ failure, what, retry, retrying }: { readonly failure: Failure; readonly what: string; readonly retry: () => void; readonly retrying: boolean }) {
+  const words = failureWords(failure, `Reading ${what}`);
+  return (
+    <InlineAlert
+      title={`${what.charAt(0).toUpperCase()}${what.slice(1)} didn't load. ${words.title}`}
+      className="my-3 max-lg:mx-4"
+      actions={
+        <Button type="button" variant="outline" size="sm" className="max-lg:h-11" onClick={retry} disabled={retrying}>
+          {retrying ? "Trying again…" : "Try again"}
+        </Button>
+      }
+    >
+      {words.detail}
+    </InlineAlert>
   );
 }

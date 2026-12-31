@@ -13,6 +13,7 @@ import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSyn
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const SERVER_BIN = process.env["MEND_SERVER_BIN"] ?? "";
 
@@ -44,6 +45,8 @@ export interface Postgres {
   readonly port: number;
   /** A database of its own, made now, and its URL. */
   database(prefix: string): string;
+  /** Runs `statement` in database `url` (one `database` made), and says what it printed, one line a row. */
+  sql(url: string, statement: string): string;
   stop(): void;
 }
 
@@ -79,6 +82,10 @@ export const startPostgres = async (): Promise<Postgres> => {
         execFileSync("docker", ["exec", name, "psql", "-h", "127.0.0.1", "-U", "mend", "-d", "mend", "-c", `CREATE DATABASE ${db}`], { stdio: "pipe" });
         return `postgres://mend:mend-e2e@127.0.0.1:${port}/${db}`;
       },
+      sql: (url: string, statement: string) => {
+        const db = new URL(url).pathname.slice(1);
+        return execFileSync("docker", ["exec", name, "psql", "-h", "127.0.0.1", "-U", "mend", "-d", db, "-v", "ON_ERROR_STOP=1", "-At", "-c", statement], { encoding: "utf8" }).trim();
+      },
       stop,
     };
   } catch (e) {
@@ -110,7 +117,84 @@ const stopChild = (child: ChildProcess): Promise<void> =>
     child.kill("SIGTERM");
   });
 
-export const startServer = async (db: string, web: string, scratch: string): Promise<Server> => {
+export interface ServerOptions {
+  /** A master key of its own (`--store-key-file`), so the server keeps people's logins. */
+  readonly keepsLogins?: boolean;
+  /** A stand-in forge the server may ask (`--forge-host`, `--forge-ca-file`), as 4.2b's tests do. */
+  readonly forge?: Forge;
+}
+
+/** 4.2b's stand-in forge: GitHub's and GitLab's `/user` over TLS, every token made up. */
+const FORGE_PY = fileURLToPath(new URL("../../apps/mend-server/testdata/forge.py", import.meta.url));
+
+/** The made-up tokens the stand-in forge knows, by what it does with each (forge.py says). */
+export const FORGE_TOKENS = {
+  good: "ghp_made-up-good-for-the-browser-suite-1a2b",
+  goodGitLab: "glpat-made-up-good-for-the-browser-suite-3c4d",
+  slow: "ghp_made-up-slow-for-the-browser-suite-5e6f",
+  sso: "ghp_made-up-sso-for-the-browser-suite-7a8b",
+  refused: "ghp_made-up-refused-for-the-browser-suite-9c0d",
+} as const;
+
+export interface Forge {
+  /** `forge.localhost:PORT` (GitHub's) and `gitlab.localhost:PORT` (GitLab's). */
+  readonly github: string;
+  readonly gitlab: string;
+  readonly caFile: string;
+  /** What the forge was asked: a line for each request, with the headers that carry a token. */
+  readonly seen: () => string;
+  readonly stop: () => Promise<void>;
+}
+
+const openssl = (args: ReadonlyArray<string>, cwd: string) => execFileSync("openssl", args, { cwd, stdio: ["ignore", "ignore", "pipe"] });
+
+/** Starts the stand-in forge in a directory of `scratch`'s, with a CA and a certificate for each name of its own. */
+export const startForge = async (scratch: string): Promise<Forge> => {
+  const dir = mkdtempSync(join(scratch, "forge-"));
+  mkdirSync(join(dir, "tls"));
+  const ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"];
+  openssl(["req", "-x509", ...ec, "-keyout", "ca.key", "-out", "ca.pem", "-days", "7", "-subj", "/CN=made-up forge CA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign"], dir);
+  for (const name of ["forge.localhost", "gitlab.localhost"]) {
+    writeFileSync(join(dir, `${name}.ext`), `subjectAltName=DNS:${name}\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n`);
+    openssl(["req", ...ec, "-keyout", `tls/${name}.key`, "-out", `${name}.csr`, "-subj", `/CN=${name}`], dir);
+    openssl(["x509", "-req", "-in", `${name}.csr`, "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "7", "-extfile", `${name}.ext`, "-out", `tls/${name}.pem`], dir);
+  }
+  const t = FORGE_TOKENS;
+  writeFileSync(join(dir, "tokens.json"), JSON.stringify({ [t.good]: "good", [t.goodGitLab]: "good", [t.slow]: "slow", [t.sso]: "sso" }));
+  const fd = openSync(join(dir, "forge.out"), "a");
+  const child = spawn("python3", ["-I", FORGE_PY, dir], { env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" }, stdio: ["ignore", fd, fd] });
+  closeSync(fd);
+  let port = 0;
+  try {
+    await waitFor("the stand-in forge", () => {
+      if (child.exitCode !== null) throw new Error(`the stand-in forge exited with ${child.exitCode}:\n${readFileSync(join(dir, "forge.out"), "utf8")}`);
+      try {
+        port = Number(readFileSync(join(dir, "port"), "utf8").trim());
+      } catch {
+        return false;
+      }
+      return port > 0;
+    });
+  } catch (e) {
+    await stopChild(child);
+    throw e;
+  }
+  return {
+    github: `forge.localhost:${port}`,
+    gitlab: `gitlab.localhost:${port}`,
+    caFile: join(dir, "ca.pem"),
+    seen: () => {
+      try {
+        return readFileSync(join(dir, "seen.log"), "utf8");
+      } catch {
+        return "";
+      }
+    },
+    stop: () => stopChild(child),
+  };
+};
+
+export const startServer = async (db: string, web: string, scratch: string, options: ServerOptions = {}): Promise<Server> => {
   if (SERVER_BIN === "") throw new Error("MEND_SERVER_BIN is not set: build the server with `blood build mend.server.main -o out/mend-server` and name it");
   const port = await freePort();
   const url = `http://127.0.0.1:${port}`;
@@ -118,7 +202,9 @@ export const startServer = async (db: string, web: string, scratch: string): Pro
   let child: ChildProcess | null = null;
   const launch = async (dir: string) => {
     const fd = openSync(logPath, "a");
-    child = spawn(SERVER_BIN, ["--listen", `127.0.0.1:${port}`, "--database-url", db, "--web", dir], {
+    const keyArgs = options.keepsLogins === true ? ["--store-key-file", join(scratch, `master-${port}.key`)] : [];
+    const forgeArgs = options.forge === undefined ? [] : ["--forge-host", "forge.localhost", "--forge-host", "gitlab.localhost", "--forge-ca-file", options.forge.caFile];
+    child = spawn(SERVER_BIN, ["--listen", `127.0.0.1:${port}`, "--database-url", db, "--web", dir, ...keyArgs, ...forgeArgs], {
       // A clean environment: nothing of the machine's own Mend reaches the server under test.
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", MEND_LOG_FORMAT: "json", HOME: scratch, ...(process.env["LD_LIBRARY_PATH"] === undefined ? {} : { LD_LIBRARY_PATH: process.env["LD_LIBRARY_PATH"] }) },
       stdio: ["ignore", fd, fd],

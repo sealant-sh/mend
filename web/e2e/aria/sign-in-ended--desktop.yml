@@ -2,7 +2,7 @@
 - paragraph: HOST
 - main:
   - heading "Sign in" [level=1]
-  - alert: You were signed out. A sign-in ends after 7 days unused, when its password changes, and when an owner removes you. Sign in again to go on.
+  - alert: "You were signed out. You signed out in another tab, or the sign-in ended: after 7 days unused, when its password changes, or when an owner removes you. Sign in again to go on."
   - form "Sign in":
     - group:
       - text: Login

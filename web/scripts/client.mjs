@@ -128,6 +128,15 @@ export const generate = (text) => {
   for (const [k, v] of Object.entries(events)) out.push(`  readonly ${JSON.stringify(k)}: ${v};`);
   out.push("}");
   out.push("");
+  const feed = Object.fromEntries(Object.entries(d["x-mend-feed"] ?? {}).map(([k, v]) => [k, nameOf(v.$ref)]));
+  out.push("/** Each frame of the session list's feed (`GET /summaries/feed`), and the schema of its data. */");
+  out.push(`export const FEED = ${JSON.stringify(feed, null, 1)} as const;`);
+  out.push("");
+  out.push("/** Each feed frame's data. */");
+  out.push("export interface FeedData {");
+  for (const [k, v] of Object.entries(feed)) out.push(`  readonly ${JSON.stringify(k)}: ${v};`);
+  out.push("}");
+  out.push("");
   return out.join("\n");
 };
 

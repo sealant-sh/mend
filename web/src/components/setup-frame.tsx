@@ -1,6 +1,8 @@
 import { cn } from "@mend/ui/lib/utils";
 import type { ReactNode } from "react";
 
+import { DESK_COLUMN, DESK_TITLE, SHEET } from "./frame.ts";
+
 /**
  * The page a person sees before the console opens: signing in, joining from an invitation, a reset
  * link. As today's Mend draws it (apps/web's setup frame): on a desktop, Sheet's desk with Mend and
@@ -25,15 +27,15 @@ export function SetupFrame({
 }) {
   const host = window.location.host;
   return (
-    <div className="flex min-h-dvh bg-background lg:bg-canvas lg:p-sheet-inset">
-      <div className="hidden w-sidebar shrink-0 flex-col gap-8 px-3 pt-3 lg:flex">
-        <div>
+    <div className="flex min-h-dvh bg-background lg:bg-canvas">
+      <div className={cn("hidden w-sidebar shrink-0 flex-col gap-8 lg:flex", DESK_COLUMN)}>
+        <div className={DESK_TITLE}>
           <p className="text-lead font-semibold text-foreground">Mend</p>
           {/* On the desk, muted grey is under AA contrast (4.2:1): the desk's text is foreground-2. */}
           <p className="text-row text-foreground-2">{host}</p>
         </div>
       </div>
-      <main className="flex min-w-0 flex-1 flex-col bg-background lg:overflow-hidden lg:rounded-xl lg:border lg:border-sheet-border lg:shadow-sheet">
+      <main className={cn("flex min-w-0 flex-1 flex-col bg-background", SHEET)}>
         {banner === undefined ? null : <div className="order-2 lg:order-1">{banner}</div>}
         <header className="relative order-1 flex min-h-14 flex-col items-center justify-center border-b px-4 py-2 text-center lg:order-2 lg:mx-auto lg:min-h-0 lg:w-full lg:max-w-140 lg:items-start lg:border-0 lg:px-5 lg:pt-16 lg:pb-0 lg:text-left">
           <h1 tabIndex={-1} data-page-title className="text-title font-semibold tracking-tight text-foreground outline-none lg:text-2xl">

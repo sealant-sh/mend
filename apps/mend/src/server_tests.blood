@@ -134,9 +134,12 @@ test "private files are written whole with mode 0600, and a secret once made is 
 }
 
 test "the console is MEND_WEB_DIR, else mend-web next to mend when it holds a build, else none" {
-    assert web_choice("/srv/console", "/opt/mend/bin/mend-web", true) == "/srv/console"
-    assert web_choice("", "/opt/mend/bin/mend-web", true) == "/opt/mend/bin/mend-web"
-    assert web_choice("", "/opt/mend/bin/mend-web", false) == ""
+    assert web_choice("/srv/console", "/home/ada", "/opt/mend/bin/mend-web", true) == "/srv/console"
+    // A relative one is made absolute where mend runs: the keeper and the server start elsewhere.
+    assert web_choice("web/dist", "/home/ada/mend", "/opt/mend/bin/mend-web", true) == "/home/ada/mend/web/dist"
+    assert web_choice("../dist/", "/home/ada/mend", "", false) == "/home/ada/dist"
+    assert web_choice("", "/home/ada", "/opt/mend/bin/mend-web", true) == "/opt/mend/bin/mend-web"
+    assert web_choice("", "/home/ada", "/opt/mend/bin/mend-web", false) == ""
 }
 
 test "the server is given the console, and none when there is none" {

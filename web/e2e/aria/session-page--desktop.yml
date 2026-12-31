@@ -1,0 +1,44 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- button "Running 1"
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Fix the cart total" [level=1]
+  - text: No machine can take it
+  - region "Session":
+    - heading "Session" [level=2]
+    - paragraph: Project
+    - text: checkout
+    - paragraph: Agent
+    - text: Codex
+    - paragraph: Last activity
+    - text: just now
+    - paragraph: Change
+    - text: No change yet.
+  - region "Follow it from a terminal":
+    - heading "Follow it from a terminal" [level=2]
+    - paragraph: The conversation comes to the console next. Until then, the mend command shows it as it goes, and its change.
+    - paragraph: The conversation
+    - paragraph: mend attach ID
+    - button "Copy"
+    - paragraph: The change
+    - paragraph: mend diff ID
+    - button "Copy"

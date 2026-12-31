@@ -1,4 +1,5 @@
-import { InlineAlert } from "@mend/ui/components/banner";
+import { Banner } from "@mend/ui/components/banner";
+import { Button } from "@mend/ui/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -21,20 +22,25 @@ import {
   SidebarMenuItem,
   SidebarProvider,
   SidebarTrigger,
+  useSidebar,
 } from "@mend/ui/components/ui/sidebar";
 import { cn } from "@mend/ui/lib/utils";
 import { Link, Outlet, useLocation } from "@tanstack/react-router";
-import { ChevronsUpDownIcon, HomeIcon, LogOutIcon, SettingsIcon } from "lucide-react";
+import { ChevronsUpDownIcon, FolderIcon, HomeIcon, LogOutIcon, SettingsIcon } from "lucide-react";
 import { useState } from "react";
 
 import { signOut, switchOrganization } from "#/api/routes.ts";
 import type { Me } from "#/api/generated.ts";
 import { failureWords, type Words } from "#/lib/words.ts";
+import { forgetDrafts } from "#/lib/drafts.ts";
+import { readerOf } from "#/lib/inbox.ts";
 
+import { DESK_COLUMN, DESK_TITLE, SHEET, SIDEBAR_WIDTH } from "./frame.ts";
+import { SettingsNav } from "./settings/settings-nav.tsx";
+import { InboxProvider, useLiveInbox } from "./inbox-provider.tsx";
 import { InSheet } from "./route-screens.tsx";
+import { SidebarInbox } from "./sidebar-inbox.tsx";
 
-/** The sidebar's width, as today's Mend draws it. */
-const SIDEBAR_WIDTH = "264px";
 
 /** "AL" for Ada Lovelace. */
 export const initialsOf = (name: string): string =>
@@ -71,7 +77,7 @@ function OrganizationMenu({ me, onFailure }: { readonly me: Me; readonly onFailu
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label={`${me.organization_name}, switch organization`}
-        className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-row font-semibold text-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50"
+        className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-row font-semibold text-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:h-11 max-lg:text-lead"
       >
         <span className="min-w-0 flex-1 truncate">{me.organization_name}</span>
         <ChevronsUpDownIcon aria-hidden className="size-4 text-foreground-2" />
@@ -95,16 +101,22 @@ function OrganizationMenu({ me, onFailure }: { readonly me: Me; readonly onFailu
 /** Who is signed in, at the foot of the sidebar, with Sign out. */
 function AccountMenu({ me, onFailure }: { readonly me: Me; readonly onFailure: (w: Words) => void }) {
   const [leaving, setLeaving] = useState(false);
+  const inbox = useLiveInbox();
   const leave = async () => {
     if (leaving) return;
     setLeaving(true);
+    // The session list stops first: the sign-out ends its feed, and this tab knows why.
+    inbox.stop();
     const r = await signOut();
     if (r.ok) {
+      // What this person wrote stays with them, not with the browser.
+      forgetDrafts(me.person);
       // A full load of the sign-in page, so nothing the account read stays in the page.
       window.location.assign("/sign-in");
       return;
     }
     setLeaving(false);
+    inbox.start();
     onFailure(failureWords(r.failure, "Signing out"));
   };
   return (
@@ -136,7 +148,7 @@ function AccountMenu({ me, onFailure }: { readonly me: Me; readonly onFailure: (
   );
 }
 
-function NavItem({ to, active, icon, children }: { readonly to: "/" | "/settings/account"; readonly active: boolean; readonly icon: React.ReactNode; readonly children: string }) {
+function NavItem({ to, active, icon, children }: { readonly to: "/" | "/p" | "/settings"; readonly active: boolean; readonly icon: React.ReactNode; readonly children: string }) {
   return (
     <SidebarMenuItem>
       <SidebarMenuButton isActive={active} render={<Link to={to} />}>
@@ -152,48 +164,64 @@ function NavItem({ to, active, icon, children }: { readonly to: "/" | "/settings
  * the sheet the page sits on. Under 1024px the sidebar opens over the page from the header's
  * button.
  */
+/**
+ * The sidebar's column on a phone. The kit's sheet takes no class of ours, so the desk's insets
+ * (`DESK_COLUMN`) are given here, inside it; on a desk the sidebar has them already.
+ */
+function PhoneColumn({ children }: { readonly children: React.ReactNode }) {
+  const { isMobile } = useSidebar();
+  return isMobile ? <div className={cn("flex min-h-0 flex-1 flex-col", DESK_COLUMN)}>{children}</div> : <>{children}</>;
+}
+
 export function AppFrame({ me }: { readonly me: Me }) {
   const pathname = useLocation({ select: (l) => l.pathname });
   const [failure, setFailure] = useState<Words | null>(null);
   const settings = pathname.startsWith("/settings");
+  // A settings page draws its own phone header, with Back to Settings; the list of settings and
+  // every other page have the frame's.
+  const ownHeader = settings && pathname !== "/settings" && pathname !== "/settings/";
   return (
+    <InboxProvider>
     <SidebarProvider style={{ "--sidebar-width": SIDEBAR_WIDTH } as React.CSSProperties} className="bg-canvas lg:h-dvh">
-      <Sidebar aria-label="Sidebar" className="bg-sidebar pt-3 pr-2 pb-2.5 pl-3 text-sidebar-foreground group-data-[side=left]:border-r-0">
-        <SidebarHeader className="gap-1 p-0">
-          {showsOrganizations(me) ? (
-            <OrganizationMenu me={me} onFailure={setFailure} />
-          ) : (
-            <div className="px-2">
-              <p className="text-lead font-semibold text-foreground">Mend</p>
-              <p className="text-row text-foreground-2">{window.location.host}</p>
-            </div>
-          )}
-          <SidebarMenu aria-label="Pages" className="mt-3">
-            <NavItem to="/" active={pathname === "/"} icon={<HomeIcon aria-hidden />}>
-              Home
-            </NavItem>
-          </SidebarMenu>
-        </SidebarHeader>
-        <SidebarContent />
+      <Sidebar aria-label="Sidebar" className={cn("bg-sidebar text-sidebar-foreground group-data-[side=left]:border-r-0", DESK_COLUMN)}>
+        <PhoneColumn>
+        {settings ? (
+          <SettingsNav />
+        ) : (
+          <AppNav me={me} pathname={pathname} onFailure={setFailure} />
+        )}
         <SidebarFooter className="gap-0.5 border-t border-sidebar-border p-0 pt-2">
-          {failure === null ? null : (
-            <InlineAlert title={failure.title} className="mb-2">
-              {failure.detail}
-            </InlineAlert>
+          {settings ? null : (
+            <SidebarMenu>
+              <NavItem to="/settings" active={false} icon={<SettingsIcon aria-hidden />}>
+                Settings
+              </NavItem>
+            </SidebarMenu>
           )}
-          <SidebarMenu>
-            <NavItem to="/settings/account" active={settings} icon={<SettingsIcon aria-hidden />}>
-              Settings
-            </NavItem>
-          </SidebarMenu>
           <AccountMenu me={me} onFailure={setFailure} />
         </SidebarFooter>
+        </PhoneColumn>
       </Sidebar>
-      <SidebarInset className="min-h-0 min-w-0 lg:my-sheet-inset lg:mr-sheet-inset lg:overflow-hidden lg:rounded-xl lg:border lg:border-sheet-border lg:shadow-sheet">
-        <header className={cn("flex h-header items-center gap-2 border-b px-2 lg:hidden")}>
-          <SidebarTrigger className="size-11" aria-label="Open the sidebar" />
-          <span className="text-lead font-semibold text-foreground">Mend</span>
-        </header>
+      <SidebarInset className={cn("min-h-0 min-w-0", SHEET)}>
+        {ownHeader ? null : (
+          <header className={cn("flex h-header items-center gap-2 border-b px-2 lg:hidden")}>
+            <SidebarTrigger className="size-11" aria-label="Open the sidebar" />
+            {/* With two organizations or more, the phone says which one this is, and switches. */}
+            {showsOrganizations(me) ? (
+              <div className="min-w-0 flex-1">
+                <OrganizationMenu me={me} onFailure={setFailure} />
+              </div>
+            ) : (
+              <span className="text-lead font-semibold text-foreground">Mend</span>
+            )}
+          </header>
+        )}
+        {/* A switch or a sign-out that failed, over the page on any width. */}
+        {failure === null ? null : (
+          <Banner tone="error" title={failure.title} actions={<Button variant="outline" size="sm" onClick={() => setFailure(null)}>Dismiss</Button>}>
+            {failure.detail}
+          </Banner>
+        )}
         <div className="flex min-h-0 flex-1 flex-col lg:overflow-y-auto">
           <InSheet>
             <Outlet />
@@ -201,5 +229,35 @@ export function AppFrame({ me }: { readonly me: Me }) {
         </div>
       </SidebarInset>
     </SidebarProvider>
+    </InboxProvider>
+  );
+}
+
+/** The app's own sidebar: the organization or Mend, then its pages. */
+function AppNav({ me, pathname, onFailure }: { readonly me: Me; readonly pathname: string; readonly onFailure: (w: Words) => void }) {
+  return (
+    <>
+      <SidebarHeader className="gap-1 p-0">
+        {showsOrganizations(me) ? (
+          <OrganizationMenu me={me} onFailure={onFailure} />
+        ) : (
+          <div className={DESK_TITLE}>
+            <p className="text-lead font-semibold text-foreground">Mend</p>
+            <p className="text-row text-foreground-2">{window.location.host}</p>
+          </div>
+        )}
+        <SidebarMenu aria-label="Pages" className="mt-3">
+          <NavItem to="/" active={pathname === "/"} icon={<HomeIcon aria-hidden />}>
+            Home
+          </NavItem>
+          <NavItem to="/p" active={pathname === "/p" || pathname.startsWith("/p/")} icon={<FolderIcon aria-hidden />}>
+            Projects
+          </NavItem>
+        </SidebarMenu>
+      </SidebarHeader>
+      <SidebarContent className="mt-3 gap-0">
+        <SidebarInbox me={readerOf(me)} />
+      </SidebarContent>
+    </>
   );
 }

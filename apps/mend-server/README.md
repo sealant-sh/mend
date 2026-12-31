@@ -63,5 +63,7 @@ the node's word on a stop. For a person: `POST /sessions/{id}/stop` asks for a f
 `GET /sessions/{id}/saves` says `saving as it goes`, `saving`, `saved`, or `not saved · <why> ·
 workspace kept`, with each chain's newest capture.
 
-`GET /health` needs no key. It answers `{"ok":true,"version":"…","node":"…"}`, where `node` is the
-id of the node whose channel is open, if any.
+`GET /health` needs no key. It answers `{"ok":true,"version":"…","node":"…","console":"…"}`, where
+`node` is the id of the node whose channel is open, if any, and `console` is what the server does
+with its web console: `served`, `unavailable` (it was given one it cannot serve; its log says why)
+or `off`.

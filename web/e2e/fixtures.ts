@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test as base } from "@playwright/test";
 
 import { BUILD_A } from "./builds.ts";
-import { makeOperator, type Person, type Postgres, scratchDir, type Server, startPostgres, startServer } from "./rig.ts";
+import { type Forge, makeOperator, type Person, type Postgres, scratchDir, type Server, startForge, startPostgres, startServer } from "./rig.ts";
 
 /**
  * What every browser test has: a server of its own on a database of its own, with its operator
@@ -18,6 +18,11 @@ interface Watched {
 }
 
 export interface Fixtures {
+  /** Whether the test's server keeps logins (`--store-key-file`): set with `test.use`. */
+  readonly keepsLogins: boolean;
+  /** Whether the test has a stand-in forge its server may ask: set with `test.use`. */
+  readonly withForge: boolean;
+  readonly forge: Forge | null;
   readonly server: Server;
   readonly ada: Person;
   readonly scratch: string;
@@ -42,7 +47,9 @@ export const watch = async (page: Page, watched: Watched): Promise<void> => {
   page.on("console", (m) => {
     // Chromium logs every answer that is not 2xx: the API's refusals are answers the page shows in
     // words. A file of the console that fails to load is caught below instead.
-    if (m.type() === "error" && !m.text().startsWith("Failed to load resource: the server responded with a status of")) watched.errors.push(`console: ${m.text()}`);
+    // A stream cut by a navigation is "net::ERR_INCOMPLETE_CHUNKED_ENCODING" here, an answer the
+    // page handles.
+    if (m.type() === "error" && !m.text().startsWith("Failed to load resource:")) watched.errors.push(`console: ${m.text()}`);
   });
   page.on("response", (r) => {
     const path = new URL(r.url()).pathname;
@@ -79,9 +86,20 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   scratch: async ({}, use) => {
     await use(scratchDir());
   },
-  server: async ({ pg, scratch }, use, info) => {
+  keepsLogins: [false, { option: true }],
+  withForge: [false, { option: true }],
+  forge: async ({ scratch, withForge }, use) => {
+    if (!withForge) return await use(null);
+    const forge = await startForge(scratch);
+    try {
+      await use(forge);
+    } finally {
+      await forge.stop();
+    }
+  },
+  server: async ({ pg, scratch, keepsLogins, forge }, use, info) => {
     const db = pg.database(info.title.toLowerCase().slice(0, 30));
-    const server = await startServer(db, BUILD_A, scratch);
+    const server = await startServer(db, BUILD_A, scratch, { keepsLogins, ...(forge === null ? {} : { forge }) });
     try {
       await use(server);
     } finally {
@@ -109,6 +127,10 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
 
 /** Fails on any accessibility violation axe finds on the page as it is now, in either theme. */
 export const expectAccessible = async (page: Page): Promise<void> => {
+  // The pointer off the page, so a hovered button is checked as it rests.
+  await page.mouse.move(0, 0);
+  // A dialog or menu that is still fading in reads as low contrast: check what stays on screen.
+  await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
   const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
   const found = results.violations.map((v) => `${v.id}: ${v.help} (${v.nodes.map((n) => n.target.join(" ")).join(", ")})`);
   expect(found, "accessibility violations").toEqual([]);

@@ -33,7 +33,7 @@ test("an upgrade under an open page says Mend was updated, and a reload opens th
   await page.getByLabel("Login").fill(ada.login);
   await page.getByLabel("Password", { exact: true }).fill(ada.password);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "No sessions here yet" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "New session" })).toBeVisible();
   // The lazy page's file differs between the builds: the old page asks for one the new build lacks.
   const lazyOf = (dir: string) => readdirSync(join(dir, "assets")).find((f) => f.startsWith("settings-account-") && f.endsWith(".js"));
   expect(lazyOf(BUILD_A)).not.toEqual(lazyOf(BUILD_B));
