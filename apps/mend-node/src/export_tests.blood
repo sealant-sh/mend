@@ -11,6 +11,11 @@ priv fn ex_sh(script: str) -> str needs { std.sys.Process } {
     (std.sys.Process.run_status(c) ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }).stdout.trim()
 }
 
+priv fn ex_pause(ms: u64) {
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(ms * 1_000_000)
+}
+
 priv fn ex_standin() -> str needs { std.sys.Fs } {
     for c in ["pkg/telemetry/export/testdata/standin.py", "../../pkg/telemetry/export/testdata/standin.py"] {
         if std.sys.Fs.exists(c) ?? false { return c.clone() }
@@ -45,7 +50,7 @@ test "mend-node serve sends its records to a collector over TLS, and what may no
         let port = loop (i: u64 = 0) {
             let p = std.num.parse_u64((std.sys.Fs.read_text("$dir/collector/port") ?? "").trim()) ?? 0
             if p > 0 || i > 400 { break p }
-            std.sys.Clock.sleep(std.time.millis(25))
+            ex_pause(25)
             continue(i + 1)
         }
         if port == 0 { fails.push("the collector did not start") }
@@ -56,7 +61,7 @@ test "mend-node serve sends its records to a collector over TLS, and what may no
             let n = ex_sh("ls $dir/collector/got 2>/dev/null | grep -c '[.]path$' || true")
             if (std.num.parse_u64(n) ?? 0) > 0 && ex_sh("cat $dir/collector/got/*.path 2>/dev/null").contains("/v1/logs") { break true }
             if i > 600 { break false }
-            std.sys.Clock.sleep(std.time.millis(50))
+            ex_pause(50)
             continue(i + 1)
         }
         let _ = ex_sh("kill $np 2>/dev/null; sleep 0.5; kill -9 $np 2>/dev/null; kill $sp 2>/dev/null; true")

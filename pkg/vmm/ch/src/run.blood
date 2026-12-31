@@ -277,7 +277,8 @@ pub fn start_jailed(config: Config, machine: vmm.Machine, argv: Vec<str>, tree: 
     write_private(plan_path, std.json.encode(plan))?
     let run: Vec<str> = [config.runner.clone(), "keep", "--plan", plan_path.clone()]
     let log = std.path.join(dir, "runner.log")
-    let _ = keep_runner_log(log) // discard: whether it was moved aside; a log past its bound waits for the next start
+    // Whether it was moved aside does not matter here: one that could not be waits for the next start.
+    let _ = keep_runner_log(log)
     let pid = linux.Sys.spawn_detached(linux.blob(run).view_of(), linux.blob(["PATH=/usr/bin:/bin"]).view_of(), linux.cpath(log).view_of())
     if pid <= 0 { fail host("cannot start ${config.runner}: errno ${-pid}") }
     await_jailed(machine, pid.to_u64(), log)?

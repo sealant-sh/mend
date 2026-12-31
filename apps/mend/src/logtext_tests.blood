@@ -1,0 +1,14 @@
+namespace mend
+
+test "a record reads as text, a span's end with how long it took, and other lines as they are" {
+    let rec = r#"{"ts":"2026-12-31T01:59:59.148781134Z","level":"warn","kind":"event","target":"server.engine","msg":"node box disconnected: it closed the channel","fields":{"service":"mend-server","version":"0.1.0-blood","node_id":"c0ce8f29-ed22-4f0c-8679-eb1dd43c4d5b"}}"#
+    assert render_line(rec) == "01:59:59 WARN server.engine: node box disconnected: it closed the channel"
+    let err = r#"{"ts":"2026-12-31T02:00:01.1Z","level":"error","kind":"event","target":"server","msg":"cannot listen on 127.0.0.1:8470","fields":{"error.kind":"io.failed","error.place":"server.serve"}}"#
+    assert render_line(err) == "02:00:01 ERROR server: cannot listen on 127.0.0.1:8470 (io.failed)"
+    let span = r#"{"ts":"2026-12-31T01:44:27.594861427Z","level":"info","kind":"span_end","target":"server.request","trace_id":"c361d63d4087594ee87acf4c668585ab","span_id":"bf7ea4414530cf3c","msg":"request","duration_ns":3223760,"status":"unset"}"#
+    assert render_line(span) == "01:44:27 INFO server.request: request took 3 ms"
+    for other in ["blood trap: bounds_check in node:node.step at slot.blood:3", "fatal: not a git repository", "", r#"{"ts": broken"#] {
+        assert render_line(other) == other
+    }
+    assert render_log("$rec\nfatal: x") == "01:59:59 WARN server.engine: node box disconnected: it closed the channel\nfatal: x"
+}

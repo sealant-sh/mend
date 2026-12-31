@@ -142,7 +142,7 @@ pub fn log_tail(path: str, n: u64) -> str needs { std.sys.Fs } {
     let lines = text.trim().lines()
     let from = if lines.len() > n { lines.len() - n } else { 0 }
     let out: Vec<str> = []
-    for i in from..lines.len() { out.push("    ${clean_text(lines.get_cloned(i) ?? "")}") }
+    for i in from..lines.len() { out.push("    ${clean_text(render_line(lines.get_cloned(i) ?? ""))}") }
     std.text.join(out, "\n")
 }
 
@@ -734,15 +734,28 @@ pub fn server_status() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, s
 }
 
 /// Copies the log at `path` from `offset` to standard output. Returns the new offset.
-priv fn copy_log(path: str, offset: u64) -> u64 needs { std.sys.Fs, std.sys.Stdio } {
+priv fn copy_log(path: str, offset: u64, json: bool) -> u64 needs { std.sys.Fs, std.sys.Stdio } {
     let bytes = std.sys.Fs.read(path) ?? []
     let from = if bytes.len() < offset { 0 } else { offset }
-    if from < bytes.len() { std.sys.Stdio.write_out(bytes.slice(from, bytes.len()).view_of()) ?? () }
-    bytes.len()
+    if json {
+        if from < bytes.len() { std.sys.Stdio.write_out(bytes.slice(from, bytes.len()).view_of()) ?? () }
+        return bytes.len()
+    }
+    // As text, a whole line at a time: the rest waits for its end.
+    let upto = loop (i: u64 = bytes.len()) {
+        if i <= from { break from }
+        if bytes[i - 1] == '\n' { break i }
+        continue(i - 1)
+    }
+    if upto > from {
+        let text = std.text.from_utf8_lossy(bytes.slice(from, upto).view_of())
+        std.sys.Stdio.write_out(std.bytes.of_str("${render_log(text)}\n").view_of()) ?? ()
+    }
+    upto
 }
 
 /// `mend server logs`.
-pub fn server_logs(part: str, follow: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+pub fn server_logs(part: str, follow: bool, json: bool = false) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
     let ran = try {
         let root = state_dir()?
         let .Some(inst) = load_install(root)? else {
@@ -762,8 +775,8 @@ pub fn server_logs(part: str, follow: bool) -> u8 needs { std.sys.Env, std.sys.F
             note("there is no $part log yet at $path. It is made when mend server start runs the $part.")
             return 1
         }
-        let _ = copy_log("$path.1", 0)
-        let offset = copy_log(path, 0)
+        let _ = copy_log("$path.1", 0, json)
+        let offset = copy_log(path, 0, json)
         if !follow { return 0 }
         let watching = try std.sys.Signals.open([.Int, .Term])
         let .Ok(signals) = move watching else { fail stuck("could not watch for Ctrl-C.") }
@@ -774,11 +787,11 @@ pub fn server_logs(part: str, follow: bool) -> u8 needs { std.sys.Env, std.sys.F
             let now = std.sys.Fs.stat(path) ?? std.sys.Stat { kind: .File, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0 }
             if now.inode != inode {
                 // It was started again: what is left of the old one is now the older file.
-                let _ = copy_log("$path.1", offset)
+                let _ = copy_log("$path.1", offset, json)
                 inode = now.inode
                 offset = 0
             }
-            offset = copy_log(path, offset)
+            offset = copy_log(path, offset, json)
         }
         signals.close() ?? ()
         0u8

@@ -281,19 +281,44 @@ Done in `blood-p4-telemetry-2`:
   (`repeat_window_ms`), then once more with `count`, how many followed; a request on a kept
   connection that broke as it was used is sent once more on a new one.
 
-### 2b: the node, the keeper and the trace
+### 2b-1: the node, endings and the logs' disk
 
-- `mend-node` on `std.Log`, with its export.
-- `traceparent` from the CLI's request through the API, the turn and job rows (migration 11;
-  4.1e's operation ids take 10), `nodeproto`, `guestproto`, and what starts a runner or a proxy. A
-  client's `traceparent` is a stranger's input: only an authenticated request's is read, and only
-  its ids, never its sampling flag or `tracestate`.
-- The node reports how a guest, a proxy or a runner ended (`exit.blood`), out of memory read from the
-  cgroup's `memory.events`; the keeper reports the server and the node.
-- `runner.log` and a Docker guest's log bounded.
-- The proxy stops at the write that failed, not the next tick.
-- `mend server logs`, and the tail a failed `mend server start` prints, render records as text,
-  pass through what is not JSON, and take `--json`.
+Done in `blood-p4-telemetry-3`:
+
+- `mend-node serve` writes records with each line's words, targets `node`, `node.slot`,
+  `node.drive`, `node.ship`, `node.restore`, `node.remove`, `node.export`, `node.network`, and
+  the session's id where its line names one; what a person runs (`run`, `exec`, `attach`, `rm`,
+  `stop`, `save`, `pair`) still prints text. Spans: `ship` (one capture shipped, at Debug),
+  `restore` and `removal`.
+- It exports, off until `OTEL_EXPORTER_OTLP_ENDPOINT` or `SENTRY_DSN`, with its vocabulary
+  (`words.blood`, checked against its sources, and `ending_words`). Each of `serve`'s tasks
+  provides `telemetry.export.Export` around what it runs, over the one queue `main` made, and the
+  slots and the tender run in `serve_slots`: with the layer provided once around `cmd_serve`, Blood
+  0.0.28's lowering refuses `cmd_serve` ("BIR ownership rule UseUninit: reading from an
+  uninitialized or already-moved slot", at its forks) though `blood check` accepts it, while the
+  same layer builds around the server's forks. Each task has its own span tracker, so a span that
+  crosses tasks passes its context. CI's `checks` builds every program for that reason.
+- How a proxy ended, said by `egress.node` when it starts the next one, from the keeper's
+  `egress.exit`, the last `blood trap:` line of its log and the cgroup's `memory.events`:
+  `exit.trap` (with the trap's kind as `reason`), `exit.oom` (SIGKILL while `oom_kill` rose since
+  it started), `exit.signal` (with the signal's name), `exit.failed` or `exit.ok`.
+- The proxy stops in the turn of its loop whose write to its keeper failed, not at its next tick:
+  in the Docker test that kills the keeper, 0 of 50 requests failed (5 before; 0 when SIGPIPE
+  ended it).
+- `runner.log` becomes `runner.log.1` past 1 MiB before a runner opens it again; a Docker
+  workspace's log, which Docker keeps, is at most 1 MiB and one older file
+  (`--log-driver local`).
+- `mend server logs` shows records as text (`HH:MM:SS LEVEL target: message (error.kind)`, a span's
+  end with how long it took), passes through what is not a record, and takes `--json` for the lines
+  as they are. The tail a failed `mend server start` prints is rendered the same way.
+
+### 2b-2: the trace
+
+- `traceparent` from the CLI's request through the API, the turn and job rows (migration 12),
+  `nodeproto`, `guestproto`, and what starts a runner or a proxy. A client's `traceparent` is a
+  stranger's input: only an authenticated request's is read, and only its ids, never its sampling
+  flag or `tracestate`.
+- How a guest and a runner ended; the keeper reports the server and the node.
 
 ### 2c: what to scrape
 

@@ -90,7 +90,7 @@ priv fn run(cmd: Cmd) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.
         .Node { args } => node_passthrough(args),
         .ServerStop => server_stop(),
         .ServerStatus => server_status(),
-        .ServerLogs { part, follow } => server_logs(part, follow),
+        .ServerLogs { part, follow, json } => server_logs(part, follow, json),
         .ServerKeep { state } => keep(state),
         _ => with_login(cmd, std.Redacted.new("")),
     }

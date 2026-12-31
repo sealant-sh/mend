@@ -515,7 +515,8 @@ priv fn keep_network(cfg: Config, rec: Record) needs { std.Log, vmm.Vmm, linux.S
     if !runner_answers(cfg, rec.id) {
         let plan = std.path.join(dir, "runner.json")
         let argv: Vec<str> = [cfg.runner.clone(), "adopt", "--plan", plan]
-        let _ = keep_runner_log(std.path.join(dir, "runner.log")) // discard: whether it was moved aside; a log past its bound waits for the next start
+        // Whether it was moved aside does not matter here: one that could not be waits for the next start.
+        let _ = keep_runner_log(std.path.join(dir, "runner.log"))
         let pid = linux.Sys.spawn_detached(linux.blob(argv).view_of(), linux.blob(["PATH=/usr/bin:/bin"]).view_of(), linux.cpath(std.path.join(dir, "runner.log")).view_of())
         if pid <= 0 { fail failed("cannot start ${cfg.runner}: errno ${-pid}") }
         let deadline = now_ms() + 15_000

@@ -63,7 +63,7 @@ pub enum Cmd {
     ServerStop
     ServerStatus
     /// `part` is `server`, `node` or `postgres`.
-    ServerLogs { part: str, follow: bool }
+    ServerLogs { part: str, follow: bool, json: bool = false }
     /// The keeper of the install in `state`, which `mend server start` runs in the background.
     ServerKeep { state: str }
 }
@@ -193,14 +193,14 @@ priv fn parse_server_cmd(args: Vec<str>) -> Cmd fails { Usage } {
             if sub == "stop" { .ServerStop } else { .ServerStatus }
         },
         "logs" => {
-            let w = words(args, 2, topic, ["--follow", "-f"])?
+            let w = words(args, 2, topic, ["--follow", "-f", "--json"])?
             if w.help { return .Help { topic } }
             if w.operands.len() > 1 { fail usage("server logs takes one part, not ${w.operands.len()}.", topic) }
             let part = w.operands.get_cloned(0) ?? "server"
             if part != "server" && part != "node" && part != "postgres" {
                 fail usage("server logs shows server, node or postgres, not $part.", topic)
             }
-            .ServerLogs { part, follow: w.follow }
+            .ServerLogs { part, follow: w.follow, json: w.json }
         },
         // Not in the help: `mend server start` runs it.
         "keep" => {

@@ -93,8 +93,8 @@
     "show": "^access"
   },
   "telemetry": {
-    "why": "what leaves a program, against stand-ins, the OpenTelemetry Collector and promtool",
-    "args": ["pkg/telemetry", "pkg/telemetry/export", "--tag", "telemetry"]
+    "why": "what leaves a program, against stand-ins, the OpenTelemetry Collector and promtool, and mend-node exporting",
+    "args": ["pkg/telemetry", "pkg/telemetry/export", "apps/mend-node", "--tag", "telemetry"]
   },
   "tls": {
     "why": "TLS 1.1 refused, against OpenSSL's s_server",

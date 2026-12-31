@@ -212,6 +212,7 @@ egress.no bytes make the PROXY v2 reader trap
 egress.no bytes make the head parsers trap
 egress.no load, revocation, heartbeat or lapse leaves a revoked or lease-less secret in use
 egress.node.Restricted access lists its hosts, a path makes the proxy see requests, and Standard lists none
+egress.node.a proxy's end is read as a trap, out of memory, a signal or a failure
 egress.node.a reply from the admin socket is read whole by its Content-Length
 egress.only origin-form targets without fragments are origin form
 egress.only strict literals are addresses
@@ -305,6 +306,7 @@ mend.a part that keeps ending waits longer each time, up to half a minute
 mend.a process is known by its start time, read from after its name
 mend.a project is chosen by name, by id, or because it is the only one
 mend.a project name and a session title come from what was typed
+mend.a record reads as text, a span's end with how long it took, and other lines as they are
 mend.a response head gives its status, length and framing
 mend.a sequence split between two pieces is still removed
 mend.a session is named by its id or the start of exactly one
@@ -516,6 +518,7 @@ vmm.ch.a keeper's status reads as an exit, and nothing else does
 vmm.ch.a monitor outlives its starter's process tree, and its keeper keeps how it ended
 vmm.ch.a monitor that is dying is waited for, and one that lives and does not answer is silent
 vmm.ch.a process's start time and state are read past a name that holds spaces and parentheses
+vmm.ch.a runner's log past its bound is moved aside before it is opened again, over the older one
 vmm.ch.an API reply is read whole by its Content-Length, and only HTTP is a reply
 vmm.ch.only Cloud Hypervisor's own version line is read as a version
 vmm.ch.the monitor is jailed and the base disk stays read-only
