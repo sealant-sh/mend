@@ -32,12 +32,29 @@ test "pid 0, pid 1, the test itself, its process group, and a process named for 
     }
 }
 
-/// Starts `sleep 30` as this test's child, with `argv0` as its argv[0], and `marker` among its
-/// arguments.
-priv fn sleeper(argv0: str, marker: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+/// Starts `sh -c 'read x' NAME MARKER` as this test's child: a program that takes any arguments
+/// and waits, held by the standard input this test keeps open, with `marker` among its arguments.
+/// With `systemd`, bash's `exec -a` makes its argv[0] `systemd` (a `/bin/sh` may be dash, which
+/// has no `exec -a`).
+priv fn waiter(marker: str, systemd: bool) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let c = std.sys.command("/bin/sh")
-    c.args = ["-c", "exec -a \"$$0\" /bin/sleep 30 \"$$1\"", argv0.clone(), marker.clone()]
+    c.args = if systemd {
+        ["-c", "exec bash -c 'exec -a systemd bash -c \"read x\" waiter \"$$1\"' x \"$$1\"", "x", marker.clone()]
+    } else {
+        ["-c", "read x", "waiter", marker.clone()]
+    }
     std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?
+}
+
+/// Waits, within 10 s, until process `pid`'s command line starts with `argv0` and holds `marker`:
+/// the process has become the program it was started as.
+priv fn becomes(pid: u64, argv0: str, marker: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0u64..1_000 {
+        let args = args_of(pid)
+        if (args.get_cloned(0) ?? "") == argv0 && (args.any { a => a == marker }) { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
 }
 
 /// Whether child `c` ended within 10 s; it is closed either way.
@@ -54,26 +71,30 @@ test "a process is signalled only when it is the program named, in the test's di
         defer std.r#test.TempDir.close(move d)?
         let dir = d.path()
         let marker = "$dir/marker"
+        let sh: Vec<str> = ["/bin/sh"]
         // The right one: its program, an argument under the test's directory.
-        let a = sleeper("/bin/sleep", marker)?
+        let a = waiter(marker, false)?
         let pid = a.pid().to_u64()
+        assert becomes(pid, "/bin/sh", marker)
         let wrong_program = kill(pid, Its { programs: ["/bin/cat"], dir: dir.clone() }, 9)
-        let wrong_dir = kill(pid, Its { programs: ["/bin/sleep"], dir: "/tmp/not-this-test-at-all" }, 9)
-        let wrong_start = kill(pid, Its { programs: ["/bin/sleep"], started: started(pid) + 1 }, 9)
+        let wrong_dir = kill(pid, Its { programs: sh.clone(), dir: "/tmp/not-this-test-at-all" }, 9)
+        let wrong_start = kill(pid, Its { programs: sh.clone(), started: started(pid) + 1 }, 9)
         assert wrong_program.contains("not /bin/cat") && wrong_dir.contains("names nothing in") && wrong_start.contains("used again")
-        assert pids_of(Its { programs: ["/bin/sleep"], dir: dir.clone() }) == [pid]
-        assert kill(pid, Its { programs: ["/bin/sleep"], dir: dir.clone() }, 9) == ""
+        assert pids_of(Its { programs: sh.clone(), dir: dir.clone() }) == [pid]
+        assert kill(pid, Its { programs: sh.clone(), dir: dir.clone() }, 9) == ""
         assert ended(move a)
         // Known by when it started.
-        let b = sleeper("/bin/sleep", "x")?
+        let b = waiter("$dir/other", false)?
         let bp = b.pid().to_u64()
-        assert kill(bp, its_now(bp, ["/bin/sleep"]), 9) == ""
+        assert becomes(bp, "/bin/sh", "$dir/other")
+        assert kill(bp, its_now(bp, sh.clone()), 9) == ""
         assert ended(move b)
         // One called systemd is refused, even named and in the test's directory.
-        let c = sleeper("systemd", marker)?
+        let c = waiter(marker, true)?
         let cp = c.pid().to_u64()
+        assert becomes(cp, "systemd", marker)
         assert kill(cp, Its { programs: ["systemd"], dir: dir.clone() }, 9).contains("never signals")
-        let _ = try std.sys.Process.kill(cp, 9)
+        let _ = try std.sys.Process.kill(c.pid().to_u64(), 9)
         assert ended(move c)
     }
 }
