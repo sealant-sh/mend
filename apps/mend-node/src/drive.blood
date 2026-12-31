@@ -465,6 +465,24 @@ priv fn stop_agent<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, nam
     }
 }
 
+/// The most ended agents a session remembers to remove.
+priv const MAX_ENDED: u64 = 64
+
+/// Removes the guest's record of each of `ended`, and gives back the ones it keeps still: those
+/// still ending. One the guest no longer has is done with.
+priv fn remove_ended<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, ended: Vec<str>) -> Vec<str> needs { std.sys.Clock } {
+    let left: Vec<str> = []
+    for n in ended {
+        let removed = try c.done(.Remove { name: n.clone() })
+        let gone = match removed {
+            .Ok(_) => true,
+            .Err(e) => match e { .Refused { error } => error == guestproto.Error.UnknownProcess, _ => false },
+        }
+        if !gone { left.push(n.clone()) }
+    }
+    left
+}
+
 /// Stops each of `strays`, earlier agent processes whose stop did not go through, and gives back
 /// the ones still running.
 priv fn stop_strays<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, strays: Vec<str>) -> Vec<str> needs { std.sys.Clock } {
@@ -478,7 +496,13 @@ priv fn stop_strays<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, st
 /// stop did not go through is stopped first, and while one still runs nothing starts: two agents
 /// would take one conversation.
 priv fn start_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { runtime.Runtime, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke, Lost } {
-    s.st.strays = stop_strays(mut c, s.st.strays)
+    let left = stop_strays(mut c, s.st.strays)
+    // A stray stopped now is ended too, and its record goes with the others' once it has exited.
+    for n in s.st.strays { if !left.contains(n) { s.st.ended.push(n.clone()) } }
+    s.st.strays = left
+    s.st.ended = remove_ended(mut c, s.st.ended)
+    // Kept to a bound: past it the guest makes room by itself, oldest exited first.
+    while s.st.ended.len() > MAX_ENDED { let _ = s.st.ended.remove(0) ?? "" }
     if !s.st.strays.is_empty() {
         save(s)?
         fail Lost { why: "an earlier ${agent_name(agent_of(s.st))} process (${std.text.join(s.st.strays, ", ")}) cannot be stopped, so no other starts beside it on its conversation" }
@@ -667,9 +691,13 @@ priv fn lose_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sy
             }
         }
     }
-    if !s.st.run.is_empty() && s.st.started && !stop_agent(mut c, s.st.run) {
-        say("session ${s.st.session}: cannot stop ${s.st.run} now; it is stopped before the next process starts")
-        s.st.strays.push(s.st.run.clone())
+    if !s.st.run.is_empty() && s.st.started {
+        if stop_agent(mut c, s.st.run) {
+            s.st.ended.push(s.st.run.clone())
+        } else {
+            say("session ${s.st.session}: cannot stop ${s.st.run} now; it is stopped before the next process starts")
+            s.st.strays.push(s.st.run.clone())
+        }
     }
     s.st.run = ""
     s.st.started = false

@@ -1235,3 +1235,72 @@ test "a guest whose log cannot be written, as on a full disk, serves and saves a
         assert alive
     }
 }
+
+// The guest's table of processes holds `guestproto.MAX_PROCESSES` (256), and records stay until
+// they are removed. A node that never removes one, as an agent restarted again and again leaves
+// them, must not stop the workspace from starting anything: a full table forgets the process that
+// exited first of those nobody reads (a reader's attachment ends once it was sent the exit).
+// Run as the built guest (`guest-bin`).
+
+priv fn quick(name: str) -> guestproto.Start {
+    guestproto.Start { name: name.clone(), argv: ["true"], env: ["PATH=/usr/bin:/bin"], cwd: "/", user: .Current, io: .Pipes }
+}
+
+/// Waits until process `name`'s exit is written: its record says so in `List`.
+priv fn exited(r: Rig, name: str, ms: u64) -> bool needs { Sys } fails { Broke } {
+    let deadline = Sys.now_ms() + ms.to_i64()
+    loop {
+        match call(r, .List, 10_000)? {
+            .Processes { list } => {
+                for p in list { if p.name == name && p.state is .Exited { .. } { return true } }
+            },
+            other => fail Broke { why: "List: ${std.text.show(other)}" },
+        }
+        if Sys.now_ms() > deadline { return false }
+        let _ = Sys.sleep_ms(20)
+    }
+}
+
+@tag("guest-bin")
+@timeout(ms: 600_000)
+test "300 processes that exit and are never removed all start, the oldest go first, and one still running is kept" {
+    provide { std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let r = rig(bin, "room")?
+        r.up(0)?
+        let failures: Vec<str> = []
+        let ran = try {
+            // One that runs the whole time: a full table never makes room by forgetting it.
+            let long = guestproto.Start { name: "still-running", argv: ["sleep", "600"], env: ["PATH=/usr/bin:/bin"], cwd: "/", user: .Current, io: .Pipes }
+            let first = call(r, .Start { start: long }, 10_000)?
+            if !(first is .Started { .. }) { failures.push("the first start: ${std.text.show(first)}") }
+            for i in 0u64..300 {
+                let name = "agent-$i"
+                let got = call(r, .Start { start: quick(name) }, 10_000)?
+                if !(got is .Started { .. }) {
+                    failures.push("start $i: ${std.text.show(got)}")
+                    break
+                }
+                if !exited(r, name, 30_000)? { failures.push("$name did not exit") }
+            }
+            let list = match call(r, .List, 10_000)? {
+                .Processes { list } => list,
+                _ => [],
+            }
+            let names: Vec<str> = []
+            for p in list { names.push(p.name.clone()) }
+            if names.len() > guestproto.MAX_PROCESSES { failures.push("the table holds ${names.len()}") }
+            if !names.contains("still-running") { failures.push("the process still running was forgotten") }
+            if !names.contains("agent-299") { failures.push("the last start is not in the table") }
+            // The ones that exited first went first.
+            if names.contains("agent-0") { failures.push("agent-0, the oldest unread, is still kept") }
+        }
+        if ran is .Err(e) { failures.push("ran: ${e.why}") }
+        r.done()
+        for f in failures { std.sys.Stdio.eprintln(f) }
+        assert failures.is_empty()
+    }
+}

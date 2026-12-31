@@ -256,8 +256,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Proc
     let command = all[0].clone()
     let rest: Vec<str> = []
     for i in 1..all.len() { rest.push(all[i].clone()) }
-    // A layer that calls C is provided here, in `main`, and nowhere else.
-    provide { std.tasks.PoolTasks, linux.Sys, ossl.Sys } {
+    // A layer that calls C is provided here, in `main`, and nowhere else. Standard output and
+    // error wait for room when a parent left them non-blocking (`stdwrite.Waiting`).
+    provide { std.tasks.PoolTasks, linux.Sys, ossl.Sys, stdwrite.Sys, stdwrite.Waiting } {
         // A machine's own commands: no runtime is needed.
         if command == "pair" || command == "rotate-token" || command == "install" || command == "uninstall" {
             let done = try machine_command(command, rest)

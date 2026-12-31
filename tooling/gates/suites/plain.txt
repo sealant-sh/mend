@@ -350,7 +350,10 @@ node.a new state directory is for its owner alone
 node.a prompt sent as its session gives its slot back is never lost, whatever the timing
 node.a unit runs serve with each word quoted as systemd reads it
 node.a workspace with no lease is left as it is, and a lease's writers each change their own part
+node.an acknowledgement of a session's forgotten log counts nothing of its new one as delivered
+node.an acknowledgement of the log a node has drops what it covers, and says where to go on from
 node.an agent the guest will not stop is kept, and one it stopped or no longer has is not
+node.an ended agent's record is removed at the next start once it exited, and kept while it still ends
 node.contract gate, ended before acknowledged: the turn starts and ends once, in that order
 node.contract gate, joined again in the middle: the same output and inputs ask for the same writes
 node.contract: a question is opened by both agents and answered once, in each one's words
@@ -359,6 +362,7 @@ node.contract: an answer that cannot be read, or the end of the output, is unkno
 node.lingering is said as it is, and not knowing is not a no
 node.records survive encoding, and a torn last record is left out
 node.request keys name the process that asked and the agent's own id, and nothing else
+node.the agents a session remembers survive a node restart, and records from before them still read
 node.the node's ledger admits incarnations and asks in rising order, and none after a removal
 node.with every slot taken a session waits in line with its messages, and a failed one goes back
 nodeproto.a node token and an access key cannot be mistaken for each other
@@ -467,6 +471,8 @@ session.the model catches a session that waits for a word that never comes
 session.the model catches each planted bug by the invariant it breaks
 session.the same with three machines of one organization
 session.the table catches a placer that takes any connected machine when none fits
+stdwrite.1 MB through a non-blocking pipe whose reader is slow arrives whole, byte for byte
+stdwrite.a write to a descriptor that is not open fails, and says which
 store.a database URL that asks for TLS is refused and others never use it
 telemetry.a code leaves only when it is one of the program's own words
 telemetry.a key not on the list never leaves, whatever its value

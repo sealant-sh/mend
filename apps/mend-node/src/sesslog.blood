@@ -228,6 +228,9 @@ pub struct SessionState {
     /// Agent processes whose stop did not go through: each is stopped before the next one
     /// starts, so two never run in one workspace, nor one on a login that was withdrawn.
     @std.Json(omit_empty) pub strays: Vec<str> = []
+    /// Agent processes stopped, or exited, that the guest still keeps a record of: each is removed
+    /// before the next one starts, once it has exited, so restarts do not fill the guest's table.
+    @std.Json(omit_empty) pub ended: Vec<str> = []
 }
 
 pub fn session_dir(root: str, session: str) -> str { std.path.join(std.path.join(root, "sessions"), session) }
