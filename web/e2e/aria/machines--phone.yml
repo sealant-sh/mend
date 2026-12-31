@@ -2,6 +2,20 @@
   - heading "Machines" [level=1]
   - button "Add a machine"
   - list:
+    - listitem "gpu-box":
+      - heading "gpu-box" [level=2]
+      - text: The organization's
+      - paragraph: "It couldn't prepare its workspace image (mend-base:3f2a): docker build: no space left on device. It tries again by itself, and takes no new session until it has it."
+      - list:
+        - listitem: Runs 0 of the 2 sessions it runs at once.
+        - listitem: Last heard just now.
+        - listitem: linux/amd64, mend-node 0.2.0.
+      - button "Rename…"
+      - button "Drain"
+      - button "Sessions at once…"
+      - button "Remove…"
+      - paragraph: "Drain: it takes nothing new; each session on it is saved and stopped, and goes on on another machine at its next prompt."
+      - status
     - listitem "mac-mini":
       - heading "mac-mini" [level=2]
       - text: Yours
@@ -27,6 +41,20 @@
         - listitem: linux/amd64, mend-node 0.1.0.
       - button "Rename…"
       - button "Drain…"
+      - button "Sessions at once…"
+      - button "Remove…"
+      - paragraph: "Drain: it takes nothing new; each session on it is saved and stopped, and goes on on another machine at its next prompt."
+      - status
+    - listitem "new-box":
+      - heading "new-box" [level=2]
+      - text: The organization's
+      - paragraph: "Getting its workspace image (mend-base:3f2a) ready: it takes a new session once it has it."
+      - list:
+        - listitem: Runs 0 of the 4 sessions it runs at once.
+        - listitem: Last heard just now.
+        - listitem: linux/amd64, mend-node 0.2.0.
+      - button "Rename…"
+      - button "Drain"
       - button "Sessions at once…"
       - button "Remove…"
       - paragraph: "Drain: it takes nothing new; each session on it is saved and stopped, and goes on on another machine at its next prompt."

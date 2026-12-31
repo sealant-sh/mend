@@ -24,7 +24,7 @@ import { useWide } from "#/lib/wide.ts";
 import { failureWords, type Words } from "#/lib/words.ts";
 
 /** The reasons a session waits that are about machines: the page says where it could run, and why not. */
-const MACHINE_WAITS = new Set(["no_machine", "node_silent", "node_drained"]);
+const MACHINE_WAITS = new Set(["no_machine", "node_silent", "node_drained", "image_preparing", "image_failed"]);
 
 /** The session page's tabs, in order. */
 const VIEWS = ["conversation", "change", "saves"] as const;

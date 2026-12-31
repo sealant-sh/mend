@@ -7,8 +7,8 @@ const machine = (over: Partial<Machine> = {}): Machine => ({ id: "m1", name: "ma
 const seen = { sinceRead: 0, elsewhere: true, server: "0.2.0" };
 
 describe("a machine's reasons, the one to act on first", () => {
-  it("are said in one order: removing, version, never, away, drained, memory, disk, full", () => {
-    expect(REASONS).toEqual(["removing", "version", "never", "away", "memory", "disk", "drained", "full"]);
+  it("are said in one order: removing, version, never, away, image failed, memory, disk, image preparing, drained, full", () => {
+    expect(REASONS).toEqual(["removing", "version", "never", "away", "image_failed", "memory", "disk", "image_preparing", "drained", "full"]);
     // Drained, and silent since: the silence is the one to look at first.
     expect(reasons(machine({ state: "away" }))).toEqual(["away"]);
     const both = machine({ state: "drained", version_problem: "upgrade mend-node to 0.2.0", sessions: 4, max_sessions: 4 });
@@ -16,6 +16,29 @@ describe("a machine's reasons, the one to act on first", () => {
     expect(stateSentence(both, seen).words).toMatch(/^It takes no new work: it runs another version, and this server 0\.2\.0\. Upgrade mend-node/);
     // The rest follow as facts.
     expect(facts(both, seen).slice(0, 2)).toEqual(["Drained: it takes nothing new.", "Runs 4 of the 4 sessions it runs at once."]);
+  });
+
+  it("says a workspace image being prepared, or one it couldn't prepare, with why; nothing before it said", () => {
+    const failed = machine({ image: "mend-base:3f2a", image_state: "failed", image_why: "docker build: no space left on device" });
+    expect(reasons(failed)).toEqual(["image_failed"]);
+    expect(stateSentence(failed, seen)).toEqual({ words: "It couldn't prepare its workspace image (mend-base:3f2a): docker build: no space left on device. It tries again by itself, and takes no new session until it has it.", trouble: true });
+    const preparing = machine({ image: "mend-base:3f2a", image_state: "preparing" });
+    expect(stateSentence(preparing, seen)).toEqual({ words: "Getting its workspace image (mend-base:3f2a) ready: it takes a new session once it has it.", trouble: false });
+    // Drained while it prepares: the image is said first, drained follows as a fact.
+    expect(facts(machine({ state: "drained", image_state: "failed" }), seen)[0]).toBe("Drained: it takes nothing new.");
+    expect(facts(machine({ state: "drained", image_state: "preparing", image_why: "" }), seen)[0]).toBe("Drained: it takes nothing new.");
+    expect(facts(machine({ state: "away", seen_secs: 120, image_state: "failed", image_why: "pull refused" }), seen)[0]).toBe("Its workspace image couldn't be prepared: pull refused. It tries again by itself.");
+    // Ready says which; "" says nothing of an image.
+    expect(facts(machine({ image: "mend-base:3f2a", image_state: "ready" }), seen)).toContain("Workspace image mend-base:3f2a, ready.");
+    expect(reasons(machine({ image_state: "" }))).toEqual([]);
+    expect(facts(machine({ image: "mend-base:3f2a", image_state: "" }), seen).join(" ")).not.toContain("image");
+  });
+
+  it("puts a machine that couldn't prepare its image with those that can't take work, and one preparing with drained and full", () => {
+    const list = [machine({ id: "ok", name: "ok" }), machine({ id: "prep", name: "prep", image_state: "preparing" }), machine({ id: "bad", name: "bad", image_state: "failed" })];
+    expect(ordered(list).map((m) => m.id)).toEqual(["bad", "prep", "ok"]);
+    expect(TROUBLE.has("image_failed")).toBe(true);
+    expect(TROUBLE.has("image_preparing")).toBe(false);
   });
 
   it("says where sessions go when it can't run them: elsewhere, or they wait, when no other machine may take them", () => {
