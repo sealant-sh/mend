@@ -1,8 +1,8 @@
 namespace store
 
 /// A project's network policy, held by the server and sent to each workspace's proxy as a
-/// revision (docs/blood-git-logins.md, 6). No row is Standard at revision 0. Migration 19 is the
-/// store's limits' (#2337).
+/// revision (docs/blood-git-logins.md, 6). No row is Standard at revision 0. Migration 19 is merging
+/// pull requests' (#2337).
 pub const M0020_NETWORK_POLICIES: str = r#"
 CREATE TABLE network_policies (
     project_id uuid PRIMARY KEY REFERENCES projects (id) ON DELETE CASCADE,

@@ -9374,6 +9374,114 @@
           }
         ]
       }
+    },
+    "/projects/{id}/network": {
+      "get": {
+        "operationId": "NetworkPolicy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkPolicy"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -12135,6 +12243,63 @@
           "head"
         ],
         "description": "A merge asked of pull request `pull`: with `method` (`merge`, `squash` or `rebase`; \"\" when the\nrepository allows one), while its head is `head`, the one the person saw (`head_sha`)."
+      },
+      "NetworkPolicy": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "host": {
+                  "type": "string"
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "host"
+              ],
+              "description": "A host a Restricted network policy allows: an exact name or address, lowercase, never a\nwildcard; on `ports` (443 when none are given), and only under `paths` when any are."
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "changed_by": {
+            "type": "string",
+            "default": ""
+          },
+          "changed_at": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "project",
+          "mode",
+          "revision"
+        ],
+        "description": "A project's network policy (docs/blood-git-logins.md, 6). `standard`: the public internet,\nless private, metadata and host addresses. `restricted`: only `hosts`, with what every\nworkspace keeps whatever the policy says (its agent's login, its Git logins and its project's\nrepositories, fetched). Revision 0 is the Standard every project has until an owner changes it."
       },
       "MachineList": {
         "type": "object",

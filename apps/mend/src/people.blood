@@ -727,18 +727,23 @@ priv fn wire_accept_new(token: str, name: str, login: str, pw: std.Redacted<str>
     std.json.encode(AcceptWire { token: token.clone(), name: name.clone(), login: login.clone(), password: pw.expose().to_owned(), key_name: key_name.clone() })
 }
 
+/// Until the server's policy reaches each proxy (docs/blood-git-logins.md, 6b), a machine started
+/// with `--access restricted` restricts its workspaces by its own flags. Taken out in 6b.
+pub const FLAGS_STRICTER: str = "For now, a machine started with --access restricted keeps its workspaces to its own list, which may be stricter than this.\n"
+
 /// A project's network policy, as `mend project network` says it.
 pub fn network_text(p: api.NetworkPolicy) -> str {
     let since = if p.revision == 0 { "as every project starts" } else { "revision ${p.revision}, changed ${p.changed_at}" }
     if p.mode != "restricted" {
-        return "Standard ($since): its workspaces reach the public internet, never a private, metadata or host address.\n"
+        return "Standard ($since): its workspaces reach the public internet, never a private, metadata or host address.\n$FLAGS_STRICTER"
     }
     let out = "Restricted ($since): its workspaces reach only these hosts, and what every workspace keeps (its agent's login, its Git logins, and its repositories, to fetch them).\n"
-    if p.hosts.is_empty() { return "${out}No host is listed.\n" }
+    if p.hosts.is_empty() { return "${out}No host is listed.\n$FLAGS_STRICTER" }
     for h in p.hosts {
         let ports: Vec<str> = []
         for n in h.ports { ports.push("$n") }
         out.push("  ${h.host}:${std.text.join(ports, ",")}${if h.paths.is_empty() { "" } else { " under ${std.text.join(h.paths, ", ")}" }}\n")
     }
+    out.push(FLAGS_STRICTER)
     out
 }
