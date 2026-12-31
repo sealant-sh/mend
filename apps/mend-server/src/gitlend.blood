@@ -22,6 +22,9 @@ pub const GIT_PROBE_WORDS: str = "the prompt waits while the server looks whethe
 /// words of a wait.
 pub struct GitNow {
     pub lends: Vec<(store.GitLoginRow, Vec<forge.RepoUrl>)>
+    /// The repositories cloned with no login: fetched under Restricted through a binding with none
+    /// (`runtime.proxy_git` gives it only where the policy needs it).
+    pub anon: Vec<forge.RepoUrl> = []
     pub key: str
     pub reason: Option<api.Waiting> = .None
     pub words: str = ""
@@ -40,6 +43,7 @@ priv fn consent_of(g: store.SessionGit, repo: store.GitRepoRow, url: forge.RepoU
 pub fn git_now(session_id: str) -> GitNow needs { sql.Db } fails { sql.Error } {
     let .Some(g) = store.session_git(session_id)? else { return GitNow { lends: [], key: "" } }
     let lends: Vec<(store.GitLoginRow, Vec<forge.RepoUrl>)> = []
+    let anon: Vec<forge.RepoUrl> = []
     let keys: Vec<str> = []
     let ask_host = ""
     let probe = false
@@ -53,7 +57,10 @@ pub fn git_now(session_id: str) -> GitNow needs { sql.Db } fails { sql.Error } {
             reach: forge.Reach.parse(repo.reach),
         }
         match forge.plan(facts) {
-            .Anonymous => {},
+            .Anonymous => {
+                anon.push(url.clone())
+                keys.push("none:${url.text()}")
+            },
             .Probe => probe = true,
             .Ask => if ask_host.is_empty() { ask_host = url.authority() },
             .Lend => {
@@ -72,9 +79,9 @@ pub fn git_now(session_id: str) -> GitNow needs { sql.Db } fails { sql.Error } {
     }
     keys.sort()
     let key = std.text.join(keys, ",")
-    if !ask_host.is_empty() { return GitNow { lends, key, reason: .Some(.GitConsent), words: git_consent_words(ask_host) } }
-    if probe { return GitNow { lends, key, reason: .Some(.GitProbe), words: GIT_PROBE_WORDS } }
-    GitNow { lends, key }
+    if !ask_host.is_empty() { return GitNow { lends, anon, key, reason: .Some(.GitConsent), words: git_consent_words(ask_host) } }
+    if probe { return GitNow { lends, anon, key, reason: .Some(.GitProbe), words: GIT_PROBE_WORDS } }
+    GitNow { lends, anon, key }
 }
 
 /// The bindings of `now`, each login opened from its seal for this one message. A login that does
@@ -92,11 +99,41 @@ pub fn open_lends(k: LoginKey, session_id: str, now: GitNow) -> Vec<nodeproto.Gi
         }
         let kind = forge.Kind.parse(l.forge) ?? .GitHub
         let auth = forge.basic_auth(kind, token.expose())
-        // One binding for each host and port; a login is for one host, so its URLs share one.
+        // One binding for each host and port; a login is for one host, so its URLs share one. A
+        // repository also cloned with none, under another spelling, goes with none: a "without"
+        // is never served by someone's login.
         let first = urls[0]
         let repos: Vec<str> = []
-        for u in urls { if !repos.contains(u.path) { repos.push(u.path.clone()) } }
-        out.push(nodeproto.GitLend { host: first.host.clone(), port: first.port.to_u64(), repos, authorization: auth })
+        for u in urls {
+            let none = (now.anon.find { a => a.host == u.host && a.port == u.port && egress.git_repo_key(a.path) == egress.git_repo_key(u.path) }) is .Some(_)
+            if !none && !repos.contains(u.path) { repos.push(u.path.clone()) }
+        }
+        if !repos.is_empty() { out.push(nodeproto.GitLend { host: first.host.clone(), port: first.port.to_u64(), repos, authorization: auth }) }
+    }
+    for b in anon_lends(now) { out.push(b.clone()) }
+    out
+}
+
+/// The bindings with no login of `now`: one for each host and port of the repositories cloned
+/// with none, each repository once as the forge tells them apart.
+pub fn anon_lends(now: GitNow) -> Vec<nodeproto.GitLend> {
+    let places: Vec<(str, u64)> = []
+    for u in now.anon {
+        let place = (u.host.clone(), u.port.to_u64())
+        if !places.contains(place) { places.push(place) }
+    }
+    let out: Vec<nodeproto.GitLend> = []
+    for (host, port) in places {
+        let repos: Vec<str> = []
+        let keys: Vec<str> = []
+        for u in now.anon {
+            if u.host != host || u.port.to_u64() != port { continue }
+            let key = egress.git_repo_key(u.path)
+            if keys.contains(key) { continue }
+            keys.push(key)
+            repos.push(u.path.clone())
+        }
+        out.push(nodeproto.GitLend { host: host.clone(), port, repos, authorization: "" })
     }
     out
 }
@@ -105,8 +142,19 @@ pub fn open_lends(k: LoginKey, session_id: str, now: GitNow) -> Vec<nodeproto.Gi
 /// the channel holds something else. Returns whether the session may run, with the reason and
 /// words it waits with when not. A server that keeps no logins lends none, and waits for nothing.
 priv fn ensure_git(mut e: Engine, i: u64, session_id: str) -> (bool, str, Option<api.Waiting>) needs { std.Log, sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
-    if e.replay { return (true, "", .None) }
-    let .Some(k) = e.login_key.clone() else { return (true, "", .None) }
+    // A server that keeps no logins, or plays replay agents, lends none and waits for nothing, but
+    // still names the repositories cloned with none, which a Restricted workspace needs.
+    let key_now: Option<LoginKey> = if e.replay { .None } else { e.login_key.clone() }
+    let .Some(k) = key_now else {
+        let now = git_now(session_id)?
+        let held = e.links[i].git.lookup(session_id) ?? ""
+        let key = "none-only:${now.key}"
+        if held != key {
+            tell(mut e, i, .Git { session: session_id.clone(), version: store.next_login_version()?, git: anon_lends(now) })
+            e.links[i].git.insert(session_id.clone(), key)
+        }
+        return (true, "", .None)
+    }
     if machine_drained(e, e.links[i].node) {
         withdraw_git(mut e, i, session_id)?
         return (true, "", .None)

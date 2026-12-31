@@ -311,6 +311,54 @@ saying what happened.
   them, with a planted bug (`run_if_changed`: the policy sent before a turn only when the channel's
   record differs, which CI found) caught by name.
 
+### 6c: what Restricted keeps
+
+- **The project's repositories cloned with no login** (`forge.plan` says `Anonymous`: a public
+  one, or one its owner said to clone without) get a Git binding with no login: one for each host
+  and port, each repository once as the forge tells them apart (`anon_lends`). They go with the
+  lent ones in `ToNode.Git`, and their URLs are in the lends' key, so a repository added to the
+  project or removed reaches the proxy as a changed login does, before the next `Run` and on the
+  engine's sweep.
+- **Only where the policy would refuse the fetch.** The node gives the proxy a binding with no
+  login only under Restricted, and only with the repositories no rule of the policy covers, asked
+  for each repository with the proxy's own path check (a prefix): both of a fetch's requests under
+  one rule's paths, or a rule of the host with none, a project's rule or a node's own `--allow`
+  host (`runtime.access_covers`, `proxy_git`). An owner who lists `github.com` with the paths of
+  one of two repositories leaves the other's binding in place. Under Standard, or where
+  the owner listed the host, the workspace keeps what it does there now: a person's own token, a
+  push. The bindings and the policy are in the one document the node gives the proxy, so they
+  change together.
+- **What such a binding opens.** A binding may hold no login (`authorization` ""). Several may
+  share a host and port when no repository is in two of them, compared as the forge compares
+  them: case, and a trailing `.git` (`git_repo_key`). So an owner's login for one repository and
+  none for another they said to clone without never meet. A fetch is matched across every binding
+  of its host and port. A binding with no login takes the workspace's own `Authorization` off its
+  fetches, so it opens them and nothing more, and refuses a push to its own repositories alone
+  (`git_push_refused`): elsewhere on the host the rules decide, as they would with no binding, so a
+  person's own push to a repository the owner listed by path goes on. A binding with a login
+  refuses every push to its host, as before. Under Restricted a private repository fetched with
+  the workspace's own token is refused for that reason: connect a Git login (6d's words say so).
+- **What it does not hold.** As for the lent bindings, the path, the query and the method of a
+  fetch are held, not its other headers or its body: a `POST git-upload-pack` body reaches the
+  forge, for a repository the project names, and no one else.
+- **An SSH address** (`git@host:o/r`) is no binding: `forge.repo_url` reads `https://` alone.
+  It never worked in a workspace either way, under Standard too: the image has no `ssh` client, so
+  the clone fails at once with git's "cannot run ssh". Saying so when the repository is added to
+  the project is a piece of its own.
+- **A repository that moved** (a forge's 301 to its new name) is refused at the new path, which no
+  binding names; 6d says that it moved.
+- **4.2a's words:** a refused host is said in a person's words, naming what they typed and never
+  the proxy's own list (`host_refusal`): "*.example.com is a wildcard: name each host instead".
+- **Tests:** `pkg/egress` (a binding with no login, two on one host, overlap refused however
+  spelled, the lookup across them), `pkg/runtime` (`proxy_git` under Standard, Restricted, a
+  listed host, another port, a node's own hosts), the server's (`anon_lends`, `host_refusal`),
+  and `restricted_e2e_tests.blood` (`db`, CI only) on the stand-in forge with no Git login
+  connected. It has three projects on one public repository: Restricted with nothing listed, which
+  clones, fetches with the workspace's own `Authorization` taken off as the forge saw, and refuses
+  a private repository with the workspace's own token and the public internet; Restricted with the
+  forge listed, where the workspace's own token fetches a private repository and reaches the forge;
+  and Standard, which fetches with it as before, a push never refused by the proxy.
+
 ## PR 5: a pull request on GitHub from a landing
 
 `mend land <session> --pr [--base B] [--title T] [--body TEXT]`, or `mend pr <session>` for the

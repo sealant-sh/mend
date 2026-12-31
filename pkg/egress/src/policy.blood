@@ -339,7 +339,7 @@ pub fn Policy.secret_ids(p: Policy, host: str, port: u16) -> Vec<str> {
     for s in p.secrets {
         if s.hosts.contains(host) && s.ports.contains(port) { out.push(s.id.clone()) }
     }
-    if p.git_index(host, port) is .Some(i) { out.push(p.git[i].id.clone()) }
+    for g in p.git { if g.host == host && g.port == port { out.push(g.id.clone()) } }
     out.sort()
     out
 }

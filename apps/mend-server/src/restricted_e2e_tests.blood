@@ -1,0 +1,158 @@
+namespace mend.server
+
+// What a Restricted project keeps (docs/blood-git-logins.md, 6c), on the real server and node,
+// against the stand-in forge of `gitlend_e2e_tests.blood` (`forge.test`, smart HTTP by
+// `git http-backend`, every request's Authorization in its `seen.log`). No Git login is connected,
+// so the project's public repository is one cloned with none: under Restricted with nothing
+// listed, its fetches go through a binding with no login, which opens them and nothing more and
+// takes the workspace's own `Authorization` off; under Standard, and where the owner listed the
+// host, there is no such binding, and the workspace does there what it did before.
+
+/// What a fetch of `repo` (a path under `smart/`) from inside session `sid`'s workspace said, with
+/// the workspace's own `Authorization` when `own` is not "": git's last line and its status.
+priv fn fetch_in(r: Rig, f: LendForge, sid: str, repo: str, own: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let header = if own.is_empty() { "" } else { "-c http.extraHeader='Authorization: $own' " }
+    let script = "said=$$(GIT_TERMINAL_PROMPT=0 git ${header}ls-remote https://forge.test:${f.https}/smart/$repo.git HEAD 2>&1); s=$$?; printf '%s\\n' \"$$said\" | tail -1; echo \"status=$$s\""
+    let out = try in_workspace(r, sid, "agent", script)
+    match out { .Ok(o) => o.stdout.trim().replace("\n", " | "), .Err(e) => "no answer: ${std.text.show(e.kind)}" }
+}
+
+/// What a push to `repo` from inside session `sid`'s workspace said, with the workspace's own
+/// `Authorization`.
+priv fn push_in(r: Rig, f: LendForge, sid: str, repo: str, own: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let script = "cd /workspace/repo && GIT_TERMINAL_PROMPT=0 git -c http.extraHeader='Authorization: $own' push https://forge.test:${f.https}/smart/$repo.git HEAD:refs/heads/from-workspace 2>&1 | tail -2"
+    let out = try in_workspace(r, sid, "agent", script)
+    match out { .Ok(o) => o.stdout.trim().replace("\n", " | "), .Err(e) => "no answer: ${std.text.show(e.kind)}" }
+}
+
+/// The `auth=` the forge saw on the last request for `target`.
+priv fn auth_seen(f: LendForge, target: str) -> str needs { std.sys.Fs } {
+    let lines = forge_lines(f, target)
+    let last = lines.get_cloned(lines.len().saturating_sub(1)) ?? ""
+    let at = last.find(" auth=") ?? return "none seen"
+    let rest: str = last[at + 6..last.len()].clone()
+    let end = rest.find(" x-other=") ?? rest.len()
+    rest[0..end].clone()
+}
+
+@tag("db")
+@timeout(ms: 1_500_000)
+test "a Restricted project keeps its own repositories, fetched with no login and nothing more, while Standard and a listed host go as before" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a Restricted project keeps its own repositories, fetched with no login and nothing more, while Standard and a listed host go as before"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let f = match try start_lend_forge(r, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r)
+                fail e
+            },
+        }
+        let image = match try image_trusting(r, f.ca) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the forge's image: ${std.text.show(e)}")
+                end_lend_forge(f)
+                end_rig(r)
+                fail e
+            },
+        }
+        let rk = r.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r.db.clone(), db_url: r.db_url.clone(), key: r.key.clone(), dir: r.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let started: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
+            let node = bg_node_with(r, port, rig_path(r, "node.log"), [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = started else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}/smart"
+            // The workspace's own token for the forge, as a person might put it in their git.
+            let own = lend_basic()
+            connect_test_login(port, r.key, "codex")?
+            let me = call(port, "GET", "/auth/me", r.key, "")?
+            check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")
+            let origin = "http://127.0.0.1:$port"
+            let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            // Three projects on the one public repository: Standard, Restricted with nothing
+            // listed, and Restricted with the forge listed on its port.
+            let std_p = project_on(port, r.key, "standard", "$base/open/pub.git", mut failures)?
+            let shut_p = project_on(port, r.key, "shut", "$base/open/pub.git", mut failures)?
+            let listed_p = project_on(port, r.key, "listed", "$base/open/pub.git", mut failures)?
+            let shut = send(port, "POST", "/projects/$shut_p/network", "", cookie, origin, r#"{"mode":"restricted","hosts":[],"revision":0}"#)?
+            check(mut failures, shut.status == 200, "Restricted with nothing listed: ${shut.status} ${shut.body}")
+            let listed = send(port, "POST", "/projects/$listed_p/network", "", cookie, origin, "{\"mode\":\"restricted\",\"hosts\":[{\"host\":\"forge.test\",\"ports\":[${f.https}]}],\"revision\":0}")?
+            check(mut failures, listed.status == 200, "Restricted with the forge listed: ${listed.status} ${listed.body}")
+            let sids: Vec<str> = []
+            for (p, what) in [(std_p, "Standard"), (shut_p, "Restricted with nothing listed"), (listed_p, "Restricted with the forge listed")] {
+                let sid = session_in(port, r.key, p, mut failures)?
+                let t = prompt(port, r.key, sid, "hello", mut failures)?
+                let (_, o) = turn_text(read_until_settled(port, r.key, sid, t, 300_000)?.view_of(), t)
+                check(mut failures, o == "completed", "$what: the first turn cloned the project's repository and completed: $o")
+                sids.push(sid)
+            }
+            let std_s = sids.get_cloned(0) ?? ""
+            let shut_s = sids.get_cloned(1) ?? ""
+            let listed_s = sids.get_cloned(2) ?? ""
+
+            // Restricted with nothing listed: its own repository is fetched, with no login.
+            let pub_fetch = fetch_in(r, f, shut_s, "open/pub", "")
+            check(mut failures, pub_fetch.contains("HEAD") && pub_fetch.ends_with("status=0"), "Restricted: the project's repository is fetched: $pub_fetch")
+            let pub_own = fetch_in(r, f, shut_s, "open/pub", own)
+            check(mut failures, pub_own.ends_with("status=0") && auth_seen(f, "/smart/open/pub.git/info/refs") == "-", "Restricted: its fetch carries no Authorization, the workspace's own taken off: $pub_own, the forge saw ${auth_seen(f, "/smart/open/pub.git/info/refs")}")
+            // Anything else on the forge is refused, a private repository with the workspace's own
+            // token too, and the public internet.
+            let other = fetch_in(r, f, shut_s, "private/app", own)
+            check(mut failures, !other.ends_with("status=0") && (other.contains("403") || other.contains("not_a_git_fetch")), "Restricted: another repository on the forge is refused, with the workspace's own token too: $other")
+            let away = nw_probe(r, shut_s)
+            check(mut failures, nw_refused(away), "Restricted: the public internet is refused: $away")
+
+            // Restricted with the forge listed: the owner opened the host, and the workspace's own
+            // token goes as it did.
+            let listed_own = fetch_in(r, f, listed_s, "private/app", own)
+            check(mut failures, listed_own.contains("HEAD") && listed_own.ends_with("status=0"), "listed: the workspace's own token fetches a private repository: $listed_own")
+            check(mut failures, auth_seen(f, "/smart/private/app.git/info/refs") == own, "listed: the forge saw the workspace's own Authorization")
+
+            // Standard: as before this piece.
+            let std_own = fetch_in(r, f, std_s, "private/app", own)
+            check(mut failures, std_own.contains("HEAD") && std_own.ends_with("status=0"), "Standard: the workspace's own token fetches a private repository: $std_own")
+            let pushed = push_in(r, f, std_s, "open/pub", own)
+            check(mut failures, !pushed.contains("git_push_refused"), "Standard: a push with the workspace's own token is never refused by the proxy: $pushed")
+            std.sys.Stdio.eprintln("restricted: Restricted fetch '$pub_fetch'; other repository '$other'; listed '$listed_own'; Standard '$std_own'; push '$pushed'")
+        }
+        check(mut failures, ran.is_some(), "ran without I/O errors")
+        kill_bg(node)
+        kill_bg(srv)
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(rig_path(r, "node.log")) ?? ""}")
+            std.sys.Stdio.eprintln("the forge saw:\n${std.text.join(forge_lines(f, "smart"), "\n")}")
+        }
+        end_lend_forge(f)
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        assert report(failures)
+    }
+}

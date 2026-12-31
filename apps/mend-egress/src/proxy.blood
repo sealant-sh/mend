@@ -436,7 +436,9 @@ priv fn check_request(p: Proxy, c: Conn, mut req: egress.Request, now: u64) -> R
         .Add { index } => {
             let g = pol.git[index]
             if admitted.contains(g.id) {
-                req.set("Authorization", g.authorization)
+                // A binding with no login sends none: the workspace's own goes too, so the binding
+                // opens these fetches and nothing more.
+                if g.authorization.is_empty() { req.remove("authorization") } else { req.set("Authorization", g.authorization) }
                 used.push(g.id.clone())
             }
         },

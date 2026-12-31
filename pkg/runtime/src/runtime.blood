@@ -103,7 +103,52 @@ pub struct GitLend {
     pub host: str
     pub port: u64 = 443
     pub repos: Vec<str>
+    /// "" for fetches with no login: the project's repositories cloned with none.
     pub authorization: str
+}
+
+/// Whether access `a` lets a fetch of repository `repo` on `host`:`port` through by its own
+/// rules, as the proxy checks a request's path against a rule (a prefix): both of the fetch's
+/// requests (`<repo>/info/refs`, `<repo>/git-upload-pack`) under one rule's paths, or a rule of the
+/// host with none. A project's rule, or a node's own host (`host` or `host/path`, on 80 and 443).
+pub fn access_covers(a: Access, host: str, port: u64, repo: str) -> bool {
+    let refs = "$repo/info/refs"
+    let pack = "$repo/git-upload-pack"
+    for r in a.rules {
+        if r.host != host || !r.ports.contains(port) { continue }
+        if r.paths.is_empty() { return true }
+        for p in r.paths { if refs.starts_with(p) && pack.starts_with(p) { return true } }
+    }
+    if port != 80 && port != 443 { return false }
+    for h in a.hosts {
+        let cut = h.find("/") ?? h.len()
+        let name: str = h[0..cut].clone()
+        if name != host { continue }
+        if cut == h.len() { return true }
+        let p: str = h[cut..h.len()].clone()
+        if refs.starts_with(p) && pack.starts_with(p) { return true }
+    }
+    false
+}
+
+/// What of `git` the proxy is given under access `a`. A binding with no login is there only where
+/// the policy would refuse the fetch without it: under Restricted, with the repositories no rule of
+/// `a` covers (`access_covers`), and not at all when it covers them all. Under Standard, or where the owner listed the host, it would take away what the
+/// workspace may do there now (a person's own token, a push), so it is left out. Given with the
+/// policy, in the one document, so the two change together. A binding with a login goes always.
+pub fn proxy_git(a: Access, git: Vec<GitLend>) -> Vec<GitLend> {
+    let out: Vec<GitLend> = []
+    for g in git {
+        if !g.authorization.is_empty() {
+            out.push(g.clone())
+            continue
+        }
+        if !a.restricted { continue }
+        let repos: Vec<str> = []
+        for r in g.repos { if !access_covers(a, g.host, g.port, r) { repos.push(r.clone()) } }
+        if !repos.is_empty() { out.push(GitLend { host: g.host.clone(), port: g.port, repos, authorization: "" }) }
+    }
+    out
 }
 
 @derive(Copy, Eq, Show)

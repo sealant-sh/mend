@@ -12,6 +12,14 @@ namespace egress
 // matched exactly, target and method, against the repository paths the server named. Anything
 // else to the host goes as the workspace sent it, with no login; and a push, in either of its
 // forms, is refused, since every push goes from the server (`mend land`), never the workspace.
+//
+// A binding may hold no login (`authorization` ""): the project's repositories that are cloned
+// with none, under Restricted access with no rule for their host (docs/blood-git-logins.md, 6c).
+// Its fetches go with no `Authorization` at all, the workspace's own taken off, so the binding
+// opens nothing but those fetches. Several bindings may share a host and port, when no repository
+// is in two of them: an owner's login for one repository, and none for another they said to
+// clone without. Only the path, the query and the method are held: the other headers and the body
+// of a fetch go as git sends them, to the forge, for a repository the project names.
 
 /// The most repositories one Git binding names.
 pub const MAX_GIT_REPOS: u64 = 256
@@ -23,7 +31,8 @@ pub struct GitDoc {
     pub port: u64 = 443
     /// The path of each repository as its URL names it: `/owner/name.git`.
     pub repos: Vec<str>
-    /// The whole value of the `Authorization` header the proxy sets: `Basic <base64>`.
+    /// The whole value of the `Authorization` header the proxy sets: `Basic <base64>`; or "" for
+    /// fetches with no login.
     pub authorization: str
 }
 
@@ -41,7 +50,8 @@ pub struct Git {
 pub enum GitVerdict {
     /// Nothing of Git's: the request goes as the rest of the policy says.
     Pass
-    /// A fetch of a bound repository: the proxy sets `Authorization` from binding `index`.
+    /// A fetch of a bound repository: the proxy sets `Authorization` from binding `index`, or
+    /// takes any off for a binding with no login.
     Add { index: u64 }
     /// Refused, with this code.
     Refuse { code: GitRefusal }
@@ -82,17 +92,21 @@ pub fn git_bindings(docs: Vec<GitDoc>, taken: Vec<str>) -> Vec<Git> fails { Inva
         let ports = port_list("git $id", [d.port])?
         let host = hosts[0].clone()
         let port = ports[0]
-        for g in out {
-            if g.host == host && g.port == port { fail invalid("git $id: ${g.id} already binds $host on $port") }
-        }
         if d.repos.is_empty() || d.repos.len() > MAX_GIT_REPOS { fail invalid("git $id: name 1 to $MAX_GIT_REPOS repositories") }
         let repos: Vec<str> = []
         for r in d.repos {
             if !git_repo_path_ok(r) { fail invalid("git $id: a repository is a canonical path like /owner/name.git, with no query or trailing slash") }
             if !repos.contains(r) { repos.push(r.clone()) }
         }
-        if d.authorization.len() == 0 || d.authorization.len() > 8192 || !header_safe(d.authorization) {
-            fail invalid("git $id: the authorization must be one header line")
+        // Another binding of the host and port may name other repositories, never one of these.
+        for g in out {
+            if g.host != host || g.port != port { continue }
+            for r in repos {
+                if (g.repos.find { o => git_repo_key(o) == git_repo_key(r) }) is .Some(_) { fail invalid("git $id: ${g.id} binds $r on $host:$port already") }
+            }
+        }
+        if d.authorization.len() > 8192 || (!d.authorization.is_empty() && !header_safe(d.authorization)) {
+            fail invalid("git $id: the authorization must be one header line, or none")
         }
         out.push(Git { id, host, port, repos, authorization: d.authorization.clone() })
     }
@@ -105,6 +119,8 @@ pub const GIT_ECHO: str = "mend-git-login"
 /// What of a binding's login a response head must not carry back: the header's value, its
 /// base64, and for `Basic` the password inside it. Longest first, so a part never hides the whole.
 pub fn Git.redactions(g: Git) -> Vec<str> {
+    // A binding with no login has nothing to keep from a response.
+    if g.authorization.is_empty() { return [] }
     let out: Vec<str> = [g.authorization.clone()]
     let parts = g.authorization.split(" ")
     if parts.len() == 2 && ascii_lower(parts[0]) == "basic" {
@@ -124,12 +140,20 @@ pub fn Git.redactions(g: Git) -> Vec<str> {
     out
 }
 
-/// The index of the Git binding for `host` on `port`.
+/// The index of a Git binding for `host` on `port`, the first of them.
 pub fn Policy.git_index(p: Policy, host: str, port: u16) -> Option<u64> {
     for i in 0u64..p.git.len() {
         if p.git[i].host == host && p.git[i].port == port { return .Some(i) }
     }
     .None
+}
+
+/// A repository path as a forge tells repositories apart: lowercase, with no trailing `.git`. Two
+/// paths with the same key are one repository, so they are never in two bindings: each spelling
+/// would pick its own login.
+pub fn git_repo_key(path: str) -> str {
+    let low = ascii_lower(path)
+    if low.ends_with(".git") { low[0..low.len() - 4].clone() } else { low }
 }
 
 /// `%XX` escapes decoded, bytes that are not one left as they are: what a server that decodes
@@ -160,6 +184,28 @@ pub fn git_push_target(target: str) -> bool {
     low.contains("receive-pack")
 }
 
+/// Whether a push in `target` goes to repository `r`: under its path as the forge tells
+/// repositories apart (`git_repo_key`), however it is escaped.
+priv fn push_to(target: str, r: str) -> bool {
+    let low = ascii_lower(percent_decoded(percent_decoded(target)))
+    let k = git_repo_key(r)
+    low.starts_with("$k/") || low.starts_with("$k.git/")
+}
+
+/// Whether a push in `target` to `host` is refused for its Git bindings. A binding with a login
+/// refuses every push to its host, on every port, as pushes go from the server. One with no login
+/// refuses a push only to its own repositories: elsewhere on the host the rules decide, as they
+/// would with no binding, so a person's own push to a repository the owner listed by path goes on.
+pub fn Policy.git_push_refused(p: Policy, host: str, target: str) -> bool {
+    if !git_push_target(target) { return false }
+    for g in p.git {
+        if g.host != host { continue }
+        if !g.authorization.is_empty() { return true }
+        for r in g.repos { if push_to(target, r) { return true } }
+    }
+    false
+}
+
 /// Whether any Git binding names `host`, on any port.
 pub fn Policy.git_host(p: Policy, host: str) -> bool {
     for g in p.git {
@@ -171,13 +217,17 @@ pub fn Policy.git_host(p: Policy, host: str) -> bool {
 /// What the proxy does with `method` `target` on `host`:`port`. A push to a bound host is refused
 /// on every port, so the person is told to land rather than sent a forge's redirect.
 pub fn Policy.git_request(p: Policy, host: str, port: u16, method: str, target: str) -> GitVerdict {
-    if p.git_host(host) && git_push_target(target) { return .Refuse { code: .Push } }
-    let Some(i) = p.git_index(host, port) else { return .Pass }
-    let g = p.git[i]
-    for r in g.repos {
-        let refs = method == "GET" && target == "$r/info/refs?service=git-upload-pack"
-        let pack = method == "POST" && target == "$r/git-upload-pack"
-        if refs || pack { return .Add { index: i } }
+    if p.git_push_refused(host, target) { return .Refuse { code: .Push } }
+    let Some(_) = p.git_index(host, port) else { return .Pass }
+    // Each binding of the host and port: a repository is in one of them at most.
+    for i in 0u64..p.git.len() {
+        let g = p.git[i]
+        if g.host != host || g.port != port { continue }
+        for r in g.repos {
+            let refs = method == "GET" && target == "$r/info/refs?service=git-upload-pack"
+            let pack = method == "POST" && target == "$r/git-upload-pack"
+            if refs || pack { return .Add { index: i } }
+        }
     }
     // Under Restricted access the host is open for the binding alone, unless a rule or a secret
     // opens it too.
