@@ -94,6 +94,15 @@ test "a workspace that ends each time it starts fails the turn with how the last
     }
 }
 
+/// The rig's `mend-node` run once with `args`: whether it exited 0, and what it wrote, with its
+/// status and standard error when it did not.
+priv fn node_said(r: Rig, args: Vec<str>) -> (bool, str, str) needs { std.sys.Env, std.sys.Process } {
+    match try std.sys.Process.run_status(node_tool(r, args)) {
+        .Ok(o) => (o.status == (std.sys.Exit.Code { code: 0 }), o.stdout, "status ${std.text.show(o.status)}: ${o.stderr.trim()}"),
+        .Err(e) => (false, "", "it could not run: ${std.text.show(e.kind)}"),
+    }
+}
+
 @tag("db")
 @timeout(ms: 900_000)
 test "a stopped workspace with unsaved work whose record cannot be read is left as it is, and its work is still there" {
@@ -123,14 +132,14 @@ test "a stopped workspace with unsaved work whose record cannot be read is left 
             check(mut failures, o1 == "completed", "the first turn completed: $o1")
             let ws = "s-${sid.replace("-", "")}"
             // Work the guest has not saved yet, as the machine stops: the node, then its workspace.
-            let wrote: Option<std.sys.Output> = try std.sys.Process.run(node_tool(r, ["exec", ws.clone(), "--user", "agent", "--", "sh", "-c", "echo unsaved-work > /workspace/repo/unsaved.txt"]))
-            check(mut failures, wrote.is_some(), "the work was written in the workspace")
+            let (wrote, _, wrote_why) = node_said(r, ["exec", ws.clone(), "--user", "agent", "--", "sh", "-c", "echo unsaved-work > /workspace/repo/unsaved.txt && cat /workspace/repo/unsaved.txt"])
+            check(mut failures, wrote, "the work was written in the workspace: $wrote_why")
             if node is .Ok(n) {
                 kill_bg(n)
                 first_ended = true
             }
-            let stopped: Option<std.sys.Output> = try std.sys.Process.run(node_tool(r, ["stop", ws.clone()]))
-            check(mut failures, stopped.is_some(), "the workspace was stopped")
+            let (stopped, _, stopped_why) = node_said(r, ["stop", ws.clone()])
+            check(mut failures, stopped, "the workspace was stopped: $stopped_why")
             // Its record, damaged.
             let record = sh_out("find '${rig_path(r, "state")}' -path '*/workspaces/$ws/workspace.json' | head -1")
             check(mut failures, !record.is_empty(), "the workspace's record was found")
@@ -149,9 +158,17 @@ test "a stopped workspace with unsaved work whose record cannot be read is left 
             let t3 = prompt(port, r.key, sid, "once more", mut failures)?
             let (_, o3) = turn_text(read_until_settled(port, r.key, sid, t3, 300_000)?.view_of(), t3)
             check(mut failures, o3 == "completed", "with its record back, the workspace started and the turn completed: $o3")
-            let read: Option<std.sys.Output> = try std.sys.Process.run(node_tool(r, ["exec", ws.clone(), "--user", "agent", "--", "cat", "/workspace/repo/unsaved.txt"]))
-            let out = match read { .Some(o) => o.stdout, .None => "<exec failed>" }
-            check(mut failures, out.contains("unsaved-work"), "the unsaved work is still in the workspace: $out")
+            // "It is gone" and "it could not be looked at" are told apart.
+            let (looked, out, why) = node_said(r, ["exec", ws.clone(), "--user", "agent", "--", "sh", "-c", "if [ -e /workspace/repo/unsaved.txt ]; then cat /workspace/repo/unsaved.txt; else echo GONE; fi"])
+            let (_, listed, _) = node_said(r, ["ls"])
+            let here = if listed.contains(ws) { "the node still lists it" } else { "the node no longer lists it" }
+            if !looked {
+                failures.push("the workspace could not be looked at, so whether its work is there is not known: $why; $here")
+            } else if out.contains("GONE") {
+                failures.push("the unsaved work is gone from the workspace; $here")
+            } else {
+                check(mut failures, out.contains("unsaved-work"), "the unsaved work is still in the workspace, as it was written: $out")
+            }
         }
         check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         if !first_ended && node is .Ok(n) { kill_bg(n) }
