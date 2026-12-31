@@ -14,6 +14,9 @@ headers, NNNNNN.body the body). How it answers is read from DIR/mode before each
   refuse  503
   slow    200 after 1 second (inside the tests' 2 s timeout)
   hang    reads the request and never answers
+  busy    429 with Retry-After: 2
+  drop    closes a kept connection as its next request arrives, answering nothing: as a collector
+          that ends idle connections does when one is used at that moment
 
 Dead and frozen are a kill and a SIGSTOP of this process, made by the test.
 """
@@ -29,6 +32,7 @@ OWNER = int(sys.argv[2])
 GOT = os.path.join(DIR, "got")
 os.makedirs(GOT, exist_ok=True)
 LOCK = threading.Lock()
+DROPPED = [0]
 COUNT = [0]
 
 
@@ -49,6 +53,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(n)
+        served = getattr(self, "served", 0)
+        self.served = served + 1
+        if served > 0 and mode() == "drop":
+            with LOCK:
+                DROPPED[0] += 1
+            with open(os.path.join(DIR, "dropped"), "w") as f:
+                f.write(str(DROPPED[0]))
+            self.close_connection = True
+            self.connection.shutdown(2)
+            return
         with LOCK:
             COUNT[0] += 1
             i = COUNT[0]
@@ -67,9 +81,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if m == "slow":
             time.sleep(1)
-        status = 503 if m == "refuse" else 200
+        status = 503 if m == "refuse" else 429 if m == "busy" else 200
         reply = b"" if status == 200 else b"busy"
         self.send_response(status)
+        if status == 429:
+            self.send_header("Retry-After", "2")
         ctype = "application/json" if "envelope" in self.path else "application/x-protobuf"
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(reply)))

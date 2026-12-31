@@ -8,6 +8,9 @@ Package {
     test_caps: [.Db]
     test_deps: [Dep { name: "capture.disk", caps: [], allow_ffi: true }, Dep { name: "agent.replay", caps: [] }]
     deps: [
+        Dep { name: "telemetry", caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "telemetry.export", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "api", caps: [] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "nodeproto", caps: [] }

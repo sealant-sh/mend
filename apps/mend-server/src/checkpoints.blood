@@ -206,7 +206,7 @@ priv fn derived_of(move r: Result<capture.git.Derived, capture.git.Failure>) -> 
 
 /// Makes checkpoint `d`: reads its capture, derives its commit into the project's repository, and
 /// points its ref at it.
-pub fn make_checkpoint(k: Keeping, r: Repos, d: store.DueRow) -> Derived needs { sql.Db, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+pub fn make_checkpoint(k: Keeping, r: Repos, d: store.DueRow) -> Derived needs { std.Log, sql.Db, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random } fails { sql.Error } {
     let .Some((public, private)) = project_keys(k, d.project_id)? else { return .Again("the project's key cannot be opened") }
     let reader = objstore.SealedReader { objects: k.objects.clone(), project: d.project_id.clone(), public, private }
     let .Some(id) = capture.format.Key.from_bytes(d.id.view_of()) else { return .Refused("its capture has no id") }
@@ -261,7 +261,7 @@ pub fn make_checkpoint(k: Keeping, r: Repos, d: store.DueRow) -> Derived needs {
     // repository lost. Once more with no cache before a refusal stands.
     let got = match derived_of(move first) {
         .Err((true, why)) if !own => {
-            say("checkpoint ${d.n} of worktree ${d.worktree_id} refused ($why): once more without the cache")
+            std.Log.log(.Warn, "server.checkpoints", "checkpoint ${d.n} of worktree ${d.worktree_id} refused ($why): once more without the cache", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
             let again = provide { capture.git.Objects.Server(reader, d.project_id, ids, pk, reads), capture.git.Repo.Git(r.git, dir), capture.git.Cache.Nothing } { try capture.git.derive(req) }
             if again.is_ok() { store.cache_forget(d.project_id)? }
             derived_of(move again)
@@ -288,7 +288,7 @@ pub fn make_checkpoint(k: Keeping, r: Repos, d: store.DueRow) -> Derived needs {
                 }
             }
             let (whole, ranges, store_ms, db_ms) = std.sync.Shared.with_mutex(reads, { mut c => (c.whole, c.ranges, c.store_ns / 1_000_000, c.db_ns / 1_000_000) })
-            say("checkpoint ${d.n} of worktree ${d.worktree_id}: $commit in ${now_ms() - t0} ms, the store read $whole packs whole and $ranges ranges in $store_ms ms, the database said where in $db_ms ms (${std.text.show(dv.stats)})")
+            std.Log.log(.Info, "server.checkpoints", "checkpoint ${d.n} of worktree ${d.worktree_id}: $commit in ${now_ms() - t0} ms, the store read $whole packs whole and $ranges ranges in $store_ms ms, the database said where in $db_ms ms (${std.text.show(dv.stats)})", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
             .Made(store.Made {
                 algo: algo.name(), commit, tree: gitdata.hex(dv.tree.view_of()), head: gitdata.hex(dv.head.view_of()),
                 branch: std.text.from_utf8_lossy(dv.branch.view_of()), foreign_count: dv.foreign_count.to_i64(),
@@ -299,7 +299,7 @@ pub fn make_checkpoint(k: Keeping, r: Repos, d: store.DueRow) -> Derived needs {
 }
 
 /// One look: the checkpoints due, made one after another. Returns how many it made.
-pub fn checkpointer_once(k: Keeping, r: Repos) -> u64 needs { sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+pub fn checkpointer_once(k: Keeping, r: Repos) -> u64 needs { std.Log, sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random } fails { sql.Error } {
     let made: u64 = 0
     // A few at once, never two of one project: a large first checkpoint, or a store that hangs,
     // holds up only its own project's.
@@ -319,11 +319,11 @@ pub fn checkpointer_once(k: Keeping, r: Repos) -> u64 needs { sql.Db, Hub, ossl.
                 made += 1
             },
             .Refused(why) => {
-                say("checkpoint ${d.n} of worktree ${d.worktree_id} refused: $why")
+                std.Log.log(.Warn, "server.checkpoints", "checkpoint ${d.n} of worktree ${d.worktree_id} refused: $why", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
                 store.checkpoint_failed(d.worktree_id, d.n, true, why)?
             },
             .Again(why) => {
-                say("checkpoint ${d.n} of worktree ${d.worktree_id} not made yet: $why")
+                std.Log.log(.Warn, "server.checkpoints", "checkpoint ${d.n} of worktree ${d.worktree_id} not made yet: $why", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
                 store.checkpoint_failed(d.worktree_id, d.n, false, why)?
             },
         }
@@ -342,7 +342,7 @@ pub fn checkpointer_once(k: Keeping, r: Repos) -> u64 needs { sql.Db, Hub, ossl.
 /// says is there as there, and `gc` prunes what no ref names after two weeks: at once, a new
 /// checkpoint could name an object being pruned. One whose project is deriving waits for the next
 /// sweep.
-pub fn sweep_repos(r: Repos) needs { sql.Db, Hub, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+pub fn sweep_repos(r: Repos) needs { std.Log, sql.Db, Hub, std.sys.Fs, std.sys.Process, std.sys.Random } fails { sql.Error } {
     let listed = (try std.sys.Fs.list(r.dir)).ok() ?? []
     for e in listed {
         if !e.name.ends_with(".git") { continue }
@@ -358,7 +358,7 @@ pub fn sweep_repos(r: Repos) needs { sql.Db, Hub, std.sys.Fs, std.sys.Process, s
 }
 
 /// Sweeps one repository, `dir`, named `base`, of `project`.
-priv fn sweep_repo(r: Repos, dir: str, project: str, base: str) needs { sql.Db, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
+priv fn sweep_repo(r: Repos, dir: str, project: str, base: str) needs { std.Log, sql.Db, std.sys.Fs, std.sys.Process, std.sys.Random } fails { sql.Error } {
     let sessions = store.sessions_of_project(project)?
     // A session's own repository goes whole with its session.
     if base.len() > 36 {
@@ -366,7 +366,7 @@ priv fn sweep_repo(r: Repos, dir: str, project: str, base: str) needs { sql.Db, 
         if !own.starts_with("-s-") || !api.is_uuid(own[3..].clone()) { return }
         if !sessions.contains(own[3..].clone()) {
             let gone = try std.sys.Fs.remove_tree(dir)
-            if gone.is_ok() { say("removed $dir, the repository of a session that is gone") }
+            if gone.is_ok() { std.Log.log(.Info, "server.checkpoints", "removed $dir, the repository of a session that is gone") }
         }
         return
     }
@@ -382,19 +382,19 @@ priv fn sweep_repo(r: Repos, dir: str, project: str, base: str) needs { sql.Db, 
             if d.ok() { removed += 1 }
         }
     }
-    if removed > 0 { say("removed $removed refs of gone sessions in $dir") }
+    if removed > 0 { std.Log.log(.Info, "server.checkpoints", "removed $removed refs of gone sessions in $dir") }
     let gc = gitrepo.run(r.git, dir, ["-c", "gc.auto=6700", "-c", "gc.autoPackLimit=50", "-c", "gc.autoDetach=false", "gc", "--auto", "--quiet"], "", 65_536, [])
-    if !gc.ok() { say("git gc in $dir: ${gc.why()}") }
+    if !gc.ok() { std.Log.log(.Info, "server.checkpoints", "git gc in $dir: ${gc.why()}") }
 }
 
 /// One of the checkpointer's `CHECKPOINT_WORKERS` threads; the one given `every` > 0 also sweeps
 /// the server's repositories that often, and says which git it runs.
-pub fn run_checkpointer(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping, r: Repos, every: u64) needs { Hub, ossl.Sys, czstd.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+pub fn run_checkpointer(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping, r: Repos, every: u64) needs { std.Log, Hub, ossl.Sys, czstd.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Process } {
     let _ = try std.sys.Fs.make_dir_all(r.git.scratch) // discard: a git run that needs it fails on its own, and its checkpoint says why
     if every > 0 {
         let v = gitrepo.run(r.git, r.dir, ["--version"], "", 4_096, [])
-        if v.ok() { say("checkpoints in ${r.dir}, with ${std.text.from_utf8_lossy(v.out.view_of()).trim()}") }
-        else { say("checkpoints cannot be made: the server cannot run git (${v.why()}); put git on its PATH or name it with MEND_SERVER_GIT") }
+        if v.ok() { std.Log.log(.Info, "server.checkpoints", "checkpoints in ${r.dir}, with ${std.text.from_utf8_lossy(v.out.view_of()).trim()}") }
+        else { std.Log.log(.Error, "server.checkpoints", "checkpoints cannot be made: the server cannot run git (${v.why()}); put git on its PATH or name it with MEND_SERVER_GIT", [.Str(telemetry.ERROR_KIND, "git.failed"), .Str(telemetry.ERROR_PLACE, "server.checkpoints.run_checkpointer")]) }
     }
     let next_sweep = now_ms() + std.num.min(30_000, every)
     loop {
@@ -403,14 +403,14 @@ pub fn run_checkpointer(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping
         let busy = match ran {
             .Ok(n) => n > 0,
             .Err(err) => {
-                say("the checkpointer failed: database error ${std.text.show(err)}")
+                std.Log.log(.Error, "server.checkpoints", "the checkpointer failed: database error ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.checkpoints.run_checkpointer")])
                 false
             },
         }
         if every > 0 && now_ms() >= next_sweep {
             next_sweep = now_ms() + every
             let swept = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sweep_repos(r) }
-            if swept is .Err(e) { say("the sweep of the server's repositories failed: ${std.text.show(e)}") }
+            if swept is .Err(e) { std.Log.log(.Error, "server.checkpoints", "the sweep of the server's repositories failed: ${std.text.show(e)}", [.Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "server.checkpoints.run_checkpointer")]) }
         }
         if !busy { sleep_ms(CHECKPOINT_TICK_MS) }
     }

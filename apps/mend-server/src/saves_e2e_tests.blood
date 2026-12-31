@@ -186,7 +186,7 @@ priv fn s3_env() -> objstore.S3 needs { std.sys.Env } {
 
 /// `mend saves` and `mend stop --save` against the server, by the built CLI (MEND_CLI_BIN). Without
 /// it they are said to be skipped, which CI fails on.
-priv fn cli_saves(r: Rig, port: u16, sid: str, mut failures: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn cli_saves(r: Rig, port: u16, sid: str, mut failures: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
     if cli.is_empty() {
         std.sys.Stdio.eprintln("SKIPPED (not passed): `mend saves` and `mend stop --save` run the built CLI; set MEND_CLI_BIN")

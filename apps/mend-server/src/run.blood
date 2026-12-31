@@ -18,7 +18,7 @@ priv fn control_problem(e: store.ControlError) -> str {
 }
 
 /// Opens the pool and applies any new migrations under the migration lock.
-priv fn open_and_migrate(config: pg.Config, mut control: store.Control) -> sql.pg.Pool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { store.ControlError } {
+priv fn open_and_migrate(config: pg.Config, mut control: store.Control) -> sql.pg.Pool needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { store.ControlError } {
     let pc = sql.pg.PoolConfig.from_pg(config)
     pc.max_size = DB_POOL_SIZE
     let pool = sql.pg.Pool.open(pc) catch { e => fail store.ControlError.Db { why: "cannot open the database pool: ${std.text.show(e)}" } }
@@ -39,7 +39,7 @@ priv fn open_and_migrate(config: pg.Config, mut control: store.Control) -> sql.p
     }
     match migrated {
         .Ok(n) => {
-            if n > 0 { say("applied $n migrations") }
+            if n > 0 { std.Log.log(.Info, "server", "applied $n migrations") }
             pool
         },
         .Err(e) => {
@@ -50,7 +50,7 @@ priv fn open_and_migrate(config: pg.Config, mut control: store.Control) -> sql.p
 }
 
 /// Opens the pool on `url` and migrates the database, for a command that runs once.
-priv fn open_once(url: str) -> sql.pg.Pool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { store.ControlError } {
+priv fn open_once(url: str) -> sql.pg.Pool needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { store.ControlError } {
     let config = store.pg_config(url)?
     let control = store.Control.open(config)?
     let opened = try open_and_migrate(config, mut control)
@@ -67,7 +67,7 @@ priv fn read_secret(path: str, ok: str -> bool) -> Option<str> needs { std.sys.F
 /// `create-person`: makes a person and prints their first access key, the only time it is shown.
 /// With `key_file`, the key is that file's and nothing is printed; a key already recorded is
 /// left as it is, so the command can be run again after it was stopped at any point.
-pub fn create_person_command(url: str, name: str, key_file: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs } {
+pub fn create_person_command(url: str, name: str, key_file: str) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs } {
     if url.is_empty() {
         say("no database URL: pass --database-url or set $DATABASE_ENV")
         return 2
@@ -125,7 +125,7 @@ pub fn create_person_command(url: str, name: str, key_file: str) -> u8 needs { s
 /// `create-node`: records a node and prints its token, the only time it is shown. The node reads
 /// it from a file with `mend-node serve --token-file`. With `token_file`, the token is that
 /// file's and nothing is printed; a token already recorded is left as it is.
-pub fn create_node_command(url: str, name: str, token_file: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs } {
+pub fn create_node_command(url: str, name: str, token_file: str) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs } {
     if url.is_empty() {
         say("no database URL: pass --database-url or set $DATABASE_ENV")
         return 2
@@ -186,16 +186,22 @@ pub fn create_node_command(url: str, name: str, token_file: str) -> u8 needs { s
 
 /// Serves HTTP on the calling thread until SIGINT or SIGTERM, or until the engine stops it.
 /// Returns whether it stopped cleanly.
-priv fn run_front(move srv: http.BoundServer, lane: http.WorkerPool, signals: std.sys.SignalWatcher, store_secret: Vec<u8>) -> bool needs { Hub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, ossl.Sys } {
+priv fn run_front(move srv: http.BoundServer, lane: http.WorkerPool, signals: std.sys.SignalWatcher, store_secret: Vec<u8>) -> bool needs { std.Log, Hub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, ossl.Sys } {
     let served = provide { http.WorkerLane.FromPool(lane), Front(store_secret.clone()), http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
         try {
             srv.run_on_signals(signals)?
             true
         } catch {
-            std.sys.IoError { .. } => false,
+            std.sys.IoError { kind, .. } => {
+                std.Log.log(.Error, "server", "the front stopped serving: ${std.text.show(kind)}", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.run_front")])
+                false
+            },
             http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
                 | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. }
-                | http.RouteConflict.BacktrackLimitExceeded { .. } => false,
+                | http.RouteConflict.BacktrackLimitExceeded { .. } => {
+                std.Log.log(.Error, "server", "the front's routes conflict", [.Str(telemetry.ERROR_KIND, "routes.conflict"), .Str(telemetry.ERROR_PLACE, "server.run_front")])
+                false
+            },
         }
     }
     lane.close()
@@ -208,7 +214,7 @@ pub const READ_GAP_MS: u64 = 30_000
 
 /// The engine's thread: takes the lease connection from `control`, runs until the server stops,
 /// then closes the connection, which frees the lease.
-priv fn engine_thread(pool: sql.pg.Pool, control: std.sync.Channel<store.Control>, handle: http.ServerHandle, login_key: Option<LoginKey>, wait_s: i64, replay: bool, leave_secs: i64) -> u8 needs { Hub, ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv fn engine_thread(pool: sql.pg.Pool, control: std.sync.Channel<store.Control>, handle: http.ServerHandle, login_key: Option<LoginKey>, wait_s: i64, replay: bool, leave_secs: i64) -> u8 needs { std.Log, Hub, ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let got = try control.recv()
     match move got {
         .Err(_) => {
@@ -226,7 +232,7 @@ priv fn engine_thread(pool: sql.pg.Pool, control: std.sync.Channel<store.Control
 }
 
 /// The master key in `path`: 32 random bytes in hex, made 0600 the first time.
-priv fn master_key(path: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn master_key(path: str) -> Option<Vec<u8>> needs { std.Log, std.sys.Fs, ossl.Sys } {
     if !(std.sys.Fs.exists(path) ?? false) {
         let key = (try ossl.random(32)).ok() ?? return .None
         let made = try {
@@ -238,7 +244,7 @@ priv fn master_key(path: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Std
             s?
         }
         if made.is_err() { return .None }
-        std.sys.Stdio.eprintln("mend-server: made the master key $path. Every save is sealed under it, and without it none can be read again: back it up with the database, apart from the store.")
+        std.Log.log(.Info, "server", "made the master key $path. Every save is sealed under it, and without it none can be read again: back it up with the database, apart from the store.")
     }
     let text = (try std.sys.Fs.read_text(path)).ok() ?? return .None
     let hex = text.trim()
@@ -275,7 +281,7 @@ pub fn store_ca_problem(ca_file: str, endpoint: str) -> str needs { std.sys.Fs, 
 }
 
 /// The store `--store` names, and the master key, or why not.
-priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ossl.Sys } {
+priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std.Log, std.sys.Fs, std.sys.Env, ossl.Sys } {
     if o.store.is_empty() { return .Ok(.None) }
     if o.store_key_file.is_empty() { return .Err("--store needs --store-key-file") }
     let .Some(master) = master_key(o.store_key_file) else { return .Err("cannot read or make the master key in ${o.store_key_file}: 64 hex digits") }
@@ -309,7 +315,7 @@ priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std
     // server that keeps saves always makes checkpoints.
     let from_env = std.sys.Env.var("MEND_SERVER_REPOS") ?? ""
     let repos_dir = if !o.repos.is_empty() { o.repos.clone() } else if !from_env.is_empty() { from_env } else if o.store != "s3" { std.path.join(o.store, "git") } else { std.path.join(std.path.parent(o.store_key_file) ?? ".", "repos") }
-    if o.repos.is_empty() && o.store == "s3" { std.sys.Stdio.eprintln("mend-server: the server's git repositories, for checkpoints, diffs and landings, are in $repos_dir; --repos DIR puts them elsewhere") }
+    if o.repos.is_empty() && o.store == "s3" { std.Log.log(.Info, "server", "the server's git repositories, for checkpoints, diffs and landings, are in $repos_dir; --repos DIR puts them elsewhere") }
     // The workspaces' code, unsealed: for the server's user alone, as the store is.
     if !(std.sys.Fs.exists(repos_dir) ?? false) {
         let top = try std.sys.Fs.create_dir_mode(repos_dir, 0o700)
@@ -328,15 +334,15 @@ priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std
 
 /// Runs the server: migrations, the engine lease, recovery, then the API, the feeder and the
 /// engine until SIGINT or SIGTERM.
-pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
-    if o.database_url.is_empty() {
-        say("no database URL: pass --database-url or set $DATABASE_ENV")
+pub fn serve(o: Options) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
+    if o.database_url.expose().is_empty() {
+        std.Log.log(.Error, "server", "no database URL: pass --database-url or set $DATABASE_ENV", [.Str(telemetry.ERROR_KIND, "config.missing"), .Str(telemetry.ERROR_PLACE, "server.serve")])
         return 2
     }
     let keep = match open_keeping(o) {
         .Ok(k) => k,
         .Err(why) => {
-            say(why)
+            std.Log.log(.Error, "server", why, [.Str(telemetry.ERROR_KIND, "config.store"), .Str(telemetry.ERROR_PLACE, "server.serve")])
             return 2
         },
     }
@@ -345,8 +351,8 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
         .Some(k) => login_key(k.master.view_of()),
         .None => if o.store_key_file.is_empty() { .None } else { match master_key(o.store_key_file) { .Some(m) => login_key(m.view_of()), .None => .None } },
     }
-    if logins.is_none() { say("keeping no logins: without --store-key-file, whose master key seals them, no session's agent has a login") }
-    if o.replay_agents { say("the node runs replay agents, which are not real agents: sessions run without a login, and nothing reaches a provider") }
+    if logins.is_none() { std.Log.log(.Warn, "server", "keeping no logins: without --store-key-file, whose master key seals them, no session's agent has a login") }
+    if o.replay_agents { std.Log.log(.Warn, "server", "the node runs replay agents, which are not real agents: sessions run without a login, and nothing reaches a provider") }
     let refresher = Refresher {
         program: words_or(std.sys.Env.var("MEND_SERVER_CODEX") ?? "", ["codex", "app-server"]),
         dir: std.path.join(std.path.parent(o.store_key_file) ?? ".", "refresh"),
@@ -357,7 +363,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
     }
     // A subscription it cannot refresh lapses within days: said now, and refused when connected.
     let no_refresh = refresher_problem(refresher)
-    if !no_refresh.is_empty() && logins.is_some() { say(no_refresh) }
+    if !no_refresh.is_empty() && logins.is_some() { std.Log.log(.Warn, "server", no_refresh) }
     if logins is .Some(lk) { logins = .Some(LoginKey { key: lk.key.clone(), no_refresh: no_refresh.clone() }) }
     let wait_s: i64 = std.num.parse_i64(std.sys.Env.var("MEND_SERVER_REQUEST_WAIT_S") ?? "") ?? store.REQUEST_WAIT_S
     if keep is .Some(k) {
@@ -365,15 +371,15 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             // A store that cannot be used as configured stops the start; one that is away now
             // may come back.
             match s3.probe() {
-                .Answers => say("keeping saves in s3: ${s3.endpoint}, bucket ${s3.bucket}"),
+                .Answers => std.Log.log(.Info, "server", "keeping saves in s3: ${s3.endpoint}, bucket ${s3.bucket}"),
                 .Refused { why } => {
-                    say("the S3 store cannot be used: $why")
+                    std.Log.log(.Warn, "server", "the S3 store cannot be used: $why")
                     return 2
                 },
-                .Away { why } => say("keeping saves in s3, which does not answer yet: $why"),
+                .Away { why } => std.Log.log(.Warn, "server", "keeping saves in s3, which does not answer yet: $why"),
             }
         } else {
-            say("keeping saves in ${o.store}")
+            std.Log.log(.Info, "server", "keeping saves in ${o.store}")
         }
     }
     // Before any thread starts, so every thread inherits the blocked signals and SIGTERM reaches
@@ -382,17 +388,17 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
     let signals = match move watching {
         .Ok(w) => w,
         .Err(_) => {
-            say("cannot watch for signals")
+            std.Log.log(.Error, "server", "cannot watch for signals", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.serve")])
             return 1
         },
     }
-    let config = store.pg_config(o.database_url) catch { e => {
-        say(control_problem(e))
+    let config = store.pg_config(o.database_url.expose().to_owned()) catch { e => {
+        std.Log.log(.Error, "server", control_problem(e), [.Str(telemetry.ERROR_KIND, "server.control"), .Str(telemetry.ERROR_PLACE, "server.serve")])
         signals.close() ?? ()
         return 1
     } }
     let control = store.Control.open(config) catch { e => {
-        say(control_problem(e))
+        std.Log.log(.Error, "server", control_problem(e), [.Str(telemetry.ERROR_KIND, "server.control"), .Str(telemetry.ERROR_PLACE, "server.serve")])
         signals.close() ?? ()
         return 1
     } }
@@ -400,7 +406,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
     let pool = match move opened {
         .Ok(p) => p,
         .Err(e) => {
-            say(control_problem(e))
+            std.Log.log(.Error, "server", control_problem(e), [.Str(telemetry.ERROR_KIND, "server.control"), .Str(telemetry.ERROR_PLACE, "server.serve")])
             control.close()
             signals.close() ?? ()
             return 1
@@ -409,7 +415,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
     let holder = "mend-server pid ${std.sys.Process.pid()}"
     let first_try = try control.take_engine(holder)
     let taken = if first_try == .Err(store.ControlError.Held) {
-        say("waiting for the engine lease, which another server still holds")
+        std.Log.log(.Warn, "server", "waiting for the engine lease, which another server still holds")
         try control.wait_engine(holder, LEASE_WAIT_MS)
     } else {
         first_try
@@ -417,14 +423,14 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
     let epoch = match move taken {
         .Ok(n) => n,
         .Err(e) => {
-            say(control_problem(e))
+            std.Log.log(.Error, "server", control_problem(e), [.Str(telemetry.ERROR_KIND, "server.control"), .Str(telemetry.ERROR_PLACE, "server.serve")])
             control.close()
             provide { tls.Disabled } { pool.close() }
             signals.close() ?? ()
             return 1
         },
     }
-    say("holding the engine lease, epoch $epoch")
+    std.Log.log(.Info, "server", "holding the engine lease, epoch $epoch")
     let bound = try http.BoundServer.bind(http.ServerConfig {
         addr: o.listen_addr,
         port: o.listen_port,
@@ -436,7 +442,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
         drain_ms: 2_000,
     })
     let .Ok((srv, handle)) = bound else {
-        say("cannot listen on ${addr_text(o.listen_addr)}:${o.listen_port}")
+        std.Log.log(.Error, "server", "cannot listen on ${addr_text(o.listen_addr)}:${o.listen_port}", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.serve")])
         control.close()
         provide { tls.Disabled } { pool.close() }
         signals.close() ?? ()
@@ -444,7 +450,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
     }
     let workers = try http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: MAX_IN_FLIGHT } })
     let .Ok(wpool) = workers else {
-        say("cannot start the worker pool")
+        std.Log.log(.Error, "server", "cannot start the worker pool", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.serve")])
         srv.close()
         handle.release()
         control.close()
@@ -467,7 +473,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             for _ in 0..std.num.min(times, 10_000) { faults.push(parts[0].clone()) }
         }
         if !faults.is_empty() {
-            say("the store plays ${faults.len()} faults for a test")
+            std.Log.log(.Warn, "server", "the store plays ${faults.len()} faults for a test")
             Hub.set_faults(faults)
         }
         // And its reads, for restores: `lose`, `flip`, `cut`, `down`, `slowMS` or `ok`, each `name*count`.
@@ -480,7 +486,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             for _ in 0..std.num.min(times, 10_000) { get_faults.push(parts[0].clone()) }
         }
         if !get_faults.is_empty() {
-            say("the store's reads play ${get_faults.len()} faults for a test")
+            std.Log.log(.Warn, "server", "the store's reads play ${get_faults.len()} faults for a test")
             Hub.set_get_faults(get_faults)
         }
         // And its deletes: `refuse`, `gone`, `slowMS` or `ok`, each `name*count`.
@@ -493,7 +499,7 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
             for _ in 0..std.num.min(times, 10_000) { delete_faults.push(parts[0].clone()) }
         }
         if !delete_faults.is_empty() {
-            say("the store's deletes play ${delete_faults.len()} faults for a test")
+            std.Log.log(.Warn, "server", "the store's deletes play ${delete_faults.len()} faults for a test")
             Hub.set_delete_faults(delete_faults)
         }
         // Before anything is answered: a node that connects at once must not hear that its token
@@ -504,20 +510,20 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
         // Without them the engine tries again on its next refresh, and nodes retry until then.
         match tokens {
             .Ok(list) => Hub.set_node_tokens(list),
-            .Err(e) => say("could not read the node tokens: database error ${std.text.show(e)}"),
+            .Err(e) => std.Log.log(.Error, "server", "could not read the node tokens: database error ${std.text.show(e)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.serve")]),
         }
         // Where browsers reach this server, and the secret its device cookies are signed with.
         let origin = if !o.origin.is_empty() { o.origin.clone() } else { std.sys.Env.var("MEND_ORIGIN") ?? "" }
         if !origin.is_empty() && !origin_ok(origin) {
-            say("MEND_ORIGIN is not an origin (http:// or https://, a host and maybe a port), so it is not used: $origin")
+            std.Log.log(.Warn, "server", "MEND_ORIGIN is not an origin (http:// or https://, a host and maybe a port), so it is not used: $origin")
         }
         let origins = web_origins(if origin_ok(origin) { origin } else { "" }, o.listen_addr, srv.port())
         let fresh = (try ossl.random(32)).ok() ?? []
         let secret = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try store.server_secret("device", fresh)).ok() ?? [] }
-        if secret.is_empty() { say("could not read the device secret: until it can be, browsers that signed in before are slowed like strangers") }
+        if secret.is_empty() { std.Log.log(.Error, "server", "could not read the device secret: until it can be, browsers that signed in before are slowed like strangers", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.serve")]) }
         Hub.set_web(Web { origins: origins.clone(), secure: (origins.get_cloned(0) ?? "").starts_with("https://"), device_secret: secret })
-        say("browsers reach it at ${origins.get_cloned(0) ?? ""}")
-        say("listening on http://${addr_text(o.listen_addr)}:${srv.port()}")
+        std.Log.log(.Info, "server", "browsers reach it at ${origins.get_cloned(0) ?? ""}")
+        std.Log.log(.Info, "server", "listening on http://${addr_text(o.listen_addr)}:${srv.port()}")
         // The lease connection is linear, so it reaches the engine's thread through a channel.
         let to_engine: std.sync.Channel<store.Control> = std.sync.Channel.new(1)
         match move to_engine.send(move control) {
@@ -575,12 +581,12 @@ pub fn serve(o: Options) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
     handle.release()
     signals.close() ?? ()
     provide { tls.Disabled } { pool.close() }
-    say("stopped")
+    std.Log.log(.Info, "server", "stopped")
     code
 }
 
 /// `mend-server forget-node`: says what is lost with node `node`, and with `yes` forgets it.
-pub fn forget_node_command(url: str, node: str, yes: bool) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub fn forget_node_command(url: str, node: str, yes: bool) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     if url.is_empty() {
         say("no database URL: pass --database-url or set $DATABASE_ENV")
         return 2
@@ -631,7 +637,7 @@ pub fn forget_node_command(url: str, node: str, yes: bool) -> u8 needs { std.sys
 priv struct ProjectSizeRow { id: str, name: str, owner: str, sessions: i64 }
 
 /// `mend-server store`: what the store holds for each project, for the server's operator.
-pub fn store_command(url: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub fn store_command(url: str) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     if url.is_empty() {
         say("no database URL: pass --database-url or set $DATABASE_ENV")
         return 2
@@ -674,7 +680,7 @@ pub fn store_command(url: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.P
 /// `set-password`: sets person `person`'s password from the first line of standard input, and
 /// with `login` what they sign in as. Their browser sign-ins end. It rests on the database URL
 /// alone: whoever can reach the server's database can do this.
-pub fn set_password_command(url: str, person: str, key_file: str, login: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, ossl.Sys } {
+pub fn set_password_command(url: str, person: str, key_file: str, login: str) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, ossl.Sys } {
     if url.is_empty() {
         say("no database URL: pass --database-url or set $DATABASE_ENV")
         return 2

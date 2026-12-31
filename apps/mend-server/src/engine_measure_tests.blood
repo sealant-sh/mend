@@ -16,7 +16,7 @@ priv fn hash_of(i: u64) -> Vec<u8> {
 @tag("measure")
 @timeout(ms: 900_000)
 test "measured: the engine's tick with a hundred machines and a thousand sessions waiting" {
-    provide { std.sys.Host, ossl.Sys, Hub.Memory } {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
         let .Some(url) = store.test_database_url("engine measure") else {
             assert store.database_unset()
             return
