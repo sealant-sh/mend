@@ -351,7 +351,9 @@ pub fn checkpointer_once(k: Keeping, r: Repos) -> u64 needs { std.Log, sql.Db, H
 /// says is there as there, and `gc` prunes what no ref names after two weeks: at once, a new
 /// checkpoint could name an object being pruned. One whose project is deriving waits for the next
 /// sweep.
-pub fn sweep_repos(r: Repos) needs { std.Log, sql.Db, Hub, std.sys.Fs, std.sys.Process, std.sys.Random } fails { sql.Error } {
+pub fn sweep_repos(r: Repos, export_secs: i64) needs { std.Log, sql.Db, Hub, std.sys.Fs, std.sys.Process, std.sys.Random } fails { sql.Error } {
+    // Exports whose node never sent them within `export_secs` end, and bundles no export reads go.
+    sweep_exports(r, export_secs)?
     let listed = (try std.sys.Fs.list(r.dir)).ok() ?? []
     for e in listed {
         if !e.name.ends_with(".git") { continue }
@@ -398,7 +400,7 @@ priv fn sweep_repo(r: Repos, dir: str, project: str, base: str) needs { std.Log,
 
 /// One of the checkpointer's `CHECKPOINT_WORKERS` threads; the one given `every` > 0 also sweeps
 /// the server's repositories that often, and says which git it runs.
-pub fn run_checkpointer(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping, r: Repos, every: u64) needs { std.Log, Hub, ossl.Sys, czstd.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Process } {
+pub fn run_checkpointer(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping, r: Repos, every: u64, export_secs: i64) needs { std.Log, Hub, ossl.Sys, czstd.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Process } {
     let _ = try std.sys.Fs.make_dir_all(r.git.scratch) // discard: a git run that needs it fails on its own, and its checkpoint says why
     if every > 0 {
         let v = gitrepo.run(r.git, r.dir, ["--version"], "", 4_096, [])
@@ -418,7 +420,7 @@ pub fn run_checkpointer(pool: sql.pg.Pool, handle: http.ServerHandle, k: Keeping
         }
         if every > 0 && now_ms() >= next_sweep {
             next_sweep = now_ms() + every
-            let swept = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sweep_repos(r) }
+            let swept = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sweep_repos(r, export_secs) }
             if swept is .Err(e) { std.Log.log(.Error, "server.checkpoints", "the sweep of the server's repositories failed: ${std.text.show(e)}", [.Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "server.checkpoints.run_checkpointer")]) }
         }
         if !busy { sleep_ms(CHECKPOINT_TICK_MS) }

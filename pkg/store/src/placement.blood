@@ -253,12 +253,13 @@ pub fn export_branch(session: str, ask: i64) -> str { "mend/export/${session[0..
 /// A person asks to export the stale workspace `workspace` of session `id` as a branch. Returns
 /// the ask's number and its branch, or `None` when there is no such stale workspace, or `g`
 /// (`Export`) no longer stands.
-pub fn ask_export(g: access.Grant, id: str, workspace: str) -> Option<(i64, str)> needs { sql.Db } fails { sql.Error } {
+pub fn ask_export(g: access.Grant, id: str, workspace: str, to_url: bool = false) -> Option<(i64, str)> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.Export || g.subject() != id { return .None }
     sql.tx({ mut tx =>
         let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return .None }
         if !hold(tx, g)? { return .None }
-        let .Some(ask) = tx.scalar_opt<i64>(sql"UPDATE stale_workspaces SET export_ask = (SELECT coalesce(max(export_ask), 0) + 1 FROM stale_workspaces WHERE session_id = $id::uuid), export_state = 'asked', export_why = '' WHERE session_id = $id::uuid AND workspace = $workspace RETURNING export_ask")? else { return .None }
+        let by = g.person()
+        let .Some(ask) = tx.scalar_opt<i64>(sql"UPDATE stale_workspaces SET export_ask = (SELECT coalesce(max(export_ask), 0) + 1 FROM stale_workspaces WHERE session_id = $id::uuid), export_state = 'asked', export_why = '', export_by = $by::uuid, export_url = $to_url, export_bytes = 0, export_sha256 = '', export_asked_at = now(), export_part_at = NULL WHERE session_id = $id::uuid AND workspace = $workspace RETURNING export_ask")? else { return .None }
         let branch = export_branch(id, ask)
         let _ = tx.exec(sql"UPDATE stale_workspaces SET export_branch = $branch WHERE session_id = $id::uuid AND workspace = $workspace")?
         .Some((ask, branch))
@@ -277,6 +278,89 @@ pub struct ExportAsk {
 /// Exports asked and not answered, oldest first: at most 64.
 pub fn open_exports() -> Vec<ExportAsk> needs { sql.Db } fails { sql.Error } {
     sql"SELECT session_id::text AS session_id, node_id, workspace, export_ask AS ask, export_branch AS branch FROM stale_workspaces WHERE export_state = 'asked' ORDER BY reported_at LIMIT 64".query_as<ExportAsk>()?
+}
+
+/// Exports to a URL that `person` asked and that have not ended: how many of theirs a node is
+/// sending or the server is pushing now.
+pub fn exports_under_way(person: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(person) { return 0 }
+    sql"SELECT count(*)::bigint FROM stale_workspaces WHERE export_by = $person::uuid AND export_url AND export_state IN ('asked', 'uploaded')".scalar<i64>()?
+}
+
+/// Exports to a URL whose bundle is coming in (a part has arrived) or waits to be pushed,
+/// everyone's: one whose machine has sent nothing holds no room on the server's disk, and the
+/// per-person bound covers it.
+pub fn exports_uploading() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*)::bigint FROM stale_workspaces WHERE export_url AND ((export_state = 'asked' AND export_part_at IS NOT NULL) OR export_state = 'uploaded')".scalar<i64>()?
+}
+
+/// Whether `person` may still do `action` to session `id`, asked as the server acting for them:
+/// a job asks again at each step, so one who lost the session since does nothing with it.
+pub fn may_still(person: str, action: access.Action, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some((_, org)) = session_owner_of(id)? else { return false }
+    let .Some(a) = actor_in(person, org)? else { return false }
+    ask(a, action, id)?.is_ok()
+}
+
+/// The stale workspace export `ask` of session `id` is for, when node `node` holds it and the
+/// export is still asked of it: what a part of its bundle may be written for.
+pub fn export_sending(id: str, node: str, ask: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return .None }
+    sql"SELECT workspace FROM stale_workspaces WHERE session_id = $id::uuid AND node_id = $node AND export_ask = $ask AND export_state = 'asked'".scalar_opt<str>()?
+}
+
+/// A part of export `ask`'s bundle arrived from node `node` now: its wait counts from here.
+pub fn export_part_came(id: str, node: str, ask: i64) needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return }
+    let _ = sql"UPDATE stale_workspaces SET export_part_at = now() WHERE session_id = $id::uuid AND node_id = $node AND export_ask = $ask AND export_state = 'asked'".exec()?
+}
+
+/// The node's word that it sent export `ask`'s bundle whole: `bytes` long, its SHA-256 `sha256`,
+/// making `commit`. The server pushes it next.
+pub fn report_uploaded(id: str, node: str, workspace: str, ask: i64, commit: str, bytes: i64, sha256: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql"UPDATE stale_workspaces SET export_state = 'uploaded', export_commit = $commit, export_bytes = $bytes, export_sha256 = $sha256, export_why = '' WHERE session_id = $id::uuid AND node_id = $node AND workspace = $workspace AND export_ask = $ask AND export_state = 'asked'".exec()?
+    n == 1
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct UploadedExport {
+    pub session_id: str
+    pub node_id: str
+    pub workspace: str
+    pub ask: i64
+    pub branch: str
+    pub commit: str
+    /// Who asked, "" when their account is gone.
+    pub by_id: str
+    pub bytes: i64
+    pub sha256: str
+}
+
+/// Exports whose bundle the server holds and is to push, oldest first: at most 64.
+pub fn uploaded_exports() -> Vec<UploadedExport> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT session_id::text AS session_id, node_id, workspace, export_ask AS ask, export_branch AS branch, export_commit AS commit, coalesce(export_by::text, '') AS by_id, export_bytes AS bytes, export_sha256 AS sha256 FROM stale_workspaces WHERE export_state = 'uploaded' ORDER BY reported_at LIMIT 64".query_as<UploadedExport>()?
+}
+
+/// The server's end of an uploaded export: `exported` with the commit, `refused` or `failed` and
+/// why. An export already ended changes nothing.
+pub fn settle_export(e: UploadedExport, state: str, commit: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let w = if why.len() > 1_900 { why[0..why.floor_char_boundary(1_900)].clone() } else { why.clone() }
+    let id = e.session_id
+    let n = sql"UPDATE stale_workspaces SET export_state = $state, export_commit = $commit, export_why = $w WHERE session_id = $id::uuid AND node_id = ${e.node_id} AND workspace = ${e.workspace} AND export_ask = ${e.ask} AND export_state = 'uploaded'".exec()?
+    n == 1
+}
+
+/// Exports whose node has sent nothing for `secs`, counted from the last part that arrived (from
+/// the asking before any), ended in `why`: those it ended. A slow upload that keeps going is never
+/// ended for being slow.
+pub fn expire_exports(secs: i64, why: str) -> Vec<ExportAsk> needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE stale_workspaces SET export_state = 'failed', export_why = $why WHERE export_state = 'asked' AND export_asked_at IS NOT NULL AND coalesce(export_part_at, export_asked_at) < now() - make_interval(secs => $secs::bigint) RETURNING session_id::text AS session_id, node_id, workspace, export_ask AS ask, export_branch AS branch".query_as<ExportAsk>()?
+}
+
+/// The exports whose bundle may still be read: asked or uploaded. Any other bundle file the
+/// server holds is one to remove.
+pub fn exports_live() -> Vec<ExportAsk> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT session_id::text AS session_id, node_id, workspace, export_ask AS ask, export_branch AS branch FROM stale_workspaces WHERE export_state IN ('asked', 'uploaded')".query_as<ExportAsk>()?
 }
 
 /// The node's word on export `ask`: `exported` with the commit, or `failed` and why. A word on

@@ -9,7 +9,7 @@
   },
   "db": {
     "why": "the server on Postgres, with a node and Docker workspaces",
-    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access", "--skip-tag", "agents", "--skip-tag", "machines"]
+    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access", "--skip-tag", "agents", "--skip-tag", "machines", "--skip-tag", "gitexport"]
   },
   "docker": {
     "why": "mend-node alone, and mend server, in Docker",
@@ -127,6 +127,10 @@
   "vm-join": {
     "why": "the server's join tests with a node on microVMs",
     "args": ["--tag", "db", "apps/mend-server/src/join_tests.blood"]
+  },
+  "gitexport": {
+    "why": "a stale workspace's work exported to a forge with the asker's Git login, across two nodes",
+    "args": ["--tag", "gitexport"]
   },
   "gitlend-vm": {
     "why": "a Git login lent to a microVM workspace's proxy",

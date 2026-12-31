@@ -1,0 +1,215 @@
+namespace mend.server
+
+// A stale workspace's work exported to a repository on a forge (docs/blood-git-logins.md, 3b),
+// on the real server, two nodes and a store, against the stand-in forge of `gitlend_e2e_tests`.
+// Node A reaches the server through a proxy the test can cut, so the session moves to node B and
+// node A's workspace becomes stale; node A then sends its bundle to the server in small parts,
+// and the server pushes it with the Git login of the person who asked.
+
+/// The stale workspace `ws` of session `sid`, as `GET /sessions/{id}/saves` says it.
+priv fn stale_export(port: u16, key: str, sid: str, ws: str) -> Option<api.StaleWorkspace> needs { std.sys.Net, std.sys.Clock } {
+    let v: Option<api.Saves> = try std.json.decode<api.Saves>(saves_body(port, key, sid))
+    let .Some(s) = v else { return .None }
+    s.stale.find { w => w.workspace == ws }
+}
+
+/// The export of `ws` once its state is one of `ended`, within `ms`.
+priv fn export_ends(port: u16, key: str, sid: str, ws: str, ended: Vec<str>, ms: u64) -> Option<api.StaleWorkspace> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if stale_export(port, key, sid, ws) is .Some(w) && ended.contains(w.export) { return .Some(w) }
+        if now_ns() > deadline { return stale_export(port, key, sid, ws) }
+        sleep_ms(500)
+    }
+}
+
+/// Says which step of the rig did not start, with every log there is, and ends what it started:
+/// its own processes by the pids it started them with, the forge's container by its name.
+priv fn export_setup_failed(r: Rig, f: LendForge, image: str, docker: str, step: str, e: std.sys.IoError, logs: Vec<str>, started: Vec<Bg>) needs { std.test.Asserts, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    std.sys.Stdio.eprintln("the rig did not start: $step: ${std.text.show(e.kind)} ${e.path}")
+    for l in logs {
+        let said = std.sys.Fs.read_text(l) ?? ""
+        if !said.is_empty() { std.sys.Stdio.eprintln("--- $l\n$said") }
+    }
+    let forge_said = std.sys.Fs.read_text(std.path.join(f.dir, "internet.out")) ?? ""
+    if !forge_said.is_empty() { std.sys.Stdio.eprintln("--- the forge\n$forge_said") }
+    for b in started { kill_bg(b) }
+    end_lend_forge(f)
+    end_rig(r)
+    let _ = try sh_run("'$docker' rmi -f '$image' >/dev/null 2>&1; true")
+}
+
+/// A number the rig's database answers, or -1.
+priv fn db_number(db_url: str, q: str) -> i64 needs { ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let .Ok(cfg) = try store.pg_config(db_url) else { return -1 }
+    let .Ok(pool) = try sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg)) else { return -1 }
+    let n = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try sql"${sql.frag(q)}".scalar<i64>()).ok() ?? -1 }
+    provide { tls.Disabled } { pool.close() }
+    n
+}
+
+@tag("db")
+@tag("gitexport")
+@timeout(ms: 2_400_000)
+test "a stale workspace's work is exported to the forge with the asker's Git login, in parts, ends by itself when its machine never sends it, and leaves nothing behind" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "a stale workspace's work is exported to the forge with the asker's Git login"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let r0 = new_rig(kit)?
+        let f = match try start_lend_forge(r0, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r0)
+                fail e
+            },
+        }
+        let image = match try image_trusting(r0, f.ca) {
+            .Ok(x) => x,
+            .Err(e) => {
+                end_lend_forge(f)
+                end_rig(r0)
+                fail e
+            },
+        }
+        let rk = r0.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r0.db.clone(), db_url: r0.db_url.clone(), key: r0.key.clone(), dir: r0.dir.clone() }
+        let egress: Vec<str> = ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"]
+        let port = match try free_port(r) {
+            .Ok(p) => p,
+            .Err(e) => {
+                export_setup_failed(r, f, image, kit.docker, "a free port", e, [], [])
+                assert false
+                return
+            },
+        }
+        let s = Saving {
+            r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"),
+            server_env: ["MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_SWEEP_MS=2000", "MEND_SERVER_TEST_EXPORT_SEND_SECS=40"],
+            node_env: [], sid: "", starts: 0, server_args: ["--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()],
+        }
+        let logs: Vec<str> = [s.server_log.clone(), s.node_log.clone(), rig_path(r, "node-b.log")]
+        let srv = match try bg_server_env(s) {
+            .Ok(x) => x,
+            .Err(e) => {
+                export_setup_failed(r, f, image, kit.docker, "the server", e, logs, [])
+                assert false
+                return
+            },
+        }
+        let made_b: Option<NodeB> = try node_b(r)
+        let .Some(b) = made_b else {
+            export_setup_failed(r, f, image, kit.docker, "node B's token", std.sys.IoError { kind: .Other { code: 0 }, path: "mend-server create-node" }, logs, [srv])
+            assert false
+            return
+        }
+        let cut = match try cut_proxy(r, port) {
+            .Ok(x) => x,
+            .Err(e) => {
+                export_setup_failed(r, f, image, kit.docker, "the proxy that cuts node A off", e, logs, [srv])
+                assert false
+                return
+            },
+        }
+        // Node A reaches the server only through the proxy, and sends a bundle in 64 KiB parts.
+        let a_env = egress.clone()
+        a_env.push("MEND_NODE_TEST_EXPORT_PART=65536")
+        let node_a = match try bg_node_with(r, cut.port, s.node_log, [], a_env) {
+            .Ok(x) => x,
+            .Err(e) => {
+                export_setup_failed(r, f, image, kit.docker, "node A", e, logs, [srv, cut.proc])
+                assert false
+                return
+            },
+        }
+        let nb: Option<Bg> = .None
+        let basic = lend_basic()
+        let b64 = basic.replace("Basic ", "")
+        let ws = ""
+        let ran = try {
+            let base = "https://forge.test:${f.https}/smart"
+            connect_test_login(port, r.key, "codex")?
+            let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, g.status == 201, "Ada connects her Git login: ${g.status} ${g.body}")
+            let own = project_on(port, r.key, "own", "$base/private/app.git", mut failures)?
+            s.sid = session_in(port, r.key, own, mut failures)?
+            ws = "s-${s.sid.replace("-", "")}"
+            check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+            check(mut failures, wait_chains(port, r.key, s.sid, 3, 180_000), "every chain registered")
+            // Nothing new is made before the cut, so there is nothing more of node A's to wait to be
+            // shipped: what follows is work no save of the session holds.
+            // Cut off, node A's agent goes on: work no save of the session holds, in more than
+            // one part.
+            cut_off(cut)
+            let cut_work = in_workspace(r, s.sid, "agent", "set -e; cd /workspace/repo; head -c 300000 /dev/urandom > blob.bin; printf 'after the cut\\n' > after-cut.txt; git add -A; git -c user.name=a -c user.email=a@a commit -qm 'after the cut'")?
+            check(mut failures, cut_work.status == (std.sys.Exit.Code { code: 0 }), "node A's agent writes while cut off: ${cut_work.stderr}")
+            nb = .Some(bg_node_b_with(r, b, port, egress)?)
+            let t = prompt(port, r.key, s.sid, "on b", mut failures)?
+            let _ = settled_text(s, t)
+            // Node A comes back and says its workspace is stale.
+            cut_back(cut)
+            let deadline = now_ns() + 300_000_000_000
+            while !(stale_export(port, r.key, s.sid, ws) is .Some(_)) && now_ns() < deadline { sleep_ms(500) }
+            check(mut failures, stale_export(port, r.key, s.sid, ws) is .Some(_), "node A's workspace is stale: ${saves_body(port, r.key, s.sid)}")
+            // Cut off again, the person asks for its work: it never comes, and the export ends by
+            // itself, in words they can act on.
+            cut_off(cut)
+            let asked = call(port, "POST", "/sessions/${s.sid}/export", r.key, "{\"workspace\":\"$ws\"}")?
+            check(mut failures, asked.status == 202, "the export is asked: ${asked.status} ${asked.body}")
+            let expired = export_ends(port, r.key, s.sid, ws, ["failed", "exported", "refused"], 180_000)
+            check(mut failures, expired is .Some(w) && w.export == "failed" && w.export_why.contains("sent nothing of its work for 40 seconds") && w.export_why.contains("ask again"), "an export its machine never sends ends by itself: ${std.text.show(expired)}")
+            // Back, and asked again: the bundle reaches the server in parts and is pushed with
+            // her login.
+            cut_back(cut)
+            let pushes0 = forge_lines(f, "/smart/private/app.git/git-receive-pack").len()
+            let again = call(port, "POST", "/sessions/${s.sid}/export", r.key, "{\"workspace\":\"$ws\"}")?
+            check(mut failures, again.status == 202, "the export is asked again: ${again.status} ${again.body}")
+            let done = export_ends(port, r.key, s.sid, ws, ["failed", "exported", "refused"], 600_000)
+            check(mut failures, done is .Some(w) && w.export == "exported" && w.branch.starts_with("mend/export/"), "the export reaches the forge: ${std.text.show(done)}")
+            if done is .Some(w) {
+                let at = forge_ref(f, "private/app", "refs/heads/${w.branch}")
+                check(mut failures, !at.is_empty() && at == w.commit, "the forge's ${w.branch} is the export's commit: $at")
+                let files = sh_run("GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C '${f.dir}/smart/private/app.git' ls-tree -r --name-only '${w.commit}'")?.stdout
+                check(mut failures, files.contains("after-cut.txt") && files.contains("blob.bin"), "it holds the work done while cut off: $files")
+            }
+            let pushed = forge_lines(f, "/smart/private/app.git/git-receive-pack")
+            check(mut failures, pushed.len() > pushes0, "the forge took a push")
+            for l in pushed { check(mut failures, l.contains("auth=$basic"), "with her login: $l") }
+            let bytes = db_number(r.db_url, "SELECT export_bytes FROM stale_workspaces WHERE session_id = '${s.sid}'::uuid")
+            check(mut failures, bytes > 65_536, "the bundle went in more than one part: $bytes bytes")
+            // Nothing is left behind: the bundle file, and the ref in the server's repository.
+            let left = sh_run("ls -A '${rig_path(r, "store")}'/repos/exports 2>/dev/null; for g in '${rig_path(r, "store")}'/repos/*.git; do GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C \"$$g\" for-each-ref 'refs/mend/exported/' 'refs/mend/upstream/' 2>/dev/null; done; true")?.stdout.trim()
+            check(mut failures, left.is_empty(), "no bundle file or export ref is left: $left")
+            // With her login removed, an export is refused at its asking, naming what to connect.
+            let gone = call(port, "POST", "/git-logins/forge.test:${f.https}/remove", r.key, "{}")?
+            check(mut failures, gone.status == 200, "her Git login is removed: ${gone.status}")
+            let refused = call(port, "POST", "/sessions/${s.sid}/export", r.key, "{\"workspace\":\"$ws\"}")?
+            check(mut failures, refused.status == 409 && refused.body.contains("git_login") && refused.body.contains("mend connect github"), "without a login an export is refused: ${refused.status} ${refused.body}")
+        }
+        check(mut failures, ran.is_ok(), "ran without errors: ${std.text.show(ran)}")
+        if nb is .Some(x) { kill_bg(x) }
+        kill_bg(node_a)
+        kill_bg(srv)
+        kill_bg(cut.proc)
+        end_lend_forge(f)
+        let logs = "${std.sys.Fs.read_text(s.server_log) ?? ""}${std.sys.Fs.read_text(s.node_log) ?? ""}${std.sys.Fs.read_text(b.log) ?? ""}"
+        check(mut failures, !logs.contains(LEND_TOKEN) && !logs.contains(b64), "no log holds any part of the login")
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("--- server\n${std.sys.Fs.read_text(s.server_log) ?? ""}--- node A\n${std.sys.Fs.read_text(s.node_log) ?? ""}--- forge\n${std.sys.Fs.read_text(std.path.join(f.dir, "seen.log")) ?? ""}---")
+        }
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        assert report(failures)
+    }
+}

@@ -1,0 +1,24 @@
+namespace store
+
+/// An export of a stale workspace to a repository reached by URL (docs/blood-git-logins.md, 3b):
+/// the node sends its bundle to the server, which pushes it with the Git login of the person who
+/// asked. Migrations 14 and 15 are #2313's and the trace's (#2320).
+pub const M0017_EXPORT_URLS: str = r#"
+-- `uploaded`: the node sent the bundle whole and the server is to push it; `refused`: the forge
+-- or the person's answer said no, in words they can act on.
+ALTER TABLE stale_workspaces DROP CONSTRAINT stale_workspaces_export_state_check;
+ALTER TABLE stale_workspaces ADD CONSTRAINT stale_workspaces_export_state_check
+    CHECK (export_state IN ('', 'asked', 'uploaded', 'exported', 'refused', 'failed'));
+-- Who asked: their Git login pushes it, and their answer decides whether it may. Whether it goes
+-- to a repository by URL, which the server pushes, or to a path, which the node fetches into.
+ALTER TABLE stale_workspaces ADD COLUMN export_by uuid REFERENCES people (id) ON DELETE SET NULL;
+ALTER TABLE stale_workspaces ADD COLUMN export_url boolean NOT NULL DEFAULT false;
+-- What the node said it sent, checked against the file before anything reads it.
+ALTER TABLE stale_workspaces ADD COLUMN export_bytes bigint NOT NULL DEFAULT 0 CHECK (export_bytes >= 0);
+ALTER TABLE stale_workspaces ADD COLUMN export_sha256 text NOT NULL DEFAULT '' CHECK (length(export_sha256) <= 64);
+-- When it was asked, and when the last part of its bundle arrived: one whose node sends nothing
+-- for a while ends by itself, counted from the last part (from the asking before any), so a slow
+-- upload that keeps going is never ended for being slow.
+ALTER TABLE stale_workspaces ADD COLUMN export_asked_at timestamptz;
+ALTER TABLE stale_workspaces ADD COLUMN export_part_at timestamptz;
+"#

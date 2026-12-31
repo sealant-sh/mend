@@ -34,6 +34,9 @@ pub struct Reach {
     pub store_reuse: bool = true
     /// For tests: see `remove_hold_file`.
     pub remove_hold_file: str = ""
+    /// The most of an export's bundle one part to the server carries (`MEND_NODE_TEST_EXPORT_PART`
+    /// makes it smaller for tests).
+    pub export_part: u64 = nodeproto.EXPORT_PART_MAX
 }
 
 priv fn token_of(r: Reach) -> std.Redacted<str> needs { std.sys.Fs } {

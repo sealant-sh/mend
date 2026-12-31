@@ -44,23 +44,30 @@ printf '%s\n' "$commit"
 /// Exports what workspace `workspace` holds as `branch`, and tells the server how it went under
 /// `ask`.
 pub fn export_stale(cfg: Serve, session: str, workspace: str, paused: str, ask: u64, branch: str, inc: u64, wask: u64) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll } {
-    let done = try export_to_branch(cfg.ctx, workspace, paused, ask, branch, inc, wask)
+    let done = try export_to_branch(cfg.ctx, cfg.reach, session, workspace, paused, ask, branch, inc, wask)
     let word = match done {
-        .Ok(commit) => nodeproto.ExportWord { session: session.clone(), workspace: workspace.clone(), ask, state: "exported", commit },
+        .Ok(.Here(commit)) => nodeproto.ExportWord { session: session.clone(), workspace: workspace.clone(), ask, state: "exported", commit },
+        .Ok(.Sent { commit, bytes, sha256 }) => nodeproto.ExportWord { session: session.clone(), workspace: workspace.clone(), ask, state: "uploaded", commit, bytes, sha256 },
         .Err(b) => nodeproto.ExportWord { session: session.clone(), workspace: workspace.clone(), ask, state: "failed", why: b.why.clone() },
     }
     std.Log.log(.Info, "node.export", "session $session: export $ask of $workspace as $branch: ${word.state} ${word.commit}${word.why}", [.Str(telemetry.SESSION_ID, session)])
     let _ = tell_server(cfg.reach, "/node/export", word, "session $session's export $ask")
 }
 
-priv fn export_to_branch(ctx: Ctx, workspace: str, paused: str, ask: u64, branch: str, inc: u64, wask: u64) -> str needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
+/// What an export made: a branch of a repository on this machine, or a bundle the server now
+/// holds and pushes to a repository reached by URL, with the server's own Git login of the person
+/// who asked (this node holds none).
+pub enum Exported {
+    Here(str)
+    Sent { commit: str, bytes: u64, sha256: str }
+}
+
+priv fn export_to_branch(ctx: Ctx, reach: Reach, session: str, workspace: str, paused: str, ask: u64, branch: str, inc: u64, wask: u64) -> Exported needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
     if !nodeproto.export_branch_ok(branch) { fail broke("$branch is not a branch an export goes to") }
     let dir = workspace_dir(ctx.root, workspace)
     let .Some(rec) = load_workspace(dir)? else { fail broke("this node has no workspace $workspace") }
-    if is_url(rec.repo) {
-        fail broke("the project's repository is reached by URL: pushing to it needs a Git login through the proxy, which is not built yet")
-    }
-    let repo = std.sys.Fs.resolve(rec.repo) catch { _ => fail broke("no repository at ${rec.repo}") }
+    let by_url = is_url(rec.repo)
+    let repo = if by_url { "" } else { std.sys.Fs.resolve(rec.repo) catch { _ => fail broke("no repository at ${rec.repo}") } }
     // A stale workspace whose machine died is stopped: it is started again on its own disk, its
     // agent paused below.
     let (_, c) = open_workspace(ctx, Want { id: workspace.clone(), image: rec.image.clone(), repo: rec.repo.clone(), user: rec.user.clone() })?
@@ -87,6 +94,11 @@ priv fn export_to_branch(ctx: Ctx, workspace: str, paused: str, ask: u64, branch
     }
     hang_up(c)
     let (commit, bundle) = made?
+    // To a URL: the server takes the bundle in parts and pushes it; this node holds no login.
+    if by_url {
+        let sha = send_export_bundle(reach, session, ask, bundle.view_of())?
+        return .Sent { commit: commit.clone(), bytes: bundle.len(), sha256: sha }
+    }
     // The bundle is the workspace's: data, checked object by object as it is taken in.
     let tmp = std.path.join(dir, "export-$ask.bundle")
     std.sys.Fs.write_atomic(tmp, bundle.view_of()) catch { e => fail io("write", e) }
@@ -99,7 +111,53 @@ priv fn export_to_branch(ctx: Ctx, workspace: str, paused: str, ask: u64, branch
     tip.args = ["-C", repo.clone(), "rev-parse", "--verify", "--quiet", "refs/heads/$branch"]
     let at = (try std.sys.Process.run_status(tip)).ok() ?? fail broke("cannot run git in ${rec.repo}")
     if at.stdout.trim() != commit { fail broke("the branch $branch is at '${at.stdout.trim()}', and the workspace said $commit") }
-    commit
+    .Here(commit)
+}
+
+/// Where the part of export `ask`'s bundle at `offset` goes on the server.
+pub fn export_part_path(session: str, ask: u64, offset: u64) -> str { "/node/export/$session/$ask?offset=$offset" }
+
+/// The bundle's parts: (offset, end) of each, `part` bytes at most, the last shorter.
+pub fn export_parts(total: u64, part: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let step = std.num.max(1, part)
+    let at: u64 = 0
+    while at < total {
+        let end = std.num.min(total, at + step)
+        out.push((at, end))
+        at = end
+    }
+    out
+}
+
+/// Sends `bundle` to the server in parts, each with its SHA-256, which the server checks as it
+/// writes it, and each tried three times. Returns the whole bundle's SHA-256.
+priv fn send_export_bundle(reach: Reach, session: str, ask: u64, bundle: [u8]) -> str needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { Broke } {
+    let whole = std.crypto.Sha256.new()
+    for (from, to) in export_parts(bundle.len(), reach.export_part) {
+        let part = bundle[from..to]
+        whole.update(part)
+        let digest = std.enc.hex_str(std.crypto.sha256(part).to_vec().view_of())
+        let u = server_url(reach.server, reach.server_ca_file, reach.server_hosts_file, export_part_path(session, ask, from))?
+        let why = ""
+        let sent = false
+        for attempt in 0u64..3 {
+            let r = try objstore.fetch("PUT", u, [("Authorization", "Bearer ${token_of(reach).expose()}"), ("Content-Type", "application/octet-stream"), ("X-Mend-Sha256", digest.clone())], part, 65_536, 120_000)
+            match r {
+                .Ok(a) => {
+                    if a.status == 200 { sent = true } else { why = "${a.status} ${std.text.from_utf8(a.body) ?? ""}" }
+                    // Refused for good: the export ended, or the server is short of room (507),
+                    // which a try seconds later does not help; the person asks again.
+                    if (a.status >= 400 && a.status < 500) || a.status == 507 { break }
+                },
+                .Err(e) => why = std.text.show(e),
+            }
+            if sent { break }
+            if attempt < 2 { sleep_ms(1_000 * (attempt + 1)) }
+        }
+        if !sent { fail broke("the server took no part of the export's bundle at byte $from: $why") }
+    }
+    std.enc.hex_str(whole.finish().to_vec().view_of())
 }
 
 /// The git that takes the export's bundle into the person's repository at `repo`, as `branch`: its

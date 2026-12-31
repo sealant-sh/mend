@@ -733,6 +733,7 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str, q: telemetry.export
         store_ca_file: std.sys.Env.var("MEND_S3_CA_FILE") ?? "",
         store_reuse: (std.sys.Env.var("MEND_TEST_STORE_NO_REUSE") ?? "").is_empty(),
         remove_hold_file: remove_hold_file(),
+        export_part: std.num.max(1, std.num.min(nodeproto.EXPORT_PART_MAX, std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_EXPORT_PART") ?? "") ?? nodeproto.EXPORT_PART_MAX)),
     }
     let ca_problem = objstore.ca_file_problem(cfg.reach.store_ca_file)
     if !ca_problem.is_empty() { fail broke(ca_problem) }

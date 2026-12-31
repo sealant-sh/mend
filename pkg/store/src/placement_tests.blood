@@ -71,6 +71,47 @@ test "a move settles what the old node may have, the lease goes only to the node
                 assert report_export(sid, "n1", "s-a", 1, "exported", "abc", "")?
                 assert !report_export(sid, "n1", "s-a", 1, "failed", "", "late")?
                 assert open_exports()?.is_empty()
+                // To a URL: the node sends the bundle, says `uploaded`, and the server pushes it for
+                // whoever asked, once.
+                // Whoever may export it may still; anyone else may not.
+                assert may_still(ada, access.Action.Export, sid)?
+                assert !may_still(create_person("Cy", key_of(3), "")?.id, access.Action.Export, sid)?
+                let (ask2, _) = p_ask_export_url(ada, sid, "s-a")? ?? fail sql.Error.NotFound
+                // Asked, nothing sent yet: hers counts, everyone's not, as it holds no disk.
+                assert exports_under_way(ada)? == 1 && exports_uploading()? == 0
+                assert export_sending(sid, "n1", ask2)? == .Some("s-a")
+                assert export_sending(sid, "n2", ask2)? is .None
+                assert export_sending(sid, "n1", ask2 + 1)? is .None
+                export_part_came(sid, "n1", ask2)?
+                assert exports_uploading()? == 1
+                let sha = "a2a6d1f7b1f64fa7e3c3a9e0a6e5cc7f9c4b0d1e2f3a4b5c6d7e8f9a0b1c2d3e"
+                assert !report_uploaded(sid, "n2", "s-a", ask2, "c0ffee", 100, sha)?
+                assert report_uploaded(sid, "n1", "s-a", ask2, "c0ffee", 100, sha)?
+                assert export_sending(sid, "n1", ask2)? is .None
+                let up = uploaded_exports()?
+                assert up.len() == 1 && up[0].by_id == ada && up[0].bytes == 100 && up[0].sha256 == sha && up[0].commit == "c0ffee"
+                assert exports_live()?.len() == 1
+                assert settle_export(up[0], "refused", "", "say it may")?
+                assert !settle_export(up[0], "exported", "c0ffee", "")?
+                assert uploaded_exports()?.is_empty() && exports_under_way(ada)? == 0
+                let after = stale_of(sid)?
+                assert after[0].export_state == "refused" && after[0].export_why == "say it may"
+                // One whose node never sends it ends by itself, in words, and only once it is old.
+                let (ask3, _) = p_ask_export_url(ada, sid, "s-a")? ?? fail sql.Error.NotFound
+                assert expire_exports(1_800, "too late")?.is_empty()
+                let _ = sql"UPDATE stale_workspaces SET export_asked_at = now() - interval '2 hours' WHERE session_id = $sid::uuid".exec()?
+                // Asked long ago, but a part came just now: a slow upload that keeps going is not
+                // ended. Only another node's part, or another ask's, changes nothing.
+                export_part_came(sid, "n2", ask3)?
+                export_part_came(sid, "n1", ask3 + 1)?
+                export_part_came(sid, "n1", ask3)?
+                assert expire_exports(1_800, "too late")?.is_empty()
+                // Its last part long ago, too: it ends.
+                let _ = sql"UPDATE stale_workspaces SET export_part_at = now() - interval '40 minutes' WHERE session_id = $sid::uuid".exec()?
+                let ended = expire_exports(1_800, "too late")?
+                assert ended.len() == 1 && ended[0].ask == ask3
+                assert stale_of(sid)?[0].export_state == "failed" && stale_of(sid)?[0].export_why == "too late"
+                assert exports_live()?.is_empty() && export_sending(sid, "n1", ask3)? is .None
                 // A restore's word counts only from the node the session is on.
                 assert !report_restore(sid, "n1", "failed", "x")?
                 assert report_restore(sid, "n2", "failed", "the store no longer has 1 packs")?

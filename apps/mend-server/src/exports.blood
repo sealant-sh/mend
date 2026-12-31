@@ -1,0 +1,286 @@
+namespace mend.server
+
+// An export of a stale workspace to a repository reached by URL (docs/blood-git-logins.md, 3b).
+// The node holds no Git login, so it sends its bundle to the server in parts, each written at its
+// offset into a file of the server's own and its SHA-256 checked as it is written, then says
+// `uploaded` with the whole bundle's size and SHA-256. A pusher (`landing.blood`) checks the file
+// whole, takes the bundle into the project's repository of the server's with every object checked,
+// and pushes it to `mend/export/...` with the Git login of the person who asked, as a landing is
+// pushed. The file goes on every end, and the ref once the export has ended: nothing reads it then.
+
+/// The most bytes of one export's bundle, as the node bounds it.
+pub const EXPORT_BUNDLE_MAX: u64 = 1_073_741_824
+/// Exports to a URL one person may have under way at once, and everyone.
+pub const EXPORTS_PER_PERSON: i64 = 2
+pub const EXPORTS_UPLOADING: i64 = 4
+/// How long an export waits for its node to send it before it ends by itself.
+pub const EXPORT_SEND_SECS: i64 = 1_800
+/// The room a part must leave on the server's disk: a part that would leave less is refused.
+pub const EXPORT_DISK_KEEP: u64 = 2_147_483_648
+
+/// What a person reads of an export whose node sent nothing for `secs`.
+pub fn expired_words(secs: i64) -> str {
+    let when = if secs >= 120 { "${secs / 60} minutes" } else { "$secs seconds" }
+    "the machine that holds the workspace sent nothing of its work for $when, so nothing was exported: ask again once the machine answers (mend saves shows whether it does)"
+}
+pub const EXPORT_TORN_WORDS: str = "the workspace's work did not reach the server whole, so nothing was exported: ask again"
+
+/// Where the server keeps export bundles while they are sent and pushed: its own, 0700.
+pub fn export_dir(r: Repos) -> str { std.path.join(r.dir, "exports") }
+
+pub fn export_file(r: Repos, session: str, ask: u64) -> str { std.path.join(export_dir(r), "$session-$ask.bundle") }
+
+/// Why a part of `len` bytes at `offset`, said to have SHA-256 `given` and having `actual`, may not
+/// be written into a bundle of at most `max`, with `free` bytes left on the disk (`None`: not
+/// known): "" when it may.
+pub fn part_problem(offset: u64, len: u64, given: str, actual: str, max: u64, free: Option<u64>) -> str {
+    if len == 0 { return "an empty part" }
+    if len > nodeproto.EXPORT_PART_MAX { return "a part larger than ${nodeproto.EXPORT_PART_MAX} bytes" }
+    if offset > max || len > max - offset { return "the bundle would be larger than ${max / 1_048_576} MiB" }
+    if given.len() != 64 || given != actual { return "the part's SHA-256 is not what it says" }
+    if free is .Some(f) && (f < EXPORT_DISK_KEEP || f - EXPORT_DISK_KEEP < len) { return "the server is short of disk" }
+    ""
+}
+
+/// The bytes free on the disk `dir` is on, from `df`; `None` when it cannot tell.
+pub fn free_bytes(dir: str) -> Option<u64> needs { std.sys.Process } {
+    let c = std.sys.command("df")
+    c.args = ["-Pk", "--", dir.clone()]
+    c.timeout_ns = 10_000_000_000
+    let .Ok(o) = try std.sys.Process.run_status(c) else { return .None }
+    if o.status != (std.sys.Exit.Code { code: 0 }) { return .None }
+    df_free(o.stdout)
+}
+
+/// The bytes free in `df -Pk`'s answer: its second line's fourth field, in KiB.
+pub fn df_free(out: str) -> Option<u64> {
+    let lines = out.trim().lines()
+    if lines.len() < 2 { return .None }
+    let fields: Vec<str> = []
+    for f in lines[1].split(" ") { if !f.is_empty() { fields.push(f.clone()) } }
+    if fields.len() < 4 { return .None }
+    let kib = (try std.num.parse_u64(fields[3])).ok() ?? return .None
+    .Some(kib * 1_024)
+}
+
+/// Writes the part `body` of export `ask` of session `session` at `offset`, from node `node`.
+pub fn take_export_part(r: Repos, node: str, session: str, ask: u64, offset: u64, body: [u8], given: str) -> http.Outcome needs { std.Log, sql.Db, std.sys.Fs, std.sys.Process } fails { sql.Error } {
+    let .Some(_) = store.export_sending(session, node, ask.to_i64())? else {
+        return export_refuse(409, "ended", "this export is not asked of this node any more")
+    }
+    let actual = std.enc.hex_str(std.crypto.sha256(body).to_vec().view_of())
+    let dir = export_dir(r)
+    if !(std.sys.Fs.exists(dir) ?? false) {
+        // The server's own, as its repositories are: 0700.
+        let mk = std.sys.command("mkdir")
+        mk.args = ["-p", "-m", "700", "--", dir.clone()]
+        let _ = try std.sys.Process.run_status(mk) // discard: the open below fails if it is not there, and says so
+    }
+    let problem = part_problem(offset, body.len(), given, actual, EXPORT_BUNDLE_MAX, free_bytes(dir))
+    if !problem.is_empty() {
+        std.Log.log(.Warn, "server.exports", "a part of export $ask of session $session refused: $problem", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "export.part"), .Str(telemetry.ERROR_PLACE, "server.exports.take_export_part")])
+        return export_refuse(if problem.contains("short of disk") { 507 } else { 400 }, "part", problem)
+    }
+    let path = export_file(r, session, ask)
+    let wrote = try write_part(path, offset, body)
+    if wrote is .Err(e) {
+        std.Log.log(.Error, "server.exports", "cannot write a part of export $ask of session $session: ${std.text.show(e.kind)}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.exports.take_export_part")])
+        return export_refuse(503, "unavailable", "the server could not keep the part; try again")
+    }
+    store.export_part_came(session, node, ask.to_i64())?
+    .Reply(http.Response.json(200, nodeproto.SaveState { state: "taken" }))
+}
+
+priv fn write_part(path: str, offset: u64, body: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 384)?
+    let done = try std.sys.Fs.write_at(fd, offset, body)
+    std.sys.Fs.close_quiet(move fd)
+    let n = done?
+    if n != body.len() { fail std.sys.IoError { kind: .Other { code: 0 }, path: "a short write" } }
+}
+
+priv fn export_refuse(status: u16, code: str, message: str) -> http.Outcome {
+    .Reply(http.Response.json(status, api.ErrorBody { error: code.clone(), message: message.clone() }))
+}
+
+/// The node's word that export `word.ask`'s bundle is with the server: kept when the file is as
+/// long as it says, else the export fails at once and the file goes. The digest is read on the
+/// pusher, never here: a bundle may be a gibibyte.
+pub fn export_uploaded(r: Repos, node: str, word: nodeproto.ExportWord) -> bool needs { sql.Db, std.sys.Fs } fails { sql.Error } {
+    let path = export_file(r, word.session, word.ask)
+    let size = match try std.sys.Fs.stat(path) { .Ok(st) => st.len, .Err(_) => 0 }
+    if size != word.bytes || word.bytes == 0 || word.sha256.len() != 64 || word.commit.len() < 40 {
+        let _ = try std.sys.Fs.remove(path) // discard: a torn bundle is the server's own, and is removed again by the sweep
+        return store.report_export(word.session, node, word.workspace, word.ask.to_i64(), "failed", "", EXPORT_TORN_WORDS)?
+    }
+    store.report_uploaded(word.session, node, word.workspace, word.ask.to_i64(), word.commit, word.bytes.to_i64(), word.sha256)?
+}
+
+/// The SHA-256 of the file at `path`, read 1 MiB at a time.
+pub fn file_sha256(path: str) -> Option<str> needs { std.sys.Fs } {
+    let .Ok(fd) = try std.sys.Fs.open(path, .Read) else { return .None }
+    let h = std.crypto.Sha256.new()
+    let at: u64 = 0
+    let ok = true
+    loop {
+        let buf = std.bytes.Bytes.new()
+        let n = match try std.sys.Fs.read_at(fd, at, 1_048_576, mut buf) { .Ok(n) => n, .Err(_) => { ok = false; 0 } }
+        if n == 0 { break }
+        h.update(buf.view_of())
+        at += n
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if !ok { return .None }
+    .Some(std.enc.hex_str(h.finish().to_vec().view_of()))
+}
+
+/// The commits `git bundle verify` says the repository lacks: each line after "lacks these
+/// prerequisite commits" that names one, at most 64.
+pub fn prerequisites(said: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let after = false
+    for l in said.lines() {
+        if l.contains("prerequisite commits") {
+            after = true
+            continue
+        }
+        if !after || out.len() >= 64 { continue }
+        let t = l.trim().replace("error: ", "").trim()
+        let word = t.split(" ")[0].clone()
+        if (word.len() == 40 || word.len() == 64) && all_hex(word) { out.push(word.clone()) }
+    }
+    out
+}
+
+priv fn all_hex(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// What git said of a bundle whose base the repository lacks.
+pub fn lacks_base(said: str) -> bool { said.contains("lacks these prerequisite commits") || said.contains("prerequisite") }
+
+pub const EXPORT_BASE_WORDS: str = "the workspace's work builds on commits that neither the server nor the project's repository on the forge has any more, so it cannot be pushed as a branch there: ask again from a workspace whose clone is newer, or push it from the workspace yourself"
+
+/// Pushes uploaded export `e` with the Git login of the person who asked. Returns whether it did
+/// anything with it.
+pub fn push_export(r: Repos, logins: Option<LoginKey>, e: store.UploadedExport) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let ask = e.ask.to_u64()
+    let path = export_file(r, e.session_id, ask)
+    let sp = std.Log.span_at(.Info, "server.exports", .None, "export.push", [.Str(telemetry.SESSION_ID, e.session_id)])
+    defer sp.end()
+    let (state, commit, why) = export_outcome(r, logins, e, path)?
+    let _ = try std.sys.Fs.remove(path) // discard: the bundle is the server's own; the sweep removes it again if it stays
+    let settled = store.settle_export(e, state, commit, why)?
+    std.Log.log(.Info, "server.exports", "export ${e.ask} of session ${e.session_id}: $state ${e.branch} $commit $why", [.Str(telemetry.SESSION_ID, e.session_id), .Str(telemetry.OUTCOME, state)])
+    if settled { Hub.changed(e.session_id) }
+    true
+}
+
+priv fn export_outcome(r: Repos, logins: Option<LoginKey>, e: store.UploadedExport, path: str) -> (str, str, str) needs { std.Log, sql.Db, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let .Some(c) = store.change_by_id(e.session_id)? else { return ("failed", "", "the session is gone") }
+    if !gitrepo.is_url(c.repo) { return ("failed", "", "the project's repository is no longer reached by URL: ask again") }
+    // Whole, as the node said: the size and the digest, read here on the pusher.
+    let size = match try std.sys.Fs.stat(path) { .Ok(st) => st.len.to_i64(), .Err(_) => -1 }
+    let digest = file_sha256(path) ?? ""
+    if size != e.bytes || digest != e.sha256 { return ("failed", "", EXPORT_TORN_WORDS) }
+    // Whoever asked must still be allowed to export the session, and their login and answer
+    // decide the push: one who lost it since (a takeover, a project no longer shared) pushes
+    // nothing of it.
+    if e.by_id.is_empty() { return ("failed", "", "the person who asked for it is gone") }
+    if !store.may_still(e.by_id, access.Action.Export, e.session_id)? { return ("failed", "", "the person who asked for it can no longer export this session: nothing was pushed") }
+    let d = push_decision(e.by_id, e.session_id, c.repo)?
+    if d.plan != .Push { return ("refused", "", d.words) }
+    let target = match d.url { .Some(u) => u.text(), .None => c.repo.clone() }
+    let login: Result<gitrepo.Login, str> = match logins {
+        .Some(k) => push_login(k, r.git, d, e.session_id),
+        .None => .Err("this server has no key for Git logins, so it pushes to no URL: its operator must start it with one. Nothing was pushed"),
+    }
+    if login is .Err(w) { return ("refused", "", w.clone()) }
+    let cp = store.newest_checkpoint(e.session_id, false)?
+    let dir = match cp { .Some(x) => repo_of_checkpoint(r, c.project_id, x), .None => repo_of(r, c.project_id, .Sha1) }
+    let made = gitrepo.init(r.git, dir, if dir.contains("-sha256") { .Sha256 } else { .Sha1 })
+    if !made.ok() { return ("failed", "", "the server's repository could not be made: ${made.why()}") }
+    let refname = "refs/mend/exported/${e.session_id}/${e.ask}"
+    let upstream = "refs/mend/upstream/${e.session_id}/${e.ask}"
+    let got = take_bundle(r, dir, path, refname, upstream, target, login)
+    // What the forge's branches were fetched for is needed no more.
+    for (name, oid) in gitrepo.list_refs(r.git, dir, "$upstream/") {
+        let _ = gitrepo.run(r.git, dir, ["update-ref", "-d", name.clone(), oid.clone()], "", 4_096, [])
+    }
+    if !got.is_empty() { return ("failed", "", got) }
+    let at = gitrepo.read_ref(r.git, dir, refname)
+    if at != e.commit {
+        let _ = gitrepo.run(r.git, dir, ["update-ref", "-d", refname.clone()], "", 4_096, [])
+        return ("failed", "", "the bundle holds ${short_id(at)}, and the node said ${short_id(e.commit)}")
+    }
+    // A push cut off may have gone: the forge is asked first.
+    let outcome = if gitrepo.branch_at(r.git, target, e.branch, login) == e.commit { ("exported", e.commit.clone(), "") } else {
+        match gitrepo.push(r.git, target, dir, refname, e.branch, login) {
+            .Pushed => ("exported", e.commit.clone(), ""),
+            .Diverged { why } => ("refused", "", "${e.branch} on the forge has commits this export does not have, and is never forced: ask again for a new branch. git: ${forge.scrub(why, [])}"),
+            .Refused { why } => ("refused", "", why.clone()),
+            .Failed { why } => if gitrepo.branch_at(r.git, target, e.branch, login) == e.commit { ("exported", e.commit.clone(), "") } else {
+                let (s, w) = push_failed_words(why, e.branch)
+                (s, "", w)
+            },
+        }
+    }
+    // Nothing reads the ref once the export has ended.
+    let _ = gitrepo.run(r.git, dir, ["update-ref", "-d", refname.clone()], "", 4_096, [])
+    outcome
+}
+
+priv fn short_id(c: str) -> str { if c.len() > 12 { c[0..12].clone() } else { c.clone() } }
+
+/// Takes the bundle at `path` into `dir` as `refname`, with every object checked. A bundle that
+/// builds on commits the server lacks has them fetched first from the forge's branches, with the
+/// login, to `upstream`. Returns why it could not, "" when it did.
+priv fn take_bundle(r: Repos, dir: str, path: str, refname: str, upstream: str, target: str, login: Result<gitrepo.Login, str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let verify = gitrepo.run(r.git, dir, ["bundle", "verify", path.clone()], "", 65_536, [])
+    if !verify.ok() {
+        if !lacks_base(verify.err) { return "the workspace's bundle is not one git reads: ${verify.why()}" }
+        let .Ok(l) = login else { return EXPORT_BASE_WORDS }
+        // The commits it names first, by id, which GitHub and GitLab give; the forge's branches
+        // only if that is refused: a large repository's whole history is not fetched for each.
+        let wanted = prerequisites(verify.err)
+        let refspecs: Vec<str> = []
+        for i in 0u64..wanted.len() { refspecs.push("${wanted[i]}:$upstream/want-$i") }
+        let by_id = if refspecs.is_empty() { false } else {
+            let args: Vec<str> = ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", target.clone()]
+            for x in refspecs { args.push(x.clone()) }
+            gitrepo.run(r.git, dir, args.view_of(), "", 1_048_576, l.env.expose().view_of()).ok()
+        }
+        if !by_id {
+            let fetched = gitrepo.run(r.git, dir, ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", target.clone(), "+refs/heads/*:$upstream/*"], "", 1_048_576, l.env.expose().view_of())
+            // The forge could not be read: that is not the base being gone.
+            if !fetched.ok() { return "the server could not read the project's repository on the forge for what the work builds on, so nothing was pushed: ${forge.scrub(gitrepo.hide(fetched.why(), l.hidden), [])}" }
+        }
+        let again = gitrepo.run(r.git, dir, ["bundle", "verify", path.clone()], "", 65_536, [])
+        if !again.ok() { return EXPORT_BASE_WORDS }
+    }
+    let f = gitrepo.run(r.git, dir, ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", path.clone(), "+refs/mend/export:$refname"], "", 1_048_576, [])
+    if !f.ok() { return if lacks_base(f.err) { EXPORT_BASE_WORDS } else { "the workspace's bundle could not be taken in: ${f.why()}" } }
+    ""
+}
+
+/// Ends exports whose node never sent them, and removes every bundle file no export still reads.
+pub fn sweep_exports(r: Repos, send_secs: i64) needs { std.Log, sql.Db, Hub, std.sys.Fs } fails { sql.Error } {
+    for x in store.expire_exports(send_secs, expired_words(send_secs))? {
+        std.Log.log(.Info, "server.exports", "export ${x.ask} of session ${x.session_id} ended: its node did not send it in time", [.Str(telemetry.SESSION_ID, x.session_id)])
+        Hub.changed(x.session_id)
+    }
+    // The files first, then the exports that read them: one asked and begun in between is live
+    // by then, never taken for a leftover.
+    let listed = (try std.sys.Fs.list(export_dir(r))).ok() ?? []
+    let live: Vec<str> = []
+    for x in store.exports_live()? { live.push("${x.session_id}-${x.ask}.bundle") }
+    for f in listed {
+        if live.contains(f.name) { continue }
+        let gone = try std.sys.Fs.remove(std.path.join(export_dir(r), f.name))
+        if gone.is_ok() { std.Log.log(.Info, "server.exports", "removed the export bundle ${f.name}: its export has ended") }
+    }
+}

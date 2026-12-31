@@ -3,7 +3,7 @@
 /* oxlint-disable */
 
 /** The API's revision: the SHA-256 of the document, as pkg/api/src/revision.blood says it. */
-export const API_REVISION = "80f10505e2f5c7a3597879de44c5ff02bb1b9edde9bdcb245e8b7ca20f9e8dce";
+export const API_REVISION = "526b6907f40527d6542166680d4c8808785620faae16eb18f04a0a5c2a0b3b89";
 
 /** `GET /health`, which needs no key. `version` is the server's, and `node` the id of the node
  * whose channel is open, or empty when none is. `console` is what the server does with its web
@@ -198,7 +198,8 @@ export type Saves = {
     readonly since_secs: number;
     /** What a person can do: `export`, and later `discard`. */
     readonly can?: ReadonlyArray<string>;
-    /** Its last export: `asked`, `exported` or `failed`, the branch, its commit and why. */
+    /** Its last export: `asked`, `uploaded` (to a repository by URL: the server has the work and
+     * pushes it), `exported`, `refused` or `failed`, the branch, its commit and why. */
     readonly export?: string;
     readonly branch?: string;
     readonly commit?: string;
@@ -2124,6 +2125,16 @@ export const OPERATIONS = {
      "not_found"
     ]
    },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "git_login",
+     "git_consent",
+     "git_without",
+     "busy"
+    ]
+   },
    "413": {
     "kind": "json",
     "schema": "ErrorBody",
@@ -2142,7 +2153,8 @@ export const OPERATIONS = {
     "kind": "json",
     "schema": "ErrorBody",
     "codes": [
-     "unavailable"
+     "unavailable",
+     "busy"
     ]
    }
   }

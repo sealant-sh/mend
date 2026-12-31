@@ -1575,6 +1575,22 @@
               "not_found"
             ]
           },
+          "409": {
+            "description": "Conflict: git_login, git_consent, git_without, busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "git_login",
+              "git_consent",
+              "git_without",
+              "busy"
+            ]
+          },
           "413": {
             "description": "Content Too Large: too_large",
             "content": {
@@ -1602,7 +1618,7 @@
             ]
           },
           "503": {
-            "description": "Service Unavailable: unavailable",
+            "description": "Service Unavailable: unavailable, busy",
             "content": {
               "application/json": {
                 "schema": {
@@ -1611,7 +1627,8 @@
               }
             },
             "x-mend-codes": [
-              "unavailable"
+              "unavailable",
+              "busy"
             ]
           }
         },
@@ -9347,7 +9364,7 @@
                 "export": {
                   "type": "string",
                   "default": "",
-                  "description": "Its last export: `asked`, `exported` or `failed`, the branch, its commit and why."
+                  "description": "Its last export: `asked`, `uploaded` (to a repository by URL: the server has the work and\npushes it), `exported`, `refused` or `failed`, the branch, its commit and why."
                 },
                 "branch": {
                   "type": "string",

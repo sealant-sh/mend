@@ -18,6 +18,8 @@ priv struct Saving {
     node_env: Vec<str>
     sid: str
     starts: u64
+    /// More flags for the server: a forge's, for one.
+    server_args: Vec<str> = []
 }
 
 priv fn bg_server_env(s: Saving) -> Bg needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
@@ -33,6 +35,8 @@ priv fn bg_server_env(s: Saving) -> Bg needs { linux.Sys, std.sys.Process, std.s
         } else {
             argv.push(s.store.clone())
         }
+        // After the store's value, which `--store` takes.
+        for a in s.server_args { argv.push(a.clone()) }
         let b = start_bg(argv, env, s.server_log)?
         let said = std.sys.Fs.read_text(s.server_log) ?? ""
         let before = count_of(said, "listening on http://127.0.0.1:${s.port}")

@@ -98,7 +98,7 @@ rules describe `main` and do not apply here.
   `pkg/capture/git`: a checkpoint's commit from a capture, what `git add -A` stages, through its
   `Objects`, `Repo` and `Cache` services, pure. `pkg/gitrepo`: the server's own git, with no system
   or global config and no hooks, only on repositories of the server's, `Repo` over it, and the
-  fast-forward push behind `Logins` (none until Phase 4 brokers them).
+  fast-forward push, with the Git login its caller works out (`apps/mend-server/src/gitpush.blood`).
 - `pkg/capture/format`: the one capture format (chunks, packs, directory objects, manifests),
   pure, with decoders that take hostile bytes, and the `Store` service. `pkg/capture/disk`: reading
   a directory into it and writing one back, with `openat`-style calls in its own C, a store on

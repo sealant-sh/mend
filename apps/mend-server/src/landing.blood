@@ -183,13 +183,32 @@ pub fn step_landing(k: Keeping, r: Repos, cfg: LandCfg, logins: Option<LoginKey>
 /// One look of a pusher: one landing whose push to a forge no other pusher has, pushed. Returns
 /// whether it pushed one.
 pub fn pusher_once(r: Repos, cfg: LandCfg, logins: Option<LoginKey>) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
-    for l in store.open_landings()? {
-        if l.state != "pushing" { continue }
-        if !Hub.push_begin(l.id, PUSHERS) { continue }
+    let pushing: Vec<store.LandingRow> = []
+    for l in store.open_landings()? { if l.state == "pushing" { pushing.push(l.clone()) } }
+    let taken = try first_taken(pushing) { l =>
+        if !Hub.push_begin(l.id, PUSHERS) { return false }
         let pushed = try push_one(r, cfg, logins, l)
         Hub.push_end(l.id)
-        return pushed?
+        pushed?
     }
+    if taken? { return true }
+    // Exports to a URL whose bundle the server holds (`exports.blood`), on the same pushers.
+    let exports = store.uploaded_exports()?
+    let sent = try first_taken(exports) { e =>
+        let slot = "export:${e.session_id}:${e.ask}"
+        if !Hub.push_begin(slot, PUSHERS) { return false }
+        let pushed = try push_export(r, logins, e)
+        Hub.push_end(slot)
+        pushed?
+    }
+    sent?
+}
+
+/// Offers `items` to `take` in order, going on past each it did nothing with, until one is taken:
+/// whether one was. A landing a pusher passes by (one to a path, a session gone, one another
+/// pusher moved on) never keeps the pushes behind it waiting.
+pub fn first_taken<T>(items: Vec<T>, take: T -> bool fails E) -> bool fails E {
+    for x in items { if take(x)? { return true } }
     false
 }
 

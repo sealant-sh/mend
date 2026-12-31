@@ -54,7 +54,14 @@ priv fn env_b(r: Rig, b: NodeB) -> Vec<str> needs { std.sys.Env } {
 }
 
 priv fn bg_node_b(r: Rig, b: NodeB, port: u16) -> Bg needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    start_bg([r.kit.node.clone(), "serve", "--server", "http://127.0.0.1:$port", "--token-file", b.token.clone(), "--image", r.kit.image.clone()], env_b(r, b), b.log)?
+    bg_node_b_with(r, b, port, [])?
+}
+
+/// Node B with more environment: its proxies' stand-in internet, for one.
+priv fn bg_node_b_with(r: Rig, b: NodeB, port: u16, extra: Vec<str>) -> Bg needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let env = env_b(r, b)
+    for e in extra { env.push(e.clone()) }
+    start_bg([r.kit.node.clone(), "serve", "--server", "http://127.0.0.1:$port", "--token-file", b.token.clone(), "--image", r.kit.image.clone()], env, b.log)?
 }
 
 /// Runs `script` in session `sid`'s workspace on node B.
