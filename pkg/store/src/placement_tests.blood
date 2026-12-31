@@ -73,11 +73,17 @@ test "a move settles what the old node may have, the lease goes only to the node
                 assert open_exports()?.is_empty()
                 // To a URL: the node sends the bundle, says `uploaded`, and the server pushes it for
                 // whoever asked, once.
-                let (ask2, _) = p_ask_export(ada, sid, "s-a")? ?? fail sql.Error.NotFound
-                assert exports_under_way(ada)? == 1 && exports_uploading()? == 1
+                // Whoever may export it may still; anyone else may not.
+                assert may_still(ada, access.Action.Export, sid)?
+                assert !may_still(create_person("Cy", key_of(3), "")?.id, access.Action.Export, sid)?
+                let (ask2, _) = p_ask_export_url(ada, sid, "s-a")? ?? fail sql.Error.NotFound
+                // Asked, nothing sent yet: hers counts, everyone's not, as it holds no disk.
+                assert exports_under_way(ada)? == 1 && exports_uploading()? == 0
                 assert export_sending(sid, "n1", ask2)? == .Some("s-a")
                 assert export_sending(sid, "n2", ask2)? is .None
                 assert export_sending(sid, "n1", ask2 + 1)? is .None
+                export_part_came(sid, "n1", ask2)?
+                assert exports_uploading()? == 1
                 let sha = "a2a6d1f7b1f64fa7e3c3a9e0a6e5cc7f9c4b0d1e2f3a4b5c6d7e8f9a0b1c2d3e"
                 assert !report_uploaded(sid, "n2", "s-a", ask2, "c0ffee", 100, sha)?
                 assert report_uploaded(sid, "n1", "s-a", ask2, "c0ffee", 100, sha)?
@@ -91,7 +97,7 @@ test "a move settles what the old node may have, the lease goes only to the node
                 let after = stale_of(sid)?
                 assert after[0].export_state == "refused" && after[0].export_why == "say it may"
                 // One whose node never sends it ends by itself, in words, and only once it is old.
-                let (ask3, _) = p_ask_export(ada, sid, "s-a")? ?? fail sql.Error.NotFound
+                let (ask3, _) = p_ask_export_url(ada, sid, "s-a")? ?? fail sql.Error.NotFound
                 assert expire_exports(1_800, "too late")?.is_empty()
                 let _ = sql"UPDATE stale_workspaces SET export_asked_at = now() - interval '2 hours' WHERE session_id = $sid::uuid".exec()?
                 // Asked long ago, but a part came just now: a slow upload that keeps going is not

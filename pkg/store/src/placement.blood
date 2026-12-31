@@ -253,13 +253,13 @@ pub fn export_branch(session: str, ask: i64) -> str { "mend/export/${session[0..
 /// A person asks to export the stale workspace `workspace` of session `id` as a branch. Returns
 /// the ask's number and its branch, or `None` when there is no such stale workspace, or `g`
 /// (`Export`) no longer stands.
-pub fn ask_export(g: access.Grant, id: str, workspace: str) -> Option<(i64, str)> needs { sql.Db } fails { sql.Error } {
+pub fn ask_export(g: access.Grant, id: str, workspace: str, to_url: bool = false) -> Option<(i64, str)> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.Export || g.subject() != id { return .None }
     sql.tx({ mut tx =>
         let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return .None }
         if !hold(tx, g)? { return .None }
         let by = g.person()
-        let .Some(ask) = tx.scalar_opt<i64>(sql"UPDATE stale_workspaces SET export_ask = (SELECT coalesce(max(export_ask), 0) + 1 FROM stale_workspaces WHERE session_id = $id::uuid), export_state = 'asked', export_why = '', export_by = $by::uuid, export_bytes = 0, export_sha256 = '', export_asked_at = now(), export_part_at = NULL WHERE session_id = $id::uuid AND workspace = $workspace RETURNING export_ask")? else { return .None }
+        let .Some(ask) = tx.scalar_opt<i64>(sql"UPDATE stale_workspaces SET export_ask = (SELECT coalesce(max(export_ask), 0) + 1 FROM stale_workspaces WHERE session_id = $id::uuid), export_state = 'asked', export_why = '', export_by = $by::uuid, export_url = $to_url, export_bytes = 0, export_sha256 = '', export_asked_at = now(), export_part_at = NULL WHERE session_id = $id::uuid AND workspace = $workspace RETURNING export_ask")? else { return .None }
         let branch = export_branch(id, ask)
         let _ = tx.exec(sql"UPDATE stale_workspaces SET export_branch = $branch WHERE session_id = $id::uuid AND workspace = $workspace")?
         .Some((ask, branch))
@@ -284,12 +284,22 @@ pub fn open_exports() -> Vec<ExportAsk> needs { sql.Db } fails { sql.Error } {
 /// sending or the server is pushing now.
 pub fn exports_under_way(person: str) -> i64 needs { sql.Db } fails { sql.Error } {
     if !is_uuid_text(person) { return 0 }
-    sql"SELECT count(*)::bigint FROM stale_workspaces WHERE export_by = $person::uuid AND export_state IN ('asked', 'uploaded')".scalar<i64>()?
+    sql"SELECT count(*)::bigint FROM stale_workspaces WHERE export_by = $person::uuid AND export_url AND export_state IN ('asked', 'uploaded')".scalar<i64>()?
 }
 
-/// Exports whose bundle is being sent or waits to be pushed, everyone's.
+/// Exports to a URL whose bundle is coming in (a part has arrived) or waits to be pushed,
+/// everyone's: one whose machine has sent nothing holds no room on the server's disk, and the
+/// per-person bound covers it.
 pub fn exports_uploading() -> i64 needs { sql.Db } fails { sql.Error } {
-    sql"SELECT count(*)::bigint FROM stale_workspaces WHERE export_state IN ('asked', 'uploaded') AND export_by IS NOT NULL".scalar<i64>()?
+    sql"SELECT count(*)::bigint FROM stale_workspaces WHERE export_url AND ((export_state = 'asked' AND export_part_at IS NOT NULL) OR export_state = 'uploaded')".scalar<i64>()?
+}
+
+/// Whether `person` may still do `action` to session `id`, asked as the server acting for them:
+/// a job asks again at each step, so one who lost the session since does nothing with it.
+pub fn may_still(person: str, action: access.Action, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some((_, org)) = session_owner_of(id)? else { return false }
+    let .Some(a) = actor_in(person, org)? else { return false }
+    ask(a, action, id)?.is_ok()
 }
 
 /// The stale workspace export `ask` of session `id` is for, when node `node` holds it and the

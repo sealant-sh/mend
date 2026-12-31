@@ -146,8 +146,9 @@ priv fn send_export_bundle(reach: Reach, session: str, ask: u64, bundle: [u8]) -
             match r {
                 .Ok(a) => {
                     if a.status == 200 { sent = true } else { why = "${a.status} ${std.text.from_utf8(a.body) ?? ""}" }
-                    // Refused for good: the export ended, or the server is short of room.
-                    if a.status >= 400 && a.status < 500 { break }
+                    // Refused for good: the export ended, or the server is short of room (507),
+                    // which a try seconds later does not help; the person asks again.
+                    if (a.status >= 400 && a.status < 500) || a.status == 507 { break }
                 },
                 .Err(e) => why = std.text.show(e),
             }

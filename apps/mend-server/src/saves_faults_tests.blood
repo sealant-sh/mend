@@ -26,7 +26,6 @@ priv fn bg_server_env(s: Saving) -> Bg needs { linux.Sys, std.sys.Process, std.s
     let deadline = now_ns() + 60_000_000_000
     loop {
         let argv: Vec<str> = [s.r.kit.server.clone(), "--listen", "127.0.0.1:${s.port}", "--database-url", s.r.db_url.clone(), "--store-key-file", rig_path(s.r, "master.key"), "--store"]
-        for a in s.server_args { argv.push(a.clone()) }
         let env: Vec<str> = s.server_env.clone()
         if s.store == "s3" {
             argv.push("s3")
@@ -36,6 +35,8 @@ priv fn bg_server_env(s: Saving) -> Bg needs { linux.Sys, std.sys.Process, std.s
         } else {
             argv.push(s.store.clone())
         }
+        // After the store's value, which `--store` takes.
+        for a in s.server_args { argv.push(a.clone()) }
         let b = start_bg(argv, env, s.server_log)?
         let said = std.sys.Fs.read_text(s.server_log) ?? ""
         let before = count_of(said, "listening on http://127.0.0.1:${s.port}")

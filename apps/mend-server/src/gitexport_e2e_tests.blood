@@ -23,6 +23,22 @@ priv fn export_ends(port: u16, key: str, sid: str, ws: str, ended: Vec<str>, ms:
     }
 }
 
+/// Says which step of the rig did not start, with every log there is, and ends what it started:
+/// its own processes by the pids it started them with, the forge's container by its name.
+priv fn export_setup_failed(r: Rig, f: LendForge, image: str, docker: str, step: str, e: std.sys.IoError, logs: Vec<str>, started: Vec<Bg>) needs { std.test.Asserts, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    std.sys.Stdio.eprintln("the rig did not start: $step: ${std.text.show(e.kind)} ${e.path}")
+    for l in logs {
+        let said = std.sys.Fs.read_text(l) ?? ""
+        if !said.is_empty() { std.sys.Stdio.eprintln("--- $l\n$said") }
+    }
+    let forge_said = std.sys.Fs.read_text(std.path.join(f.dir, "internet.out")) ?? ""
+    if !forge_said.is_empty() { std.sys.Stdio.eprintln("--- the forge\n$forge_said") }
+    for b in started { kill_bg(b) }
+    end_lend_forge(f)
+    end_rig(r)
+    let _ = try sh_run("'$docker' rmi -f '$image' >/dev/null 2>&1; true")
+}
+
 /// A number the rig's database answers, or -1.
 priv fn db_number(db_url: str, q: str) -> i64 needs { ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let .Ok(cfg) = try store.pg_config(db_url) else { return -1 }
@@ -70,19 +86,53 @@ test "a stale workspace's work is exported to the forge with the asker's Git log
         rk.image = image.clone()
         let r = Rig { kit: rk, db: r0.db.clone(), db_url: r0.db_url.clone(), key: r0.key.clone(), dir: r0.dir.clone() }
         let egress: Vec<str> = ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"]
-        let port = free_port(r)?
+        let port = match try free_port(r) {
+            .Ok(p) => p,
+            .Err(e) => {
+                export_setup_failed(r, f, image, kit.docker, "a free port", e, [], [])
+                assert false
+                return
+            },
+        }
         let s = Saving {
             r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"),
             server_env: ["MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_SWEEP_MS=2000", "MEND_SERVER_TEST_EXPORT_SEND_SECS=40"],
             node_env: [], sid: "", starts: 0, server_args: ["--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()],
         }
-        let srv = bg_server_env(s)?
-        let b = node_b(r)?
-        let cut = cut_proxy(r, port)?
+        let logs: Vec<str> = [s.server_log.clone(), s.node_log.clone(), rig_path(r, "node-b.log")]
+        let srv = match try bg_server_env(s) {
+            .Ok(x) => x,
+            .Err(e) => {
+                export_setup_failed(r, f, image, kit.docker, "the server", e, logs, [])
+                assert false
+                return
+            },
+        }
+        let made_b: Option<NodeB> = try node_b(r)
+        let .Some(b) = made_b else {
+            export_setup_failed(r, f, image, kit.docker, "node B's token", std.sys.IoError { kind: .Other { code: 0 }, path: "mend-server create-node" }, logs, [srv])
+            assert false
+            return
+        }
+        let cut = match try cut_proxy(r, port) {
+            .Ok(x) => x,
+            .Err(e) => {
+                export_setup_failed(r, f, image, kit.docker, "the proxy that cuts node A off", e, logs, [srv])
+                assert false
+                return
+            },
+        }
         // Node A reaches the server only through the proxy, and sends a bundle in 64 KiB parts.
         let a_env = egress.clone()
         a_env.push("MEND_NODE_TEST_EXPORT_PART=65536")
-        let node_a = bg_node_with(r, cut.port, s.node_log, [], a_env)?
+        let node_a = match try bg_node_with(r, cut.port, s.node_log, [], a_env) {
+            .Ok(x) => x,
+            .Err(e) => {
+                export_setup_failed(r, f, image, kit.docker, "node A", e, logs, [srv, cut.proc])
+                assert false
+                return
+            },
+        }
         let nb: Option<Bg> = .None
         let basic = lend_basic()
         let b64 = basic.replace("Basic ", "")

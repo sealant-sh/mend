@@ -67,17 +67,23 @@ as it pushes a landing: with the Git login of the person who asked, decided when
   server's disk past it (`df`); it is written at its offset into `<repos>/exports/<session>-<n>.bundle`
   (0600, in a 0700 directory), so a part sent again writes the same bytes. The node then says
   `uploaded`, with the bundle's size and SHA-256; a file of another size ends the export at once.
-- **The push**, on the pushers, never an API worker: the file's size and SHA-256 are read whole
-  first; the bundle is taken into the project's repository of the server's with every object
+- **The push**, on the pushers, never an API worker: whoever asked must still be allowed to
+  export the session (asked again, as a landing asks `Land`: one who lost it since pushes
+  nothing); the file's size and SHA-256 are read whole first; the bundle is taken into the project's repository of the server's with every object
   checked, as `refs/mend/exported/<session>/<n>`, and must be the commit the node said; then it is
   pushed as a landing is (the forge asked first, `branch_at`).
 - **The bundle's base.** The node bundles the work without what its clone's remote branches
-  hold (`--not --remotes`). When the server's repository lacks those commits (a project by URL has
-  only what checkpoints brought), the server fetches the forge's branches with the same login and
-  pin, to `refs/mend/upstream/<session>/<n>/*`, and looks again. If the base is still missing, the
-  export is refused in words that say so (`EXPORT_BASE_WORDS`), never in git's "prerequisite
-  commits".
-- **Bounds.** Two exports to a URL under way for each person, four in all (409 and 503 `busy`).
+  hold (`--not --remotes`). The server's repository usually has them: a checkpoint's commit is
+  on the agent's head, so the session's history is there from its first checkpoint. When it lacks
+  them, the server fetches the commits the bundle names, by id, with the same login and pin, and
+  the forge's branches only if that is refused, to `refs/mend/upstream/<session>/<n>/*`; then it
+  looks again. A forge it cannot read says so, with git's reason scrubbed. A base that is still
+  missing once the forge was read is said in words of its own (`EXPORT_BASE_WORDS`), never in
+  git's "prerequisite commits".
+- **Bounds.** Two exports to a URL under way for each person (409 `busy`), and four in all whose
+  bundle is coming in or waits to be pushed (503 `busy`): one whose machine has sent nothing holds
+  no disk, and exports to a path count in neither. A part the server is short of disk for (507)
+  is refused for good: the node does not try it again, and the person asks again.
 - **What stays behind: nothing.** The file goes on every end (exported, refused, failed, expired,
   a torn bundle), and the sweep of the server's repositories removes any file no export still
   reads. `refs/mend/exported/...` and `refs/mend/upstream/...` are deleted once the export has

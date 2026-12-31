@@ -53,6 +53,12 @@ priv fn p_ask_export(person: str, id: str, workspace: str) -> Option<(i64, str)>
     ask_export(g, id, workspace)?
 }
 
+/// `p_ask_export` to a repository reached by URL.
+priv fn p_ask_export_url(person: str, id: str, workspace: str) -> Option<(i64, str)> needs { sql.Db } fails { sql.Error } {
+    let .Some(g) = grant_as(person, .Export, id)? else { return .None }
+    ask_export(g, id, workspace, true)?
+}
+
 priv fn p_discard_preview(person: str, id: str, workspace: str, node: str) -> Option<DiscardPreview> needs { sql.Db } fails { sql.Error } {
     let .Some(g) = grant_as(person, .Discard, id)? else { return .None }
     discard_preview(g, id, workspace, node)?

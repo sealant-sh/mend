@@ -134,6 +134,32 @@ pub fn file_sha256(path: str) -> Option<str> needs { std.sys.Fs } {
     .Some(std.enc.hex_str(h.finish().to_vec().view_of()))
 }
 
+/// The commits `git bundle verify` says the repository lacks: each line after "lacks these
+/// prerequisite commits" that names one, at most 64.
+pub fn prerequisites(said: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let after = false
+    for l in said.lines() {
+        if l.contains("prerequisite commits") {
+            after = true
+            continue
+        }
+        if !after || out.len() >= 64 { continue }
+        let t = l.trim().replace("error: ", "").trim()
+        let word = t.split(" ")[0].clone()
+        if (word.len() == 40 || word.len() == 64) && all_hex(word) { out.push(word.clone()) }
+    }
+    out
+}
+
+priv fn all_hex(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
 /// What git said of a bundle whose base the repository lacks.
 pub fn lacks_base(said: str) -> bool { said.contains("lacks these prerequisite commits") || said.contains("prerequisite") }
 
@@ -161,8 +187,11 @@ priv fn export_outcome(r: Repos, logins: Option<LoginKey>, e: store.UploadedExpo
     let size = match try std.sys.Fs.stat(path) { .Ok(st) => st.len.to_i64(), .Err(_) => -1 }
     let digest = file_sha256(path) ?? ""
     if size != e.bytes || digest != e.sha256 { return ("failed", "", EXPORT_TORN_WORDS) }
-    // Whoever asked must still be allowed to, and their login and answer decide the push.
+    // Whoever asked must still be allowed to export the session, and their login and answer
+    // decide the push: one who lost it since (a takeover, a project no longer shared) pushes
+    // nothing of it.
     if e.by_id.is_empty() { return ("failed", "", "the person who asked for it is gone") }
+    if !store.may_still(e.by_id, access.Action.Export, e.session_id)? { return ("failed", "", "the person who asked for it can no longer export this session: nothing was pushed") }
     let d = push_decision(e.by_id, e.session_id, c.repo)?
     if d.plan != .Push { return ("refused", "", d.words) }
     let target = match d.url { .Some(u) => u.text(), .None => c.repo.clone() }
@@ -215,8 +244,21 @@ priv fn take_bundle(r: Repos, dir: str, path: str, refname: str, upstream: str, 
     if !verify.ok() {
         if !lacks_base(verify.err) { return "the workspace's bundle is not one git reads: ${verify.why()}" }
         let .Ok(l) = login else { return EXPORT_BASE_WORDS }
-        let fetched = gitrepo.run(r.git, dir, ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", target.clone(), "+refs/heads/*:$upstream/*"], "", 1_048_576, l.env.expose().view_of())
-        if !fetched.ok() { return EXPORT_BASE_WORDS }
+        // The commits it names first, by id, which GitHub and GitLab give; the forge's branches
+        // only if that is refused: a large repository's whole history is not fetched for each.
+        let wanted = prerequisites(verify.err)
+        let refspecs: Vec<str> = []
+        for i in 0u64..wanted.len() { refspecs.push("${wanted[i]}:$upstream/want-$i") }
+        let by_id = if refspecs.is_empty() { false } else {
+            let args: Vec<str> = ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", target.clone()]
+            for x in refspecs { args.push(x.clone()) }
+            gitrepo.run(r.git, dir, args.view_of(), "", 1_048_576, l.env.expose().view_of()).ok()
+        }
+        if !by_id {
+            let fetched = gitrepo.run(r.git, dir, ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", target.clone(), "+refs/heads/*:$upstream/*"], "", 1_048_576, l.env.expose().view_of())
+            // The forge could not be read: that is not the base being gone.
+            if !fetched.ok() { return "the server could not read the project's repository on the forge for what the work builds on, so nothing was pushed: ${forge.scrub(gitrepo.hide(fetched.why(), l.hidden), [])}" }
+        }
         let again = gitrepo.run(r.git, dir, ["bundle", "verify", path.clone()], "", 65_536, [])
         if !again.ok() { return EXPORT_BASE_WORDS }
     }
@@ -231,9 +273,11 @@ pub fn sweep_exports(r: Repos, send_secs: i64) needs { std.Log, sql.Db, Hub, std
         std.Log.log(.Info, "server.exports", "export ${x.ask} of session ${x.session_id} ended: its node did not send it in time", [.Str(telemetry.SESSION_ID, x.session_id)])
         Hub.changed(x.session_id)
     }
+    // The files first, then the exports that read them: one asked and begun in between is live
+    // by then, never taken for a leftover.
+    let listed = (try std.sys.Fs.list(export_dir(r))).ok() ?? []
     let live: Vec<str> = []
     for x in store.exports_live()? { live.push("${x.session_id}-${x.ask}.bundle") }
-    let listed = (try std.sys.Fs.list(export_dir(r))).ok() ?? []
     for f in listed {
         if live.contains(f.name) { continue }
         let gone = try std.sys.Fs.remove(std.path.join(export_dir(r), f.name))

@@ -561,7 +561,8 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
                 if store.exports_under_way(g.person())? >= EXPORTS_PER_PERSON { return error_reply(409, "busy", "$EXPORTS_PER_PERSON exports of yours to a repository by URL are under way: ask again once one has ended") }
                 if store.exports_uploading()? >= EXPORTS_UPLOADING { return error_reply(503, "busy", "the server is sending $EXPORTS_UPLOADING exports already: ask again in a few minutes") }
             }
-            let .Some((_, branch)) = store.ask_export(g, id, draft.workspace)? else {
+            let to_url = (store.change_by_id(id)?.map({ move c => gitrepo.is_url(c.repo) })) ?? false
+            let .Some((_, branch)) = store.ask_export(g, id, draft.workspace, to_url)? else {
                 return error_reply(404, "not_found", "the session has no stale workspace ${draft.workspace}")
             }
             Hub.changed(id)

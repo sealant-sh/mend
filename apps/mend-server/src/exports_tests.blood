@@ -28,6 +28,13 @@ test "an export its node never sends ends in words a person can act on" {
     assert expired_words(20).contains("for 20 seconds")
 }
 
+test "the commits a bundle lacks are read from what git says of it" {
+    let said = "error: Repository lacks these prerequisite commits:\nerror: 2c4ba76d8269b0bdfcb21d53073f441bbb620413 \nerror: 4f1c2e8b7a6d5c4b3a291807f6e5d4c3b2a19087 base\n"
+    assert prerequisites(said) == ["2c4ba76d8269b0bdfcb21d53073f441bbb620413", "4f1c2e8b7a6d5c4b3a291807f6e5d4c3b2a19087"]
+    assert prerequisites("error: 'x.bundle' does not look like a v2 or v3 bundle file") == []
+    assert prerequisites("lacks these prerequisite commits:\nerror: not-a-sha\n") == []
+}
+
 test "df's answer gives the bytes free, and anything else gives none" {
     let out = "Filesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/nvme0n1p2   975361016 512345678 413015338      56% /\n"
     assert df_free(out) == .Some(413_015_338u64 * 1_024)
@@ -90,6 +97,18 @@ test "a bundle whose base the server lacks, and no forge gives, fails in plain w
         let taken = take_bundle(r, server, "$dir/x.bundle", "refs/mend/exported/s/1", "refs/mend/upstream/s/1", "https://127.0.0.1:1/none.git", .Err("no login"))
         assert taken == ""
         assert gitrepo.read_ref(g, server, "refs/mend/exported/s/1") == work
+        // From a forge that has the base (here a repository of the test's own), it is fetched by
+        // id, and the bundle taken in.
+        let other = std.path.join(r.dir, "p2.git")
+        assert gitrepo.init(g, other, .Sha1).ok()
+        let by_id = take_bundle(r, other, "$dir/x.bundle", "refs/mend/exported/s/3", "refs/mend/upstream/s/3", "$dir/ws", .Ok(gitrepo.Login {}))
+        assert by_id == ""
+        assert gitrepo.read_ref(g, other, "refs/mend/exported/s/3") == work
+        // A forge that cannot be read says so, never that the commits are gone.
+        let third = std.path.join(r.dir, "p3.git")
+        assert gitrepo.init(g, third, .Sha1).ok()
+        let unread = take_bundle(r, third, "$dir/x.bundle", "refs/mend/exported/s/4", "refs/mend/upstream/s/4", "$dir/no-such-forge", .Ok(gitrepo.Login {}))
+        assert unread.contains("could not read the project's repository on the forge") && unread != EXPORT_BASE_WORDS
         // A file that is not a bundle says so, not that its base is missing.
         std.sys.Fs.write("$dir/junk.bundle", std.bytes.of_str("not a bundle"))?
         let junk = take_bundle(r, server, "$dir/junk.bundle", "refs/mend/exported/s/2", "refs/mend/upstream/s/2", "https://127.0.0.1:1/none.git", .Err("no login"))
