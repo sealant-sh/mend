@@ -82,6 +82,8 @@ priv fn start_lend_forge(r: Rig, image: str) -> LendForge needs { std.sys.Proces
     std.sys.Fs.write(std.path.join(f, "smart-token"), std.bytes.of_str(LEND_TOKEN))?
     let hosts = std.path.join(f, "hosts")
     forge_repo(f, "private/app", "true")?
+    // A project in a subgroup, as GitLab keeps one: its path is three deep.
+    forge_repo(f, "private/team/app", "true")?
     // A pointer file, committed as the plain text it is: no LFS filter runs here.
     forge_repo(f, "private/lfs", "printf '*.bin filter=lfs diff=lfs merge=lfs -text\\n' > .gitattributes; printf 'version https://git-lfs.github.com/spec/v1\\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\\nsize 12345\\n' > big.bin; git add -A; git commit -qm lfs")?
     forge_repo(f, "open/pub", "true")?

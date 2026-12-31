@@ -12177,6 +12177,11 @@
           "id": {
             "type": "string"
           },
+          "forge": {
+            "type": "string",
+            "default": "github",
+            "description": "`github` (a pull request, `#12`) or `gitlab` (a merge request, `!12`)."
+          },
           "landing": {
             "type": "string"
           },
@@ -12232,6 +12237,31 @@
               "type": "string"
             }
           },
+          "ways": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "way": {
+                  "type": "string"
+                },
+                "words": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "way",
+                "words"
+              ],
+              "description": "A pull request asked for from a landing. `state` is `asked`, `open`, `merging`, `merged`,\n`closed`, `refused` or `failed`; `words` say it for a person, and `read_at` when GitHub was last\nread for it (\"\" before). `head_sha` is the head GitHub last showed, which a merge names as the\none the person saw; `methods` the merge methods its repository allows, empty until read;\n`merged_sha` the commit it was merged as.\nA way a repository allows to merge: its code (`merge`, `squash`, `rebase` on GitHub;\n`merge`, `fast_forward`, `rebase_merge`, `squash` on GitLab) and what it does, in words."
+            },
+            "description": "The ways its repository allows to merge, each with its words: `methods` with what each does."
+          },
+          "pushed_since": {
+            "type": "string",
+            "default": "",
+            "description": "Someone pushed to its branch since the session's last landing to it: the head the forge\nlast gave is not the commit that landing pushed, in a person's words. \"\" when it is, or\neither is not known, or the head was read before that landing pushed. Worked out each time\nit is shown; the next landing ends it."
+          },
           "merged_sha": {
             "type": "string",
             "default": ""
@@ -12253,8 +12283,7 @@
           "state",
           "words",
           "asked_at"
-        ],
-        "description": "A pull request asked for from a landing. `state` is `asked`, `open`, `merging`, `merged`,\n`closed`, `refused` or `failed`; `words` say it for a person, and `read_at` when GitHub was last\nread for it (\"\" before). `head_sha` is the head GitHub last showed, which a merge names as the\none the person saw; `methods` the merge methods its repository allows, empty until read;\n`merged_sha` the commit it was merged as."
+        ]
       },
       "PullRequestList": {
         "type": "object",
@@ -12266,6 +12295,11 @@
               "properties": {
                 "id": {
                   "type": "string"
+                },
+                "forge": {
+                  "type": "string",
+                  "default": "github",
+                  "description": "`github` (a pull request, `#12`) or `gitlab` (a merge request, `!12`)."
                 },
                 "landing": {
                   "type": "string"
@@ -12322,6 +12356,31 @@
                     "type": "string"
                   }
                 },
+                "ways": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "way": {
+                        "type": "string"
+                      },
+                      "words": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "way",
+                      "words"
+                    ],
+                    "description": "A pull request asked for from a landing. `state` is `asked`, `open`, `merging`, `merged`,\n`closed`, `refused` or `failed`; `words` say it for a person, and `read_at` when GitHub was last\nread for it (\"\" before). `head_sha` is the head GitHub last showed, which a merge names as the\none the person saw; `methods` the merge methods its repository allows, empty until read;\n`merged_sha` the commit it was merged as.\nA way a repository allows to merge: its code (`merge`, `squash`, `rebase` on GitHub;\n`merge`, `fast_forward`, `rebase_merge`, `squash` on GitLab) and what it does, in words."
+                  },
+                  "description": "The ways its repository allows to merge, each with its words: `methods` with what each does."
+                },
+                "pushed_since": {
+                  "type": "string",
+                  "default": "",
+                  "description": "Someone pushed to its branch since the session's last landing to it: the head the forge\nlast gave is not the commit that landing pushed, in a person's words. \"\" when it is, or\neither is not known, or the head was read before that landing pushed. Worked out each time\nit is shown; the next landing ends it."
+                },
                 "merged_sha": {
                   "type": "string",
                   "default": ""
@@ -12343,8 +12402,7 @@
                 "state",
                 "words",
                 "asked_at"
-              ],
-              "description": "A pull request asked for from a landing. `state` is `asked`, `open`, `merging`, `merged`,\n`closed`, `refused` or `failed`; `words` say it for a person, and `read_at` when GitHub was last\nread for it (\"\" before). `head_sha` is the head GitHub last showed, which a merge names as the\none the person saw; `methods` the merge methods its repository allows, empty until read;\n`merged_sha` the commit it was merged as."
+              ]
             }
           }
         },
@@ -12374,6 +12432,11 @@
           "from": {
             "type": "string",
             "description": "`commits` when the words are the agent's own commits', `mend` when they are Mend's."
+          },
+          "forge": {
+            "type": "string",
+            "default": "github",
+            "description": "The forge an ask would go to, as the Git login that would make it decides: `github` (a\npull request) or `gitlab` (a merge request)."
           }
         },
         "required": [
@@ -12384,6 +12447,22 @@
           "from"
         ],
         "description": "What asking for a pull request would send from landing `landing` (`head`) into `base` (\"\" for\nthe repository's default branch): the title and body an ask with neither gets. `from` is\n`commits` when they are the agent's own commits' words, `mend` when they are Mend's."
+      },
+      "MergeWay": {
+        "type": "object",
+        "properties": {
+          "way": {
+            "type": "string"
+          },
+          "words": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "way",
+          "words"
+        ],
+        "description": "A pull request asked for from a landing. `state` is `asked`, `open`, `merging`, `merged`,\n`closed`, `refused` or `failed`; `words` say it for a person, and `read_at` when GitHub was last\nread for it (\"\" before). `head_sha` is the head GitHub last showed, which a merge names as the\none the person saw; `methods` the merge methods its repository allows, empty until read;\n`merged_sha` the commit it was merged as.\nA way a repository allows to merge: its code (`merge`, `squash`, `rebase` on GitHub;\n`merge`, `fast_forward`, `rebase_merge`, `squash` on GitLab) and what it does, in words."
       },
       "MergeDraft": {
         "type": "object",
@@ -12403,7 +12482,7 @@
           "pull",
           "head"
         ],
-        "description": "A merge asked of pull request `pull`: with `method` (`merge`, `squash` or `rebase`; \"\" when the\nrepository allows one), while its head is `head`, the one the person saw (`head_sha`)."
+        "description": "A merge asked of pull request `pull`: with `method` (one of its `ways`; \"\" when the repository\nallows one), while its head is `head`, the one the person saw (`head_sha`)."
       },
       "NetworkPolicy": {
         "type": "object",
@@ -13831,6 +13910,11 @@
           "pull_request": {
             "type": "string"
           },
+          "forge": {
+            "type": "string",
+            "default": "github",
+            "description": "`github` (a pull request, `#12`) or `gitlab` (a merge request, `!12`)."
+          },
           "state": {
             "type": "string",
             "description": "`open` or `merging` while live; then `merged`, `closed`, `refused` or `failed`."
@@ -13861,7 +13945,7 @@
           "state",
           "head"
         ],
-        "description": "`pull_request.changed`: pull request `pull_request` of the session moved to `state` (`open`,\n`merging`, `merged`, `closed`, `refused` or `failed`); `number` and `url` are GitHub's once it is made;\n`reason` is written for the person."
+        "description": "`pull_request.changed`: pull request `pull_request` of the session moved to `state` (`open`,\n`merging`, `merged`, `closed`, `refused` or `failed`); `number` and `url` are the forge's once it is\nmade; `reason` is written for the person."
       },
       "WorkspacePlaced": {
         "type": "object",

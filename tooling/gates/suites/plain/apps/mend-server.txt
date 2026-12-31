@@ -10,6 +10,7 @@ mend.server.a console that cannot be served says why, and its pages say how to f
 mend.server.a database URL gets another database name
 mend.server.a failure's log is its last lines, saying how many were left out, each record in brief
 mend.server.a file the build does not have is 404 and never cached, whatever its name
+mend.server.a head that is not the commit the landing pushed is said, on either forge, and one that is says nothing
 mend.server.a landing's name is a short lowercase one
 mend.server.a list of a change past its bound is refused in words, never shown as a change with no files
 mend.server.a manifest that names a path outside the build, or no index.html, is refused

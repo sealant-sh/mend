@@ -2,4 +2,4 @@ namespace api
 
 // Written by `gates.py api --update` from `mend-server api-doc`; do not edit. The SHA-256 of
 // docs/api/openapi.json, the document a console's build was made from names it.
-pub const API_REVISION: str = "411c10cc127b10a702b74b5c39f76d4232a29f686020fc061dd6e6b4931a5934"
+pub const API_REVISION: str = "fba35cd44cb759cdc397896a0d5eaeed84751d11f478b85b97fa215645005bcf"

@@ -137,7 +137,10 @@ test "the merge method is the one named when the repository allows it, or its on
     assert choose_method(["merge", "squash"], "") == .Err("this repository allows merge and squash: name one (--method)")
     assert choose_method(["merge", "squash", "rebase"], "") == .Err("this repository allows merge, squash and rebase: name one (--method)")
     assert choose_method(["merge", "squash"], "rebase") == .Err("this repository does not allow rebase: it allows merge and squash")
-    assert choose_method(["merge"], "fast") == .Err("'fast' is not a way of merging: name merge, squash or rebase")
+    assert choose_method(["merge"], "fast") == .Err("'fast' is not a way of merging: name one of merge")
+    // GitLab's own ways are ways too: one the project does not allow says which it does.
+    assert choose_method(["merge", "squash"], "fast_forward") == .Err("this repository does not allow fast_forward: it allows merge and squash")
+    assert choose_method(["fast_forward", "squash"], "fast_forward") == .Ok("fast_forward")
     assert choose_method([], "") is .Err(_)
 }
 

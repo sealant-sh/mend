@@ -43,6 +43,10 @@ pub struct NotAPlace { pub why: str }
 /// when `host` is empty: never an address, since a Git binding is a name the proxy resolves.
 pub fn place(kind: Kind, host: str) -> Place fails { NotAPlace } {
     let raw = if host.trim().is_empty() { kind.default_host() } else { host.trim() }
+    // A GitLab under a sub-path of its host (`host/gitlab`): the host is what the proxy's binding,
+    // the consent and the address guard compare, and a path in it would loosen all three.
+    // SLNT-1798.
+    if kind == Kind.GitLab && raw.contains("/") && !raw.contains("@") { fail NotAPlace { why: "Mend works with a GitLab at the root of its host for now: give the host alone, like gitlab.example.com" } }
     if raw.contains("/") || raw.contains("@") || raw.starts_with("[") { fail NotAPlace { why: "'$raw' is not a host name: give the host alone, like ${kind.default_host()}" } }
     let Some(a) = egress.split_authority(raw) else { fail NotAPlace { why: "'$raw' is not a host name" } }
     let h = a.host.clone()

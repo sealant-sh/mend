@@ -24,6 +24,7 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 18, name: "pull_requests", up: M0018_PULL_REQUESTS },
         sql.Migration { version: 19, name: "merges", up: M0019_MERGES },
         sql.Migration { version: 20, name: "network_policies", up: M0020_NETWORK_POLICIES },
+        sql.Migration { version: 21, name: "merge_requests", up: M0021_MERGE_REQUESTS },
     ]
 }
 

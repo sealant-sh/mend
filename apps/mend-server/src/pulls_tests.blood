@@ -7,6 +7,15 @@ test "a wait is said in seconds, then in minutes" {
     assert wait_words(601) == "11 minutes"
 }
 
+test "a head that is not the commit the landing pushed is said, on either forge, and one that is says nothing" {
+    let pushed = "a".repeat(40)
+    assert head_words(.GitHub, pushed, pushed) == ""
+    assert head_words(.GitLab, "", pushed) == ""
+    let moved = head_words(.GitLab, "b".repeat(40), pushed)
+    assert moved.starts_with("its head on GitLab is bbbbbbb, not aaaaaaa that the session's last landing pushed") && moved.contains("before you merge it")
+    assert head_words(.GitHub, "b".repeat(40), pushed).starts_with("its head on GitHub is bbbbbbb")
+}
+
 @tag("db")
 @timeout(ms: 120_000)
 test "a pull request's step the server's store cannot keep waits, saying so, and is not asked again at every tick" {

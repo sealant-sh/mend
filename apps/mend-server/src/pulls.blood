@@ -1,6 +1,7 @@
 namespace mend.server
 
-// Pull requests on GitHub from a session's landings (docs/blood-git-logins.md, PRs 5 and 6). Asked
+// Pull requests on GitHub, and merge requests on GitLab, from a session's landings
+// (docs/blood-git-logins.md, PRs 5 and 6, and GitLab), each by the forge of the login. Asked
 // by the person landing, made on the pushers with their Git login through the server's address
 // guard, read again from GitHub when someone looks, at most once a minute, and merged when the
 // session's owner asks. An open pull request for the branch is found before one is made, so a
@@ -8,21 +9,21 @@ namespace mend.server
 // one there. Its title and body are the agent's own commits' words (`pull_words_for`), which a
 // person sees before asking (`PullRequestPreview`).
 
-/// How often an open pull request is read again from GitHub, at most, when someone looks.
+/// How often an open pull request is read again from its forge, at most, when someone looks.
 pub const PULL_READ_SECS: i64 = 60
 
 /// How long an asked pull request is tried before it fails, saying to ask again: an hour, and
 /// never before a rate limit's own time, for a row is not tried before that.
 pub const PULL_ASK_GIVE_UP_SECS: i64 = 3_600
 
-/// How long a merge is tried while GitHub cannot be reached or asks to wait, from its asking: ten
+/// How long a merge is tried while the forge cannot be reached or asks to wait, from its asking: ten
 /// minutes, so it never happens long after the click, when nobody expects it.
 pub const MERGE_GIVE_UP_SECS: i64 = 600
 
 /// What a merge given up at its ten minutes says, whatever kept it.
 pub const MERGE_LATE_WORDS: str = "it was not merged in the ten minutes after you asked, so it is not merged now: ask again"
 
-/// Gives up, without asking GitHub, every merge a wait holds past its ten minutes (a limit,
+/// Gives up, without asking the forge, every merge a wait holds past its ten minutes (a limit,
 /// perhaps of another pull request of the same login): back to open, the limit's wait kept.
 pub fn give_up_held_merges() -> u64 needs { std.Log, sql.Db, Hub } fails { sql.Error } {
     let n: u64 = 0
@@ -42,15 +43,28 @@ pub fn wait_words(secs: i64) -> str {
     "${(secs + 59) / 60} minutes"
 }
 
+/// How soon a merge GitLab is still checking (`checking`, `unchecked`, `preparing`) is read
+/// again, within its ten minutes: never asked before GitLab knows.
+pub const CHECKING_SECS: i64 = 5
+
+/// The forge of row `p`: GitHub or GitLab.
+priv fn kind_of(p: store.PullRow) -> forge.Kind { forge.kind_named(p.forge) }
+
+priv fn noun_of(k: forge.Kind) -> str { forge.noun(k) }
+
+priv fn number_of(k: forge.Kind, n: i64) -> str { forge.numbered(k, n) }
+
 /// What a person reads of pull request `p`.
 pub fn pull_words(p: store.PullRow) -> str {
     let into = if p.base.is_empty() { "the default branch" } else { p.base.clone() }
+    let k = kind_of(p)
+    let n = number_of(k, p.number)
     match p.state {
-        "asked" => "asking GitHub for a pull request from ${p.head} into $into",
-        "open" => "open · #${p.number} · ${p.head} into $into",
-        "merging" => "merging · #${p.number} · ${p.head} into $into",
-        "merged" => "merged · #${p.number} · ${p.head} into $into",
-        "closed" => "closed without merging · #${p.number}",
+        "asked" => "asking ${k.words()} for a ${noun_of(k)} from ${p.head} into $into",
+        "open" => "open · $n · ${p.head} into $into",
+        "merging" => "merging · $n · ${p.head} into $into",
+        "merged" => "merged · $n · ${p.head} into $into",
+        "closed" => "closed without merging · $n",
         "refused" => "not made · ${p.why}",
         _ => "failed · ${p.why} · ask again to try again",
     }
@@ -62,7 +76,17 @@ pub fn pull_view(p: store.PullRow) -> api.PullRequest {
         title: p.title.clone(), body: p.body.clone(), state: p.state.clone(), words: pull_words(p), why: p.why.clone(), merge_why: p.merge_why.clone(),
         number: if p.number > 0 { p.number.to_u64() } else { 0 }, url: p.url.clone(), asked_at: p.asked_at.clone(), read_at: p.read_at.clone(),
         head_sha: p.head_sha.clone(), methods: methods_of_row(p.methods), merged_sha: p.merged_sha.clone(),
+        forge: p.forge.clone(), ways: ways_of_row(p.methods, kind_of(p)),
+        pushed_since: if p.state == "open" || p.state == "merging" { head_words(kind_of(p), p.head_sha, p.landed_commit) } else { "" },
     }
+}
+
+/// The ways a row's repository allows to merge on forge `k`, each with what it does.
+priv fn ways_of_row(text: str, k: forge.Kind) -> Vec<api.MergeWay> {
+    let codes = methods_of_row(text)
+    let out: Vec<api.MergeWay> = []
+    for c in codes { out.push(api.MergeWay { way: c.clone(), words: forge.way_words(c, codes, k) }) }
+    out
 }
 
 /// The merge methods a row keeps, comma separated.
@@ -119,20 +143,20 @@ priv fn pull_words_for(g: access.Grant, r: Repos, c: store.ChangeOf, landed: sto
 
 /// What a pull request of the session would be from and into, as an ask or a preview names it:
 /// the repository, the landing and the base, or the refusal.
-priv fn pull_target(g: access.Grant, c: store.ChangeOf, landing: str, base0: str) -> Result<(forge.RepoUrl, store.PushedLanding, str), http.Outcome> needs { sql.Db } fails { sql.Error } {
-    if !gitrepo.is_url(c.repo) { return .Err(error_reply(409, "not_github", "a pull request needs a project whose repository is on GitHub")) }
+priv fn pull_target(g: access.Grant, c: store.ChangeOf, landing: str, base0: str) -> Result<(forge.RepoUrl, store.PushedLanding, str, forge.Kind), http.Outcome> needs { sql.Db } fails { sql.Error } {
+    if !gitrepo.is_url(c.repo) { return .Err(error_reply(409, "not_github", "a pull request needs a project whose repository is on GitHub or GitLab")) }
     let d = push_decision(g.person(), c.id, c.repo)?
     if d.plan != .Push { return .Err(error_reply(409, d.code, d.words)) }
-    let .Some(u) = d.url else { return .Err(error_reply(409, "not_github", "a pull request needs a project whose repository is on GitHub")) }
+    let .Some(u) = d.url else { return .Err(error_reply(409, "not_github", "a pull request needs a project whose repository is on GitHub or GitLab")) }
     let .Some(login) = d.login else { return .Err(error_reply(409, "git_login", d.words)) }
-    if login.forge != "github" { return .Err(error_reply(409, "not_github", "Mend makes pull requests on GitHub only for now; GitLab's merge requests come later")) }
-    if forge.gh_repo(u) is .None { return .Err(error_reply(409, "not_github", "the project's repository is not one GitHub names by owner and name")) }
+    let .Some(kind) = forge.Kind.parse(login.forge) else { return .Err(error_reply(409, "not_github", "Mend makes pull requests on GitHub and merge requests on GitLab only")) }
+    if forge.repo_ref(kind, u) is .None { return .Err(error_reply(409, "not_github", "the project's repository is not one ${kind.words()} names by its path")) }
     let .Some(landed) = store.pushed_landing(c.id, landing)? else {
         return .Err(error_reply(409, "no_landing", if landing.is_empty() { "the session has no landing that pushed: land it first (mend land)" } else { "the session has no landing $landing that pushed" }))
     }
     let base = base0.trim()
     if !base.is_empty() && !gitdata.ref_name_ok(std.bytes.of_str("refs/heads/$base").view_of(), false) { return .Err(error_reply(400, "invalid", "'$base' is not a branch name")) }
-    .Ok((u, landed, base))
+    .Ok((u, landed, base, kind))
 }
 
 priv fn busy_words() -> str { "the server is reading as many repositories as it reads at once, or ${DIFF_EACH} for you; try again in a moment" }
@@ -152,14 +176,14 @@ priv fn commit_message(r: Repos, c: store.ChangeOf, commit: str) -> str needs { 
 pub fn answer_pulls(route: api.Route, req: http.Request, g: access.Grant, c: store.ChangeOf, r: Repos) -> http.Outcome needs { sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     if route == api.Route.PullRequests {
         let out: Vec<api.PullRequest> = []
-        // Someone looked: an open one is read again from GitHub by a pusher, at its next tick.
+        // Someone looked: an open one is read again from its forge by a pusher, at its next tick.
         for p in store.pulls_of(c.id)? { out.push(pull_view(p)) }
         return json_reply(200, api.PullRequestList { pull_requests: out })
     }
     if route == api.Route.PullRequestPreview {
-        let (_, landed, base) = match move pull_target(g, c, query_param(req, "landing"), query_param(req, "base"))? { .Ok(t) => t, .Err(refusal) => return refusal }
+        let (_, landed, base, kind) = match move pull_target(g, c, query_param(req, "landing"), query_param(req, "base"))? { .Ok(t) => t, .Err(refusal) => return refusal }
         let .Some((title, body, from)) = pull_words_for(g, r, c, landed)? else { return error_reply(503, "busy", busy_words()) }
-        return json_reply(200, api.PullRequestPreview { landing: landed.id.clone(), head: landed.branch.clone(), base, title, body, from })
+        return json_reply(200, api.PullRequestPreview { landing: landed.id.clone(), head: landed.branch.clone(), base, title, body, from, forge: kind.name() })
     }
     if route == api.Route.MergePullRequest { return answer_merge(route, req, g, c)? }
     let draft = match move read_body<api.PullRequestDraft>(req) {
@@ -172,7 +196,7 @@ pub fn answer_pulls(route: api.Route, req: http.Request, g: access.Grant, c: sto
         .Refuse(r) => return r,
         .Again(m) => return match store.pull_of(c.id, m.pull)? { .Some(p) => json_reply(202, pull_view(p)), .None => not_found() },
     }
-    let (u, landed, base) = match move pull_target(g, c, draft.landing, draft.base)? { .Ok(t) => t, .Err(refusal) => return refusal }
+    let (u, landed, base, kind) = match move pull_target(g, c, draft.landing, draft.base)? { .Ok(t) => t, .Err(refusal) => return refusal }
     // The agent's own commits' words, which their pushes made public already, as the preview
     // shows them: never the session's words, and nothing of this server.
     // A body sent as "" stays empty: a pull request may have no description.
@@ -186,7 +210,7 @@ pub fn answer_pulls(route: api.Route, req: http.Request, g: access.Grant, c: sto
         .None => b0,
         .Some(b) => if b.len() > forge.BODY_MAX { b[0..b.floor_char_boundary(forge.BODY_MAX)].clone() } else { b.clone() },
     }
-    match store.ask_pull(g, landed.id, u.text(), landed.branch, base, title, body, op)? {
+    match store.ask_pull(g, landed.id, u.text(), landed.branch, base, title, body, op, kind.name())? {
         // A pusher takes it at its next tick.
         .Asked(p) => {
             Hub.changed(c.id)
@@ -213,16 +237,17 @@ priv fn answer_merge(route: api.Route, req: http.Request, g: access.Grant, c: st
     let head = draft.head.trim()
     if head.len() < 40 || head.len() > 64 || !all_hex(head) { return error_reply(400, "invalid", "head is the head_sha of the pull request as you saw it") }
     let .Some(p) = store.pull_of(c.id, draft.pull)? else { return not_found() }
-    if p.state != "open" && p.state != "merging" { return error_reply(409, "not_open", "pull request #${p.number} is ${p.state}: only an open one merges") }
+    let k = kind_of(p)
+    if p.state != "open" && p.state != "merging" { return error_reply(409, "not_open", "${noun_of(k)} ${number_of(k, p.number)} is ${p.state}: only an open one merges") }
     let d = push_decision(g.person(), c.id, p.repository)?
     if d.plan != .Push { return error_reply(409, d.code, d.words) }
     let .Some(login) = d.login else { return error_reply(409, "git_login", d.words) }
-    if login.forge != "github" { return error_reply(409, "not_github", "Mend merges pull requests on GitHub only for now") }
+    if login.forge != p.forge { return error_reply(409, "git_login", "your Git login for this project is not on ${k.words()}, where its ${noun_of(k)} is") }
     // Never a guess: the method named, or the only one the repository allows.
     let known = methods_of_row(p.methods)
     let method = if known.is_empty() {
         let m = draft.method.trim()
-        if !m.is_empty() && m != "merge" && m != "squash" && m != "rebase" { return error_reply(409, "merge_method", "'$m' is not a way of merging: name merge, squash or rebase") }
+        if !m.is_empty() && m != "merge" && m != "squash" && m != "rebase" && m != "fast_forward" && m != "rebase_merge" { return error_reply(409, "merge_method", "'$m' is not a way of merging: name one of the ways its repository allows") }
         m
     } else {
         match forge.choose_method(known, draft.method) { .Ok(m) => m, .Err(words) => return error_reply(409, "merge_method", words) }
@@ -235,20 +260,20 @@ priv fn answer_merge(route: api.Route, req: http.Request, g: access.Grant, c: st
         },
         .There(now) => json_reply(202, pull_view(now)),
         .Moved(_) => error_reply(409, "moved", "the branch moved since you looked: look again"),
-        .NotOpen(now) => error_reply(409, "not_open", "pull request #${now.number} is ${now.state}: only an open one merges"),
+        .NotOpen(now) => error_reply(409, "not_open", "${noun_of(k)} ${number_of(k, now.number)} is ${now.state}: only an open one merges"),
         .Gone => not_found(),
     }
 }
 
-/// Asks GitHub `ask` with `body`, through the server's address guard: the status, headers and
+/// Asks the forge (`kind`) `ask` with `body`, through the server's address guard: the status, headers and
 /// body, or the words when it could not be asked.
-priv fn gh_send(k: LoginKey, ask: forge.Ask, body: str) -> Result<(u16, Vec<(str, str)>, Vec<u8>), forge.Said> needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
-    let Ok(u) = try objstore.parse_url(ask.url) else { return .Err(forge.Said { words: "GitHub's API is not a URL the server reaches", again: false, detail: "bad url" }) }
+priv fn gh_send(k: LoginKey, ask: forge.Ask, body: str, kind: forge.Kind = forge.Kind.GitHub) -> Result<(u16, Vec<(str, str)>, Vec<u8>), forge.Said> needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let Ok(u) = try objstore.parse_url(ask.url) else { return .Err(forge.Said { words: "${kind.words()}'s API is not a URL the server reaches", again: false, detail: "bad url" }) }
     u.dial = forge_dial(k.forges)
     let got = try objstore.fetch(ask.method, u, ask.headers, std.bytes.of_str(body).view_of(), forge.ANSWER_MAX, FORGE_MS)
     match move got {
         .Ok(r) => .Ok((r.status, r.headers.clone(), r.body.clone())),
-        .Err(e) => .Err(forge.Said { words: "the server could not reach GitHub", again: true, detail: std.text.show(e) }),
+        .Err(e) => .Err(forge.Said { words: "the server could not reach ${kind.words()}", again: true, detail: std.text.show(e) }),
     }
 }
 
@@ -274,8 +299,9 @@ pub fn push_pull(logins: Option<LoginKey>, p: store.PullRow) -> bool needs { std
     }
     let .Some(u) = d.url else { return false }
     let .Some(row) = d.login else { return false }
-    let .Some(r) = forge.gh_repo(u) else { return end_pull(p, "refused", "the project's repository is not one GitHub names by owner and name")? }
-    let place = (try forge.place(.GitHub, row.host)).ok() ?? return end_pull(p, "refused", "the Git login's host is not GitHub's")?
+    let kind = kind_of(p)
+    let .Some(r) = forge.repo_ref(kind, u) else { return end_pull(p, "refused", "the project's repository is not one ${kind.words()} names by its path")? }
+    let place = (try forge.place(kind, row.host)).ok() ?? return end_pull(p, "refused", "the Git login's host is not ${kind.words()}'s")?
     let opened = try open_git_login(k, row)
     let token = match move opened {
         .Ok(t) => t,
@@ -286,23 +312,26 @@ pub fn push_pull(logins: Option<LoginKey>, p: store.PullRow) -> bool needs { std
     }
     let tk = token.expose().to_owned()
     if p.state == "open" {
-        let got = gh_send(k, forge.pull_ask(place, r, p.number.to_u64(), tk), "")
-        let read: Result<forge.Pull, forge.Said> = match got { .Ok((s, h, b)) => forge.read_pull(s, h, b.view_of()), .Err(s) => .Err(s) }
+        let got = gh_send(k, forge.one_ask(place, r, p.number.to_u64(), tk), "", kind)
+        let read: Result<forge.Pull, forge.Said> = match got { .Ok((s, h, b)) => forge.read_one(kind, s, h, b.view_of()), .Err(s) => .Err(s) }
         match read {
             .Ok(now) => {
                 store.pull_facts(p.id, now.head_sha, "")?
                 store.pull_rebased(p.id, now.base)?
                 // The ways its repository allows to merge, while they are not known.
                 if p.methods.is_empty() {
-                    let facts = gh_send(k, forge.repo_ask(place, r, tk), "")
-                    if facts is .Ok((s, h, b)) && forge.read_repo(s, h, b.view_of()) is .Ok(f) { store.pull_facts(p.id, "", std.text.join(forge.methods_of(f), ","))? }
+                    let facts = gh_send(k, forge.facts_ask(place, r, tk), "", kind)
+                    if facts is .Ok((s, h, b)) && forge.read_facts(kind, s, h, b.view_of()) is .Ok(f) { store.pull_facts(p.id, "", std.text.join(f.ways, ","))? }
                 }
-                if now.state == "open" { store.pull_read(p.id, "")? }
-                else { let _ = step(p, "open", now.state, p.number, p.url, p.base, "", if now.state == "merged" { "merged on GitHub" } else { "closed on GitHub without merging" })? }
+                // GitLab in the middle of a merge of it: open still, and never one to merge again
+                // until it is done.
+                if now.state == "locked" { store.pull_read(p.id, "${kind.words()} is merging it now")? }
+                else if now.state == "open" { store.pull_read(p.id, "")? }
+                else { let _ = step(p, "open", now.state, p.number, p.url, p.base, "", if now.state == "merged" { "merged on ${kind.words()}" } else { "closed on ${kind.words()} without merging" })? }
             },
             .Err(s) => {
                 std.Log.log(.Warn, "server.pulls", "pull request ${p.id} could not be read: ${s.detail}", [.Str(telemetry.SESSION_ID, p.session_id), .Str(telemetry.ERROR_KIND, "forge.unread"), .Str(telemetry.ERROR_PLACE, "server.pulls.push_pull")])
-                // Asked again only after GitHub's own time, when it is a rate limit.
+                // Asked again only after the forge's own time, when it is a rate limit.
                 if s.again {
                     let secs = forge.wait_secs(s, std.sys.Clock.wall().ns / 1_000_000_000)
                     store.pull_waits(p.id, "${s.words}: read again in ${wait_words(secs)}", secs, s.limited)?
@@ -313,9 +342,9 @@ pub fn push_pull(logins: Option<LoginKey>, p: store.PullRow) -> bool needs { std
     }
     // Asked: the repository (its default branch and merge methods), then an open one for the
     // branch, then one made.
-    let got = gh_send(k, forge.repo_ask(place, r, tk), "")
-    let facts = match got { .Ok((s, h, b)) => match forge.read_repo(s, h, b.view_of()) { .Ok(f) => f, .Err(said) => return said_on(p, said)? }, .Err(said) => return said_on(p, said)? }
-    store.pull_facts(p.id, "", std.text.join(forge.methods_of(facts), ","))?
+    let got = gh_send(k, forge.facts_ask(place, r, tk), "", kind)
+    let facts = match got { .Ok((s, h, b)) => match forge.read_facts(kind, s, h, b.view_of()) { .Ok(f) => f, .Err(said) => return said_on(p, said)? }, .Err(said) => return said_on(p, said)? }
+    store.pull_facts(p.id, "", std.text.join(facts.ways, ","))?
     let base = if !p.base.is_empty() { p.base.clone() } else { facts.default_branch.clone() }
     let found = find_open(k, place, r, p.head, base, tk)
     match found {
@@ -323,24 +352,24 @@ pub fn push_pull(logins: Option<LoginKey>, p: store.PullRow) -> bool needs { std
         .Ok(.None) => {},
         .Err(said) => return said_on(p, said)?,
     }
-    let make = forge.make_pull_ask(place, r, p.head, base, p.title, p.body, tk)
-    let got = gh_send(k, make.ask, make.body)
-    let made: forge.Made = match got { .Ok((s, h, b)) => forge.read_made(s, h, b.view_of(), base), .Err(said) => forge.Made.Refused(said) }
+    let make = forge.make_ask(place, r, p.head, base, p.title, p.body, tk)
+    let got = gh_send(k, make.ask, make.body, kind)
+    let made: forge.Made = match got { .Ok((s, h, b)) => forge.read_made_any(kind, s, h, b.view_of(), base), .Err(said) => forge.Made.Refused(said) }
     match made {
         .Made(pull) => opened_as(p, pull, base)?,
         // Made by another try meanwhile: it is the one there.
         .Exists => match find_open(k, place, r, p.head, base, tk) {
             .Ok(.Some(pull)) => opened_as(p, pull, base)?,
-            .Ok(.None) => said_on(p, forge.Said { words: "GitHub says a pull request is open for the branch, and does not list it", again: true, detail: "exists but not found" })?,
+            .Ok(.None) => said_on(p, forge.Said { words: "${kind.words()} says a ${noun_of(kind)} is open for the branch, and does not list it", again: true, detail: "exists but not found" })?,
             .Err(said) => said_on(p, said)?,
         },
         .Refused(said) => said_on(p, said)?,
     }
 }
 
-priv fn find_open(k: LoginKey, place: forge.Place, r: forge.GhRepo, head: str, base: str, tk: str) -> Result<Option<forge.Pull>, forge.Said> needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
-    let got = gh_send(k, forge.open_pulls_ask(place, r, head, base, tk), "")
-    let listed: Result<Vec<forge.Pull>, forge.Said> = match got { .Ok((s, h, b)) => forge.read_open_pulls(s, h, b.view_of()), .Err(s) => .Err(s) }
+priv fn find_open(k: LoginKey, place: forge.Place, r: forge.RepoRef, head: str, base: str, tk: str) -> Result<Option<forge.Pull>, forge.Said> needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let got = gh_send(k, forge.open_ask(place, r, head, base, tk), "", r.kind)
+    let listed: Result<Vec<forge.Pull>, forge.Said> = match got { .Ok((s, h, b)) => forge.read_open(r.kind, s, h, b.view_of()), .Err(s) => .Err(s) }
     match listed {
         .Ok(ps) => .Ok(if ps.is_empty() { .None } else { .Some(ps[0].clone()) }),
         .Err(s) => .Err(s),
@@ -349,7 +378,15 @@ priv fn find_open(k: LoginKey, place: forge.Place, r: forge.GhRepo, head: str, b
 
 priv fn opened_as(p: store.PullRow, pull: forge.Pull, base: str) -> bool needs { std.Log, sql.Db, Hub } fails { sql.Error } {
     store.pull_facts(p.id, pull.head_sha, "")?
-    step(p, "asked", "open", pull.number.to_i64(), pull.url, base, "", "open on GitHub as #${pull.number}")?
+    let k = kind_of(p)
+    step(p, "asked", "open", pull.number.to_i64(), pull.url, base, "", "open on ${k.words()} as ${number_of(k, pull.number.to_i64())}")?
+}
+
+/// What a person reads when the head `head` a forge last gave is not commit `pushed`, the one the
+/// session's newest landing to the branch pushed (`PullRequest.pushed_since`): "" when it is.
+pub fn head_words(k: forge.Kind, head: str, pushed: str) -> str {
+    if head.is_empty() || pushed.is_empty() || head == pushed { return "" }
+    "its head on ${k.words()} is ${head[0..std.num.min(head.len(), 7)]}, not ${pushed[0..std.num.min(pushed.len(), 7)]} that the session's last landing pushed: someone pushed to the branch since, so look at what it holds before you merge it"
 }
 
 /// Merges pull request `p`, which its owner asked to merge, on a pusher: read first (merged or
@@ -364,8 +401,9 @@ priv fn merge_pull(k: LoginKey, p: store.PullRow) -> bool needs { std.Log, sql.D
     let .Some(u) = d.url else { return step(p, "merging", "open", p.number, p.url, p.base, d.words, "not merged")? }
     let .Some(row) = d.login else { return step(p, "merging", "open", p.number, p.url, p.base, d.words, "not merged")? }
     if d.plan != .Push { return step(p, "merging", "open", p.number, p.url, p.base, d.words, "not merged")? }
-    let .Some(r) = forge.gh_repo(u) else { return step(p, "merging", "open", p.number, p.url, p.base, "the project's repository is not one GitHub names by owner and name", "not merged")? }
-    let place = (try forge.place(.GitHub, row.host)).ok() ?? return step(p, "merging", "open", p.number, p.url, p.base, "the Git login's host is not GitHub's", "not merged")?
+    let kind = kind_of(p)
+    let .Some(r) = forge.repo_ref(kind, u) else { return step(p, "merging", "open", p.number, p.url, p.base, "the project's repository is not one ${kind.words()} names by its path", "not merged")? }
+    let place = (try forge.place(kind, row.host)).ok() ?? return step(p, "merging", "open", p.number, p.url, p.base, "the Git login's host is not ${kind.words()}'s", "not merged")?
     let opened = try open_git_login(k, row)
     let token = match move opened {
         .Ok(t) => t,
@@ -375,19 +413,21 @@ priv fn merge_pull(k: LoginKey, p: store.PullRow) -> bool needs { std.Log, sql.D
         },
     }
     let tk = token.expose().to_owned()
-    let got = gh_send(k, forge.pull_ask(place, r, p.number.to_u64(), tk), "")
-    let read: Result<forge.Pull, forge.Said> = match got { .Ok((s, h, b)) => forge.read_pull(s, h, b.view_of()), .Err(s) => .Err(s) }
+    let got = gh_send(k, forge.one_ask(place, r, p.number.to_u64(), tk), "", kind)
+    let read: Result<forge.Pull, forge.Said> = match got { .Ok((s, h, b)) => forge.read_one(kind, s, h, b.view_of()), .Err(s) => .Err(s) }
     let now = match read { .Ok(x) => x, .Err(s) => return merge_said(p, s)? }
     store.pull_facts(p.id, now.head_sha, "")?
-    if now.state == "merged" { return step(p, "merging", "merged", p.number, p.url, p.base, "", "merged on GitHub")? }
-    // Retargeted on GitHub since the person looked: it would go into another branch than the one
+    if now.state == "merged" { return step(p, "merging", "merged", p.number, p.url, p.base, "", "merged on ${kind.words()}")? }
+    // GitLab is in the middle of a merge of it already: never one to merge again.
+    if now.state == "locked" { return step(p, "merging", "open", p.number, p.url, p.base, "${kind.words()} is merging it already: look again in a moment", "not merged: being merged on ${kind.words()}")? }
+    // Retargeted on the forge since the person looked: it would go into another branch than the one
     // they saw. Kept, and they look again.
     if !now.base.is_empty() && !p.base.is_empty() && now.base != p.base {
         let moved = step(p, "merging", "open", p.number, p.url, p.base, "its base is now ${now.base}: look again", "not merged: its base moved")?
         store.pull_rebased(p.id, now.base)?
         return moved
     }
-    if now.state == "closed" { return step(p, "merging", "closed", p.number, p.url, p.base, "", "closed on GitHub without merging")? }
+    if now.state == "closed" { return step(p, "merging", "closed", p.number, p.url, p.base, "", "closed on ${kind.words()} without merging")? }
     // Its ten minutes are over (the server was stopped, or a wait held it): never merged now,
     // long after the click. Read first, so a merge that did happen is found above.
     if p.merge_secs >= MERGE_GIVE_UP_SECS {
@@ -395,27 +435,35 @@ priv fn merge_pull(k: LoginKey, p: store.PullRow) -> bool needs { std.Log, sql.D
         return true
     }
     if now.head_sha != p.merge_head { return step(p, "merging", "open", p.number, p.url, p.base, "the branch moved since you looked: look again", "not merged: the branch moved")? }
+    // GitLab is still finding out whether it may be merged: read again in a moment, and asked
+    // only once it knows. Its ten minutes still hold (above).
+    if now.checking {
+        store.pull_waits(p.id, "${kind.words()} is still checking whether it can be merged: read again in ${wait_words(CHECKING_SECS)}", CHECKING_SECS, false)?
+        return true
+    }
+    // GitLab says why it will not merge it now (approvals, its pipeline, a rebase): no merge asked.
+    if !now.blocked.is_empty() { return step(p, "merging", "open", p.number, p.url, p.base, "${kind.words()} won't merge it yet: ${now.blocked}", "not merged")? }
     // The method: the one asked, or the only one the repository allows, never a guess.
     let method = if !p.merge_method.is_empty() { p.merge_method.clone() } else {
-        let facts = gh_send(k, forge.repo_ask(place, r, tk), "")
-        let allowed = match facts { .Ok((s, h, b)) => match forge.read_repo(s, h, b.view_of()) { .Ok(f) => forge.methods_of(f), .Err(said) => return merge_said(p, said)? }, .Err(said) => return merge_said(p, said)? }
+        let facts = gh_send(k, forge.facts_ask(place, r, tk), "", kind)
+        let allowed = match facts { .Ok((s, h, b)) => match forge.read_facts(kind, s, h, b.view_of()) { .Ok(f) => f.ways.clone(), .Err(said) => return merge_said(p, said)? }, .Err(said) => return merge_said(p, said)? }
         store.pull_facts(p.id, "", std.text.join(allowed, ","))?
         match forge.choose_method(allowed, "") { .Ok(m) => m, .Err(words) => return step(p, "merging", "open", p.number, p.url, p.base, words, "not merged")? }
     }
-    let ask = forge.merge_ask(place, r, p.number.to_u64(), method, p.merge_head, tk)
-    let merged = gh_send(k, ask.ask, ask.body)
-    let said: forge.Merged = match merged { .Ok((s, h, b)) => forge.read_merge(s, h, b.view_of()), .Err(s) => forge.Merged.Refused(s) }
+    let ask = forge.merge_any_ask(place, r, p.number.to_u64(), method, p.merge_head, tk)
+    let merged = gh_send(k, ask.ask, ask.body, kind)
+    let said: forge.Merged = match merged { .Ok((s, h, b)) => forge.read_merge_any(kind, s, h, b.view_of()), .Err(s) => forge.Merged.Refused(s) }
     match said {
         .Merged(sha) => {
             store.pull_merged_as(p.id, sha)?
-            step(p, "merging", "merged", p.number, p.url, p.base, "", "merged on GitHub as ${sha[0..std.num.min(sha.len(), 7)]}")?
+            step(p, "merging", "merged", p.number, p.url, p.base, "", "merged on ${kind.words()} as ${sha[0..std.num.min(sha.len(), 7)]}")?
         },
         .Moved => step(p, "merging", "open", p.number, p.url, p.base, "the branch moved since you looked: look again", "not merged: the branch moved")?,
         .Refused(s) => merge_said(p, s)?,
     }
 }
 
-/// What GitHub said of a merge of `p`: tried again after GitHub's own time when it may come to
+/// What the forge said of a merge of `p`: tried again after its own time when it may come to
 /// something, back to open in its words when not.
 priv fn merge_said(p: store.PullRow, s: forge.Said) -> bool needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
     std.Log.log(.Warn, "server.pulls", "pull request ${p.id} not merged: ${s.detail}", [.Str(telemetry.SESSION_ID, p.session_id), .Str(telemetry.ERROR_KIND, if s.again { "forge.again" } else { "forge.refused" }), .Str(telemetry.ERROR_PLACE, "server.pulls.merge_pull")])
@@ -426,7 +474,7 @@ priv fn merge_said(p: store.PullRow, s: forge.Said) -> bool needs { std.Log, sql
             let secs = forge.wait_secs(s, std.sys.Clock.wall().ns / 1_000_000_000)
             store.pull_waits(p.id, "${s.words}: read again in ${wait_words(secs)}", secs, true)?
         }
-        let ended = store.merge_gave_up(p.id, "GitHub couldn't be reached to merge it: ask again")?
+        let ended = store.merge_gave_up(p.id, "${kind_of(p).words()} couldn't be reached to merge it: ask again")?
         if ended { Hub.changed(p.session_id) }
         return ended
     }
@@ -450,13 +498,13 @@ priv fn step(p: store.PullRow, from: str, to: str, number: i64, url: str, base: 
         .Ok(moved) => if moved { Hub.changed(p.session_id) },
         .Err(e) => {
             std.Log.log(.Error, "server.pulls", "pull request ${p.id} could not move from $from to $to: database error ${std.text.show(e)}", [.Str(telemetry.SESSION_ID, p.session_id), .Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.pulls.step")])
-            store.pull_waits(p.id, "the server could not keep what GitHub said: tried again in ${wait_words(forge.WAIT_FLOOR_SECS)}", forge.WAIT_FLOOR_SECS, false)?
+            store.pull_waits(p.id, "the server could not keep what ${kind_of(p).words()} said: tried again in ${wait_words(forge.WAIT_FLOOR_SECS)}", forge.WAIT_FLOOR_SECS, false)?
         },
     }
     true
 }
 
-/// What GitHub said of asked pull request `p`: tried again after GitHub's own time when it may
+/// What the forge said of asked pull request `p`: tried again after its own time when it may
 /// come to something, until it has been tried for an hour; refused in its words when not.
 priv fn said_on(p: store.PullRow, s: forge.Said) -> bool needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
     std.Log.log(.Warn, "server.pulls", "pull request ${p.id}: ${s.detail}", [.Str(telemetry.SESSION_ID, p.session_id), .Str(telemetry.ERROR_KIND, if s.again { "forge.again" } else { "forge.refused" }), .Str(telemetry.ERROR_PLACE, "server.pulls.push_pull")])

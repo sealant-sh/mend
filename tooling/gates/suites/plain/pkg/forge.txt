@@ -1,9 +1,16 @@
 # The tests of pkg/forge that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 forge.GitHub's expiry in each form it may come in, and nothing for another
+forge.GitLab's asks name the project URL-encoded, carry the token in its header alone, and never ask for a train or a pipeline
+forge.a GitLab project is named by its whole path, and a GitLab under a sub-path is refused in words
 forge.a forge's place: its host and its API, and never an address
 forge.a login is lent only where its person agreed, and a repository anyone can read asks nothing
 forge.a merge is asked only while the head is the one seen, and each of GitHub's answers has words of its own
+forge.a merge is merged only when GitLab says merged, a 200 that is not merged is said, and each refusal has words of its own
+forge.a merge request GitLab is still checking is neither mergeable nor blocked: it is read again
+forge.a merge request from a fork, with the same branch name, is never taken for the session's
+forge.a merge request reads open, merged, closed or locked, with why GitLab will not merge it in words
+forge.a project's ways are its one method and squash as its option allows, each said in words
 forge.a pull request's title and body come from the landing commit's message alone
 forge.a pull request's words come from the agent's own commits, Mend's only when there are none, and never its trailer
 forge.a push goes with the person's login only for a repository they named in their own project, or one they allowed
@@ -17,6 +24,7 @@ forge.a repository's owner and name come from its URL, and nothing deeper
 forge.a token is 8 to 4,096 visible characters, and only its last four are ever shown
 forge.an answer is read for whose the token is, its scopes and when it lapses, or as no word on it
 forge.git's words keep no part of a login: the token, its Basic form, its base64, or whatever follows Authorization:
+forge.making a merge request: made, open already, no such base, or refused
 forge.making one: made, one open already, nothing to pull, no such base, and the rest
 forge.only open pull requests are found: a closed or merged one is never the one there
 forge.the check sends the token in the forge's own header, and nowhere else

@@ -1,0 +1,10 @@
+namespace store
+
+/// GitLab's merge requests beside GitHub's pull requests (docs/blood-git-logins.md, GitLab): which
+/// forge a row is on. Its `number` is GitLab's `iid` there, the merge request's number in its
+/// project (`!12`). `head_read_at`: when the forge last gave its head, which `head_sha` is; a
+/// head read before the session's newest landing to the branch pushed says nothing of who pushed.
+pub const M0021_MERGE_REQUESTS: str = r#"
+ALTER TABLE pull_requests ADD COLUMN forge text NOT NULL DEFAULT 'github' CHECK (forge IN ('github', 'gitlab'));
+ALTER TABLE pull_requests ADD COLUMN head_read_at timestamptz;
+"#

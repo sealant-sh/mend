@@ -1,0 +1,265 @@
+namespace forge
+
+// GitLab's merge requests, pure, beside GitHub's pull requests (`pulls.blood`): the requests the
+// server makes with the Git login of the person asking, and what each answer says
+// (docs/blood-git-logins.md, GitLab). Answers follow GitLab's REST API v4: `GET /projects/:id`,
+// `GET /projects/:id/merge_requests`, `POST /projects/:id/merge_requests`,
+// `GET /projects/:id/merge_requests/:iid` and `PUT /projects/:id/merge_requests/:iid/merge`. A
+// project is named by its whole path, of any depth, URL-encoded. No answer's body is shown to a
+// person: each has words of its own.
+
+/// A project on GitLab, by its path: `group/sub/app`.
+@derive(Eq, Show)
+pub struct GlProject {
+    pub path: str
+}
+
+/// `url`'s project path, for GitLab's API: every segment of its path, `.git` taken off. At least
+/// a namespace and a name.
+pub fn gl_project(url: RepoUrl) -> Option<GlProject> {
+    let p = if url.path.ends_with(".git") { url.path[0..url.path.len() - 4].clone() } else { url.path.clone() }
+    let parts = p.split("/")
+    if parts.len() < 3 || !parts[0].is_empty() { return .None }
+    for x in parts[1..parts.len()] { if x.is_empty() || x == "." || x == ".." { return .None } }
+    .Some(GlProject { path: p[1..p.len()].clone() })
+}
+
+priv fn gl_headers(token: str) -> Vec<(str, str)> {
+    [("PRIVATE-TOKEN", token.clone()), ("Accept", "application/json"), ("User-Agent", "mend")]
+}
+
+priv fn project_base(p: Place, r: GlProject) -> str { "${p.api}/projects/${url_part(r.path)}" }
+
+/// The project: its default branch, its merge method and its squash option.
+pub fn gl_project_ask(p: Place, r: GlProject, token: str) -> Ask {
+    Ask { method: "GET", url: project_base(p, r), headers: gl_headers(token) }
+}
+
+/// The open merge requests from `branch` into `base`.
+pub fn gl_open_ask(p: Place, r: GlProject, branch: str, base: str, token: str) -> Ask {
+    Ask { method: "GET", url: "${project_base(p, r)}/merge_requests?state=opened&source_branch=${url_part(branch)}&target_branch=${url_part(base)}&per_page=30", headers: gl_headers(token) }
+}
+
+/// One merge request by its number in the project (`iid`).
+pub fn gl_mr_ask(p: Place, r: GlProject, iid: u64, token: str) -> Ask {
+    Ask { method: "GET", url: "${project_base(p, r)}/merge_requests/$iid", headers: gl_headers(token) }
+}
+
+@derive(std.Json)
+priv struct NewMr {
+    source_branch: str
+    target_branch: str
+    title: str
+    description: str
+    remove_source_branch: bool = false
+}
+
+/// The request that makes a merge request from `branch` into `base`.
+pub fn gl_make_ask(p: Place, r: GlProject, branch: str, base: str, title: str, body: str, token: str) -> BodyAsk {
+    let headers = gl_headers(token)
+    headers.push(("Content-Type", "application/json"))
+    BodyAsk { ask: Ask { method: "POST", url: "${project_base(p, r)}/merge_requests", headers }, body: std.json.encode(NewMr { source_branch: branch.clone(), target_branch: base.clone(), title: title.clone(), description: body.clone() }) }
+}
+
+@derive(std.Json)
+priv struct MergeMr {
+    sha: str
+    squash: bool
+    should_remove_source_branch: bool = false
+}
+
+/// The request that merges merge request `iid` the way `way` says (`squash`, or the project's own
+/// method), only while its head is `sha`: never when its pipeline succeeds, never on a train.
+pub fn gl_merge_ask(p: Place, r: GlProject, iid: u64, way: str, sha: str, token: str) -> BodyAsk {
+    let headers = gl_headers(token)
+    headers.push(("Content-Type", "application/json"))
+    BodyAsk { ask: Ask { method: "PUT", url: "${project_base(p, r)}/merge_requests/$iid/merge", headers }, body: std.json.encode(MergeMr { sha: sha.clone(), squash: way == "squash" }) }
+}
+
+@derive(std.Json)
+priv struct GlProjectJson {
+    default_branch: str = ""
+    merge_method: str = ""
+    squash_option: str = ""
+}
+
+/// The ways a GitLab project allows to merge, by Mend's codes: its one method (`merge`,
+/// `rebase_merge` or `fast_forward`), with `squash` beside it as its squash option allows.
+pub fn gl_ways(merge_method: str, squash_option: str) -> Vec<str> {
+    let method = match merge_method { "rebase_merge" => "rebase_merge", "ff" => "fast_forward", _ => "merge" }
+    if squash_option == "always" { return ["squash"] }
+    if squash_option == "never" { return [method] }
+    [method, "squash"]
+}
+
+/// The project's answer: its default branch and the ways it allows to merge.
+pub fn gl_read_project(status: u16, headers: Vec<(str, str)>, body: [u8]) -> Result<ForgeFacts, Said> {
+    if status != 200 { return .Err(gl_refusal(status, headers, body)) }
+    if body.len() > ANSWER_MAX { return .Err(Said { words: "GitLab's answer was too long", again: true, detail: "past ANSWER_MAX" }) }
+    let v: Option<GlProjectJson> = try std.json.decode<GlProjectJson>(std.text.from_utf8_lossy(body))
+    let .Some(j) = v else { return .Err(Said { words: "GitLab's answer could not be read", again: true, detail: "not a project" }) }
+    if j.default_branch.is_empty() { return .Err(Said { words: "GitLab's answer could not be read", again: true, detail: "no default_branch" }) }
+    .Ok(ForgeFacts { default_branch: j.default_branch.clone(), ways: gl_ways(j.merge_method, j.squash_option), method: j.merge_method.clone() })
+}
+
+@derive(std.Json)
+priv struct GlMrJson {
+    iid: u64 = 0
+    web_url: str = ""
+    state: str = ""
+    sha: str = ""
+    target_branch: str = ""
+    detailed_merge_status: str = ""
+    merge_commit_sha: Option<str> = .None
+    squash_commit_sha: Option<str> = .None
+    /// Where it is from and into: the project's own branch only when they are one project. A
+    /// project's list holds the merge requests into it, from a fork with the same branch name too.
+    source_project_id: u64 = 0
+    target_project_id: u64 = 0
+}
+
+/// A merge request from the project's own branch: never one from a fork. One that does not say
+/// is not known to be the session's, and is not taken.
+priv fn own_branch(j: GlMrJson) -> bool { j.source_project_id != 0 && j.source_project_id == j.target_project_id }
+
+/// Whether GitLab is still finding out if it may be merged: read again before a merge is asked.
+pub fn gl_checking(status: str) -> bool {
+    status == "checking" || status == "unchecked" || status == "preparing" || status == "approvals_syncing"
+}
+
+priv fn not_ours(iid: u64) -> Said {
+    Said { words: "GitLab's merge request !$iid is from another project, not the session's branch: Mend does not take it for this one", again: false, detail: "a fork's merge request" }
+}
+
+/// Why GitLab will not merge a merge request now, by its `detailed_merge_status`, in a person's
+/// words: "" when it may (`mergeable`), or when GitLab is still finding out.
+pub fn gl_blocked_words(status: str) -> str {
+    match status {
+        "not_approved" => "it needs its approvals first",
+        "ci_still_running" => "its pipeline is still running",
+        "ci_must_pass" => "its pipeline has to pass first",
+        "discussions_not_resolved" => "its discussions have to be resolved first",
+        "need_rebase" => "it has to be rebased onto its target first, and Mend never rebases it for you",
+        "conflict" => "it has conflicts with its target",
+        "draft_status" => "it is a draft",
+        "blocked_status" => "another merge request blocks it",
+        "requested_changes" => "a reviewer asked for changes",
+        "jira_association_missing" => "it needs a Jira issue named in it",
+        "external_status_checks" => "its external status checks have to pass first",
+        "not_open" => "it is not open",
+        "commits_status" => "its source branch has no commits the target lacks",
+        "security_policy_violations" => "a security policy of the project blocks it",
+        // Still finding out is neither: `gl_checking`.
+        "mergeable" | "checking" | "unchecked" | "preparing" | "approvals_syncing" | "" => "",
+        _ => "GitLab says it cannot be merged now ($status)",
+    }
+}
+
+priv fn mr_of(j: GlMrJson) -> Option<Pull> {
+    if j.iid == 0 || !j.web_url.starts_with("https://") { return .None }
+    // `locked`: GitLab is in the middle of a merge of it. Never one to merge again.
+    let state = match j.state { "opened" => "open", "merged" => "merged", "closed" => "closed", "locked" => "locked", _ => return .None }
+    let blocked = if state == "open" { gl_blocked_words(j.detailed_merge_status) } else { "" }
+    let checking = state == "open" && gl_checking(j.detailed_merge_status)
+    .Some(Pull { number: j.iid, url: j.web_url.clone(), state, head_sha: j.sha.clone(), base: j.target_branch.clone(), blocked, checking })
+}
+
+/// The open merge requests' answer: the open ones it names.
+pub fn gl_read_open(status: u16, headers: Vec<(str, str)>, body: [u8]) -> Result<Vec<Pull>, Said> {
+    if status != 200 { return .Err(gl_refusal(status, headers, body)) }
+    if body.len() > ANSWER_MAX { return .Err(Said { words: "GitLab's answer was too long", again: true, detail: "past ANSWER_MAX" }) }
+    let v: Option<Vec<GlMrJson>> = try std.json.decode<Vec<GlMrJson>>(std.text.from_utf8_lossy(body))
+    let .Some(js) = v else { return .Err(Said { words: "GitLab's answer could not be read", again: true, detail: "not a list of merge requests" }) }
+    let out: Vec<Pull> = []
+    // A fork's, from a branch of the same name, is never the session's.
+    for j in js { if own_branch(j) && mr_of(j) is .Some(m) && (m.state == "open" || m.state == "locked") { out.push(m) } }
+    .Ok(out)
+}
+
+/// One merge request's answer.
+pub fn gl_read_mr(status: u16, headers: Vec<(str, str)>, body: [u8]) -> Result<Pull, Said> {
+    if status != 200 { return .Err(gl_refusal(status, headers, body)) }
+    if body.len() > ANSWER_MAX { return .Err(Said { words: "GitLab's answer was too long", again: true, detail: "past ANSWER_MAX" }) }
+    let v: Option<GlMrJson> = try std.json.decode<GlMrJson>(std.text.from_utf8_lossy(body))
+    let .Some(j) = v else { return .Err(Said { words: "GitLab's answer could not be read", again: true, detail: "not a merge request" }) }
+    // Read again by its number, or as made: still the session's own branch, or not taken.
+    if !own_branch(j) { return .Err(not_ours(j.iid)) }
+    match mr_of(j) {
+        .Some(m) => .Ok(m),
+        .None => .Err(Said { words: "GitLab's answer could not be read", again: true, detail: "a merge request with no iid, URL or state" }),
+    }
+}
+
+@derive(std.Json)
+priv struct GlMessage {
+    message: std.json.Value = std.json.Value.Null
+    error: str = ""
+}
+
+priv fn gl_message(body: [u8]) -> str {
+    let v: Option<GlMessage> = try std.json.decode<GlMessage>(std.text.from_utf8_lossy(body[0..std.num.min(body.len(), ANSWER_MAX)]))
+    let .Some(m) = v else { return "" }
+    let text = std.json.encode(m.message)
+    egress.ascii_lower("$text ${m.error}")
+}
+
+/// The answer to `gl_make_ask`. A 409 says one is open for that branch already: find it again.
+pub fn gl_read_made(status: u16, headers: Vec<(str, str)>, body: [u8], base: str) -> Made {
+    if status == 201 {
+        return match gl_read_mr(200, headers, body) { .Ok(m) => .Made(m), .Err(s) => .Refused(s) }
+    }
+    let said = gl_message(body)
+    if status == 409 || said.contains("already exists") { return .Exists }
+    if said.contains("target_branch") || said.contains("branch not found") || said.contains("does not exist") { return .Refused(Said { words: "there is no branch $base on GitLab to merge into: name another with --base", again: false, detail: "$status base" }) }
+    if status == 400 || status == 422 { return .Refused(Said { words: "GitLab refused the merge request as it was asked", again: false, detail: "$status" }) }
+    .Refused(gl_refusal(status, headers, body))
+}
+
+/// The answer to `gl_merge_ask`, as GitLab's documentation gives it: 200 with the merge request,
+/// merged only when its state says so (a 200 that is not merged, a train or a merge set to wait
+/// for its pipeline, is not one); 405 and 422 it will not; 406 conflicts; 409 a head that moved.
+pub fn gl_read_merge(status: u16, headers: Vec<(str, str)>, body: [u8]) -> Merged {
+    if status == 200 {
+        let v: Option<GlMrJson> = try std.json.decode<GlMrJson>(std.text.from_utf8_lossy(body[0..std.num.min(body.len(), ANSWER_MAX)]))
+        let .Some(j) = v else { return .Refused(Said { words: "GitLab's answer could not be read", again: true, detail: "200 not a merge request" }) }
+        if j.state == "merged" {
+            // The commit on the target: the merge commit, whose parent a squash is; the squash when
+            // it went in by fast-forward; the head when it went in as it was.
+            let sha = j.merge_commit_sha ?? j.squash_commit_sha ?? j.sha.clone()
+            return if sha.is_empty() { .Refused(Said { words: "GitLab's answer could not be read", again: true, detail: "merged with no commit" }) } else { .Merged(sha) }
+        }
+        let why = gl_blocked_words(j.detailed_merge_status)
+        return .Refused(Said { words: if why.is_empty() { "GitLab took the merge but has not merged it: it may be waiting on a merge train or its pipeline, which Mend never asks for" } else { "GitLab took the merge but has not merged it: $why" }, again: false, detail: "200 ${j.state}" })
+    }
+    if status == 409 { return .Moved }
+    if status == 406 { return .Refused(Said { words: "GitLab won't merge it: it has conflicts with its target", again: false, detail: "406" }) }
+    if status == 405 || status == 422 {
+        let said = gl_message(body)
+        let why = if said.contains("squash") { "the project does not allow that way of merging" } else if said.contains("rebase") { "it has to be rebased onto its target first, and Mend never rebases it for you" } else { "it is not ready to merge, or the project does not allow it now" }
+        return .Refused(Said { words: "GitLab won't merge it yet: $why", again: false, detail: "$status" })
+    }
+    .Refused(gl_refusal(status, headers, body))
+}
+
+/// The words of an answer that is not what was asked for, as GitLab's documentation says each.
+pub fn gl_refusal(status: u16, headers: Vec<(str, str)>, body: [u8]) -> Said {
+    let said = gl_message(body)
+    if status == 401 { return Said { words: "GitLab refused your Git login: connect it again (mend connect gitlab)", again: false, detail: "401" } }
+    if status == 301 || status == 302 || status == 307 || status == 308 {
+        return Said { words: "GitLab says the project has moved; Mend follows no redirect with your login. Change the project's repository to where it is now", again: false, detail: "moved ($status)" }
+    }
+    if status == 429 {
+        let reset = secs_of(hdr_of(headers, "ratelimit-reset"))
+        return Said { words: "GitLab is limiting your requests", again: true, detail: "rate limited", limited: true, retry_after: secs_of(hdr_of(headers, "retry-after")), reset_at: if reset > 0 { reset } else { 0 } }
+    }
+    if status == 403 && said.contains("insufficient_scope") { return Said { words: "your Git login's token may not use GitLab's API: connect a token with the api scope", again: false, detail: "403 scope" } }
+    if status == 403 { return Said { words: "your Git login may not do this in the project: connect a token of someone who may", again: false, detail: "403" } }
+    if status == 404 { return Said { words: "GitLab says there is no such project, or your Git login cannot see it", again: false, detail: "404" } }
+    if status >= 500 || status == 0 { return Said { words: "GitLab did not answer in time", again: true, detail: "answered $status" } }
+    Said { words: "GitLab refused it", again: false, detail: "answered $status" }
+}
+
+priv fn hdr_of(headers: Vec<(str, str)>, name: str) -> str {
+    for (k, v) in headers { if egress.ascii_lower(k) == name { return v.trim() } }
+    ""
+}

@@ -186,11 +186,13 @@ pub struct LandingEnded {
 }
 
 /// `pull_request.changed`: pull request `pull_request` of the session moved to `state` (`open`,
-/// `merging`, `merged`, `closed`, `refused` or `failed`); `number` and `url` are GitHub's once it is made;
-/// `reason` is written for the person.
+/// `merging`, `merged`, `closed`, `refused` or `failed`); `number` and `url` are the forge's once it is
+/// made; `reason` is written for the person.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct PullRequestChanged {
     pub pull_request: str
+    /// `github` (a pull request, `#12`) or `gitlab` (a merge request, `!12`).
+    pub forge: str = "github"
     /// `open` or `merging` while live; then `merged`, `closed`, `refused` or `failed`.
     pub state: str
     pub head: str

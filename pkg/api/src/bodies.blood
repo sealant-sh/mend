@@ -679,9 +679,19 @@ pub struct PullRequestDraft {
 /// read for it ("" before). `head_sha` is the head GitHub last showed, which a merge names as the
 /// one the person saw; `methods` the merge methods its repository allows, empty until read;
 /// `merged_sha` the commit it was merged as.
+/// A way a repository allows to merge: its code (`merge`, `squash`, `rebase` on GitHub;
+/// `merge`, `fast_forward`, `rebase_merge`, `squash` on GitLab) and what it does, in words.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct MergeWay {
+    pub way: str
+    pub words: str
+}
+
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct PullRequest {
     pub id: str
+    /// `github` (a pull request, `#12`) or `gitlab` (a merge request, `!12`).
+    pub forge: str = "github"
     pub landing: str
     pub repository: str
     pub head: str
@@ -698,6 +708,13 @@ pub struct PullRequest {
     @std.Json(omit_empty) pub read_at: str = ""
     @std.Json(omit_empty) pub head_sha: str = ""
     pub methods: Vec<str> = []
+    /// The ways its repository allows to merge, each with its words: `methods` with what each does.
+    pub ways: Vec<MergeWay> = []
+    /// Someone pushed to its branch since the session's last landing to it: the head the forge
+    /// last gave is not the commit that landing pushed, in a person's words. "" when it is, or
+    /// either is not known, or the head was read before that landing pushed. Worked out each time
+    /// it is shown; the next landing ends it.
+    pub pushed_since: str = ""
     @std.Json(omit_empty) pub merged_sha: str = ""
     /// Why the last merge asked was not done ("" when none was refused): kept until another is
     /// asked, or it is merged or closed; a read of GitHub never clears it.
@@ -716,10 +733,13 @@ pub struct PullRequestPreview {
     pub body: str
     /// `commits` when the words are the agent's own commits', `mend` when they are Mend's.
     pub from: str
+    /// The forge an ask would go to, as the Git login that would make it decides: `github` (a
+    /// pull request) or `gitlab` (a merge request).
+    pub forge: str = "github"
 }
 
-/// A merge asked of pull request `pull`: with `method` (`merge`, `squash` or `rebase`; "" when the
-/// repository allows one), while its head is `head`, the one the person saw (`head_sha`).
+/// A merge asked of pull request `pull`: with `method` (one of its `ways`; "" when the repository
+/// allows one), while its head is `head`, the one the person saw (`head_sha`).
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct MergeDraft {
     pub pull: str
