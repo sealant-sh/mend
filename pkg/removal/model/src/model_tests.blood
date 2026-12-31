@@ -249,3 +249,14 @@ test "the model catches an abandon of a workspace that took the worktree" {
     caught(m, "abandon_held", "removed while it holds the worktree")
     caught_alone(m, "abandon_held", "unsaved work removed")
 }
+
+@timeout(ms: 300_000)
+test "never held: its owner may discard it after it was abandoned, and it goes as discarded" {
+    let r = explored(moves())
+    let both = false
+    for i in 0u64..r.space.states_len() {
+        if r.space.get_cloned(i) is .Some(s) && s.row.never_held && s.row.discarded && s.row.removal == (removal.Removal.Removed { basis: .Discarded }) { both = true }
+    }
+    assert both
+    r.verdict.assert_proved()
+}

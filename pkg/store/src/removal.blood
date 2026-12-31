@@ -59,10 +59,12 @@ pub struct WsRow {
     pub forgotten: bool
     pub removed_secs: i64
     pub never_held: bool
+    /// Its node refused its removal for good: kept until its owner discards it.
+    pub kept_held: bool
 }
 
 priv fn ws_select() -> str {
-    "SELECT id::text AS id, session_id::text AS session_id, node_id, name, inc, version, saved, discarded, ask0, ask1, ask2, ask3, last_ask, taken, seq, removal, token, auth_version, basis, coalesce(hold_until > now(), false) AS held, next_token, epoch, fence_upto, extract(epoch FROM now() - evidence_at)::bigint AS evidence_secs, kept_why, discard_lost, coalesce(discarded_by::text, '') AS discarded_by, coalesce(extract(epoch FROM now() - discarded_at)::bigint, -1) AS discarded_secs, forgotten, coalesce(extract(epoch FROM now() - removed_at)::bigint, -1) AS removed_secs, never_held FROM workspaces"
+    "SELECT id::text AS id, session_id::text AS session_id, node_id, name, inc, version, saved, discarded, ask0, ask1, ask2, ask3, last_ask, taken, seq, removal, token, auth_version, basis, coalesce(hold_until > now(), false) AS held, next_token, epoch, fence_upto, extract(epoch FROM now() - evidence_at)::bigint AS evidence_secs, kept_why, discard_lost, coalesce(discarded_by::text, '') AS discarded_by, coalesce(extract(epoch FROM now() - discarded_at)::bigint, -1) AS discarded_secs, forgotten, coalesce(extract(epoch FROM now() - removed_at)::bigint, -1) AS removed_secs, never_held, kept_held FROM workspaces"
 }
 
 priv fn u32_of(v: i64) -> u32 { if v < 0 { 0 } else if v > 4_294_967_295 { std.u32.MAX } else { v.to_u64().to_u32() } }
@@ -226,7 +228,7 @@ pub struct Due {
 }
 
 pub fn removals_due(grace_secs: i64, limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT x.id::text AS id, x.version FROM workspaces x LEFT JOIN worktrees w ON w.session_id = x.session_id JOIN sessions s ON s.id = x.session_id WHERE x.removal IN ('none', 'authorized') AND NOT x.forgotten AND (x.removal = 'none' OR x.hold_until IS NULL OR x.hold_until <= now()) AND x.ask0 = 0 AND x.ask1 = 0 AND x.ask2 = 0 AND x.ask3 = 0 AND (x.refused_at IS NULL OR x.refused_at <= now() - interval '60 seconds') AND (x.discarded OR x.never_held OR (x.saved AND (x.evidence_at <= now() - make_interval(secs => CASE WHEN EXISTS (SELECT 1 FROM nodes n WHERE n.id::text = x.node_id AND n.drained_at IS NOT NULL) THEN 0 ELSE $grace_secs END) OR (x.epoch > 0 AND coalesce(w.holder, '') <> x.node_id || '/' || x.name)))) AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id = x.session_id AND s.node_id = x.node_id AND (t.phase IN ('sending', 'running') OR (t.phase = 'queued' AND NOT x.discarded))) ORDER BY x.evidence_at LIMIT $limit".query_as<Due>()?
+    sql"SELECT x.id::text AS id, x.version FROM workspaces x LEFT JOIN worktrees w ON w.session_id = x.session_id JOIN sessions s ON s.id = x.session_id WHERE x.removal IN ('none', 'authorized') AND NOT x.forgotten AND (x.removal = 'none' OR x.hold_until IS NULL OR x.hold_until <= now()) AND x.ask0 = 0 AND x.ask1 = 0 AND x.ask2 = 0 AND x.ask3 = 0 AND (x.refused_at IS NULL OR x.refused_at <= now() - interval '60 seconds') AND (x.discarded OR (x.never_held AND NOT x.kept_held) OR (x.saved AND (x.evidence_at <= now() - make_interval(secs => CASE WHEN EXISTS (SELECT 1 FROM nodes n WHERE n.id::text = x.node_id AND n.drained_at IS NOT NULL) THEN 0 ELSE $grace_secs END) OR (x.epoch > 0 AND coalesce(w.holder, '') <> x.node_id || '/' || x.name)))) AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id = x.session_id AND s.node_id = x.node_id AND (t.phase IN ('sending', 'running') OR (t.phase = 'queued' AND NOT x.discarded))) ORDER BY x.evidence_at LIMIT $limit".query_as<Due>()?
 }
 
 /// Discarded or abandoned workspaces with asks open that their node has not been asked to fence:
@@ -296,7 +298,9 @@ pub fn removals_for(node: str) -> nodeproto.Removals needs { sql.Db } fails { sq
 @derive(Eq, Show)
 pub enum Outcome {
     Acted
-    Refused { why: str }
+    /// `kept`: for good, until the owner discards it (a `never_held` removal its node refused on
+    /// what it holds).
+    Refused { why: str, kept: bool = false }
     /// It has nothing of that incarnation, and never will.
     Gone
 }
@@ -317,10 +321,11 @@ pub fn report_removed(session: str, node: str, inc: i64, token: u64, outcome: Ou
         let t = u32_of(token.to_i64())
         let next = match outcome {
             .Acted => r.complete(t),
-            .Refused { why } => {
+            .Refused { why, kept } => {
                 let wid = w.id.clone()
                 let short = if why.len() > 900 { why[0..why.floor_char_boundary(900)].clone() } else { why.clone() }
-                let _ = tx.exec(sql"UPDATE workspaces SET kept_why = $short, refused_at = now() WHERE id = $wid::uuid")?
+                let held = kept && w.never_held
+                let _ = tx.exec(sql"UPDATE workspaces SET kept_why = $short, refused_at = now(), kept_held = kept_held OR $held WHERE id = $wid::uuid")?
                 r.release(t)
             },
             // The node's word that it has nothing of it: only for the request it was sent, or a

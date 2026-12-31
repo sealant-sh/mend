@@ -70,6 +70,8 @@ pub fn words() -> Vec<str> {
         "forge.unread",
         "forge.again",
         "forge.refused",
+        "server.removed.never_held",
+        "ledger.disagree",
         "server.gitpush",
         "server.gitpush.push_login",
         "server.gitlogins.connect",

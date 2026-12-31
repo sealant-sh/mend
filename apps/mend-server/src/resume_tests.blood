@@ -224,6 +224,21 @@ priv fn holder_look(r: Rig, sid: str) -> Result<(str, i64), str> needs { std.sys
     }
 }
 
+/// Stops session `sid`'s workspace on node B, as a machine that started again leaves it.
+priv fn stop_b_workspace(r: Rig, b: NodeB, sid: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let ws = "s-${sid.replace("-", "")}"
+    if b.runtime == "vm" {
+        let c = std.sys.command(r.kit.node)
+        c.args = ["stop", ws.clone()]
+        c.env = .Some(env_b(r, b))
+        let _ = try run_limited(r, c, "mend-node stop $ws on node B")
+        return
+    }
+    let owner = (std.sys.Fs.read_text(std.path.join(b.state, "node-id")) ?? "").trim()
+    // kill: a container, by its name: docker stops its own
+    let _ = try sh_run("'${r.kit.docker}' stop --time 5 'mend-$owner-$ws' >/dev/null 2>&1; true")
+}
+
 /// Waits until `q`, one text from the rig's database, reads `want`.
 priv fn wait_db_text(r: Rig, q: str, want: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let deadline = now_ns() + ms * 1_000_000
@@ -698,6 +713,9 @@ test "a machine back after another's restore failed, or while another restores, 
                 let base = parts.get_cloned(parts.len() - 1) ?? ""
                 let _ = sh_run("cp -p '$keep/$base' '$p'")?
             }
+            // Node B's workspace is stopped, as a laptop's is once it starts again: what is left
+            // of a restore, which nothing starts, and which goes all the same.
+            stop_b_workspace(r, b, s.sid)
             // Node A back: the session goes back to it, which still holds the worktree, and its
             // work goes on, the work it had not saved with it.
             cut_back(cut)
@@ -724,6 +742,11 @@ test "a machine back after another's restore failed, or while another restores, 
             check(mut failures, wait_machine_away(port, r.key, "test", 120_000), "the server says node A is not connected")
             let t3 = prompt(port, r.key, s.sid, "recall again", mut failures)?
             check(mut failures, wait_said(b.log, "restored, and waiting to take the worktree", 1, 180_000), "node B restored, and waits to take the worktree")
+            // Node B's record says the session's code is in its workspace, which the server's
+            // ledger says never held the worktree: they disagree, and node B keeps it.
+            let rec_b = std.path.join(std.path.join(std.path.join(b.state, "workspaces"), "s-${s.sid.replace("-", "")}"), "workspace.json")
+            let planted = sh_run("python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d[\"base\"]=\"HEAD\"; json.dump(d, open(p, \"w\"))' '$rec_b'")?
+            check(mut failures, planted.status == (std.sys.Exit.Code { code: 0 }), "a base is planted in node B's record: ${planted.stderr}")
             cut_back(cut)
             check(mut failures, placed_on(r, s.sid, node_a_id, 120_000), "the session went back to node A while node B restored")
             std.sys.Fs.remove(hold)?
@@ -742,8 +765,24 @@ test "a machine back after another's restore failed, or while another restores, 
             let sv = saves_body(port, r.key, s.sid)
             check(mut failures, !sv.contains("another workspace took over"), "node B's workspace is not kept as stale: $sv")
             check(mut failures, !sv.contains("kept until its machine says how it went"), "node B's workspace is not kept for its machine's word: $sv")
-            check(mut failures, wait_db_text(r, abandoned, "never_held,never_held", 180_000), "node B's second workspace is removed as never held: '${db_text(r, abandoned)}'")
+            // Node B refuses its removal on its own record, for good, saying so as an error; the
+            // server asks no more, and its owner may discard it.
+            let kept_q = "SELECT coalesce(string_agg(kept_held::text, ','), '') FROM workspaces WHERE session_id = '${s.sid}'::uuid AND node_id <> '$node_a_id' AND removal <> 'removed'"
+            check(mut failures, wait_db_text(r, kept_q, "true", 180_000), "node B keeps its second workspace for good: '${db_text(r, kept_q)}'")
+            check(mut failures, wait_said(b.log, "ledger.disagree", 1, 60_000), "node B says, as an error, that it and the server disagree")
+            check(mut failures, wait_said(s.server_log, "ledger.disagree", 1, 60_000), "and so does the server")
+            let sv2 = saves_body(port, r.key, s.sid)
+            check(mut failures, sv2.contains("its machine keeps it: its record says the session's code or saves are in it") && sv2.contains("\"can\":[\"discard\"]"), "the person reads that node B keeps it, and why, and may discard it: $sv2")
+            let node_b_id = db_text(r, "SELECT node_id FROM workspaces WHERE session_id = '${s.sid}'::uuid AND node_id <> '$node_a_id' AND removal <> 'removed'")
+            let preview = call(port, "POST", "/sessions/${s.sid}/discard", r.key, "{\"node\": \"$node_b_id\"}")?
+            let code = (preview.body.split("\"code\":\"").get_cloned(1) ?? "").split("\"").get_cloned(0) ?? ""
+            check(mut failures, preview.status == 200 && code.len() == 6, "its owner is told what discarding it loses: ${preview.status} ${preview.body}")
+            let done = call(port, "POST", "/sessions/${s.sid}/discard", r.key, "{\"node\": \"$node_b_id\", \"confirm\": \"$code\"}")?
+            check(mut failures, done.status == 200 && done.body.contains("\"discarded\""), "and discards it: ${done.status} ${done.body}")
+            check(mut failures, wait_db_text(r, abandoned, "never_held,discarded", 180_000), "node B's second workspace is removed on its owner's discard: '${db_text(r, abandoned)}'")
             check(mut failures, wait_said(b.log, "removed (incarnation", 2, 60_000), "node B removed its second workspace")
+            let live_b = db_text(r, "SELECT count(*)::text FROM workspaces WHERE session_id = '${s.sid}'::uuid AND node_id = '$node_b_id' AND removal <> 'removed'")
+            check(mut failures, live_b == "0", "nothing keeps the session off node B now: $live_b")
         }
         check(mut failures, ran.is_ok() || !failures.is_empty(), "ran without errors: ${std.text.show(ran)}")
         if nb is .Some(x) { kill_bg(x) }

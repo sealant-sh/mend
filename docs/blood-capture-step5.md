@@ -209,11 +209,20 @@ registered, and never ran an agent, which the node starts only after the take an
   lock, and an abandon of a workspace that took the worktree (`pkg/removal/model`, the `moves`
   space; the store's writers conform to it on Postgres).
 - **The node's own checks** (`never_held_why`), on what it and the guest know alone, whatever the
-  server says: it keeps the workspace, with why, when the lease's file is there, when its record
-  has a base (a node cut off between the record and the lease's file holds the worktree with no
-  lease's file), when an agent was started for the session, when the workspace does not run (its
-  guest cannot answer), when its guest keeps saves (`Keep`), or when any process ran in it
-  (`Saves.started`). Node protocol 15: a node before it would act on `never_held` as a discard.
+  server says. Its own records first: it keeps the workspace when the lease's file is there, when
+  its record has a base (a node cut off between the record and the lease's file holds the worktree
+  with no lease's file), when an agent was started for the session, or when its records cannot be
+  read. Then the guest, when the workspace runs, for the one thing the node cannot know: whether a
+  process ran in it (`Saves.started`) or it keeps saves (`Keep`). A workspace that does not run (a
+  laptop's after it started again, which nothing opens) changes no more, and the node's word is
+  enough for it: it goes. Node protocol 15: a node before it would act on `never_held` as a
+  discard.
+- **A refusal for good** (`RemovedWord.kept`) is not asked again (`kept_held`): the person reads
+  that its machine keeps it, and why, and its owner may discard it (`can: ["discard"]`; `Row.discard`
+  over an abandoned row, in the model too), after which it goes as `discarded` and the session may
+  be placed on that machine again. A refusal on the lease's file or a base says the server's ledger
+  and the node disagree, which should never be: both log it as an error (`ledger.disagree`). A
+  guest that does not answer is asked again a minute later.
 
 ## Labels
 
