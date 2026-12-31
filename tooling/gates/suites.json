@@ -127,5 +127,9 @@
   "vm-join": {
     "why": "the server's join tests with a node on microVMs",
     "args": ["--tag", "db", "apps/mend-server/src/join_tests.blood"]
+  },
+  "gitlend-vm": {
+    "why": "a Git login lent to a microVM workspace's proxy",
+    "args": ["--tag", "db", "apps/mend-server/src/gitlend_e2e_tests.blood"]
   }
 }

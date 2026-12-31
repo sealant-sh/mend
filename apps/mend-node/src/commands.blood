@@ -20,6 +20,11 @@ pub struct Want {
     pub user: str
     /// What a new workspace may reach. One that exists keeps its own.
     pub access: runtime.Access = runtime.Access {}
+    /// What the session's owner lends the workspace's proxy (`lend_of`): given to it before the
+    /// code is cloned, so a private repository clones and the workspace holds no login.
+    pub secrets: Vec<runtime.Secret> = []
+    pub git: Vec<runtime.GitLend> = []
+    pub lend_version: u64 = 0
     /// Another workspace of this node whose last saves a new one starts from, instead of the
     /// code of `repo`.
     pub from: str = ""
@@ -108,14 +113,22 @@ pub fn open_workspace(ctx: Ctx, w: Want) -> (WorkspaceRecord, guesthost.Conn<run
             try restore_from(mut c, w.from, w.user)
         } else {
             std.Log.log(.Info, "node.slot", "bringing ${w.repo} into ${w.id}")
-            try { 
+            try {
+                // The proxy has the owner's Git logins before git asks for anything.
+                if !w.git.is_empty() && is_url(w.repo) {
+                    runtime.Runtime.broker(w.id, w.secrets, w.git, w.lend_version) catch { e => fail broke("giving the workspace's proxy the Git login: ${show_runtime(e)}") }
+                }
                 let b = bring_code(mut c, w.user, w.repo)?
                 c.keep(keep_of(w.user, if w.worktree.is_empty() { w.id.clone() } else { w.worktree.clone() }, w.epoch)) catch { e => fail guest_failed("telling ${w.id} what to save", e) }
                 b
             }
         }
+        let brought = w.from.is_empty()
         match based {
-            .Ok(base) => rec.base = base,
+            .Ok(base) => {
+                rec.base = base
+                if brought && is_url(w.repo) { rec.lfs = lfs_pointers(mut c, w.user) }
+            },
             .Err(e) => {
                 hang_up(c)
                 fail e

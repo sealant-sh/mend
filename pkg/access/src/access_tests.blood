@@ -44,7 +44,7 @@ priv fn table() -> Vec<(Action, Who, Else, bool)> {
     [
         (.ListProjects, .Member, .Hidden, true), (.CreateProject, .Member, .Hidden, true), (.ListSessions, .Member, .Hidden, true), (.ReadOrg, .Member, .Hidden, true),
         (.Invite, .Owner, .Hidden, false), (.ListInvites, .Owner, .Hidden, true), (.RevokeInvite, .Owner, .Hidden, true), (.ReadAudit, .Owner, .Hidden, true), (.ListOrphans, .Owner, .Hidden, true),
-        (.ReadProject, .Member, .Refused, true), (.CreateSession, .Member, .Refused, true), (.ShareProject, .OwnerWhoSees, .Refused, true), (.TakeOver, .OwnerOfOrphan, .Refused, true),
+        (.ReadProject, .Member, .Refused, true), (.AnswerGit, .Member, .Refused, true), (.CreateSession, .Member, .Refused, true), (.ShareProject, .OwnerWhoSees, .Refused, true), (.TakeOver, .OwnerOfOrphan, .Refused, true),
         (.ReadSession, .Member, .Refused, true), (.Steer, .SessionOwner, .Refused, true), (.StopSession, .SessionOwnerOrOwner, .Refused, true), (.Land, .SessionOwner, .Refused, true),
         (.Export, .SessionOwner, .Refused, true), (.Discard, .SessionOwner, .Refused, true), (.DeleteSession, .SessionOwner, .Refused, true), (.Recover, .SessionOwner, .Refused, true),
         (.ChangeRole, .Owner, .Hidden, false), (.RemoveMember, .OwnerOfOther, .OwnersRefused, true), (.Leave, .Themselves, .OwnersRefused, true), (.ResetLink, .OwnerOfPlainMember, .OwnersRefused, false),

@@ -99,13 +99,24 @@ pub struct Secret {
     pub value: str
     pub headers: Vec<str>
     pub hosts: Vec<str>
+    /// 443 when it names none.
+    pub ports: Vec<u64> = []
+}
+
+/// A Git login the proxy sets on fetches of `repos` on `host`:`port` (`egress.GitDoc`). It has no
+/// `Show`: it holds the login.
+pub struct Git {
+    pub host: str
+    pub port: u64 = 443
+    pub repos: Vec<str>
+    pub authorization: str
 }
 
 /// The policy for `access`, with the workspace's CA.
-pub fn policy(access: Access, cert: str, key: str) -> str { policy_with(access, cert, key, [], REVISION) }
+pub fn policy(access: Access, cert: str, key: str) -> str { policy_with(access, cert, key, [], [], REVISION) }
 
-/// The policy for `access` with `secrets`, at `revision`.
-pub fn policy_with(access: Access, cert: str, key: str, secrets: Vec<Secret>, revision: u64) -> str {
+/// The policy for `access` with `secrets` and Git logins `git`, at `revision`.
+pub fn policy_with(access: Access, cert: str, key: str, secrets: Vec<Secret>, git: Vec<Git>, revision: u64) -> str {
     let allow: Vec<egress.RuleDoc> = []
     for h in access.hosts {
         let slash: Option<u64> = try h.find("/")
@@ -118,9 +129,17 @@ pub fn policy_with(access: Access, cert: str, key: str, secrets: Vec<Secret>, re
     let n: u64 = 0
     for s in secrets {
         n += 1
-        docs.push(egress.SecretDoc { id: "login-$n", placeholder: s.placeholder.clone(), value: s.value.clone(), headers: s.headers.clone(), hosts: s.hosts.clone() })
-        // A restricted workspace reaches the provider for its login all the same.
-        if access.restricted { for h in s.hosts { allow.push(egress.RuleDoc { host: h.clone(), ports: [443] }) } }
+        let ports: Vec<u64> = if s.ports.is_empty() { [443] } else { s.ports.clone() }
+        docs.push(egress.SecretDoc { id: "login-$n", placeholder: s.placeholder.clone(), value: s.value.clone(), headers: s.headers.clone(), hosts: s.hosts.clone(), ports: ports.clone() })
+        // A restricted workspace reaches the provider for its login all the same, on its port.
+        if access.restricted { for h in s.hosts { allow.push(egress.RuleDoc { host: h.clone(), ports: ports.clone() }) } }
+    }
+    // Under Restricted access a bound host is open for its fetches alone: the proxy says so.
+    let gits: Vec<egress.GitDoc> = []
+    let k: u64 = 0
+    for g in git {
+        k += 1
+        gits.push(egress.GitDoc { id: "git-$k", host: g.host.clone(), port: g.port, repos: g.repos.clone(), authorization: g.authorization.clone() })
     }
     let doc = egress.PolicyDoc {
         mode: if access.restricted { "restricted" } else { "standard" }
@@ -128,6 +147,7 @@ pub fn policy_with(access: Access, cert: str, key: str, secrets: Vec<Secret>, re
         allow
         secrets: docs
         ca: egress.CaDoc { cert: cert.clone(), key: key.clone() }
+        git: gits
     }
     std.json.encode(doc)
 }
@@ -332,12 +352,12 @@ priv fn ensure_locked(cfg: Config, p: Place, access: Access) -> Health needs { s
 
 /// Gives the proxy `secrets` at `revision`, unless it holds that revision already. A proxy that
 /// started again holds none, and is given them again.
-pub fn broker(p: Place, access: Access, secrets: Vec<Secret>, revision: u64) needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Error } {
+pub fn broker(p: Place, access: Access, secrets: Vec<Secret>, git: Vec<Git>, revision: u64) needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Error } {
     let .Some(h) = health(p) else { fail err("the proxy does not answer on ${p.admin}") }
     if h.loaded && h.revision >= revision { return }
     let cert = std.sys.Fs.read_text(file(p, "ca.pem")) catch { _ => fail err("no CA in ${p.dir}") }
     let key = std.sys.Fs.read_text(file(p, "ca.key")) catch { _ => fail err("no CA key in ${p.dir}") }
-    let r = call(p.admin, "PUT", "/v1/policy", policy_with(access, cert, key, secrets, revision), 10_000)?
+    let r = call(p.admin, "PUT", "/v1/policy", policy_with(access, cert, key, secrets, git, revision), 10_000)?
     if r.status != 200 { fail err("the proxy refused its policy: HTTP ${r.status}") }
 }
 

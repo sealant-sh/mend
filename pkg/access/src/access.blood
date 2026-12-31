@@ -74,6 +74,9 @@ pub enum Action {
     ListOrphans
     // A project's.
     ReadProject
+    /// Say whether one's own Git login may be used for a project's repositories: anyone who sees
+    /// the project, about their own login alone (docs/blood-git-logins.md).
+    AnswerGit
     CreateSession
     /// Share it with the organization, or make it private again.
     ShareProject
@@ -130,7 +133,7 @@ pub enum Action {
 
 pub fn Action.all() -> Vec<Action> {
     [.ListProjects, .CreateProject, .ListSessions, .ReadOrg, .Invite, .ListInvites, .RevokeInvite, .ReadAudit, .ListOrphans,
-     .ReadProject, .CreateSession, .ShareProject, .TakeOver,
+     .ReadProject, .AnswerGit, .CreateSession, .ShareProject, .TakeOver,
      .ReadSession, .Steer, .StopSession, .Land, .Export, .Discard, .DeleteSession, .Recover,
      .ChangeRole, .RemoveMember, .Leave, .ResetLink,
      .ListKeys, .CreateKey, .RevokeKey, .ChangePassword, .SignOut, .SwitchOrg, .ApproveMachine, .ConnectLogin, .ListLogins, .RemoveLogin,
@@ -145,7 +148,7 @@ pub enum Kind { Org, Project, Session, Member, Own, Machine, Server }
 pub fn Action.kind(a: Action) -> Kind {
     match a {
         .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .Invite | .ListInvites | .RevokeInvite | .ReadAudit | .ListOrphans | .ListMachines => .Org,
-        .ReadProject | .CreateSession | .ShareProject | .TakeOver => .Project,
+        .ReadProject | .AnswerGit | .CreateSession | .ShareProject | .TakeOver => .Project,
         .ReadSession | .Steer | .StopSession | .Land | .Export | .Discard | .DeleteSession | .Recover | .AnswerRequest => .Session,
         .ChangeRole | .RemoveMember | .Leave | .ResetLink => .Member,
         .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .SignOut | .SwitchOrg | .ApproveMachine | .ConnectLogin | .ListLogins | .RemoveLogin => .Own,
@@ -236,7 +239,7 @@ priv fn decide_person(a: Actor, act: Action, t: Target) -> Verdict {
             }
             if !sees { return .Hidden }
             match act {
-                .ReadProject | .CreateSession => .Allow,
+                .ReadProject | .AnswerGit | .CreateSession => .Allow,
                 // Its creator chose when they made it; after that only an owner who sees it.
                 .ShareProject => if owner { .Allow } else { .Refused },
                 _ => .Hidden,

@@ -682,11 +682,13 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, 
         keep_network(config, rec)?
     }
 
-    fn broker(id: str, secrets: Vec<runtime.Secret>, version: u64) fails { runtime.Error } {
+    fn broker(id: str, secrets: Vec<runtime.Secret>, git: Vec<runtime.GitLend>, version: u64) fails { runtime.Error } {
         let .Some((rec, _)) = find(config, id)? else { fail runtime.Error.Unknown { id: id.clone() } }
         let mine: Vec<egress.node.Secret> = []
-        for s in secrets { mine.push(egress.node.Secret { placeholder: s.placeholder.clone(), value: s.value.clone(), headers: s.headers.clone(), hosts: s.hosts.clone() }) }
-        egress.node.broker(egress_place(config, id), access_of(rec), mine, egress.node.REVISION + version) catch { e => fail failed("the workspace's proxy: ${e.why}") }
+        for s in secrets { mine.push(egress.node.Secret { placeholder: s.placeholder.clone(), value: s.value.clone(), headers: s.headers.clone(), hosts: s.hosts.clone(), ports: s.ports.clone() }) }
+        let gits: Vec<egress.node.Git> = []
+        for g in git { gits.push(egress.node.Git { host: g.host.clone(), port: g.port, repos: g.repos.clone(), authorization: g.authorization.clone() }) }
+        egress.node.broker(egress_place(config, id), access_of(rec), mine, gits, egress.node.REVISION + version) catch { e => fail failed("the workspace's proxy: ${e.why}") }
     }
 
     fn connect(id: str) -> runtime.Channel fails { runtime.Error } {

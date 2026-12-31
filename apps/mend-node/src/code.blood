@@ -62,12 +62,15 @@ priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str
 pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
     need(exec(mut c, user, ["rm", "-rf", REPO], "/", [])?, "clear $REPO")?
     if is_url(repo) {
-        need(exec(mut c, user, ["git", "clone", "--quiet", "--", repo.clone(), REPO], "/", [])?, "git clone $repo")?
+        // An image with git-lfs would fetch LFS objects during the clone, through the proxy, which
+        // gives that request no login: the clone would fail. Mend fetches none, so its files stay
+        // the pointers git checks out, as the turn then says (`lfs_pointers`).
+        need(exec(mut c, user, ["git", "clone", "--quiet", "--", repo.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?, "git clone $repo")?
     } else {
         let path = std.sys.Fs.resolve(repo) catch { _ => fail broke("no repository at $repo") }
         let bundle = "/tmp/mend-code-${random_hex(6)?}.bundle"
         send_bundle(mut c, user, path, bundle)?
-        let cloned = exec(mut c, user, ["git", "clone", "--quiet", bundle.clone(), REPO], "/", [])?
+        let cloned = exec(mut c, user, ["git", "clone", "--quiet", bundle.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?
         let _ = exec(mut c, user, ["rm", "-f", bundle], "/", [])?
         need(cloned, "git clone of the bundle of $path")?
     }
@@ -81,6 +84,13 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) 
     let base = (head.out.to_str() ?? "").trim()
     if base.len() < 40 { fail broke("git rev-parse HEAD said '$base'") }
     base
+}
+
+/// Whether the code at `REPO` has files in Git LFS: a `.gitattributes` of it names `filter=lfs`.
+/// Mend fetches no LFS objects yet, so those files stay the pointers git checked out.
+pub fn lfs_pointers(mut c: guesthost.Conn<runtime.Channel>, user: str) -> bool needs { std.sys.Clock, std.sys.Random } {
+    let found = try exec(mut c, user, ["git", "-C", REPO, "grep", "-q", "-I", "-e", "filter=lfs", "--", ".gitattributes", ":(glob)**/.gitattributes"], "/", [])
+    match found { .Ok(r) => r.ok(), .Err(_) => false }
 }
 
 /// The change in the workspace since `base`, new files included, as `git diff` shows it. The

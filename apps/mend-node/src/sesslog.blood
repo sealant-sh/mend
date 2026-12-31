@@ -225,6 +225,10 @@ pub struct SessionState {
     pub login_paths: Vec<str> = []
     /// The workspace's proxy holds a login's secrets.
     pub brokered: bool = false
+    /// The version of the Git logins the workspace's proxy holds, 0 for none.
+    pub git_version: u64 = 0
+    /// The workspace's code has LFS files that stay pointers, and the person was told.
+    pub lfs_said: bool = false
     /// Agent processes whose stop did not go through: each is stopped before the next one
     /// starts, so two never run in one workspace, nor one on a login that was withdrawn.
     @std.Json(omit_empty) pub strays: Vec<str> = []

@@ -4,6 +4,7 @@ mend.Ctrl-C detaches and leaves the agent working; while a prompt is being sent 
 mend.a person logs in, adds a project, sends prompts and lists sessions, and errors say what to do
 mend.a server killed in the middle of a reply and restarted: the turn goes on, and the CLI resumes and prints each piece once
 mend.a server that stays away: the CLI gives up after its deadline with a clear message and exits 3
+mend.server.a Git login lent to the workspace's proxy: a private clone holds no token, someone else's project asks first and says nothing to others, a public one asks nothing, LFS is said, and a removed login is taken back
 mend.server.a person's key cannot open the node channel, and a node token gets 401 on the API
 mend.server.a prompt waits for a machine, runs on the node, and the next one reaches the same Codex thread
 mend.server.a put to the disk store is refused on its head, before its body, unless its token, its length and its framing are right

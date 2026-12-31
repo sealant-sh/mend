@@ -1,0 +1,55 @@
+namespace forge
+
+test "a repository's URL in the one form it is matched in, or none for what cannot be brokered" {
+    let .Some(a) = repo_url("https://GitHub.com/acme/app.git") else { assert false; return }
+    assert a == RepoUrl { host: "github.com", port: 443, path: "/acme/app.git" }
+    assert a.text() == "https://github.com/acme/app.git" && a.authority() == "github.com"
+    assert repo_url("HTTPS://gitlab.example.org:8443/group/sub/project/") == .Some(RepoUrl { host: "gitlab.example.org", port: 8443, path: "/group/sub/project" })
+    assert repo_url("https://github.com/acme/app").map({ move r => r.text() }) == .Some("https://github.com/acme/app")
+    for bad in [
+        "", "http://github.com/acme/app.git", "git@github.com:acme/app.git", "ssh://git@github.com/acme/app.git", "/srv/git/app.git",
+        "https://user:pw@github.com/acme/app.git", "https://token@github.com/acme/app.git", "https://10.0.0.1/acme/app.git", "https://[::1]/acme/app.git",
+        "https://github.com", "https://github.com/", "https://github.com/acme/../app.git", "https://github.com/acme/app.git?x=1",
+        "https://github.com//acme/app.git", "https://github.com/acme/%2e%2e/app.git", "https://localhost/acme/app.git",
+        "https://github.com/acme/app.git/info/refs", "https://github.com:0/acme/app.git",
+    ] {
+        std.test.assert_eq(bad, repo_url(bad), .None)
+    }
+}
+
+test "the proxy's header is Basic with the user each forge takes for a token" {
+    assert basic_auth(.GitHub, "ghp_madeup") == "Basic eC1hY2Nlc3MtdG9rZW46Z2hwX21hZGV1cA=="
+    assert basic_auth(.GitLab, "glpat-madeup") == "Basic b2F1dGgyOmdscGF0LW1hZGV1cA=="
+}
+
+/// The plan as a table, written apart from `plan`: who agreed, and what the server knows.
+priv fn wanted(f: RepoFacts) -> GitPlan {
+    if !f.has_login { return .Anonymous }
+    if f.own_naming || f.consent == .Allow { return .Lend }
+    if f.consent == .Without { return .Anonymous }
+    if f.reach == .Public { return .Anonymous }
+    if f.reach == .Unknown { return .Probe }
+    .Ask
+}
+
+test "a login is lent only where its person agreed, and a repository anyone can read asks nothing" {
+    let n: u64 = 0
+    for has_login in [false, true] {
+        for own_naming in [false, true] {
+            for consent in [Consent.None, Consent.Allow, Consent.Without] {
+                for reach in [Reach.Unknown, Reach.Public, Reach.Private, Reach.Unclear] {
+                    let f = RepoFacts { has_login, own_naming, consent, reach }
+                    std.test.assert_eq(std.text.show(f), plan(f), wanted(f))
+                    // Never lent without the person's word, never asked without a login to lend.
+                    if plan(f) == .Lend { assert has_login && (own_naming || consent == .Allow) }
+                    if plan(f) == .Ask { assert has_login && reach != .Public && reach != .Unknown && consent == .None && !own_naming }
+                    n += 1
+                }
+            }
+        }
+    }
+    assert n == 48
+    // "Could not tell" is never "public".
+    assert plan(RepoFacts { has_login: true, own_naming: false, consent: .None, reach: .Unclear }) == .Ask
+    assert Reach.parse("public") == .Public && Reach.parse("anything") == .Unknown && Reach.Unclear.name() == "unclear"
+}

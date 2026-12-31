@@ -41,7 +41,10 @@ priv fn every_to_node() -> Vec<ToNode> {
         .Answer { session: S, request: "n:7", decision: "accept", answers: [] },
         .Answer { session: S, request: "s:r1", decision: "", answers: [Pair { key: "Which?", value: "b" }] },
         .Login { session: S, agent: "codex", version: 3, files: [LoginFile { path: ".codex/auth.json", data: "{}", mode: 384 }], env: [], args: ["-c", "x=1"], brokered: [Brokered { placeholder: "mend-placeholder-0123456789", value: "v", headers: ["authorization"], hosts: ["api.openai.com"] }], refused: "" },
+        .Login { session: S, agent: "claude", version: 4, files: [], env: [], args: [], brokered: [Brokered { placeholder: "mend-placeholder-0123456789", value: "v", headers: ["x-api-key"], hosts: ["llm.example.com"], ports: [8443] }], refused: "" },
         .Login { session: S, agent: "claude", version: 0, files: [], env: [], args: [], brokered: [], refused: "connect Claude: mend connect claude" },
+        .Git { session: S, version: 9, git: [GitLend { host: "github.com", port: 443, repos: ["/acme/app.git"], authorization: "Basic eC1hY2Nlc3MtdG9rZW46Z2hwX21hZGV1cA==" }] },
+        .Git { session: S, version: 10, git: [] },
         .Beat,
     ]
 }
@@ -84,6 +87,8 @@ test "ids, sizes and positions are checked" {
     let gap = ToServer.Entries { session: S, entries: [Entry { pos: 1, turn: T, body: .Taken }, Entry { pos: 3, turn: T, body: .Taken }] }
     assert gap.problem() == .Some("positions")
     assert ToServer.Entries { session: S, entries: [] }.problem() == .Some("entries")
+    assert login_on([8443]) is .None && login_on([]) is .None
+    assert login_on([0]) == .Some("login") && login_on([65536]) == .Some("login") && login_on([1, 2, 3, 4, 5]) == .Some("login")
     assert ToServer.Entries { session: S, entries: [Entry { pos: 0, turn: T, body: .Taken }] }.problem() == .Some("positions")
     let long: str = ""
     for _ in 0u64..(MAX_REASON + 1) { long.push("x") }
@@ -124,4 +129,28 @@ test "logins never place a file out of the home, and answers name a known decisi
     assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "r", thread: "", inc: 1, ask: 1, agent: "pi", approvals: false }.problem() == .Some("agent")
     assert Body.Item { id: "i", kind: "command", status: "half", agent_type: "", title: "", text: "", failed: false, data: "", cut: false }.problem() == .Some("item")
     assert Body.Request { id: "r", ask: "bribe", kind: "", title: "", reason: "", questions: [], data: "" }.problem() == .Some("request")
+}
+
+test "Git logins name a host, a port and repositories, and their value never shows" {
+    let g = GitLend { host: "github.com", port: 443, repos: ["/acme/app.git"], authorization: "Basic eC1hY2Nlc3MtdG9rZW46Z2hwX21hZGV1cA==" }
+    assert !std.text.show(g).contains("eC1hY2Nlc3M")
+    assert ToNode.Git { session: S, version: 1, git: [g.clone()] }.problem() == .None
+    let bad: Vec<GitLend> = [
+        GitLend { host: "", port: 443, repos: ["/a"], authorization: "x" },
+        GitLend { host: "github.com", port: 0, repos: ["/a"], authorization: "x" },
+        GitLend { host: "github.com", port: 70_000, repos: ["/a"], authorization: "x" },
+        GitLend { host: "github.com", port: 443, repos: [], authorization: "x" },
+        GitLend { host: "github.com", port: 443, repos: ["a/b"], authorization: "x" },
+        GitLend { host: "github.com", port: 443, repos: ["/a"], authorization: "" },
+    ]
+    for b in bad { assert ToNode.Git { session: S, version: 1, git: [b.clone()] }.problem() == .Some("git") }
+    let many: Vec<GitLend> = []
+    for _ in 0u64..(MAX_GIT_LENDS + 1) { many.push(g.clone()) }
+    assert ToNode.Git { session: S, version: 1, git: many }.problem() == .Some("git")
+    assert ToNode.Git { session: "not-a-session", version: 1, git: [] }.problem() == .Some("git")
+}
+
+/// What a login brokered on `ports` is refused for, if anything.
+priv fn login_on(ports: Vec<u64>) -> Option<str> {
+    ToNode.Login { session: S, agent: "claude", version: 1, files: [], env: [], args: [], brokered: [Brokered { placeholder: "mend-placeholder-0123456789", value: "v", headers: ["x-api-key"], hosts: ["llm.example.com"], ports: ports.clone() }], refused: "" }.problem()
 }

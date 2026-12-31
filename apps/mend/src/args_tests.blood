@@ -129,3 +129,11 @@ test "connect and logins take a forge, and its host" {
     assert refused(["logins", "remove", "codex", "--host", "x.example"]) == "--host goes with github or gitlab."
     assert refused(["logins", "remove", "bitbucket"]) == "logins remove takes one of codex, claude, github or gitlab."
 }
+
+test "project git takes an answer, a project and perhaps one repository" {
+    assert parsed(["project", "git", "allow", "web"])? == Cmd.ProjectGit { project: "web", answer: "allow", repository: "" }
+    assert parsed(["project", "git", "without", "web", "--repository", "https://github.com/acme/app.git"])? == Cmd.ProjectGit { project: "web", answer: "without", repository: "https://github.com/acme/app.git" }
+    assert refused(["project", "git", "maybe", "web"]) == "project git takes allow or without, then a project."
+    assert refused(["project", "git", "allow"]) == "project git allow needs a project."
+    assert refused(["project", "git", "allow", "a", "b"]) == "project git takes one project."
+}

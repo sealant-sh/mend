@@ -155,6 +155,7 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>) -> u8 needs { std.sys.En
             .SessionDelete { session, confirm, json } => session_delete(mut io, at, session, confirm, json)?,
             .Recover { session, chain, choice, n, confirm, json } => recover(mut io, at, session, chain, choice, n, confirm, json)?,
             .ProjectStore { project, json } => project_store(mut io, at, project, json)?,
+            .ProjectGit { project, answer, repository } => project_git(mut io, at, project, answer, repository)?,
             .Diff { session, turn } => diff(mut io, at, session, turn)?,
             .Checkpoints { session, json } => checkpoints(mut io, at, session, json)?,
             .Land { session, name, json, wait } => land(mut io, at, session, name, json, wait)?,
@@ -1010,6 +1011,16 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
     }
 }
 
+/// `s` in lower case, ASCII only.
+priv fn lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    out.to_str() ?? ""
+}
+
 /// A line typed on the terminal, at most 64 bytes, without its newline.
 pub fn typed_line() -> str needs { std.sys.Stdio } {
     let got = std.bytes.Bytes.new()
@@ -1099,6 +1110,69 @@ priv fn recover(mut io: Io, at: Endpoint, wanted: str, chain: str, choice: str, 
 }
 
 /// `mend project store`: what a project's saves cost in the store.
+/// `mend project git allow|without`.
+priv fn project_git(mut io: Io, at: Endpoint, wanted: str, answer: str, repository: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let projects = list_projects(mut io, at)?
+    let project = match pick_project(projects, wanted) {
+        .One { index } => projects.get_cloned(index) ?? fail done(1),
+        .Nothing => {
+            say("no project is called ${clean_text(wanted)} or has an id starting with it. mend project ls lists them.")
+            fail done(2)
+        },
+        .Several { .. } => {
+            say("${clean_text(wanted)} names more than one project. Give its id.")
+            fail done(2)
+        },
+    }
+    // What the answer covers, by URL, shown to the person before anything is kept: the
+    // repositories reached over HTTPS, or the one named.
+    let wanted = if repository.is_empty() { "" } else { forge.repo_url(repository).map({ move u => u.text() }) ?? "" }
+    if !repository.is_empty() && wanted.is_empty() {
+        say("${clean_text(repository)} is not a repository reached over HTTPS: only those are answered for.")
+        return 2
+    }
+    let covered: Vec<str> = []
+    for r in project.repositories {
+        let Some(u) = forge.repo_url(r) else { continue }
+        if !wanted.is_empty() && u.text() != wanted { continue }
+        covered.push(u.text())
+    }
+    if covered.is_empty() {
+        say(if wanted.is_empty() { "project ${clean_text(project.name)} has no repository reached over HTTPS: there is nothing to answer for." } else { "project ${clean_text(project.name)} has no repository at ${clean_text(repository)}." })
+        return 1
+    }
+    let verb = if answer == "allow" { "use your Git login for" } else { "clone with no login" }
+    out_text("In project ${clean_text(project.name)}, your sessions would $verb:\n")
+    for u in covered { out_text("  ${clean_text(u)}\n") }
+    if answer == "allow" {
+        out_text("Everyone who sees the project reads what your sessions there hold.\n")
+        if std.sys.Stdio.is_tty(0) {
+            out_text("Allow it? Type yes, or anything else to keep it as it is: ")
+            if lower_ascii(typed_line()) != "yes" {
+                say("nothing was answered.")
+                return 5
+            }
+        }
+    }
+    let body = std.json.encode(api.GitAnswerDraft { answer: answer.clone(), repository: wanted.clone() })
+    let got = try call_json<api.GitAnswered>(mut io, at, .Post, api.Route.AnswerGit.path_for(project.id), body, 200)
+    match move got {
+        .Ok(a) => {
+            if a.answered == 0 { say("nothing was answered: the project's repositories changed meanwhile. Run it again to see them.") }
+            else {
+                out_text(if answer == "allow" { "allowed for:\n" } else { "cloned with no login:\n" })
+                for u in a.repositories { out_text("  ${clean_text(u)}\n") }
+            }
+            0
+        },
+        .Err(.Status { status: 404, .. }) => {
+            say(if repository.is_empty() { "there is no such project." } else { "project ${clean_text(project.name)} has no repository at ${clean_text(repository)}." })
+            1
+        },
+        .Err(t) => fail t,
+    }
+}
+
 priv fn project_store(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     let projects = list_projects(mut io, at)?
     let project = match pick_project(projects, wanted) {
@@ -1410,7 +1484,7 @@ priv fn git_connect_send(mut io: Io, at: Endpoint, forge_name: str, token: std.R
     match move got {
         .Ok(v) => {
             let lapses = if v.expires_at.is_empty() { "" } else { ", until ${when(v.expires_at)}" }
-            say("connected your ${forge_words(v.forge)} login at ${clean_text(v.host)}, as ${clean_text(v.account)} (token ····${clean_text(v.hint)}$lapses), in place of any you had there. Mend keeps it for private clones, which come next: then your sessions' Git requests use it through their proxy, and no workspace holds it.")
+            say("connected your ${forge_words(v.forge)} login at ${clean_text(v.host)}, as ${clean_text(v.account)} (token ····${clean_text(v.hint)}$lapses), in place of any you had there. Your sessions' Git fetches use it, through their proxy: no workspace holds it. In a project you did not make, mend project git allow says it may be used there.")
             0
         },
         .Err(t) => {

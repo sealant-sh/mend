@@ -99,6 +99,10 @@ pub struct Conn {
     pub scan: u64 = 0
     pub uscan: u64 = 0
     pub hello_at: u64 = 0
+    /// A transparent TCP connection to a port the policy reads TLS on: until when it waits for
+    /// the client's first byte before it goes on as TCP (a protocol whose server speaks first).
+    /// 0 once it is decided.
+    pub peek_until: u64 = 0
 }
 
 // ---------------------------------------------------------------------------------------------

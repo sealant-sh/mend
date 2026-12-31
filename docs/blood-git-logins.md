@@ -37,10 +37,8 @@ login), `packages/domain/src/workbench/access-policy.ts` and the project secrets
 ## The PRs
 
 1. **1a, the proxy's Git binding.** Merged (#2308). Below.
-2. **1b, Git logins, connected and checked.** This PR, below. Migration 12.
-3. **1c, consent, lending and the clone.** Whose login reads a repository in a project its
-   person did not make (below), the engine lending a binding to the workspace's proxy before the
-   code goes in, the clone through it, and what a repository with LFS files says.
+2. **1b, Git logins, connected and checked.** #2310, below. Migration 12.
+3. **1c, consent, lending and the clone.** This PR, below. Migration 13.
 4. **Pushes with the login:** `mend land` and `mend export` to a URL.
 5. **Pull requests on GitHub**, and the piece's end: a session on a private repository lands as a
    pull request, and a search of the workspace and the server finds no token.
@@ -50,6 +48,154 @@ login), `packages/domain/src/workbench/access-policy.ts` and the project secrets
    person first, through the request they already answer, unless the project turns the asking off.
 
 Each later PR brings its own migration.
+
+## 1c: whose login reads a repository, lent to the proxy
+
+A session's owner's Git login is lent to its workspace's proxy for the project's repositories,
+before the code is cloned: a private repository clones, and the workspace holds no part of the
+token. For each repository reached over HTTPS, `forge.plan` says what happens, pure and tested
+against a table of its own:
+
+| The owner | The repository | What happens |
+| :--- | :--- | :--- |
+| has no Git login for its host | any | cloned with no login |
+| made the project, and named the repository | any | the login is lent |
+| answered `allow` for it, at its URL as it is now | any | the login is lent |
+| answered `without` | any | cloned with no login |
+| has not answered | anyone can read it | cloned with no login; nobody is asked |
+| has not answered | not looked at yet | the session waits for the server's look |
+| has not answered | not readable without a login, or the look could not tell | the session waits for the owner's answer |
+
+### Who is asked, and what anyone else learns
+
+- **The answer**: `mend project git allow|without <project> [--repository URL]`
+  (`POST /projects/{id}/git`, `AnswerGit`: anyone who sees the project, about their own login
+  alone; a key may). Before anything is kept, the CLI shows the person, and them alone, every
+  repository the answer covers by its URL; on a terminal it asks them to type `yes` to allow, and
+  otherwise prints them with the answer. The server answers with the URLs it kept. It is kept for
+  each repository with its URL normalized as the proxy matches it (`git_consents`); an answer
+  whose URL no longer matches is no answer, so a row edited in place does not carry it to another
+  repository. Each answer is in the organization's audit log (`git_login.consented`), with its
+  project, the answer and how many repositories: never a URL, which an owner who does not see the
+  project must not read there.
+- **Who named it**: `repositories.named_by`. The creator's exception holds only for repositories
+  the creator named; anyone else's, now or with 4.2c, asks the creator too.
+- **The look with no login** (`prober.blood`, a thread of its own): `info/refs` with no login,
+  through the address guard. `public` when git's advertisement comes back, `private` for 401,
+  403 or 404, `unclear` for anything else, which is never taken as public. `private` means only
+  "not readable without a login": an anonymous request gets the same answer for a private
+  repository and one that does not exist. A public repository is looked at again after ten
+  minutes, and at once when a clone of the session failed, so one made private since asks at the
+  next turn.
+- **What others read**: the session waits with words that name the forge's host and nothing of
+  the repository ("may your Git login for github.com be used for this project's repositories?").
+  The owner's login is used for nothing before the answer, and no workspace is made, so the
+  project's creator, who reads the session, learns nothing they did not know: not whether the
+  repository exists, nor whether the owner can read it.
+
+### How the login reaches the proxy
+
+- **`ToNode.Git`**: the bindings (host, port, repository paths, the whole `Authorization`), at a
+  version of its own from the logins' one sequence, before the turn's `Run`, and again whenever
+  what is lent changes (`git_now`'s key: each login's id and version and each repository's URL).
+  The engine's half-second sweep works it out again for every workspace it lent to, so a login
+  removed, refused or connected again, an answer changed, a URL changed, or the owner gone reaches
+  the proxy within a tick, even in an idle workspace. The sweep compares the key alone; a login is
+  opened from its seal only when a message will be sent. A node's hello says which version each
+  workspace's proxy holds (`Mark.git`), so a server that started again takes back or gives again.
+- **The node** keeps the bindings beside the agent login, and gives the proxy both at once, at the
+  higher of the two versions (`lend_of`): both come from one sequence and each change has a
+  version of its own, so it only rises, and the proxy never holds half of a set. The first
+  placement happens in `open_workspace`, after the launch and before `bring_code`. An idle
+  workspace's proxy is given a change without its guest (`sync_git`).
+- **After a node starts again**, its slots know from their records that the proxy holds the agent
+  login's secrets or Git logins, but not what they are until the server sends them again. Nothing
+  is put in the proxy until both have come, in either order (`broker_plan`): the proxy takes a set
+  whole, so one put there first would take the other out from under a running agent. A withdrawn
+  agent login goes at once all the same, taking with it what is not known: its agent is stopped,
+  and the server gives the rest again.
+- **The node protocol is 9**: `ToNode.Git` and `Mark.git` are new, so a node of an older build is
+  refused in words before any message.
+- **The Basic value**: `x-access-token:<token>` for GitHub, `oauth2:<token>` for GitLab
+  (`forge.basic_auth`), opened from its seal for that placement only.
+
+### A forge on a port other than 443, in a microVM
+
+A microVM's runner sends DNS to the proxy's resolver, port 80 to its HTTP listener, 443 to its
+HTTPS one, and every other TCP port to its plain TCP listener. That one saw no name, and passed a
+connection through untouched: a binding for `git.example.com:8443`, or an agent key whose endpoint
+names a port, never applied in a microVM, and a private clone there got 401. In Docker, git and the
+agents go through `https_proxy`, whose `CONNECT` names the host, on any port.
+
+Now the proxy reads TLS on every port its policy names (`Policy.tls_ports`: the ports of Git
+bindings and brokered secrets, and under Restricted access of a rule that limits methods or
+paths), as it does on 443:
+
+- A transparent TCP connection to one of those ports waits for its ClientHello, in pieces as on
+  443, bounded and buffered. One that starts with a ClientHello is decided as one to 443 is
+  (`decide_thttps`): the name, the intercept, the binding, a push refused. No name, or a name
+  nothing is bound to, goes as 443 would take it.
+- One whose client says nothing within `PEEK_MS` (400 ms) is a protocol whose server speaks first
+  (SSH, SMTP, a database): it goes on as TCP, decided as before. So does one whose first bytes are
+  not TLS, with every byte it sent going upstream first.
+- It is decided with the policy as it is when its ClientHello or its wait ends, not when it
+  started.
+- Restricted access opens nothing new: a bound port is open for its host's fetches alone, and
+  anything else there is refused as before.
+
+The runner's rules are as they were: no port is opened for a project.
+
+### LFS
+
+A clone whose `.gitattributes` names `filter=lfs` puts one item on the turn that runs (`notice`,
+`mend-lfs`): the LFS files stay the pointers git checked out, since Mend fetches no LFS objects.
+Mend's clone runs with `GIT_LFS_SKIP_SMUDGE=1`. Without it, a workspace image with git-lfs would
+fetch the objects during the clone, through the proxy, which gives that request no login: the
+checkout would fail (git exits 128), and so would the session's start. The agent's own git
+commands later run as the image has them.
+
+### Tests
+
+- `pkg/forge` `repo_tests` (3): URLs in the one form they are matched in (and 18 that cannot be
+  brokered); the Basic values; every one of the 48 cases of the plan against its table.
+- `pkg/nodeproto`: the message's bounds, and its value never shown.
+- `apps/mend-node` `lend_tests`: after a restart, nothing goes to the proxy until both the login
+  and the Git logins came, in either order, then both at the higher version; a withdrawn login
+  goes at once.
+- `pkg/egress` `git_tests`: the ports TLS is read on.
+- `apps/mend-egress` (`egress`): over transparent TCP to a port the policy names, a secret goes in
+  (with its ClientHello whole, one byte at a time, and in pieces larger than a record), an unbound
+  name passes through, a server that speaks first is heard, plain HTTP goes through whole, and a
+  policy changed during the wait decides it; under Restricted access nothing new opens; a Git
+  login on a forge's port other than 443 goes on a fetch, and a push there is refused.
+- `gitlend_e2e_tests` (`db`), on the real server and node against the stand-in internet's forge
+  at `forge.test` (smart HTTP, GitHub's `/user`, DNS), with the node's proxy opened to it for
+  tests. The forge runs in a container of the net test image on Docker's bridge, on a port other
+  than 443: not this machine's own address, which every proxy refuses, nor loopback, which in a
+  microVM is the guest's own.
+  - Ada's own project on a private repository: the turn completes, every fetch of the workspace
+    carried her login, and nothing of it is in any file of the workspace, any process's arguments
+    or environment, or git's config.
+  - **The attack**: Bob makes a shared project naming the same private repository, and another
+    naming one that does not exist. Ada's sessions there wait with the same words; what Bob reads
+    of them says nothing of the repository; her login was used for nothing; the missing one was
+    only ever looked at with no login; no workspace was made. She allows it, and her turn goes on
+    and fetches with her login. Bob's own answer changes nothing of hers.
+  - A public repository in Bob's project asks nothing and gets no login.
+  - A repository with LFS files says so on the turn. The test's image has a git-lfs that fails
+    every download, as a real one does with no LFS server: the turn still completes and the file
+    is its pointer.
+  - Ada removes her login: a fetch in her workspace fails within seconds, and goes with no login.
+  - The server's and the node's logs hold no part of the login.
+  - Seen failing with `forge.plan` planted to lend where it asks.
+
+`gitlend_e2e_tests` runs twice in CI: on Docker in the `db` job, and in microVMs in the `vm` job
+(suite `gitlend-vm`). Its first microVM run failed: the forge was at 127.0.0.2, which in a
+microVM is the guest's own loopback, and behind that the plain TCP listener read no TLS.
+
+### Not covered by 1c
+
+A real GitHub or GitLab.
 
 ## 1b: Git logins, connected and checked
 

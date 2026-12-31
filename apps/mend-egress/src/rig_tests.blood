@@ -331,17 +331,36 @@ priv fn size_of(path: str) -> u64 needs { std.sys.Fs } {
 /// v2 header), then a handshake naming `host` against the roots in `ca_file`, then `request`.
 /// Returns what came back in the clear until `want` appears, or why it stopped.
 priv fn tls_exchange(port: u64, prefix: [u8], host: str, ca_file: str, request: str, want: str, ms: u64) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Fs, ossl.Sys } {
+    tls_exchange_in(port, prefix, host, ca_file, request, want, ms, 0)
+}
+
+/// `tls_exchange`, its client's bytes sent `piece` at a time with a pause between (0: as they
+/// come), as a slow or odd client sends them.
+priv fn tls_exchange_in(port: u64, prefix: [u8], host: str, ca_file: str, request: str, want: str, ms: u64, piece: u64) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Fs, ossl.Sys } {
     let roots = std.sys.Fs.read(ca_file) ?? []
     let Ok((ctx, _)) = try ossl.Ctx.client(roots.view_of()) else { return "no roots" }
     let fd = dial_local(port)
     if fd < 0 { return "no connection" }
-    let out = tls_talk(fd, ctx, prefix, host, request, want, ms)
+    let out = tls_talk(fd, ctx, prefix, host, request, want, ms, piece)
     net_close(fd)
     ctx.free()
     out
 }
 
-priv fn tls_talk(fd: i32, ctx: ossl.Ctx, prefix: [u8], host: str, request: str, want: str, ms: u64) -> str needs { std.sys.Net, std.sys.Clock, ossl.Sys } {
+/// Sends `bytes` `piece` at a time, 2 ms apart.
+priv fn send_pieces(fd: i32, bytes: [u8], piece: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    if piece == 0 { return send_all(fd, bytes) }
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(bytes.len(), at + piece)
+        if !send_all(fd, bytes[at..end]) { return false }
+        at = end
+        pause_ms(2)
+    }
+    true
+}
+
+priv fn tls_talk(fd: i32, ctx: ossl.Ctx, prefix: [u8], host: str, request: str, want: str, ms: u64, piece: u64) -> str needs { std.sys.Net, std.sys.Clock, ossl.Sys } {
     if prefix.len() > 0 && !send_all(fd, prefix) { return "prefix not sent" }
     let Ok(c) = try ossl.Conn.client(ctx, host) else { return "no client" }
     let until = now_ms() + ms
@@ -360,7 +379,7 @@ priv fn tls_talk(fd: i32, ctx: ossl.Ctx, prefix: [u8], host: str, request: str, 
         }
         let wire = std.bytes.Bytes.new()
         c.take(mut wire)
-        if wire.len() > 0 && !send_all(fd, wire.view_of()) {
+        if wire.len() > 0 && !send_pieces(fd, wire.view_of(), piece) {
             result = "send failed"
             break
         }
@@ -385,4 +404,11 @@ priv fn tls_talk(fd: i32, ctx: ossl.Ctx, prefix: [u8], host: str, request: str, 
     }
     c.free()
     if result.is_empty() { "timed out: ${ascii_text(plain)}" } else { result }
+}
+
+/// How many times `part` is in `text`.
+priv fn count_of(text: str, part: str) -> u64 {
+    let n: u64 = 0
+    for l in text.lines() { if l.contains(part) { n += 1 } }
+    n
 }

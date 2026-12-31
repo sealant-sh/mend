@@ -94,6 +94,8 @@ priv struct Link {
     noops: Map<str, i64>
     /// The login each session was given on this channel: its version and state.
     logins: Map<str, str> = Map.new()
+    /// The Git logins each session was lent on this channel, by their key (`git_now`): "" for none.
+    git: Map<str, str> = Map.new()
     /// The answers given on this channel, by session and request.
     answers: Set<str> = Set.new()
 }
@@ -311,6 +313,7 @@ priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, p
     // What the node's workspaces hold of logins, from before this channel: the sweep withdraws,
     // replaces or gives again each one, as it does what this channel lent.
     for m in marks { if m.login > 0 { e.links[i].logins.insert(m.session.clone(), "held:${m.login}") } }
+    for m in marks { if m.git > 0 { e.links[i].git.insert(m.session.clone(), "held:${m.git}") } }
     // A session whose worktree this node still holds, placed on a node that never took it, comes
     // back here: nothing was restored over it elsewhere.
     for p in move store.placements(ids)? {
@@ -427,6 +430,13 @@ priv fn on_entries(mut e: Engine, i: u64, session_id: str, entries: Vec<nodeprot
     let last: u64 = 0
     for x in entries { last = x.pos }
     let node = e.links[i].node.clone()
+    // A turn that failed because its code did not clone: a repository found readable by anyone is
+    // looked at again, so one made private since is asked about at the next turn.
+    let clone_failed = false
+    for x in entries { if x.body is .Ended { reason, .. } && reason.contains(": git clone ") { clone_failed = true } }
+    if clone_failed && store.reprobe_session(session_id)? > 0 {
+        std.Log.log(.Info, "server.engine", "a clone failed: the session's public repositories are looked at again", [.Str(telemetry.SESSION_ID, session_id)])
+    }
     let .Some(a) = store.apply_entries(session_id, node, entries, e.request_wait_s)? else {
         tell(mut e, i, .Ack { session: session_id.clone(), upto: last })
         return
@@ -675,6 +685,7 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
             if machine_drained(e, target) {
                 let agent = store.session_agent(a.session_id)? ?? "codex"
                 withdraw_login(mut e, i, a.session_id, agent, "the machine it ran on is drained: the session goes on on another machine")?
+                withdraw_git(mut e, i, a.session_id)?
             }
             tell(mut e, i, .Stop { session: a.session_id.clone(), ask: a.ask.to_u64(), inc, wask })
             e.links[i].stops.insert(a.session_id.clone(), a.ask)
@@ -763,6 +774,24 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
             if e.links[i].logins.lookup(sid) == now.lookup(sid) { continue }
             let _ = ensure_login(mut e, i, sid, "", agent)?
         }
+        // The same for Git logins: what each workspace was lent is worked out again, and given or
+        // taken back when it changed.
+        let git_lent: Vec<(u64, str)> = []
+        for i in 0..e.links.len() {
+            if e.links[i].replaced { continue }
+            for sid in e.links[i].git.keys_view() {
+                if (e.links[i].git.lookup(sid) ?? "").is_empty() { continue }
+                git_lent.push((i, sid.clone()))
+            }
+        }
+        for (i, sid) in git_lent {
+            let there = (store.placement(sid)? ?? store.Placement { id: "", node_id: "", holder: "" }).node_id
+            if there != e.links[i].node {
+                withdraw_git(mut e, i, sid)?
+                continue
+            }
+            let _ = ensure_git(mut e, i, sid)?
+        }
     }
     let loads = Loads { of: Map.new(), read: false }
     let ids: Vec<str> = []
@@ -781,6 +810,7 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         // The login first, and again whenever it changed: a refreshed one reaches a turn running.
         if !mine.told || logins_due {
             let _ = ensure_login(mut e, i, mine.session_id, mine.owner, mine.agent)?
+            let _ = ensure_git(mut e, i, mine.session_id)?
         }
         if !mine.told {
             if mine.phase == session.Phase.Sending {
@@ -823,6 +853,13 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         let (usable, words, reason) = ensure_login(mut e, i, row.session_id, row.owner, row.agent)?
         if !usable {
             say_waiting(mut e, row.session_id, row.id, reason, words)?
+            continue
+        }
+        // Nor before its Git logins are with the workspace's proxy, and its owner said whether
+        // theirs may be used where it is not plainly theirs to use.
+        let (git_ok, git_words, git_reason) = ensure_git(mut e, i, row.session_id)?
+        if !git_ok {
+            say_waiting(mut e, row.session_id, row.id, git_reason, git_words)?
             continue
         }
         // The turn's ask, opened on the workspace's row before anything is sent: a workspace being

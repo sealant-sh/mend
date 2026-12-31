@@ -233,6 +233,8 @@ Its rows hold names and ids, never a password, a cookie, a key or a link's secre
 `invitation.accepted`, `member.added`, `member.role_changed`, `member.removed`, `member.left`,
 `member.password_reset_issued`, `recovery.password_reset_issued`, `account.password_changed`,
 `account.disabled`, `access_key.created`, `access_key.revoked`, `project.visibility_changed`,
+`git_login.consented` (a person's answer about their own Git login for a project: its project,
+the answer and how many repositories, never a URL),
 `project.taken_over` and `session.stopped_no_access`.
 
 ## Secrets in memory

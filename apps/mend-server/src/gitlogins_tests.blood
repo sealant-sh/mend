@@ -1,17 +1,5 @@
 namespace mend.server
 
-/// The token a sealed Git login holds: how 1c's lending will open it (docs/blood-git-logins.md).
-priv fn open_git_login(k: LoginKey, row: store.GitLoginRow) -> std.Redacted<str> needs { ossl.Sys } fails { LoginRefused } {
-    if k.git.len() != 32 { fail LoginRefused { why: "this server has no key for Git logins" } }
-    if row.sealed.len() < 12 + 16 { fail LoginRefused { why: "the stored login is cut short" } }
-    let plain = ossl.gcm_open(k.git.view_of(), row.sealed.view_of()[0..12], git_aad(row.id, row.owner_id, row.forge, row.host).view_of(), row.sealed.view_of()[12..]) catch {
-        ossl.Forged {} => fail LoginRefused { why: "the stored login does not open under this server's master key" },
-        _ => fail LoginRefused { why: "the stored login could not be opened" },
-    }
-    let text = std.text.from_utf8_slice(plain.view_of()) catch { _ => fail LoginRefused { why: "the stored login cannot be read" } }
-    std.Redacted.new(text)
-}
-
 priv fn row_of(id: str, owner: str, forge_name: str, host: str, sealed: Vec<u8>) -> store.GitLoginRow {
     store.GitLoginRow {
         id: id.clone(), owner_id: owner.clone(), forge: forge_name.clone(), host: host.clone(), api_url: "https://api.github.com", sealed: sealed.clone(),

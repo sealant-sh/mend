@@ -11,6 +11,10 @@ priv const T_RESOLVER: u64 = 8
 priv const T_SIGNAL: u64 = 9
 priv const T_CONN: u64 = 100
 priv const TICK_MS: u64 = 100
+/// How long a transparent TCP connection to a port the policy reads TLS on waits for the
+/// client's first byte: SSH, SMTP and the databases wait for the server to speak first, and go
+/// on as TCP after this.
+pub const PEEK_MS: u64 = 400
 /// A tick this late is said, at most once a second.
 priv const LATE_MS: u64 = 250
 priv const ADMIN_BODY_MAX: u64 = 1_048_576
@@ -366,6 +370,26 @@ priv fn decide_thttps(mut p: Proxy, mut c: Conn, sni: Option<str>, now: u64) nee
     route(mut p, mut c, if pol.mode == .Restricted { .None } else { .Some(dst.ip) }, now)
 }
 
+/// A transparent TCP connection, to a port the policy reads TLS on, waits for its ClientHello as
+/// one to 443 does (`Hello`), up to `PEEK_MS` for the first byte; any other is decided at once.
+priv fn ttcp_or_peek(mut p: Proxy, mut c: Conn, now: u64) needs { std.sys.Net, ossl.Sys } {
+    let Some(dst) = c.dst else { return close(mut c, "no_destination") }
+    let peeks = match p.control.policy { .Some(pol) => pol.tls_ports().contains(dst.port), .None => false }
+    if !peeks { return decide_ttcp(mut p, mut c, now) }
+    c.port = dst.port
+    c.stage = .Hello
+    c.hello_at = 0
+    c.peek_until = now + PEEK_MS
+    c.deadline = now + HELLO_MS
+}
+
+/// A peeked connection that is not TLS, or whose client said nothing in time, is decided as TCP,
+/// with the policy as it is now. What its client sent stays buffered and goes upstream first.
+priv fn go_on_as_tcp(mut p: Proxy, mut c: Conn, now: u64) needs { std.sys.Net, ossl.Sys } {
+    c.peek_until = 0
+    decide_ttcp(mut p, mut c, now)
+}
+
 /// A transparent TCP connection: under Standard access, to its address; under Restricted access,
 /// only to an address the resolver gave for an allowed name on this port.
 priv fn decide_ttcp(mut p: Proxy, mut c: Conn, now: u64) needs { std.sys.Net, ossl.Sys } {
@@ -574,7 +598,7 @@ priv fn step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.Log, std.s
                 match c.ingress {
                     .THttp => c.stage = .Head,
                     .THttps => c.stage = .Hello,
-                    _ => decide_ttcp(mut p, mut c, now),
+                    _ => ttcp_or_peek(mut p, mut c, now),
                 }
                 return true
             }
@@ -595,7 +619,7 @@ priv fn step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.Log, std.s
                     match c.ingress {
                         .THttp => c.stage = .Head,
                         .THttps => c.stage = .Hello,
-                        _ => decide_ttcp(mut p, mut c, now),
+                        _ => ttcp_or_peek(mut p, mut c, now),
                     }
                     true
                 },
@@ -649,6 +673,12 @@ priv fn step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.Log, std.s
                         c.stage = .Relay
                         return true
                     }
+                    // A peeked TCP connection whose client ended in the middle goes on as TCP,
+                    // with what it sent: nothing read is lost.
+                    if c.peek_until > 0 && have > 0 && c.client.eof && !c.client.failed {
+                        go_on_as_tcp(mut p, mut c, now)
+                        return true
+                    }
                     if c.client.plain.len() > egress.MAX_HELLO + 5 { close(mut c, "hello_too_large") }
                     else if c.client.eof || c.client.failed { close(mut c, "client_closed") }
                     false
@@ -659,7 +689,9 @@ priv fn step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.Log, std.s
                     true
                 },
                 .NotTls => {
-                    if c.next == .ConnectPass {
+                    if c.peek_until > 0 {
+                        go_on_as_tcp(mut p, mut c, now)
+                    } else if c.next == .ConnectPass {
                         c.stage = .Relay
                     } else {
                         deny(mut c, "not_tls")
@@ -688,7 +720,12 @@ priv fn step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.Log, std.s
                             }
                             start_up_tls(mut p, mut c, now)
                         },
-                        _ => decide_thttps(mut p, mut c, sni, now),
+                        _ => {
+                            // A peeked one is decided as one to 443 is, with the policy as it is
+                            // now.
+                            c.peek_until = 0
+                            decide_thttps(mut p, mut c, sni, now)
+                        },
                     }
                     true
                 },
@@ -1260,6 +1297,14 @@ priv fn tick(mut p: Proxy, now: u64) needs { std.Log, std.sys.Fs, std.sys.Net, s
     p.resolver.tick(now)
     for i in 0u64..p.conns.len() {
         if p.conns[i].stage == .Free { continue }
+        // A peeked connection whose client has said nothing: its server speaks first.
+        if p.conns[i].stage == .Hello && p.conns[i].peek_until > 0 && now >= p.conns[i].peek_until && p.conns[i].client.plain.len() == 0 {
+            let c = take(mut p, i)
+            go_on_as_tcp(mut p, mut c, now)
+            drive(mut p, mut c, now)
+            settle(mut p, move c, i, now)
+            continue
+        }
         if p.conns[i].deadline > 0 && now >= p.conns[i].deadline {
             let c = take(mut p, i)
             if c.decision == "pending" { c.decision = "timeout" }

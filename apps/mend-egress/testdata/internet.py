@@ -19,6 +19,7 @@ Routes on both the HTTP and the HTTPS port:
 A UDP echo listens too, on the port ports.json calls "udp".
   /ws               a WebSocket that echoes text frames
   /git/...          files under DIR/git
+  /api/v3/user      GitHub's: 200 with the login `octo-cat` for Bearer <DIR/smart-token>, else 401
   /smart/...        smart HTTP by `git http-backend` over DIR/smart, as a forge serves it:
                     a repository under smart/private/ answers 401 unless Authorization is Basic
                     with the password in DIR/smart-token; receive-pack is on, so a push that
@@ -124,7 +125,7 @@ async def serve_http(reader, writer, scheme):
             elif headers.get("transfer-encoding", "").lower() == "chunked":
                 body_in = await read_chunked(reader)
             auth = headers.get("authorization", "-")
-            log_seen(f"{scheme} {method} {target} host={headers.get('host', '-')} auth={auth} x-other={headers.get('x-other', '-')}")
+            log_seen(f"{scheme} {method} {target} host={headers.get('host', '-')} auth={auth} x-other={headers.get('x-other', '-')} ua={headers.get('user-agent', '-')}")
             path = target.split("?")[0]
             if path == "/ws" and headers.get("upgrade", "").lower() == "websocket":
                 await websocket(reader, writer, headers)
@@ -144,6 +145,20 @@ async def serve_http(reader, writer, scheme):
                 for _ in range(mb * 16):
                     writer.write(chunk)
                     await writer.drain()
+                continue
+            if path == "/api/v3/user":
+                try:
+                    with open(os.path.join(DIR, "smart-token")) as f:
+                        token = f.read().strip()
+                except OSError:
+                    token = ""
+                if token and auth == f"Bearer {token}":
+                    body = b'{"id":1,"login":"octo-cat"}'
+                    writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                else:
+                    body = b'{"message":"Bad credentials"}'
+                    writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                await writer.drain()
                 continue
             if path.startswith("/smart/"):
                 await smart(writer, method, target, headers, body_in)

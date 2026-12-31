@@ -180,6 +180,13 @@ priv fn placeholder(k: LoginKey, session: str, agent: str, kind: str, prefix: st
     "$prefix${hex[0..std.num.min(40, hex.len())]}"
 }
 
+/// The ports a key's requests go to: the endpoint's, or none for the provider's own (443).
+priv fn ports_of(endpoint: str) -> Vec<u64> {
+    if endpoint.is_empty() { return [] }
+    let port = api.endpoint_port(endpoint)
+    if port == 0 || port == 443 { [] } else { [port] }
+}
+
 /// The host a key's requests go to.
 priv fn host_of(endpoint: str, default: str) -> str {
     if endpoint.is_empty() { return default.clone() }
@@ -232,7 +239,7 @@ pub fn placement(k: LoginKey, row: store.LoginRow, session: str, now_s: u64, now
                 }
             }
             .Login { session: session.clone(), agent: "codex", version: v, files: [nodeproto.LoginFile { path: ".codex/auth.json", data: auth, mode: 384 }], env: [], args,
-                brokered: [nodeproto.Brokered { placeholder: ph, value: secret.value.expose().to_owned(), headers: ["authorization"], hosts: [host_of(secret.endpoint, "api.openai.com")] }], refused: "" }
+                brokered: [nodeproto.Brokered { placeholder: ph, value: secret.value.expose().to_owned(), headers: ["authorization"], hosts: [host_of(secret.endpoint, "api.openai.com")], ports: ports_of(secret.endpoint) }], refused: "" }
         },
         ("claude", "token") => {
             let ph = placeholder(k, session, "claude", "token", "sk-ant-oat01-mend-")
@@ -248,7 +255,7 @@ pub fn placement(k: LoginKey, row: store.LoginRow, session: str, now_s: u64, now
                 env.push(nodeproto.Pair { key: "CLAUDE_CODE_MAX_RETRIES", value: "3" })
             }
             .Login { session: session.clone(), agent: "claude", version: v, files: [], env, args: [],
-                brokered: [nodeproto.Brokered { placeholder: ph, value: secret.value.expose().to_owned(), headers: ["x-api-key", "authorization"], hosts: [host_of(secret.endpoint, "api.anthropic.com")] }], refused: "" }
+                brokered: [nodeproto.Brokered { placeholder: ph, value: secret.value.expose().to_owned(), headers: ["x-api-key", "authorization"], hosts: [host_of(secret.endpoint, "api.anthropic.com")], ports: ports_of(secret.endpoint) }], refused: "" }
         },
         _ => none,
     }

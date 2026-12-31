@@ -35,6 +35,8 @@ pub enum SlotMsg {
     Answer { request: str, decision: str, keys: Vec<str>, values: Vec<str> }
     /// The session owner's login for its agent, newest first.
     Login { login: LoginNow }
+    /// The Git logins the session's owner lends its workspace's proxy, newest first.
+    Git { git: GitNow }
     Interrupt { turn: str }
     Ask { turn: str }
     /// A person stopped the session: a final save, under the server's stop `ask`, which is ask
@@ -133,9 +135,20 @@ priv struct Slot {
     login: Option<LoginNow> = .None
     /// When the proxy's secrets were last checked.
     brokered_ms: u64 = 0
+    /// The Git logins the server last sent for the session: in memory only, as the login is.
+    git: Option<GitNow> = .None
+    /// When the Git logins were last given to an idle workspace's proxy.
+    git_tried_ms: u64 = 0
     /// The version of the last withdrawn login this slot opened the workspace for, to take the
     /// login out of it: once for each.
     withdraw_tried: u64 = 0
+}
+
+/// The Git logins as the server sent them: see `nodeproto.ToNode.Git`.
+@derive(Eq, Show)
+pub struct GitNow {
+    pub version: u64
+    pub lends: Vec<nodeproto.GitLend>
 }
 
 /// A login as the server sent it: see `nodeproto.ToNode.Login`.
@@ -168,6 +181,20 @@ priv fn find(st: SessionState, turn: str) -> Option<u64> {
 }
 
 priv fn rec_ended(r: TurnRec) -> bool { r.held == "ended" }
+
+/// Says once, on the record of the turn that runs, that the code's LFS files stay pointers.
+priv fn say_lfs(mut s: Slot, up: std.sync.Channel<Up>) needs { std.sys.Fs } fails { Broke } {
+    let open = s.st.turns.find { t => !rec_ended(t) }
+    let .Some(t) = open else { return }
+    let turn = t.turn.clone()
+    log_entry(mut s, up, turn, .Item {
+        id: "mend-lfs", kind: "notice", status: "finished", agent_type: "mend", title: "LFS files stay pointers",
+        text: "this repository keeps files in Git LFS (a .gitattributes of it names filter=lfs), and Mend fetches no LFS objects yet: in the workspace, those files are the small pointers git checks out, not their content",
+        failed: false, data: "", cut: false,
+    }, NO_SRC)?
+    s.st.lfs_said = true
+    save(s)?
+}
 
 /// Appends an entry and hands it to the link.
 priv fn log_entry(mut s: Slot, up: std.sync.Channel<Up>, turn: str, move body: nodeproto.Body, src: Src) needs { std.sys.Fs } fails { Broke } {
@@ -342,6 +369,7 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
         },
         .Answer { request, decision, keys, values } => on_answer(mut s, up, request, decision, keys, values)?,
         .Login { login } => { s.login = .Some(login.clone()) },
+        .Git { git } => { s.git = .Some(git.clone()) },
     }
 }
 
@@ -487,6 +515,8 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         }
         // A login the server withdrew (its owner left the organization, or it can no longer be
         // used) is taken out of a workspace that holds it at once, even an idle one.
+        // Git logins the server lent or took back reach the proxy at once, even an idle one's.
+        sync_git(mut s)?
         let withdraw = login_stale(s) && s.login is .Some(l) && l.version != s.withdraw_tried
         if withdraw { if s.login is .Some(l) { s.withdraw_tried = l.version } }
         if !has_work(s) && !s.st.doomed && !withdraw {
@@ -516,7 +546,8 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             fail_waiting(mut s, up, "its workspace on this machine is being removed; the next prompt comes back from the saves")?
             continue
         }
-        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: s.cfg.access.clone() }
+        let (secrets, git, lend_version) = lend_of(s)
+        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.cfg.user.clone(), access: s.cfg.access.clone(), secrets, git, lend_version }
         let fresh = load_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace)) ?? .None
         if fresh is .None { s.asked_ms = now_ms() }
         let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
@@ -527,6 +558,13 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             },
             .Ok((rec, c)) => {
                 let conn = c
+                if rec.lfs && !s.st.lfs_said {
+                    let said = try say_lfs(mut s, up)
+                    if said is .Err(b) {
+                        hang_up(conn)
+                        fail b
+                    }
+                }
                 // Every turn's ask, taken by the guest before anything of it runs: a turn whose ask
                 // a later one overtook, or that the workspace refuses, is not run.
                 let took = try deliver_turns(mut s, mut conn, up)

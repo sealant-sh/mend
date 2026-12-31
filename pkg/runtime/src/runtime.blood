@@ -65,6 +65,17 @@ pub struct Secret {
     pub value: str
     pub headers: Vec<str>
     pub hosts: Vec<str>
+    /// 443 when it names none.
+    pub ports: Vec<u64> = []
+}
+
+/// A Git login the workspace's proxy sets on fetches of `repos` on `host`:`port`. It has no
+/// `Show`: it holds the login.
+pub struct GitLend {
+    pub host: str
+    pub port: u64 = 443
+    pub repos: Vec<str>
+    pub authorization: str
 }
 
 @derive(Copy, Eq, Show)
@@ -133,7 +144,8 @@ pub shareable service Runtime {
     /// Keeps a running workspace's network: renews its proxy's lease, and starts again a proxy
     /// that is gone. Called every half minute or so while the node runs it.
     fn tend(id: str) fails { Error }
-    /// Gives the workspace's proxy `secrets`, for login version `version`: replaced whole each
-    /// time the version rises, and given again to a proxy that started again without them.
-    fn broker(id: str, secrets: Vec<Secret>, version: u64) fails { Error }
+    /// Gives the workspace's proxy `secrets` and the Git logins `git`, for login version
+    /// `version`: replaced whole each time the version rises, and given again to a proxy that
+    /// started again without them.
+    fn broker(id: str, secrets: Vec<Secret>, git: Vec<GitLend>, version: u64) fails { Error }
 }

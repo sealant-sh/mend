@@ -216,6 +216,7 @@ pub fn contract(r: Route) -> Contract {
         .ListGitLogins => plain([ok(200, .GitLoginList)], .None, []),
         .ConnectGitLogin => plain([ok(201, .GitLoginView)], .Json(.GitLoginDraft), [f(400, "refused"), f(400, "sso"), f(502, "unchecked"), f(503, "busy"), f(503, "no_logins")]),
         .RemoveGitLogin => on_id([ok(200, .GitLoginList)], .None, []),
+        .AnswerGit => on_id([ok(200, .GitAnswered)], .Json(.GitAnswerDraft), [f(503, "no_logins")]),
         .ListMachines => plain([ok(200, .MachineList)], .None, []),
         .ChangeMachine => on_id([ok(200, .MachineChanged)], .Json(.MachineChange), [f(409, "removing")]),
         .EvictMachine => on_id([ok(200, .MachineChanged)], .None, []),

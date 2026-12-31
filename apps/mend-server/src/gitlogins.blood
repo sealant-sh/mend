@@ -21,6 +21,18 @@ pub struct Forges {
     pub let_through: Vec<str> = []
     /// The CAs such a forge is signed by, in place of the machine's roots.
     pub ca_file: str = ""
+    /// For tests only: a hosts file names are read from (`MEND_SERVER_TEST_HOSTS_FILE`).
+    pub hosts_file: str = ""
+}
+
+/// How the server dials a forge: under the address guard, with the operator's hosts let through.
+pub fn forge_dial(f: Forges) -> objstore.Dial {
+    let d = objstore.Dial {
+        ca_file: f.ca_file.clone(), reuse: false, quiet_ms: FORGE_MS, connect_ms: 3_000, what: "forge", ca_hint: "--forge-ca-file",
+        public_only: true, let_through: f.let_through.clone(),
+    }
+    if !f.hosts_file.is_empty() { d.hosts_file = f.hosts_file.clone() }
+    d
 }
 
 /// Forge checks that may run at once, in all: each holds an API worker for up to `FORGE_MS`, and
@@ -44,6 +56,18 @@ pub fn seal_git_login(k: LoginKey, id: str, owner: str, forge: str, host: str, t
     out
 }
 
+/// The token a sealed Git login holds, for the one placement that lends it.
+pub fn open_git_login(k: LoginKey, row: store.GitLoginRow) -> std.Redacted<str> needs { ossl.Sys } fails { LoginRefused } {
+    if k.git.len() != 32 { fail LoginRefused { why: "this server has no key for Git logins" } }
+    if row.sealed.len() < 12 + 16 { fail LoginRefused { why: "the stored login is cut short" } }
+    let plain = ossl.gcm_open(k.git.view_of(), row.sealed.view_of()[0..12], git_aad(row.id, row.owner_id, row.forge, row.host).view_of(), row.sealed.view_of()[12..]) catch {
+        ossl.Forged {} => fail LoginRefused { why: "the stored login does not open under this server's master key" },
+        _ => fail LoginRefused { why: "the stored login could not be opened" },
+    }
+    let text = std.text.from_utf8_slice(plain.view_of()) catch { _ => fail LoginRefused { why: "the stored login cannot be read" } }
+    std.Redacted.new(text)
+}
+
 /// The words a person reads when the forge could not be asked, whatever the reason: an address
 /// off the public internet, nothing answering, TLS that does not verify, a redirect, an answer
 /// that is not a forge's.
@@ -55,10 +79,7 @@ pub fn unchecked_words(p: forge.Place) -> str {
 pub fn check_with_forge(f: Forges, p: forge.Place, token: std.Redacted<str>) -> forge.Checked needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
     let ask = forge.user_ask(p, token.expose().to_owned())
     let Ok(u) = try objstore.parse_url(ask.url) else { return .Unknown { detail: "the forge's API is not a URL" } }
-    u.dial = objstore.Dial {
-        ca_file: f.ca_file.clone(), reuse: false, quiet_ms: FORGE_MS, connect_ms: 3_000, what: "forge", ca_hint: "--forge-ca-file",
-        public_only: true, let_through: f.let_through.clone(),
-    }
+    u.dial = forge_dial(f)
     let none: Vec<u8> = []
     let got = try objstore.fetch(ask.method, u, ask.headers, none.view_of(), forge.ANSWER_MAX, FORGE_MS)
     match move got {
@@ -132,6 +153,28 @@ pub fn answer_git_logins(route: api.Route, req: http.Request, g: access.Grant, l
                     json_reply(201, git_login_view(row))
                 },
             }
+        },
+        .AnswerGit => {
+            if logins.is_none() { return error_reply(503, "no_logins", "this server keeps no logins: start it with --store-key-file, whose master key seals them") }
+            let draft = match move read_body<api.GitAnswerDraft>(req) {
+                .Ok(d) => d,
+                .Err(refusal) => return refusal,
+            }
+            if draft.answer != "allow" && draft.answer != "without" { return error_reply(400, "invalid", "the answer is allow or without") }
+            let wanted = if draft.repository.is_empty() { "" } else { (forge.repo_url(draft.repository) ?? return error_reply(400, "invalid", "that is not a repository reached over HTTPS")).text() }
+            let answers: Vec<store.GitAnswer> = []
+            for r in move store.project_repos(g)? {
+                let Some(url) = forge.repo_url(r.url) else { continue }
+                if !wanted.is_empty() && url.text() != wanted { continue }
+                answers.push(store.GitAnswer { repository_id: r.id.clone(), raw: r.url.clone(), url: url.text() })
+            }
+            if !wanted.is_empty() && answers.is_empty() { return not_found() }
+            let .Some(urls) = store.put_git_answers(g, draft.answer, answers)? else { return not_found() }
+            let kept = urls.len()
+            std.Log.log(.Info, "server.gitlogins", "a person answered about their Git login for $kept of a project's repositories", [.Str(telemetry.PROJECT_ID, g.subject()), .Str(telemetry.OUTCOME, draft.answer)])
+            // A turn that waits for the answer goes on.
+            Hub.kick()
+            json_reply(200, api.GitAnswered { answered: kept, repositories: urls })
         },
         .RemoveGitLogin => {
             let host = req.param(0) ?? ""

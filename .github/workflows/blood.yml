@@ -117,11 +117,14 @@ jobs:
           blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
           apps/mend-guest/check-containers.sh out/mend-guest-static
       # Every workspace's only way out is its own mend-egress, beside mend-node.
-      - name: Build mend-node, mend-egress and the base image
+      # The stand-in forge of the Git login tests runs in a container of the net test image, which
+      # has python3 and git.
+      - name: Build mend-node, mend-egress and the images
         run: |
           blood --frozen build node.main -o out/mend-node
           blood --frozen build proxy.main -o out/mend-egress
           docker build -t mend-base:ci images/base
+          docker build --build-arg BASE=mend-base:ci -t mend-nettest:ci apps/mend-runner/testdata
       - name: Database and node tests on Postgres 18 and Docker
         shell: bash
         env:
@@ -131,6 +134,7 @@ jobs:
           MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
+          MEND_NODE_NET_TEST_IMAGE: mend-nettest:ci
           MEND_CRASH_ROUNDS: "20"
         run: python3 -I tooling/gates/gates.py run db
       # mend-node alone, and `mend server` starting Postgres, the server and a node itself, killed
@@ -1027,6 +1031,7 @@ jobs:
           tooling/build-e2fsprogs.sh "$RUNNER_TEMP/vm/e2fsprogs"
           echo "$RUNNER_TEMP/vm/e2fsprogs" >> "$GITHUB_PATH"
       - name: Build mend-node, mend-server, the CLI, the static guest and the base image
+        id: vmbuild
         run: |
           mkdir -p out
           blood --frozen build node.main -o out/mend-node
@@ -1064,6 +1069,29 @@ jobs:
           python3 -I tooling/gates/gates.py run agents --label vm-agents --test-timeout 900
           # Saves leaving a microVM, a stop, and kills at random moments.
           MEND_SAVES_KILL_ROUNDS=3 python3 -I tooling/gates/gates.py run saves-vm --test-timeout 1500
+      # A Git login lent to a microVM workspace's proxy: a private clone, someone else's project
+      # asking first, a public one, LFS, and the login taken back. A step of its own, run whenever
+      # the build succeeded, so a suite that failed before it does not hide whether it passes;
+      # the job still fails when either step does.
+      - name: A Git login lent to a microVM workspace's proxy
+        if: ${{ !cancelled() && steps.vmbuild.outcome == 'success' }}
+        shell: bash
+        env:
+          MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
+          MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
+          MEND_CLI_BIN: ${{ github.workspace }}/out/mend
+          MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
+          MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
+          MEND_NODE_TEST_IMAGE: mend-base:ci
+          MEND_NODE_TEST_RUNTIME: vm
+          MEND_NODE_KERNEL: ${{ runner.temp }}/vm/kernel/vmlinux
+          MEND_NODE_CLOUD_HYPERVISOR: ${{ runner.temp }}/vm/cloud-hypervisor
+          MEND_NODE_MKE2FS: ${{ runner.temp }}/vm/e2fsprogs/mke2fs
+          MEND_NODE_NET_TEST_IMAGE: mend-nettest:ci
+          MEND_RUNNER_TEST_BIN: ${{ github.workspace }}/out/mend-runner
+          MEND_CRASH_ROUNDS: "20"
+          MEND_VM_CRASH_ROUNDS: "12"
+        run: python3 -I tooling/gates/gates.py run gitlend-vm --test-timeout 1500
       # The same network from a node run as root: the monitor is root without a capability, with
       # kvm's group alone, and nothing is left after rm.
       - name: A node run as root

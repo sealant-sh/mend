@@ -72,3 +72,15 @@ test "four at once on one workspace start one proxy, and none takes the one stil
         assert std.text.join(failures, "\n") == ""
     }
 }
+
+test "a brokered secret goes on its own ports, 443 when it names none, and Restricted access opens those ports for it alone" {
+    let s: Vec<Secret> = [Secret { placeholder: "mend-placeholder-0123456789", value: "v", headers: ["x-api-key"], hosts: ["llm.example.com"], ports: [8443] }, Secret { placeholder: "mend-placeholder-9876543210", value: "w", headers: ["authorization"], hosts: ["api.openai.com"] }]
+    let doc = std.json.decode<egress.PolicyDoc>(policy_with(Access { restricted: true }, "C", "K", s, [], 3))?
+    assert doc.secrets.len() == 2 && doc.secrets[0].ports == [8443] && doc.secrets[1].ports == [443]
+    assert doc.allow.len() == 2 && doc.allow[0].host == "llm.example.com" && doc.allow[0].ports == [8443] && doc.allow[1].ports == [443]
+    let open = std.json.decode<egress.PolicyDoc>(policy_with(Access {}, "C", "K", s, [], 3))?
+    assert open.allow.is_empty() && open.secrets[0].ports == [8443]
+    // The proxy reads TLS on that port, so a microVM's connection there gets the key too.
+    let p = egress.Policy.from_json(policy_with(Access {}, "C", "K", s, [], 3))?
+    assert p.tls_ports() == [443, 8443]
+}

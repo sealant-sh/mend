@@ -1,0 +1,38 @@
+namespace node
+
+// What a slot may put in its workspace's proxy after the node started again: nothing until it
+// knows everything the proxy holds, whichever of the server's `Login` and `Git` comes first, and
+// then both together, at the higher version.
+
+priv fn login_now(version: u64, refused: str) -> LoginNow {
+    LoginNow { version, files: [], env: [], args: [], brokered: if refused.is_empty() { [nodeproto.Brokered { placeholder: "sk-ant-oat01-mend-placeholder-01", value: "made-up-agent-secret", headers: ["authorization"], hosts: ["api.anthropic.com"] }] } else { [] }, refused: refused.clone() }
+}
+
+priv fn git_now(version: u64) -> GitNow {
+    GitNow { version, lends: [nodeproto.GitLend { host: "github.com", port: 443, repos: ["/acme/app.git"], authorization: "Basic bWFkZS11cA==" }] }
+}
+
+test "after a restart the proxy is left as it is until both the login and the Git logins came again, in either order" {
+    // A workspace that holds nothing: anything may be put there.
+    assert lend_known(false, 0, false, false)
+    // It holds the agent login's secrets and Git logins of version 7, and nothing came yet.
+    assert broker_plan(true, 7, .None, .None).is_none()
+    // `Git` first: the agent's secrets are still unknown, so a set now would take them out.
+    assert broker_plan(true, 7, .None, .Some(git_now(9))).is_none()
+    // `Login` first: the Git logins are unknown, so a set now would take them out.
+    assert broker_plan(true, 7, .Some(login_now(5, "")), .None).is_none()
+    // Both, in either order: the whole set, at the higher of the two versions.
+    let .Some((secrets, git, version)) = broker_plan(true, 7, .Some(login_now(5, "")), .Some(git_now(9))) else { assert false; return }
+    assert secrets.len() == 1 && secrets[0].value == "made-up-agent-secret"
+    assert git.len() == 1 && git[0].host == "github.com" && git[0].repos == ["/acme/app.git"]
+    assert version == 9
+    // It holds only one of the two: only that one needs to come.
+    assert broker_plan(true, 0, .None, .Some(git_now(9))).is_none()
+    assert broker_plan(true, 0, .Some(login_now(5, "")), .None) is .Some(_)
+    assert broker_plan(false, 7, .Some(login_now(5, "")), .None).is_none()
+    assert broker_plan(false, 7, .None, .Some(git_now(9))) is .Some(_)
+    // A withdrawn login goes at once, even with the Git logins unknown: its agent is stopped, and
+    // what is not known goes with it, never stays.
+    let .Some((none, no_git, _)) = broker_plan(true, 7, .Some(login_now(11, "withdrawn")), .None) else { assert false; return }
+    assert none.is_empty() && no_git.is_empty()
+}
