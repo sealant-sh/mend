@@ -131,7 +131,9 @@ priv fn is_shallow(path: str) -> bool needs { std.sys.Process } {
 /// returns the commit it starts from. A path on this machine goes in as a bundle of its branches.
 /// Run again after a crash, it starts over.
 pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) -> str needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
-    need(exec(mut c, user, ["rm", "-rf", REPO], "/", [])?, "clear $REPO")?
+    // A start cut short (a node that died mid-stream) may have left its bundle, under a name of
+    // its own, up to the repository's size: it goes with the clone.
+    need(exec(mut c, user, ["sh", "-c", "rm -rf \"$1\" /tmp/mend-code-*.bundle", "mend-clear", REPO], "/", [])?, "clear $REPO and any bundle left in /tmp")?
     // A project made before SSH addresses were refused: the clone could never work (no SSH client
     // in a workspace, and no way out but its proxy), so it says what to do instead of git's words.
     let ssh = api.ssh_problem(repo)
