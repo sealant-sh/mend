@@ -587,6 +587,26 @@ test "vm: the node, the proxy and the runner killed in any combination mid-downl
 
 // -- Twenty at once --------------------------------------------------------------------------
 
+/// The last `n` lines of `text`.
+priv fn last_lines(text: str, n: u64) -> str {
+    let ls = text.lines()
+    let out: Vec<str> = []
+    let from = if ls.len() > n { ls.len() - n } else { 0 }
+    for i in from..ls.len() { out.push(ls[i].clone()) }
+    std.text.join(out, "\n")
+}
+
+/// What a microVM's own records say of how it ended, for one whose output is wrong: what its
+/// runner wrote to `exit`, its last stop, the end of the runner's log and of this run's console,
+/// and the host's memory then, since twenty at once may run it short.
+priv fn vm_said(r: Net, id: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let dir = "${r.state}/vm/workspaces/$id"
+    let console = std.sys.Fs.read_text("$dir/console.log") ?? ""
+    let run = console[(console.rfind("-- mend: starting") ?? 0)..].clone()
+    let mem = (try sh("free -m; cat /proc/pressure/memory 2>/dev/null")).ok()
+    "its runner's exit: ${(std.sys.Fs.read_text("$dir/exit") ?? "<none>").trim()}\nits last stop: ${(std.sys.Fs.read_text("$dir/last-stop.json") ?? "<none>").trim()}\nthe end of runner.log:\n${last_lines(std.sys.Fs.read_text("$dir/runner.log") ?? "<none>", 30)}\nthe end of this run's console:\n${last_lines(run, 40)}\nthe host's memory now:\n${match mem { .Some(o) => o.stdout, .None => "<unread>" }}"
+}
+
 priv fn twenty(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let repo = std.r#test.TempDir.with_prefix("mend-net-repo")?
     defer std.r#test.TempDir.close(move repo)?
@@ -621,10 +641,14 @@ priv fn twenty(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys
     }
     let secs = (std.sys.Clock.now() - started) / 1_000_000_000
     want(spawned == n, "$n nodes started")?
+    let good: u64 = 0
+    for o in outs { if o == "hello\n403|0" { good += 1 } }
     for i in 0..n {
-        if outs[i] != "hello\n403|0" { std.sys.Stdio.eprintln("many-$i said, with its node:\n${said[i]}") }
-        same("many-$i's network", outs[i], "hello\n403|0")?
+        if outs[i] != "hello\n403|0" {
+            std.sys.Stdio.eprintln("many-$i said, with its node ($good of $n were right):\n${said[i]}\n${vm_said(r, "many-$i")}")
+        }
     }
+    for i in 0..n { same("many-$i's network", outs[i], "hello\n403|0")? }
     std.sys.Stdio.eprintln("$n workspaces started, each with its network, in $secs s")
     for i in 0..n {
         let out = node_run(r, ["rm", "--discard-unsaved", "many-$i"])?
