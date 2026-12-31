@@ -14,5 +14,5 @@ Package {
         Dep { name: "ossl", caps: [.Random], allow_ffi: true }
     ]
     test_caps: [.Process]
-    test_deps: [Dep { name: "proto", source: .Blood, caps: [] }]
+    test_deps: [Dep { name: "proto", source: .Blood, caps: [] }, Dep { name: "testkill", caps: [.Fs, .Process] }]
 }

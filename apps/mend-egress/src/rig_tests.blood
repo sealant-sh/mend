@@ -76,7 +76,7 @@ priv const NAMES: str = r#"{
 }"#
 
 /// Starts the stand-in internet and the proxy. The proxy starts closed.
-priv fn open_rig(bin: str) -> Option<Rig> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, ossl.Sys } {
+priv fn open_rig(bin: str) -> Option<Rig> needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, ossl.Sys } {
     let made = sh("mktemp -d /tmp/mend-egress-e2e.XXXXXX")
     let dir = made.stdout.trim()
     if dir.is_empty() { return .None }
@@ -102,7 +102,7 @@ priv fn open_rig(bin: str) -> Option<Rig> needs { std.sys.Process, std.sys.Fs, s
     let ports_text = wait_file("$dir/ports.json", 20_000)
     let Ok(inet) = try std.json.decode<InetPorts>(ports_text) else {
         std.sys.Stdio.eprintln("the stand-in internet did not start: ${std.sys.Fs.read_text("$dir/internet.out") ?? ""}")
-        let _ = sh("kill $inet_pid")
+        signal_rig(dir, bin, [inet_pid], 15)
         return .None
     }
     let config = std.text.join([
@@ -119,15 +119,29 @@ priv fn open_rig(bin: str) -> Option<Rig> needs { std.sys.Process, std.sys.Fs, s
     let pp = wait_file("$dir/proxy-ports.json", 20_000)
     let Ok(ports) = try std.json.decode<ProxyPorts>(pp) else {
         std.sys.Stdio.eprintln("mend-egress did not start: ${std.sys.Fs.read_text("$dir/proxy.log") ?? ""}")
-        let _ = sh("kill $inet_pid $proxy_pid")
+        signal_rig(dir, bin, [inet_pid, proxy_pid], 15)
         return .None
     }
     .Some(Rig { dir: dir.clone(), bin: bin.clone(), inet, ports, inet_pid, proxy_pid, admin })
 }
 
+/// Sends `sig` to each of `pids`, each checked to be this rig's own (its proxy `bin`, its
+/// stand-in internet, a curl it started), naming the rig's directory `dir` (`testkill`): never by
+/// a pid alone, which may name another process once the rig's has ended.
+priv fn signal_rig(dir: str, bin: str, pids: Vec<str>, sig: i32) needs { linux.Sys, std.sys.Fs, std.sys.Process } {
+    let it = testkill.Its { programs: [bin.clone(), "python3", "curl"], dir: dir.clone() }
+    for p in pids {
+        let pid = std.num.parse_u64(p) ?? 0
+        if pid > 0 { let _ = testkill.kill(pid, it, sig) }
+    }
+}
+
 /// Stops both processes and removes the directory. Every test calls it, also when it fails.
-priv fn close_rig(r: Rig) needs { std.sys.Process } {
-    let _ = sh("kill ${r.proxy_pid} ${r.inet_pid} 2>/dev/null; sleep 0.1; kill -9 ${r.proxy_pid} ${r.inet_pid} 2>/dev/null; rm -rf ${quote_sh(r.dir)}")
+priv fn close_rig(r: Rig) needs { linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    signal_rig(r.dir, r.bin, [r.proxy_pid.clone(), r.inet_pid.clone()], 15)
+    std.sys.Clock.sleep(std.time.millis(100))
+    signal_rig(r.dir, r.bin, [r.proxy_pid.clone(), r.inet_pid.clone()], 9)
+    let _ = sh("rm -rf ${quote_sh(r.dir)}")
 }
 
 priv fn needs_bin(name: str) -> Option<str> needs { std.sys.Env, std.sys.Stdio } {
@@ -193,7 +207,7 @@ priv fn check(mut failures: Vec<str>, ok: bool, what: str) {
 }
 
 /// Ends a test: the rig goes, then any failures are reported.
-priv fn finish_test(r: Rig, failures: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+priv fn finish_test(r: Rig, failures: Vec<str>) -> str needs { linux.Sys, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     if !failures.is_empty() {
         std.sys.Stdio.eprintln("--- proxy log\n${proxy_log(r)}--- seen\n${seen(r)}---")
     }

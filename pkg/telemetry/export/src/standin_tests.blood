@@ -42,6 +42,14 @@ priv struct Standin {
     dir: str
     pid: str
     port: u64
+    /// What it is, read as it started (`testkill`): its pid alone may name another process later.
+    it: testkill.Its = testkill.Its { programs: [] }
+}
+
+/// Sends `sig` to the stand-in `s`, checked to be the one that started then.
+priv fn st_signal(s: Standin, sig: i32) needs { std.sys.Fs, std.sys.Process } {
+    let pid = std.num.parse_u64(s.pid) ?? 0
+    if pid > 0 { let _ = testkill.kill_unpinned(pid, s.it, sig) }
 }
 
 /// A CA in `dir`, its PEM at `dir/ca.pem`.
@@ -60,20 +68,24 @@ priv fn open_standin(root: str, name: str, ca: ossl.Ca) -> Option<Standin> needs
     std.sys.write_text("$dir/key.pem", k) ?? ()
     let td = st_sh("cd ${st_quote(st_testdata())} && pwd").stdout.trim()
     let pid = st_sh("(python3 $td/standin.py $dir $$PPID > $dir/out 2>&1 & echo $$!)").stdout.trim()
+    let it = testkill.its_now(std.num.parse_u64(pid) ?? 0, ["python3", "sh"])
     let port_text = st_wait_file("$dir/port", 20_000)
     let port = std.num.parse_u64(port_text.trim()) ?? 0
     if port == 0 {
         std.sys.Stdio.eprintln("the stand-in $name did not start: ${std.sys.Fs.read_text("$dir/out") ?? ""}")
-        let _ = st_sh("kill $pid")
+        st_signal(Standin { dir: dir.clone(), pid: pid.clone(), port: 0, it }, 15)
         return .None
     }
-    .Some(Standin { dir, pid, port })
+    .Some(Standin { dir, pid, port, it })
 }
 
 priv fn set_mode(s: Standin, mode: str) needs { std.sys.Fs } { std.sys.write_text("${s.dir}/mode", mode) ?? () }
 
-priv fn stop_standin(s: Standin) needs { std.sys.Process } {
-    let _ = st_sh("kill -CONT ${s.pid} 2>/dev/null; kill ${s.pid} 2>/dev/null; sleep 0.1; kill -9 ${s.pid} 2>/dev/null; true")
+priv fn stop_standin(s: Standin) needs { std.sys.Fs, std.sys.Process } {
+    st_signal(s, 18)
+    st_signal(s, 15)
+    st_pause_ms(100)
+    st_signal(s, 9)
 }
 
 /// The requests `s` read: their paths, headers and bodies.
@@ -198,7 +210,10 @@ priv fn round(mode: str, turns: u64, c: Config, o: Standin, s: Standin) -> Round
     set_mode(o, m)
     set_mode(s, m)
     let cfg = if mode == "off" { Config { otlp: .None, sentry: .None, ..c.clone() } } else if mode == "dead" { Config { otlp: .Some(Otlp { base: "https://localhost:1", headers: [], ca_file: "", timeout_ms: 2_000 }), sentry: .Some(Sentry { url: "https://localhost:1/api/42/envelope/", key: std.Redacted.new("k"), timeout_ms: 2_000 }), ..c.clone() } } else { c.clone() }
-    if mode == "frozen" { let _ = st_sh("kill -STOP ${o.pid} ${s.pid}") }
+    if mode == "frozen" {
+        st_signal(o, 19)
+        st_signal(s, 19)
+    }
     let q = Queue.of(cfg)
     let lat: Vec<u64> = []
     let rss0 = rss_kib()
@@ -215,7 +230,10 @@ priv fn round(mode: str, turns: u64, c: Config, o: Standin, s: Standin) -> Round
             rss1 = rss_kib()
         })
     }
-    if mode == "frozen" { let _ = st_sh("kill -CONT ${o.pid} ${s.pid}") }
+    if mode == "frozen" {
+        st_signal(o, 18)
+        st_signal(s, 18)
+    }
     let counts = q.counts()
     q.close()
     lat.sort()
@@ -318,6 +336,7 @@ test "the OpenTelemetry Collector takes every signal over TLS, and the count of 
         ], "\n")
         std.sys.write_text("$root/otelcol.yaml", yaml) ?? ()
         let pid = st_sh("(${st_quote(bin)} --config $root/otelcol.yaml > $root/otelcol.log 2>&1 & echo $$!)").stdout.trim()
+        let collector = Standin { dir: root.clone(), pid: pid.clone(), port: 0, it: testkill.its_now(std.num.parse_u64(pid) ?? 0, [bin.clone(), "sh"]) }
         let fails: Vec<str> = []
         // Ready once it takes a connection.
         let up = st_now_ms() + 30_000
@@ -349,7 +368,9 @@ test "the OpenTelemetry Collector takes every signal over TLS, and the count of 
         }
         let counts = q.counts()
         q.close()
-        let _ = st_sh("kill $pid 2>/dev/null; sleep 0.5; kill -9 $pid 2>/dev/null; true")
+        st_signal(collector, 15)
+        st_pause_ms(500)
+        st_signal(collector, 9)
         let out = std.sys.Fs.read_text("$root/out.json") ?? ""
         if ready {
             if counts.failed_requests != 0 { fails.push("the collector refused a request (${q_last(counts)}): ${std.sys.Fs.read_text("$root/otelcol.log") ?? ""}") }

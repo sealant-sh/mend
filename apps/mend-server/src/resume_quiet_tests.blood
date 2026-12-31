@@ -7,7 +7,7 @@ namespace mend.server
 @tag("resume")
 @timeout(ms: 1_200_000)
 test "a machine that falls silent with its connections open loses the session, and stands down when it is back" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "a machine that falls silent with its connections open"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()
@@ -35,7 +35,7 @@ test "a machine that falls silent with its connections open loses the session, a
             check(mut failures, !(std.sys.Fs.read_text(s.node_log) ?? "").contains("connecting again"), "an idle channel is not taken for a dead one")
             // The network between node A and the server stops passing anything. No connection is
             // closed, and new ones are taken by the kernel and never answered.
-            std.sys.Process.kill(cut.proc.pid, 19)?
+            let _ = signal_bg(cut.proc, 19)
             let silent = now_ns()
             nb = .Some(bg_node_b(r, b, port)?)
             let t = prompt(port, r.key, s.sid, "recall", mut failures)?
@@ -56,7 +56,7 @@ test "a machine that falls silent with its connections open loses the session, a
             let wrote = in_workspace(r, s.sid, "agent", "cd /workspace/repo && printf 'while silent\n' > silent.txt")?
             check(mut failures, wrote.status == (std.sys.Exit.Code { code: 0 }), "node A's workspace runs on: ${wrote.stderr}")
             // The network is back: node A connects again and stands down.
-            std.sys.Process.kill(cut.proc.pid, 18)?
+            let _ = signal_bg(cut.proc, 18)
             let deadline = now_ns() + 120_000_000_000
             let shown = saves_body(port, r.key, s.sid)
             while !shown.contains("another workspace took over") && now_ns() < deadline {
@@ -98,7 +98,7 @@ priv fn forget_code(r: Rig, sid: str) -> str needs { std.sys.Net, std.sys.Dns, s
 @tag("resume")
 @timeout(ms: 1_200_000)
 test "a session whose code was never saved starts again from its repository, with its conversation" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "a session whose code was never saved"
         let failures: Vec<str> = []
         let .Some((s, srv, node)) = saving(name, [], [], mut failures) else {

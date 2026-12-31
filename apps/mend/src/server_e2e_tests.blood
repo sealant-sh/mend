@@ -205,7 +205,7 @@ priv fn check_one_set(s: Site, mut failures: Vec<str>, when: str) needs { std.sy
 }
 
 /// Stops the site and removes everything it made, then returns what is still there.
-priv fn end_site(s: Site) -> Vec<str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+priv fn end_site(s: Site) -> Vec<str> needs { linux.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let id = site_id(s)
     let stopped = try mend_run(s, ["server", "stop"], 120_000)
     if stopped is .Ok(r) && r.code != 0 { std.sys.Stdio.eprintln("mend server stop at the end said: $r") }
@@ -232,7 +232,7 @@ priv fn end_site(s: Site) -> Vec<str> needs { std.sys.Process, std.sys.Clock, st
         if ws is .Ok(o) && !o.stdout.trim().is_empty() { left.push("workspaces ${o.stdout.trim()}") }
     }
     // The workspaces' proxies outlive the node, as they should.
-    let _ = try sh_out(end_proxies(node_state(s.state)))
+    end_proxies(node_state(s.state))
     let proxies = try sh_out("pgrep -f -- 'mend-egress serve --config ${s.state}/' | grep -vx $$$$ || true")
     if proxies is .Ok(o) && !o.stdout.trim().is_empty() { left.push("a proxy") }
     // The node's state holds files the workspace's user made, so it goes with sh.
@@ -262,7 +262,7 @@ priv fn leaks(text: str, secrets: Vec<str>) -> bool {
 @tag("docker")
 @timeout(ms: 1_200_000)
 test "mend server from nothing: a session runs to its diff, a stop in the middle of the next loses nothing, and no secret shows" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "mend server from nothing: a session runs to its diff, a stop in the middle of the next loses nothing, and no secret shows"
         let .Some(kit) = needs_site(name) else {
             assert site_unset()
@@ -359,7 +359,7 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
 @tag("docker")
 @timeout(ms: 900_000)
 test "two starts at once end in one healthy set" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "two starts at once end in one healthy set"
         let .Some(kit) = needs_site(name) else {
             assert site_unset()
@@ -399,7 +399,7 @@ test "two starts at once end in one healthy set" {
 @tag("docker")
 @timeout(ms: 2_400_000)
 test "mend server start killed at random moments, then started again: one healthy set, no orphan, no lost password" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "mend server start killed at random moments, then started again: one healthy set, no orphan, no lost password"
         let .Some(kit) = needs_site(name) else {
             assert site_unset()
@@ -432,7 +432,9 @@ test "mend server start killed at random moments, then started again: one health
                 let pid = c.child.pid().to_u64()
                 pause(at)
                 let _ = try std.sys.Process.kill(pid, 9)
-                if keeper_too { for k in keepers_of(s.state) { let _ = try std.sys.Process.kill(k, 9) } }
+                // Each keeper is this install's own: `mend server keep` of its state, checked again
+                // as it is signalled.
+                if keeper_too { let _ = testkill.kill_each(keepers_of(s.state), testkill.Its { programs: [kit.cli.clone()], dir: s.state.clone() }, 9) }
                 let killed = finish_cli(move c, 60_000)?
                 let password = (std.sys.Fs.read_text(secret_path(s.state, "postgres-password")) ?? "").trim()
                 let again = start_site(s)?
@@ -498,7 +500,7 @@ priv fn refused_start(s: Site, args: Vec<str>, words: str, mut failures: Vec<str
 @tag("docker")
 @timeout(ms: 900_000)
 test "each missing requirement is said in one plain message, and nothing is left started" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "each missing requirement is said in one plain message, and nothing is left started"
         let .Some(kit) = needs_site(name) else {
             assert site_unset()
@@ -561,7 +563,7 @@ test "each missing requirement is said in one plain message, and nothing is left
 @tag("docker")
 @timeout(ms: 900_000)
 test "a taken port is refused when asked for, and otherwise another is chosen and remembered" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "a taken port is refused when asked for, and otherwise another is chosen and remembered"
         let .Some(kit) = needs_site(name) else {
             assert site_unset()
@@ -621,7 +623,7 @@ test "a taken port is refused when asked for, and otherwise another is chosen an
 @tag("docker")
 @timeout(ms: 900_000)
 test "two installs side by side do not touch each other, nor an unrelated container or process" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "two installs side by side do not touch each other, nor an unrelated container or process"
         let .Some(kit) = needs_site(name) else {
             assert site_unset()
@@ -696,7 +698,7 @@ test "two installs side by side do not touch each other, nor an unrelated contai
 @tag("docker")
 @timeout(ms: 900_000)
 test "a container with the install's name that it did not make is refused and left alone" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "a container with the install's name that it did not make is refused and left alone"
         let .Some(kit) = needs_site(name) else {
             assert site_unset()
@@ -729,7 +731,7 @@ test "a container with the install's name that it did not make is refused and le
 @tag("docker")
 @timeout(ms: 900_000)
 test "a database a newer Mend made is refused plainly, and nothing is left started" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "a database a newer Mend made is refused plainly, and nothing is left started"
         let .Some(kit) = needs_site(name) else {
             assert site_unset()

@@ -1,0 +1,79 @@
+namespace testkill
+
+// The refusals read only: they signal nothing. The kills signal only `sleep`s this test started
+// and holds as its children.
+
+test "a directory a test may name is its own: never empty, relative, a home or a scratch root" {
+    for bad in ["", "tmp/x", "/", "/tmp", "/tmp/", "/var/tmp", "/home", "/home/someone", "/home/someone/work", "/run/user/1000", "/tmp/../etc"] {
+        assert !dir_refusal(bad).is_empty()
+    }
+    for good in ["/tmp/mend-rig.Ab12", "/var/tmp/mend-x/y", "/home/runner/work/_temp/mend-rig.1"] {
+        assert dir_refusal(good) == ""
+    }
+}
+
+test "pid 0, pid 1, the test itself, its process group, and a process named for nothing are refused" {
+    provide { std.sys.Host } {
+        let sleep: Vec<str> = ["/bin/sleep"]
+        let me = std.sys.Process.pid().to_u64()
+        assert refusal(0, Its { programs: sleep.clone(), started: 1 }).contains("never a test's")
+        assert refusal(1, Its { programs: sleep.clone(), started: 1 }).contains("never a test's")
+        assert refusal(me, Its { programs: sleep.clone(), started: 1 }).contains("this test itself")
+        let own = std.text.from_utf8_lossy((std.sys.Fs.read("/proc/self/stat") ?? []).view_of())
+        let after = own.split(") ")
+        let group = std.num.parse_u64((after.get_cloned(1) ?? "").split(" ").get_cloned(2) ?? "") ?? 0
+        if group != me && group > 1 { assert refusal(group, Its { programs: sleep.clone(), started: 1 }).contains("process group") }
+        assert refusal(4_000_000, Its { programs: [], started: 1 }).contains("no program")
+        assert refusal(4_000_000, Its { programs: sleep.clone() }).contains("no directory and no start time")
+        assert refusal(4_000_000, Its { programs: sleep.clone(), dir: "/home/someone" }).contains("too wide")
+        // A search with no directory of the test's own finds nothing, never everyone's.
+        assert pids_of(Its { programs: sleep.clone(), dir: "" }).is_empty()
+        assert pids_of(Its { programs: sleep.clone(), dir: "/tmp" }).is_empty()
+    }
+}
+
+/// Starts `sleep 30` as this test's child, with `argv0` as its argv[0], and `marker` among its
+/// arguments.
+priv fn sleeper(argv0: str, marker: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command("/bin/sh")
+    c.args = ["-c", "exec -a \"$$0\" /bin/sleep 30 \"$$1\"", argv0.clone(), marker.clone()]
+    std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?
+}
+
+/// Whether child `c` ended within 10 s; it is closed either way.
+priv fn ended(move c: std.sys.IoChild) -> bool needs { std.sys.Process } {
+    let mine = c
+    let got: Option<Option<std.sys.Exit>> = try mine.wait_within(10_000_000_000)
+    let _ = try mine.close()
+    got is .Some(.Some(_))
+}
+
+test "a process is signalled only when it is the program named, in the test's directory, or the one that started then; never one called systemd" {
+    provide { std.sys.Host, linux.Sys } {
+        let d = std.r#test.TempDir.with_prefix("testkill")?
+        defer std.r#test.TempDir.close(move d)?
+        let dir = d.path()
+        let marker = "$dir/marker"
+        // The right one: its program, an argument under the test's directory.
+        let a = sleeper("/bin/sleep", marker)?
+        let pid = a.pid().to_u64()
+        let wrong_program = kill(pid, Its { programs: ["/bin/cat"], dir: dir.clone() }, 9)
+        let wrong_dir = kill(pid, Its { programs: ["/bin/sleep"], dir: "/tmp/not-this-test-at-all" }, 9)
+        let wrong_start = kill(pid, Its { programs: ["/bin/sleep"], started: started(pid) + 1 }, 9)
+        assert wrong_program.contains("not /bin/cat") && wrong_dir.contains("names nothing in") && wrong_start.contains("used again")
+        assert pids_of(Its { programs: ["/bin/sleep"], dir: dir.clone() }) == [pid]
+        assert kill(pid, Its { programs: ["/bin/sleep"], dir: dir.clone() }, 9) == ""
+        assert ended(move a)
+        // Known by when it started.
+        let b = sleeper("/bin/sleep", "x")?
+        let bp = b.pid().to_u64()
+        assert kill(bp, its_now(bp, ["/bin/sleep"]), 9) == ""
+        assert ended(move b)
+        // One called systemd is refused, even named and in the test's directory.
+        let c = sleeper("systemd", marker)?
+        let cp = c.pid().to_u64()
+        assert kill(cp, Its { programs: ["systemd"], dir: dir.clone() }, 9).contains("never signals")
+        let _ = try std.sys.Process.kill(cp, 9)
+        assert ended(move c)
+    }
+}

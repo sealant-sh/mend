@@ -3,7 +3,7 @@ namespace mend
 @tag("docker")
 @timeout(ms: 900_000)
 test "Postgres cut short while it first makes its database: the next start makes it again, and one that was made is kept" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "Postgres cut short while it first makes its database"
         let .Some(kit) = needs_site(name) else {
             assert site_unset()

@@ -404,6 +404,89 @@ marks the moment, say why at the place:
     say(f"waits: no new long sleep without a reason; {sum(base.values())} left in the baseline, {marked} with `{WAIT}`.")
 
 
+# --- kills -----------------------------------------------------------------------------------
+
+KILL = "kill:"
+# Where a test's kills are written: apps, packages, the tooling and the browser suite.
+KILL_TOPS = ("apps", "pkg", "tooling", "web/e2e")
+KILL_SUFFIXES = (".blood", ".sh", ".py", ".ts", ".mjs")
+# The one way to kill in tests, and the gates that read for kills.
+KILL_SKIP = ("pkg/testkill/", "tooling/gates/gates.py", "tooling/gates/test_gates.py")
+KILL_RULES = (
+    (re.compile(r"\bpkill\b"), "pkill, which matches by pattern"),
+    (re.compile(r"\bpgrep\b.*\bkill\b|\bkill\b.*\bpgrep\b"), "pgrep with kill, which kills what a pattern matches"),
+    (re.compile(r"(\bkill\b.*(\bPPID\b|\bppid\b|getppid))|((\bPPID\b|\bppid\b|getppid).*\bkill\b)"), "a kill by a parent's pid"),
+    (re.compile(r"/proc/[^ ]*/stat\b.*\$\$?4\b|\$\$?4\b.*/proc/[^ ]*/stat\b"), "a parent's pid, field 4 of /proc/<pid>/stat"),
+)
+
+
+def kill_files():
+    for top in KILL_TOPS:
+        base = ROOT / top
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            rel = path.relative_to(ROOT).as_posix()
+            if not path.is_file() or not rel.endswith(KILL_SUFFIXES):
+                continue
+            if "node_modules" in rel or "/.blood/" in rel or "/vendor/" in rel or rel.startswith(KILL_SKIP):
+                continue
+            yield rel
+
+
+def kill_reason(rel, line):
+    """The reason a `kill:` comment gives for line `line` of `rel` (in `//` or `#` comments), at
+    the end of the line or in the comment lines right above it; None when there is none."""
+    lines = source_lines(rel)
+    i = line - 1
+    if KILL in lines[i]:
+        return lines[i].split(KILL, 1)[1].strip()
+    i -= 1
+    while i >= 0 and lines[i].lstrip().startswith(("//", "#")):
+        if KILL in lines[i]:
+            return lines[i].split(KILL, 1)[1].strip()
+        i -= 1
+    return None
+
+
+def kills():
+    """A test kills only a process it started or has checked is its own, through `pkg/testkill`:
+    never one a pattern matched, never a parent's pid. A line that must stay says why with
+    `kill:`."""
+    found = []
+    marked = 0
+    for rel in kill_files():
+        for i, text in enumerate(source_lines(rel), 1):
+            if text.lstrip().startswith(("//", "#")):
+                continue
+            for pat, what in KILL_RULES:
+                if not pat.search(text):
+                    continue
+                why = kill_reason(rel, i)
+                if why:
+                    marked += 1
+                elif why == "":
+                    found.append(f"  {rel}:{i}: `{KILL}` says nothing: say why it may stay")
+                else:
+                    found.append(f"  {rel}:{i}: {what}\n      {norm(text)}")
+                break
+    if found:
+        raise Gate(
+            f"kills: {len(found)} kills that are not a test's own:\n" + "\n".join(found) + f"""
+
+A pattern can match another test's process or anyone's, and a parent's pid is init or
+`systemd --user` once the child is an orphan: killing that ends a person's whole desktop
+session. Kill through `pkg/testkill`, which reads what the process is and signals it through a
+pidfd only when it is the program named, in the test's own directory, or the one that started
+then:
+    testkill.kill(pid, testkill.Its {{ programs: [bin], dir: rig_dir }}, 9)
+    testkill.pids_of(testkill.Its {{ programs: ["mend-egress"], dir: state }})
+A keeper writes its own pid beside its exit file (`<exit>.keeper`); read it there. A line that
+must stay (inside a container or a microVM, whose pids are its own) says why:
+    {KILL} inside the workspace, whose pids are its own""")
+    say(f"kills: no kill by pattern or parent pid outside pkg/testkill; {marked} with `{KILL}`.")
+
+
 # --- workflow ---------------------------------------------------------------------------------
 
 
@@ -787,7 +870,7 @@ def indent(text):
 
 def static():
     failed = []
-    for step in (lint, purity, waits, workflow, lists):
+    for step in (lint, purity, waits, kills, workflow, lists):
         try:
             step()
         except Gate as g:
@@ -807,6 +890,7 @@ def main(argv):
     p = sub.add_parser("waits")
     p.add_argument("--update", action="store_true")
     sub.add_parser("workflow")
+    sub.add_parser("kills")
     p = sub.add_parser("needs")
     p.add_argument("needs_json", nargs="?")
     p = sub.add_parser("lists")
@@ -835,6 +919,8 @@ def main(argv):
             waits(a.update)
         elif a.cmd == "workflow":
             workflow()
+        elif a.cmd == "kills":
+            kills()
         elif a.cmd == "needs":
             needs_ok(a.needs_json if a.needs_json is not None else os.environ.get("NEEDS", ""))
         elif a.cmd == "lists":

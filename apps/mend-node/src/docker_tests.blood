@@ -322,7 +322,10 @@ test "a node killed before it learns its container exists makes no second one" {
         make_repo(repo.path())?
         // Runs the real `docker create`, then kills mend-node before it reads the answer.
         let crash = std.path.join(tools.path(), "docker-crash")
-        std.sys.Fs.write(crash, std.bytes.of_str("#!/bin/sh\nif [ \"$$1\" = create ]; then '${k.docker}' \"$$@\" >/dev/null 2>&1; kill -9 $$PPID; sleep 5; exit 0; fi\nexec '${k.docker}' \"$$@\"\n"))?
+        // kill: its parent, only once it has read that the parent is this test's node, run with this
+        // test's state: never whatever a parent pid names (an orphan's is init or `systemd --user`).
+        let guard = "p=$$PPID; [ \"$$p\" -gt 1 ] && tr '\\\\0' '\\\\n' < /proc/$$p/cmdline | head -1 | grep -qxF '${k.bin}' && tr '\\\\0' '\\\\n' < /proc/$$p/environ | grep -qxF 'MEND_NODE_STATE=${state.path()}' && kill -9 $$p"
+        std.sys.Fs.write(crash, std.bytes.of_str("#!/bin/sh\nif [ \"$$1\" = create ]; then '${k.docker}' \"$$@\" >/dev/null 2>&1; $guard; sleep 5; exit 0; fi\nexec '${k.docker}' \"$$@\"\n"))?
         want(sh("chmod 755 '$crash'")?.status == (std.sys.Exit.Code { code: 0 }), "sh('chmod 755 'crash'')?.status == (std.sys.Exit.Code { code: 0 })")?
         let id = "kill-create-${random_hex(3)?}"
         let state_dir = state.path()

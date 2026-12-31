@@ -94,7 +94,9 @@ static void keep_console(int in, int out, const char *path, const char *older) {
 //
 //   caller -> forks A, waits for it.  A: a new session, forks B, exits.
 //   B, the keeper, now a child of init: stdin /dev/null, every other
-//   descriptor closed; forks the monitor with its stdout and stderr on a pipe, says its pid, copies
+//   descriptor closed; writes its own pid to `exit_path`.keeper (so a test that must kill it reads
+//   it there, never as the monitor's parent: an orphan's parent may be `systemd --user`); forks
+//   the monitor with its stdout and stderr on a pipe, says its pid, copies
 //   the pipe to `console` (at most CONSOLE_MAX, and as much before it), waits for it, and writes how it ended to `exit_path` ("exit N" or "signal N", through a new file and a rename).
 //
 // So a kill of the caller, or of its whole process group, leaves the monitor running, and its
@@ -102,7 +104,7 @@ static void keep_console(int in, int out, const char *path, const char *older) {
 int64_t lx_spawn_monitor(const uint8_t *argv_blob, size_t argv_len, const uint8_t *env_blob, size_t env_len,
                  const uint8_t *console_b, size_t console_n, const uint8_t *exit_b, size_t exit_n) {
     const char *console = cstr(console_b, console_n), *exit_path = cstr(exit_b, exit_n);
-    if (console == NULL || exit_path == NULL || exit_n + 8 > 4096 || console_n + 8 > 4096) return -EINVAL;
+    if (console == NULL || exit_path == NULL || exit_n + 16 > 4096 || console_n + 8 > 4096) return -EINVAL;
     char **argv = split(argv_blob, argv_len);
     char **envp = split(env_blob, env_len);
     if (argv == NULL || envp == NULL || argv[0] == NULL) {
@@ -177,6 +179,27 @@ int64_t lx_spawn_monitor(const uint8_t *argv_blob, size_t argv_len, const uint8_
             int32_t err = -errno;
             put_all(w, (const char *)&err, sizeof err);
             _exit(1);
+        }
+        // Its own pid, beside the exit file, written whole (a new file and a rename).
+        char kp[4096], kt[4096];
+        memcpy(kp, exit_path, exit_n - 1);
+        memcpy(kp + exit_n - 1, ".keeper", 8);
+        memcpy(kt, exit_path, exit_n - 1);
+        memcpy(kt + exit_n - 1, ".keeper.tmp", 12);
+        int kf = open(kt, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        if (kf >= 0) {
+            char kb[32];
+            // Not snprintf: this is a fork of a process with threads, where only calls that take no
+            // lock are safe.
+            size_t kn = decimal(kb, (int64_t)getpid());
+            kb[kn++] = '\n';
+            if (write(kf, kb, kn) == (ssize_t)kn) {
+                close(kf);
+                rename(kt, kp);
+            } else {
+                close(kf);
+                unlink(kt);
+            }
         }
         int out_pipe[2];
         if (pipe2(out_pipe, O_CLOEXEC) < 0) {

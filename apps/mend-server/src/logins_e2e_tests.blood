@@ -66,7 +66,7 @@ priv fn refreshing_server(r: Rig, port: u16, log: str, starts: u64, provider: st
 @tag("agents")
 @timeout(ms: 1_800_000)
 test "one refresher: a refresh while a turn runs, the server killed before and after the provider answered, the provider out of reach, a refusal, and a copy that cannot refresh" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "one refresher: a refresh while a turn runs, the server killed before and after the provider answered, the provider out of reach, a refusal, and a copy that cannot refresh"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()
@@ -205,7 +205,7 @@ test "one refresher: a refresh while a turn runs, the server killed before and a
 @tag("agents")
 @timeout(ms: 600_000)
 test "a server that cannot run Codex says so as it starts, refuses a subscription with what to do, and takes an API key" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "a server that cannot run Codex says so as it starts, refuses a subscription with what to do, and takes an API key"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()
@@ -238,7 +238,7 @@ test "a server that cannot run Codex says so as it starts, refuses a subscriptio
 @tag("agents")
 @timeout(ms: 900_000)
 test "a refresh whose login is removed while it runs leaves nothing on disk, and a directory of a login that is gone goes at start" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "a refresh whose login is removed while it runs leaves nothing on disk, and a directory of a login that is gone goes at start"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()

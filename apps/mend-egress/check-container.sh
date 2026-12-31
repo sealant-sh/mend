@@ -73,6 +73,7 @@ https=$(python3 -c "import json;print(json.load(open('$dir/ports.json'))['https'
 proxy_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "$id-proxy")
 
 start_proxy() { # upstream_dns
+  # kill: inside the proxy's own container, whose pids are its own.
   docker exec "$id-proxy" sh -c 'pkill -f "mend-egress serve" || true' >/dev/null 2>&1 || true
   docker exec "$id-proxy" sh -c "cat /etc/ssl/certs/ca-certificates.crt /rig/internet-ca.pem > /rig/roots.pem"
   cat > "$dir/config.json" <<EOF

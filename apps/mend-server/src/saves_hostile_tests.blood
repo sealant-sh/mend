@@ -6,7 +6,7 @@ namespace mend.server
 @tag("saves")
 @timeout(ms: 1_200_000)
 test "a pack in the guest's own store that is not its key's is never stored, and the capture is rebuilt from the disk" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "a pack in the guest's own store that is not its key's"
         let failures: Vec<str> = []
         let .Some((s, srv, node0)) = saving(name, [], [], mut failures) else {
@@ -46,7 +46,7 @@ priv fn token_secret(r: Rig) -> Vec<u8> needs { std.sys.Fs, ossl.Sys } {
 @tag("saves")
 @timeout(ms: 600_000)
 test "an upload begun and never ended leaves nothing in the store, and a URL puts only its own object" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "an upload begun and never ended"
         let failures: Vec<str> = []
         let .Some((s, srv, node)) = saving(name, [], [], mut failures) else {

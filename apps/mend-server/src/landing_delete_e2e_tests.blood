@@ -22,7 +22,7 @@ priv fn commits_to(repo: str, rev: str) -> str needs { std.sys.Process } {
 }
 
 /// The server with `more` in its environment, and `srv` ended first.
-priv fn restart_with(mut s: Saving, srv: Bg, env: Vec<str>, more: [str]) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+priv fn restart_with(mut s: Saving, srv: Bg, env: Vec<str>, more: [str]) -> Bg needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     kill_bg(srv)
     s.server_env = env.clone()
     for m in more { s.server_env.push(m.clone()) }
@@ -70,7 +70,7 @@ priv fn wait_refs(repo: str, owner: str, want: i64, ms: u64) -> bool needs { std
 /// Two sessions of one project, one of them a shallow clone, each checkpointed and landed; packs
 /// put again under a new generation; then each session deleted, its refs and rows gone whichever
 /// of the sweep and the purge comes first, with the server killed between them.
-priv fn landing_and_deleting(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+priv fn landing_and_deleting(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let env = landing_env(600)
     env.push("MEND_SERVER_TEST_MARK_WAIT_SECS=15")
@@ -133,7 +133,7 @@ priv fn landing_and_deleting(name: str) -> bool needs { std.sys.Net, std.sys.Dns
         check(mut failures, ws_count > 1 && server_count == ws_count + 1, "the shallow session cut nothing of the other's history: $server_count commits to its checkpoint, $ws_count to its HEAD")
         check(mut failures, server_repos_fsck(s) == "2", "git fsck --strict finds both of the server's repositories whole: ${server_repos_fsck(s)}")
         // A landing under way: the session is busy, as with a turn running.
-        let _ = try std.sys.Process.kill(node.pid, 19)
+        let _ = signal_bg(node, 19)
         let held = land_now(s, "held")?
         let busy = call(s.port, "POST", "/sessions/${s.sid}/delete", s.r.key, "{\"confirm\":\"\"}")?
         check(mut failures, busy.body.contains("a landing of it is under way"), "while a landing is under way the session cannot be deleted: ${busy.body}")
@@ -149,7 +149,7 @@ priv fn landing_and_deleting(name: str) -> bool needs { std.sys.Net, std.sys.Dns
         srv = restart_with(mut s, srv, env, ["MEND_SERVER_TEST_SWEEP_MS=500"])?
         check(mut failures, wait_refs(shared, s.sid, 0, 60_000) && wait_refs(shared, wt, 0, 60_000), "the sweep removes the deleted session's refs before its purge")
         check(mut failures, db_num(s.r, "SELECT count(*)::bigint FROM sessions WHERE id = '${s.sid}'::uuid AND purged_at IS NULL") == 1, "while it is not purged yet")
-        let _ = try std.sys.Process.kill(node.pid, 18)
+        let _ = signal_bg(node, 18)
         check(mut failures, purged(s, s.sid, 300_000), "once its workspace is gone the session is purged")
         for (t, col, v) in [("landings", "session_id", s.sid.clone()), ("turns", "session_id", s.sid.clone()), ("worktrees", "session_id", s.sid.clone()), ("checkpoints", "worktree_id", wt.clone()), ("capture_needs", "worktree_id", wt.clone())] {
             check(mut failures, db_num(s.r, "SELECT count(*)::bigint FROM $t WHERE $col = '$v'::uuid") == 0, "no row of it is left in $t")
@@ -175,7 +175,7 @@ priv fn landing_and_deleting(name: str) -> bool needs { std.sys.Net, std.sys.Dns
         check(mut failures, git_ok(project, "fsck --strict --no-dangling --no-progress"), "git fsck --strict finds the project's repository whole")
     }
     check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
-    let _ = try std.sys.Process.kill(node.pid, 18)
+    let _ = signal_bg(node, 18)
     end_saving(s, srv, node, failures)
     report(failures)
 }
@@ -184,7 +184,7 @@ priv fn landing_and_deleting(name: str) -> bool needs { std.sys.Net, std.sys.Dns
 @tag("landing")
 @timeout(ms: 1_800_000)
 test "a shallow session has a repository of its own, a pack of a new generation is read, and a deleted session leaves no ref and no row whichever of the sweep and the purge comes first" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert landing_and_deleting("landing and deleting")
     }
 }

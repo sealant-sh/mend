@@ -13,7 +13,7 @@ priv fn brokered_policy(r: Rig, revision: u64, lease_ms: u64) -> str needs { std
 
 @tag("egress")
 test "standard access: public names pass, every refused range does not, whatever names it" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("standard access") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -66,7 +66,7 @@ test "standard access: public names pass, every refused range does not, whatever
 
 @tag("egress")
 test "restricted access: listed hosts, ports, methods and paths only; DNS only for listed names" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("restricted access") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -105,7 +105,7 @@ test "restricted access: listed hosts, ports, methods and paths only; DNS only f
 
 @tag("egress")
 test "a brokered secret goes only into its header on its host, and its echo comes back out" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("brokered secret") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -154,7 +154,7 @@ test "a brokered secret goes only into its header on its host, and its echo come
 
 @tag("egress")
 test "a name whose answer changes between the check and the connect is refused at the connect" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("changed answer") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -180,7 +180,7 @@ test "a name whose answer changes between the check and the connect is refused a
 
 @tag("egress")
 test "a revocation closes a download in the middle before it is acknowledged" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("revocation") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -207,7 +207,7 @@ test "a revocation closes a download in the middle before it is acknowledged" {
         check(mut f, c2 == "200" && still.code == "200", "a same-revision retry keeps it revoked: $still")
         let (c3, b3) = load(r, brokered_policy(r, 1, 120_000))
         check(mut f, c3 == "409", "an older revision is refused: $c3 $b3")
-        let _ = sh("kill $brokered $plain 2>/dev/null")
+        signal_rig(r.dir, r.bin, [brokered.clone(), plain.clone()], 15)
         let out = finish_test(r, f)
         assert out == ""
     }
@@ -215,7 +215,7 @@ test "a revocation closes a download in the middle before it is acknowledged" {
 
 @tag("egress")
 test "without a heartbeat for the lease, secrets and restricted access stop; standard goes on" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("lease") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -247,7 +247,7 @@ test "without a heartbeat for the lease, secrets and restricted access stop; sta
         check(mut f, late.code == "403" && late.body.contains("lease_expired"), "restricted, lapsed: $late")
         let (rc, _) = dns_ask(r, "web.test", egress.DNS_A)
         check(mut f, rc == egress.RCODE_REFUSED, "no DNS either: $rc")
-        let _ = sh("kill $brokered $plain 2>/dev/null")
+        signal_rig(r.dir, r.bin, [brokered.clone(), plain.clone()], 15)
         let out = finish_test(r, f)
         assert out == ""
     }
@@ -255,7 +255,7 @@ test "without a heartbeat for the lease, secrets and restricted access stop; sta
 
 @tag("egress")
 test "200 connections at once, half of them silent, and none holds up another" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("200 connections") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -291,7 +291,7 @@ test "200 connections at once, half of them silent, and none holds up another" {
 
 @tag("egress")
 test "transparent listeners route by the PROXY v2 destination and refuse a bad one" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("transparent") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -338,7 +338,7 @@ test "transparent listeners route by the PROXY v2 destination and refuse a bad o
 
 @tag("egress")
 test "a WebSocket works through plain HTTP and through a CONNECT tunnel" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("websocket") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -369,7 +369,7 @@ test "a WebSocket works through plain HTTP and through a CONNECT tunnel" {
 
 @tag("egress")
 test "the admin socket is the owner's alone and refuses what it cannot read" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("admin") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -396,7 +396,7 @@ test "the admin socket is the owner's alone and refuses what it cannot read" {
 
 @tag("egress")
 test "transparent TLS: a brokered name is ended and rewritten, another passes through, by SNI" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("transparent TLS") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -431,7 +431,7 @@ test "transparent TLS: a brokered name is ended and rewritten, another passes th
 
 @tag("egress")
 test "a workspace that takes every connection cannot keep the node from revoking" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("a full proxy") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -462,7 +462,7 @@ test "a workspace that takes every connection cannot keep the node from revoking
 
 @tag("egress")
 test "a server that speaks first is heard through a CONNECT tunnel" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("server speaks first") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -514,7 +514,7 @@ priv fn connect_unix(r: Rig, target: str) -> str needs { std.sys.Unix, std.sys.N
 
 @tag("egress")
 test "the explicit proxy on a Unix socket gets the same policy, and a socket left by a dead proxy is replaced" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("explicit on a Unix socket") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -539,7 +539,7 @@ test "the explicit proxy on a Unix socket gets the same policy, and a socket lef
         let dns = connect_unix(r, "8.8.8.8:53")
         check(mut f, dns.starts_with("HTTP/1.1 403") && dns.contains("dns_port"), "CONNECT to port 53 refused: $dns")
         // Killed outright, the proxy leaves its socket; the next one takes the path again.
-        let _ = sh("kill -9 ${r.proxy_pid}")
+        signal_rig(r.dir, r.bin, [r.proxy_pid.clone()], 9)
         pause_ms(200)
         let dead = get_unix(r, "web.test", web)
         check(mut f, dead == "unreachable", "nothing answers on a dead proxy's socket: $dead")
@@ -553,7 +553,8 @@ test "the explicit proxy on a Unix socket gets the same policy, and a socket lef
         let refused = get_unix(r, "web.test", web)
         check(mut f, refused.starts_with("HTTP/1.1 403"), "restricted refuses a host not listed: $refused")
         // Something that is not a socket at the path is never removed.
-        let _ = sh("kill -9 $pid; sleep 0.2; rm -f ${r.dir}/out/proxy.sock; echo keep > ${r.dir}/out/proxy.sock")
+        signal_rig(r.dir, r.bin, [pid], 9)
+        let _ = sh("sleep 0.2; rm -f ${r.dir}/out/proxy.sock; echo keep > ${r.dir}/out/proxy.sock")
         let third = sh("${quote_sh(r.bin)} serve --config ${r.dir}/config.json --admin ${r.admin}.2 2>&1; echo \"exit $$?\"").stdout
         check(mut f, third.contains("is not a socket") && third.contains("exit 1"), "a file at the path is refused: $third")
         check(mut f, (std.sys.Fs.read_text("${r.dir}/out/proxy.sock") ?? "") == "keep\n", "and left as it was")
@@ -564,7 +565,7 @@ test "the explicit proxy on a Unix socket gets the same policy, and a socket lef
 
 @tag("egress")
 test "a proxy held up says its loop's tick was late, and how late" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("a late tick") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return
@@ -573,7 +574,10 @@ test "a proxy held up says its loop's tick was late, and how late" {
         let f: Vec<str> = []
         check(mut f, !proxy_log(r).contains("\"target\":\"egress.loop\""), "no late tick before it is held up")
         // Frozen for a second, as a machine under load or a debugger would hold it.
-        let _ = sh("kill -STOP ${r.proxy_pid}; sleep 1; kill -CONT ${r.proxy_pid}")
+        signal_rig(r.dir, r.bin, [r.proxy_pid.clone()], 19)
+        // wait: a second frozen is what this test is about.
+        let _ = sh("sleep 1")
+        signal_rig(r.dir, r.bin, [r.proxy_pid.clone()], 18)
         let said = loop (i: u64 = 0) {
             if proxy_log(r).contains("\"target\":\"egress.loop\"") { break true }
             if i >= 500 { break false }

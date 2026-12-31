@@ -146,6 +146,36 @@ as an idle time that must pass, says so:
 sleep_ms(3_000) // wait: the idle stop counts three seconds of no output; there is no event for it
 ```
 
+## Kills in tests
+
+A test once read an orphaned proxy's parent from `/proc/<pid>/stat` and sent it SIGKILL. On a
+systemd desktop an orphan's parent is `systemd --user`, whose pid is above 1, so `victim > 1` did
+not save it, and the person's whole session ended, twice. A pattern does the same at a remove:
+`pgrep -f '<dir>/'` with an empty directory matches every process.
+
+So a test kills through `pkg/testkill`. `testkill.kill(pid, Its { programs, dir, started }, sig)`
+refuses pid 0, pid 1, the test itself, its own process group, a directory too wide to be one
+test's (empty, relative, a home or a scratch root), and anything called `systemd`. It pins the
+process with a pidfd, reads `/proc/<pid>/cmdline` (and its environment, for `MEND_NODE_STATE`), and
+signals through the pidfd only when it is one of `programs`, names `dir`, or started at `started`
+(`testkill.its_now`, read as the test starts it). `pids_of` finds a rig's processes in place of
+`pgrep`; `kill_tree` takes a pinned parent's children with it; `group_holds` says a process group
+is the test's before `kill -- -pgid`; `kill_unpinned` is the same checks for a package that cannot
+hold `linux.Sys`, by start time only. A keeper writes its own pid beside its exit file
+(`<exit>.keeper`), so a test that must kill it reads it there, never as a parent.
+
+`gates.py kills` reads every file under `apps`, `pkg`, `tooling` and `web/e2e` and fails on
+`pkill`, `pgrep` with `kill`, a kill by `PPID` or `ppid`, and field 4 of `/proc/*/stat`, outside
+`pkg/testkill`. A line that must stay says why with `kill:`, as one inside a container does:
+
+```blood
+// kill: inside the workspace's container, whose pids are its own.
+let k = sh("'${r.k.docker}' exec -u 0 ${d_container_name(r, id)} sh -c 'kill -9 $f'")
+```
+
+The suites that kill nodes, proxies, keepers or servers run in CI, never on someone's desktop
+unless they ask for it.
+
 ## Models that prove more
 
 The `verify` models of `pkg/session`, `pkg/capture` and `pkg/removal` now name what they prove:

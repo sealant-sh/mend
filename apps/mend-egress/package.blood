@@ -10,5 +10,5 @@ Package {
         Dep { name: "telemetry", caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
     ]
-    test_deps: [Dep { name: "verify", source: .Blood }]
+    test_deps: [Dep { name: "verify", source: .Blood }, Dep { name: "testkill", caps: [.Fs, .Process] }]
 }

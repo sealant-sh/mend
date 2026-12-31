@@ -28,7 +28,7 @@ priv fn node_state_of(r: Rig, sid: str) -> str needs { std.sys.Process } {
 @tag("agents")
 @timeout(ms: 1_800_000)
 test "a member removed from the organization: her logins stop at once, the copy in the workspace, the proxy's secret and the refresher, and her question is answered by no one" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let name = "a member removed from the organization: her logins stop at once, the copy in the workspace, the proxy's secret and the refresher, and her question is answered by no one"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()
@@ -163,7 +163,7 @@ priv fn copy_in(r: Rig, sid: str) -> str needs { std.sys.Env, std.sys.Process, s
 @tag("agents")
 @timeout(ms: 1_800_000)
 test "a login connected again or removed reaches idle workspaces at once, also after the server starts again" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let name = "a login connected again or removed reaches idle workspaces at once, also after the server starts again"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()

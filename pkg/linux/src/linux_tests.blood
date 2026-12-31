@@ -30,12 +30,15 @@ test "a program that never stops writing cannot fill the host's disk, and its la
         assert pid > 0
         appears_within(exit_file, 20_000)
         let ended = std.sys.Fs.read_text(exit_file) ?? ""
+        // The keeper said its own pid beside the exit file: not the monitor, not the caller.
+        let keeper = std.num.parse_u64((std.sys.Fs.read_text("$exit_file.keeper") ?? "").trim()) ?? 0
         let now = size(console)
         let before = size("$console.1")
         let bytes = std.sys.Fs.read(console) ?? []
         let last = std.text.from_utf8_slice(bytes.view_of()[if now > 24 { now - 24 } else { 0 }..now]) ?? ""
         std.sys.Fs.remove_tree(d)?
         assert ended.trim() == "exit 7"
+        assert keeper > 1 && keeper != pid.to_u64() && keeper != std.sys.Process.pid().to_u64()
         assert now <= 1_048_576 && before <= 1_048_576
         assert now + before >= 1_048_576
         assert last == "the last line\nto stderr\n"

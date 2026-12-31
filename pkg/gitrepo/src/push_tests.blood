@@ -120,7 +120,8 @@ test "a push to a URL is refused in words without a login, and goes fast-forward
         let port = sh("python3 -I -c 'import socket; s=socket.socket(); s.bind((\"127.0.0.1\", 0)); print(s.getsockname()[1])'")?.trim()
         let daemon = sh("(git daemon --reuseaddr --listen=127.0.0.1 --port=$port --base-path='$d/srv' --export-all --enable=receive-pack '$d/srv' >/dev/null 2>&1 & echo $$!)")?.trim()
         // Ended however the test ends: it is the test's own, by its pid.
-        defer end_pid(daemon)
+        let daemon_it = testkill.its_now(std.num.parse_u64(daemon) ?? 0, ["git", "sh"])
+        defer end_pid(daemon, daemon_it)
         let _ = sh("for i in $$(seq 100); do git ls-remote git://127.0.0.1:$port/p.git >/dev/null 2>&1 && exit 0; sleep 0.1; done; exit 1")?
         let url = "git://127.0.0.1:$port/p.git"
         let _ = init(g, "$d/server.git", .Sha1)
@@ -141,4 +142,8 @@ test "a push to a URL is refused in words without a login, and goes fast-forward
     }
 }
 
-priv fn end_pid(pid: str) needs { std.sys.Process } { let _ = sh_ok("kill $pid 2>/dev/null; true") }
+/// Ends `pid`, checked to be `it`, the process that started then (`testkill`).
+priv fn end_pid(pid: str, it: testkill.Its) needs { std.sys.Fs, std.sys.Process } {
+    let n = std.num.parse_u64(pid) ?? 0
+    if n > 0 { let _ = testkill.kill_unpinned(n, it, 15) }
+}

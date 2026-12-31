@@ -336,7 +336,7 @@ priv fn abort_cli(move c: Cli) needs { std.sys.Process } {
 @tag("db")
 @timeout(ms: 900_000)
 test "a person logs in, adds a project, sends prompts and lists sessions, and errors say what to do" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "a person logs in, adds a project, sends prompts and lists sessions, and errors say what to do"
         let .Some((url, server_bin, cli)) = needs_binaries(name) else {
             assert binaries_unset()
@@ -434,7 +434,7 @@ test "a person logs in, adds a project, sends prompts and lists sessions, and er
 @tag("db")
 @timeout(ms: 900_000)
 test "a server killed in the middle of a reply and restarted: the turn goes on, and the CLI resumes and prints each piece once" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "a server killed in the middle of a reply and restarted: the turn goes on, and the CLI resumes and prints each piece once"
         let .Some((url, server_bin, cli)) = needs_binaries(name) else {
             assert binaries_unset()
@@ -510,7 +510,7 @@ test "a server killed in the middle of a reply and restarted: the turn goes on, 
 @tag("db")
 @timeout(ms: 900_000)
 test "a server that stays away: the CLI gives up after its deadline with a clear message and exits 3" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "a server that stays away: the CLI gives up after its deadline with a clear message and exits 3"
         let .Some((url, server_bin, cli)) = needs_binaries(name) else {
             assert binaries_unset()
@@ -621,7 +621,7 @@ priv fn unlock_now(mut c: pg.Conn) needs { std.sys.Net, std.sys.Poll } { provide
 @tag("db")
 @timeout(ms: 900_000)
 test "Ctrl-C detaches and leaves the agent working; while a prompt is being sent it waits, and a second Ctrl-C exits at once" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "Ctrl-C detaches and leaves the agent working; while a prompt is being sent it waits, and a second Ctrl-C exits at once"
         let .Some((url, server_bin, cli)) = needs_binaries(name) else {
             assert binaries_unset()

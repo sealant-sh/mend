@@ -53,7 +53,7 @@ priv fn env_b(r: Rig, b: NodeB) -> Vec<str> needs { std.sys.Env } {
     out
 }
 
-priv fn bg_node_b(r: Rig, b: NodeB, port: u16) -> Bg needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+priv fn bg_node_b(r: Rig, b: NodeB, port: u16) -> Bg needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     start_bg([r.kit.node.clone(), "serve", "--server", "http://127.0.0.1:$port", "--token-file", b.token.clone(), "--image", r.kit.image.clone()], env_b(r, b), b.log)?
 }
 
@@ -67,7 +67,7 @@ priv fn in_workspace_b(r: Rig, b: NodeB, sid: str, user: str, script: str) -> st
 }
 
 /// Ends node B's workspaces and proxies, whatever they run in.
-priv fn end_b(r: Rig, b: NodeB) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+priv fn end_b(r: Rig, b: NodeB) needs { linux.Sys, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     let owner = (std.sys.Fs.read_text(std.path.join(b.state, "node-id")) ?? "").trim()
     if b.runtime == "vm" {
         for e in std.sys.Fs.list(std.path.join(b.state, "vm/workspaces")) ?? [] {
@@ -79,11 +79,11 @@ priv fn end_b(r: Rig, b: NodeB) needs { std.sys.Env, std.sys.Process, std.sys.Fs
     } else if !owner.is_empty() {
         let _ = try sh_run("ids=$$('${r.kit.docker}' ps --all --quiet --filter label=sh.mend.owner=$owner); [ -z \"$$ids\" ] || '${r.kit.docker}' rm --force --volumes $$ids >/dev/null")
     }
-    let _ = try sh_run(end_proxies(b.state))
+    end_proxies(b.state)
 }
 
 /// The machine of node A dies: its node, then its workspace, with no final save.
-priv fn kill_machine_a(r: Rig, node: Bg, sid: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+priv fn kill_machine_a(r: Rig, node: Bg, sid: str) needs { linux.Sys, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     kill_bg(node)
     let ws = "s-${sid.replace("-", "")}"
     if r.kit.runtime == "vm" {
@@ -184,7 +184,7 @@ priv fn holder_of(r: Rig, sid: str) -> (str, i64) needs { std.sys.Net, std.sys.D
 
 /// The session on node A, its work made and shipped, then node A's machine dead, with or without
 /// a stop first, and the session on node B: what B restores is what A had.
-priv fn resume_after_death(name: str, stop_first: bool) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+priv fn resume_after_death(name: str, stop_first: bool) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     // The server's git for checkpoints, from PATH.
     let .Some((s, srv, node)) = saving(name, ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], [], mut failures) else { return node_unset() }
@@ -301,7 +301,7 @@ priv fn resume_after_death(name: str, stop_first: bool) -> bool needs { std.sys.
 @tag("resume")
 @timeout(ms: 1_800_000)
 test "a session resumes on another node after its machine dies without a final save" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert resume_after_death("a session resumes on another node after its machine dies without a final save", false)
     }
 }
@@ -310,7 +310,7 @@ test "a session resumes on another node after its machine dies without a final s
 @tag("resume")
 @timeout(ms: 1_800_000)
 test "a session resumes on another node after a stop that said saved" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert resume_after_death("a session resumes on another node after a stop that said saved", true)
     }
 }
@@ -322,7 +322,7 @@ priv struct Cut {
     file: str
 }
 
-priv fn cut_proxy(r: Rig, to: u16) -> Cut needs { std.sys.Process, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+priv fn cut_proxy(r: Rig, to: u16) -> Cut needs { std.sys.Fs, linux.Sys, std.sys.Process, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let root = sh_run("git rev-parse --show-toplevel")?.stdout.trim()
     let tool = std.path.join(root, "tooling/tcp-delay.py")
     let file = rig_path(r, "cut")
@@ -356,7 +356,7 @@ priv fn captures_under(r: Rig, sid: str, epoch: i64) -> i64 needs { std.sys.Net,
 @tag("resume")
 @timeout(ms: 1_800_000)
 test "a node cut off while its agent writes loses the session, ships nothing when it is back, and its work becomes a branch" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "a node cut off while its agent writes loses the session"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()
@@ -542,7 +542,7 @@ priv fn turn_outcome(s: Saving, text: str, mut failures: Vec<str>) -> str needs 
 @tag("resume")
 @timeout(ms: 2_400_000)
 test "a restore the store cannot give says why, takes nothing and runs no agent, and goes on once the store is whole" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "a restore the store cannot give says why"
         let failures: Vec<str> = []
         // The store's reads: two, then one that does not answer, then all of them.
@@ -673,7 +673,7 @@ priv fn number_after(line: str, before: str) -> u64 {
 /// server for the disk store, or the one in front of the S3 stand-in that MEND_MEASURE_COUNT_FILE
 /// counts for S3. MEND_MEASURE_RESUME_NODE_MODULES (`DIR=NAME,...`) makes the session's
 /// repository hold each node_modules as apps/NAME/node_modules (Docker only).
-priv fn measure_resume(name: str, large: bool) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+priv fn measure_resume(name: str, large: bool) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, [], [], mut failures) else { return node_unset() }
     let made_b: Option<NodeB> = try node_b(s.r)
@@ -751,7 +751,7 @@ priv fn measure_resume(name: str, large: bool) -> bool needs { std.sys.Net, std.
 @tag("measure")
 @timeout(ms: 1_800_000)
 test "measured: from resume to the agent ready, for a small repository" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert measure_resume("measured: from resume to the agent ready, for a small repository", false)
     }
 }
@@ -759,7 +759,7 @@ test "measured: from resume to the agent ready, for a small repository" {
 @tag("measure")
 @timeout(ms: 7_200_000)
 test "measured: from resume to the agent ready, with a real node_modules of more than 50,000 directories" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert measure_resume("measured: from resume to the agent ready, with a real node_modules of more than 50,000 directories", true)
     }
 }
@@ -769,7 +769,7 @@ test "measured: from resume to the agent ready, with a real node_modules of more
 @tag("resume")
 @timeout(ms: 2_400_000)
 test "a takeover killed on the new node and on the server, and the old node back after it: one take, no agent on half a tree, and the session goes on" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "a takeover killed on the new node and on the server"
         let failures: Vec<str> = []
         // Every read of the store slow, so a restore takes seconds and can be killed in the middle.

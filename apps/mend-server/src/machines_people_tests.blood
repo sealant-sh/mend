@@ -37,7 +37,7 @@ priv fn poll_raw(l: Lab, id: str, poll: str) -> str needs { std.sys.Process } {
     json_field(curl_lab(l, "-X POST -H 'Content-Type: application/json' -d '{\"poll\":\"$poll\"}' https://mend.test:${l.tls_port}/auth/approvals/$id/poll"), "state")
 }
 
-priv fn pairing_routes(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
+priv fn pairing_routes(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
     let .Some(l) = start_lab(kit, lk) else { return false }
     let failures: Vec<str> = []
@@ -97,12 +97,12 @@ priv fn pairing_routes(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.
 @tag("machines")
 @timeout(ms: 600_000)
 test "a code works once and by no access key, two approvals at once make one machine, guesses at full speed stop at the limit, and a flood is bounded" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         assert pairing_routes("a code works once and by no access key, two approvals at once make one machine, guesses at full speed stop at the limit, and a flood is bounded")
     }
 }
 
-priv fn token_and_removal(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
+priv fn token_and_removal(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
     // The leave time is well past CI's slowest save and removal, so the connected machine is
     // emptied before it could be cut off; the one asleep is cut off at it.
@@ -160,13 +160,15 @@ priv fn token_and_removal(name: str) -> bool needs { std.sys.Net, std.sys.Dns, s
         check(mut failures, turn_text(seen3.view_of(), t3).1 == "completed", "the session went on on the second machine")
         let owner = (std.sys.Fs.read_text(std.path.join(sleeper.state, "node-id")) ?? "").trim()
         let ws = sh_out("'${l.r.kit.docker}' ps -q --filter label=sh.mend.owner=$owner")
-        let _ = sh_run("'${l.r.kit.docker}' pause $ws >/dev/null 2>&1; kill -STOP ${sleeper.proc.pid}")?
+        let _ = sh_run("'${l.r.kit.docker}' pause $ws >/dev/null 2>&1")?
+        let _ = signal_bg(sleeper.proc, 19)
         let (sc, so, se) = cli(l, ["nodes", "remove", "sleeper"])
         check(mut failures, sc == 0, "remove the sleeping machine: $so $se")
         let deadline = now_ns() + 420_000_000_000
         while machine_id(l, "sleeper") != "" && now_ns() < deadline { sleep_ms(1_000) } // wait: polls the list until the leave time cuts the machine off, with a deadline
         check(mut failures, machine_id(l, "sleeper") == "", "the sleeping machine is cut off after the leave time")
-        let _ = sh_run("kill -CONT ${sleeper.proc.pid}; '${l.r.kit.docker}' unpause $ws >/dev/null 2>&1")?
+        let _ = signal_bg(sleeper.proc, 18)
+        let _ = sh_run("'${l.r.kit.docker}' unpause $ws >/dev/null 2>&1")?
         check(mut failures, wait_said(sleeper.log, "the server does not know this machine's token", 1, 120_000), "awake, it is refused")
         check(mut failures, !sh_out("'${l.r.kit.docker}' ps -aq --filter label=sh.mend.owner=$owner").is_empty(), "and its workspace, with what it did not save, stays on it")
     }
@@ -179,12 +181,12 @@ priv fn token_and_removal(name: str) -> bool needs { std.sys.Net, std.sys.Dns, s
 @tag("machines")
 @timeout(ms: 1_200_000)
 test "a token replaced while a turn runs loses nothing and the old one opens nothing; a machine removed while connected is saved, emptied and refused; one asleep is cut off after the leave time" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         assert token_and_removal("a token replaced while a turn runs loses nothing and the old one opens nothing; a machine removed while connected is saved, emptied and refused; one asleep is cut off after the leave time")
     }
 }
 
-priv fn whose_machine(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
+priv fn whose_machine(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
     let .Some(l) = start_lab(kit, lk) else { return false }
     let failures: Vec<str> = []
@@ -272,7 +274,7 @@ priv fn whose_machine(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.s
 @tag("machines")
 @timeout(ms: 1_200_000)
 test "one person's session never runs on another's machine, and that machine gets nothing of it, whatever is full or away" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         assert whose_machine("one person's session never runs on another's machine, and that machine gets nothing of it, whatever is full or away")
     }
 }
@@ -284,7 +286,7 @@ priv fn save_of(l: Lab, sid: str) -> str needs { std.sys.Net, std.sys.Dns, std.s
     db_text(l.r, "SELECT save_state FROM sessions WHERE id = '$sid'::uuid")
 }
 
-priv fn owner_left(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
+priv fn owner_left(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let faketime = std.sys.Env.var("MEND_TEST_FAKETIME") ?? ""
     if faketime.is_empty() {
         std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" moves a machine's clock with libfaketime; set MEND_TEST_FAKETIME to libfaketime.so.1")
@@ -344,7 +346,9 @@ priv fn owner_left(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.
         let ws_a = sh_out("'${l.r.kit.docker}' ps -q --filter label=sh.mend.owner=${(std.sys.Fs.read_text(std.path.join(a.state, "node-id")) ?? "").trim()}")
         let ws_b = sh_out("'${l.r.kit.docker}' ps -q --filter label=sh.mend.owner=${(std.sys.Fs.read_text(std.path.join(b.state, "node-id")) ?? "").trim()}")
         check(mut failures, !ws_a.is_empty() && !ws_b.is_empty(), "each laptop holds its session's workspace")
-        let _ = sh_run("'${l.r.kit.docker}' pause $ws_a $ws_b >/dev/null 2>&1; kill -STOP ${a.proc.pid} ${b.proc.pid}")?
+        let _ = sh_run("'${l.r.kit.docker}' pause $ws_a $ws_b >/dev/null 2>&1")?
+        let _ = signal_bg(a.proc, 19)
+        let _ = signal_bg(b.proc, 19)
         let removed_at = now_ns()
         let rm = send(l.port, "POST", "/org/members/$carol/remove", "", l.cookie, l.origin, "{}")?
         check(mut failures, rm.status == 200, "Ada removes Carol: ${rm.status} ${rm.body}")
@@ -353,7 +357,8 @@ priv fn owner_left(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.
         // its session and stops it, runs nothing more, and is cut off once the time is up.
         sleep_ms(20_000) // wait: laptop A sleeps a while within the leave time; the sleep is the case
         let before_a = connects(a)
-        let _ = sh_run("kill -CONT ${a.proc.pid}; '${l.r.kit.docker}' unpause $ws_a >/dev/null 2>&1")?
+        let _ = signal_bg(a.proc, 18)
+        let _ = sh_run("'${l.r.kit.docker}' unpause $ws_a >/dev/null 2>&1")?
         check(mut failures, wait_said(a.log, "connected to ", before_a + 1, 60_000), "laptop A, awake within the leave time, connects again")
         let saved_by = now_ns() + 120_000_000_000
         while save_of(l, s1) != "saved" && now_ns() < saved_by { sleep_ms(500) }
@@ -364,7 +369,8 @@ priv fn owner_left(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.
         // Laptop B wakes after the leave time, its clock two days on: refused, its work left on it.
         while (now_ns() - removed_at) / 1_000_000_000 < OWNER_LEAVE_SECS + 5 { sleep_ms(1_000) } // wait: the leave time must pass while laptop B sleeps; it is the point
         std.sys.Fs.write(clock, std.bytes.of_str("+172800\n"))?
-        let _ = sh_run("kill -CONT ${b.proc.pid}; '${l.r.kit.docker}' unpause $ws_b >/dev/null 2>&1")?
+        let _ = signal_bg(b.proc, 18)
+        let _ = sh_run("'${l.r.kit.docker}' unpause $ws_b >/dev/null 2>&1")?
         check(mut failures, wait_said(b.log, "the server does not know this machine's token", 1, 120_000), "laptop B, waking two days later, is refused")
         check(mut failures, connects(b) == 1, "and never connects again: ${connects(b)} connections")
         // Never connected again, it was never told: what it holds of her login stays on it, as its
@@ -385,12 +391,12 @@ priv fn owner_left(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.
 @tag("machines")
 @timeout(ms: 1_200_000)
 test "a member's own laptops asleep when they leave: one woken within the hour saves and is cut off at its end, one woken two days later is refused with its work left on it" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         assert owner_left("a member's own laptops asleep when they leave: one woken within the hour saves and is cut off at its end, one woken two days later is refused with its work left on it")
     }
 }
 
-priv fn versions(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
+priv fn versions(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
     let .Some((kit, lk)) = needs_lab(name, false) else { return lab_unset(false) }
     let .Some(l) = start_lab(kit, lk) else { return false }
     let failures: Vec<str> = []
@@ -441,7 +447,7 @@ priv fn versions(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Po
 @tag("machines")
 @timeout(ms: 600_000)
 test "a machine of another version is told before any message which side to upgrade, and mend nodes says so; a token replaced and never confirmed ends once the new one is shown" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         assert versions("a machine of another version is told before any message which side to upgrade, and mend nodes says so; a token replaced and never confirmed ends once the new one is shown")
     }
 }

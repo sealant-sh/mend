@@ -7,6 +7,8 @@ namespace mend.server
 
 /// Kills every stand-in Codex process in the session's workspace, as a crash of Codex would.
 priv fn kill_codex(r: Rig, sid: str) -> bool needs { std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    // kill: inside the workspace, whose pids are its own (a container's or a microVM's), never
+    // this machine's.
     let script = "for p in /proc/[0-9]*; do grep -qE 'fake-(codex|claude)[.]sh' \"$$p/cmdline\" 2>/dev/null && kill -9 \"$${p#/proc/}\"; done; true"
     let out = try in_workspace(r, sid, "root", script)
     out is .Ok(o) && o.status == (std.sys.Exit.Code { code: 0 })
@@ -19,7 +21,7 @@ priv fn thread_of(line: str) -> str { if line.contains("\"threadId\"") { json_fi
 @tag("db")
 @timeout(ms: 900_000)
 test "a prompt waits for a machine, runs on the node, and the next one reaches the same Codex thread" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "a prompt waits for a machine, runs on the node, and the next one reaches the same Codex thread"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()
@@ -111,7 +113,7 @@ test "a prompt waits for a machine, runs on the node, and the next one reaches t
 @tag("db")
 @timeout(ms: 900_000)
 test "two sessions at once: one whose agent never answers does not hold up the other" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "two sessions at once: one whose agent never answers does not hold up the other"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()
@@ -179,22 +181,25 @@ priv fn victim_name(v: u64) -> str {
 }
 
 /// Kills, with SIGKILL, the proxy of the rig's one workspace and, with `keeper`, the keeper that
-/// started it, its parent. Says whether there was a proxy.
+/// started it. Says whether there was a proxy.
 ///
-/// A proxy whose keeper is gone belongs to init or a subreaper, such as the user's own
-/// `systemd --user`, whose death ends their whole session: a parent is killed only when it is
-/// this rig's node program, run with this rig's token.
-priv fn kill_proxy(r: Rig, proxy: bool, keeper: bool) -> bool needs { std.sys.Process } {
-    let pids = try sh_run("p=$$(pgrep -f -- 'mend-egress serve --config ${rig_path(r, "state")}/' | grep -vx $$$$ | head -1); [ -n \"$$p\" ] || exit 0; k=$$(awk '{print $$4}' /proc/$$p/stat); echo \"$$p $$k\"")
-    let got = (pids.ok() ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }).stdout.trim().split(" ")
-    if got.len() != 2 { return false }
-    let victims: Vec<str> = []
-    if proxy { victims.push(got[0].clone()) }
-    if keeper {
-        let cmd = (try sh_run("tr '\\0' ' ' < /proc/${got[1]}/cmdline 2>/dev/null")).ok() ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
-        if got[1] != "1" && cmd.stdout.starts_with("${r.kit.node} ") && cmd.stdout.contains(rig_path(r, "token")) { victims.push(got[1].clone()) }
-    }
-    if !victims.is_empty() { let _ = try sh_run("kill -9 ${std.text.join(victims, " ")}") }
+/// The keeper is found by the pid it wrote of itself, never as the proxy's parent: a proxy whose
+/// keeper is gone belongs to init or a subreaper, such as the user's own `systemd --user`, whose
+/// death ends their whole session. Each is killed only once `testkill` has read that it is this
+/// rig's node program, or a proxy, run in this rig.
+priv fn kill_proxy(r: Rig, proxy: bool, keeper: bool) -> bool needs { linux.Sys, std.sys.Process, std.sys.Fs } {
+    let proxy_it = testkill.Its { programs: ["mend-egress"], dir: rig_path(r, "state") }
+    let .Some(p) = testkill.pids_of(proxy_it).get_cloned(0) else { return false }
+    // Its keeper wrote its own pid beside the proxy's config: never its parent, which for an
+    // orphan is init or `systemd --user`. It must be this rig's node program, run in this rig.
+    let args = testkill.args_of(p)
+    let config: str = ""
+    for i in 0u64..args.len() { if args[i] == "--config" { config = args.get_cloned(i + 1) ?? "" } }
+    let k = if config.is_empty() { 0 } else { testkill.pid_in(std.path.join(std.path.parent(config) ?? "", "egress.exit.keeper")) }
+    let refused: Vec<str> = []
+    if keeper && k != 0 { for w in testkill.kill_each([k], testkill.Its { programs: [r.kit.node.clone()], dir: r.dir.clone() }, 9) { refused.push(w.clone()) } }
+    if proxy { for w in testkill.kill_each([p], proxy_it, 9) { refused.push(w.clone()) } }
+    if !refused.is_empty() { let _ = dbg("kill_proxy refused: ${std.text.join(refused, "; ")}") }
     true
 }
 
@@ -210,15 +215,19 @@ priv fn next_rand(mut state: u64) -> u64 {
     x * 0x2545f4914f6cdd1d
 }
 
-/// A program started in the background for the crash rounds, killed by its pid. Its output goes
-/// to `log`, which every start appends to.
-@derive(Copy, Eq, Show)
-priv struct Bg { pid: u64 }
+/// A program started in the background for the crash rounds, killed by its pid and its start
+/// time (`testkill`), so a pid used again after it ended is never killed. Its output goes to
+/// `log`, which every start appends to.
+@derive(Eq, Show)
+priv struct Bg {
+    pid: u64
+    it: testkill.Its = testkill.Its { programs: [] }
+}
 
 priv fn quote(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
 
 /// Starts `argv` with `env` in the background, appending its stderr to `log`.
-priv fn start_bg(argv: Vec<str>, env: Vec<str>, log: str) -> Bg needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn start_bg(argv: Vec<str>, env: Vec<str>, log: str) -> Bg needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let line = "exec env -i"
     for e in env { line.push(" ${quote(e)}") }
     for a in argv { line.push(" ${quote(a)}") }
@@ -231,14 +240,24 @@ priv fn start_bg(argv: Vec<str>, env: Vec<str>, log: str) -> Bg needs { std.sys.
     let out = sh_run("($line </dev/null >/dev/null 2>>${quote(log)} & echo $$!)")?
     let pid = std.num.parse_u64(out.stdout.trim()) ?? 0
     if pid == 0 { fail std.sys.IoError { kind: .Other { code: 0 }, path: "start ${argv.get_cloned(0) ?? ""}" } }
-    Bg { pid }
+    // Read at once: the shell it was forked as may not have run `env`, or `env` the program, yet,
+    // but its start time is the same through each exec.
+    Bg { pid, it: testkill.its_now(pid, [first.clone(), "env", "sh"]) }
 }
 
-priv fn kill_bg(b: Bg) needs { std.sys.Process } {
+/// Sends `sig` (a stop, a continue) to `b`, checked to be the process that started then: "" when
+/// sent, or why not.
+priv fn signal_bg(b: Bg, sig: i32) -> str needs { linux.Sys, std.sys.Process, std.sys.Fs } {
+    if b.pid == 0 { return "it never started" }
+    testkill.kill(b.pid, b.it, sig)
+}
+
+priv fn kill_bg(b: Bg) needs { linux.Sys, std.sys.Process, std.sys.Fs } {
     // Pid 0 is a `Bg` that never started (a lab's Caddy that could not bind): there is nothing to
     // end, and `kill -0 0` asks after this test's own process group, which is always there.
     if b.pid == 0 { return }
-    let _ = try std.sys.Process.kill(b.pid, 9)
+    let refused = testkill.kill(b.pid, b.it, 9)
+    if !refused.is_empty() && refused != "gone" { let _ = dbg("pid ${b.pid} was not killed: $refused") }
     // Gone for good before anything starts again in its place. A zombie is gone: it holds no port
     // and no file, and only its parent can reap it. One that is neither after a minute is said, with
     // the rig's processes, and the test goes on.
@@ -269,7 +288,7 @@ priv fn wait_said(log: str, marker: str, n: u64, ms: u64) -> bool needs { std.sy
 }
 
 /// The server on `port` in the background, once it listens.
-priv fn bg_server(r: Rig, port: u16, log: str, starts: u64) -> Bg needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn bg_server(r: Rig, port: u16, log: str, starts: u64) -> Bg needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let deadline = now_ns() + 60_000_000_000
     let tries = starts
     loop {
@@ -291,12 +310,12 @@ priv fn free_port(r: Rig) -> u16 needs { std.sys.Process, std.sys.Clock, std.sys
     port
 }
 
-priv fn bg_node(r: Rig, port: u16, log: str) -> Bg needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+priv fn bg_node(r: Rig, port: u16, log: str) -> Bg needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     bg_node_with(r, port, log, [], [])?
 }
 
 /// The node in the background with more arguments and environment.
-priv fn bg_node_with(r: Rig, port: u16, log: str, args: Vec<str>, env: Vec<str>) -> Bg needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+priv fn bg_node_with(r: Rig, port: u16, log: str, args: Vec<str>, env: Vec<str>) -> Bg needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let c = node_command(r, port)
     let argv: Vec<str> = [r.kit.node.clone()]
     for a in c.args { argv.push(a.clone()) }
@@ -315,7 +334,7 @@ priv fn bg_node_with(r: Rig, port: u16, log: str, args: Vec<str>, env: Vec<str>)
 @tag("db")
 @timeout(ms: 3_600_000)
 test "the server, the node or both killed at random moments of a turn: every reply once, every prompt once, every turn settled" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "the server, the node or both killed at random moments of a turn: every reply once, every prompt once, every turn settled"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()
@@ -424,7 +443,8 @@ test "the server, the node or both killed at random moments of a turn: every rep
             std.sys.Stdio.eprintln("seed $seed\nnode said:\n$n\nserver said:\n$s")
         }
         // A failure above may have left them running.
-        let _ = try sh_run("pkill -9 -f ${quote(rig_path(r, "token"))} ; pkill -9 -f ${quote(r.db_url)} ; true")
+        let mine = testkill.Its { programs: [r.kit.server.clone(), r.kit.node.clone()], dir: r.dir.clone() }
+        let _ = testkill.kill_each(testkill.pids_of(mine), mine, 9)
         end_rig(r)
         assert report(failures)
     }
@@ -433,7 +453,7 @@ test "the server, the node or both killed at random moments of a turn: every rep
 @tag("db")
 @timeout(ms: 900_000)
 test "a reply survives the database refusing the first write of each kind" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "a reply survives the database refusing the first write of each kind"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()
@@ -490,7 +510,7 @@ priv fn phase_of(port: u16, key: str, sid: str) -> str needs { std.sys.Net, std.
 @tag("db")
 @timeout(ms: 1_800_000)
 test "with two slots, five sessions all run; a third waits for a free slot; an idle session comes back to the same Codex" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "with two slots, five sessions all run; a third waits for a free slot; an idle session comes back to the same Codex"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()

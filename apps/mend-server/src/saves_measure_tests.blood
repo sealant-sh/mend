@@ -46,7 +46,7 @@ priv fn peak_kib(pid: u64) -> u64 needs { std.sys.Fs } {
 @tag("measure")
 @timeout(ms: 7_200_000)
 test "measured: a write to registered, for one edit and a large first save, the memory meanwhile, and the guest's store over steady edits" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "measured saves"
         let failures: Vec<str> = []
         let minutes = std.num.parse_u64(std.sys.Env.var("MEND_MEASURE_EDIT_MINUTES") ?? "10") ?? 10
@@ -152,7 +152,7 @@ priv fn timed_edit(s: Saving, file: str, count_file: str) -> (u64, u64) needs { 
 @tag("measure")
 @timeout(ms: 7_200_000)
 test "measured over a far store: an edit with 5, 100 and 500 packs on its chain, a first save of a large node_modules, the edit after it, and after a restart, with the requests to the store" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "measured over a far store"
         let failures: Vec<str> = []
         let count_file = std.sys.Env.var("MEND_MEASURE_COUNT_FILE") ?? ""
@@ -221,7 +221,7 @@ test "measured over a far store: an edit with 5, 100 and 500 packs on its chain,
 @tag("measure")
 @timeout(ms: 3_600_000)
 test "measured over a far store, by connection: five edits, a first save of a node_modules, and the edit after it" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "measured over a far store, by connection"
         let failures: Vec<str> = []
         let count_file = std.sys.Env.var("MEND_MEASURE_COUNT_FILE") ?? ""

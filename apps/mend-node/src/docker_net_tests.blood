@@ -218,7 +218,7 @@ priv fn container_only_its_proxy(r: Net) needs { std.sys.Env, std.sys.Process, s
 @tag("net")
 @timeout(ms: 600_000)
 test "docker: a container reaches the internet through its proxy alone, and nothing of the host, its LAN or another workspace" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let .Some((k, image, nft)) = net_kit_of("docker") else {
             std.test.skip(SKIP_DOCKER_NET)
             return
@@ -270,7 +270,7 @@ priv fn container_restricted(r: Net) needs { std.sys.Env, std.sys.Process, std.s
 @tag("net")
 @timeout(ms: 600_000)
 test "docker: Restricted access lets only its hosts through, and curl, git, Python and Node trust the workspace CA" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let .Some((k, image, nft)) = net_kit_of("docker") else {
             std.test.skip(SKIP_DOCKER_NET)
             return
@@ -290,39 +290,50 @@ priv fn d_forwarder(r: Net, id: str) -> str needs { std.sys.Process, std.sys.Fs 
     sh("'${r.k.docker}' exec -u 0 ${d_container_name(r, id)} sh -c 'for p in /proc/[0-9]*; do tr \"\\\\0\" \" \" < $$p/cmdline 2>/dev/null | grep -q \"^/.mend-guest forward \" && echo $${p#/proc/}; done; true' | head -1")?.stdout.trim()
 }
 
-/// The keeper of the proxy `proxy`: its parent, which a node forked and which keeps its log.
-priv fn d_keeper(proxy: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
-    if proxy.is_empty() { return "" }
-    let k = sh("awk '{print $$4}' /proc/$proxy/stat 2>/dev/null")?.stdout.trim()
-    // A proxy whose keeper is gone belongs to init or a subreaper, never to be killed here.
-    let cmd = sh("tr '\\0' ' ' < /proc/$k/cmdline 2>/dev/null")?.stdout
-    if k.is_empty() || k == "1" || !cmd.contains("mend-node") { return "" }
-    k
+/// The keeper of workspace `id`'s proxy, which a node forked and which keeps its log: by the pid
+/// it wrote of itself beside the proxy's files, never as the proxy's parent, which for an orphan
+/// is init or `systemd --user`. "" when it wrote none.
+priv fn d_keeper(r: Net, id: str) -> str needs { std.sys.Fs } {
+    let k = testkill.pid_in("${d_ws(r, id)}/egress/egress.exit.keeper")
+    if k == 0 { "" } else { "$k" }
+}
+
+/// What each host process of this rig is: a proxy of its state, the node or a keeper it forked
+/// (the node's own program, with `MEND_NODE_STATE` the rig's).
+priv fn d_its(r: Net, what: str) -> testkill.Its {
+    if what == "proxy" { testkill.Its { programs: ["mend-egress"], dir: r.state.clone() } } else { testkill.Its { programs: [r.k.bin.clone()], dir: r.state.clone() } }
 }
 
 /// Kills, with SIGKILL, each of `which` (`node`, `proxy`, `keeper`, `forwarder`) of workspace
 /// `id`, the node being `node`, and checks each is gone.
-priv fn d_kill_some(r: Net, id: str, which: Vec<str>, node: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Broke } {
+priv fn d_kill_some(r: Net, id: str, which: Vec<str>, node: u64) needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Broke } {
     let proxy = d_proxy_pid(r, id) catch { e => fail io("pgrep", e) }
     let host: Vec<str> = []
+    let kinds: Vec<str> = []
     for w in which {
         let p = match w {
             "node" => "$node",
             "proxy" => proxy.clone(),
-            "keeper" => d_keeper(proxy) catch { e => fail io("ps", e) },
+            "keeper" => d_keeper(r, id),
             _ => "",
         }
         if w == "forwarder" {
             let f = d_forwarder(r, id) catch { e => fail io("docker exec", e) }
             want(!f.is_empty(), "the forwarder of $id runs")?
+            // kill: inside the workspace's container, whose pids are its own.
             let k = sh("'${r.k.docker}' exec -u 0 ${d_container_name(r, id)} sh -c 'kill -9 $f' 2>&1") catch { e => fail io("kill", e) }
             want(ok_out(k), "the forwarder $f is killed: ${k.stdout}")?
             continue
         }
         want(!p.is_empty(), "the $w of $id runs")?
         host.push(p)
+        kinds.push(w.clone())
     }
-    if !host.is_empty() { let _ = sh("kill -9 ${std.text.join(host, " ")}") catch { e => fail io("kill", e) } }
+    for i in 0u64..host.len() {
+        let pid = std.num.parse_u64(host[i]) ?? 0
+        let refused = testkill.kill(pid, d_its(r, kinds[i]), 9)
+        want(refused.is_empty() || refused == "gone", "the ${kinds[i]} $pid is killed: $refused")?
+    }
     std.sys.Clock.sleep(std.time.millis(100))
     for p in host {
         if p == "$node" { continue }
@@ -335,7 +346,7 @@ priv fn d_kill_some(r: Net, id: str, which: Vec<str>, node: u64) needs { std.sys
 /// of a second, for a host it may reach and for one it may not. Checks: every line once, in
 /// order; the allowed host answers or fails, the other is refused every time; the network is
 /// back by the end.
-priv fn d_killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn d_killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) needs { linux.Sys, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let lines: u64 = 50
     let script = "curl -s -o /tmp/dl$round http://web.test/slow?n=60 & for i in $$(seq 1 $lines); do r=$$(curl -sf -m 2 http://web.test/hello || echo fail); o=$$(curl -s -m 2 -o /dev/null -w '%{http_code}' http://api.test/hello); echo \"line $$i $$r $$o\"; sleep 0.1; done; wait"
     let args: Vec<str> = ["run", "--image", r.image.clone(), "--repo", repo.clone(), "--name", id.clone(), "--access", "restricted", "--allow", "web.test", "--", "bash", "-c", script.clone()]
@@ -396,7 +407,7 @@ priv fn d_killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) 
     std.sys.Stdio.eprintln("killed ${std.text.join(which, "+")}: proxy $proxy_before -> $proxy_after, forwarder $fwd_before -> $fwd_after; $fails of $lines requests failed while the network was down")
 }
 
-priv fn d_killed_anywhere(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn d_killed_anywhere(r: Net) needs { linux.Sys, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let repo = std.r#test.TempDir.with_prefix("mend-dnet-repo")?
     defer std.r#test.TempDir.close(move repo)?
     make_repo(repo.path())?
@@ -418,7 +429,7 @@ priv fn d_killed_anywhere(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.
 @tag("net")
 @timeout(ms: 900_000)
 test "docker: the node, the proxy, its keeper and the forwarder killed in any combination mid-download lose no line, never fall open, and leave nothing after rm" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let .Some((k, image, nft)) = net_kit_of("docker") else {
             std.test.skip(SKIP_DOCKER_NET)
             return
@@ -463,6 +474,7 @@ priv fn d_flooded(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.
         want(ms < 20_000, "the control channel answered in $ms ms")?
         let revoked = d_admin(r, id, "POST", "/v1/revoke", "{\"revision\": 1, \"hosts\": [\"api.test\"]}")?
         want(revoked.ends_with(" 200"), "a revocation while full: $revoked")?
+        // kill: in the workspace, as its agent, whose pids are its own.
         let _ = guest(r, id, "agent", "pkill -f flood.py; true")?
         // Its connections end at the proxy too, before the next flood.
         let deadline = std.sys.Clock.now() + 60_000_000_000
@@ -496,7 +508,7 @@ priv fn d_flooded(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.
 @tag("net")
 @timeout(ms: 900_000)
 test "docker: a workspace that takes every connection, or churns them, stops neither the guest's control channel nor a revocation" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let .Some((k, image, nft)) = net_kit_of("docker") else {
             std.test.skip(SKIP_DOCKER_NET)
             return
@@ -542,7 +554,7 @@ priv fn d_made_before(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, 
 @tag("net")
 @timeout(ms: 600_000)
 test "docker: a workspace made before keeps Docker's network until it is made again, and the node says so once" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let .Some((k, image, nft)) = net_kit_of("docker") else {
             std.test.skip(SKIP_DOCKER_NET)
             return

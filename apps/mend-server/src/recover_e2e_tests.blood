@@ -47,7 +47,7 @@ priv fn earlier_of(s: Saving, chain: str) -> u64 needs { std.sys.Net, std.sys.Cl
 /// One pack both the conversation and the repository name, lost: `mend saves` lists both chains,
 /// the next prompt does not run until the owner has chosen for each, and then it does, on node B,
 /// with each chain as chosen.
-priv fn shared_lost(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+priv fn shared_lost(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, ["MEND_SERVER_RETENTION_TICK_MS=250", "PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], [], mut failures) else { return node_unset() }
     let made_b: Option<NodeB> = try node_b(s.r)
@@ -146,7 +146,7 @@ priv fn lost_beyond(before: str, after: str, named: Vec<str>) -> Vec<str> {
 /// The session on node A: a history of captures, each listed; a stop that saved; then the store
 /// loses the pack `case` names and node A's machine dies. On node B the restore fails and says
 /// why; the owner chooses by the CLI; node B then restores what the choice says.
-priv fn lost_pack(name: str, case: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+priv fn lost_pack(name: str, case: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     // Its git from PATH: the checkpoint after the choice is made, and checked.
     let .Some((s, srv, node)) = saving(name, ["MEND_SERVER_RETENTION_TICK_MS=250", "PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], [], mut failures) else { return node_unset() }
@@ -280,7 +280,7 @@ priv fn lost_pack(name: str, case: str) -> bool needs { std.sys.Net, std.sys.Dns
 @tag("recover")
 @timeout(ms: 1_800_000)
 test "a pack lost in the head: on a second machine, the owner goes on without the files that need it, each named first" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert lost_pack("a pack lost in the head: on a second machine, the owner goes on without the files that need it, each named first", "head")
     }
 }
@@ -289,7 +289,7 @@ test "a pack lost in the head: on a second machine, the owner goes on without th
 @tag("recover")
 @timeout(ms: 1_800_000)
 test "a pack lost in an older capture the head still names: on a second machine, the owner goes on from the capture before it" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert lost_pack("a pack lost in an older capture the head still names: on a second machine, the owner goes on from the capture before it", "older")
     }
 }
@@ -298,7 +298,7 @@ test "a pack lost in an older capture the head still names: on a second machine,
 @tag("recover")
 @timeout(ms: 1_800_000)
 test "a pack lost in the home chain: on a second machine, the conversation goes on from an earlier capture of it" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert lost_pack("a pack lost in the home chain: on a second machine, the conversation goes on from an earlier capture of it", "home")
     }
 }
@@ -322,7 +322,7 @@ priv fn wait_turn_checkpoint(s: Saving, turn: str, ms: u64) -> Option<api.Checkp
 @tag("recover")
 @timeout(ms: 1_800_000)
 test "a pack both the conversation and the repository name, lost: both are listed, and the next prompt waits for a choice for each" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert shared_lost("a pack both the conversation and the repository name, lost: both are listed, and the next prompt waits for a choice for each")
     }
 }

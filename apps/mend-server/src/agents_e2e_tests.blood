@@ -72,7 +72,7 @@ priv fn db_holds(r: Rig, needle: str) -> i64 needs { std.sys.Net, std.sys.Dns, s
 @tag("agents")
 @timeout(ms: 1_800_000)
 test "a Claude session of several turns: tools, a question its owner answers through a node that restarts, every item on the record, and no one else's login" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let name = "a Claude session of several turns: tools, a question its owner answers through a node that restarts, every item on the record, and no one else's login"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()

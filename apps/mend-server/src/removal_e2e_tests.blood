@@ -89,7 +89,7 @@ priv fn wait_label(s: Saving, inc: u64, label: str, ms: u64) -> (bool, str) need
 /// The session stopped with work only the stop saves, read saved, its workspace removed with
 /// nothing of it left, and the next prompt going on from the saves with the same files and
 /// conversation.
-priv fn removed_after_stop(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+priv fn removed_after_stop(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, removing_env(6), [], mut failures) else { return node_unset() }
     let ran = try {
@@ -134,7 +134,7 @@ priv fn removed_after_stop(name: str) -> bool needs { std.sys.Net, std.sys.Dns, 
 @tag("removal")
 @timeout(ms: 1_800_000)
 test "a stopped session's workspace goes once saved, leaves nothing on the machine, and the next prompt goes on from the saves" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert removed_after_stop("a stopped session's workspace goes once saved, leaves nothing on the machine, and the next prompt goes on from the saves")
     }
 }
@@ -156,7 +156,7 @@ priv fn removed_events(r: Rig, sid: str) -> i64 needs { std.sys.Net, std.sys.Dns
 /// A removal held at `before` and `after` while the node is frozen, then killed, and the server
 /// killed with it issued; a prompt sent while it is held. It finishes once, with one answer,
 /// leaves nothing, and the prompt goes on in a new workspace from the final save.
-priv fn removal_killed(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+priv fn removal_killed(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let hold_path = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/hold-${now_ns()}"
     let .Some((s, srv0, node0)) = saving(name, removing_env(3), ["MEND_NODE_TEST_REMOVE_HOLD_FILE=$hold_path"], mut failures) else { return node_unset() }
@@ -179,11 +179,11 @@ priv fn removal_killed(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.
         // A prompt now waits: nothing is asked of a workspace being removed.
         let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
         // Frozen, the node answers nothing, and closes nothing: the removal stays issued.
-        let _ = sh_run("kill -STOP ${pid_of(node)}")?
+        let _ = signal_bg(node, 19)
         sleep_ms(20_000)
         let (removing, b1) = wait_label(s, 1, "removing", 5_000)
         check(mut failures, removing, "a frozen node's removal stays removing: $b1")
-        let _ = sh_run("kill -CONT ${pid_of(node)}")?
+        let _ = signal_bg(node, 18)
         // Killed before it kept anything, and started again: it closes and asks the guest again.
         kill_bg(node)
         node = bg_node_with(s.r, s.port, s.node_log, [], s.node_env.clone())?
@@ -228,13 +228,13 @@ priv fn removal_killed(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.
 @tag("removal")
 @timeout(ms: 1_800_000)
 test "a removal whose node is frozen, killed before and after it acts, and whose server is killed, finishes once and leaves nothing, and a prompt that raced it goes on from the final save" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert removal_killed("a removal whose node is frozen, killed before and after it acts, and whose server is killed")
     }
 }
 
 /// A prompt within the grace goes on in the same workspace, which then stays.
-priv fn prompt_in_grace(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+priv fn prompt_in_grace(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, removing_env(20), [], mut failures) else { return node_unset() }
     let ran = try {
@@ -262,7 +262,7 @@ priv fn prompt_in_grace(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std
 @tag("removal")
 @timeout(ms: 1_800_000)
 test "a prompt soon after a stop goes on in the same workspace, which stays" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert prompt_in_grace("a prompt soon after a stop goes on in the same workspace, which stays")
     }
 }
@@ -270,7 +270,7 @@ test "a prompt soon after a stop goes on in the same workspace, which stays" {
 /// A store out of reach: the stop is not saved and the workspace is kept whatever the time; the
 /// person reads why; another person cannot discard it; its owner does, through the CLI, with the
 /// code it shows, and it goes.
-priv fn store_away(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+priv fn store_away(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
     if cli.is_empty() {
@@ -326,14 +326,14 @@ priv fn store_away(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.
 @tag("removal")
 @timeout(ms: 1_800_000)
 test "a workspace whose save cannot reach the store is kept, says why, and goes only on its owner's discard" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert store_away("a workspace whose save cannot reach the store is kept, says why, and goes only on its owner's discard")
     }
 }
 
 /// A saved workspace whose guest stops answering when the remover comes: the node keeps it, says
 /// why, and removes it once the guest answers again.
-priv fn guest_silent(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+priv fn guest_silent(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     if (std.sys.Env.var("MEND_NODE_TEST_RUNTIME") ?? "") == "vm" {
         std.sys.Stdio.eprintln("\"$name\" pauses a container: Docker only")
@@ -367,13 +367,13 @@ priv fn guest_silent(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sy
 @tag("removal")
 @timeout(ms: 1_800_000)
 test "a saved workspace whose guest does not answer is kept until it does" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert guest_silent("a saved workspace whose guest does not answer is kept until it does")
     }
 }
 
 /// A server that keeps no saves: a stop says so, and the workspace is never removed.
-priv fn no_saves(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } {
+priv fn no_saves(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } {
     let .Some(kit) = needs_node(name) else { return node_unset() }
     let failures: Vec<str> = []
     let .Some(r) = rig_said(kit, mut failures) else { return report(failures) }
@@ -425,7 +425,7 @@ priv fn no_saves(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Po
 @tag("removal")
 @timeout(ms: 1_800_000)
 test "a server that keeps no saves never removes a workspace" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         assert no_saves("a server that keeps no saves never removes a workspace")
     }
 }
@@ -447,7 +447,7 @@ priv fn turn_ms(port: u16, key: str, sid: str, text: str, mut failures: Vec<str>
 
 /// `MEND_REMOVAL_COUNT` (100) sessions, each with a turn and a stop, removed at once, while
 /// another session's turns go on: each turn's time before and during the removals.
-priv fn hundred(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+priv fn hundred(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let count: u64 = std.num.parse_u64(std.sys.Env.var("MEND_REMOVAL_COUNT") ?? "100") ?? 100
     let failures: Vec<str> = []
     let .Some((s, srv, node0)) = saving(name, removing_env(5), [], mut failures) else { return node_unset() }
@@ -513,7 +513,7 @@ priv fn hundred(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Pol
 @tag("measure")
 @timeout(ms: 3_600_000)
 test "measured: a hundred workspaces removed at once hold up no turn of a running session" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert hundred("measured: a hundred workspaces removed at once hold up no turn of a running session")
     }
 }
@@ -581,7 +581,7 @@ test "mend-server forget-node says what is lost, changes nothing without --yes, 
 }
 
 /// A node forgotten while it is connected: a machine given up on that answers after all.
-priv fn forgotten_live(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+priv fn forgotten_live(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, [], [], mut failures) else { return node_unset() }
     let made_b: Option<NodeB> = try node_b(s.r)
@@ -616,14 +616,14 @@ priv fn forgotten_live(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.
 @tag("removal")
 @timeout(ms: 900_000)
 test "a node forgotten while it is connected gets nothing more, and its session goes on elsewhere" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert forgotten_live("a node forgotten while it is connected gets nothing more")
     }
 }
 
 /// A deleted session's workspace goes as soon as its slot has nothing to do, not after the slot's
 /// idle time: here ten minutes, against a deadline of one.
-priv fn removed_before_idle(name: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } {
+priv fn removed_before_idle(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } {
     let failures: Vec<str> = []
     let .Some((s, srv, node)) = saving(name, [], ["MEND_NODE_TEST_IDLE_MS=600000"], mut failures) else { return node_unset() }
     let ran = try {
@@ -647,7 +647,7 @@ priv fn removed_before_idle(name: str) -> bool needs { std.sys.Net, std.sys.Dns,
 @tag("removal")
 @timeout(ms: 900_000)
 test "a deleted session's workspace goes as soon as its slot has nothing to do, not after the slot's idle time" {
-    provide { std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert removed_before_idle("a deleted session's workspace goes as soon as its slot has nothing to do")
     }
 }

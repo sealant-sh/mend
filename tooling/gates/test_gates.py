@@ -137,6 +137,33 @@ class Waits(Tree):
         gates.waits()
 
 
+class Kills(Tree):
+    def test_a_kill_by_pattern_or_by_a_parents_pid_fails_and_a_reason_lets_it_stay(self):
+        for line in (
+            '    let _ = sh("pkill -9 -f token")',
+            "    let _ = sh(\"p=$$(pgrep -f 'x/'); kill -9 $$p\")",
+            '    let _ = sh("kill -9 $$PPID")',
+            "    let k = sh(\"awk '{print $$4}' /proc/$p/stat\")",
+        ):
+            self.put("apps/a/src/a_tests.blood", f"namespace a\nfn f() {{\n{line}\n}}\n")
+            self.fails(gates.kills, says=("apps/a/src/a_tests.blood:3", "pkg/testkill"))
+        self.put("apps/a/src/a_tests.blood", 'namespace a\nfn f() {\n    // kill: inside the workspace, whose pids are its own\n    let _ = sh("pkill -f flood.py")\n}\n')
+        gates.kills()
+        self.put("apps/a/src/a_tests.blood", 'namespace a\nfn f() {\n    let _ = sh("pkill -f x") // kill:\n}\n')
+        self.fails(gates.kills, says=("says nothing",))
+
+    def test_shell_scripts_and_the_browser_suite_count_and_the_helper_does_not(self):
+        self.put("tooling/x.sh", "#!/bin/sh\nkill -9 $PPID\n")
+        self.fails(gates.kills, says=("tooling/x.sh:2", "a parent"))
+        self.put("tooling/x.sh", "#!/bin/sh\n# kill: its own child, started above\nkill -9 $PPID\n")
+        gates.kills()
+        self.put("web/e2e/rig.ts", "spawnSync('pkill', ['-f', 'mend-server']);\n")
+        self.fails(gates.kills, says=("web/e2e/rig.ts:1",))
+        self.put("web/e2e/rig.ts", "child.kill('SIGTERM');\n")
+        self.put("pkg/testkill/src/testkill.blood", "// pgrep and kill are spoken of here\nfn f() { pgrep(); kill() }\n")
+        gates.kills()
+
+
 class Purity(Tree):
     def pkg(self, rel, manifest, files):
         self.put(f"{rel}/package.blood", manifest)

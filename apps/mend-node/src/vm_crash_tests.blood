@@ -20,16 +20,15 @@ priv fn ws_file(state: str, id: str, name: str) -> str {
 }
 
 /// The monitor of workspace `id`, as the node recorded it.
-priv fn monitor_pid(state: str, id: str) -> u64 needs { std.sys.Fs } fails { Broke } {
+priv fn monitor_of(state: str, id: str) -> runtime.vm.Monitor needs { std.sys.Fs } fails { Broke } {
     let path = ws_file(state, id, "monitor.json")
     let text = std.sys.Fs.read_text(path) catch { _ => fail broke("no monitor recorded at $path") }
-    let m = std.json.decode<runtime.vm.Monitor>(text) catch { _ => fail broke("$path is not a monitor record") }
-    m.pid
+    std.json.decode<runtime.vm.Monitor>(text) catch { _ => fail broke("$path is not a monitor record") }
 }
 
 /// One round: a writer that syncs each file it finishes, its monitor killed `after_ms` after the
 /// first file. Returns the files the writer said were synced, as `name lines`.
-priv fn crash_round(k: Kit, state: str, repo: str, id: str, round: u64, after_ms: u64) -> Vec<str> needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broke } {
+priv fn crash_round(k: Kit, state: str, repo: str, id: str, round: u64, after_ms: u64) -> Vec<str> needs { linux.Sys, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broke } {
     // Each file has a length of its own, so a file cut short, or holding another's blocks, shows.
     // Between them, writes that are never synced keep the journal busy.
     let script = "i=0; while true; do n=$$((1000 + i * 37)); seq 1 $$n > w$round-$$i; sync w$round-$$i; echo \"synced w$round-$$i $$n\"; head -c 262144 /dev/urandom > junk-$$((i % 4)); i=$$((i+1)); done"
@@ -50,7 +49,7 @@ priv fn crash_round(k: Kit, state: str, repo: str, id: str, round: u64, after_ms
     synced
 }
 
-priv fn wait_and_kill(mut child: std.sys.IoChild, mut out: std.bytes.Bytes, state: str, id: str, after_ms: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broke } {
+priv fn wait_and_kill(mut child: std.sys.IoChild, mut out: std.bytes.Bytes, state: str, id: str, after_ms: u64) needs { std.sys.Env, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broke } {
     // The writer's first line says the machine is up and writing: the clock starts there.
     while !(out.to_str() ?? "").contains("synced") {
         let got = child.read_stdout_within(mut out, 120_000_000_000) catch { e => fail io("read mend-node's output", e) }
@@ -61,11 +60,15 @@ priv fn wait_and_kill(mut child: std.sys.IoChild, mut out: std.bytes.Bytes, stat
         let left = deadline - now_ms()
         let _ = try child.read_stdout_within(mut out, std.num.max(left, 1) * 1_000_000)
     }
-    let pid = monitor_pid(state, id)?
-    std.sys.Process.kill(pid, 9) catch { e => fail broke("kill monitor $pid: errno ${e.code}") }
+    // The monitor its record names, known by when it started, whatever its program is called.
+    let m = monitor_of(state, id)?
+    let monitors: Vec<str> = ["cloud-hypervisor"]
+    for v in ["MEND_NODE_CLOUD_HYPERVISOR", "MEND_NODE_MARROW"] { if std.sys.Env.var(v) is .Some(p) { monitors.push(p) } }
+    let refused = testkill.kill(m.pid, testkill.Its { programs: monitors, started: m.started }, 9)
+    if !refused.is_empty() { fail broke("kill monitor ${m.pid}: $refused") }
 }
 
-priv fn crash_rounds(k: Kit, rounds: u64, seed: u64) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn crash_rounds(k: Kit, rounds: u64, seed: u64) needs { linux.Sys, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
     let state = std.r#test.TempDir.with_prefix("mend-node-state")?
     defer std.r#test.TempDir.close(move state)?
     let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
@@ -101,7 +104,7 @@ priv fn crash_rounds(k: Kit, rounds: u64, seed: u64) needs { std.sys.Env, std.sy
 @tag("vm")
 @timeout(ms: 1_800_000)
 test "vm: a monitor killed at random moments of writes leaves every synced file whole, and the next boot replays the journal" {
-    provide { std.sys.Host } {
+    provide { linux.Sys, std.sys.Host } {
         let .Some(k) = kit("vm") else {
             std.test.skip(SKIP_VM)
             return

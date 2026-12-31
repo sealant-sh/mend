@@ -170,7 +170,9 @@ test "a file written all the time it is read is shipped torn, read again next ti
         let torn = first.stats.torn
         let second = snap_after(root, "$d/store", move first, .Auto)?
         let read2 = second.stats.files_read
-        let _ = sh("kill -- -$pid 2>/dev/null || kill $pid")?
+        // kill: its own process group, signalled only while one of it still names this test's
+        // directory (`testkill.group_holds`): a group has no pidfd.
+        if testkill.group_holds(std.num.parse_u64(pid) ?? 0, root) { let _ = sh("kill -- -$pid 2>/dev/null")? }
         let _ = Sys.sleep_ms(100)
         let restored = try restore_into("$d/out", "$d/store", second.id, false)
         let calm = sh("cat '$d/out/calm'") ?? ""
@@ -342,7 +344,9 @@ test "a final save is refused while a .git does not settle, and an automatic one
             if auto is .Ok(a) { if a.stats.git_torn == 1 { break } }
             auto = provide { DiskStore("$d/store") } { try capture(root, calm.index.clone(), .Some(parent.clone()), Options { kind: .Auto, n: 2, slow_ms: 5 }) }
         }
-        let _ = sh("kill -- -$pid 2>/dev/null || kill $pid")?
+        // kill: its own process group, signalled only while one of it still names this test's
+        // directory (`testkill.group_holds`): a group has no pidfd.
+        if testkill.group_holds(std.num.parse_u64(pid) ?? 0, root) { let _ = sh("kill -- -$pid 2>/dev/null")? }
         let _ = Sys.sleep_ms(100)
         let after = provide { DiskStore("$d/store") } { try capture(root, calm.index.clone(), .Some(parent.clone()), Options { kind: .Final, n: 2, slow_ms: 5 }) }
         let auto_id = if auto is .Ok(a0) { a0.id } else { calm.id }

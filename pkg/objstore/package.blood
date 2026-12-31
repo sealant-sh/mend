@@ -9,5 +9,5 @@ Package {
         Dep { name: "ossl", caps: [.Random], allow_ffi: true }
     ]
     test_caps: [.Env, .Stdio, .Process, .Scheduler]
-    test_deps: [Dep { name: "verify", source: .Blood }]
+    test_deps: [Dep { name: "verify", source: .Blood }, Dep { name: "testkill", caps: [.Fs, .Process] }]
 }
