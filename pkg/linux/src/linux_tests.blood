@@ -52,23 +52,48 @@ test "a keeper is gone only once it has written how its program ended" {
         defer std.r#test.TempDir.close(move d)?
         let exit_file = std.path.join(d.path(), "exit")
         let none = Sys.keeper_gone(cpath(exit_file).view_of())
-        let argv: Vec<str> = ["/bin/sh", "-c", "sleep 0.02; exit 3"]
+        // The program ends only once the test has asked and given its word (`go`), so however
+        // slow the machine, its keeper cannot rightly be gone when the test asks. It waits at most
+        // about 10 s, so a test that stops early leaves nothing running.
+        let go = std.path.join(d.path(), "go")
+        let argv: Vec<str> = ["/bin/sh", "-c", "i=0; while [ ! -e '$go' ] && [ $$i -lt 2000 ]; do sleep 0.005; i=$$((i + 1)); done; exit 3"]
         let env: Vec<str> = ["PATH=/usr/bin:/bin"]
         let missed: u64 = 0
         let early: u64 = 0
+        let unread: Vec<i32> = []
         for _ in 0..40 {
             let pid = Sys.spawn_monitor(blob(argv).view_of(), blob(env).view_of(), cpath(std.path.join(d.path(), "console")).view_of(), cpath(exit_file).view_of())
             assert pid > 0
-            if Sys.keeper_gone(cpath(exit_file).view_of()) != 0 { early += 1 }
+            // Only 1 says gone. A lock that could not be read (-errno, as a loaded machine out of
+            // descriptors gives) says nothing: it is asked again, and kept if it stays so. The
+            // product reads it the same way (`egress.node.keeper_gone` fails on it).
+            let said = asked(exit_file)
+            if said == 1 { early += 1 }
+            if said < 0 { unread.push(said) }
+            std.sys.write_text(go, "go") ?? ()
             ended_keeper(exit_file, 20_000)
             // Read at once: a keeper that let go first would not have written it yet.
             if (std.sys.Fs.read_text(exit_file) ?? "").trim() != "exit 3" { missed += 1 }
             std.sys.Fs.remove(exit_file) ?? ()
+            std.sys.Fs.remove(go) ?? ()
         }
         assert none == 1
         assert early == 0
+        if !unread.is_empty() { std.sys.Stdio.eprintln("the keeper's lock could not be read, as -errno: $unread") }
+        assert unread == []
         assert missed == 0
     }
+}
+
+/// `keeper_gone` of `exit_file`, asked again a few times while the lock cannot be read.
+priv fn asked(exit_file: str) -> i32 needs { Sys, std.sys.Clock } {
+    let said = loop (i: u64 = 0) {
+        let r = Sys.keeper_gone(cpath(exit_file).view_of())
+        if r >= 0 || i >= 50 { break r }
+        std.sys.Clock.sleep(std.time.millis(10))
+        continue(i + 1)
+    }
+    said
 }
 
 priv fn ended_keeper(exit_file: str, ms: u64) needs { Sys, std.sys.Clock } {
