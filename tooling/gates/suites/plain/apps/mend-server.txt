@@ -27,6 +27,7 @@ mend.server.a session's own machines are named to its owner alone; a colleague a
 mend.server.a stream is fed from its cursor, once, and a fill that read before a change keeps it behind
 mend.server.a wait is said in seconds, then in minutes
 mend.server.a whole build is read, and its page and files are served with their headers
+mend.server.a workspace's search names where the token is, says each canary it did not find, and refuses an agent that reads root's
 mend.server.after a landing, an agent that committed on it goes on from its head
 mend.server.after a landing, with the agent's head in it and the tree the same, nothing is new
 mend.server.after a landing, work only in the work tree is committed on the last landing, so it fast-forwards
@@ -56,6 +57,5 @@ mend.server.the hub holds at most MAX_STREAMS streams and keeps idle ones alive
 mend.server.the listen address is an IPv4 literal and a port, and nothing else
 mend.server.the metrics page counts by route code, status class and outcome, never an id, and says the lease, the work at risk and how long requests took
 mend.server.the store's slow calls take at most STORE_SLOTS workers, and a recover's walk at most RECOVER_SLOTS of them
-mend.server.the workspace's search names where the token is, never the token, and keeps neither on its command line
 mend.server.what git and the forge said of a failed push keeps no part of the login, and a refusal the forge explains has its own words
 mend.server.what the agent left uncommitted is committed on its commits

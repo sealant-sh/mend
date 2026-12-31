@@ -199,10 +199,10 @@ test "a pull request is merged by the session's owner alone, with the words show
             check(mut failures, states == want_raced, "the record says each step, in order: ${std.text.show(states)}")
             // The Git token in no part of the workspace that landed, asked for and merged it: as
             // root, and as the agent sees it.
-            for user in ["root", "agent"] {
-                let o = in_workspace(r, sid, user, token_ws_script(w))?
-                for l in token_ws_found("the workspace as $user", o) { in_ws.push(l.clone()) }
-            }
+            let prep = in_workspace(r, sid, "root", token_ws_prepare(w))?
+            let agent = in_workspace(r, sid, "agent", token_ws_script(w, "agent"))?
+            let root = in_workspace(r, sid, "root", token_ws_script(w, "root"))?
+            for l in token_ws_checked("the workspace", prep, agent, root) { in_ws.push(l.clone()) }
         }
         check(mut failures, ran.is_some(), "ran without errors")
         // Everywhere else the token may not be, while the server still answers `/metrics`.

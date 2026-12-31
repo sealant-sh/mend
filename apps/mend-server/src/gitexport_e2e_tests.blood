@@ -281,12 +281,14 @@ test "a stale workspace's work is exported to the forge with the asker's Git log
             check(mut failures, left.is_empty(), "no bundle file or export ref is left: $left")
             // The Git token in no workspace: node A's (stale, its work exported) and node B's, each
             // as root and as the agent sees it.
-            for user in ["root", "agent"] {
-                let a = in_workspace(r, s.sid, user, token_ws_script(w))?
-                for l in token_ws_found("node A's workspace as $user", a) { in_ws.push(l.clone()) }
-                let bw = in_workspace_b(r, b, s.sid, user, token_ws_script(w))?
-                for l in token_ws_found("node B's workspace as $user", bw) { in_ws.push(l.clone()) }
-            }
+            let a_prep = in_workspace(r, s.sid, "root", token_ws_prepare(w))?
+            let a_agent = in_workspace(r, s.sid, "agent", token_ws_script(w, "agent"))?
+            let a_root = in_workspace(r, s.sid, "root", token_ws_script(w, "root"))?
+            for l in token_ws_checked("node A's workspace", a_prep, a_agent, a_root) { in_ws.push(l.clone()) }
+            let b_prep = in_workspace_b(r, b, s.sid, "root", token_ws_prepare(w))?
+            let b_agent = in_workspace_b(r, b, s.sid, "agent", token_ws_script(w, "agent"))?
+            let b_root = in_workspace_b(r, b, s.sid, "root", token_ws_script(w, "root"))?
+            for l in token_ws_checked("node B's workspace", b_prep, b_agent, b_root) { in_ws.push(l.clone()) }
             // With her login removed, an export is refused at its asking, naming what to connect.
             let gone = call(port, "POST", "/git-logins/forge.test:${f.https}/remove", r.key, "{}")?
             check(mut failures, gone.status == 200, "her Git login is removed: ${gone.status}")
