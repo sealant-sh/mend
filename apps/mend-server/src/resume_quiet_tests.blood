@@ -133,6 +133,12 @@ test "a session whose code was never saved starts again from its repository, wit
             std.sys.Fs.make_dir_all(out)?
             let why = restore_registered(s.r, s.sid, s.store, out, rig_path(s.r, "master.key"))
             check(mut failures, why.is_empty() && std.sys.Fs.exists(std.path.join(out, "secret.txt"))?, "what node B registered holds the code: $why")
+            // From its first save: the guest is told what to keep only once the code is in, never
+            // over the empty directory the restore leaves.
+            let first = rig_path(s.r, "first")
+            std.sys.Fs.make_dir_all(first)?
+            let why_first = restore_registered(s.r, s.sid, s.store, first, rig_path(s.r, "master.key"), true)
+            check(mut failures, why_first.is_empty() && std.sys.Fs.exists(std.path.join(first, "secret.txt"))?, "node B's first save of the code holds the code: $why_first")
             check(mut failures, !saves_body(s.port, s.r.key, s.sid).contains("not saved"), "nothing of node B's is refused: ${saves_body(s.port, s.r.key, s.sid)}")
         }
         check(mut failures, ran.is_some(), "ran without errors")

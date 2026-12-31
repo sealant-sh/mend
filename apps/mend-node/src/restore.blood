@@ -397,11 +397,15 @@ pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, s
     }
     std.Log.log(.Info, "node.restore", "session $session: took the worktree under epoch ${g.epoch}, its heads ${heads_words(chains_for(g.heads, platform))}", [.Str(telemetry.SESSION_ID, session)])
     // Held now: the guest saves under the lease's epoch. One cut off here is asked again as the
-    // same holder, which gives the same epoch, and restores and keeps again.
-    c.keep(keep_of(cfg.user, g.worktree, g.epoch)) catch { e => fail guest_failed("telling the restored workspace what to save", e) }
+    // same holder, which gives the same epoch, and restores and keeps again. Only with the code
+    // restored: without a save of it, the guest would begin the code's chain from an empty
+    // directory, so `open_workspace` says what to keep once it has brought the code in.
+    let coded = wanted.any({ h => h.chain == "repo" })
+    if coded {
+        c.keep(keep_of(cfg.user, g.worktree, g.epoch)) catch { e => fail guest_failed("telling the restored workspace what to save", e) }
+    }
     let head = exec(mut c, cfg.user, ["git", "-C", REPO, "rev-parse", "HEAD"], "/", [])?
     let at = if head.ok() { (head.out.to_str() ?? "").trim() } else { "" }
-    let coded = wanted.any({ h => h.chain == "repo" })
     let base = if !coded { "" } else if at.is_empty() { "HEAD" } else { at }
     let l = LeaseFile { session: session.clone(), workspace: workspace.clone(), worktree: g.worktree.clone(), project: g.project.clone(), epoch: g.epoch, recipient: g.recipient.clone() }
     std.Log.log(.Info, "node.restore", "session $session: restored ${wanted.len()} chains under epoch ${g.epoch}: ${done.objects} objects, ${done.bytes / 1_048_576} MiB fetched in $fetch_ms ms (${done.skipped} already here), ${now_ms() - t0} ms in all", [.Str(telemetry.SESSION_ID, session)])

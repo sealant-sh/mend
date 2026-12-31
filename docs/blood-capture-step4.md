@@ -168,8 +168,9 @@ when a restore needs it.
    holder it is now: the same epoch, never a new one.
    A machine may die after its first save of the conversation landed and before its first save of
    the code did: a large repository takes a while to go up. Then there is no `repo` head: the
-   guest restores the conversation and keeps nothing yet, the node brings the code in from the
-   repository as for a new session, and only then tells the guest what to keep, so the code's
+   guest restores the conversation and is not told the epoch after the take (no `Keep`), the node
+   brings the code in from the repository as for a new session, and only then tells the guest what
+   to keep, so the code's
    chain starts from the code and never from an empty directory. The turn the machine took says
    `nothing of its work had been saved yet`.
 7. Codex starts and resumes the thread.
