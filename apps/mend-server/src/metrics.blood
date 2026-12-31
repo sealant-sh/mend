@@ -103,7 +103,7 @@ pub fn metrics_page(s: Scrape) -> str fails { metrics.Error } {
     let page = r.export_prometheus()
     r.close()
     built?
-    "$page${duration_text(s.tallies.durations)}"
+    "$page${duration_text(s.tallies.durations)}${telemetry.export.prometheus_counts(s.tallies.export)}"
 }
 
 /// `mend_server_request_duration_seconds`, a histogram by route code, in Prometheus text: the
@@ -250,4 +250,18 @@ pub fn slot_rows(held: Vec<(str, u64)>) -> Vec<(str, u64, u64)> {
         out.push((kind.clone(), n, max))
     }
     out
+}
+
+/// Reads the export queue's counts into the Hub for `/metrics` each second, and says what the
+/// export lost (`telemetry.export.Losses`), until the main server stops.
+pub fn run_export_beat(q: telemetry.export.Queue, main: http.ServerHandle) needs { std.Log, Hub, std.sys.Clock } {
+    let l = telemetry.export.Losses.new()
+    while !(main.is_stopping() || main.is_done()) {
+        Hub.note_export(q.counts())
+        l.check(q, std.sys.Clock.now() / 1_000_000)
+        for _ in 0u64..10 {
+            if main.is_stopping() || main.is_done() { break }
+            sleep_ms(100)
+        }
+    }
 }

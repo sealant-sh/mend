@@ -1,0 +1,210 @@
+namespace mend.server
+
+// A collector that is slow, refuses, hangs, is frozen or is dead changes no turn: a server and a
+// node of the rig, each exporting to a stand-in collector of its own over TLS
+// (pkg/telemetry/export/testdata/standin.py), run turns while their collectors are each of these
+// in turn. Each turn finishes in about the time it took with the collectors well; neither
+// program's memory grows past the export queue's bound; and what the export lost is counted on
+// `/metrics` and said in each program's records. It stops and kills its stand-ins, so CI runs it.
+
+/// Turns in each round.
+priv const CE_TURNS: u64 = 4
+
+priv struct CeCollector {
+    dir: str
+    pid: u64
+    port: u64
+}
+
+/// Starts a stand-in collector in `dir`, with a certificate `ca` issued. Port 0 when it did not.
+priv fn ce_collector(dir: str, cert: str, key: str) -> CeCollector needs { std.sys.Process, std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    std.sys.write_text(std.path.join(dir, "cert.pem"), cert) ?? ()
+    std.sys.write_text(std.path.join(dir, "key.pem"), key) ?? ()
+    let (pid, port) = tr_collector(dir)
+    CeCollector { dir: dir.clone(), pid: std.num.parse_u64(pid) ?? 0, port }
+}
+
+/// The collectors, as this rig's: each is the stand-in, given a directory of this rig.
+priv fn ce_its(r: Rig) -> testkill.Its { testkill.Its { programs: ["standin.py"], dir: r.dir.clone() } }
+
+priv fn ce_signal(r: Rig, c: CeCollector, sig: i32) -> str needs { linux.Sys, std.sys.Process, std.sys.Fs } {
+    if c.pid == 0 { return "it never started" }
+    testkill.kill(c.pid, ce_its(r), sig)
+}
+
+/// How many requests collector `c` read.
+priv fn ce_requests(c: CeCollector) -> u64 needs { std.sys.Process } {
+    std.num.parse_u64(tr_sh("ls '${c.dir}/got' 2>/dev/null | grep -c '[.]path$'")) ?? 0
+}
+
+/// Process `pid`'s resident memory in KiB, from `/proc/<pid>/status` (read, never signalled).
+priv fn ce_rss_kib(pid: u64) -> u64 needs { std.sys.Fs } {
+    let t = std.sys.Fs.read_text("/proc/$pid/status") ?? ""
+    for l in t.lines() {
+        if l.starts_with("VmRSS:") { return std.num.parse_u64(l.replace("VmRSS:", "").replace("kB", "").trim()) ?? 0 }
+    }
+    0
+}
+
+/// The sum of the samples of metric `name` (every label) in Prometheus text `page`.
+priv fn ce_metric_sum(page: str, name: str) -> u64 {
+    let n: u64 = 0
+    for l in page.lines() {
+        if !l.starts_with("$name{") && !l.starts_with("$name ") { continue }
+        let at = l.rfind(" ") ?? 0
+        n += std.num.parse_u64(l[at + 1..].trim()) ?? 0
+    }
+    n
+}
+
+/// The port the server's `/metrics` answers on, from what it said: 0 until it has.
+priv fn ce_metrics_port(log: str) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    let marker = "/healthz and /readyz answer on 127.0.0.1:"
+    let deadline = now_ns() + 60_000_000_000
+    loop {
+        let t = std.sys.Fs.read_text(log) ?? ""
+        if t.contains(marker) {
+            let at = t.find(marker) ?? 0
+            let rest: str = t[at + marker.len()..].clone()
+            let digits: str = ""
+            for i in 0..rest.len() {
+                let b = rest.byte(i)
+                if b < '0' || b > '9' { break }
+                digits.push_byte(b)
+            }
+            return std.num.parse_u64(digits) ?? 0
+        }
+        if now_ns() > deadline { return 0 }
+        sleep_ms(100)
+    }
+}
+
+/// Runs `CE_TURNS` turns in session `sid` one after another; how long each took to settle, in ms,
+/// and the outcomes that were not "completed".
+priv fn ce_turns(port: u16, key: str, sid: str, round: str, mut failures: Vec<str>) -> Vec<u64> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let took: Vec<u64> = []
+    for i in 0..CE_TURNS {
+        let start = now_ns()
+        let turn = prompt(port, key, sid, "turn $i of round $round", mut failures)?
+        let seen = read_until_settled(port, key, sid, turn, 300_000)?
+        took.push((now_ns() - start) / 1_000_000)
+        let (_, outcome) = turn_text(seen.view_of(), turn)
+        check(mut failures, outcome == "completed", "$round: turn $i completed: $outcome")
+    }
+    took
+}
+
+priv fn ce_max(v: [u64]) -> u64 {
+    let m: u64 = 0
+    for x in v { if x > m { m = x } }
+    m
+}
+
+@tag("db")
+@timeout(ms: 1_200_000)
+test "a collector that is slow, refuses, hangs, is frozen or is dead changes no turn of the real server and node, holds their memory to the queue's bound, and what is lost is counted and said" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a collector that is slow, refuses, hangs, is frozen or is dead changes no turn of the real server and node, holds their memory to the queue's bound, and what is lost is counted and said"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let made: Result<(str, str), ossl.Error> = try {
+            let (cert, key) = ossl.make_ca("collector-test-ca")?
+            std.sys.write_text(rig_path(r, "ca.pem"), cert) ?? ()
+            let ca = ossl.Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key))?
+            let issued = ca.issue("localhost", 7)?
+            ca.free()
+            issued
+        }
+        let (cert, key) = match made { .Ok(x) => x, .Err(_) => ("", "") }
+        check(mut failures, !cert.is_empty(), "the CA and the collectors' certificate were made")
+        let sc = ce_collector(rig_path(r, "server-otel"), cert, key)
+        let nc = ce_collector(rig_path(r, "node-otel"), cert, key)
+        check(mut failures, sc.port > 0 && nc.port > 0, "both collectors started")
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        // The export as an operator turns it on: only its endpoint and CA, every bound its default.
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--metrics-port", "0", "--database-url", r.db_url.clone()], tr_otel(r, sc.port), server_log)?
+        check(mut failures, wait_said(server_log, "listening on http://127.0.0.1:$port", 1, 60_000), "the server listens")
+        let mport = ce_metrics_port(server_log)
+        check(mut failures, mport > 0, "the server said where /metrics answers")
+        let node = try bg_node_with(r, port, node_log, [], tr_otel(r, nc.port))
+        let npid: u64 = match node { .Ok(b) => b.pid, .Err(_) => 0 }
+        check(mut failures, npid > 0, "the node started")
+        let ran = try {
+            let sid = session_on(port, r.key, repo, mut failures)?
+            // A turn first, so the session's workspace is up and both programs are warm.
+            let _ = ce_turns(port, r.key, sid, "warm", mut failures)?
+            let ok = ce_turns(port, r.key, sid, "ok", mut failures)?
+            check(mut failures, ce_requests(sc) > 0 && ce_requests(nc) > 0, "with the collectors well, each took the export's requests")
+            let rss0 = (ce_rss_kib(srv.pid), ce_rss_kib(npid))
+            let rounds: Vec<(str, Vec<u64>)> = []
+            for mode in ["slow", "refuse", "hang"] {
+                std.sys.write_text(std.path.join(sc.dir, "mode"), mode) ?? ()
+                std.sys.write_text(std.path.join(nc.dir, "mode"), mode) ?? ()
+                rounds.push((mode.clone(), ce_turns(port, r.key, sid, mode, mut failures)?))
+            }
+            // Frozen: the process stopped, its socket open, the kernel taking connections no one
+            // answers.
+            std.sys.write_text(std.path.join(sc.dir, "mode"), "ok") ?? ()
+            std.sys.write_text(std.path.join(nc.dir, "mode"), "ok") ?? ()
+            let stopped = "${ce_signal(r, sc, 19)}${ce_signal(r, nc, 19)}"
+            check(mut failures, stopped.is_empty(), "the collectors were frozen: $stopped")
+            rounds.push(("frozen", ce_turns(port, r.key, sid, "frozen", mut failures)?))
+            // Dead: gone, its port refusing.
+            let _ = ce_signal(r, sc, 18)
+            let _ = ce_signal(r, nc, 18)
+            let killed = "${ce_signal(r, sc, 9)}${ce_signal(r, nc, 9)}"
+            check(mut failures, killed.is_empty(), "the collectors were killed: $killed")
+            rounds.push(("dead", ce_turns(port, r.key, sid, "dead", mut failures)?))
+            let rss1 = (ce_rss_kib(srv.pid), ce_rss_kib(npid))
+            // The numbers, for the record: each round's slowest turn against the collectors well.
+            let base = ce_max(ok.view_of())
+            std.sys.Stdio.eprintln("collector: ok turns ${std.text.show(ok)} ms; server RSS ${rss0.0} -> ${rss1.0} KiB, node ${rss0.1} -> ${rss1.1} KiB")
+            for (mode, took) in rounds {
+                std.sys.Stdio.eprintln("collector: $mode turns ${std.text.show(took)} ms")
+                // A turn waits on no request to a collector: the slowest is within a turn's own
+                // spread of the well round's slowest, far below the export's 10 s timeout.
+                let worst = ce_max(took.view_of())
+                check(mut failures, worst <= base * 2 + 3_000, "$mode: the slowest turn took $worst ms against $base ms with the collectors well")
+            }
+            // The queue holds 2,048 records of a few KiB at most: memory grows by far less than
+            // 64 MiB whatever the collector does.
+            check(mut failures, rss1.0 <= rss0.0 + 65_536, "the server's memory grew from ${rss0.0} to ${rss1.0} KiB")
+            check(mut failures, rss1.1 <= rss0.1 + 65_536, "the node's memory grew from ${rss0.1} to ${rss1.1} KiB")
+            // Counted: the server's /metrics says what its export lost.
+            let page = raw_call(mport.to_u16(), "GET", "/metrics", "", "", "")?
+            let lost = ce_metric_sum(page.body, "mend_telemetry_failed_total") + ce_metric_sum(page.body, "mend_telemetry_dropped_total")
+            check(mut failures, page.status == 200 && lost > 0, "/metrics counts what the server's export lost: ${page.status}, $lost")
+            check(mut failures, ce_metric_sum(page.body, "mend_telemetry_sent_total") > 0, "/metrics counts what the collector took while it was well")
+            // Said: each program's records say what its export lost, where an operator reads them.
+            let said = loop (i: u64 = 0) {
+                let s = (std.sys.Fs.read_text(server_log) ?? "").contains("telemetry export lost")
+                let d = (std.sys.Fs.read_text(node_log) ?? "").contains("telemetry export lost")
+                if (s && d) || i > 300 { break (s, d) }
+                sleep_ms(100)
+                continue(i + 1)
+            }
+            check(mut failures, said.0, "the server said what its export lost")
+            check(mut failures, said.1, "the node said what its export lost")
+        }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        for c in [sc, nc] {
+            let _ = ce_signal(r, c, 18)
+            let _ = ce_signal(r, c, 9)
+        }
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}\nserver said:\n${std.sys.Fs.read_text(server_log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}

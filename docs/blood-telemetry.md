@@ -106,7 +106,15 @@ Each program also exports its own counts, every 10 seconds:
 | `mend.telemetry.failed{signal}` | records whose request failed, or that were not sent while their destination was backed off |
 
 `telemetry.export.prometheus_counts` gives the same as Prometheus text (`mend_telemetry_*_total`),
-for PR 2's `/metrics`.
+which the server's `/metrics` shows too: counts a dead collector never receives are still read
+there.
+
+What the export lost is also said, where a program says everything else: while records are dropped
+or fail, a Warn record of target `telemetry.export` says how many (dropped because the queue was
+full, not taken by the collector or Sentry, the last failed request's code, and the total since the
+program started), at most once every 10 seconds (`telemetry.export.Losses`). The worker never logs,
+so the program says it on a beat of its own: the server's `run_export_beat`, which also reads the
+counts for `/metrics` each second, and the node's tend loop.
 
 ### When a collector or Sentry is down
 
@@ -134,6 +142,14 @@ The counts are records, over the whole run of 44,000 (20 logs, one span and one 
 The turns come far faster than a program makes them, so even an answering collector sees the queue
 fill: what it shows is that a full queue costs a turn nothing. A turn's latency does not change with
 the state of either destination; memory grows by at most the queue.
+
+The same on the real server and node (`apps/mend-server/src/collector_e2e_tests.blood`, the `db`
+suite, in CI since it stops and kills its stand-ins): each exports to a stand-in collector of its own
+with every bound its default (queue 2,048, timeout 10 s), and one session runs four turns with both
+collectors well, then four with them slow, refusing, never answering, frozen and dead. It fails when
+a round's slowest turn is more than twice the well round's slowest and 3 s, when either program's
+memory grows by 64 MiB, when `/metrics` counts nothing lost, or when either program does not say
+what it lost. It prints each round's turn times and both programs' memory.
 
 ### What a crash leaves
 
@@ -394,6 +410,10 @@ port has no `/metrics`, and no kind of key opens it (`apps/mend-server/src/metri
   | `nodes_connected` | machines whose channel is open and said hello |
   | `login_refreshes_total{outcome}` | logins' refreshes: `refreshed`, `failed`, `refused` (the login is marked refused) |
   | `retention_last_look_seconds`, `retention_dropped_total` | seconds since retention last looked (-1 before it has), and the captures it dropped |
+
+  And the export's own counts, under `mend_telemetry_`: `queued_total`, `dropped_total`,
+  `sent_total` and `failed_total`, each by `signal` (`logs`, `spans`, `errors`), all 0 when nothing
+  is exported.
 
   Counts kept in memory (`Hub.tallies`: requests and their durations, settled turns, refreshes,
   retention, the lease, busy workers) start again with the server, as Prometheus expects of a

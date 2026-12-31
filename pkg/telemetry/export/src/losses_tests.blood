@@ -1,0 +1,52 @@
+namespace telemetry.export
+
+priv fn lt_words() -> telemetry.Vocabulary { telemetry.Vocabulary.of(["flood", "telemetry.export", "mend-test"]) }
+
+test "nothing lost is not said, and what was is said with its counts" {
+    assert losses_word(Counts {}, Counts { queued_logs: 9, sent_logs: 9 }, "") is .None
+    let w = losses_word(Counts { dropped_logs: 2 }, Counts { dropped_logs: 5, failed_spans: 4 }, "otlp.traces:status_503") ?? ""
+    assert w.contains("lost 7 records: 3 dropped because its queue was full, 4 not taken")
+    assert w.contains("the last failed request: otlp.traces:status_503")
+    assert w.contains("9 since the program started")
+}
+
+test "a queue that drops is said on standard error's way, once in its window, and again after it" {
+    let q = Queue.new(4, false, lt_words())
+    let buf = log.Ring.Buffer.new(64)
+    let l = Losses.new()
+    provide { std.sys.Clock.Fixed, std.Log.Null, log.Ring(buf), Export(q, .Info) } {
+        for i in 0u64..10 { std.Log.log(.Info, "flood", "record", [.Uint(telemetry.COUNT, i)]) }
+        l.check(q, 1_000)
+        // Within the window: more lost, nothing said.
+        for i in 0u64..10 { std.Log.log(.Info, "flood", "record", [.Uint(telemetry.COUNT, i)]) }
+        l.check(q, 1_000 + LOSSES_EVERY_MS - 1)
+        assert l.said == 1
+        l.check(q, 1_000 + LOSSES_EVERY_MS)
+    }
+    let said: Vec<str> = []
+    for r in buf.snapshot() {
+        if r.target == "telemetry.export" && r.level is .Warn { said.push(r.msg.clone()) }
+    }
+    buf.close()
+    q.close()
+    assert l.said == 2
+    assert said.len() == 2
+    assert said[0].contains("lost 6 records: 6 dropped")
+    // The second counts the first word too, which found the queue full.
+    assert said[1].contains("lost 11 records: 11 dropped")
+}
+
+test "a queue that loses nothing says nothing" {
+    let q = Queue.new(64, false, lt_words())
+    let buf = log.Ring.Buffer.new(64)
+    let l = Losses.new()
+    provide { std.sys.Clock.Fixed, std.Log.Null, log.Ring(buf), Export(q, .Info) } {
+        for i in 0u64..10 { std.Log.log(.Info, "flood", "record", [.Uint(telemetry.COUNT, i)]) }
+        l.check(q, 1_000)
+        l.check(q, 1_000 + 3 * LOSSES_EVERY_MS)
+    }
+    let n = buf.snapshot().len()
+    buf.close()
+    q.close()
+    assert l.said == 0 && n == 10
+}
