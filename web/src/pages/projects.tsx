@@ -14,7 +14,7 @@ import { type FormEvent, type ReactNode, useRef, useState } from "react";
 import type { Failure } from "#/api/client.ts";
 import type { Me, Project } from "#/api/generated.ts";
 import { createProject, shareProject } from "#/api/routes.ts";
-import { NotFoundScreen, QueryError, QueryPending } from "#/components/route-screens.tsx";
+import { NotFoundScreen, QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { NetworkSection } from "#/components/network-policy.tsx";
 import { PhoneBack, PhoneBackBar } from "#/components/phone-tabs.tsx";
 import { SettingRow, SettingSection } from "#/components/settings/settings-page.tsx";
@@ -66,9 +66,10 @@ export function ProjectsPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader title="Projects" action={list.length === 0 ? undefined : add} />
       <div className="mx-auto w-full max-w-settings flex-1 pb-16 lg:px-8 lg:pt-6">
+        {projects.isError && projects.data !== undefined ? <QueryStale failure={failureOf(projects.error)} what="your projects" retry={() => void projects.refetch()} retrying={projects.isFetching} /> : null}
         {projects.isPending ? (
           <QueryPending what="your projects" />
-        ) : projects.isError ? (
+        ) : projects.data === undefined ? (
           <QueryError failure={failureOf(projects.error)} what="your projects" retry={() => void projects.refetch()} retrying={projects.isFetching} />
         ) : list.length === 0 ? (
           <Empty className="mt-10">
@@ -236,7 +237,7 @@ export function ProjectPage({ id, me }: { readonly id: string; readonly me: Me }
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<Words | null>(null);
   if (projects.isPending) return <PhoneBackBar to="/p" label="Projects"><QueryPending what="the project" /></PhoneBackBar>;
-  if (projects.isError) return <PhoneBackBar to="/p" label="Projects"><QueryError failure={failureOf(projects.error)} what="the project" retry={() => void projects.refetch()} retrying={projects.isFetching} /></PhoneBackBar>;
+  if (projects.data === undefined) return <PhoneBackBar to="/p" label="Projects"><QueryError failure={failureOf(projects.error)} what="the project" retry={() => void projects.refetch()} retrying={projects.isFetching} /></PhoneBackBar>;
   const p = projects.data.projects.find((x) => x.id === id);
   // Not among those the person sees: as a missing one, whatever the reason (docs/blood-access.md).
   if (p === undefined) return <PhoneBackBar to="/p" label="Projects"><NotFoundScreen /></PhoneBackBar>;
@@ -256,6 +257,7 @@ export function ProjectPage({ id, me }: { readonly id: string; readonly me: Me }
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader title={p.name} back />
       <div className="mx-auto w-full max-w-settings pt-6 pb-16 lg:px-8">
+        {projects.isError && projects.data !== undefined ? <QueryStale failure={failureOf(projects.error)} what="the project" retry={() => void projects.refetch()} retrying={projects.isFetching} /> : null}
         <SettingSection title="Repository">
           {p.repositories.map((r) => (
             <SettingRow key={r} label="Repository" description={<span className="font-mono break-all text-foreground">{r}</span>} />

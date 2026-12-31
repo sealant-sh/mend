@@ -11,7 +11,7 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
 import type { Invitation, InvitationList } from "#/api/generated.ts";
 import { changeRole, createInvitation, leaveOrg, listInvitations, removeMember, resetLink, revokeInvitation } from "#/api/routes.ts";
-import { QueryError, QueryPending } from "#/components/route-screens.tsx";
+import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
 import { invitationState, leavingWords, type Member, peopleRefusal, type PeopleRefusal, removalWords, roleWord, who } from "#/lib/people.ts";
 import { failureOf, orgQuery, read } from "#/lib/queries.ts";
@@ -40,10 +40,11 @@ export function PeopleSettings() {
     <SettingsPage page="people" intro={`Who is in ${name}, and the links that bring someone in. Its owners invite, change roles and remove; everyone in it sees who is.`}>
       {org.isPending ? (
         <QueryPending what="the organization's people" />
-      ) : org.isError ? (
+      ) : org.data === undefined ? (
         <QueryError failure={failureOf(org.error)} what="the organization's people" retry={() => void org.refetch()} retrying={org.isFetching} />
       ) : (
         <>
+          {org.isError ? <QueryStale failure={failureOf(org.error)} what="the organization's people" retry={() => void org.refetch()} retrying={org.isFetching} /> : null}
           {owner ? <InviteSection org={name} invitations={invitations} open={inviting} setOpen={setInviting} /> : null}
           <SettingSection title="Members" description={`${org.data.members.length === 1 ? "1 person" : `${org.data.members.length} people`} in ${name}.`}>
             {org.data.members.map((m) => (
@@ -171,9 +172,12 @@ function InviteSection({
       </div>
       {invitations.isPending ? (
         <QueryPending what="the invitations" />
-      ) : invitations.isError ? (
+      ) : invitations.data === undefined ? (
         <QueryError failure={failureOf(invitations.error)} what="the invitations" retry={() => void invitations.refetch()} retrying={invitations.isFetching} />
-      ) : waiting.length === 0 ? null : (
+      ) : (
+        <>
+          {invitations.isError ? <QueryStale failure={failureOf(invitations.error)} what="the invitations" retry={() => void invitations.refetch()} retrying={invitations.isFetching} /> : null}
+          {waiting.length === 0 ? null : (
         <ul aria-label="Invitations waiting">
           {waiting.map((i) => (
             <li key={i.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b py-3 max-lg:px-4">
@@ -187,6 +191,8 @@ function InviteSection({
             </li>
           ))}
         </ul>
+          )}
+        </>
       )}
     </SettingSection>
   );
