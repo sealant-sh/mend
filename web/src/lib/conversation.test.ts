@@ -235,6 +235,22 @@ describe("a record read a page at a time", () => {
     }
   });
 
+  it("keeps the number of the last landing's or pull request's event, across pages too", () => {
+    seq = 0;
+    const events = [
+      ev("landing.started", { landing: "l", branch: "mend/x" }),
+      ev("turn.queued", { turn_id: "t1", ordinal: 1, prompt: "first" }),
+      ev("landing.ended", { landing: "l", branch: "mend/x", state: "pushed" }),
+      ev("pull_request.changed", { pull_request: "p", state: "open", head: "mend/x", base: "main", number: 7, url: "https://github.com/acme/checkout/pull/7" }),
+      ev("turn.running", { turn_id: "t1" }),
+    ];
+    expect(events.reduce(fold, EMPTY).landingSeq).toBe(4);
+    expect(events.slice(0, 2).reduce(fold, EMPTY).landingSeq).toBe(1);
+    const older = events.filter((e) => e.seq < 3).reduce(fold, EMPTY);
+    const newer = events.filter((e) => e.seq >= 3).reduce(fold, { ...EMPTY, lastSeq: 2 });
+    expect(prepend(older, newer).landingSeq).toBe(4);
+  });
+
   it("keeps a turn's events until its page arrives, through two pages", () => {
     const events = record();
     const whole = events.reduce(fold, EMPTY);

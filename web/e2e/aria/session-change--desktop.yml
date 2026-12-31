@@ -33,6 +33,16 @@
     - tab "Conversation"
     - tab "Change · 3 files" [selected]
   - tabpanel "Change · 3 files":
+    - region "Land this change":
+      - heading "Land this change" [level=2]
+      - form "Land this change":
+        - group:
+          - text: Branch
+          - textbox "Branch":
+            - /placeholder: where it went last
+          - button "Land"
+          - paragraph: Pushed as mend/ and this name to the project's repository. Leave it empty for where the last landing went.
+        - status
     - paragraph: 3 files, +5 −2
     - text: Show
     - combobox "Which change":

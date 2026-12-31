@@ -160,7 +160,7 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
       {view === "change" ? (
         <div role="tabpanel" id="panel-change" aria-labelledby="tab-change" className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-settings px-4 pt-6 pb-8 lg:px-6">
-            <ChangeView session={s.id} conversation={c} />
+            <ChangeView session={s.id} conversation={c} projectId={s.project_id} mine={mine} landing={s.landing} />
           </div>
         </div>
       ) : (

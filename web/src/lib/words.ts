@@ -14,7 +14,9 @@ export interface Words {
 export const sentence = (text: string): string => {
   const t = text.trim();
   if (t === "") return "";
-  const first = t.charAt(0).toUpperCase() + t.slice(1);
+  // Only a plain first word takes a capital: a branch, a host or a path keeps its own spelling
+  // ("mend/fix-cart is protected", "gitlab.com is not GitHub").
+  const first = /^[a-z]+(?=[\s,:;!?]|\.(?:\s|$)|$)/.test(t) ? t.charAt(0).toUpperCase() + t.slice(1) : t;
   return /[.!?]$/.test(first) ? first : `${first}.`;
 };
 

@@ -90,9 +90,11 @@ export interface Conversation {
    * earlier turns are read (`prepend`).
    */
   readonly orphans: ReadonlyArray<SessionEvent>;
+  /** The number of the last event of a landing or a pull request: what shows them is read again when it moves. */
+  readonly landingSeq: number;
 }
 
-export const EMPTY: Conversation = { entries: [], turns: new Map(), waiting: null, lastSeq: 0, node: null, firstPlaced: null, orphans: [] };
+export const EMPTY: Conversation = { entries: [], turns: new Map(), waiting: null, lastSeq: 0, node: null, firstPlaced: null, orphans: [], landingSeq: 0 };
 
 /** An event as the stream gives it: its sequence number, its kind, its data (checked to read). */
 export type SessionEvent = { [K in EventKind]: { readonly seq: number; readonly kind: K; readonly data: EventData[K] } }[EventKind];
@@ -229,13 +231,13 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
     case "checkpoint.made":
     case "landing.started":
       // Routine, or said once it ends (`landing.ended`).
-      return c;
+      return { ...c, landingSeq: e.seq };
     case "landing.ended":
-      return note(c, e.seq, e.kind, landingWords(e.data.state, e.data.branch, e.data.reason ?? ""), e.data.state === "pushed" || e.data.state === "nothing" ? "plain" : "warning");
+      return note({ ...c, landingSeq: e.seq }, e.seq, e.kind, landingWords(e.data.state, e.data.branch, e.data.reason ?? ""), e.data.state === "pushed" || e.data.state === "nothing" ? "plain" : "warning");
     case "pull_request.changed": {
       const d = e.data;
       const ok = d.state === "open" || d.state === "merging" || d.state === "merged" || d.state === "closed";
-      return note(c, e.seq, e.kind, pullWords(d.state, d.number, d.head, d.base ?? "", d.reason ?? ""), ok ? "plain" : "warning");
+      return note({ ...c, landingSeq: e.seq }, e.seq, e.kind, pullWords(d.state, d.number, d.head, d.base ?? "", d.reason ?? ""), ok ? "plain" : "warning");
     }
     case "workspace.placed": {
       // A move is a placement on another machine than the last one. `inc` counts the session's
@@ -287,7 +289,7 @@ export const prepend = (older: Conversation, newer: Conversation): Conversation 
   const at = moved === null ? 0 : older.entries.length + newer.entries.slice(0, moved.at).filter((e) => e.kind !== "turn" || !seen.has(e.id)).length;
   const movedNote: Entry | null = moved === null ? null : { kind: "note", note: { seq: moved.seq, kind: "workspace.placed", words: `It moved to another machine, ${moved.node}.`, tone: "plain" } };
   const placedEntries = movedNote === null ? entries : [...entries.slice(0, at), movedNote, ...entries.slice(at)];
-  let merged: Conversation = { entries: placedEntries, turns, waiting: newer.waiting, lastSeq: newer.lastSeq, node: newer.node ?? older.node, firstPlaced: older.firstPlaced ?? (older.node === null ? newer.firstPlaced : null), orphans: [] };
+  let merged: Conversation = { entries: placedEntries, turns, waiting: newer.waiting, lastSeq: newer.lastSeq, node: newer.node ?? older.node, firstPlaced: older.firstPlaced ?? (older.node === null ? newer.firstPlaced : null), orphans: [], landingSeq: Math.max(older.landingSeq, newer.landingSeq) };
   for (const e of [...older.orphans, ...newer.orphans].sort((a, b) => a.seq - b.seq)) merged = foldOne(merged, e);
   return merged;
 };

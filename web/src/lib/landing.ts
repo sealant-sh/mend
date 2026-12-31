@@ -1,0 +1,121 @@
+import { call, type Failure, type Result } from "#/api/client.ts";
+import { conforms } from "#/api/conforms.ts";
+import { type Landing, type PullRequest, type PullRequestPreview, SCHEMAS } from "#/api/generated.ts";
+
+import { failureWords, sentence, type Words } from "./words.ts";
+
+/**
+ * Landing a session's change and asking for its pull request, in words (docs/blood-git-logins.md,
+ * PR 3 and PR 5). Each refusal has a title of the console's and the server's own words beside it,
+ * and says what fixes it: a Git login connected, or the person's login allowed for the project.
+ */
+
+/** What a refusal says, what fixes it, and whether asking the same again is safe and may go. */
+export type Refusal = Words & { readonly fix: "logins" | "allow" | null; readonly again: boolean };
+
+const plain = (title: string, detail: string): Refusal => ({ title, detail, fix: null, again: false });
+
+/** A Git login's refusal: the same for a landing and a pull request, decided as a push is. */
+const gitRefusal = (code: string): Refusal | null => {
+  switch (code) {
+    case "git_login":
+      // The server's words name the CLI's command; here the way is the link below.
+      return { title: "Connect a Git login first.", detail: "Mend pushes with your own Git login for this repository's host, and you have none that works there. Connect one, then try again.", fix: "logins", again: false };
+    case "git_consent":
+      return { title: "May your Git login push to this project's repository?", detail: "Someone else made this project, so Mend pushes with your login only once you allow it.", fix: "allow", again: false };
+    case "git_without":
+      return { title: "You chose no Git login for this project.", detail: "Nothing is pushed without one. Allow your login to land here.", fix: "allow", again: false };
+  }
+  return null;
+};
+
+/** No answer: the ask may have been taken. Asking again under the same operation id is safe. */
+const unanswered = (what: string): Refusal => ({ title: `Mend doesn't know whether the ${what} was asked.`, detail: "The server didn't answer. Trying again is safe: the server takes the same ask once.", fix: null, again: true });
+
+/** A landing that wasn't asked, in words. */
+export const landRefusal = (f: Failure): Refusal => {
+  if (f.kind === "unreachable") return unanswered("landing");
+  if (f.kind === "refused") {
+    const git = gitRefusal(f.code);
+    if (git !== null) return git;
+    switch (f.code) {
+      case "no_repository":
+        return plain("This project has no repository to land into.", "");
+      case "no_change":
+        return plain("Nothing to land yet.", sentence(f.message));
+      case "branch":
+        // The server's words name the CLI's flag; here the name is the field above.
+        return plain("Name another branch.", `${sentence(f.message.replace(/: name another with --as$/, ""))} Name another above.`);
+      case "invalid":
+        return plain("That isn't a name Mend takes for a branch.", sentence(f.message));
+      case "running":
+        return plain("A turn is running.", "Land once it ends: a turn that runs changes the work while it is landed.");
+      case "busy":
+        return plain("Another landing is under way.", sentence(f.message));
+    }
+    if (f.status >= 500 || f.status === 429) return { ...failureWords(f, "The landing"), fix: null, again: true };
+  }
+  return { ...failureWords(f, "The landing"), fix: null, again: false };
+};
+
+/** A pull request that wasn't asked, in words. */
+export const pullRefusal = (f: Failure): Refusal => {
+  if (f.kind === "unreachable") return unanswered("pull request");
+  if (f.kind === "refused") {
+    const git = gitRefusal(f.code);
+    if (git !== null) return git;
+    switch (f.code) {
+      case "no_landing":
+        return plain("No landing has pushed yet.", "Land the change first: a pull request is made from the branch a landing pushed.");
+      case "not_github":
+        return plain("Pull requests are made on GitHub only.", sentence(f.message));
+      case "invalid":
+        return plain("That can't be asked.", sentence(f.message));
+    }
+    if (f.status >= 500 || f.status === 429) return { ...failureWords(f, "The pull request"), fix: null, again: true };
+  }
+  return { ...failureWords(f, "The pull request"), fix: null, again: false };
+};
+
+/** A landing still going: the lander moves it on its own. */
+export const going = (l: Landing): boolean => l.state === "marking" || l.state === "deriving" || l.state === "committing" || l.state === "pushing";
+
+/** A pull request still there on GitHub, being asked for, or being merged: the one there for its landing. */
+export const live = (p: PullRequest): boolean => p.state === "asked" || p.state === "open" || p.state === "merging";
+
+/**
+ * Whether a pull request may be asked from landing `l`: one that pushed to a repository on a forge
+ * (by URL; a repository on the server's own disk has none), with none live for it already.
+ */
+export const pullable = (l: Landing, pulls: ReadonlyArray<PullRequest>): boolean => l.state === "pushed" && /^https?:\/\//.test(l.repository ?? "") && !pulls.some((p) => p.landing === l.id && live(p));
+
+/** A commit's short name, as git shows it. */
+export const shortCommit = (commit: string): string => commit.slice(0, 7);
+
+/** A landing's state in a word, once it is done; one going says what it does in the server's words. */
+export const LANDED: Readonly<Record<string, string>> = { pushed: "Pushed", nothing: "Nothing new", refused: "Not landed", failed: "Failed" };
+
+export const landingState = (l: Landing): string => LANDED[l.state] ?? sentence(l.words);
+
+/** A pull request's state in a word. */
+export const PULLED: Readonly<Record<string, string>> = { asked: "Asked of GitHub", open: "Open", merging: "Merging", merged: "Merged", closed: "Closed", refused: "Refused", failed: "Failed" };
+
+export const pullState = (p: PullRequest): string => PULLED[p.state] ?? sentence(p.state);
+
+const resolve = (ref: string) => SCHEMAS[ref.replace("#/components/schemas/", "")];
+
+/**
+ * What asking for a pull request from landing `landing` would send (`GET
+ * /sessions/{id}/pull-requests/preview`): the agent's own commits' words, or Mend's (`from:
+ * "mend"`), into `base` or the repository's default branch. An ask with no title or body sends
+ * exactly these.
+ */
+export const readPreview = (session: string, landing: string, base: string): Promise<Result<PullRequestPreview>> => {
+  const schema = SCHEMAS["PullRequestPreview"];
+  const query = `?landing=${encodeURIComponent(landing)}&base=${encodeURIComponent(base)}`;
+  return call<PullRequestPreview>(`/sessions/${encodeURIComponent(session)}/pull-requests/preview${query}`, (v) => (schema === undefined ? "no schema" : conforms(v, schema, resolve)));
+};
+
+/** Whose words the server sends in place of a field left empty, by the preview's `from`. */
+export const emptyWords = (from: "commits" | "mend" | null): string =>
+  from === "mend" ? "Left empty, Mend's own words are sent." : from === "commits" ? "Left empty, the agent's own words are sent." : "Left empty, the agent's own words are sent, or Mend's when it has none.";

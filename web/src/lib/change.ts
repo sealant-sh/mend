@@ -51,9 +51,13 @@ export const waitable = (f: Failure): boolean => f.kind === "refused" && f.statu
 
 /**
  * Whether a read that failed may go well if tried again by the person: no answer, the server's own
- * failure, or its waits spent. A refusal of the read itself (`too_large`, `no_file`…) may not.
+ * failure, or its waits spent. A refusal of the read itself (`too_large`, `no_file`…) may not, nor
+ * a server that keeps no saves (`no_store`), which stays so until it is started again.
  */
-export const retryable = (f: Failure): boolean => f.kind === "unreachable" || (f.kind === "refused" && (f.status >= 500 || f.status === 429));
+export const retryable = (f: Failure): boolean => f.kind === "unreachable" || (f.kind === "refused" && f.code !== "no_store" && (f.status >= 500 || f.status === 429));
+
+/** Whether a refusal is the server saying it keeps no saves: no change, diff or landing until it is started with a store. */
+export const noStore = (f: Failure): boolean => f.kind === "refused" && f.code === "no_store";
 
 /** The longest wait between tries, and how many tries a read gets before it says what stopped it. */
 const MAX_WAIT_MS = 5_000;

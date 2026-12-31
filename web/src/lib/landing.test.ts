@@ -1,0 +1,103 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+import type { Failure } from "#/api/client.ts";
+import type { Landing, PullRequest } from "#/api/generated.ts";
+
+import { emptyWords, going, LANDED, landingState, landRefusal, live, PULLED, pullable, pullRefusal, pullState } from "./landing.ts";
+
+const refused = (status: number, code: string, message: string): Failure => ({ kind: "refused", status, code, message, retryAfter: null });
+
+const landing = (over: Partial<Landing> = {}): Landing => ({ id: "l1", branch: "mend/fix-cart", state: "pushed", words: "pushed", asked_at: "2026-12-31T10:00:00Z", repository: "https://github.com/acme/checkout.git", ...over });
+
+const pull = (over: Partial<PullRequest> = {}): PullRequest => ({ id: "p1", landing: "l1", repository: "https://github.com/acme/checkout.git", head: "mend/fix-cart", base: "main", title: "Fix the cart", body: "", state: "open", words: "open", asked_at: "2026-12-31T10:00:00Z", ...over });
+
+describe("a landing's refusals, in words", () => {
+  it("says what fixes a Git login's refusal: a login connected, or the person's allowed", () => {
+    expect(landRefusal(refused(409, "git_login", "connect a GitHub login for github.com"))).toMatchObject({ title: "Connect a Git login first.", fix: "logins" });
+    expect(landRefusal(refused(409, "git_consent", "allow your login"))).toMatchObject({ fix: "allow" });
+    expect(landRefusal(refused(409, "git_without", "you said without"))).toMatchObject({ title: "You chose no Git login for this project.", fix: "allow" });
+  });
+
+  it("drops the CLI's flag from a branch refusal, and asks for another name here", () => {
+    const r = landRefusal(refused(409, "branch", "mend/main is the project's default branch: name another with --as"));
+    expect(r.detail).toBe("mend/main is the project's default branch. Name another above.");
+    expect(r.detail).not.toContain("--as");
+  });
+
+  it("asks again the same only when no answer came, never after the server's word", () => {
+    expect(landRefusal({ kind: "unreachable" })).toMatchObject({ again: true, title: "Mend doesn't know whether the landing was asked." });
+    expect(landRefusal(refused(409, "running", "a turn of the session is running")).again).toBe(false);
+    expect(landRefusal(refused(500, "internal", "the store failed")).again).toBe(true);
+  });
+});
+
+describe("a pull request's refusals, in words", () => {
+  it("names each code of the ask in the console's words", () => {
+    expect(pullRefusal(refused(409, "no_landing", "no landing pushed")).title).toBe("No landing has pushed yet.");
+    expect(pullRefusal(refused(409, "not_github", "gitlab.com is not GitHub: merge requests come later"))).toMatchObject({ title: "Pull requests are made on GitHub only.", detail: "gitlab.com is not GitHub: merge requests come later." });
+    expect(pullRefusal(refused(409, "git_consent", "allow")).fix).toBe("allow");
+    expect(pullRefusal({ kind: "unreachable" }).again).toBe(true);
+  });
+});
+
+describe("whether a pull request may be asked from a landing", () => {
+  it("only from one that pushed to a repository by URL, with none live for it", () => {
+    expect(pullable(landing(), [])).toBe(true);
+    expect(pullable(landing({ state: "nothing" }), [])).toBe(false);
+    expect(pullable(landing({ repository: "/srv/repos/checkout" }), [])).toBe(false);
+    expect(pullable(landing(), [pull()])).toBe(false);
+    expect(pullable(landing(), [pull({ state: "asked" })])).toBe(false);
+    // One merged or closed is no longer the one there: a new one may be asked.
+    expect(pullable(landing(), [pull({ state: "merged" })])).toBe(true);
+    expect(pullable(landing(), [pull({ landing: "l0" })])).toBe(true);
+  });
+});
+
+describe("a landing's and a pull request's state, in a word", () => {
+  it("says a done landing's state shortly, and one going in the server's words", () => {
+    expect(landingState(landing())).toBe("Pushed");
+    expect(landingState(landing({ state: "refused", words: "not landed · protected" }))).toBe("Not landed");
+    expect(landingState(landing({ state: "marking", words: "waiting for the workspace to save its work" }))).toBe("Waiting for the workspace to save its work.");
+    expect(pullState(pull())).toBe("Open");
+    expect(pullState(pull({ state: "asked" }))).toBe("Asked of GitHub");
+  });
+});
+
+/** The states the API document lists for a schema's `state`, from its description's `code` words (the tests run in `web/`). */
+const documented = (schema: string): ReadonlyArray<string> => {
+  const doc = JSON.parse(readFileSync(join(process.cwd(), "..", "docs", "api", "openapi.json"), "utf8")) as { components: { schemas: Record<string, { properties: Record<string, { description?: string }> }> } };
+  const description = doc.components.schemas[schema]?.properties["state"]?.description ?? "";
+  return [...description.matchAll(/`([a-z_]+)`/g)].map((m) => m[1] ?? "");
+};
+
+describe("every state the API document lists has its words", () => {
+  it("a landing's: a word once done, the server's words while it goes", () => {
+    const states = documented("Landing");
+    expect(states).toContain("pushed");
+    for (const state of states) {
+      const l = landing({ state, words: "doing it" });
+      expect(going(l) || LANDED[state] !== undefined, state).toBe(true);
+    }
+  });
+
+  it("a pull request's: a word each, and the live ones are the one there for their landing", () => {
+    // The document names none yet: until it does, the states docs/blood-git-logins.md gives.
+    const listed = documented("PullRequest");
+    const states = listed.length > 0 ? listed : ["asked", "open", "merging", "merged", "closed", "refused", "failed"];
+    for (const state of states) expect(PULLED[state], state).toBeDefined();
+    expect(live(pull({ state: "merging" }))).toBe(true);
+    expect(pullable(landing(), [pull({ state: "merging" })])).toBe(false);
+    expect(pullState(pull({ state: "merging" }))).toBe("Merging");
+  });
+});
+
+describe("what an empty field sends", () => {
+  it("says whose words go in its place, by the preview's from", () => {
+    expect(emptyWords("commits")).toBe("Left empty, the agent's own words are sent.");
+    expect(emptyWords("mend")).toBe("Left empty, Mend's own words are sent.");
+    expect(emptyWords(null)).toContain("or Mend's when it has none");
+  });
+});
