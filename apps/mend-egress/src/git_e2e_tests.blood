@@ -217,7 +217,7 @@ test "a Git login under Restricted access, behind the address guard, and taken a
 
 @tag("egress")
 test "over transparent TCP to a bound forge on a port other than 443, a fetch gets the Git login and a push is refused, as a microVM's would" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let Some(bin) = needs_bin("git binding over transparent TCP") else {
             assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
             return

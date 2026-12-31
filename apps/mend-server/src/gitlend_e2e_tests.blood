@@ -239,7 +239,7 @@ priv fn token_in_workspace(r: Rig, sid: str) -> str needs { std.sys.Env, std.sys
 @tag("db")
 @timeout(ms: 1_200_000)
 test "a Git login lent to the workspace's proxy: a private clone holds no token, someone else's project asks first and says nothing to others, a public one asks nothing, LFS is said, and a removed login is taken back" {
-    provide { std.sys.Host, ossl.Sys } {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let name = "a Git login lent to the workspace's proxy: a private clone holds no token, someone else's project asks first and says nothing to others, a public one asks nothing, LFS is said, and a removed login is taken back"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()
