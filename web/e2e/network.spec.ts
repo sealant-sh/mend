@@ -118,8 +118,8 @@ test("a row that can't be read is said at its field before anything is sent, and
   await form.getByLabel("Host", { exact: true }).fill("*.pypi.org");
   await form.getByRole("button", { name: "Save the policy" }).click();
   const alert = form.getByRole("alert").filter({ hasText: "The policy wasn't saved." });
-  // The proxy's own rule, in the server's words.
-  await expect(alert).toContainText("Wildcards are not hosts; name each host.");
+  // The server's refusal, in its words.
+  await expect(alert).toContainText("*.pypi.org is a wildcard: name each host instead.");
   expect((await op.get<{ revision: number }>(`/projects/${id}/network`)).body.revision).toBe(0);
 });
 

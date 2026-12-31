@@ -107,8 +107,7 @@ export const networkRefusal = (f: Failure): NetworkRefusal => {
       case "stale":
         return { title: "Someone changed the policy while you were changing it.", detail: "Nothing of yours was saved. Read it again, and decide again.", stale: true };
       case "invalid":
-        // The proxy's own rules name their list ("allow: …"), which a person never sees.
-        return { title: "The policy wasn't saved.", detail: sentence(f.message.replace(/^allow: /, "")), stale: false };
+        return { title: "The policy wasn't saved.", detail: sentence(f.message), stale: false };
       case "forbidden":
         return { title: "Only the organization's owners change it, signed in with their password.", detail: sentence(f.message), stale: false };
     }

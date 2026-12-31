@@ -73,7 +73,8 @@ describe("an owner's change, as the server takes it", () => {
       stale: true,
     });
     expect(networkRefusal(refused(400, "invalid", "pypi.org is listed twice: list it once, with all its ports"))).toEqual({ title: "The policy wasn't saved.", detail: "pypi.org is listed twice: list it once, with all its ports.", stale: false });
-    expect(networkRefusal(refused(400, "invalid", "allow: wildcards are not hosts; name each host")).detail).toBe("Wildcards are not hosts; name each host.");
+    // A host keeps its own spelling at the start of the sentence.
+    expect(networkRefusal(refused(400, "invalid", "*.pypi.org is a wildcard: name each host instead")).detail).toBe("*.pypi.org is a wildcard: name each host instead.");
     expect(networkRefusal(refused(403, "forbidden", "an access key cannot do this: sign in with your password")).title).toBe("Only the organization's owners change it, signed in with their password.");
     expect(networkRefusal({ kind: "unreachable" }).stale).toBe(false);
   });
