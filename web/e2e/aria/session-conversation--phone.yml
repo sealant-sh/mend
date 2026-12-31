@@ -1,0 +1,32 @@
+- main:
+  - link "Back to Inbox":
+    - /url: /
+  - heading "Fix the cart total" [level=1]
+  - paragraph: checkout · Codex
+  - text: No machine can take it
+  - article "Turn 1":
+    - paragraph: The cart total skips the discount. Find out why and fix it.
+    - paragraph: Looking at how the total is worked out.
+    - button "Rannpm test -- cart failed":
+      - text: Ran
+      - code: npm test -- cart
+      - text: failed
+    - paragraph: The discount was taken after tax. It now comes off first.
+    - text: Edited
+    - code: src/cart.ts
+    - button "Rannpm test -- cart":
+      - text: Ran
+      - code: npm test -- cart
+  - article "Turn 2":
+    - paragraph: Add a test for a discount larger than the total.
+    - paragraph: Adding the test next to the others.
+    - text: Ran
+    - code: npm test -- cart
+    - text: running
+  - paragraph
+  - paragraph: A prompt you send now runs after this turn.
+  - button "Stop turn"
+  - textbox "Message to the agent":
+    - /placeholder: Queue the next prompt
+  - text: Codex
+  - button "Send" [disabled]

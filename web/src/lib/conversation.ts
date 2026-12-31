@@ -1,0 +1,234 @@
+import type { EventData, EventKind } from "#/api/generated.ts";
+
+/**
+ * A session's conversation, folded from its record (`GET /sessions/{id}/events`, docs/blood-api.md
+ * "Events"), one event at a time, in order: each turn's prompt, the agent's reply as text and items
+ * in the order they came, its requests and their answers, how it ended; and between turns, what
+ * else happened to the session, in the server's words. Pure: the page draws from it, and a test
+ * reads it.
+ */
+
+export type ItemKind = "message" | "reasoning" | "command" | "file_change" | "tool_call" | "plan" | "other";
+
+export interface Item {
+  readonly id: string;
+  /** As the server says it; a newer word is kept, and shown as `other` is. */
+  readonly kind: string;
+  readonly done: boolean;
+  readonly agentType: string;
+  readonly title: string;
+  readonly text: string;
+  readonly failed: boolean;
+  readonly cut: boolean;
+}
+
+export type Question = NonNullable<EventData["turn.request"]["request"]["questions"]>[number];
+
+export interface Request {
+  readonly id: string;
+  readonly ask: string;
+  readonly kind: string;
+  readonly title: string;
+  readonly reason: string;
+  readonly questions: ReadonlyArray<Question>;
+  readonly deadline: string;
+  /** The answer the server took: from the owner, or its own when no one answered in time. */
+  readonly answer: EventData["turn.answer"] | null;
+  /** Whether the answer reached the agent, once the node says. */
+  readonly delivered: boolean | null;
+  /** The agent no longer waits for an answer, and why. */
+  readonly closed: string | null;
+}
+
+/** What the agent said in a turn, in order: a run of text, or an item (by id). */
+export type Part = { readonly kind: "text"; readonly text: string } | { readonly kind: "item"; readonly id: string } | { readonly kind: "request"; readonly id: string };
+
+export type Phase = "queued" | "running" | "stopping" | "settled";
+
+export interface Turn {
+  readonly id: string;
+  readonly ordinal: number;
+  readonly prompt: string;
+  readonly phase: Phase;
+  /** `completed`, `failed`, `interrupted`, or a newer server's word, once settled. */
+  readonly outcome: string;
+  readonly reason: string;
+  readonly parts: ReadonlyArray<Part>;
+  readonly items: ReadonlyMap<string, Item>;
+  readonly requests: ReadonlyMap<string, Request>;
+  readonly usage: EventData["turn.usage"]["usage"] | null;
+}
+
+/** Something that happened to the session between turns, in words a person reads. */
+export interface Note {
+  readonly seq: number;
+  readonly kind: EventKind;
+  readonly words: string;
+  /** Worth a person's attention (a stop, a refusal, work not saved), not only a fact. */
+  readonly tone: "plain" | "warning";
+}
+
+export type Entry = { readonly kind: "turn"; readonly id: string } | { readonly kind: "note"; readonly note: Note };
+
+export interface Conversation {
+  readonly entries: ReadonlyArray<Entry>;
+  readonly turns: ReadonlyMap<string, Turn>;
+  /** The words the session waits with now, and the turn that waits, or null when nothing waits. */
+  readonly waiting: { readonly words: string; readonly turn: string } | null;
+  /** The last event folded: the stream follows on from it. */
+  readonly lastSeq: number;
+  /** The machine the session's last workspace was placed on: a placement elsewhere is a move. */
+  readonly node: string | null;
+}
+
+export const EMPTY: Conversation = { entries: [], turns: new Map(), waiting: null, lastSeq: 0, node: null };
+
+/** An event as the stream gives it: its sequence number, its kind, its data (checked to read). */
+export type SessionEvent = { [K in EventKind]: { readonly seq: number; readonly kind: K; readonly data: EventData[K] } }[EventKind];
+
+const sentence = (text: string): string => {
+  const t = text.trim();
+  if (t === "") return "";
+  const first = t.charAt(0).toUpperCase() + t.slice(1);
+  return /[.!?]$/.test(first) ? first : `${first}.`;
+};
+
+const withTurn = (c: Conversation, id: string, change: (t: Turn) => Turn): Conversation => {
+  const t = c.turns.get(id);
+  if (t === undefined) return c;
+  const turns = new Map(c.turns);
+  turns.set(id, change(t));
+  return { ...c, turns };
+};
+
+const note = (c: Conversation, seq: number, kind: EventKind, words: string, tone: Note["tone"] = "plain"): Conversation =>
+  words === "" ? c : { ...c, entries: [...c.entries, { kind: "note", note: { seq, kind, words, tone } }] };
+
+const landingWords = (state: string, branch: string, reason: string): string => {
+  switch (state) {
+    case "pushed":
+      return `Landed on ${branch}.`;
+    case "nothing":
+      return `Nothing new to land on ${branch}.`;
+    default:
+      return reason === "" ? `The landing on ${branch} ended: ${state}.` : sentence(reason);
+  }
+};
+
+/** The conversation after event `e`. An event already folded (a stream that follows on) changes nothing. */
+export const fold = (c: Conversation, e: SessionEvent): Conversation => {
+  if (e.seq <= c.lastSeq) return c;
+  const next = foldOne(c, e);
+  return { ...next, lastSeq: e.seq };
+};
+
+const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
+  switch (e.kind) {
+    case "turn.queued": {
+      if (c.turns.has(e.data.turn_id)) return c;
+      const turn: Turn = { id: e.data.turn_id, ordinal: e.data.ordinal, prompt: e.data.prompt, phase: "queued", outcome: "", reason: "", parts: [], items: new Map(), requests: new Map(), usage: null };
+      const turns = new Map(c.turns);
+      turns.set(turn.id, turn);
+      return { ...c, turns, entries: [...c.entries, { kind: "turn", id: turn.id }] };
+    }
+    case "turn.running": {
+      const ran = withTurn(c, e.data.turn_id, (t) => (t.phase === "queued" ? { ...t, phase: "running" } : t));
+      return ran.waiting?.turn === e.data.turn_id ? { ...ran, waiting: null } : ran;
+    }
+    case "turn.stopping":
+      return withTurn(c, e.data.turn_id, (t) => (t.phase === "settled" ? t : { ...t, phase: "stopping" }));
+    case "turn.settled": {
+      const settled = withTurn(c, e.data.turn_id, (t) => ({ ...t, phase: "settled", outcome: e.data.outcome, reason: e.data.reason ?? "" }));
+      return settled.waiting?.turn === e.data.turn_id ? { ...settled, waiting: null } : settled;
+    }
+    case "turn.text":
+      return withTurn(c, e.data.turn_id, (t) => {
+        const last = t.parts.at(-1);
+        const parts = last?.kind === "text" ? [...t.parts.slice(0, -1), { kind: "text" as const, text: last.text + e.data.text }] : [...t.parts, { kind: "text" as const, text: e.data.text }];
+        return { ...t, parts };
+      });
+    case "turn.item":
+      return withTurn(c, e.data.turn_id, (t) => {
+        const i = e.data.item;
+        const item: Item = { id: i.id, kind: i.kind, done: i.status === "finished", agentType: i.agent_type ?? "", title: i.title ?? "", text: i.text ?? "", failed: i.failed ?? false, cut: i.cut ?? false };
+        const items = new Map(t.items);
+        const seen = items.has(i.id);
+        items.set(i.id, item);
+        return { ...t, items, parts: seen ? t.parts : [...t.parts, { kind: "item", id: i.id }] };
+      });
+    case "turn.usage":
+      return withTurn(c, e.data.turn_id, (t) => ({ ...t, usage: e.data.usage }));
+    case "turn.request":
+      return withTurn(c, e.data.turn_id, (t) => {
+        const r = e.data.request;
+        if (t.requests.has(r.id)) return t;
+        const requests = new Map(t.requests);
+        requests.set(r.id, { id: r.id, ask: r.ask, kind: r.kind, title: r.title, reason: r.reason ?? "", questions: r.questions ?? [], deadline: r.deadline ?? "", answer: null, delivered: null, closed: null });
+        return { ...t, requests, parts: [...t.parts, { kind: "request", id: r.id }] };
+      });
+    case "turn.answer":
+      return withRequest(c, e.data.turn_id, e.data.request_id, (r) => ({ ...r, answer: e.data }));
+    case "turn.answered":
+      return e.data.request_id === undefined ? c : withRequest(c, e.data.turn_id, e.data.request_id, (r) => ({ ...r, delivered: e.data.delivered }));
+    case "turn.request_closed":
+      return e.data.request_id === undefined ? c : withRequest(c, e.data.turn_id, e.data.request_id, (r) => ({ ...r, closed: e.data.reason ?? "" }));
+    case "session.waiting":
+      return { ...c, waiting: { words: sentence(e.data.reason), turn: e.data.turn_id ?? "" } };
+    case "session.drained":
+    case "session.stopped_no_access":
+      return note(c, e.seq, e.kind, sentence(e.data.why), "warning");
+    case "session.idle_stop":
+      return note(c, e.seq, e.kind, e.data.words === undefined || e.data.words === "" ? "Stopped after it sat idle." : sentence(e.data.words));
+    case "session.deleted":
+      return note(c, e.seq, e.kind, "The session was deleted.", "warning");
+    case "login.refused":
+      return note(c, e.seq, e.kind, sentence(e.data.reason), "warning");
+    case "restore.chosen":
+      return note(c, e.seq, e.kind, e.data.lost === undefined || e.data.lost === "" ? "A lost save was dealt with." : sentence(e.data.lost));
+    case "workspace.removed":
+      // Routine: a workspace removed after its work was saved is nothing a person acts on.
+      return c;
+    case "workspace.discarded":
+      return note(c, e.seq, e.kind, e.data.lost === undefined || e.data.lost === "" ? "What its workspace held unsaved was discarded." : sentence(e.data.lost), "warning");
+    case "save.settled":
+      // A save that worked is routine; one that failed puts work at risk.
+      return e.data.state === "saved" ? c : note(c, e.seq, e.kind, e.data.reason === undefined || e.data.reason === "" ? "Its work was not saved." : sentence(e.data.reason), "warning");
+    case "checkpoint.made":
+    case "landing.started":
+      // Routine, or said once it ends (`landing.ended`).
+      return c;
+    case "landing.ended":
+      return note(c, e.seq, e.kind, landingWords(e.data.state, e.data.branch, e.data.reason ?? ""), e.data.state === "pushed" || e.data.state === "nothing" ? "plain" : "warning");
+    case "workspace.placed": {
+      // A move is a placement on another machine than the last one. `inc` counts the session's
+      // workspaces on one machine, so a workspace made again on the same machine is no move.
+      const moved = c.node !== null && c.node !== e.data.node;
+      const placed = { ...c, node: e.data.node };
+      return moved ? note(placed, e.seq, e.kind, `It moved to another machine, ${e.data.node}.`) : placed;
+    }
+  }
+};
+
+const withRequest = (c: Conversation, turn: string, id: string, change: (r: Request) => Request): Conversation =>
+  withTurn(c, turn, (t) => {
+    const r = t.requests.get(id);
+    if (r === undefined) return t;
+    const requests = new Map(t.requests);
+    requests.set(id, change(r));
+    return { ...t, requests };
+  });
+
+/** The request a person may answer now: open, not answered, not closed. */
+export const openRequest = (c: Conversation): { readonly turn: Turn; readonly request: Request } | null => {
+  for (const t of [...c.turns.values()].reverse()) {
+    if (t.phase === "settled") continue;
+    for (const r of t.requests.values()) if (r.answer === null && r.closed === null) return { turn: t, request: r };
+  }
+  return null;
+};
+
+/** The oldest turn not settled: the one a stop stops (`store.stop_open_turn`). */
+export const oldestOpen = (c: Conversation): Turn | undefined => [...c.turns.values()].filter((t) => t.phase !== "settled").sort((a, b) => a.ordinal - b.ordinal)[0];
+
+/** Whether a turn is under way (queued, running or stopping): the composer queues the next one after it. */
+export const busy = (c: Conversation): boolean => [...c.turns.values()].some((t) => t.phase !== "settled");

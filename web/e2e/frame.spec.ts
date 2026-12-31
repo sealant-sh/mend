@@ -72,3 +72,25 @@ test("on a phone the tab bar takes the sidebar's place: Inbox is home, New sessi
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(`${server.url}/sign-in`);
 });
+
+test("on a phone, a session or project that isn't there, or doesn't load, still has a way back", async ({ page, server, ada }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${server.url}/sign-in`);
+  await page.getByLabel("Login").fill(ada.login);
+  await page.getByLabel("Password", { exact: true }).fill(ada.password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible();
+  const missing = "00000000-0000-4000-8000-000000000000";
+  await page.goto(`${server.url}/s/${missing}`);
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  await page.getByRole("link", { name: "Back to Inbox" }).click();
+  await expect(page.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible();
+  await page.goto(`${server.url}/p/${missing}`);
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  await page.getByRole("link", { name: "Back to Projects" }).click();
+  await expect(page).toHaveURL(`${server.url}/p`);
+  // The projects can't be read: the page says so, and the way back is there.
+  await page.route((url) => url.pathname === "/projects", (r) => r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "internal", message: "the server could not answer" }) }));
+  await page.goto(`${server.url}/p/${missing}`);
+  await expect(page.getByRole("link", { name: "Back to Projects" })).toBeVisible();
+});

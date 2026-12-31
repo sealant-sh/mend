@@ -3,10 +3,10 @@ import { join } from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { invite, type Session, signInAs } from "./api.ts";
+import { appendEvent, askedFor, invite, type Session, signInAs } from "./api.ts";
 import { BUILD_A } from "./builds.ts";
 import { expect, expectAccessible, test, type Fixtures } from "./fixtures.ts";
-import { madeUpPassword, type Person, type Server } from "./rig.ts";
+import { madeUpPassword, type Person, type Postgres, type Server } from "./rig.ts";
 import { STATES_DIR } from "./sheet.ts";
 
 /**
@@ -20,6 +20,7 @@ import { STATES_DIR } from "./sheet.ts";
 
 interface Ctx extends Pick<Fixtures, "server" | "ada"> {
   readonly page: Page;
+  readonly pg: Postgres;
 }
 
 interface State {
@@ -444,6 +445,92 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "session-conversation",
+    says: "A session's conversation: a finished turn with its text and steps, and the next one running",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const made = await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" });
+      const sid = made.body.id;
+      const first = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "The cart total skips the discount. Find out why and fix it." })).body.id;
+      const e = (turn: string, kind: string, data: unknown) => appendEvent(pg, server, sid, turn, kind, data);
+      e(first, "turn.running", { turn_id: first });
+      e(first, "turn.text", { turn_id: first, text: "Looking at how the total is worked out." });
+      e(first, "turn.item", { turn_id: first, item: { id: "i1", kind: "command", status: "finished", title: "npm test -- cart", text: "1 failed, 12 passed", failed: true } });
+      e(first, "turn.text", { turn_id: first, text: "The discount was taken after tax. It now comes off first." });
+      e(first, "turn.item", { turn_id: first, item: { id: "i2", kind: "file_change", status: "finished", title: "src/cart.ts" } });
+      e(first, "turn.item", { turn_id: first, item: { id: "i3", kind: "command", status: "finished", title: "npm test -- cart", text: "13 passed" } });
+      e(first, "turn.settled", { turn_id: first, outcome: "completed" });
+      e("", "checkpoint.made", { n: 1, commit: "a".repeat(40) });
+      const second = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Add a test for a discount larger than the total." })).body.id;
+      e(second, "turn.running", { turn_id: second });
+      e(second, "turn.text", { turn_id: second, text: "Adding the test next to the others." });
+      e(second, "turn.item", { turn_id: second, item: { id: "i4", kind: "command", status: "started", title: "npm test -- cart" } });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("article", { name: "Turn 2" })).toContainText("Adding the test next to the others.");
+    },
+  },
+  {
+    name: "session-request",
+    says: "The agent asks to run a command: Approve once, Always allow in this session, Deny",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Clean the build" })).body.id;
+      const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Clean the build and run the tests." })).body.id;
+      appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+      appendEvent(pg, server, sid, turn, "turn.text", { turn_id: turn, text: "The build folder holds old output. I'll clear it first." });
+      askedFor(pg, server, sid, turn, { id: "r1", ask: "approval", kind: "command", title: "rm -rf build", reason: "to start from a clean build" });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("button", { name: "Approve once" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-question",
+    says: "The agent asks a question with choices, and Something else",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Add the discount rule" })).body.id;
+      const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Add the discount rule from the ticket." })).body.id;
+      appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+      askedFor(pg, server, sid, turn, { id: "q1", ask: "question", kind: "question", title: "", questions: [{ id: "which", text: "Which discount comes first when both apply?", options: ["Percentage", "Fixed amount"] }] });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("button", { name: "Send answer" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-git-consent",
+    says: "The session waits for its owner's word on their Git login, with the project's repositories",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      await op.post(`/sessions/${sid}/prompts`, { text: "Fix the cart total." });
+      pg.sql(server.db, `UPDATE sessions SET waiting = true, waiting_code = 'git_consent' WHERE id = '${sid}'`);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("button", { name: "Clone without my login" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-reconnecting",
+    says: "The server went away: Reconnecting, and a prompt that wasn't sent, kept in the composer",
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      await op.post(`/sessions/${sid}/prompts`, { text: "Fix the cart total." });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("article", { name: "Turn 1" })).toBeVisible();
+      await server.stop();
+      await expect(page.getByText("Reconnecting. The conversation shows what it had.")).toBeVisible({ timeout: 30_000 });
+      const box = page.getByRole("textbox", { name: "Message to the agent" });
+      await box.fill("And add a test for it.");
+      await box.press("Enter");
+      await expect(page.getByText("The prompt wasn't sent.")).toBeVisible();
+    },
+  },
+  {
     name: "projects-empty",
     says: "Projects, before any",
     reach: async ({ page, server, ada }) => {
@@ -661,10 +748,10 @@ test.beforeAll(() => {
 });
 
 for (const state of STATES) {
-  test(`state: ${state.name}`, async ({ page, server, ada, watched }) => {
+  test(`state: ${state.name}`, async ({ page, server, ada, watched, pg }) => {
     for (const e of state.expects ?? []) watched.allow(e);
     await page.setViewportSize({ width: 1280, height: 800 });
-    await state.reach({ page, server, ada });
+    await state.reach({ page, server, ada, pg });
     for (const w of WIDTHS) {
       await page.setViewportSize({ width: w.width, height: w.height });
       if (w.name === "phone" && state.onPhone !== undefined) await state.onPhone(page);

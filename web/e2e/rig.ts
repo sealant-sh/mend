@@ -121,7 +121,11 @@ export interface ServerOptions {
   /** A master key of its own (`--store-key-file`), so the server keeps people's logins. */
   readonly keepsLogins?: boolean;
   /** A stand-in forge the server may ask (`--forge-host`, `--forge-ca-file`), as 4.2b's tests do. */
-  readonly forge?: Forge;
+  readonly forge?: Forge;  /**
+   * What to wait for before the server stops: the page's files still loading (its fonts), so a
+   * stop never refuses one in flight and fails the test on the console's error.
+   */
+  readonly settle?: () => Promise<void>;
 }
 
 /** 4.2b's stand-in forge: GitHub's and GitLab's `/user` over TLS, every token made up. */
@@ -226,10 +230,12 @@ export const startServer = async (db: string, web: string, scratch: string, opti
     db,
     log: () => readFileSync(logPath, "utf8"),
     restart: async (dir: string) => {
+      await options.settle?.();
       if (child !== null) await stopChild(child);
       await launch(dir);
     },
     stop: async () => {
+      await options.settle?.();
       if (child !== null) await stopChild(child);
     },
   };

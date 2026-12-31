@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { Accepted, AcceptDraft, Done, GitLoginDraft, GitLoginList, GitLoginView, InvitationLook, LoginDraft, LoginList, LoginView, MarkDraft, Me, Project, ProjectDraft, ProjectList, ResetDraft, Session, SessionDraft, SessionSummary, SignInDraft, Turn } from "./generated.ts";
+import type { Accepted, AcceptDraft, AnswerDraft, AnswerResult, Done, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InvitationLook, LoginDraft, LoginList, LoginView, MarkDraft, Me, Project, ProjectDraft, ProjectList, ResetDraft, Session, SessionDraft, SessionSummary, SignInDraft, Turn, InterruptResult } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -56,6 +56,15 @@ export const createSession = (draft: SessionDraft, op: string): Promise<Result<S
 
 /** `POST /sessions/{id}/prompts`, under operation id `op`: sent again, the prompt is queued once. */
 export const sendPrompt = (id: string, text: string, op: string): Promise<Result<Turn>> => request("SendPrompt", { id, body: { text }, operation: op });
+
+/** `POST /sessions/{id}/interrupt`: stops the turn that runs, under an operation id (it never stops the next). */
+export const interruptTurn = (id: string, op: string): Promise<Result<InterruptResult>> => request("Interrupt", { id, operation: op });
+
+/** `POST /sessions/{id}/answer`: the owner's answer to the agent's request, under an operation id. */
+export const answerRequest = (id: string, draft: AnswerDraft, op: string): Promise<Result<AnswerResult>> => request("AnswerRequest", { id, body: draft, operation: op });
+
+/** `POST /projects/{id}/git`: whether the caller's own Git login may be used for the project's repositories. */
+export const answerGit = (projectId: string, draft: GitAnswerDraft): Promise<Result<GitAnswered>> => request("AnswerGit", { id: projectId, body: draft });
 
 /** `POST /sessions/{id}/mark`: done, or snoozed until a time, for this person alone. */
 export const markSession = (id: string, mark: MarkDraft): Promise<Result<SessionSummary>> => request("MarkSession", { id, body: mark });
