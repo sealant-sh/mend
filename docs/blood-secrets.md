@@ -32,6 +32,25 @@ found by its name, never its value.
 | OTLP headers, `SENTRY_DSN` | the environment | `Redacted` | never: a failed request is a code | redacted | never | the node's `docker` commands inherit the node's environment: same user only | none |
 | A repository URL with a login in it | — | refused: a project's URL may not hold one (`api.holds_login`); connect a Git login for the host instead | — | — | — | — | — |
 
+## A secret file from a container's mount
+
+The server refuses a secret file that another user may read or write (`private_file_problem`): the
+master key, `MEND_S3_SECRET_ACCESS_KEY_FILE` and `--database-url-file`. Mend ships no container of
+the server and plans none: `mend server start` runs Postgres in Docker and the server and node as
+programs of the user's own (in 4.4, as that user's systemd service). An operator who runs the server
+in a container anyway gets secrets mounted 0444 (Docker) or 0440 (Kubernetes with an `fsGroup`),
+which it refuses, saying why. Any one of these gives it the value:
+
+- the variable in place of the file: `MEND_S3_SECRET_ACCESS_KEY`, `MEND_DATABASE_URL`, which only
+  the server's own user (and root) can read in `/proc/<pid>/environ`;
+- the mount made 0400 and the server's user's: Compose's `secrets:` entry with `mode: 0400` and
+  `uid:`, or Kubernetes' `defaultMode: 0400` with no `fsGroup` on the pod;
+- a copy made at start, before the server runs: `install -m 600 /run/secrets/database-url
+  "$HOME/database-url"`, and `--database-url-file "$HOME/database-url"`.
+
+The master key is written by the server itself, 0600, on a volume it can write: it is never a
+mounted secret.
+
 ## What this changed
 
 - A secret file another user may read or write is refused, as the node's token file already was:
