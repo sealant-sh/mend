@@ -308,7 +308,7 @@ test "a Git login lent to the workspace's proxy: a private clone holds no token,
             assert false
             return
         }
-        let up = wait_said(server_log, "listening on http://127.0.0.1:$port", 1, 60_000)
+        let up = wait_listening(server_log, port, 1, 60_000)
         check(mut failures, up, "the server started")
         let ran: Option<()> = try {
             let base = "https://forge.test:${f.https}/smart"

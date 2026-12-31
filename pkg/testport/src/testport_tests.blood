@@ -1,0 +1,90 @@
+namespace testport
+
+priv fn lo(p: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), p) }
+
+/// Whether nothing holds `p` now: a bind without SO_REUSEADDR takes it.
+priv fn bindable(p: u16) -> bool needs { std.sys.Net } {
+    match move (try std.sys.Net.listen(lo(p), std.sys.ListenOptions { reuse_addr: false })) {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+test "the kernel's range is read from its file, and Linux's default stands for one that does not parse" {
+    assert ephemeral_low("32768\t60999\n") == 32_768
+    assert ephemeral_low("40000 65000") == 40_000
+    assert ephemeral_low("") == 32_768
+    assert ephemeral_low("abc") == 32_768
+    // A range at or under the band's own low end leaves no band: the default stands for it.
+    assert ephemeral_low("1024 65000") == 32_768
+}
+
+test "every port tried is in the band, none is one of ours by number, and none comes twice" {
+    let seen: Set<u16> = Set.new()
+    let given: u64 = 0
+    for i in 0..TRIES {
+        let p = candidate("a test", 7, i, 32_768)
+        if p == 0 { continue }
+        assert p >= LOW && p < 32_768
+        assert !is_fixed(p)
+        assert seen.insert(p)
+        given += 1
+    }
+    assert given >= TRIES - 200
+    // Two tests at once start apart.
+    assert candidate("one test", 7, 0, 32_768) != candidate("another test", 7, 0, 32_768)
+    assert is_fixed(29_000) && is_fixed(5_432) && !is_fixed(12_000)
+}
+
+test "a port the kernel gives a listener on port 0 is in its range for outgoing connections: why a test does not take one" {
+    provide { std.sys.Host } {
+        let low = ephemeral_low(std.sys.Fs.read_text(RANGE_FILE) ?? "")
+        let fd = std.sys.Net.listen(lo(0), std.sys.ListenOptions {})?
+        let port = std.sys.Net.local_port(fd) ?? 0
+        std.sys.Net.close_quiet(move fd)
+        assert port >= low
+    }
+}
+
+test "a port a listener holds is never given, the next one is" {
+    provide { std.sys.Host } {
+        let low = ephemeral_low(std.sys.Fs.read_text(RANGE_FILE) ?? "")
+        let first = pick_with("held", 11, low)?
+        let held = std.sys.Net.listen(lo(first), std.sys.ListenOptions { reuse_addr: false })?
+        let again: u16 = (try pick_with("held", 11, low)).ok() ?? 0
+        let free = bindable(again)
+        std.sys.Net.close_quiet(move held)
+        assert again != first
+        assert free
+    }
+}
+
+test "picked three hundred times beside three hundred open connections, each port is below the kernel's range and free" {
+    provide { std.sys.Host } {
+        let low = ephemeral_low(std.sys.Fs.read_text(RANGE_FILE) ?? "")
+        let lp = pick("beside connections")?
+        let server = std.sys.Net.listen(lo(lp), std.sys.ListenOptions { backlog: 512 })?
+        // Each connection's own end is a port of the kernel's range, as our suites' are.
+        let conns: Vec<std.os.Fd> = []
+        for _ in 0u64..300 {
+            match move (try std.sys.Net.connect(lo(lp), .None)) {
+                .Ok(c) => conns.push(c),
+                .Err(_) => {},
+            }
+        }
+        let opened = conns.len()
+        let bad: Vec<str> = []
+        for i in 0u64..300 {
+            let p: u16 = (try pick("beside connections $i")).ok() ?? 0
+            if p == 0 || p >= low || is_fixed(p) || p == lp || !bindable(p) { bad.push("$p") }
+        }
+        for c in move conns { std.sys.Net.close_quiet(move c) }
+        std.sys.Net.close_quiet(move server)
+        if !bad.is_empty() { std.sys.Stdio.eprintln("not good: ${std.text.join(bad, ", ")}") }
+        assert opened >= 250
+        assert bad.is_empty()
+    }
+}

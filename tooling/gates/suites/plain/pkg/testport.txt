@@ -1,0 +1,7 @@
+# The tests of pkg/testport that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+testport.a port a listener holds is never given, the next one is
+testport.a port the kernel gives a listener on port 0 is in its range for outgoing connections: why a test does not take one
+testport.every port tried is in the band, none is one of ours by number, and none comes twice
+testport.picked three hundred times beside three hundred open connections, each port is below the kernel's range and free
+testport.the kernel's range is read from its file, and Linux's default stands for one that does not parse

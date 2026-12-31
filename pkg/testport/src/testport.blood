@@ -1,0 +1,77 @@
+namespace testport
+
+// The one way a test picks a port for a listener of its own on 127.0.0.1.
+//
+// A port the kernel gave a listener on port 0 is from its range for outgoing connections
+// (`/proc/sys/net/ipv4/ip_local_port_range`, 32768 to 60999 by default). A test that closes that
+// listener and starts a server on the number later can find an outgoing connection's end on it
+// by then: our suites open many. So a test's port is from below that range, out of the ports a
+// job of ours uses by number (`fixed()`), from a start spread by the test's seed and a random salt
+// so two tests at once rarely meet, and bound once without SO_REUSEADDR before it is given:
+// that bind fails on a listener and on an outgoing connection's end alike.
+
+/// The lowest port a test is given.
+pub const LOW: u16 = 12_000
+
+/// Where the kernel's range for outgoing connections is read.
+pub const RANGE_FILE: str = "/proc/sys/net/ipv4/ip_local_port_range"
+
+/// The ports a job of ours uses by number, first and last, never picked: a local registry, Postgres,
+/// a stand-in forge, and the S3 stand-ins (29000 on, `tooling/s3-standin.sh`).
+pub fn fixed() -> Vec<(u16, u16)> { [(5_000, 5_010), (5_432, 5_432), (7_070, 7_070), (28_990, 29_110)] }
+
+/// How many ports are tried before a pick gives up.
+pub const TRIES: u64 = 512
+
+/// The first port of the kernel's range for outgoing connections, from the range file's text
+/// (`32768\t60999`): 32768, Linux's default, when it says nothing that parses.
+pub fn ephemeral_low(text: str) -> u16 {
+    let first = text.trim().split_whitespace().get_cloned(0) ?? ""
+    let n = std.num.parse_u64(first) ?? 0
+    if n <= LOW.to_u64() || n > 65_535 { 32_768 } else { n.to_u16() }
+}
+
+/// Whether `p` is one of the ports a job of ours uses by number.
+pub fn is_fixed(p: u16) -> bool {
+    for (a, b) in fixed() { if p >= a && p <= b { return true } }
+    false
+}
+
+/// The `i`th port to try for `seed` with `salt`, below `low`: from a start the two spread, on by a
+/// stride that is prime to the band's width, so every port of the band comes once; one of `fixed()`
+/// is 0, never given.
+pub fn candidate(seed: str, salt: u64, i: u64, low: u16) -> u16 {
+    let width = low.to_u64() - LOW.to_u64()
+    let start = std.hash.fnv1a_from(salt, std.bytes.of_str(seed).view_of()) % width
+    // 7919 is prime, and no band's width is a multiple of it but one of 7919 or more ports wide.
+    let stride = if width % 7_919 == 0 { 1 } else { 7_919 }
+    let p = (LOW.to_u64() + (start + i * stride) % width).to_u16()
+    if is_fixed(p) { 0 } else { p }
+}
+
+/// A port nothing holds now, on 127.0.0.1 below `low`, for `seed` with `salt`.
+pub fn pick_with(seed: str, salt: u64, low: u16) -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    for i in 0..TRIES {
+        let p = candidate(seed, salt, i, low)
+        if p == 0 { continue }
+        let probe = try std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), p), std.sys.ListenOptions { reuse_addr: false })
+        match move probe {
+            .Ok(fd) => {
+                std.sys.Net.close_quiet(move fd)
+                return p
+            },
+            .Err(_) => {},
+        }
+    }
+    fail std.sys.IoError { kind: .Other { code: 0 }, path: "no free port below $low for $seed in $TRIES tries" }
+}
+
+/// A port for a listener of the test named by `seed` (its name, or its suite's and its own):
+/// below the kernel's range for outgoing connections, out of `fixed()`, and free when given.
+pub fn pick(seed: str) -> u16 needs { std.sys.Fs, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
+    let low = ephemeral_low(std.sys.Fs.read_text(RANGE_FILE) ?? "")
+    let raw = std.sys.Random.bytes(8) catch { _ => fail std.sys.IoError { kind: .Other { code: 0 }, path: "no random bytes" } }
+    let salt: u64 = 0
+    for b in raw { salt = salt * 256 + b.to_u64() }
+    pick_with(seed, salt, low)?
+}

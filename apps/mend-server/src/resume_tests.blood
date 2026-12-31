@@ -330,13 +330,13 @@ priv struct Cut {
     file: str
 }
 
-priv fn cut_proxy(r: Rig, to: u16) -> Cut needs { std.sys.Fs, linux.Sys, std.sys.Process, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+priv fn cut_proxy(r: Rig, to: u16) -> Cut needs { std.sys.Fs, linux.Sys, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Net } fails { std.sys.IoError } {
     let root = sh_run("git rev-parse --show-toplevel")?.stdout.trim()
     let tool = std.path.join(root, "tooling/tcp-delay.py")
     let file = rig_path(r, "cut")
     let deadline = now_ns() + 30_000_000_000
     loop {
-        let port = (20_000 + (now_ns() / 1_000) % 12_000).to_u16()
+        let port = testport.pick("cut proxy ${r.dir}")?
         let p = start_bg(["python3", "-I", tool.clone(), "$port", "$to", "0", "", file.clone()], ["PATH=${std.sys.Env.var("PATH") ?? ""}"], rig_path(r, "cut.log"))?
         sleep_ms(500)
         let up = try sh_run("bash -c 'exec 3<>/dev/tcp/127.0.0.1/$port && echo up'")
@@ -703,7 +703,7 @@ priv fn measure_resume(name: str, large: bool) -> bool needs { linux.Sys, std.sy
         let b_port = s.port
         if s.store != "s3" {
             let root = sh_run("git rev-parse --show-toplevel")?.stdout.trim()
-            let p = (20_000 + (now_ns() / 1_000) % 12_000).to_u16()
+            let p = testport.pick("resume delay ${s.r.dir}")?
             delay = .Some(start_bg(["python3", "-I", std.path.join(root, "tooling/tcp-delay.py"), "$p", "${s.port}", "40", count_file.clone()], ["PATH=${std.sys.Env.var("PATH") ?? ""}"], rig_path(s.r, "delay.log"))?)
             sleep_ms(500)
             b_port = p

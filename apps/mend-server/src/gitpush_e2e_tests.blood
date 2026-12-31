@@ -117,7 +117,7 @@ test "a landing pushes with the person's Git login: pinned, never forced, once w
             return
         }
         let srv = srv0
-        check(mut failures, wait_said(server_log, "listening on http://127.0.0.1:$port", 1, 60_000), "the server started")
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
         let basic = lend_basic()
         let b64 = basic.replace("Basic ", "")
         let ran: Option<()> = try {
@@ -191,7 +191,7 @@ test "a landing pushes with the person's Git login: pinned, never forced, once w
             kill_bg(srv)
             std.sys.Fs.remove(hold)?
             srv = push_server(r, f, port, server_log)?
-            check(mut failures, wait_said(server_log, "listening on http://127.0.0.1:$port", 2, 60_000), "the server started again")
+            check(mut failures, wait_listening(server_log, port, 2, 60_000), "the server started again")
             let v: Option<api.Landing> = try std.json.decode<api.Landing>(asked.body)
             if v is .Some(l) {
                 let done = landing_done(port, r.key, sid, l.id, 300_000)

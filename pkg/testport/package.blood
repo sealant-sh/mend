@@ -1,0 +1,8 @@
+Package {
+    name: "testport"
+    version: "0.1.0"
+    // It reads the kernel's range of ports for outgoing connections, binds to try a port, and
+    // takes a random start; nothing else.
+    caps: [.Fs, .Net, .Random]
+    test_caps: [.Clock, .Stdio]
+}
