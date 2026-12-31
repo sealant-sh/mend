@@ -135,8 +135,9 @@ test "a person's request carries its trace to the node that runs its turn, kept 
         // Given time to send what it holds: a stranger's trace would be among it.
         let stranger = traces_holding(rig_path(r, "server-otel"), STRANGER) + traces_holding(rig_path(r, "node-otel"), STRANGER)
         check(mut failures, stranger == 0, "a trace sent without a key was never taken: $stranger exports hold it")
-        // The collectors, as this rig's: each is the stand-in, given a directory of this rig.
-        let collector = testkill.Its { programs: ["standin.py"], dir: r.dir.clone() }
+        // The collectors, as this rig's: python3 running the stand-in (its argv[1] is `-I`), given a
+        // directory of this rig.
+        let collector = testkill.Its { programs: ["python3"], dir: r.dir.clone() }
         for pid in [spid, npid] { let _ = testkill.kill(std.num.parse_u64(pid) ?? 0, collector, 15) }
         if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}\nserver said:\n${std.sys.Fs.read_text(server_log) ?? ""}") }
         end_rig(r)
