@@ -234,6 +234,9 @@ test "a stale workspace's work is exported to the forge with the asker's Git log
             let cut_work = in_workspace(r, s.sid, "agent", "set -e; cd /workspace/repo; head -c 300000 /dev/urandom > blob.bin; printf 'after the cut\\n' > after-cut.txt; git add -A; git -c user.name=a -c user.email=a@a commit -qm 'after the cut'")?
             check(mut failures, cut_work.status == (std.sys.Exit.Code { code: 0 }), "node A's agent writes while cut off: ${cut_work.stderr}")
             nb = .Some(bg_node_b_with(r, b, port, egress)?)
+            // Prompted only once the server itself says node A is gone: before then the turn is
+            // sent to node A and settles interrupted, by design.
+            check(mut failures, wait_machine_away(port, r.key, "test", 120_000), "the server says node A is not connected")
             let t = prompt(port, r.key, s.sid, "on b", mut failures)?
             let (said, outcome) = settled_text(s, t)
             // The turn after the cut runs on node B: the session moved. When it did not, what

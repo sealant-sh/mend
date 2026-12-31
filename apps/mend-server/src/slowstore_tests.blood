@@ -212,6 +212,7 @@ test "a store that answers nothing holds at most the store's slots: sign-in stil
             check(mut failures, play_faults(px.control, "cut"), "the proxy cut the store off")
             kill_machine_a(s.r, node, s.sid)
             nb = .Some(bg_node_b(s.r, b, s.port)?)
+            check(mut failures, wait_machine_away(s.port, s.r.key, "test", 120_000), "the server says node A is not connected")
             let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
             check(mut failures, wait_said(b.log, "the server's store did not answer it", 2, 600_000), "with the store refusing, node B was told it did not answer, and asked again")
             check(mut failures, play_faults(px.control, "freeze-down"), "the proxy froze the store's answers again")

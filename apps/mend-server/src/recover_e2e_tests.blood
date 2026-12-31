@@ -100,6 +100,7 @@ priv fn shared_lost(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.D
         let _ = sh_run("rm -f '$path'")?
         kill_machine_a(s.r, node, s.sid)
         nb = .Some(bg_node_b(s.r, b, s.port)?)
+        check(mut failures, wait_machine_away(s.port, s.r.key, "test", 120_000), "the server says node A is not connected")
         let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
         let (_, outcome) = settled_text(s, t)
         check(mut failures, outcome != "completed", "no agent runs on half a tree: the turn did not complete ($outcome)")
@@ -225,6 +226,7 @@ priv fn lost_pack(name: str, case: str) -> bool needs { linux.Sys, std.sys.Net, 
         // Node A's machine dies; node B comes up, and the next prompt's restore fails.
         kill_machine_a(s.r, node, s.sid)
         nb = .Some(bg_node_b(s.r, b, s.port)?)
+        check(mut failures, wait_machine_away(s.port, s.r.key, "test", 120_000), "the server says node A is not connected")
         let t = prompt(s.port, s.r.key, s.sid, "recall", mut failures)?
         let (_, outcome) = settled_text(s, t)
         check(mut failures, outcome != "completed", "no agent runs on half a tree: the turn did not complete ($outcome)")
