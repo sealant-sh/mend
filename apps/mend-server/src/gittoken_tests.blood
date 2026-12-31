@@ -1,0 +1,126 @@
+namespace mend.server
+
+// The Git token searched for everywhere it may not be (docs/blood-secrets.md, the Git logins' row;
+// docs/blood-git-logins.md, PR 7), on the scanner of `secrets_e2e_tests` (testdata/secrets_scan.py).
+// A test that lands, exports, asks for and merges a pull request with the lend rig's made-up login
+// watches it from before the login is connected: every process's command line, sampled; the
+// server's export to a stand-in collector; and at the end its logs, the nodes', `/metrics`, every
+// file the rig made (but the stand-in forge's own, which holds the token as a forge would), and in
+// each workspace every file, every process's environment and command line as root, and what the
+// agent itself can read. A save holds what the workspace held, compressed and sealed: the workspace
+// searched is what it saves.
+
+/// What a test watches the Git token with.
+priv struct TokenWatch {
+    /// NAME=VALUE lines, 0600: the token, and its Basic form as git and the proxy send it.
+    markers: str
+    sampled: str
+    stop: str
+    /// The stand-in collector's directory, and what makes a program export to it.
+    otel_dir: str
+    otel: Vec<str>
+    collector: str
+}
+
+/// Starts watching the lend login's token in rig `r`: its markers, the command-line sampler and a
+/// stand-in collector. Give `w.otel` to the server's environment.
+priv fn token_watch(r: Rig) -> TokenWatch needs { std.sys.Fs, std.sys.Process, ossl.Sys } fails { std.sys.IoError } {
+    let markers = rig_path(r, "git-markers")
+    se_private(markers, "git_token=$LEND_TOKEN\ngit_basic=${lend_basic().replace("Basic ", "")}\n")?
+    let sampled = rig_path(r, "git-cmdlines")
+    let stop = rig_path(r, "git-cmdlines.stop")
+    let _ = tr_sh("(python3 -I '${se_scanner()}' '$markers' sample '$sampled' '$stop' > /dev/null 2>&1 &)")
+    // A collector of its own, over TLS with a CA of the test's.
+    let made: Result<(str, str), ossl.Error> = try {
+        let (cert, key) = ossl.make_ca("git-token-test-ca")?
+        std.sys.write_text(rig_path(r, "ca.pem"), cert) ?? ()
+        let ca = ossl.Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key))?
+        let issued = ca.issue("localhost", 7)?
+        ca.free()
+        issued
+    }
+    let (cert, ckey) = match made { .Ok(x) => x, .Err(_) => fail std.sys.IoError { kind: .Other { code: 0 }, path: "the collector's certificate" } }
+    let d = rig_path(r, "git-otel")
+    std.sys.Fs.make_dir_all(d)?
+    se_private(std.path.join(d, "cert.pem"), cert)?
+    se_private(std.path.join(d, "key.pem"), ckey)?
+    let (pid, port) = tr_collector(d)
+    if port == 0 { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the stand-in collector did not start" } }
+    TokenWatch { markers, sampled, stop, otel_dir: d, otel: tr_otel(r, port), collector: pid }
+}
+
+/// The script that searches a workspace for the token as `user` sees it: every file it can read in
+/// the places a workspace keeps anything, its own environment, and every process's environment and
+/// command line it may read (all of them, as root). The markers go in as base64, so neither the
+/// token nor its Basic form is on any command line; it removes them after. Each hit is a line
+/// "FOUND …", naming where, never the value.
+priv fn token_ws_script(w: TokenWatch) -> str needs { std.sys.Fs } {
+    let values: Vec<str> = []
+    for l in (std.sys.Fs.read_text(w.markers) ?? "").lines() {
+        let at = l.find("=") ?? continue
+        values.push(l[at + 1..].clone())
+    }
+    let packed = std.enc.base64_str(std.bytes.of_str("${std.text.join(values, "\n")}\n").view_of(), .Standard)
+    "set +e; f=$$(mktemp /tmp/.mend-token-XXXXXX); printf '%s' '$packed' | base64 -d > \"$$f\"; for d in /workspace /home /root /tmp /etc /var /run /opt /srv /usr/local; do [ -d \"$$d\" ] && grep -rlsIF -f \"$$f\" \"$$d\" 2>/dev/null | grep -vxF \"$$f\" | sed 's/^/FOUND a file: /'; done; env | grep -qF -f \"$$f\" && echo 'FOUND its own environment'; for p in /proc/[0-9]*; do [ \"$$p\" = \"/proc/$$$$\" ] && continue; c=$$(cat \"$$p/comm\" 2>/dev/null); grep -qsaF -f \"$$f\" \"$$p/environ\" && echo \"FOUND the environment of $$c\"; grep -qsaF -f \"$$f\" \"$$p/cmdline\" && echo \"FOUND the command line of $$c\"; done; rm -f \"$$f\"; true"
+}
+
+/// What a workspace search found, from its output: its FOUND lines, named for `where`.
+priv fn token_ws_found(where: str, o: std.sys.Output) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in o.stdout.lines() { if l.starts_with("FOUND ") { out.push("$where: ${l[6..]}") } }
+    if o.status != (std.sys.Exit.Code { code: 0 }) { out.push("$where: the search did not run: ${o.stderr.trim()}") }
+    out
+}
+
+/// Ends watching and says every place the token was found, by name: the command lines sampled
+/// all the while (and how many times), `logs`, `/metrics` on `metrics_port` (0: not read), the
+/// collector's export bodies, and every file under the rig but the stand-in forge's and the
+/// markers. The workspace searches (`token_ws_script`) are the caller's, added to `found`.
+priv fn token_found(w: TokenWatch, r: Rig, logs: Vec<str>, metrics_port: u16, mut found: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, linux.Sys } {
+    std.sys.write_text(w.stop, "stop") ?? ()
+    let rounds = loop (i: u64 = 0) {
+        let n = std.num.parse_u64((std.sys.Fs.read_text("${w.sampled}.rounds") ?? "").trim()) ?? 0
+        if n > 0 || i > 100 { break n }
+        sleep_ms(100)
+        continue(i + 1)
+    }
+    for l in (std.sys.Fs.read_text(w.sampled) ?? "").lines() { found.push(l.clone()) }
+    let looked = logs.clone()
+    if metrics_port > 0 {
+        let page = try raw_call(metrics_port, "GET", "/metrics", "", "", "")
+        if page is .Ok(p) && (try std.sys.Fs.write(rig_path(r, "git-metrics.txt"), std.bytes.of_str(p.body))) is .Ok(_) { looked.push(rig_path(r, "git-metrics.txt")) } else { found.push("/metrics could not be read") }
+    }
+    for b in tr_sh("ls '${w.otel_dir}'/got/*.body 2>/dev/null").lines() { looked.push(b.clone()) }
+    for l in se_scan(w.markers, "grep", looked) { found.push(l.clone()) }
+    // Every file the rig made: the server's store (its repositories and their config, the
+    // exports' bundles), the nodes' state, the egress proxies' policies. Not the stand-in forge,
+    // which keeps the token and was sent it, as a forge is.
+    let mine: Vec<str> = []
+    for e in std.sys.Fs.list(r.dir) ?? [] {
+        if e.name == "forge" || e.name.starts_with("git-markers") || e.name == "git-otel" { continue }
+        mine.push(std.path.join(r.dir, e.name))
+    }
+    for l in se_scan(w.markers, "grep", mine) { found.push(l.clone()) }
+    let collector = testkill.Its { programs: ["python3"], dir: r.dir.clone() }
+    let _ = testkill.kill(std.num.parse_u64(w.collector) ?? 0, collector, 15)
+    rounds
+}
+
+/// Where the server says its `/metrics` answers, from its log: 0 when it does not say.
+priv fn metrics_port_of(server_log: str) -> u16 needs { std.sys.Process } {
+    (std.num.parse_u64(tr_sh("grep -o '/readyz answer on 127.0.0.1:[0-9]*' '$server_log' | head -1 | sed 's/.*://'")) ?? 0).to_u16()
+}
+
+test "the workspace's search names where the token is, never the token, and keeps neither on its command line" {
+    provide { std.sys.Host } { token_ws_words() }
+}
+
+priv fn token_ws_words() needs { std.sys.Fs } {
+    let w = TokenWatch { markers: "", sampled: "", stop: "", otel_dir: "", otel: [], collector: "" }
+    let o = std.sys.Output { status: .Code { code: 0 }, stdout: "FOUND a file: /workspace/x\nnothing\nFOUND the environment of git\n", stderr: "" }
+    assert token_ws_found("node A's workspace as root", o) == ["node A's workspace as root: a file: /workspace/x", "node A's workspace as root: the environment of git"]
+    let failed = std.sys.Output { status: .Code { code: 2 }, stdout: "", stderr: "no grep\n" }
+    assert token_ws_found("w", failed) == ["w: the search did not run: no grep"]
+    // With no markers, the script holds nothing but its own words.
+    assert !token_ws_script(w).contains(LEND_TOKEN)
+}

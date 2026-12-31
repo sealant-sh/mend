@@ -42,12 +42,13 @@ login), `packages/domain/src/workbench/access-policy.ts` and the project secrets
 4. **Pushes with the login: `mend land` to a URL.** #2317, below. No migration. `mend export`
    to a URL is 3b, its own PR: export runs on the node, which holds no token, so its bundle must
    reach the server first. Migration 17 (16 is #2321's).
-5. **Pull requests on GitHub: ask, make, list, refresh.** This PR, below. Migration 18.
+5. **Pull requests on GitHub: ask, make, list, refresh.** #2329, below. Migration 18.
 5b. **Merging a pull request**, the session's owner alone, and its words before it is asked.
-   This PR, below. Migration 19.
-5c. **The piece's end**: a session on a private repository lands as a pull request, and a search
-   of the workspace and the server finds no token. GitLab's merge requests after it.
-6. **Network policy from the server.**
+   #2337, below. Migration 19.
+5c. **The piece's end**: a session on a private repository lands, exports, and opens and merges
+   its pull request, and a search of the workspaces and the server finds no token. This PR,
+   below. GitLab's merge requests after it.
+6. **Network policy from the server** (4.1d's now).
 7. **A project's environment and secrets.**
 8. **Tools for agents.** `checkpoints` and `diff` are free. `land` and `pull_request` ask the
    person first, through the request they already answer, unless the project turns the asking off.
@@ -137,6 +138,33 @@ knowledge of GitHub rather than its documentation:
   the session's words or the server; asked again, the open one found; closed on GitHub, read so,
   and a new ask makes #2 with the title and body given; merged on GitHub, read so; the session's
   events; no part of the login in the server's log.
+
+## PR 7: the token found nowhere it may not be
+
+The made-up login of the lend rig (`LEND_TOKEN`, and its Basic form as git and the proxy send
+it) is searched for by `gitexport_e2e_tests` (a landing, then an export of a stale workspace to
+the forge) and `gitmerge_e2e_tests` (a landing, its pull request's preview, the pull request and
+its merge, each refusal on the way), on the scanner of #2334 (`testdata/secrets_scan.py`), with
+`gittoken_tests.blood`:
+
+- **Throughout:** every process's command line, read every 50 ms from before the login is
+  connected; and the server exports to a stand-in collector of its own.
+- **At the end, outside the workspaces:** the server's and the nodes' logs, `/metrics`, every
+  export body, and every file the rig made: the server's store (its repositories and their
+  config, export bundles), the nodes' state and the proxies' files. Not the stand-in forge's,
+  which keeps the token and was sent it, as a forge is.
+- **In each workspace** (node A's and node B's in the export, the one in the merge): as root,
+  every file under `/workspace`, `/home`, `/root`, `/tmp`, `/etc`, `/var`, `/run`, `/opt`,
+  `/srv` and `/usr/local`, and every process's environment and command line; as the agent, its
+  own environment and every file it can read there. The markers go in as base64, so the search
+  puts neither the token nor its Basic form on a command line, and are removed after.
+- **The saves** hold what their workspace held, compressed and sealed, so a plain search of them
+  proves little: the workspace searched stands for its saves.
+
+`docs/blood-secrets.md`'s Git logins row is corrected by what this read of the code found: the
+token is plain only for a use, in the server (`gitpush`, `gitlend`, `pulls`), the node and the
+workspace's proxy (in memory, set on fetches of named repositories), never in the workspace, and
+never written (`egress.json` holds none). Neither test runs here: they kill what they start.
 
 ## PR 6: what a pull request says, and merging it
 
