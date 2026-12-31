@@ -60,10 +60,38 @@ pub struct Found {
 
 priv fn label_of(text: str) -> str { if text.trim() == "<no value>" { "" } else { text.trim() } }
 
+/// Whether a listing names `name` exactly: `Some(false)` only when docker answered (exit 0) and no
+/// line of its answer is `name`. The listing's filter may match more than the name, so each line is
+/// compared whole. A listing that failed says nothing (`None`).
+pub fn listing_has(o: std.sys.Output, name: str) -> Option<bool> {
+    if !succeeded(o) { return .None }
+    for l in o.stdout.lines() { if l.trim() == name { return .Some(true) } }
+    .Some(false)
+}
+
+/// Whether a container or volume is absent, after its inspect failed: by a listing, whose empty
+/// answer does not depend on docker's version or words. Anything short of that fails, so nothing is
+/// taken as gone that docker did not say is gone.
+priv fn gone_after(what: str, name: str, inspected: std.sys.Output) needs { std.sys.Env, std.sys.Process } fails { Stuck } {
+    let listing = if what == "volume" {
+        docker(["volume", "ls", "--filter", "name=$name", "--format", "{{.Name}}"])?
+    } else {
+        docker(["ps", "--all", "--filter", "name=$name", "--format", "{{.Names}}"])?
+    }
+    match listing_has(listing, name) {
+        .Some(false) => {},
+        .Some(true) => fail stuck("Docker lists the $what $name but could not inspect it: ${first_words(inspected)}. Check that Docker answers (docker $what inspect $name), then try again."),
+        .None => fail stuck("Docker could not say whether the $what $name is there: ${first_words(inspected)}. Check that Docker answers (docker ps), then try again."),
+    }
+}
+
 pub fn find_container(name: str) -> Found needs { std.sys.Env, std.sys.Process } fails { Stuck } {
     let format = "{{index .Config.Labels \"$INSTALL_LABEL\"}}|{{.State.Status}}|{{range $$p, $$b := .HostConfig.PortBindings}}{{range $$b}}{{.HostPort}}{{end}}{{end}}"
     let o = docker(["container", "inspect", "--format", format, name.clone()])?
-    if !succeeded(o) { return Found { exists: false } }
+    if !succeeded(o) {
+        gone_after("container", name, o)?
+        return Found { exists: false }
+    }
     let parts = o.stdout.trim().split("|")
     Found {
         exists: true,
@@ -75,7 +103,10 @@ pub fn find_container(name: str) -> Found needs { std.sys.Env, std.sys.Process }
 
 pub fn find_volume(name: str) -> Found needs { std.sys.Env, std.sys.Process } fails { Stuck } {
     let o = docker(["volume", "inspect", "--format", "{{index .Labels \"$INSTALL_LABEL\"}}", name.clone()])?
-    if !succeeded(o) { return Found { exists: false } }
+    if !succeeded(o) {
+        gone_after("volume", name, o)?
+        return Found { exists: false }
+    }
     Found { exists: true, install: label_of(o.stdout) }
 }
 
