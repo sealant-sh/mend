@@ -19,7 +19,7 @@ test "a stop asks the final save and stops the open turn at once, so a prompt se
         }
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
-            provide { sql.pg.Pooled(pool) } {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let (ada, sid, _) = a_session()?
                 // The stop of an idle session as two transactions: the save asked, then a prompt,
                 // then the stop of the open turn, which is now the prompt. The person's new
@@ -49,7 +49,7 @@ test "a stop asks the final save and stops the open turn at once, so a prompt se
                 assert phase_of(next.id)? == "queued"
             }
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
@@ -84,7 +84,7 @@ test "a stop and a prompt at the same time: the prompt is stopped only when it c
         }
         let (base, name, pool) = scratch_pool(url, 6)?
         let checked = try {
-            let (ada, project) = provide { sql.pg.Pooled(pool) } {
+            let (ada, project) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                 let _ = migrate()?
                 let ada = create_person("Ada", key_of(1), "")?
                 let project = p_create_project(ada.id, "web", ["/tmp/repo"])?
@@ -92,17 +92,17 @@ test "a stop and a prompt at the same time: the prompt is stopped only when it c
             }
             let bad: Vec<str> = []
             for round in 0u64..40 {
-                let sid = provide { sql.pg.Pooled(pool) } { (p_create_session(ada, project, "")? ?? fail sql.Error.NotFound).id }
+                let sid = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (p_create_session(ada, project, "")? ?? fail sql.Error.NotFound).id }
                 let turn = scope {
-                    let stop = fork { provide { sql.pg.Pooled(pool) } { (try race_stop(ada, sid)).unwrap_or(false) } }
-                    let prompt = fork { provide { sql.pg.Pooled(pool) } { (try p_queue_prompt(ada, sid, "go")).unwrap_or(.None) } }
+                    let stop = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try race_stop(ada, sid)).unwrap_or(false) } }
+                    let prompt = fork { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try p_queue_prompt(ada, sid, "go")).unwrap_or(.None) } }
                     let stopped = std.tasks.Task.join_ok(move stop)
                     let queued = std.tasks.Task.join_ok(move prompt)
                     assert stopped
                     queued
                 }
                 let .Some(t) = turn else { fail sql.Error.NotFound }
-                provide { sql.pg.Pooled(pool) } {
+                provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
                     let phase = phase_of(t.id)?
                     let save = save_state_of(sid)?
                     // A prompt stopped while the session is live again was sent after the stop
@@ -112,7 +112,7 @@ test "a stop and a prompt at the same time: the prompt is stopped only when it c
             }
             assert bad.is_empty()
         }
-        pool.close()
+        provide { tls.Disabled } { pool.close() }
         drop_scratch(base, name)?
         checked?
     }
