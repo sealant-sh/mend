@@ -47,6 +47,15 @@ Lock {
       caps: [.Clock, .Env, .Fs, .Stdio]
     }
     LockedDep {
+      name: "metrics"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:fabb43d0903be3e8d99eee377ccdc0a43bb6b388d7f950d8dcdcd79d94984d42"
+      path: "pkg/metrics"
+    }
+    LockedDep {
       name: "otel"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

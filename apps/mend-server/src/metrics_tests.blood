@@ -1,0 +1,53 @@
+namespace mend.server
+
+test "the metrics page counts by route code, status class and outcome, never an id, and says the lease and the oldest unsaved work" {
+    let t = Tallies {
+        requests: counted(counted(counted([], "send_prompt 2xx"), "send_prompt 2xx"), "get_session 4xx"),
+        refreshes: counted([], "refreshed"),
+        retention_ms: 1_000_000,
+        retention_dropped: 7,
+        lease: true,
+        busy: 3,
+    }
+    let f = store.MetricFacts { settled: [store.OutcomeCount { outcome: "completed", n: 3 }, store.OutcomeCount { outcome: "failed", n: 1 }], queued: 2, oldest_queued_s: 41, unsaved: 1, oldest_unsaved_s: 600 }
+    let page = metrics_page(Scrape { tallies: t, facts: f, pool_in_use: 2, pool_idle: 3, pool_max: 16, streams: 4, nodes: 1, now_ms: 1_090_000 })?
+    let missing: Vec<str> = []
+    for want in [
+        "mend_server_requests_total{route=\"send_prompt\",status=\"2xx\"} 2",
+        "mend_server_requests_total{route=\"get_session\",status=\"4xx\"} 1",
+        "mend_server_turns_settled_total{outcome=\"completed\"} 3",
+        "mend_server_turns_settled_total{outcome=\"failed\"} 1",
+        "mend_server_login_refreshes_total{outcome=\"refreshed\"} 1",
+        "mend_server_turns_queued 2",
+        "mend_server_oldest_queued_seconds 41",
+        "mend_server_workspaces_unsaved 1",
+        "mend_server_oldest_unsaved_seconds 600",
+        "mend_server_db_connections_in_use 2",
+        "mend_server_db_connections_max 16",
+        "mend_server_lease_held 1",
+        "mend_server_event_streams 4",
+        "mend_server_api_workers_busy 3",
+        "mend_server_nodes_connected 1",
+        "mend_server_retention_last_look_seconds 90",
+        "mend_server_retention_dropped_total 7",
+    ] {
+        if !page.contains(want) { missing.push(want.clone()) }
+    }
+    assert missing == []
+    // Retention that never looked says so, not a time.
+    let never = metrics_page(Scrape { tallies: Tallies {}, facts: store.MetricFacts {}, now_ms: 5 })?
+    assert never.contains("mend_server_retention_last_look_seconds -1") && never.contains("mend_server_lease_held 0")
+}
+
+test "a request's status is counted by its class, and a tally keeps one row for each key" {
+    assert status_class(200) == "2xx" && status_class(204) == "2xx" && status_class(303) == "3xx"
+    assert status_class(404) == "4xx" && status_class(429) == "4xx" && status_class(503) == "5xx"
+    assert counted(counted([], "a"), "a") == [("a", 2)]
+    assert counted(counted([], "a"), "b") == [("a", 1), ("b", 1)]
+}
+
+test "readyz is ready only when the database answers and the lease is held" {
+    assert not_ready(true, true) == ""
+    assert not_ready(false, true) == "the database does not answer"
+    assert not_ready(true, false) == "this server does not hold the engine lease"
+}

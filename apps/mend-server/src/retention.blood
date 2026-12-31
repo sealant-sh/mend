@@ -209,6 +209,7 @@ pub fn run_retention(pool: sql.pg.Pool, handle: http.ServerHandle, keep: Option<
         if access is .Err(err) { std.Log.log(.Error, "server.retention", "retention: database error stopping sessions without access: ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.retention.run_retention")]) }
         match try retention_once(pool, keep, idle_secs, pause) {
             .Ok(l) => {
+                Hub.note_retention(now_ms(), l.dropped)
                 if l.dropped + l.doomed + l.deleted + l.refused + l.stopped + l.purged > 0 {
                     std.Log.log(.Info, "server.retention", "retention: dropped ${l.dropped} captures, doomed ${l.doomed} packs, deleted ${l.deleted} objects (${l.refused} refused), stopped ${l.stopped} idle sessions, purged ${l.purged} deleted sessions")
                 }

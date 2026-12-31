@@ -1,0 +1,165 @@
+namespace mend.server
+
+// What an operator's scraper reads, on a listener of its own that takes only this machine's
+// connections (`--metrics-port`): `/metrics` in Prometheus text, `/healthz` (the process answers)
+// and `/readyz` (the database answers and this server holds the engine lease). It is not the API:
+// no person's key opens anything here, and what it says is counts and ages, never an id or a name.
+// Its labels are a route's code, a status's class and an outcome's word.
+
+pub const METRICS_ROUTE: u32 = 9_001
+pub const HEALTHZ_ROUTE: u32 = 9_002
+pub const READYZ_ROUTE: u32 = 9_003
+
+/// What `/metrics` shows, from what the server counted in memory and what the database says now.
+pub struct Scrape {
+    pub tallies: Tallies
+    pub facts: store.MetricFacts
+    /// The database pool's connections in use, idle, and at most.
+    pub pool_in_use: u64 = 0
+    pub pool_idle: u64 = 0
+    pub pool_max: u64 = 0
+    pub streams: u64 = 0
+    pub nodes: u64 = 0
+    /// The system clock now, in milliseconds.
+    pub now_ms: u64 = 0
+}
+
+/// `/metrics`'s page, in Prometheus text.
+pub fn metrics_page(s: Scrape) -> str fails { metrics.Error } {
+    let r = metrics.Registry.with_prefix("mend_server")?
+    let built = try {
+        let req = r.counter_vec("requests_total", "API requests answered, by route and status class.", ["route", "status"])?
+        for (k, n) in s.tallies.requests {
+            let at = k.find(" ") ?? k.len()
+            let class: str = if at < k.len() { k[at + 1..].clone() } else { "" }
+            let added = try req.add([k[0..at].clone(), class], n)
+            if added is .Err(e) {
+                req.close()
+                fail e
+            }
+        }
+        req.close()
+        let turns = r.counter_vec("turns_settled_total", "Turns settled, by outcome.", ["outcome"])?
+        for o in s.facts.settled {
+            let added = try turns.add([o.outcome.clone()], if o.n < 0 { 0 } else { o.n.to_u64() })
+            if added is .Err(e) {
+                turns.close()
+                fail e
+            }
+        }
+        turns.close()
+        let refreshes = r.counter_vec("login_refreshes_total", "Logins' refreshes, by outcome.", ["outcome"])?
+        for (k, n) in s.tallies.refreshes {
+            let added = try refreshes.add([k.clone()], n)
+            if added is .Err(e) {
+                refreshes.close()
+                fail e
+            }
+        }
+        refreshes.close()
+        gauge(r, "turns_queued", "Turns waiting to be sent to a machine.", s.facts.queued)?
+        gauge(r, "oldest_queued_seconds", "How long the oldest queued turn has waited.", s.facts.oldest_queued_s)?
+        gauge(r, "workspaces_unsaved", "Workspaces whose work is not saved yet.", s.facts.unsaved)?
+        gauge(r, "oldest_unsaved_seconds", "How long ago the workspace whose work is unsaved the longest last had a capture registered.", s.facts.oldest_unsaved_s)?
+        gauge(r, "db_connections_in_use", "The database pool's connections in use.", s.pool_in_use.to_i64())?
+        gauge(r, "db_connections_idle", "The database pool's idle connections.", s.pool_idle.to_i64())?
+        gauge(r, "db_connections_max", "The most connections the database pool opens.", s.pool_max.to_i64())?
+        gauge(r, "lease_held", "1 when this server holds the engine lease and has recovered its turns.", if s.tallies.lease { 1 } else { 0 })?
+        gauge(r, "event_streams", "Event streams open.", s.streams.to_i64())?
+        gauge(r, "api_workers_busy", "API requests a worker is answering now.", s.tallies.busy)?
+        gauge(r, "nodes_connected", "Machines whose channel is open and said hello.", s.nodes.to_i64())?
+        let ago: i64 = if s.tallies.retention_ms == 0 || s.now_ms < s.tallies.retention_ms { -1 } else { ((s.now_ms - s.tallies.retention_ms) / 1_000).to_i64() }
+        gauge(r, "retention_last_look_seconds", "Seconds since retention last looked; -1 before it has.", ago)?
+        let dropped = r.counter("retention_dropped_total", "Captures retention dropped since the server started.")?
+        dropped.add(s.tallies.retention_dropped)
+        dropped.close()
+    }
+    let page = r.export_prometheus()
+    r.close()
+    built?
+    page
+}
+
+priv fn gauge(r: metrics.Registry, name: str, help: str, value: i64) fails { metrics.Error } {
+    let g = r.gauge(name, help)?
+    g.set(value)
+    g.close()
+}
+
+/// What `/readyz` says: "" when ready, else why not.
+pub fn not_ready(db_answers: bool, lease: bool) -> str {
+    if !db_answers { return "the database does not answer" }
+    if !lease { return "this server does not hold the engine lease" }
+    ""
+}
+
+/// The listener `/metrics`, `/healthz` and `/readyz` answer on. Each request runs on the
+/// listener's own reactor: a scrape reads a few counts from the database, and nothing else waits
+/// on it.
+pub layer mend.server.Scraped(pool: sql.pg.Pool): http.Exchange needs { std.Log, Hub, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, "/metrics", METRICS_ROUTE, .Discard)?
+        b.add_with_plan(.Get, "/healthz", HEALTHZ_ROUTE, .Discard)?
+        b.add_with_plan(.Get, "/readyz", READYZ_ROUTE, .Discard)?
+    }
+
+    fn check_head(_meta: http.RequestMeta, _req: http.Request) -> http.ExchangeHeadVerdict { .Proceed }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
+        if meta.route_id == HEALTHZ_ROUTE { return .Reply(text_reply(200, "ok\n")) }
+        let t = Hub.tallies()
+        if meta.route_id == READYZ_ROUTE {
+            let answers = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { (try sql"SELECT 1".scalar<i64>()) is .Ok(1) }
+            let why = not_ready(answers, t.lease)
+            return .Reply(if why.is_empty() { text_reply(200, "ready\n") } else { text_reply(503, "not ready: $why\n") })
+        }
+        let facts = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.metric_facts() }
+        let .Ok(f) = facts else {
+            std.Log.log(.Warn, "server.metrics", "a scrape could not read the database", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.metrics.handle")])
+            return .Reply(text_reply(503, "the database does not answer\n"))
+        }
+        let ps = sql.pg.Pool.stats(pool)
+        let page = try metrics_page(Scrape { tallies: t, facts: f, pool_in_use: ps.in_use, pool_idle: ps.idle, pool_max: ps.max_size, streams: Hub.stream_count(), nodes: Hub.links().len(), now_ms: now_ms() })
+        match page {
+            .Ok(text) => .Reply(http.Response { status: 200, content_type: metrics.CONTENT_TYPE_PROMETHEUS, headers: "", body: .Text(text) }),
+            .Err(e) => {
+                std.Log.log(.Error, "server.metrics", "the metrics page could not be made: ${std.text.show(e)}", [.Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "server.metrics.handle")])
+                .Reply(text_reply(500, "the metrics page could not be made\n"))
+            },
+        }
+    }
+
+    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep { .Done }
+}
+
+priv fn text_reply(status: u16, text: str) -> http.Response {
+    http.Response { status, content_type: "text/plain; charset=utf-8", headers: "", body: .Text(text.clone()) }
+}
+
+/// Serves `/metrics`, `/healthz` and `/readyz` on this machine's `port` (`--metrics-port`) until the
+/// main server stops: off for -1, and any free port for 0, which it says.
+pub fn run_scraper(pool: sql.pg.Pool, main: http.ServerHandle, port: i64) needs { std.Log, Hub, std.tasks.Tasks, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+    if port < 0 || port > 65_535 { return }
+    // Only this machine's connections: an operator's scraper runs beside it, or reaches it over
+    // a tunnel. Nothing here asks who is asking.
+    let bound = try http.BoundServer.bind(http.ServerConfig { addr: http.LOOPBACK, port: port.to_u64().to_u16(), drain_ms: 500 })
+    let .Ok((srv, own)) = bound else {
+        std.Log.log(.Error, "server.metrics", "cannot listen for /metrics on 127.0.0.1:$port", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.metrics.run_scraper")])
+        return
+    }
+    // Not "listening on http://...", which the tests read as the API's port.
+    std.Log.log(.Info, "server.metrics", "/metrics, /healthz and /readyz answer on 127.0.0.1:${srv.port()}", [.Uint(telemetry.PORT, srv.port().to_u64())])
+    scope {
+        let watcher = fork {
+            while !(main.is_stopping() || main.is_done()) { sleep_ms(200) }
+            own.shutdown()
+        }
+        let ran: Option<()> = try { provide { Scraped(pool), http.WorkerLane.None, http.Ticker.None, http.SseHub.None, http.PipeLane.None } { srv.run()? } }
+        if ran is .None {
+            std.Log.log(.Error, "server.metrics", "the /metrics listener stopped", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.metrics.run_scraper")])
+        }
+        std.tasks.Task.join_ok(move watcher)
+    }
+    own.release()
+}

@@ -84,6 +84,25 @@ priv struct HubState {
     faults: Vec<str>
     get_faults: Vec<str>
     delete_faults: Vec<str>
+    /// What `/metrics` counts in memory (metrics.blood): every thread notes into it.
+    tallies: Tallies = Tallies {}
+}
+
+/// What the server counts in memory, for `/metrics`: never an id or a name, only a route's code,
+/// a status's class and an outcome's word.
+@derive(Eq, Show)
+pub struct Tallies {
+    /// Requests by route code and status class (`2xx`, `4xx`, `5xx`), as `route class`.
+    pub requests: Vec<(str, u64)> = []
+    /// Logins' refreshes by outcome (`refreshed`, `failed`, `refused`).
+    pub refreshes: Vec<(str, u64)> = []
+    /// When retention last looked, on the system clock (0 for never), and what its looks dropped.
+    pub retention_ms: u64 = 0
+    pub retention_dropped: u64 = 0
+    /// Whether this server holds the engine lease and has recovered its turns.
+    pub lease: bool = false
+    /// API requests a worker is answering now.
+    pub busy: i64 = 0
 }
 
 /// How browsers reach this server: the origins a cookie-bearing request may come from (the first is
@@ -164,6 +183,18 @@ pub shareable service Hub {
     /// Marks every stream as possibly behind, queues keepalives, and drops stale streams.
     fn sweep(now_ms: u64)
     fn stream_count() -> u64
+    /// A request of route `route` (its code) was answered with `status`.
+    fn note_request(route: str, status: u16)
+    /// A login's refresh came out as `outcome`.
+    fn note_refresh(outcome: str)
+    /// Retention looked at `now_ms`, and dropped `dropped` captures.
+    fn note_retention(now_ms: u64, dropped: u64)
+    /// The engine holds the lease and has recovered its turns, or no longer does.
+    fn set_lease(held: bool)
+    /// A worker began (`1`) or finished (`-1`) answering an API request.
+    fn note_busy(delta: i64)
+    /// What the server counted so far.
+    fn tallies() -> Tallies
     /// Rings the engine's doorbell.
     fn kick()
     /// Takes the engine's doorbell: whether it rang since the last call.
@@ -428,6 +459,28 @@ pub layer mend.server.Hub.Memory: Hub {
     }
 
     fn stream_count() -> u64 { std.sync.Shared.with_mutex(st, { mut s => s.streams.len() }) }
+
+    fn note_request(route: str, status: u16) {
+        let key = "$route ${status_class(status)}"
+        std.sync.Shared.with_mutex(st, { mut s => s.tallies.requests = counted(s.tallies.requests, key) })
+    }
+
+    fn note_refresh(outcome: str) {
+        std.sync.Shared.with_mutex(st, { mut s => s.tallies.refreshes = counted(s.tallies.refreshes, outcome) })
+    }
+
+    fn note_retention(now_ms: u64, dropped: u64) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            s.tallies.retention_ms = now_ms
+            s.tallies.retention_dropped += dropped
+        })
+    }
+
+    fn set_lease(held: bool) { std.sync.Shared.with_mutex(st, { mut s => s.tallies.lease = held }) }
+
+    fn note_busy(delta: i64) { std.sync.Shared.with_mutex(st, { mut s => s.tallies.busy = std.num.max(0, s.tallies.busy + delta) }) }
+
+    fn tallies() -> Tallies { std.sync.Shared.with_mutex(st, { mut s => s.tallies.clone() }) }
 
     fn kick() { engine_bell.store(1, .Release) }
     fn kicked() -> bool { engine_bell.swap(0, .AcqRel) != 0 }
@@ -725,4 +778,25 @@ priv fn mark_behind(st: std.sync.Shared<std.sync.Mutex<HubState>>, bell: std.syn
         }
     })
     bell.store(1, .Release)
+}
+
+/// A status's class, as `/metrics` counts requests by: `2xx`, `3xx`, `4xx` or `5xx`.
+pub fn status_class(status: u16) -> str {
+    if status >= 500 { "5xx" } else if status >= 400 { "4xx" } else if status >= 300 { "3xx" } else { "2xx" }
+}
+
+/// `tally` with one more of `key`: few keys (a route's code and a class, an outcome), kept in order.
+pub fn counted(tally: Vec<(str, u64)>, key: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    let found = false
+    for (k, n) in tally {
+        if k == key {
+            out.push((k.clone(), n + 1))
+            found = true
+        } else {
+            out.push((k.clone(), n))
+        }
+    }
+    if !found { out.push((key.clone(), 1)) }
+    out
 }

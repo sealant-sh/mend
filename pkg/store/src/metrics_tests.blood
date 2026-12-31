@@ -1,0 +1,41 @@
+namespace store
+
+@tag("db")
+test "what metrics read of the database: turns settled by outcome, the queue and its oldest, and the workspace unsaved the longest" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("metric facts") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let empty = metric_facts()?
+                assert empty == MetricFacts {}
+                let one = p_queue_prompt(ada, sid, "one")? ?? fail sql.Error.NotFound
+                let _ = p_queue_prompt(ada, sid, "two")? ?? fail sql.Error.NotFound
+                // The first waited 90 s, the second just now.
+                let _ = sql"UPDATE turns SET created_at = now() - interval '90 seconds' WHERE id = ${one.id}::uuid".exec()?
+                let waiting = metric_facts()?
+                assert waiting.queued == 2 && waiting.oldest_queued_s >= 90 && waiting.oldest_queued_s < 200
+                // One settled each way.
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed', settled_at = now() WHERE id = ${one.id}::uuid".exec()?
+                let settled = metric_facts()?
+                assert settled.queued == 1
+                assert settled.settled == [OutcomeCount { outcome: "completed", n: 1 }]
+                // A workspace whose work no capture has saved: its age is its own.
+                let _ = sql"INSERT INTO workspaces (session_id, node_id, name, inc, created_at) VALUES ($sid::uuid, 'n1', 's-made-up', 1, now() - interval '10 minutes')".exec()?
+                let unsaved = metric_facts()?
+                assert unsaved.unsaved == 1 && unsaved.oldest_unsaved_s >= 600 && unsaved.oldest_unsaved_s < 700
+                // Saved, it is not at risk.
+                let _ = sql"UPDATE workspaces SET saved = true WHERE session_id = $sid::uuid".exec()?
+                let saved = metric_facts()?
+                assert saved.unsaved == 0 && saved.oldest_unsaved_s == 0
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

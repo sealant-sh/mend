@@ -7,7 +7,7 @@ pub const DATABASE_ENV: str = "MEND_DATABASE_URL"
 
 pub const USAGE: str = """
     usage:
-      mend-server [--listen ADDR:PORT] [--database-url URL | --database-url-file FILE]
+      mend-server [--listen ADDR:PORT] [--metrics-port PORT] [--database-url URL | --database-url-file FILE]
                   [--store DIR|s3 --store-key-file FILE] [--repos DIR] [--origin URL] [--web DIR]
                   [--forge-host HOST]... [--forge-ca-file FILE]
       mend-server create-person --name NAME [--key-file FILE] [--database-url URL | --database-url-file FILE]
@@ -20,7 +20,9 @@ pub const USAGE: str = """
 
     The database URL comes from --database-url, the first line of --database-url-file, or
     MEND_DATABASE_URL. The server listens on 127.0.0.1:8470 unless told otherwise; put TLS in
-    front of it with a reverse proxy. With --store the server keeps workspaces' saves: in DIR, or
+    front of it with a reverse proxy. With --metrics-port, /metrics (Prometheus text), /healthz
+    and /readyz answer on 127.0.0.1 at that port (0: any free one, which the log says), and
+    nowhere else. With --store the server keeps workspaces' saves: in DIR, or
     with `s3` in the bucket MEND_S3_ENDPOINT (https://HOST[:PORT], or http:// to this machine or a
     private network), MEND_S3_BUCKET, MEND_S3_REGION, MEND_S3_ACCESS_KEY_ID and
     MEND_S3_SECRET_ACCESS_KEY_FILE name. The store's certificate is checked against the machine's
@@ -77,6 +79,9 @@ pub struct Options {
     pub command: Command = .Serve
     pub listen_addr: u32 = http.LOOPBACK
     pub listen_port: u16 = 8470
+    /// Where `/metrics`, `/healthz` and `/readyz` answer, on 127.0.0.1 only: -1 for nowhere (the
+    /// default), 0 for any free port.
+    pub metrics_port: i64 = -1
     /// Held so that `Show` and every record print `<redacted>` for it: it holds the password.
     pub database_url: std.Redacted<str> = std.Redacted.new("")
     pub database_url_file: str = ""
@@ -199,6 +204,10 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             let (addr, port) = parse_listen(value)?
             o.listen_addr = addr
             o.listen_port = port
+        } else if flag == "--metrics-port" && o.command is .Serve {
+            let p = std.num.parse_u64(value) ?? 70_000
+            if p > 65_535 { fail BadArgs {} }
+            o.metrics_port = p.to_i64()
         } else if flag == "--database-url" && o.database_url_file.is_empty() {
             o.database_url = std.Redacted.new(value.to_owned())
         } else if flag == "--database-url-file" && o.database_url.expose().is_empty() {

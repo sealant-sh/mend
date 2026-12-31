@@ -39,5 +39,6 @@ Package {
         Dep { name: "capture.git", caps: [] }
         Dep { name: "gitrepo", caps: [.Process, .Fs, .Clock, .Random], allow_ffi: true }
         Dep { name: "ratelimit", source: .Blood }
+        Dep { name: "metrics", source: .Blood, caps: [] }
     ]
 }

@@ -173,6 +173,9 @@ pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Excha
 /// `sql.Db` over the shared pool, because `sql.Db` itself cannot cross threads.
 pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Option<LoginKey>, sampler: telemetry.export.Sampler): http.WorkerHandler needs { std.Log, Hub, ossl.Sys, czstd.Sys, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        // How many workers are answering now, for `/metrics`.
+        Hub.note_busy(1)
+        defer Hub.note_busy(-1)
         provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             // A client's trace is taken only from a person's request, and only its ids
             // (telemetry/src/trace.blood); a lookup that fails takes none.
@@ -203,7 +206,7 @@ pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Opti
                 .None => .None,
             }
             let answered = if is_machine_node_route(meta.route_id) { try answer_machine_node(meta, req) } else if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else if meta.route_id == api.Route.Recover.id() { try answer_recover(req, keep.clone()) } else if is_change_route(meta.route_id) { try answer_change_route(meta, req, keep.clone()) } else if is_login_route(meta.route_id) { try answer_logins(meta, req, logins.clone()) } else { try answer(meta, req) }
-            match answered {
+            let out = match answered {
                 .Ok(o) => o,
                 .Err(e) => {
                     sp.mark_error()
@@ -215,7 +218,21 @@ pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Opti
                     }
                 },
             }
+            Hub.note_request(route_code(meta.route_id), outcome_status(out))
+            out
         }
+    }
+}
+
+/// The status an outcome answers with, for `/metrics`: 0 for an abort, which answers none.
+pub fn outcome_status(o: http.Outcome) -> u16 {
+    match o {
+        .Reply(r) => r.status,
+        .Pull { head, .. } => head.status,
+        .Sse { head, .. } => head.status,
+        .Upgrade { head, .. } => head.status,
+        .Pipe { .. } => 200,
+        .Abort => 0,
     }
 }
 

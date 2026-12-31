@@ -367,12 +367,34 @@ Done in `blood-p4-telemetry-3`:
 
 ### 2c: what to scrape
 
-- `/metrics`, on a loopback listener of its own: requests, turns by outcome, the oldest unsaved
-  work, the queue, the pool, the lease, streams, nodes connected, refreshes, retention's last look
-  and what it dropped. Labels never hold an id or a name.
-- `/healthz` (the process is alive) and `/readyz` (the database answers and it holds the lease).
-  Today's `/health` stays.
-- `lexicon: true` in `blood-lint.json`, once no other PR has the files open (below).
+`mend-server --metrics-port PORT` opens a listener of its own on 127.0.0.1 only (0 for any free
+port, which the log says: `/metrics, /healthz and /readyz answer on 127.0.0.1:N`). Nothing there
+asks who is asking, so it takes only this machine's connections: a scraper beside the server, or
+one that reaches it over a tunnel. It is off unless asked for, and it is not the API: the API's
+port has no `/metrics`, and no kind of key opens it (`apps/mend-server/src/metrics.blood`).
+
+- `/healthz`: 200 `ok` while the process answers.
+- `/readyz`: 200 `ready` when a `SELECT 1` answers and this server holds the engine lease and
+  has recovered its turns; else 503 and why. Today's `/health` on the API's port stays as it was.
+- `/metrics`, in Prometheus text, every name under `mend_server_`. Its labels are a route's code,
+  a status's class and an outcome's word, never an id or a name:
+
+  | Metric | What |
+  | :--- | :--- |
+  | `requests_total{route,status}` | API requests answered, by route and status class (`2xx`, `4xx`, `5xx`) |
+  | `turns_settled_total{outcome}` | turns settled: `completed`, `failed`, `interrupted` (from the database) |
+  | `turns_queued`, `oldest_queued_seconds` | turns waiting to be sent, and how long the oldest has waited |
+  | `workspaces_unsaved`, `oldest_unsaved_seconds` | workspaces whose work is not saved, and how long ago the one unsaved the longest last had a capture registered (or was made): the work at risk |
+  | `db_connections_in_use`, `_idle`, `_max` | the database pool |
+  | `lease_held` | 1 when this server holds the engine lease and has recovered its turns |
+  | `event_streams` | event streams open |
+  | `api_workers_busy` | API requests a worker is answering now |
+  | `nodes_connected` | machines whose channel is open and said hello |
+  | `login_refreshes_total{outcome}` | logins' refreshes: `refreshed`, `failed`, `refused` (the login is marked refused) |
+  | `retention_last_look_seconds`, `retention_dropped_total` | seconds since retention last looked (-1 before it has), and the captures it dropped |
+
+  Counts kept in memory (`Hub.tallies`: requests, refreshes, retention, the lease) start again
+  with the server; those read from the database at each scrape (`store.metric_facts`) do not.
 
 ### `blood-lint.json`
 
