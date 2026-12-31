@@ -5,8 +5,9 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
 import { answerGit, exportWork, listSaves } from "#/api/routes.ts";
+import { DiscardControl, RecoverChoices } from "#/components/saves-actions.tsx";
 import { failureOf, projectsQuery, read } from "#/lib/queries.ts";
-import { anyExporting, bytes, chainName, type ExportRefusal, exporting, exportRefusal, exportWords, headline, idleWords, kindWords, leftBehind, machineOf, machineWords, type Stale, secsAgo } from "#/lib/saves.ts";
+import { anyExporting, bytes, chainName, type ExportRefusal, exporting, exportRefusal, exportWords, headline, idleWords, kindWords, keptBehind, leftBehind, machineOf, machineWords, type Stale, secsAgo, tellAgent } from "#/lib/saves.ts";
 import { failureWords, sentence } from "#/lib/words.ts";
 
 /**
@@ -39,12 +40,14 @@ const savesQuery = (session: string, refresh: string) =>
     refetchInterval: (query) => (anyExporting(query.state.data) ? EXPORT_POLL_MS : READ_MS),
   });
 
-export function SavesView({ session, projectId, mine, refresh }: { readonly session: string; readonly projectId: string; readonly mine: boolean; readonly refresh: string }) {
+export function SavesView({ session, projectId, mine, owner, refresh, onTell }: { readonly session: string; readonly projectId: string; readonly mine: boolean; readonly owner: string; readonly refresh: string; readonly onTell: (text: string) => void }) {
   const saves = useQuery(savesQuery(session, refresh));
   const projects = useQuery(projectsQuery());
   const repository = projects.data?.projects.find((p) => p.id === projectId)?.repositories[0] ?? "";
   const queryClient = useQueryClient();
   const reread = () => void queryClient.invalidateQueries({ queryKey: ["saves", session] });
+  // Files a recover left out: the agent isn't told on its own, so the person is offered to.
+  const [leftOut, setLeftOut] = useState<{ readonly files: ReadonlyArray<string>; readonly count: number } | null>(null);
   // The page's own clock, so an age counts on between reads.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -68,7 +71,10 @@ export function SavesView({ session, projectId, mine, refresh }: { readonly sess
   const readAt = saves.dataUpdatedAt;
   const sinceRead = Math.max(0, Math.round((Math.max(now, readAt) - readAt) / 1000));
   const answered = !saves.isError && Math.max(now, readAt) - readAt < ANSWERED_MS;
-  const head = headline(s, { sinceRead, answered, leftOn: leftBehind(s) });
+  const head = headline(s, { sinceRead, answered, leftOn: leftBehind(s), keptOn: keptBehind(s), chooser: mine ? null : owner });
+  // Workspaces whose unsaved work may be discarded that aren't among the work left behind.
+  const staleNames = new Set((s.stale ?? []).map((w) => w.workspace));
+  const kept = (s.workspaces ?? []).filter((w) => (w.can ?? []).includes("discard") && !staleNames.has(w.workspace));
   const stale = s.stale ?? [];
   const chains = s.chains ?? [];
   const store = s.store;
@@ -78,6 +84,17 @@ export function SavesView({ session, projectId, mine, refresh }: { readonly sess
       <p className={head.safe ? "text-row font-medium text-foreground" : "text-row font-medium text-warning"} aria-live="polite">
         {head.words}
       </p>
+      {mine && (s.recover ?? []).length > 0 ? <RecoverChoices session={session} s={s} onDone={reread} onLeftOut={(files, count) => setLeftOut({ files, count })} /> : null}
+      {leftOut === null ? null : (
+        <div className="grid gap-2 rounded-lg border px-3 py-2">
+          <p className="text-row text-foreground">The agent won't know those files are gone unless you tell it.</p>
+          <div>
+            <Button variant="outline" size="sm" className="max-lg:h-11" onClick={() => onTell(tellAgent(leftOut.files, leftOut.count))}>
+              Tell it in the next prompt
+            </Button>
+          </div>
+        </div>
+      )}
       {answered ? null : <p className="text-meta text-foreground-2">{saves.isError ? failureWords(failureOf(saves.error), "Reading the saves").title : "Mend hasn't answered for a while."} What shows below is from when it last did.</p>}
       {s.restore === "restoring" ? <p className="text-row text-foreground-2">Its work is being brought back on a new workspace.</p> : null}
       {s.restore === "failed" ? (
@@ -93,7 +110,24 @@ export function SavesView({ session, projectId, mine, refresh }: { readonly sess
           </h2>
           <ul className="grid gap-2">
             {stale.map((w) => (
-              <LeftItem key={w.workspace} session={session} projectId={projectId} work={w} machine={machineOf(s, w.workspace)} repository={repository} mine={mine} onAsked={reread} />
+              <LeftItem key={w.workspace} session={session} projectId={projectId} work={w} machine={machineOf(s, w.workspace)} discardable={(w.can ?? []).includes("discard") || (s.workspaces ?? []).some((x) => x.workspace === w.workspace && (x.can ?? []).includes("discard"))} repository={repository} mine={mine} onAsked={reread} />
+            ))}
+          </ul>
+        </section>
+      )}
+      {!mine || kept.length === 0 ? null : (
+        <section aria-labelledby={`${session}-kept`} className="grid gap-2">
+          <h2 id={`${session}-kept`} className="text-row font-semibold text-foreground">
+            Workspaces kept
+          </h2>
+          <ul className="grid gap-2">
+            {kept.map((w) => (
+              <li key={`${w.node}/${w.workspace}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2">
+                <span className="text-row text-foreground">
+                  On {w.node}: <span className="text-foreground-2">{sentence(w.words)}</span>
+                </span>
+                <DiscardControl session={session} node={w.node} workspace={w.workspace} machine={w.node} exportable={false} exportedTo={null} onExport={() => undefined} onDone={reread} />
+              </li>
             ))}
           </ul>
         </section>
@@ -126,7 +160,7 @@ export function SavesView({ session, projectId, mine, refresh }: { readonly sess
 }
 
 /** Work a session left on a machine when another workspace took it over, and its export as a branch. */
-function LeftItem({ session, projectId, work: w, machine, repository, mine, onAsked }: { readonly session: string; readonly projectId: string; readonly work: Stale; readonly machine: string | null; readonly repository: string; readonly mine: boolean; readonly onAsked: () => void }) {
+function LeftItem({ session, projectId, work: w, machine, discardable, repository, mine, onAsked }: { readonly session: string; readonly projectId: string; readonly work: Stale; readonly machine: string | null; readonly discardable: boolean; readonly repository: string; readonly mine: boolean; readonly onAsked: () => void }) {
   const [pending, setPending] = useState(false);
   const [refusal, setRefusal] = useState<ExportRefusal | null>(null);
   const [allowing, setAllowing] = useState(false);
@@ -171,11 +205,19 @@ function LeftItem({ session, projectId, work: w, machine, repository, mine, onAs
       {canExport ? (
         <div className="grid gap-1">
           <p className="text-meta text-foreground-2">Export puts that work on a new branch of {into}, named mend/export/ and a number. Nothing on {named.there} is removed.</p>
-          <div>
+          <div className="flex flex-wrap gap-2">
             <Button variant="outline" size="sm" className="max-lg:h-11" disabled={pending} onClick={() => void ask()}>
               {pending ? "Asking…" : "Export as a branch"}
             </Button>
+            {discardable ? <DiscardControl session={session} node={machine ?? ""} workspace={w.workspace} machine={named.there} exportable exportedTo={w.export === "exported" ? (w.branch ?? null) : null} onExport={() => void ask()} onDone={onAsked} /> : null}
           </div>
+        </div>
+      ) : mine && discardable && exporting(w) ? (
+        // The work hasn't left the machine yet: discarding now would lose it, export or no export.
+        <p className="text-meta text-foreground-2">An export is on its way. Discard once it's done.</p>
+      ) : mine && discardable ? (
+        <div>
+          <DiscardControl session={session} node={machine ?? ""} workspace={w.workspace} machine={named.there} exportable={false} exportedTo={w.export === "exported" ? (w.branch ?? null) : null} onExport={() => undefined} onDone={onAsked} />
         </div>
       ) : null}
       <p role="status" className="text-meta text-foreground-2">

@@ -700,6 +700,78 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "session-saves-discard",
+    says: "Discarding a kept workspace's unsaved work: the server's words, the word to type",
+    reach: async ({ page, server, ada }) => {
+      const op = await signInAs(server, ada);
+      const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
+      // A kept workspace and its preview, as the server answers; the rig runs no machine to keep one.
+      await page.route(
+        (url) => url.pathname === `/sessions/${sid}/saves`,
+        (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ state: "live", label: "saving as it goes", last_secs: 60, workspaces: [{ node: "mac-mini", workspace: "s-old-1", inc: 1, label: "kept", words: "kept: not confirmed saved", can: ["discard"] }] }) }),
+      );
+      await page.route(
+        (url) => url.pathname === `/sessions/${sid}/discard`,
+        (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "preview", node: "mac-mini", workspace: "s-old-1", label: "kept", lost: "What this workspace on mac-mini did after its last save, at 14:05 UTC, is nowhere else: discarding it loses that for good. Any commits, branches or stashes made in it since go with it, as nothing pushed them anywhere Mend keeps. The session's saves, and its branch, stay as they are.", code: "a1b2c3" }) }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: "Saves" }).click();
+      await page.getByRole("button", { name: "Discard…" }).click();
+      await expect(page.getByRole("alertdialog")).toContainText("is nowhere else");
+    },
+  },
+  {
+    name: "session-saves-lost",
+    says: "After a save lost part of what it needs: how to go on",
+    reach: async ({ page, server, ada }) => {
+      const op = await signInAs(server, ada);
+      const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
+      await page.route(
+        (url) => url.pathname === `/sessions/${sid}/saves`,
+        (r) =>
+          r.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ state: "live", label: "saving as it goes", last_secs: 300, recover: [{ chain: "repo", n: 9, lost: 1, earlier: [{ chain: "repo", n: 6, kind: "mark", secs: 720 }, { chain: "repo", n: 4, kind: "auto", secs: 2_400 }], can: ["earlier", "without"] }] }),
+          }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: "Saves" }).click();
+      await expect(page.getByRole("heading", { name: "How to go on" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-saves-lost-without",
+    says: "Going on without the files a lost save can't bring back: the list, and that the agent won't know",
+    reach: async ({ page, server, ada }) => {
+      const op = await signInAs(server, ada);
+      const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
+      await page.route(
+        (url) => url.pathname === `/sessions/${sid}/saves`,
+        (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ state: "live", label: "saving as it goes", last_secs: 300, recover: [{ chain: "repo", n: 9, lost: 1, earlier: [], can: ["without"] }] }) }),
+      );
+      await page.route(
+        (url) => url.pathname === `/sessions/${sid}/recover`,
+        (r) =>
+          r.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ result: "preview", chain: "repo", choice: "without", from: 9, lost: "14 files of the code can't be brought back: what they held was in the part of the store that is lost. The code goes on from its save at 14:05 UTC without them, and what they last held is gone.", files: ["src/cart.ts", "src/tax.ts", "src/discount.ts", "docs/"], files_count: 14, code: "c0ffee" }),
+          }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: "Saves" }).click();
+      await page.getByRole("button", { name: /without the files it can't bring back/ }).click();
+      await expect(page.getByRole("alertdialog", { name: "Go on without 14 files?" })).toBeVisible();
+    },
+  },
+  {
     name: "projects-empty",
     says: "Projects, before any",
     reach: async ({ page, server, ada }) => {

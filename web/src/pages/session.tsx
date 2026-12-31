@@ -175,7 +175,19 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
         <div role="tabpanel" id="panel-saves" aria-labelledby="tab-saves" className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-settings px-4 pt-6 pb-8 lg:px-6">
             {/* Read again on a save's or a workspace's event, or when the session's save moves on. */}
-            <SavesView session={s.id} projectId={s.project_id} mine={mine} refresh={`${c.savesSeq}:${s.save}`} />
+            <SavesView
+              session={s.id}
+              projectId={s.project_id}
+              mine={mine}
+              owner={s.owner_name}
+              refresh={`${c.savesSeq}:${s.save}`}
+              onTell={(text) => {
+                // Into the composer's draft, unsent, after what the person had written there.
+                const had = loadDraft(me.id, s.id).trim();
+                saveDraft(me.id, had === "" ? text : `${had}\n\n${text}`, s.id);
+                show("conversation");
+              }}
+            />
           </div>
         </div>
       ) : view === "change" ? (
