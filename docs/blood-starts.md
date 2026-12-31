@@ -82,7 +82,12 @@ registry cannot install Mend today either.
 | Both architectures | the Dockerfile has both (`TARGETARCH`) | one index with both |
 
 **My proposal: B**, with A kept as `mend server image build`, for an operator who would rather
-build. Publishing needs Yiannis's yes: where, under which name, and who signs. **Until then: A.**
+build. Publishing needs Yiannis's yes: where, under which name, who signs, and whether we may hand
+it out at all (below, "For Yiannis"). The image holds Codex's binaries and Claude Code's. Built on
+a person's machine, each comes from its maker. Published, we distribute them. Codex is open
+source; Claude Code's terms may not allow it. If they don't, B is a base of Debian, git, curl and
+Codex, and each machine adds Claude Code from its maker, checked by its SHA-256 as the Dockerfile
+does today: not one download for everyone. **Until then: A.**
 The context ships with the install and is built in the background, as below. Nothing changes but
 where the 21 s are spent.
 
@@ -98,6 +103,10 @@ An operator's `--image` is theirs. Mend checks only what it needs (git, a POSIX 
 
   This is one preparer task in the node, not a session's. A session that asks meanwhile waits for
   that same preparation, so a machine makes each image once, however many ask.
+- **The image is named by what it is made from:** a hash of its build context in its tag
+  (`mend-base:ctx-<sha256 prefix>`). An upgraded Dockerfile is a new image by itself, and the old
+  one is never taken for it. "Is it ready?" is one look for that tag, with nothing fetched. So a
+  machine offline from its registry or its mirrors, but holding the image, is ready.
 - **It survives an end at any moment** (power, a full disk, a node that restarts):
   - The disks are already made in a temporary file under a lock and renamed into place.
   - A pull is Docker's, layer by layer. A build gets a temporary tag that is moved once it is
@@ -105,10 +114,19 @@ An operator's `--image` is theirs. Mend checks only what it needs (git, a POSIX 
   - A node that starts again sweeps what a preparation left (`.tar`, `.ext4` and `.tree-*` files
     with no lock held) and prepares again. A half-made disk is never at its final name, so it is
     never used.
-- **It stays out of running sessions' way:**
-  - one preparation at a time, `nice` and `ionice -c3`, and its export and `mke2fs` in a cgroup
-    of low `cpu.weight`;
-  - before it begins it checks for free disk of twice the image and its root disk, and fails in
+- **It stays out of running sessions' way, where we can say so:**
+  - One preparation at a time.
+  - **A `docker build` or a pull is the Docker daemon's work, not ours,** so `nice` on our process
+    does not reach it. What bounds it is the daemon: BuildKit runs its steps in the daemon's
+    cgroup, with no per-build CPU or I/O limit, and a pull is limited only by
+    `max-concurrent-downloads`. So for those two, nothing of ours bounds them. PR 1 measures what a
+    build and a pull do to a running session's turn on a 4-CPU machine. If it is more than this
+    page can stand behind, a build runs with a `--cpu-quota` per step through
+    `docker build --cgroup-parent` to a slice of low weight where the daemon allows it, or is
+    said plainly.
+  - What is ours, the root disk's `docker export` reading and its `mke2fs`, runs under `nice` and
+    `ionice -c3`, in a cgroup of low `cpu.weight`.
+  - Before it begins it checks for free disk of twice the image and its root disk, and fails in
     words rather than fill the disk.
 - **The machine says how it stands,** in its status messages and on its row (`api.Machine`): a
   new `image` field of `preparing` (and what it is doing, with bytes so far), `ready` (the image's
@@ -118,7 +136,13 @@ An operator's `--image` is theirs. Mend checks only what it needs (git, a POSIX 
   machine whose image is ready. When the only machines that could take it are preparing, the
   session waits with a new `api.Waiting.ImagePreparing` ("waiting for a machine to get the
   workspace image ready", `waiting_on` `server`). It goes on by itself when one is ready. When
-  every such machine failed, it says why (`ImageFailed`, the machine's words).
+  every such machine failed, it says why (`ImageFailed`, the machine's words). A session with
+  another machine to go to goes there, and never waits on a failed one.
+- **A failed preparation tries again,** further and further apart, and `mend status` says how to
+  start it now.
+- **The install ends without waiting:** "Mend is ready at …. The workspace image is being
+  prepared (about a minute); a session started before then waits for it." `--wait` waits, for
+  scripts.
 - **Upgrades prepare first:**
   - A release that names a new image has each node prepare it while the old one stays.
   - Running sessions keep theirs: a workspace's record names its image's id.
@@ -221,11 +245,14 @@ They are worth asking about again when either is true:
 
 ## 5. For Yiannis
 
+- **May we hand out Claude Code inside our image?** Published, the image would carry its binary,
+  so we would be the ones distributing it. If its terms don't allow that, the published image is
+  the base alone (Debian, git, curl, Codex), and each machine adds Claude Code from its maker,
+  checked by its SHA-256. Until we know: nothing published.
 - **May we publish the workspace image?**
   - Proposed: `ghcr.io/sealant-sh/mend-base`, one index for amd64 and arm64, signed by GitHub's
     OIDC through cosign, its digest written into each release.
   - Until you say: A, the build context shipped and built on each machine in the background.
-- **microVMs on arm64:** the guest kernel is configured for x86_64 only
-  (`kernel/linux-6.12-microvm.x86_64.config`). Containers work on both. Is arm64 for microVMs
-  wanted before other people use Mend? Meanwhile: x86_64 only, said plainly when a machine is
-  paired.
+- **microVMs on arm64: decided, x86_64 for now.** The guest kernel is configured for x86_64 only
+  (`kernel/linux-6.12-microvm.x86_64.config`), and pairing says so plainly. Containers work on
+  both.
