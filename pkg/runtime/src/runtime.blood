@@ -158,6 +158,16 @@ pub enum Error {
 pub shareable service Runtime {
     /// Makes `image` available here and says which content it is.
     fn prepare(image: str) -> Image fails { Error }
+    /// Whether `image` is here, with all a workspace of it needs (a microVM's root disk too): one
+    /// look, nothing fetched or made.
+    fn ready(image: str) -> bool fails { Error }
+    /// Builds `dockerfile`, which copies nothing, as image `tag`, unless `tag` is here already. A
+    /// build that ended part way is not at `tag`: Docker tags an image only once it is whole. It
+    /// ends within `BUILD_MS`, and at once when file `cancel` appears, ending its `docker build`.
+    fn build(tag: str, dockerfile: str, cancel: str) fails { Error }
+    /// Pulls `image` unless it is here, within `BUILD_MS`, and ends the pull at once when file
+    /// `cancel` appears: Docker keeps the layers it has.
+    fn fetch(image: str, cancel: str) fails { Error }
     /// The workspace `spec.id`, made and started if it is not there yet. Never makes a second.
     fn launch(spec: Spec) -> Workspace fails { Error }
     fn inspect(id: str) -> Option<Workspace> fails { Error }

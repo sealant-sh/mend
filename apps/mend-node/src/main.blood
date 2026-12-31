@@ -25,7 +25,7 @@ Workspaces run in Docker, or with --runtime vm (or $$MEND_NODE_RUNTIME=vm) in Cl
 microVMs: see the README for what that needs. State is kept in $$MEND_NODE_STATE (default ~/.local/state/mend-node).
 $$MEND_GUEST names the static mend-guest to copy in (default: mend-guest beside this program),
 $$MEND_NODE_DOCKER the docker program, and $$MEND_NODE_IMAGE the image sessions run in
-(mend-base:dev).
+(the base, `mend-base:ctx-…`, which it builds itself).
 
 pair asks the server at URL for a code, shows it, and waits while a person signed in there
 approves it with `mend nodes approve CODE`; the machine then keeps a token of its own in its state,
@@ -184,7 +184,7 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str], q: telemetry.export.Queu
                 let server = flag(p, "--server", match paired { .Some(x) => x.server.clone(), .None => "" })
                 let token = flag(p, "--token-file", if paired.is_some() { token_path(ctx.root) } else { "" })
                 if p.bad.is_some() || server.is_empty() || token.is_empty() || !p.words.is_empty() { return usage() }
-                let image = flag(p, "--image", std.sys.Env.var("MEND_NODE_IMAGE") ?? "mend-base:dev")
+                let image = flag(p, "--image", std.sys.Env.var("MEND_NODE_IMAGE") ?? runtime.base_tag())
                 let max = std.num.parse_u64(flag(p, "--max-sessions", "32")) ?? 0
                 if max == 0 || max > MAX_SLOTS { fail broke("--max-sessions takes a number from 1 to $MAX_SLOTS") }
                 let hold = std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_HOLD_TURN_WRITE_MS") ?? "0") ?? 0
@@ -193,7 +193,7 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str], q: telemetry.export.Queu
                 if !flag(p, "--access", "").is_empty() || !flag(p, "--allow", "").is_empty() {
                     fail broke("--access and --allow are for mend-node run: a served workspace may reach what its project's network policy says, which an owner sets with mend project network")
                 }
-                let cfg = Serve { ctx: ctx.clone(), image, user: flag(p, "--user", "agent"), codex: app_server(), claude: claude_program(), replay: p.switches.contains("--replay-agents"), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max, restore_wait_ms: restore_wait_ms(), end_in_start: std.sys.Env.var("MEND_NODE_TEST_END_IN_START") ?? "" }
+                let cfg = Serve { ctx: ctx.clone(), image, user: flag(p, "--user", "agent"), codex: app_server(), claude: claude_program(), replay: p.switches.contains("--replay-agents"), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max, restore_wait_ms: restore_wait_ms(), end_in_start: std.sys.Env.var("MEND_NODE_TEST_END_IN_START") ?? "", prepare_hold_ms: std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_PREPARE_HOLD_MS") ?? "") ?? 0, start: random_hex(8)? }
                 cmd_serve(cfg, server, token, q, level)?
             },
             "diff" => if rest.len() == 1 { cmd_diff(ctx, rest[0])? } else { usage() },

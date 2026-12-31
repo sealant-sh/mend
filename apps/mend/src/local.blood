@@ -20,7 +20,9 @@ pub const STATE_DIR_NAME: str = "mend-blood"
 /// The label on every container and volume an install makes, holding its id.
 pub const INSTALL_LABEL: str = "sh.mend.install"
 pub const POSTGRES_IMAGE: str = "postgres:18-alpine"
-pub const DEFAULT_IMAGE: str = "mend-base:dev"
+/// The workspace image when `--image` names none: the base, which the node builds itself from the
+/// Dockerfile it carries (`runtime.base_tag`), so nobody has to build it first.
+pub fn default_image() -> str { runtime.base_tag() }
 pub const DEFAULT_SERVER_PORT: u16 = 8470
 pub const DEFAULT_POSTGRES_PORT: u16 = 15432
 /// A log file is started again after this many bytes, keeping one older file.

@@ -1,0 +1,45 @@
+namespace runtime
+
+/// `images/base/Dockerfile`, from the workspace's root or the package's.
+priv fn dockerfile_path() -> str needs { std.sys.Fs } {
+    for d in ["images/base/Dockerfile", "../../images/base/Dockerfile"] {
+        if std.sys.Fs.exists(d) ?? false { return d.clone() }
+    }
+    "images/base/Dockerfile"
+}
+
+test "the base image's Dockerfile is the one in images/base, byte for byte" {
+    provide { std.sys.Host } {
+        let file = std.sys.Fs.read_text(dockerfile_path())?
+        assert file == BASE_DOCKERFILE
+    }
+}
+
+test "the base tag names its Dockerfile, and only such tags are a base this code names" {
+    let t = base_tag()
+    assert is_base_tag(t)
+    assert t.starts_with("mend-base:ctx-")
+    assert !is_base_tag("mend-base:dev")
+    assert !is_base_tag("mend-base:ci")
+    assert !is_base_tag("mend-base:ctx-0123")
+    assert !is_base_tag("other:ctx-0123456789abcdef")
+    assert !is_base_tag("mend-base:ctx-0123456789ABCDEF")
+    assert is_base_tag("mend-base:ctx-0123456789abcdef")
+}
+
+// It ends a process it holds as its child (`sleep`), so it runs in CI, not on a person's desktop.
+@tag("bin")
+test "a build is ended within seconds once its cancel file appears, and says why" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mend-build-cancel")?
+        defer std.r#test.TempDir.close(move dir)?
+        let cancel = std.path.join(dir.path(), "cancel")
+        std.sys.Fs.write(cancel, std.bytes.of_str("stop\n"))?
+        let t0 = std.sys.Clock.now()
+        let (built, said) = run_build("sleep", ["30"], cancel)
+        let ms = (std.sys.Clock.now() - t0) / 1_000_000
+        assert !built
+        assert said.contains("the node is stopping")
+        assert ms < 5_000
+    }
+}

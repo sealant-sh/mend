@@ -572,8 +572,23 @@ test "each missing requirement is said in one plain message, and nothing is left
             let old_flag: Vec<str> = ["server", "start", "--codex-login", std.path.join(s.dir, "auth.json"), "--image", kit.image.clone()]
             let r_old = mend_run(s, old_flag, 60_000)?
             check(mut failures, r_old.code == 2 && r_old.err.contains("does not take --codex-login"), "the old login flag is refused: $r_old")
-            let missing_image: Vec<str> = ["server", "start", "--image", "mend-no-such-image:never"]
-            refused_start(s, missing_image, "the workspace image mend-no-such-image:never is not here", mut failures)?
+            // Asked of a registry of the job's own over plain HTTP, never Docker Hub, whose limits on
+            // shared addresses would read as a registry that cannot say.
+            let reg = std.sys.Env.var("MEND_TEST_REGISTRY") ?? ""
+            check(mut failures, !reg.is_empty(), "MEND_TEST_REGISTRY names the job's own registry")
+            // A named image that is nowhere: its registry says so, and nothing starts.
+            let nowhere = "$reg/mend-no-such-image:never"
+            let missing_image: Vec<str> = ["server", "start", "--image", nowhere.clone()]
+            refused_start(s, missing_image, "the workspace image $nowhere is not here, and its registry has no such image", mut failures)?
+            // A named image its registry has but this machine has not: Mend starts, and the node
+            // pulls it in the background.
+            let elsewhere = "$reg/mend-base:present"
+            check(mut failures, sh_out("docker image inspect ${quote_sh(elsewhere)} >/dev/null 2>&1 && echo here || echo absent")?.stdout.trim() == "absent", "the case needs $elsewhere not to be here")
+            let away = new_site(kit, [])?
+            let r_away = mend_run(away, ["server", "start", "--image", elsewhere], 300_000)?
+            check(mut failures, r_away.code == 0 && r_away.err.contains("is being prepared"), "a named image its registry has starts Mend, and says it is being prepared: $r_away")
+            let _ = mend_run(away, ["server", "stop"], 120_000)?
+            let _ = end_site(away)
             // Docker that is not there, and Docker that does not answer.
             let no_docker = new_site(kit, ["MEND_DOCKER=${std.path.join(s.dir, "no-docker")}"])?
             refused_start(no_docker, start_args(no_docker), "cannot run docker", mut failures)?

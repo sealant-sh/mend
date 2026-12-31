@@ -79,12 +79,16 @@ priv fn run(program: str, args: Vec<str>, timeout_ms: u64) -> std.sys.Output nee
 priv fn failed(why: str) -> runtime.Error { .Failed { why: why.clone() } }
 
 /// Runs `mke2fs` in a UTF-8 locale: without one, libarchive refuses a tar whose link names are
-/// not ASCII.
+/// not ASCII. It runs at the lowest CPU priority and, where `ionice` is, in the idle I/O class, so
+/// a root disk made while sessions run stays out of their way (docs/blood-starts.md).
 priv fn mke2fs(cfg: Config, args: Vec<str>, timeout_ms: u64) -> std.sys.Output needs { std.sys.Process } fails { runtime.Error } {
-    let all: Vec<str> = ["LC_ALL=C.UTF-8", "LANG=C.UTF-8", cfg.mke2fs.clone()]
+    let all: Vec<str> = ["LC_ALL=C.UTF-8", "LANG=C.UTF-8", "nice", "-n", "19", "sh", "-c", LOW_IO, "sh", cfg.mke2fs.clone()]
     for a in args { all.push(a.clone()) }
     run("env", all, timeout_ms)?
 }
+
+/// Runs its arguments in the idle I/O class when `ionice` is there, and as they are otherwise.
+priv const LOW_IO: str = "if command -v ionice >/dev/null 2>&1; then exec ionice -c3 \"$$@\"; else exec \"$$@\"; fi"
 
 /// Fails, saying what to do, unless `mke2fs` can read a tar.
 pub fn check_mke2fs(mke2fs: str) needs { std.sys.Process } fails { runtime.Error } {

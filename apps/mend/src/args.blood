@@ -56,7 +56,7 @@ pub enum Cmd {
     Pr { session: str, base: str = "", title: str = "", body: Option<str> = .None, list: bool = false, json: bool, wait: bool = true, show: bool = false, merge: bool = false, method: str = "", pull: str = "" }
     /// `mend server start`. Empty fields were not given, so what the install remembers is used.
     /// `boot`: as a service of the user's own, that starts again after a reboot.
-    ServerStart { runtime: str, image: str, port: u16, replay_agents: bool = false, boot: bool = false }
+    ServerStart { runtime: str, image: str, port: u16, replay_agents: bool = false, boot: bool = false, wait: bool = false }
     /// `mend node ...`: mend-node's own commands, on this machine.
     Node { args: Vec<str> }
     /// `mend nodes [--json]`.
@@ -138,7 +138,7 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
-        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" {
+        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" {
             if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
             w.switches.push(flag)
             continue
@@ -179,7 +179,7 @@ priv fn parse_server_cmd(args: Vec<str>) -> Cmd fails { Usage } {
     let topic = "server $sub"
     match sub {
         "start" => {
-            let w = words(args, 2, topic, ["--runtime", "--image", "--port", "--replay-agents", "--boot"])?
+            let w = words(args, 2, topic, ["--runtime", "--image", "--port", "--replay-agents", "--boot", "--wait"])?
             if w.help { return .Help { topic } }
             none(w, topic)?
             let runtime = w.values.lookup("--runtime") ?? ""
@@ -191,7 +191,7 @@ priv fn parse_server_cmd(args: Vec<str>) -> Cmd fails { Usage } {
             if !port_text.is_empty() && (port == 0 || port > 65_535) {
                 fail usage("--port is a port number from 1 to 65535, not $port_text.", topic)
             }
-            .ServerStart { runtime, image: w.values.lookup("--image") ?? "", port: port.to_u16(), replay_agents: w.switches.contains("--replay-agents"), boot: w.switches.contains("--boot") }
+            .ServerStart { runtime, image: w.values.lookup("--image") ?? "", port: port.to_u16(), replay_agents: w.switches.contains("--replay-agents"), boot: w.switches.contains("--boot"), wait: w.switches.contains("--wait") }
         },
         "stop" | "status" => {
             let w = words(args, 2, topic, [])?

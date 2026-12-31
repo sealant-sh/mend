@@ -1,0 +1,122 @@
+namespace runtime
+
+// The base workspace image, as Mend builds it on each machine itself (docs/blood-starts.md, "Where
+// the image comes from", A): its Dockerfile, which copies nothing, so it builds with no context.
+// `images/base/Dockerfile` is the same text, for a person who builds it by hand; a test keeps the
+// two equal, since a Blood program cannot read a file of its source tree.
+
+/// The base image's Dockerfile.
+pub const BASE_DOCKERFILE: str = r#"# The workspace image Mend runs agents in: Debian with git, curl, CA certificates, a pinned Codex
+# CLI with the code-mode host it runs its tools through, and a pinned Claude Code, each checked
+# against its release's SHA-256; and an unprivileged user, `agent`, that the agent runs as.
+# mend-guest is not in it: mend-node copies a static one into each container at launch and runs
+# it as the main process. No login is in it: each session's comes from the server
+# (docs/blood-agents.md).
+#
+#   docker build -t mend-base:dev images/base
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+
+ARG CODEX_VERSION=0.180.0
+ARG CLAUDE_VERSION=2.1.358
+ARG CLAUDE_SHA256_AMD64=b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
+ARG CLAUDE_SHA256_ARM64=8e28298e689f84b8fbe66f09ecf9acade601a50383a2bf4631bb33dd1c21c401
+ARG CODEX_SHA256_AMD64=5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008
+ARG CODEX_SHA256_ARM64=4ed8e88d543f90fb5d695303f739f3ec50a515cf1d8cf04f6c24e3d5c9b7409c
+ARG HOST_SHA256_AMD64=2de8c46ca180946201e04e0ccbdadc595c859b95a4530310ae07b9e6a9636c98
+ARG HOST_SHA256_ARM64=e8bf862489d767f387807ddfd3b1c2c5fd51ecfba38d9fc432a35c83b92590e8
+ARG TARGETARCH
+
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates git curl; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) triple=x86_64-unknown-linux-musl sum=$CODEX_SHA256_AMD64 host=$HOST_SHA256_AMD64 claude=linux-x64 csum=$CLAUDE_SHA256_AMD64 ;; \
+      arm64) triple=aarch64-unknown-linux-musl sum=$CODEX_SHA256_ARM64 host=$HOST_SHA256_ARM64 claude=linux-arm64 csum=$CLAUDE_SHA256_ARM64 ;; \
+      *) echo "no Codex for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    base="https://github.com/openai/codex/releases/download/rust-v$CODEX_VERSION"; \
+    curl -fsSL --retry 3 -o /tmp/codex.tar.gz "$base/codex-$triple.tar.gz"; \
+    curl -fsSL --retry 3 -o /tmp/host.tar.gz "$base/codex-code-mode-host-$triple.tar.gz"; \
+    echo "$sum  /tmp/codex.tar.gz" | sha256sum -c -; \
+    echo "$host  /tmp/host.tar.gz" | sha256sum -c -; \
+    mkdir /tmp/codex; \
+    tar -xzf /tmp/codex.tar.gz -C /tmp/codex; \
+    tar -xzf /tmp/host.tar.gz -C /tmp/codex; \
+    install -m 0755 "/tmp/codex/codex-$triple" /usr/local/bin/codex; \
+    install -m 0755 "/tmp/codex/codex-code-mode-host-$triple" /usr/local/bin/codex-code-mode-host; \
+    rm -rf /tmp/codex /tmp/codex.tar.gz /tmp/host.tar.gz; \
+    curl -fsSL --retry 3 -o /tmp/claude "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/$CLAUDE_VERSION/$claude/claude"; \
+    echo "$csum  /tmp/claude" | sha256sum -c -; \
+    install -m 0755 /tmp/claude /usr/local/bin/claude; \
+    rm -f /tmp/claude; \
+    rm -rf /var/lib/apt/lists/*; \
+    codex --version; \
+    HOME=/tmp claude --version
+
+RUN useradd --create-home --uid 1000 --user-group --shell /bin/bash agent \
+ && install -d -o agent -g agent -m 0755 /workspace
+
+USER agent
+WORKDIR /workspace
+"#
+
+/// The tag of the base image built from `BASE_DOCKERFILE`: `mend-base:ctx-` and the first 16 hex
+/// of its SHA-256. A changed Dockerfile is a new image by itself, and the old one is never taken
+/// for it. It names the build context, not the bits: `apt-get` takes the day's packages, so two
+/// machines' images of one tag may differ in Debian's packages. Equal tags are equal recipes.
+pub fn base_tag() -> str {
+    let sum = std.crypto.sha256(std.bytes.of_str(BASE_DOCKERFILE).view_of())
+    let head: Vec<u8> = []
+    for i in 0..8 { head.push(sum[i]) }
+    "$BASE_REPO:ctx-${std.text.to_hex(head)}"
+}
+
+/// The longest a build of an image may take.
+pub const BUILD_MS: u64 = 1_800_000
+
+/// Runs `docker build` (`program`, `args`) as a child, waiting up to `BUILD_MS`, and ends it at
+/// once when file `cancel` appears: the daemon cancels a build whose client is gone. Whether it
+/// built, and what it said when it did not.
+pub fn run_build(program: str, args: Vec<str>, cancel: str) -> (bool, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    let spawned = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
+    let child = match move spawned {
+        .Ok(c) => c,
+        .Err(e) => return (false, "cannot run $program: ${std.text.show(e.kind)}"),
+    }
+    child.close_stdin()
+    let deadline = std.sys.Clock.now() / 1_000_000 + BUILD_MS
+    loop {
+        match try child.wait_within(500_000_000) {
+            .Ok(.Some(_)) => break,
+            .Ok(.None) => {},
+            .Err(_) => break,
+        }
+        let stop = !cancel.is_empty() && (std.sys.Fs.exists(cancel) ?? false)
+        if stop || std.sys.Clock.now() / 1_000_000 > deadline {
+            child.abort()
+            return (false, if stop { "the build was ended: the node is stopping" } else { "the build took more than ${BUILD_MS / 60_000} minutes" })
+        }
+    }
+    let out = (try child.close()).ok() ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
+    (out.status == (std.sys.Exit.Code { code: 0 }), out.stderr.trim())
+}
+
+/// The arguments of `docker build` for image `tag` from build context `dir`, an empty directory but
+/// for its Dockerfile.
+pub fn build_args(tag: str, dir: str) -> Vec<str> { ["build", "--quiet", "--tag", tag.clone(), dir.clone()] }
+
+/// The repository every base image is tagged in, and what a node may sweep of its own: only
+/// `BASE_REPO:ctx-*`, never another tag of it (`mend-base:dev`, `mend-base:ci`).
+pub const BASE_REPO: str = "mend-base"
+
+/// Whether `tag` is a base image this code names (`BASE_REPO:ctx-` and 16 hex).
+pub fn is_base_tag(tag: str) -> bool {
+    let prefix = "$BASE_REPO:ctx-"
+    if !tag.starts_with(prefix) { return false }
+    let rest: str = tag[prefix.len()..].clone()
+    if rest.len() != 16 { return false }
+    for c in std.bytes.of_str(rest).view_of() { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false } }
+    true
+}

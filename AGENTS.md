@@ -52,7 +52,10 @@ rules describe `main` and do not apply here.
   which capture that is: the server's checkpoint. It reaches its server over TLS (`serve.blood`,
   through `objstore.Tunnel` for the channel), pairs with a code a signed-in person approves and
   keeps a token of its own, replaces it, and installs itself as a user's systemd service
-  (`pair.blood`). `docs/blood-machines.md`. `words.blood`: its codes that may leave; each of
+  (`pair.blood`). `docs/blood-machines.md`. It prepares its workspace image itself, in the
+  background from its start (`image.blood`): the base built from the Dockerfile `pkg/runtime`
+  carries (`base.blood`, tagged by its hash), any other image pulled, and a microVM's root disk;
+  a session that comes meanwhile waits for it. `docs/blood-starts.md`. `words.blood`: its codes that may leave; each of
   `serve`'s tasks provides its own export layer (`serve.blood` says why).
 - `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output,
   and saves the workspace into a store on its own disk (`saver.blood`, `saves.blood`, `watch.blood`),

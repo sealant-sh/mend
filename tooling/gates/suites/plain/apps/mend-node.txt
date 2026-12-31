@@ -1,6 +1,7 @@
 # The tests of apps/mend-node that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 node.a changed network policy waits a few seconds for the logins its proxy holds, then goes without them
+node.a failed preparation tries again further and further apart, at most ten minutes
 node.a guest that no longer has the process, or has it stopped already, counts as stopped
 node.a hello waits a quarter of a second for each proxy's word, three seconds for all, well inside the server's ten
 node.a new conversation id is a version 4 UUID
@@ -8,6 +9,7 @@ node.a new state directory is for its owner alone
 node.a node's own fetch the store did not give is asked for again within the same wait, and the person is told only after a second miss or 5 s
 node.a prompt sent as its session gives its slot back is never lost, whatever the timing
 node.a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while
+node.a slot waits only for this start's word on its own image, through a few failed tries
 node.a unit runs serve with each word quoted as systemd reads it
 node.a workspace that was here before this start is never made again, whatever its record says
 node.a workspace with no lease is left as it is, and a lease's writers each change their own part

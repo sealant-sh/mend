@@ -10,6 +10,15 @@ pub fn docker_program() -> str needs { std.sys.Env } {
     if own.is_empty() { "docker" } else { own }
 }
 
+/// Runs docker with `args` for at most `ms`: `.None` when it did not end by then, or could not run.
+pub fn docker_within(args: Vec<str>, ms: u64) -> Option<std.sys.Output> needs { std.sys.Env, std.sys.Process } {
+    let c = std.sys.command(docker_program())
+    c.args = args.clone()
+    c.timeout_ns = ms * 1_000_000
+    let o = (try std.sys.Process.run_status(c)).ok() ?? return .None
+    if o.status is .Code { .. } { .Some(o) } else { .None }
+}
+
 /// Runs docker with `args`. Fails only when docker cannot be run at all.
 pub fn docker(args: Vec<str>) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { Stuck } {
     let c = std.sys.command(docker_program())

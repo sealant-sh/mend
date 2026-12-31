@@ -827,6 +827,10 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str, q: telemetry.export
     }
     let node_id: str = cfg.ctx.node.clone()
     std.Log.log(.Info, "node", "node $node_id serving ${srv.origin}", [.Str(telemetry.NODE_ID, node_id)])
+    // This start's word on its image, before any slot reads it: the file of an earlier start, an
+    // old `failed` or a `ready` of an image since removed, is never taken for this one's.
+    let _ = try std.sys.Fs.remove(image_cancel_path(cfg.ctx.root)) // discard: a cancel left by the last stop; none is the usual case
+    save_image_state(cfg.ctx.root, ImageState { image: cfg.image.clone(), state: "preparing", start: cfg.start.clone(), why: "looking for the workspace image", since_ms: now_ms() })
     let up: std.sync.Channel<Up> = std.sync.Channel.new(0)
     let inboxes: Vec<std.sync.Channel<SlotMsg>> = Vec.new_linear<std.sync.Channel<SlotMsg>>()
     let slots = std.num.clamp(cfg.max_sessions, 1, MAX_SLOTS)
@@ -883,14 +887,18 @@ priv fn serve_slots(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve,
         }
         let every = cfg.ctx.tend_ms
         let tender = fork { exported_tend(q, level, stop, every) }
+        let preparer = fork { exported_prepare(q, level, cfg, stop) }
         provide { telemetry.export.Export(q, level) } { run_link(cfg, srv, token_file, inboxes, up, forgot) }
         for i in 0..slots { std.sync.Channel.close(inboxes[i]) }
         std.sync.Channel.close(stop)
+        // A build under way ends now, not when it would have finished.
+        let _ = try std.sys.Fs.write(image_cancel_path(cfg.ctx.root), std.bytes.of_str("stop\n")) // discard: without it, the stop waits for the build to end
         std.sync.Channel.close(ship_stop)
         std.sync.Channel.close(remover_stop)
         for i in 0..lane_count { std.sync.Channel.close(lane_inboxes[i]) }
         tasks.drain_with { move t => std.tasks.Task.join_ok(move t) }
         std.tasks.Task.join_ok(move tender)
+        std.tasks.Task.join_ok(move preparer)
     }
 }
 
@@ -915,6 +923,10 @@ priv fn exported_remover(q: telemetry.export.Queue, level: std.log.Level, reach:
 
 priv fn exported_slot(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
     provide { telemetry.export.Export(q, level) } { run_slot(cfg, slot, inbox, up) }
+}
+
+priv fn exported_prepare(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve, stop: std.sync.Channel<u8>) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs, linux.Sys } {
+    provide { telemetry.export.Export(q, level) } { prepare_image_loop(cfg, stop) }
 }
 
 priv fn exported_tend(q: telemetry.export.Queue, level: std.log.Level, stop: std.sync.Channel<u8>, every: u64) needs { std.Log, runtime.Runtime, std.sys.Clock } {

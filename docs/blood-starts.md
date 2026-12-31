@@ -91,7 +91,7 @@ does today: not one download for everyone. **Until then: A.**
 The context ships with the install and is built in the background, as below. Nothing changes but
 where the 21 s are spent.
 
-An operator's `--image` is theirs. Mend checks only what it needs (git, a POSIX shell, the user
+An operator's `--image` is theirs. One that is not here is asked of its registry before anything starts: a registry with no such image, or no access to it, and one that cannot be reached, each fail the start in one message, since nothing could prepare it. One the registry has is pulled by the node in the background, as the base is built. Mend checks only what it needs (git, a POSIX shell, the user
 `agent`) when it prepares one, and fails the preparation in words that say which is missing.
 
 ### Prepared in the background, once per machine
@@ -119,13 +119,14 @@ An operator's `--image` is theirs. Mend checks only what it needs (git, a POSIX 
   - **A `docker build` or a pull is the Docker daemon's work, not ours,** so `nice` on our process
     does not reach it. What bounds it is the daemon: BuildKit runs its steps in the daemon's
     cgroup, with no per-build CPU or I/O limit, and a pull is limited only by
-    `max-concurrent-downloads`. So for those two, nothing of ours bounds them. PR 1 measures what a
-    build and a pull do to a running session's turn on a 4-CPU machine. If it is more than this
-    page can stand behind, a build runs with a `--cpu-quota` per step through
-    `docker build --cgroup-parent` to a slice of low weight where the daemon allows it, or is
-    said plainly.
-  - What is ours, the root disk's `docker export` reading and its `mke2fs`, runs under `nice` and
-    `ionice -c3`, in a cgroup of low `cpu.weight`.
+    `max-concurrent-downloads`. So for those two, nothing of ours bounds them.
+  - **Measured (#2352, CI, 4 CPUs):** a fixed piece of a process's work took 911 ms before a build
+    and 1,309 ms during a no-cache build of the workspace image (medians of five; the worst
+    1,126 and 1,820). A running session goes about 1.4 times slower for the minute a build lasts,
+    once per machine. **Decided: that is fine as it is.** No cgroup, no `--cgroup-parent`, and no
+    low `cpu.weight` for ours either.
+  - What is ours, the root disk's `mke2fs`, runs under `nice -n 19` and, where it is,
+    `ionice -c3`.
   - Before it begins it checks for free disk of twice the image and its root disk, and fails in
     words rather than fill the disk.
 - **The machine says how it stands,** in its status messages and on its row (`api.Machine`): a
@@ -145,7 +146,10 @@ An operator's `--image` is theirs. Mend checks only what it needs (git, a POSIX 
   scripts.
 - **Upgrades prepare first:**
   - A release that names a new image has each node prepare it while the old one stays.
-  - Running sessions keep theirs: a workspace's record names its image's id.
+  - A session whose workspace is here keeps it, and what it was made with: its image, its user and
+    its repository, from its record, however the node's image or settings changed. Its next new
+    workspace, after a stop or a move, takes the new image. Nothing is looked for, pulled or built
+    to open it. Only `mend-node run` by hand refuses a workspace that differs from what it asks.
   - New workspaces take the new image only once it is ready.
   - The old one goes when no workspace's record names it.
 - **Retention knows them.** A node keeps its current image and every image a workspace's record

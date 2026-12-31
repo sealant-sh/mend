@@ -19,6 +19,7 @@ mend.a pull request is asked with mend pr, or with mend land --pr, and its flags
 mend.a pull request is shown before it is asked, and merged by --merge with its own flags only
 mend.a record reads as text, a span's end with how long it took, and other lines as they are
 mend.a record's text reaches the terminal with no control sequence, and a newline in it starts no line of its own
+mend.a registry's answer to the start's ask is read plainly, and what it cannot tell never refuses the start
 mend.a response head gives its status, length and framing
 mend.a sequence split between two pieces is still removed
 mend.a session is named by its id or the start of exactly one

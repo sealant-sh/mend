@@ -6,3 +6,4 @@ mend.an event mend knows and cannot read stops following, non-zero, and says the
 mend.the key is never sent on to where a redirect points
 mend.with --json, an event mend knows and cannot read goes out as it came, and nothing after it, and mend exits 1
 mend.with --json, events of kinds mend does not know go to standard output as they came, and the note to standard error
+runtime.a build is ended within seconds once its cancel file appears, and says why
