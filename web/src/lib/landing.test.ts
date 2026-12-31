@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Failure } from "#/api/client.ts";
 import type { Landing, PullRequest } from "#/api/generated.ts";
 
-import { emptyWords, going, LANDED, landingState, landRefusal, live, mergeRefusal, methodChoice, methodPhrase, movedWords, PULLED, pullable, pullRefusal, pullState } from "./landing.ts";
+import { bodyNote, draftBody, emptyWords, going, LANDED, landingState, landRefusal, live, mergeRefusal, methodChoice, methodPhrase, movedWords, PULLED, pullable, pullRefusal, pullState } from "./landing.ts";
 
 const refused = (status: number, code: string, message: string): Failure => ({ kind: "refused", status, code, message, retryAfter: null });
 
@@ -98,6 +98,15 @@ describe("what an empty field sends", () => {
   it("says whose words go in its place, by the preview's from", () => {
     expect(emptyWords("commits")).toBe("Left empty, the agent's own words are sent.");
     expect(emptyWords("mend")).toBe("Left empty, Mend's own words are sent.");
+    // A description emptied, by the person or the preview, goes with none; left out (the preview
+    // unread, the field untouched), the server's words go, and the note says whose.
+    expect(draftBody("", false, true)).toBe("");
+    expect(draftBody("", false, false)).toBe("");
+    expect(draftBody("", true, true)).toBe("");
+    expect(draftBody("", true, false)).toBeUndefined();
+    expect(draftBody("Because.", true, true)).toBe("Because.");
+    expect(bodyNote("commits", false)).toBe("Left empty, it has no description.");
+    expect(bodyNote(null, true)).toBe("Left empty, the agent's own words are sent, or Mend's when it has none.");
     expect(emptyWords(null)).toContain("or Mend's when it has none");
   });
 });

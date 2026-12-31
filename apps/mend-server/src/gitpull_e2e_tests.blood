@@ -167,10 +167,21 @@ test "a pull request on GitHub from a landing: made once with the commit's words
                 check(mut failures, gh_set(f, 2, "closed", true), "the stand-in merges #2")
                 let merged = pull_becomes(port, r.key, sid, n.id, "merged", 120_000)
                 check(mut failures, merged is .Some(p) && p.words.contains("merged"), "it reads merged once someone looks: ${std.text.show(merged)}")
+                // A body sent as "" is no description, never the preview's words.
+                let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'again\n' >> landed.txt")?
+                let third = land_and_wait(port, r.key, sid, "first", mut failures)?
+                check(mut failures, third is .Some(l) && l.state == "pushed", "it lands a third time: ${std.text.show(third)}")
+                let bare = ask_pull_now(port, r.key, sid, "{\"title\":\"A title alone\",\"body\":\"\"}", "")?
+                check(mut failures, bare is .Some(p) && p.body == "" && p.title == "A title alone", "asked with an empty body, it keeps none: ${std.text.show(bare)}")
+                if bare is .Some(b3) {
+                    let open3 = pull_becomes(port, r.key, sid, b3.id, "", 180_000)
+                    check(mut failures, open3 is .Some(p) && p.state == "open", "it is open: ${std.text.show(open3)}")
+                    check(mut failures, gh_pulls(f).contains("\"title\": \"A title alone\", \"body\": \"\""), "GitHub got no description: ${gh_pulls(f)}")
+                }
             }
             // Its record says each change, in order: #1 open then closed, #2 open then merged.
             let states = pull_states(port, r.key, sid)?
-            check(mut failures, states == ["open", "closed", "open", "merged"], "the session's record says each change in order: ${std.text.show(states)}")
+            check(mut failures, states == ["open", "closed", "open", "merged", "open"], "the session's record says each change in order: ${std.text.show(states)}")
         }
         check(mut failures, ran.is_some(), "ran without errors")
         kill_bg(node)

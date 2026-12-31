@@ -175,13 +175,17 @@ pub fn answer_pulls(route: api.Route, req: http.Request, g: access.Grant, c: sto
     let (u, landed, base) = match move pull_target(g, c, draft.landing, draft.base)? { .Ok(t) => t, .Err(refusal) => return refusal }
     // The agent's own commits' words, which their pushes made public already, as the preview
     // shows them: never the session's words, and nothing of this server.
-    let needs_words = draft.title.trim().is_empty() || draft.body.trim().is_empty()
+    // A body sent as "" stays empty: a pull request may have no description.
+    let needs_words = draft.title.trim().is_empty() || draft.body.is_none()
     let (t0, b0) = if needs_words {
         let .Some((t, b, _)) = pull_words_for(g, r, c, landed)? else { return error_reply(503, "busy", busy_words()) }
         (t, b)
     } else { ("", "") }
     let title = if draft.title.trim().is_empty() { t0 } else { forge.title_and_body(draft.title).0 }
-    let body = if draft.body.trim().is_empty() { b0 } else if draft.body.len() > forge.BODY_MAX { draft.body[0..draft.body.floor_char_boundary(forge.BODY_MAX)].clone() } else { draft.body.clone() }
+    let body = match draft.body {
+        .None => b0,
+        .Some(b) => if b.len() > forge.BODY_MAX { b[0..b.floor_char_boundary(forge.BODY_MAX)].clone() } else { b.clone() },
+    }
     match store.ask_pull(g, landed.id, u.text(), landed.branch, base, title, body, op)? {
         // A pusher takes it at its next tick.
         .Asked(p) => {

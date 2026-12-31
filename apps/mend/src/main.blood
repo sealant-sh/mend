@@ -168,7 +168,7 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
                 let landed = land(mut io, at, session, name, json, wait || pr)?
                 if landed != 0 || !pr { landed } else { ask_pr(mut io, at, session, base, title, body, json, wait)? }
             },
-            .Pr { session, base, title, body, list, json, wait, show, merge, method, pull } => if list { list_prs(mut io, at, session, json)? } else if show { show_pr(mut io, at, session, base, json)? } else if merge { merge_pr(mut io, at, session, method, pull, json, wait)? } else { ask_pr(mut io, at, session, base, title, body, json, wait)? },
+            .Pr { session, base, title, body, list, json, wait, show, merge, method, pull } => if list { list_prs(mut io, at, session, json)? } else if show { show_pr(mut io, at, session, base, title, body, json)? } else if merge { merge_pr(mut io, at, session, method, pull, json, wait)? } else { ask_pr(mut io, at, session, base, title, body, json, wait)? },
             .Nodes { json } => nodes_list(mut io, at, json)?,
             .NodesApprove { code } => nodes_approve(at, code),
             .NodesChange { machine, change, json } => nodes_change(mut io, at, machine, change, json)?,
@@ -721,7 +721,7 @@ pub const PR_WAIT_MS: u64 = 180_000
 
 /// `mend pr`, and `mend land --pr` once the landing pushed: asks GitHub for a pull request from
 /// the session's last landing, says what it sent, and waits for GitHub's answer.
-priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, body: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, body: Option<str>, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     let draft = std.json.encode(api.PullRequestDraft { base: base.clone(), title: title.clone(), body: body.clone() })
     io.hold = true
@@ -760,18 +760,23 @@ priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, bod
 }
 
 /// `mend pr <session> --show`: what an ask would send, and asks nothing.
-priv fn show_pr(mut io: Io, at: Endpoint, wanted: str, base: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+priv fn show_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, body: Option<str>, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     let (session, _) = find_session(mut io, at, wanted)?
     let path = if base.is_empty() { api.Route.PullRequestPreview.path_for(session.id) } else { "${api.Route.PullRequestPreview.path_for(session.id)}?base=${forge.url_part(base)}" }
-    let p = call_json<api.PullRequestPreview>(mut io, at, .Get, path, "", 200)?
+    let p0 = call_json<api.PullRequestPreview>(mut io, at, .Get, path, "", 200)?
+    // What an ask with these would send: --title and --body over the preview's, --body "" none.
+    let shown_title = if title.trim().is_empty() { p0.title.clone() } else { title.clone() }
+    let shown_body = match body { .Some(b) => b.clone(), .None => p0.body.clone() }
+    let p = api.PullRequestPreview { landing: p0.landing.clone(), head: p0.head.clone(), base: p0.base.clone(), title: shown_title, body: shown_body, from: p0.from.clone() }
     if json {
         out_text("${std.json.encode(p)}\n")
         return 0
     }
     let into = if p.base.is_empty() { "the repository's default branch" } else { clean_text(p.base) }
     say("a pull request from ${clean_text(p.head)} into $into would say:")
-    if p.from == "mend" { say("  (these are Mend's own words: the agent made no commit of its own; give --title and --body to say what the change does)") }
-    out_text("${clean_text(p.title)}\n\n${clean_text(p.body)}\n")
+    if p.from == "mend" && title.trim().is_empty() { say("  (these are Mend's own words: the agent made no commit of its own; give --title and --body to say what the change does)") }
+    let said = if body is .Some(b) && b.is_empty() { "(no description: --body \"\" sends none)" } else { clean_text(p.body) }
+    out_text("${clean_text(p.title)}\n\n$said\n")
     0
 }
 

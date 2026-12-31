@@ -191,6 +191,7 @@ pub struct LandingEnded {
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct PullRequestChanged {
     pub pull_request: str
+    /// `open` or `merging` while live; then `merged`, `closed`, `refused` or `failed`.
     pub state: str
     pub head: str
     pub base: str = ""

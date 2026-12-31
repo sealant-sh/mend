@@ -13,7 +13,7 @@ import { newOperation } from "#/api/client.ts";
 import type { Landing, PullRequest } from "#/api/generated.ts";
 import { answerGit, askPullRequest, land, listLandings, listPullRequests, mergePullRequest } from "#/api/routes.ts";
 import { noStore, ReadQueue } from "#/lib/change.ts";
-import { emptyWords, going, landingState, landRefusal, live, mergeRefusal, methodChoice, methodPhrase, movedWords, pullable, pullRefusal, pullState, readPreview, type Refusal, shortCommit } from "#/lib/landing.ts";
+import { bodyNote, draftBody, emptyWords, going, landingState, landRefusal, live, mergeRefusal, methodChoice, methodPhrase, movedWords, pullable, pullRefusal, pullState, readPreview, type Refusal, shortCommit } from "#/lib/landing.ts";
 import { failureOf, read } from "#/lib/queries.ts";
 import { since } from "#/lib/time.ts";
 import { failureWords, sentence } from "#/lib/words.ts";
@@ -269,7 +269,9 @@ function PullForm({ session, projectId, landing, onClose }: { readonly session: 
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const draft = { landing: landing.id, base: base.trim(), title: title.trim(), body };
+    // A description left out gets the server's words; one sent as "" goes with none.
+    const sent = draftBody(body, preview === "failed", edited.current.body);
+    const draft = { landing: landing.id, base: base.trim(), title: title.trim(), ...(sent === undefined ? {} : { body: sent }) };
     const key = JSON.stringify(draft);
     const opId = op !== null && op.draft === key ? op.id : newOperation();
     setOp({ draft: key, id: opId });
@@ -318,7 +320,7 @@ function PullForm({ session, projectId, landing, onClose }: { readonly session: 
           />
           {body.trim() === "" && preview !== "reading" ? (
             <p id={`${id}-body-empty`} className="text-meta text-foreground-2">
-              {emptyWords(from)}
+              {bodyNote(from, preview === "failed" && !edited.current.body)}
             </p>
           ) : null}
           <FieldDescription id={`${id}-words`} aria-live="polite">

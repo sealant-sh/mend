@@ -159,13 +159,42 @@ test("a preview that comes after the person typed a title fills only the rest, a
   await expect(form.getByLabel("Description")).toHaveValue("The total took tax on the discount.");
   await expect(form.getByLabel("Into")).toHaveValue("main");
   await expect(form.getByLabel("Title")).toHaveValue("My own title");
-  // Emptied by hand, the description says what goes in its place, before the ask.
+  // Emptied by hand, the description says it goes with none, before the ask.
   await form.getByLabel("Description").fill("");
-  await expect(form.getByText("Left empty, the agent's own words are sent.")).toBeVisible();
-  await expect(form.getByLabel("Description")).toHaveAccessibleDescription(/Left empty, the agent's own words are sent\./);
+  await expect(form.getByText("Left empty, it has no description.")).toBeVisible();
+  await expect(form.getByLabel("Description")).toHaveAccessibleDescription(/Left empty, it has no description\./);
   await form.getByRole("button", { name: "Ask GitHub for it" }).click();
   await expect(form.getByRole("alert")).toContainText("Connect a Git login first.");
   expect(sent).toEqual([{ landing, base: "main", title: "My own title", body: "" }]);
+});
+
+test("a preview that can't be read leaves an untouched description out, so the server's words go, and says so", async ({ page, server, ada, pg }) => {
+  const { sid } = await githubSession(server, ada);
+  const landing = pushed(pg, server, sid, "mend/fix-cart");
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/pull-requests/preview`,
+    (r) => r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "internal", message: "no" }) }),
+  );
+  const sent: unknown[] = [];
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/pull-requests`,
+    (r) => {
+      if (r.request().method() !== "POST") return r.continue();
+      sent.push(r.request().postDataJSON() as unknown);
+      return r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "git_login", message: "connect a login" }) });
+    },
+  );
+  await signIn(page, server, ada);
+  await changeTab(page, server, sid);
+  await page.getByRole("button", { name: "Open a pull request" }).click();
+  const form = page.getByRole("form", { name: "A pull request from mend/fix-cart" });
+  await expect(form).toContainText("What it would say couldn't be read.");
+  // Never touched, the description is left out: the note says whose words go in its place.
+  await expect(form.getByLabel("Description")).toHaveAccessibleDescription(/Left empty, the agent's own words are sent, or Mend's when it has none\./);
+  await form.getByLabel("Title").fill("My own title");
+  await form.getByRole("button", { name: "Ask GitHub for it" }).click();
+  await expect(form.getByRole("alert")).toContainText("Connect a Git login first.");
+  expect(sent).toEqual([{ landing, base: "", title: "My own title" }]);
 });
 
 test("when the agent's commits say nothing, the form says the words are Mend's own, so the person can write better ones", async ({ page, server, ada, pg }) => {

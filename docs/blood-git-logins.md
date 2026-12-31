@@ -136,7 +136,8 @@ a landing's push is (`push_decision`: 409 `git_login`, `git_consent`, `git_witho
   if there are none. A 422 "A pull request already exists" reads them again.
 - **Its title and body** are the landing commit's subject and the rest of its message, which the
   push made public already: never the session's title, prompts or anything of the server.
-  `--title` and `--body` override them, and the command says what it sent.
+  `--title` and `--body` override them, and the command says what it sent. A body sent as `""`
+  (`--body ""`) is no description: GitHub allows one, and only an absent body gets the words.
 - **Read again when someone looks.** No webhooks: `GET .../pull-requests` marks the open ones
   looked at, and a pusher reads each again from GitHub at most once a minute, with the asker's
   login, moving it to `merged` or `closed` when GitHub says so. A login gone keeps the row's last

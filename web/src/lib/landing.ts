@@ -116,6 +116,16 @@ export const readPreview = (session: string, landing: string, base: string): Pro
   return call<PullRequestPreview>(`/sessions/${encodeURIComponent(session)}/pull-requests/preview${query}`, (v) => (schema === undefined ? "no schema" : conforms(v, schema, resolve)));
 };
 
+/**
+ * What an ask sends as the description: none for one left empty (GitHub allows it), once the
+ * person or the preview has set it; left out, so the server sends its own words, only when the
+ * preview couldn't be read and the person never touched it.
+ */
+export const draftBody = (body: string, previewFailed: boolean, touched: boolean): string | undefined => (previewFailed && !touched ? undefined : body);
+
+/** What a description left empty says it sends: the server's words only when it is left out. */
+export const bodyNote = (from: "commits" | "mend" | null, serverFills: boolean): string => (serverFills ? emptyWords(from) : "Left empty, it has no description.");
+
 /** Whose words the server sends in place of a field left empty, by the preview's `from`. */
 export const emptyWords = (from: "commits" | "mend" | null): string =>
   from === "mend" ? "Left empty, Mend's own words are sent." : from === "commits" ? "Left empty, the agent's own words are sent." : "Left empty, the agent's own words are sent, or Mend's when it has none.";
