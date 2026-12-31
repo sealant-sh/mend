@@ -234,7 +234,13 @@ so a key for `https://gateway.example:8443` was added nowhere, and under Restric
 port was not open. In a microVM the proxy reads TLS on that port too (`docs/blood-git-logins.md`,
 "A forge on a port other than 443"). The node gives the proxy its secrets at
 each login version (`Runtime.broker`, a policy revision above the first) and again every 15 s, so a
-proxy that started again has them back.
+proxy that started again has them back. A proxy that does not answer when it is given them is
+started again and given them again, up to three gives (`egress.node.broker_ensured`, whose rule is
+`after_give`): before, a proxy killed a moment before a turn's prompt failed the turn ("Codex did
+not start"), though nothing had reached the agent. Giving a proxy secrets sends nothing to the
+agent, so a prompt is never given twice. One that answers and refuses is not tried again; one that
+stays down fails in the give's own words. `ensure` starts a proxy again, the same way, when it
+answered and stopped answering before it took its policy.
 
 To settle the Codex subscription row, with a real login, on a machine with a node: connect a
 subscription, change `placement` so that its `auth.json` holds placeholder JWTs with the same

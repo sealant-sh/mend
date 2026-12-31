@@ -1,5 +1,6 @@
 # The tests suite `egress` runs: the built mend-egress end to end
 # Written by `gates.py lists --update egress`; read by `gates.py run egress`.
+egress.node.a workspace's proxy that is not running when it is given the login is started and given it, and the login is there
 egress.node.four at once on one workspace start one proxy, and none takes the one still starting for one that is ending
 proxy.200 connections at once, half of them silent, and none holds up another
 proxy.a Git login goes only on fetches of its repository, and a push never leaves the proxy

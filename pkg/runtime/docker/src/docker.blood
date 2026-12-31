@@ -376,7 +376,7 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
         let access = recorded_access(config, id)?
         let gits: Vec<egress.node.Git> = []
         for g in git { gits.push(egress.node.Git { host: g.host.clone(), port: g.port, repos: g.repos.clone(), authorization: g.authorization.clone() }) }
-        egress.node.broker(egress_place(config, id), access, mine, gits, egress.node.REVISION + version) catch { e => fail egress_failed(e) }
+        egress.node.broker_ensured(config.egress, egress_place(config, id), access, mine, gits, egress.node.REVISION + version) catch { e => fail egress_failed(e) }
     }
 
     fn connect(id: str) -> runtime.Channel fails { runtime.Error } {

@@ -84,3 +84,61 @@ test "a brokered secret goes on its own ports, 443 when it names none, and Restr
     let p = egress.Policy.from_json(policy_with(Access {}, "C", "K", s, [], 3))?
     assert p.tls_ports() == [443, 8443]
 }
+
+/// Runs `after_give` against a proxy whose gives come out as `gives`, in turn: how many gives and
+/// starts it took, and how it ended ("" when the secrets were taken).
+priv fn scripted(gives: Vec<Gave>) -> (u64, u64, str) {
+    let starts: u64 = 0
+    let tries: u64 = 0
+    loop {
+        let gave = gives.get_cloned(tries) ?? Gave.Down { why: "the proxy does not answer on /run/e" }
+        tries += 1
+        match after_give(tries, gave) {
+            .Done => return (tries, starts, ""),
+            .Fail { why } => return (tries, starts, why),
+            .Again => { starts += 1 },
+        }
+    }
+}
+
+test "a proxy down for the first give and up for the next is started again and given the login; one that refuses, or stays down, fails in the give's own words" {
+    let down = Gave.Down { why: "the proxy does not answer on /run/e" }
+    // Down at the first give, up once started again: taken, by the second give.
+    assert scripted([down.clone(), Gave.Taken]) == (2, 1, "")
+    // A live proxy that refuses is not started again.
+    assert scripted([Gave.Refused { why: "the proxy refused its policy: HTTP 400" }]) == (1, 0, "the proxy refused its policy: HTTP 400")
+    // One that stays down fails after PROXY_TRIES gives, with the words one give would say.
+    assert scripted([down.clone(), down.clone(), down.clone(), Gave.Taken]) == (PROXY_TRIES, PROXY_TRIES - 1, "the proxy does not answer on /run/e")
+    assert after_give(1, Gave.Taken) == Next.Done
+}
+
+@tag("egress")
+@timeout(ms: 180_000)
+test "a workspace's proxy that is not running when it is given the login is started and given it, and the login is there" {
+    provide { std.sys.Host, linux.Sys, std.Log.Null } {
+        let bin = std.sys.Env.var("MEND_EGRESS_BIN") ?? ""
+        if bin.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): a login given to a proxy that is down runs the built mend-egress; set MEND_EGRESS_BIN to it")
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("mend-broker")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let base = tmp.path()
+        let cfg = Config { program: bin.clone(), upstream_dns: "127.0.0.1:53" }
+        let p = Place { dir: std.path.join(base, "egress"), admin: std.path.join(base, "e"), explicit_unix: std.path.join(base, "p.sock") }
+        let secrets: Vec<Secret> = [Secret { placeholder: "mend-placeholder-0123456789", value: "a-made-up-value", headers: ["authorization"], hosts: ["api.test"] }]
+        // Its CA is there, as after a proxy that ran and is gone; no proxy answers. One give, as
+        // before, fails with the words of the turn that failed.
+        let _ = ca_cert(cfg, p)?
+        let once = try broker(p, Access {}, secrets, [], REVISION + 1)
+        let once_why = match once { .Ok(_) => "", .Err(e) => e.why.clone() }
+        // Given as a node gives it: started again, and given it.
+        let given = try broker_ensured(cfg, p, Access {}, secrets, [], REVISION + 1)
+        let given_why = match given { .Ok(_) => "", .Err(e) => e.why.clone() }
+        let now = health(p)
+        let _ = try stop(p)
+        assert once_why.contains("the proxy does not answer on")
+        assert given_why == ""
+        assert now is .Some(h) && h.loaded && h.revision == REVISION + 1
+    }
+}
