@@ -188,7 +188,9 @@ to put a changed login in place. A workspace not held here, as a restore that fa
 gets the changed login in its proxy alone. Until then a login the server sent again (the proxy
 given the owner's login at once, and so "holding" one older than the server's) opened it: it was
 restored again, and took the worktree for a turn nobody sent, a moment after the person read that
-it had failed.
+it had failed. A project's network policy and the Git logins lent to the session never open a
+workspace either: the slot keeps what the server sent (`on_network`, the `Git` message), and gives
+it to a proxy that is there (`sync_network`, `sync_git`), held here or not.
 
 Until the take was made the last step, it came between steps 3 and 4: a guest that refused its restore after the take
 (`TooLate`, something having run in it) left the worktree taken by a node that restored nothing,
