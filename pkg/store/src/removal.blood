@@ -118,7 +118,7 @@ priv fn live_or_new(tx: sql.Tx, session: str, node: str) -> WsRow needs { sql.Db
     let name = workspace_name(session)
     let id = tx.scalar<str>(sql"INSERT INTO workspaces (session_id, node_id, name, inc) SELECT $session::uuid, $node, $name, coalesce(max(inc), 0) + 1 FROM workspaces WHERE session_id = $session::uuid AND node_id = $node RETURNING id::text")?
     let inc = tx.scalar<i64>(sql"SELECT inc::bigint FROM workspaces WHERE id = $id::uuid")?
-    let _ = append_event(tx, session, "", "workspace.placed", sql"jsonb_build_object('node', $node::text, 'workspace', $name::text, 'inc', $inc::bigint)")?
+    let _ = append_event(tx, session, "", "workspace.placed", sql"jsonb_build_object('node', $node::text, 'machine', coalesce((SELECT n.name FROM nodes n WHERE n.id::text = $node::text), ''), 'workspace', $name::text, 'inc', $inc::bigint)")?
     tx.query_one<WsRow>(sql"${sql.frag(select)} WHERE id = $id::uuid FOR UPDATE")?
 }
 
@@ -434,13 +434,20 @@ pub fn discard_code(w: WsRow, export: str) -> str {
     std.text.to_hex(head)
 }
 
-/// How long ago work this workspace holds was last registered: by it, or by the one before it
+/// When each part of the work this workspace holds was last saved: by it, or by the one before it
 /// that it came back from. Never by another that took the session over since, whose saves have
-/// nothing of this one's work. -1 while none of it holds the session's code.
-priv fn saved_before(w: WsRow) -> i64 needs { sql.Db } fails { sql.Error } {
+/// nothing of this one's work.
+priv fn parts_saved(w: WsRow) -> Vec<PartSave> needs { sql.Db } fails { sql.Error } {
     let sid = w.session_id.clone()
     let epoch = w.epoch
-    sql"SELECT CASE WHEN bool_or(c.chain = 'repo') THEN min(extract(epoch FROM now() - c.registered_at))::bigint ELSE -1 END FROM captures c JOIN worktrees t ON t.id = c.worktree_id WHERE t.session_id = $sid::uuid AND c.epoch <= $epoch".scalar<i64>()?
+    let at = utc_clock_sql("max(c.registered_at)")
+    sql"SELECT c.chain, ${sql.frag(at)} AS at FROM captures c JOIN worktrees t ON t.id = c.worktree_id WHERE t.session_id = $sid::uuid AND c.epoch <= $epoch GROUP BY c.chain".query_as<PartSave>()?
+}
+
+/// The name a person knows a machine by: its own, else its id.
+priv fn machine_name(node: str) -> str needs { sql.Db } fails { sql.Error } {
+    let named = sql"SELECT coalesce((SELECT name FROM nodes WHERE id::text = $node), '')".scalar<str>()?
+    if named.is_empty() { node.clone() } else { named }
 }
 
 /// The last export asked of workspace `w`, while it is stale: its state, branch and commit.
@@ -463,25 +470,13 @@ priv fn export_mark(e: Option<ExportOf>) -> str {
     match e { .Some(x) => if x.export_state.is_empty() { "" } else { "${x.export_state}:${x.export_branch}:${x.export_commit}" }, .None => "" }
 }
 
-/// What discarding `w` would lose, as its owner reads it.
+/// What discarding `w` would lose, as its owner reads it (`discard_words`).
 priv fn lost_of(w: WsRow) -> str needs { sql.Db } fails { sql.Error } {
     let sid = w.session_id.clone()
     let n = w.node_id.clone()
     let unsaved = sql"SELECT coalesce(max(unsaved), 0)::bigint FROM stale_workspaces WHERE session_id = $sid::uuid AND node_id = $n".scalar<i64>()?
     let exported: Option<(str, str)> = match export_of(w)? { .Some(e) => if e.export_state == "exported" { .Some((e.export_branch.clone(), e.export_commit.clone())) } else { .None }, .None => .None }
-    lost_words(w, unsaved, saved_before(w)?, exported)
-}
-
-priv fn lost_words(w: WsRow, unsaved: i64, since: i64, exported: Option<(str, str)> = .None) -> str {
-    if w.saved && !w.row().asked() { return "nothing: its work is saved, and its saves stay" }
-    // Exported: the branch has what a branch holds of it (apps/mend-node/src/export.blood).
-    if exported is .Some((branch, commit)) {
-        let short = commit[0..std.num.min(commit.len(), 7)].clone()
-        return "only what a branch cannot hold: ignored files (such as node_modules and .env), other branches and tags, an operation in progress and the agent's conversation in it. Its commits, its work tree and its stashes are on branch $branch of the project's repository (commit $short), as the export took them; the session's saves and its branch stay."
-    }
-    let stale = if unsaved > 0 { "; $unsaved captures of its work that no chain has" } else { "" }
-    let when = if since < 0 { "every change in it: nothing of its work was registered" } else if since < 120 { "every change in it after its last registered save, $since s ago" } else { "every change in it after its last registered save, ${since / 60} min ago" }
-    "$when$stale. Commits, branches and stashes made in it since then are lost too; the session's saves and its branch stay."
+    discard_words(machine_name(n)?, parts_saved(w)?, unsaved, exported, w.saved && !w.row().asked())
 }
 
 /// The workspace `workspace` of session `id` on `node` ("" for the one there is) that is not

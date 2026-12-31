@@ -593,7 +593,7 @@ pub fn saves_of(s: store.SaveRow, w: Option<store.WorktreeRow>, rows: Vec<store.
 /// A stale workspace as a person reads it.
 pub fn stale_of(r: store.StaleRow) -> api.StaleWorkspace {
     api.StaleWorkspace {
-        workspace: r.workspace.clone(), label: "not saved · another workspace took over · workspace kept",
+        workspace: r.workspace.clone(), node: r.node_id.clone(), machine: r.machine.clone(), label: "not saved · another workspace took over · workspace kept",
         unsaved: if r.unsaved < 0 { 0 } else { r.unsaved.to_u64() }, since_secs: r.since_secs, can: ["export"],
         export: r.export_state.clone(), branch: r.export_branch.clone(), commit: r.export_commit.clone(), export_why: r.export_why.clone(),
     }

@@ -290,6 +290,9 @@ pub struct DiscardAnswer {
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct StaleWorkspace {
     pub workspace: str
+    /// The machine it is on: its id, which a discard names (`DiscardDraft.node`), and its name.
+    pub node: str = ""
+    pub machine: str = ""
     /// `not saved · another workspace took over · workspace kept`.
     pub label: str
     /// Captures it holds that no chain has.

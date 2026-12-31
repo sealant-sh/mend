@@ -764,6 +764,13 @@ pub fn whole_below(w: str, chain: str, n: i64, limit: i64) -> Vec<CaptureSince> 
     sql"SELECT c.chain, c.n, extract(epoch FROM now() - c.registered_at)::bigint AS secs FROM captures c WHERE c.worktree_id = $w::uuid AND c.chain = $chain AND c.n < $n AND NOT EXISTS (SELECT 1 FROM capture_spans s JOIN capture_packs p ON p.id = s.pack WHERE s.worktree_id = $w::uuid AND s.chain = $chain AND s.first_n <= c.n AND (s.last_n IS NULL OR s.last_n >= c.n) AND p.state <> 'live') ORDER BY c.n DESC LIMIT $limit".query_as<CaptureSince>()?
 }
 
+/// When capture `n` of `chain` of worktree `w` was saved, as a person reads it (`utc_clock_sql`):
+/// "" when there is none.
+pub fn capture_clock(w: str, chain: str, n: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let at = utc_clock_sql("registered_at")
+    sql"SELECT coalesce((SELECT ${sql.frag(at)} FROM captures WHERE worktree_id = $w::uuid AND chain = $chain AND n = $n), '')".scalar<str>()?
+}
+
 /// The kind of capture `n` of `chain`.
 pub fn capture_kind(w: str, chain: str, n: i64) -> str needs { sql.Db } fails { sql.Error } {
     sql"SELECT coalesce((SELECT kind FROM captures WHERE worktree_id = $w::uuid AND chain = $chain AND n = $n), '')".scalar<str>()?
