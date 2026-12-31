@@ -6,6 +6,46 @@ namespace mend.server
 // node A's workspace becomes stale; node A then sends its bundle to the server in small parts,
 // and the server pushes it with the Git login of the person who asked.
 
+@derive(std.Json)
+priv struct PlacedData {
+    node: str = ""
+    inc: u64 = 0
+}
+
+/// Where session `sid`'s workspaces were placed, in order, as its record says
+/// (`workspace.placed`): "node#inc", read a span at a time.
+priv fn placements(port: u16, key: str, sid: str) -> Vec<str> needs { std.sys.Net, std.sys.Clock } {
+    let out: Vec<str> = []
+    let after: u64 = 0
+    for _ in 0..64 {
+        let got = try call(port, "GET", "/sessions/$sid/record?after=$after", key, "")
+        let .Ok(r) = got else { return out }
+        let page: Option<api.RecordPage> = try std.json.decode<api.RecordPage>(r.body)
+        let .Some(pg) = page else { return out }
+        for e in pg.events {
+            if e.event == "workspace.placed" {
+                let d: Option<PlacedData> = try std.json.decode<PlacedData>(std.json.encode(e.data))
+                out.push(d.map { move x => "${x.node}#${x.inc}" } ?? "?")
+            }
+            after = e.seq
+        }
+        if !pg.more || pg.events.is_empty() { return out }
+    }
+    out
+}
+
+/// The last `n` lines of `text`, so a failure's logs fit what the test's output keeps whole.
+priv fn last_lines(text: str, n: u64) -> str {
+    let ls = text.lines()
+    let from = if ls.len() > n { ls.len() - n } else { 0 }
+    let out = if from > 0 { "(the first $from lines left out)\n" } else { "" }
+    for i in from..ls.len() { out.push("${ls[i]}\n") }
+    out
+}
+
+/// The last 80 lines of the log at `path`.
+priv fn log_tail(path: str) -> str needs { std.sys.Fs } { last_lines(std.sys.Fs.read_text(path) ?? "", 80) }
+
 /// The stale workspace `ws` of session `sid`, as `GET /sessions/{id}/saves` says it.
 priv fn stale_export(port: u16, key: str, sid: str, ws: str) -> Option<api.StaleWorkspace> needs { std.sys.Net, std.sys.Clock } {
     let v: Option<api.Saves> = try std.json.decode<api.Saves>(saves_body(port, key, sid))
@@ -137,6 +177,8 @@ test "a stale workspace's work is exported to the forge with the asker's Git log
         let basic = lend_basic()
         let b64 = basic.replace("Basic ", "")
         let ws = ""
+        // Where the session's workspaces went, for the failure's words.
+        let placed: Vec<str> = []
         let ran = try {
             let base = "https://forge.test:${f.https}/smart"
             connect_test_login(port, r.key, "codex")?
@@ -156,7 +198,14 @@ test "a stale workspace's work is exported to the forge with the asker's Git log
             check(mut failures, cut_work.status == (std.sys.Exit.Code { code: 0 }), "node A's agent writes while cut off: ${cut_work.stderr}")
             nb = .Some(bg_node_b_with(r, b, port, egress)?)
             let t = prompt(port, r.key, s.sid, "on b", mut failures)?
-            let _ = settled_text(s, t)
+            let (said, outcome) = settled_text(s, t)
+            // The turn after the cut runs on node B: the session moved. When it did not, what
+            // follows cannot pass, so the test stops here and says where it went and what it said.
+            let node_b = (std.sys.Fs.read_text(std.path.join(b.state, "node-id")) ?? "").trim()
+            placed = placements(port, r.key, s.sid)
+            let on_b = !node_b.is_empty() && !placed.is_empty() && placed[placed.len() - 1].starts_with("$node_b#")
+            check(mut failures, outcome == "completed" && on_b, "the turn after the cut completed on node B ($node_b): it settled '$outcome', saying '$said'; the session's workspaces were placed on ${std.text.show(placed)}")
+            if !(outcome == "completed" && on_b) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "stopped: the session did not move to node B" } }
             // Node A comes back and says its workspace is stale.
             cut_back(cut)
             let deadline = now_ns() + 300_000_000_000
@@ -206,10 +255,17 @@ test "a stale workspace's work is exported to the forge with the asker's Git log
         let logs = "${std.sys.Fs.read_text(s.server_log) ?? ""}${std.sys.Fs.read_text(s.node_log) ?? ""}${std.sys.Fs.read_text(b.log) ?? ""}"
         check(mut failures, !logs.contains(LEND_TOKEN) && !logs.contains(b64), "no log holds any part of the login")
         if !failures.is_empty() {
-            std.sys.Stdio.eprintln("--- server\n${std.sys.Fs.read_text(s.server_log) ?? ""}--- node A\n${std.sys.Fs.read_text(s.node_log) ?? ""}--- forge\n${std.sys.Fs.read_text(std.path.join(f.dir, "seen.log")) ?? ""}---")
+            // The last lines of each, so the output keeps all four whole.
+            std.sys.Stdio.eprintln("--- placed: ${std.text.show(placed)}\n--- server\n${log_tail(s.server_log)}--- node A\n${log_tail(s.node_log)}--- node B\n${log_tail(b.log)}--- forge\n${log_tail(std.path.join(f.dir, "seen.log"))}---")
         }
         end_rig(r)
         let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
         assert report(failures)
     }
+}
+
+test "a failure's log is its last lines, saying how many were left out" {
+    assert last_lines("a\nb\nc\n", 2) == "(the first 1 lines left out)\nb\nc\n"
+    assert last_lines("a\nb\n", 5) == "a\nb\n"
+    assert last_lines("", 5) == ""
 }
