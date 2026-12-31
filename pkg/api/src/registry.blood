@@ -75,6 +75,7 @@ pub enum Body {
     PullRequest
     PullRequestList
     PullRequestPreview
+    MergeWay
     MergeDraft
     NetworkPolicy
     NetworkDraft
@@ -92,7 +93,7 @@ pub enum Body {
 }
 
 pub fn Body.all() -> Vec<Body> {
-    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .PullRequestPreview, .MergeDraft, .NetworkPolicy, .NetworkDraft, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .RecordPage, .ChangeList, .ErrorBody]
+    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .PullRequestPreview, .MergeWay, .MergeDraft, .NetworkPolicy, .NetworkDraft, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .RecordPage, .ChangeList, .ErrorBody]
 }
 
 /// The body's name, as the API document's `components.schemas` holds it.
@@ -168,6 +169,7 @@ pub fn Body.name(b: Body) -> str {
         .PullRequest => "PullRequest",
         .PullRequestList => "PullRequestList",
         .PullRequestPreview => "PullRequestPreview",
+        .MergeWay => "MergeWay",
         .MergeDraft => "MergeDraft",
         .NetworkPolicy => "NetworkPolicy",
         .NetworkDraft => "NetworkDraft",
@@ -258,6 +260,7 @@ pub fn Body.schema(b: Body) -> std.json.Value {
         .PullRequest => std.JsonSchema.json_schema<PullRequest>(),
         .PullRequestList => std.JsonSchema.json_schema<PullRequestList>(),
         .PullRequestPreview => std.JsonSchema.json_schema<PullRequestPreview>(),
+        .MergeWay => std.JsonSchema.json_schema<MergeWay>(),
         .MergeDraft => std.JsonSchema.json_schema<MergeDraft>(),
         .NetworkPolicy => std.JsonSchema.json_schema<NetworkPolicy>(),
         .NetworkDraft => std.JsonSchema.json_schema<NetworkDraft>(),
@@ -350,6 +353,7 @@ pub fn Body.reads(b: Body, text: str) -> bool {
         .PullRequest => reads_as<PullRequest>(text),
         .PullRequestList => reads_as<PullRequestList>(text),
         .PullRequestPreview => reads_as<PullRequestPreview>(text),
+        .MergeWay => reads_as<MergeWay>(text),
         .MergeDraft => reads_as<MergeDraft>(text),
         .NetworkPolicy => reads_as<NetworkPolicy>(text),
         .NetworkDraft => reads_as<NetworkDraft>(text),

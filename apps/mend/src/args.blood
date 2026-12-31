@@ -51,8 +51,8 @@ pub enum Cmd {
     Checkpoints { session: str, json: bool }
     /// `mend land <session> [--as NAME] [--json] [--no-wait]`.
     Land { session: str, name: str, json: bool, wait: bool = true, pr: bool = false, base: str = "", title: str = "", body: Option<str> = .None }
-    /// `mend pr <session> [--base B] [--title T] [--body TEXT] [--list]`: a pull request on GitHub
-    /// for the session's last landing, or its pull requests.
+    /// `mend pr <session> [--base B] [--title T] [--body TEXT] [--list]`: a pull request on GitHub,
+    /// or a merge request on GitLab, for the session's last landing, or its requests.
     Pr { session: str, base: str = "", title: str = "", body: Option<str> = .None, list: bool = false, json: bool, wait: bool = true, show: bool = false, merge: bool = false, method: str = "", pull: str = "" }
     /// `mend server start`. Empty fields were not given, so what the install remembers is used.
     /// `boot`: as a service of the user's own, that starts again after a reboot.
@@ -500,7 +500,7 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             if merge && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--merge merges a pull request already made: it takes --method and --pull only.", topic) }
             if !merge && (w.values.contains("--method") || w.values.contains("--pull")) { fail usage("--method and --pull go with --merge.", topic) }
             let method = w.values.lookup("--method") ?? ""
-            if method != "" && method != "merge" && method != "squash" && method != "rebase" { fail usage("--method is merge, squash or rebase.", topic) }
+            if method != "" && method != "merge" && method != "squash" && method != "rebase" && method != "fast_forward" && method != "rebase_merge" { fail usage("--method is merge, squash or rebase on GitHub; merge, fast_forward, rebase_merge or squash on GitLab.", topic) }
             .Pr { session: one(w, topic, "a session")?, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body"), list, json: w.json, wait: !w.switches.contains("--no-wait"), show, merge, method, pull: w.values.lookup("--pull") ?? "" }
         },
         _ => fail usage("there is no command called $topic.", ""),
@@ -861,12 +861,13 @@ pub fn help_for(topic: str) -> Option<str> {
             Usage: mend pr <session> [--base <branch>] [--title <title>] [--body <text>]
                            [--json] [--no-wait]
                    mend pr <session> --show [--base <branch>] [--json]
-                   mend pr <session> --merge [--method merge|squash|rebase] [--pull <number>]
+                   mend pr <session> --merge [--method <way>] [--pull <number>]
                            [--json] [--no-wait]
                    mend pr <session> --list [--json]
 
-            Asks GitHub for a pull request from the session's last landing (its branch
-            mend/<name>) into --base, or the repository's default branch. It is made with
+            Asks GitHub for a pull request, or GitLab for a merge request, from the
+            session's last landing (its branch mend/<name>) into --base, or the
+            repository's default branch. It is made with
             your own Git login, as the landing was pushed. Its title and body are the
             agent's own commits' words: one commit's subject and message, or the newest's
             subject and a list of them all; Mend's own words only when it made none. Give
@@ -875,12 +876,15 @@ pub fn help_for(topic: str) -> Option<str> {
             says what it would send, with any --title and --body, and asks nothing.
             With --merge, the session's owner merges its newest open pull request (or
             --pull's) with the head this command prints: if someone pushed since, it is
-            refused, to look again. The method is --method, or the only one the repository
-            allows: never a guess.
+            refused, to look again. The way is --method, or the only one the repository
+            allows: never a guess. GitHub's are merge, squash and rebase; GitLab's are
+            merge, fast_forward, rebase_merge and squash, as the project allows them. GitLab
+            may say it won't merge one yet (an approval, its pipeline, a rebase it needs):
+            Mend says why, and never rebases it for you. --pull takes #12, !12 or 12.
             An open pull request for the branch is the one there: asking again finds it, and
             one closed or merged is never taken for it. With --list, the session's pull
-            requests, each read again from GitHub when it is open, at most once a minute.
-            GitHub only for now: GitLab's merge requests come later.
+            requests, each read again from its forge when it is open, at most once a
+            minute. A GitLab served under a path of its host is not yet one Mend works with.
         """,
         "land" => """
             Usage: mend land <session> [--as <name>] [--json] [--no-wait]

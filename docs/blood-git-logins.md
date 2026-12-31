@@ -46,14 +46,110 @@ login), `packages/domain/src/workbench/access-policy.ts` and the project secrets
 5b. **Merging a pull request**, the session's owner alone, and its words before it is asked.
    #2337, below. Migration 19.
 5c. **The piece's end**: a session on a private repository lands, exports, and opens and merges
-   its pull request, and a search of the workspaces and the server finds no token. This PR,
-   below. GitLab's merge requests after it.
+   its pull request, and a search of the workspaces and the server finds no token. #2342,
+   below.
+5d. **GitLab's merge requests**: asked, read and merged as pull requests are, by the forge of the
+   person's login. This PR, below. Migration 21 (20 is #2339's).
 6. **Network policy from the server** (4.1d's now).
 7. **A project's environment and secrets.**
 8. **Tools for agents.** `checkpoints` and `diff` are free. `land` and `pull_request` ask the
    person first, through the request they already answer, unless the project turns the asking off.
 
 Each later PR brings its own migration.
+
+## GitLab: merge requests from a landing, and merging them
+
+The forge of the person's Git login decides: a GitHub login makes a pull request and a GitLab
+login a merge request, through the same routes, states, operation ids and commands (`mend pr`,
+`mend land --pr`, `--show`, `--merge`, `--list`). A row says which (`forge`, migration 21), and
+its `number` is GitLab's `iid`, said `!12` where GitHub's is `#12`; `mend pr --merge --pull`
+takes `#12`, `!12` or `12`. Every word names the forge.
+
+- **The project** is the repository URL's whole path, of any depth (`group/sub/app`), URL-encoded
+  as GitLab's `:id`. A GitLab served under a path of its host (`host/gitlab/...`) is refused when
+  the login is connected, in words: the login's host is what the proxy's binding, the consent
+  rule and the address guard compare, and a path there would loosen all three (SLNT-1798).
+- **The requests** (`pkg/forge/src/mr.blood`, REST API v4) carry the token in `PRIVATE-TOKEN`
+  alone, through the server's address guard as GitHub's do: `GET /projects/:id` (its default
+  branch, `merge_method` and `squash_option`), `GET /projects/:id/merge_requests?state=opened&
+  source_branch=&target_branch=`, `POST /projects/:id/merge_requests` (`remove_source_branch:
+  false`), `GET .../merge_requests/:iid`, and `PUT .../merge_requests/:iid/merge` with `sha` (the
+  head the person saw), `squash`, and `should_remove_source_branch: false`. Mend never asks for
+  `merge_when_pipeline_succeeds`, `auto_merge` or a merge train.
+- **Only the project's own branch.** A project's list of merge requests holds those into it from
+  a fork too, and anyone who may fork it can open one from their own `mend/fix`. GitHub's ask
+  names `owner:branch`, so it cannot; GitLab's names the branch alone. A merge request is the
+  session's only when its `source_project_id` is its `target_project_id` (which, in the
+  project's own list, is the project): a fork's is skipped when the open ones are found, refused
+  as made, and refused on every read by its number, so a number read again is still ours. One
+  that does not say where it is from is not taken.
+- **Someone else's commit at its head**, on both forges: `PullRequest.pushed_since` compares the
+  head the forge last gave with the commit of the session's newest landing that pushed to the
+  branch, each time it is shown, so a refresh never clears it, a push made later is caught, and
+  the next landing ends it. Only a head read after that landing pushed is judged (`head_read_at`,
+  migration 21, set only when the forge gives a head): the session's own new push, not read yet,
+  says nothing, and a failed refresh does not count as a read ("its head on GitLab is …, not … that the session's last landing
+  pushed: someone pushed to the branch since, so look at what it holds before you merge it").
+  `mend pr --list` and `--merge` print it; it is not `why`, which a refresh that went well clears.
+- **The ways.** A GitLab project has one method (`merge`, `rebase_merge`, `ff`), which Mend calls
+  `merge`, `rebase_merge` and `fast_forward`, and squashing beside it as `squash_option` allows:
+  `always` leaves `squash` alone, `never` the method alone, any other both. GitHub's stay `merge`,
+  `squash` and `rebase`. A pull request's `ways` give each with its words (`way_words`): "with a
+  merge commit", "squashed into one commit" (on GitLab, "…, then a merge commit" when its method
+  is `merge`), "fast-forward, with no merge commit" and so on, the same shape for both forges so
+  the console has one path; `methods` keeps the codes alone.
+- **Merging**, read first as on GitHub, then:
+  - `locked` is GitLab in the middle of a merge of it: back to open, "GitLab is merging it
+    already: look again in a moment", and never asked to merge it again; a refresh while it is
+    locked says "GitLab is merging it now";
+  - `checking`, `unchecked`, `preparing` and `approvals_syncing` are GitLab still finding out:
+    neither mergeable nor blocked, so it is read again in five seconds, within its ten minutes,
+    "GitLab is still checking whether it can be merged", and asked only once GitLab knows;
+  - a `detailed_merge_status` that is not `mergeable` (approvals, its pipeline, discussions, a
+    rebase it needs, conflicts, a draft) puts it back to open with GitLab's reason in a person's
+    words, and nothing is asked of GitLab; Mend never rebases it for you;
+  - a 200 whose state is not `merged` (a merge GitLab took and did not do) is said as that, back
+    to open: never taken for a merge, never asked for again by itself;
+  - 409 is the branch moved, 406 conflicts, 405 and 422 "GitLab won't merge it yet", each in words;
+  - merged is the commit on the target: `merge_commit_sha` (a squash is its parent), else
+    `squash_commit_sha` (squashed and fast-forwarded), else the head.
+- **Refusals** as GitHub's, each in GitLab's words: 401 (connect it again), 403 with
+  `insufficient_scope` (a token with the `api` scope), 403, 404, 429 with its `RateLimit-Reset`
+  or `Retry-After`, a redirect never followed with the login, and 5xx tried again.
+
+### Answers the stand-in gives, and where they come from
+
+`apps/mend-egress/testdata/internet.py` answers GitLab's v4 API as its merge requests
+documentation gives it: `iid`, `web_url`, `state` (`opened`, `closed`, `locked`, `merged`),
+`sha`, `target_branch`, `detailed_merge_status`, `merge_commit_sha`, `squash_commit_sha`; 409 for
+a merge request open for the branch already; for a merge 405 (it cannot be merged now), 409 (the
+`sha` is not its head) and 200 with the merge request. Not confirmed there, and left to the
+GitLab CE job of the draft PR that follows: the exact messages, which Mend reads by status first;
+that a 409 answers a second merge request for one branch on every version; what a squash asked
+of a project whose `squash_option` is `never` answers. Approvals (`not_approved`) are GitLab's
+paid editions only: CE cannot say it.
+
+### Tests
+
+- `pkg/forge` `mr_tests`: a project named by its whole path and a sub-path GitLab refused; the
+  asks (URL-encoded, the token in its header alone, never a train or a pipeline); the ways and
+  their words; a merge request read open, merged, closed or locked, with why GitLab will not merge
+  it; a fork's never taken, listed first, made or read again; still checking read as neither;
+  made, open already, no such base; merged only when GitLab says merged, as the merge commit on
+  the target, and each refusal's words. `pulls_tests`: GitLab's ways are ways in `choose_method`
+  too. `apps/mend-server` `pulls_tests`: a head that is not the commit the landing pushed is said.
+  The fork, still-checking and merge-commit tests were seen failing before their fixes.
+- `gitmr_e2e_tests` (`db`) against the stand-in, on a project in a subgroup
+  (`private/team/app`): the login checked with GitLab; a fork's merge request from its own
+  `mend/fix` listed first and never taken, the session's made beside it; the preview's words
+  sent, no trailer; open as `!2` with its ways and their words, its head the landing's (no
+  `pushed_since`); GitLab's `not_approved` said in words with no merge
+  asked; `locked` said with no merge asked; a 200 that did not merge said as that, asked once; a
+  push on GitLab after the person looked caught, and said in `pushed_since`, still after a refresh
+  that went well; GitLab still checking waited for, with no merge
+  asked; then squashed at the head seen, its branch kept, merged as its merge commit;
+  each step in the record, in order; and the token, in both its Basic forms, nowhere it may not
+  be, the workspace included.
 
 ## 6: a project's network policy, from the server
 
@@ -221,8 +317,8 @@ saying what happened.
 last landing that pushed, asks GitHub for a pull request from the landing's `mend/<name>` into
 `--base` or the repository's default branch, with the Git login of the person asking, decided as
 a landing's push is (`push_decision`: 409 `git_login`, `git_consent`, `git_without`).
-`mend pr <session> --list` lists them. GitHub only: a GitLab login is refused in words
-(`not_github`); its merge requests come later. Migration 18 (`pull_requests`).
+`mend pr <session> --list` lists them. Migration 18 (`pull_requests`). A GitLab login makes a
+merge request instead ("GitLab", below).
 
 - **A row of its own**, asked (`POST /sessions/{id}/pull-requests`, with an operation id) and
   moved by the pushers, never an API worker: `asked`, then `open`, `refused` or `failed`, and
@@ -331,7 +427,7 @@ never written (`egress.json` holds none). Neither test runs here: they kill what
 
 `GET /sessions/{id}/pull-requests/preview?landing=&base=` (ReadSession) says what an ask would
 send, before anything is asked (`PullRequestPreview`: `landing`, `head`, `base`, `title`, `body`,
-`from`); `mend pr <session> --show` prints it. `POST /sessions/{id}/pull-requests/merge`
+`from`, and `forge`, which the Git login that would make it decides); `mend pr <session> --show` prints it. `POST /sessions/{id}/pull-requests/merge`
 (`MergePullRequest`, with an operation id) merges an open one, `{pull, method, head}`; `mend pr
 <session> --merge [--method M] [--pull N]`. Migration 19 (`head_sha`, `methods`, the merge's
 columns, and `merging`, which is live as asked and open are).

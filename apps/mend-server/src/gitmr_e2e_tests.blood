@@ -1,0 +1,198 @@
+namespace mend.server
+
+// A merge request on GitLab from a landing, and its merge (docs/blood-git-logins.md, GitLab), on
+// the real server, node and store against the stand-in GitLab of `internet.py`, whose answers
+// follow GitLab's REST API v4 documentation: a project in a subgroup, its ways with their words,
+// a merge GitLab will not do yet said in its words and never asked, one it is in the middle of
+// never asked again, a 200 that did not merge said as that, and the head the person saw.
+
+priv fn gl_mrs(f: LendForge) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(std.path.join(f.dir, "mrs.json")) ?? "[]" }
+
+/// How many times GitLab was asked to merge merge request !2 of private/team/app: the session's,
+/// after a fork's !1.
+priv fn gl_puts(f: LendForge) -> u64 needs { std.sys.Fs } { forge_lines(f, "PUT /api/v4/projects/private%2Fteam%2Fapp/merge_requests/2/merge").len() }
+
+/// Moves the stand-in's branch `branch` of private/team/app on by one commit, as someone pushing
+/// to it on GitLab would. Returns its new head.
+priv fn gl_moves(f: LendForge, branch: str) -> str needs { std.sys.Process } {
+    let git = "GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=o GIT_AUTHOR_EMAIL=o@example.com GIT_COMMITTER_NAME=o GIT_COMMITTER_EMAIL=o@example.com git -C '${f.dir}/smart/private/team/app.git'"
+    let got = try sh_run("set -e; c=$$($git commit-tree 'refs/heads/$branch^{tree}' -p 'refs/heads/$branch' -m 'pushed on GitLab'); $git update-ref 'refs/heads/$branch' \"$$c\"; echo \"$$c\"")
+    match got { .Ok(o) => o.stdout.trim(), .Err(_) => "" }
+}
+
+@tag("db")
+@timeout(ms: 1_800_000)
+test "a merge request on GitLab, in a subgroup, is asked with the agent's words and merged only when GitLab will, with the head its owner saw" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a merge request on GitLab, in a subgroup"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r0) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let f = match try start_lend_forge(r0, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r0)
+                fail e
+            },
+        }
+        let image = match try image_trusting(r0, f.ca) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the forge's image: ${std.text.show(e)}")
+                end_lend_forge(f)
+                end_rig(r0)
+                fail e
+            },
+        }
+        let rk = r0.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r0.db.clone(), db_url: r0.db_url.clone(), key: r0.key.clone(), dir: r0.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        // The Git token watched from before her login is connected (`gittoken_tests`).
+        let watched: Option<TokenWatch> = try token_watch(r)
+        let started: Option<(u16, Bg, Bg)> = try {
+            let w = watched ?? fail std.sys.IoError { kind: .Other { code: 0 }, path: "the Git token's watch" }
+            let port = free_port(r)?
+            let env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_PULL_READ_SECS=2"]
+            for e in w.otel { env.push(e.clone()) }
+            let srv = start_bg(
+                [r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--store", rig_path(r, "store"), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone(), "--metrics-port", "0"],
+                env,
+                server_log,
+            )?
+            let node = bg_node_with(r, port, rig_path(r, "node.log"), [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = started else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        let b64 = forge.basic_auth(.GitLab, LEND_TOKEN).replace("Basic ", "")
+        let .Some(w) = watched else {
+            assert false
+            return
+        }
+        let in_ws: Vec<str> = []
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}"
+            connect_test_login(port, r.key, "codex")?
+            let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"gitlab\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, g.status == 201 && g.body.contains("octo-cat"), "Ada connects her GitLab login, checked with GitLab: ${g.status} ${g.body}")
+            // A project in a subgroup: its path is three deep, and named whole to GitLab.
+            let own = project_on(port, r.key, "team", "$base/private/team/app.git", mut failures)?
+            let sid = worked(r, port, r.key, own, "her project in a subgroup", mut failures)?
+            let committed = in_workspace(r, sid, "agent", "cd /workspace/repo && git add -A && git -c user.name=agent -c user.email=agent@example.com commit -qm 'Fix the login loop' -m 'The token was read twice.'")?
+            check(mut failures, committed.status == (std.sys.Exit.Code { code: 0 }), "the agent commits its work: ${committed.stderr}")
+            let landed = land_and_wait(port, r.key, sid, "fix", mut failures)?
+            check(mut failures, landed is .Some(l) && l.state == "pushed", "it lands on GitLab: ${std.text.show(landed)}")
+            let shown = call(port, "GET", "/sessions/$sid/pull-requests/preview", r.key, "")?
+            let preview: Option<api.PullRequestPreview> = try std.json.decode<api.PullRequestPreview>(shown.body)
+            check(mut failures, shown.status == 200 && preview is .Some(pv) && pv.title == "Fix the login loop" && pv.body == "The token was read twice." && pv.forge == "gitlab", "the preview is the agent's own commit's words, for a merge request on GitLab: ${shown.status} ${shown.body}")
+            // Someone's fork opened one from their own mend/fix into main first: listed for the
+            // branch, and never taken for the session's.
+            let fork_head = "f".repeat(40)
+            std.sys.Fs.write(std.path.join(f.dir, "mrs.json"), std.bytes.of_str("[{\"project\": \"private/team/app\", \"iid\": 1, \"state\": \"opened\", \"title\": \"Not yours\", \"description\": \"\", \"source_branch\": \"mend/fix\", \"target_branch\": \"main\", \"sha\": \"$fork_head\", \"source_project_id\": 99}]"))?
+            let asked = ask_pull_now(port, r.key, sid, "{}", "mr-op-ask")?
+            let .Some(a) = asked else { fail std.sys.IoError { kind: .Other { code: 0 }, path: "no merge request was asked" } }
+            check(mut failures, a.forge == "gitlab" && a.words.starts_with("asking GitLab for a merge request from mend/fix"), "asked of GitLab, in its words: ${std.text.show(asked)}")
+            let open = pull_until(port, r.key, sid, a.id, 180_000, { p => p.state == "open" && p.head_sha.len() == 40 && p.methods == ["merge", "squash"] })
+            check(mut failures, open is .Some(p) && p.number == 2 && p.words.starts_with("open · !2 · mend/fix into main") && p.url.ends_with("/private/team/app/-/merge_requests/2"), "open on GitLab as !2, its own, in the subgroup's project: ${std.text.show(open)}")
+            check(mut failures, open is .Some(p) && p.head_sha != fork_head && p.pushed_since.is_empty(), "never the fork's, and its head the commit the landing pushed: ${std.text.show(open)}")
+            check(mut failures, open is .Some(p) && p.ways.len() == 2 && p.ways[0].way == "merge" && p.ways[0].words == "with a merge commit" && p.ways[1].way == "squash" && p.ways[1].words == "squashed into one commit, then a merge commit", "the ways the project allows, each with its words: ${std.text.show(open)}")
+            check(mut failures, gl_mrs(f).contains("\"title\": \"Fix the login loop\"") && gl_mrs(f).contains("The token was read twice.") && !gl_mrs(f).contains("Mend-Session"), "GitLab got the preview's words, and no trailer: ${gl_mrs(f)}")
+            let .Some(o) = open else { fail std.sys.IoError { kind: .Other { code: 0 }, path: "it never opened" } }
+            // GitLab won't merge it yet (its approvals): said in its words, and no merge asked.
+            let _ = sh_run("printf '%s' not_approved > '${f.dir}/gl-mr-status'")?
+            let held = merge_now(port, r.key, sid, o.id, "squash", o.head_sha, "mr-op-held")?
+            check(mut failures, held.status == 202 && held.body.contains("\"merging\""), "the merge is asked: ${held.status} ${held.body}")
+            let back = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "open" && !p.merge_why.is_empty() })
+            check(mut failures, back is .Some(p) && p.merge_why == "GitLab won't merge it yet: it needs its approvals first", "GitLab's reason is said, in a person's words: ${std.text.show(back)}")
+            check(mut failures, gl_puts(f) == 0, "and GitLab was not asked to merge it")
+            let _ = sh_run("rm -f -- '${f.dir}/gl-mr-status'")?
+            // GitLab is in the middle of a merge of it: never asked to merge it again.
+            let _ = sh_run("touch '${f.dir}/gl-locked'")?
+            let locked = merge_now(port, r.key, sid, o.id, "squash", o.head_sha, "mr-op-locked")?
+            check(mut failures, locked.status == 202, "the merge is asked while GitLab merges it: ${locked.status} ${locked.body}")
+            let busy = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "open" && p.merge_why.contains("merging it already") })
+            check(mut failures, busy is .Some(p) && p.merge_why.starts_with("GitLab is merging it already"), "one GitLab is merging reads as that: ${std.text.show(busy)}")
+            check(mut failures, gl_puts(f) == 0, "and GitLab was not asked to merge it again")
+            let _ = sh_run("rm -f -- '${f.dir}/gl-locked'")?
+            // GitLab takes the merge and does not do it (a train, a pipeline to wait for): said,
+            // and never taken for a merge.
+            let _ = sh_run("touch '${f.dir}/gl-merge-unmerged'")?
+            let unmerged = merge_now(port, r.key, sid, o.id, "squash", o.head_sha, "mr-op-unmerged")?
+            check(mut failures, unmerged.status == 202, "the merge is asked: ${unmerged.status} ${unmerged.body}")
+            let not_done = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "open" && p.merge_why.contains("has not merged it") })
+            check(mut failures, not_done is .Some(p) && p.merge_why.starts_with("GitLab took the merge but has not merged it") && p.merged_sha.is_empty(), "a 200 that did not merge is said as that: ${std.text.show(not_done)}")
+            check(mut failures, gl_puts(f) == 1, "GitLab was asked once: ${gl_puts(f)}")
+            let _ = sh_run("rm -f -- '${f.dir}/gl-merge-unmerged'")?
+            // Someone pushes on GitLab after the person looked: not merged, and they look again.
+            let moved_to = gl_moves(f, "mend/fix")
+            check(mut failures, moved_to.len() == 40, "the branch moves on GitLab: $moved_to")
+            let racing = merge_now(port, r.key, sid, o.id, "squash", o.head_sha, "mr-op-race")?
+            check(mut failures, racing.status == 202 || (racing.status == 409 && racing.body.contains("\"moved\"")), "asked with the head seen before: ${racing.status} ${racing.body}")
+            let raced = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "open" && p.head_sha == moved_to })
+            check(mut failures, raced is .Some(p) && p.head_sha == moved_to && (racing.status == 409 || p.merge_why.contains("the branch moved since you looked")), "the moved head is not merged, and is read: ${std.text.show(raced)}")
+            // Someone else's commit at its head: said, and still said after a refresh that went
+            // well, for it is worked out from the head each time it is shown.
+            let short = moved_to[0..7].clone()
+            check(mut failures, raced is .Some(p) && p.pushed_since.starts_with("its head on GitLab is $short, not ") && p.pushed_since.contains("someone pushed to the branch since"), "a head not the landing's is said: ${std.text.show(raced)}")
+            let raced_at = match raced { .Some(p) => p.read_at.clone(), .None => "" }
+            let later = pull_until(port, r.key, sid, o.id, 60_000, { p => p.read_at != raced_at })
+            check(mut failures, later is .Some(p) && p.read_at != raced_at && p.pushed_since.starts_with("its head on GitLab is $short"), "and still said after a refresh: ${std.text.show(later)}")
+            check(mut failures, gl_puts(f) == 1, "and GitLab was not asked to merge the moved head")
+            // Looked again, while GitLab is still checking whether it may be merged: read again,
+            // never asked until GitLab knows; then squashed, as asked, with the head seen now.
+            let _ = sh_run("printf '%s' checking > '${f.dir}/gl-mr-status'")?
+            let done_ask = merge_now(port, r.key, sid, o.id, "squash", moved_to, "mr-op-done")?
+            check(mut failures, done_ask.status == 202, "the merge is asked with the head seen now: ${done_ask.status} ${done_ask.body}")
+            let checking = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "merging" && p.why.contains("still checking") })
+            check(mut failures, checking is .Some(p) && p.why.starts_with("GitLab is still checking whether it can be merged"), "GitLab still checking is waited for, saying so: ${std.text.show(checking)}")
+            check(mut failures, gl_puts(f) == 1, "and GitLab is not asked to merge it while it checks")
+            let _ = sh_run("rm -f -- '${f.dir}/gl-mr-status'")?
+            let merged = pull_until(port, r.key, sid, o.id, 120_000, { p => p.state == "merged" })
+            check(mut failures, merged is .Some(p) && p.state == "merged" && p.merged_sha.len() == 40 && gl_mrs(f).contains("\"merge_commit_sha\": \"${p.merged_sha}\""), "merged on GitLab, as the merge commit on its target, not the squash under it: ${std.text.show(merged)} ${gl_mrs(f)}")
+            check(mut failures, merged is .Some(p) && p.words.starts_with("merged · !2") && p.pushed_since.is_empty(), "and it reads merged as !2, with nothing left to look at: ${std.text.show(merged)}")
+            check(mut failures, gl_mrs(f).contains("\"title\": \"Not yours\"") && gl_mrs(f).contains("\"sha\": \"$fork_head\""), "the fork's is left as it was: ${gl_mrs(f)}")
+            check(mut failures, gl_mrs(f).contains("\"squash\": true") && gl_mrs(f).contains("\"sha\": \"$moved_to\"") && gl_mrs(f).contains("\"should_remove_source_branch\": false"), "by squash, only at the head seen, its branch kept: ${gl_mrs(f)}")
+            let states = pull_states(port, r.key, sid)?
+            let want: Vec<str> = if racing.status == 202 { ["open", "merging", "open", "merging", "open", "merging", "open", "merging", "open", "merging", "merged"] } else { ["open", "merging", "open", "merging", "open", "merging", "open", "merging", "merged"] }
+            check(mut failures, states == want, "the record says each step, in order: ${std.text.show(states)}")
+            // GitLab's token goes in a header of its own: in no part of the workspace.
+            let prep = in_workspace(r, sid, "root", token_ws_prepare(w))?
+            let agent = in_workspace(r, sid, "agent", token_ws_script(w, "agent"))?
+            let root = in_workspace(r, sid, "root", token_ws_script(w, "root"))?
+            for l in token_ws_checked("the workspace", prep, agent, root) { in_ws.push(l.clone()) }
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        let rounds = token_found(w, r, [server_log.clone(), rig_path(r, "node.log")], metrics_port_of(server_log), mut in_ws)
+        check(mut failures, rounds > 10, "every process's command line was read while it ran: $rounds times")
+        check(mut failures, in_ws.is_empty(), "the Git token is nowhere it may not be: ${std.text.show(in_ws)}")
+        kill_bg(node)
+        kill_bg(srv)
+        end_lend_forge(f)
+        let log = std.sys.Fs.read_text(server_log) ?? ""
+        check(mut failures, !log.contains(LEND_TOKEN) && !log.contains(b64), "the server's log holds no part of the login")
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("--- server\n${merge_log_tail(log, 60)}--- forge\n${merge_log_tail(std.sys.Fs.read_text(std.path.join(f.dir, "seen.log")) ?? "", 40)}--- merge requests\n${gl_mrs(f)}---")
+        }
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        assert report(failures)
+    }
+}

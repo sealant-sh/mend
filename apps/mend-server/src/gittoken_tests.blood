@@ -37,7 +37,8 @@ priv struct TokenWatch {
 /// (the Basic header, its base64, the token), and the token's own base64 and URL-encoded form.
 priv fn token_forms() -> Vec<(str, str)> {
     let basic = lend_basic()
-    let out: Vec<(str, str)> = [("git_token", LEND_TOKEN), ("git_basic", basic.replace("Basic ", "")), ("git_token_b64", std.enc.base64_str(std.bytes.of_str(LEND_TOKEN).view_of(), .Standard))]
+    // GitLab's Basic login names its user `oauth2`, GitHub's `x-access-token`: both searched for.
+    let out: Vec<(str, str)> = [("git_token", LEND_TOKEN), ("git_basic", basic.replace("Basic ", "")), ("git_basic_gitlab", forge.basic_auth(.GitLab, LEND_TOKEN).replace("Basic ", "")), ("git_token_b64", std.enc.base64_str(std.bytes.of_str(LEND_TOKEN).view_of(), .Standard))]
     let url = forge.url_part(LEND_TOKEN)
     if url != LEND_TOKEN { out.push(("git_token_url", url)) }
     out

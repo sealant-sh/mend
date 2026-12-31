@@ -90,8 +90,14 @@ pub struct Pull {
     pub url: str
     pub state: str
     pub head_sha: str
-    /// The branch it is into, as GitHub says it now: someone may retarget it.
+    /// The branch it is into, as the forge says it now: someone may retarget it.
     pub base: str
+    /// Why the forge will not merge it now, in a person's words: GitLab's `detailed_merge_status`;
+    /// "" when it may, or the forge does not say (GitHub).
+    pub blocked: str = ""
+    /// The forge is still finding out whether it may be merged (GitLab's `checking`): neither
+    /// mergeable nor blocked yet, so read again before a merge is asked.
+    pub checking: bool = false
 }
 
 /// What a GitHub repository says of itself: its default branch and the merge methods it allows.
@@ -316,10 +322,10 @@ priv fn listed(ms: Vec<str>) -> str {
 /// when none is named. Never a guess: several allowed and none named is refused, naming them.
 pub fn choose_method(allowed: Vec<str>, asked: str) -> Result<str, str> {
     let a = asked.trim()
-    if allowed.is_empty() { return .Err("the repository allows no way of merging a pull request on GitHub") }
+    if allowed.is_empty() { return .Err("the repository allows no way of merging that Mend knows") }
     if !a.is_empty() {
         if allowed.contains(a) { return .Ok(a.clone()) }
-        if a != "merge" && a != "squash" && a != "rebase" { return .Err("'$a' is not a way of merging: name merge, squash or rebase") }
+        if a != "merge" && a != "squash" && a != "rebase" && a != "fast_forward" && a != "rebase_merge" { return .Err("'$a' is not a way of merging: name one of ${listed(allowed)}") }
         return .Err("this repository does not allow $a: it allows ${listed(allowed)}")
     }
     if allowed.len() == 1 { return .Ok(allowed[0].clone()) }

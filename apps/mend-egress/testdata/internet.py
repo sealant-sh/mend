@@ -31,6 +31,23 @@ A UDP echo listens too, on the port ports.json calls "udp".
                     DIR/merge-blocked holds why, 409 for a head that moved, 422 for a method not
                     in DIR/repo-methods (which also says what the repository allows). While
                     DIR/pull-read-down exists, reading one pull request answers 502.
+  /api/v4/user      GitLab's: 200 with the username `octo-cat` for PRIVATE-TOKEN <DIR/smart-token>
+  /api/v4/projects/ID[/merge_requests[/IID[/merge]]]
+                    GitLab's merge requests, as its REST API v4 documentation gives them, for the
+                    repositories under DIR/smart/private (ID is the project's whole path, of any
+                    depth, URL-encoded), with the same token: the project (default branch `main`,
+                    its merge_method from DIR/gl-merge-method, else `merge`, and squash_option from
+                    DIR/gl-squash-option, else `default_off`), the open merge requests from
+                    `source_branch` into `target_branch` (a fork's too: a record of DIR/mrs.json whose
+                    source_project_id is not 7, the project's), one made (409 when one of the
+                    project's own is open already),
+                    and one by its iid, with its detailed_merge_status from DIR/gl-mr-status, else
+                    `mergeable` (`checking` and the like say GitLab is still finding out), and
+                    `locked` while DIR/gl-locked exists. They are kept in
+                    DIR/mrs.json. PUT .../merge merges one: 405 while its status is not mergeable,
+                    409 for a sha that is not its head, 200 with it still open while
+                    DIR/gl-merge-unmerged exists (a merge GitLab took and did not do), else 200
+                    merged, with a squash commit when squash was asked.
   /private/R.git/... and /open/R.git/...: the same as /smart/private/... and /smart/open/...,
                     where GitHub keeps a repository (`/<owner>/<name>.git`)
   /smart/...        smart HTTP by `git http-backend` over DIR/smart, as a forge serves it:
@@ -180,6 +197,9 @@ async def serve_http(reader, writer, scheme):
                 continue
             if path.startswith("/api/v3/repos/"):
                 await gh_pulls(writer, method, target, auth, body_in)
+                continue
+            if path == "/api/v4/user" or path.startswith("/api/v4/projects/"):
+                await gl_api(writer, method, target, headers.get("private-token", ""), body_in)
                 continue
             if path.startswith("/smart/"):
                 await smart(writer, method, target, headers, body_in)
@@ -356,6 +376,126 @@ async def gh_pulls(writer, method, target, auth, body_in):
             gh_reply(writer, 404, {"message": "Not Found"})
     else:
         gh_reply(writer, 404, {"message": "Not Found"})
+    await writer.drain()
+
+
+def gl_file(name, default):
+    try:
+        with open(os.path.join(DIR, name)) as f:
+            return f.read().strip() or default
+    except OSError:
+        return default
+
+
+def gl_reply(writer, status, doc):
+    reason = {200: "OK", 201: "Created", 401: "Unauthorized", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict"}.get(status, "OK")
+    body = json.dumps(doc).encode()
+    writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+
+
+def gl_mr_doc(project, m, host):
+    if m["state"] == "opened" and m.get("source_project_id", 7) == 7:
+        owner, _, repo = project.rpartition("/")
+        m["sha"] = gh_head(owner, repo, m["source_branch"]) or m.get("sha", "")
+    state = "locked" if m["state"] == "opened" and os.path.exists(os.path.join(DIR, "gl-locked")) else m["state"]
+    return {
+        "id": m["iid"] + 2000, "iid": m["iid"], "project_id": 7, "title": m["title"], "description": m["description"],
+        "state": state, "source_branch": m["source_branch"], "target_branch": m["target_branch"], "sha": m.get("sha", ""),
+        "detailed_merge_status": gl_file("gl-mr-status", "mergeable") if m["state"] == "opened" else "not_open",
+        "merge_commit_sha": m.get("merge_commit_sha"), "squash_commit_sha": m.get("squash_commit_sha"),
+        "source_project_id": m.get("source_project_id", 7), "target_project_id": 7,
+        "web_url": f"https://{host}/{project}/-/merge_requests/{m['iid']}",
+    }
+
+
+async def gl_api(writer, method, target, token_in, body_in):
+    from urllib.parse import urlsplit, parse_qs, unquote
+    token = gl_file("smart-token", "")
+    if not token or token_in != token:
+        gl_reply(writer, 401, {"message": "401 Unauthorized"})
+        await writer.drain()
+        return
+    u = urlsplit(target)
+    if u.path == "/api/v4/user":
+        gl_reply(writer, 200, {"id": 1, "username": "octo-cat", "name": "Octo Cat", "state": "active"})
+        await writer.drain()
+        return
+    parts = u.path.split("/")[4:]
+    project = unquote(parts[0]) if parts else ""
+    query = parse_qs(u.query)
+    owner, _, repo = project.rpartition("/")
+    if not owner.startswith("private") or ".." in project.split("/") or not os.path.isdir(os.path.join(DIR, "smart", project + ".git")):
+        gl_reply(writer, 404, {"message": "404 Project Not Found"})
+        await writer.drain()
+        return
+    host = "forge.test"
+    store = os.path.join(DIR, "mrs.json")
+    try:
+        with open(store) as f:
+            mrs = json.load(f)
+    except (OSError, ValueError):
+        mrs = []
+    mine = [m for m in mrs if m["project"] == project]
+
+    def keep():
+        with open(store + ".tmp", "w") as f:
+            json.dump(mrs, f)
+        os.replace(store + ".tmp", store)
+
+    if len(parts) == 1 and method == "GET":
+        gl_reply(writer, 200, {"id": 7, "path_with_namespace": project, "default_branch": "main", "merge_method": gl_file("gl-merge-method", "merge"), "squash_option": gl_file("gl-squash-option", "default_off")})
+    elif len(parts) == 2 and parts[1] == "merge_requests" and method == "GET":
+        source = query.get("source_branch", [""])[0]
+        target_branch = query.get("target_branch", [""])[0]
+        state = query.get("state", ["all"])[0]
+        out = [gl_mr_doc(project, m, host) for m in mine
+               if (not source or m["source_branch"] == source) and (not target_branch or m["target_branch"] == target_branch) and (state == "all" or m["state"] == state)]
+        gl_reply(writer, 200, out)
+    elif len(parts) == 2 and parts[1] == "merge_requests" and method == "POST":
+        ask = json.loads(body_in or b"{}")
+        source, target_branch = ask.get("source_branch", ""), ask.get("target_branch", "")
+        if any(m["source_branch"] == source and m["target_branch"] == target_branch and m["state"] == "opened" and m.get("source_project_id", 7) == 7 for m in mine):
+            gl_reply(writer, 409, {"message": [f"Another open merge request already exists for this source branch: !{mine[0]['iid']}"]})
+        elif not gh_head(owner, repo, target_branch):
+            gl_reply(writer, 400, {"message": {"target_branch": ["is invalid"]}})
+        elif not gh_head(owner, repo, source):
+            gl_reply(writer, 400, {"message": {"source_branch": ["is invalid"]}})
+        else:
+            iid = max([m["iid"] for m in mine] + [0]) + 1
+            m = {"project": project, "iid": iid, "state": "opened", "title": ask.get("title", ""), "description": ask.get("description", ""), "source_branch": source, "target_branch": target_branch, "sha": gh_head(owner, repo, source)}
+            mrs.append(m)
+            keep()
+            gl_reply(writer, 201, gl_mr_doc(project, m, host))
+    elif len(parts) == 4 and parts[1] == "merge_requests" and parts[2].isdigit() and parts[3] == "merge" and method == "PUT":
+        ask = json.loads(body_in or b"{}")
+        found = [m for m in mine if m["iid"] == int(parts[2])]
+        if not found:
+            gl_reply(writer, 404, {"message": "404 Not found"})
+        elif found[0]["state"] != "opened" or gl_file("gl-mr-status", "mergeable") != "mergeable" or os.path.exists(os.path.join(DIR, "gl-locked")):
+            gl_reply(writer, 405, {"message": "405 Method Not Allowed"})
+        elif ask.get("sha") and ask["sha"] != gh_head(owner, repo, found[0]["source_branch"]):
+            gl_reply(writer, 409, {"message": "SHA does not match HEAD of source branch"})
+        elif os.path.exists(os.path.join(DIR, "gl-merge-unmerged")):
+            m = found[0]
+            m["merge_asked"] = ask
+            keep()
+            gl_reply(writer, 200, gl_mr_doc(project, m, host))
+        else:
+            m = found[0]
+            sha = hashlib.sha1(f"{m['sha']}:{m['target_branch']}:{ask.get('squash')}".encode()).hexdigest()
+            m.update(state="merged", merge_commit_sha=sha, merge_asked=ask)
+            if ask.get("squash"):
+                m["squash_commit_sha"] = hashlib.sha1(f"squash:{m['sha']}".encode()).hexdigest()
+            keep()
+            gl_reply(writer, 200, gl_mr_doc(project, m, host))
+    elif len(parts) == 3 and parts[1] == "merge_requests" and parts[2].isdigit() and method == "GET":
+        found = [m for m in mine if m["iid"] == int(parts[2])]
+        if found:
+            gl_reply(writer, 200, gl_mr_doc(project, found[0], host))
+        else:
+            gl_reply(writer, 404, {"message": "404 Not found"})
+    else:
+        gl_reply(writer, 404, {"message": "404 Not Found"})
     await writer.drain()
 
 

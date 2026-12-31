@@ -6,6 +6,68 @@ priv fn p_ask_pull(person: str, id: str, landing: str, head: str, base: str) -> 
 }
 
 @tag("db")
+test "a merge request on GitLab keeps its forge, says it in its events, and is numbered as GitLab numbers it" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("merge requests") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let .Started(l) = p_start_landing(sid, ada, "mend/x", false, 1_700_000_000, 0)? else { fail sql.Error.Decode }
+                assert landing_step(l.id, "marking", "pushing", "", 0, 0, "c".repeat(40), true)?
+                assert landing_step(l.id, "pushing", "pushed", "", 0, 0, "c".repeat(40), true)?
+                let .Some(g) = grant_signed(ada, access.Action.Land, sid)? else { fail sql.Error.Decode }
+                let mr = "https://gitlab.example.com/group/sub/app.git"
+                let .Asked(p) = ask_pull(g, l.id, mr, "mend/x", "", "Fix it", "", .None, "gitlab")? else { fail sql.Error.Decode }
+                assert p.forge == "gitlab"
+                // Another live one from the branch into the default branch named (as a server
+                // before this one's dedup could have left): GitLab makes one, and the other is
+                // settled as it, in GitLab's words.
+                let pid = p.id.clone()
+                let qid = sql"INSERT INTO pull_requests (session_id, landing_id, repository, head, base, title, body, by_id, forge) SELECT session_id, landing_id, repository, head, 'main', title, body, by_id, forge FROM pull_requests WHERE id = $pid::uuid RETURNING id::text".scalar<str>()?
+                assert pull_step(p.id, "asked", "open", 3, "https://gitlab.example.com/group/sub/app/-/merge_requests/3", "main", "", "open on GitLab as !3")?
+                let refused = pull_of(sid, qid)? ?? fail sql.Error.NotFound
+                assert refused.state == "refused" && refused.why == "a merge request from mend/x into main is there already: !3"
+                // Its head against the newest landing to its branch, kept through every refresh:
+                // the landing's commit while GitLab shows it, someone else's once they push.
+                pull_facts(p.id, "c".repeat(40), "")?
+                assert (pull_of(sid, p.id)? ?? fail sql.Error.NotFound).landed_commit == "c".repeat(40)
+                pull_facts(p.id, "e".repeat(40), "")?
+                pull_read(p.id, "")?
+                let read = pull_of(sid, p.id)? ?? fail sql.Error.NotFound
+                assert read.head_sha == "e".repeat(40) && read.landed_commit == "c".repeat(40) && read.why == ""
+                // The session lands to the branch again. Its head was read before that push: who
+                // pushed it says nothing yet, though a refresh that failed came since.
+                let .Started(l3) = p_start_landing(sid, ada, "mend/x", false, 1_700_000_050, 0)? else { fail sql.Error.Decode }
+                assert landing_step(l3.id, "marking", "pushing", "", 0, 0, "f".repeat(40), true)?
+                assert landing_step(l3.id, "pushing", "pushed", "", 0, 0, "f".repeat(40), true)?
+                pull_read(p.id, "GitLab did not answer in time")?
+                let before = pull_of(sid, p.id)? ?? fail sql.Error.NotFound
+                assert before.head_sha == "e".repeat(40) && before.landed_commit == ""
+                // Read again: the head is the session's new landing, and nothing is said either.
+                pull_facts(p.id, "f".repeat(40), "")?
+                let after = pull_of(sid, p.id)? ?? fail sql.Error.NotFound
+                assert after.head_sha == "f".repeat(40) && after.landed_commit == "f".repeat(40)
+                assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'pull_request.changed' AND data->>'forge' = 'gitlab'".scalar<i64>()? == 2
+                // A GitHub row stays GitHub's.
+                let .Some(g3) = grant_signed(ada, access.Action.Land, sid)? else { fail sql.Error.Decode }
+                let .Started(l2) = p_start_landing(sid, ada, "mend/y", false, 1_700_000_100, 0)? else { fail sql.Error.Decode }
+                assert landing_step(l2.id, "marking", "pushing", "", 0, 0, "d".repeat(40), true)?
+                assert landing_step(l2.id, "pushing", "pushed", "", 0, 0, "d".repeat(40), true)?
+                let .Asked(h) = ask_pull(g3, l2.id, "https://github.com/octo-org/app.git", "mend/y", "", "Fix it", "")? else { fail sql.Error.Decode }
+                assert h.forge == "github"
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
 test "a pull request is asked once for a branch while one is asked or open, steps once, and is read again only when someone looked" {
     provide { std.sys.Host } {
         let .Some(url) = test_database_url("pull requests") else {

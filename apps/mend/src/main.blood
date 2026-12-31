@@ -716,11 +716,12 @@ priv fn land(mut io: Io, at: Endpoint, wanted: str, name: str, json: bool, wait:
     }
 }
 
-/// How long `mend pr` waits for GitHub's answer.
+/// How long `mend pr` waits for the forge's answer.
 pub const PR_WAIT_MS: u64 = 180_000
 
-/// `mend pr`, and `mend land --pr` once the landing pushed: asks GitHub for a pull request from
-/// the session's last landing, says what it sent, and waits for GitHub's answer.
+/// `mend pr`, and `mend land --pr` once the landing pushed: asks the project's forge for a pull
+/// request (GitHub) or merge request (GitLab) from the session's last landing, says what it sent,
+/// and waits for the forge's answer.
 priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, body: Option<str>, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     let draft = std.json.encode(api.PullRequestDraft { base: base.clone(), title: title.clone(), body: body.clone() })
@@ -729,7 +730,7 @@ priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, bod
     io.hold = false
     if !json {
         let into = if asked.base.is_empty() { "the repository's default branch" } else { clean_text(asked.base) }
-        say("a pull request from ${clean_text(asked.head)} into $into of ${clean_text(asked.repository)}")
+        say("a ${forge.noun(forge.kind_named(asked.forge))} from ${clean_text(asked.head)} into $into of ${clean_text(asked.repository)}")
         say("  title: ${clean_text(asked.title)}")
         let lines = asked.body.lines()
         say(if lines.is_empty() { "  body: (none)" } else { "  body: ${clean_text(lines[0])}${if lines.len() > 1 { " (and ${lines.len() - 1} more lines)" } else { "" }}" })
@@ -742,7 +743,7 @@ priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, bod
     let deadline = now_ms() + PR_WAIT_MS
     loop {
         let list = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session.id), "", 200)?
-        let .Some(p) = list.pull_requests.find { x => x.id == asked.id } else { fail Trouble.Status { status: 404, code: "not_found", message: "the pull request is no longer there" } }
+        let .Some(p) = list.pull_requests.find { x => x.id == asked.id } else { fail Trouble.Status { status: 404, code: "not_found", message: "the ${forge.noun(forge.kind_named(asked.forge))} is no longer there" } }
         if p.words != said && !json {
             say(clean_text(p.words))
             said = p.words.clone()
@@ -752,7 +753,7 @@ priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, bod
             return if p.state == "open" || p.state == "merged" { 0 } else { 1 }
         }
         if now_ms() >= deadline {
-            say("GitHub has not answered yet; mend pr $short --list says when it does")
+            say("${forge.kind_named(asked.forge).words()} has not answered yet; mend pr $short --list says when it does")
             return 4
         }
         io.sleep(1_000)?
@@ -767,31 +768,36 @@ priv fn show_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, bo
     // What an ask with these would send: --title and --body over the preview's, --body "" none.
     let shown_title = if title.trim().is_empty() { p0.title.clone() } else { title.clone() }
     let shown_body = match body { .Some(b) => b.clone(), .None => p0.body.clone() }
-    let p = api.PullRequestPreview { landing: p0.landing.clone(), head: p0.head.clone(), base: p0.base.clone(), title: shown_title, body: shown_body, from: p0.from.clone() }
+    let p = api.PullRequestPreview { landing: p0.landing.clone(), head: p0.head.clone(), base: p0.base.clone(), title: shown_title, body: shown_body, from: p0.from.clone(), forge: p0.forge.clone() }
     if json {
         out_text("${std.json.encode(p)}\n")
         return 0
     }
     let into = if p.base.is_empty() { "the repository's default branch" } else { clean_text(p.base) }
-    say("a pull request from ${clean_text(p.head)} into $into would say:")
+    say("a ${forge.noun(forge.kind_named(p.forge))} from ${clean_text(p.head)} into $into would say:")
     if p.from == "mend" && title.trim().is_empty() { say("  (these are Mend's own words: the agent made no commit of its own; give --title and --body to say what the change does)") }
     let said = if body is .Some(b) && b.is_empty() { "(no description: --body \"\" sends none)" } else { clean_text(p.body) }
     out_text("${clean_text(p.title)}\n\n$said\n")
     0
 }
 
-/// `mend pr <session> --merge`: its owner merges the newest open pull request, or `pull`'s, with
-/// the head printed, waiting for GitHub's word.
+/// `mend pr <session> --merge`: its owner merges the newest open pull request, or `pull`'s (`#12`
+/// on GitHub, `!12` on GitLab, or the number alone), with the head printed, waiting for the
+/// forge's word.
 priv fn merge_pr(mut io: Io, at: Endpoint, wanted: str, method: str, pull: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     let list = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session.id), "", 200)?
-    let n = if pull.starts_with("#") { pull[1..pull.len()].clone() } else { pull.clone() }
+    let n = if pull.starts_with("#") || pull.starts_with("!") { pull[1..pull.len()].clone() } else { pull.clone() }
     let picked = if pull.is_empty() { list.pull_requests.find { x => x.state == "open" } } else { list.pull_requests.find { x => "${x.number}" == n || x.id == pull } }
     let .Some(p) = picked else {
-        fail Trouble.Status { status: 404, code: "not_found", message: if pull.is_empty() { "session $short has no open pull request to merge" } else { "session $short has no pull request $pull" } }
+        fail Trouble.Status { status: 404, code: "not_found", message: if pull.is_empty() { "session $short has no open pull or merge request to merge" } else { "session $short has no pull or merge request $pull" } }
     }
-    if p.head_sha.is_empty() { fail Trouble.Status { status: 409, code: "moved", message: "GitHub has not been read for #${p.number} yet: look again in a moment (mend pr $short --list)" } }
-    if !json { say("merging #${p.number} (${clean_text(p.head)} at ${clean_text(p.head_sha[0..std.num.min(p.head_sha.len(), 7)])}) into ${clean_text(p.base)}${if method.is_empty() { "" } else { " by $method" }}") }
+    let k = forge.kind_named(p.forge)
+    let num = forge.numbered(k, p.number.to_i64())
+    if p.head_sha.is_empty() { fail Trouble.Status { status: 409, code: "moved", message: "${k.words()} has not been read for $num yet: look again in a moment (mend pr $short --list)" } }
+    // Someone else's commit at its head: said before it is merged, as the console says it.
+    if !json && !p.pushed_since.is_empty() { say(clean_text(p.pushed_since)) }
+    if !json { say("merging $num (${clean_text(p.head)} at ${clean_text(p.head_sha[0..std.num.min(p.head_sha.len(), 7)])}) into ${clean_text(p.base)}${if method.is_empty() { "" } else { " by $method" }}") }
     let draft = std.json.encode(api.MergeDraft { pull: p.id.clone(), method: method.clone(), head: p.head_sha.clone() })
     io.hold = true
     let asked = call_json<api.PullRequest>(mut io, at.with_operation()?, .Post, api.Route.MergePullRequest.path_for(session.id), draft, 202)?
@@ -803,14 +809,14 @@ priv fn merge_pr(mut io: Io, at: Endpoint, wanted: str, method: str, pull: str, 
     let deadline = now_ms() + PR_WAIT_MS
     loop {
         let now = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session.id), "", 200)?
-        let .Some(x) = now.pull_requests.find { y => y.id == asked.id } else { fail Trouble.Status { status: 404, code: "not_found", message: "the pull request is no longer there" } }
+        let .Some(x) = now.pull_requests.find { y => y.id == asked.id } else { fail Trouble.Status { status: 404, code: "not_found", message: "the ${forge.noun(k)} is no longer there" } }
         if x.state != "merging" {
             let why = if !x.merge_why.is_empty() { "not merged: ${x.merge_why}" } else { x.why.clone() }
             if json { out_text("${std.json.encode(x)}\n") } else { say(clean_text(if why.is_empty() { x.words } else { "${x.words} · $why" })) }
             return if x.state == "merged" { 0 } else { 1 }
         }
         if now_ms() >= deadline {
-            say("GitHub has not answered yet; mend pr $short --list says when it does")
+            say("${k.words()} has not answered yet; mend pr $short --list says when it does")
             return 4
         }
         io.sleep(1_000)?
@@ -825,9 +831,10 @@ priv fn list_prs(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs 
         out_text("${std.json.encode(list)}\n")
         return 0
     }
-    if list.pull_requests.is_empty() { say("session $short has asked for no pull request") }
+    if list.pull_requests.is_empty() { say("session $short has asked for no pull or merge request") }
     for p in list.pull_requests {
         out_text("${clean_text(p.words)}${if p.url.is_empty() { "" } else { " · ${clean_text(p.url)}" }}${if p.read_at.is_empty() { "" } else { " · read ${clean_text(p.read_at)}" }}\n")
+        if !p.pushed_since.is_empty() { out_text("  ${clean_text(p.pushed_since)}\n") }
     }
     0
 }

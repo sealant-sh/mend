@@ -1,0 +1,109 @@
+namespace forge
+
+// A pull request on GitHub or a merge request on GitLab, as the server asks for one: one set of
+// asks and readers for both, by the login's forge, over `pulls.blood` (GitHub) and `mr.blood`
+// (GitLab). The server never asks which forge it is; the words say it.
+
+/// A repository a request is of: GitHub's `owner/name`, or GitLab's project path of any depth.
+@derive(Eq, Show)
+pub struct RepoRef {
+    pub kind: Kind
+    pub path: str
+}
+
+/// `url`'s repository for `kind`'s API: none when the forge cannot name it by its path.
+pub fn repo_ref(kind: Kind, url: RepoUrl) -> Option<RepoRef> {
+    match kind {
+        .GitHub => gh_repo(url).map { move r => RepoRef { kind: .GitHub, path: "${r.owner}/${r.name}" } },
+        .GitLab => gl_project(url).map { move r => RepoRef { kind: .GitLab, path: r.path.clone() } },
+    }
+}
+
+priv fn gh_of(r: RepoRef) -> GhRepo {
+    let at = r.path.find("/") ?? r.path.len()
+    GhRepo { owner: r.path[0..at].clone(), name: if at < r.path.len() { r.path[at + 1..r.path.len()].clone() } else { "" } }
+}
+
+priv fn gl_of(r: RepoRef) -> GlProject { GlProject { path: r.path.clone() } }
+
+/// What a repository says of itself: its default branch and the ways it allows to merge, by
+/// Mend's codes; `method` is GitLab's own (`merge`, `rebase_merge` or `ff`), "" for GitHub.
+@derive(Eq, Show)
+pub struct ForgeFacts {
+    pub default_branch: str
+    pub ways: Vec<str>
+    pub method: str = ""
+}
+
+pub fn facts_ask(p: Place, r: RepoRef, token: str) -> Ask {
+    match r.kind { .GitHub => repo_ask(p, gh_of(r), token), .GitLab => gl_project_ask(p, gl_of(r), token) }
+}
+
+pub fn read_facts(kind: Kind, status: u16, headers: Vec<(str, str)>, body: [u8]) -> Result<ForgeFacts, Said> {
+    match kind {
+        .GitHub => match read_repo(status, headers, body) { .Ok(f) => .Ok(ForgeFacts { default_branch: f.default_branch.clone(), ways: methods_of(f) }), .Err(s) => .Err(s) },
+        .GitLab => gl_read_project(status, headers, body),
+    }
+}
+
+pub fn open_ask(p: Place, r: RepoRef, head: str, base: str, token: str) -> Ask {
+    match r.kind { .GitHub => open_pulls_ask(p, gh_of(r), head, base, token), .GitLab => gl_open_ask(p, gl_of(r), head, base, token) }
+}
+
+pub fn read_open(kind: Kind, status: u16, headers: Vec<(str, str)>, body: [u8]) -> Result<Vec<Pull>, Said> {
+    match kind { .GitHub => read_open_pulls(status, headers, body), .GitLab => gl_read_open(status, headers, body) }
+}
+
+pub fn one_ask(p: Place, r: RepoRef, number: u64, token: str) -> Ask {
+    match r.kind { .GitHub => pull_ask(p, gh_of(r), number, token), .GitLab => gl_mr_ask(p, gl_of(r), number, token) }
+}
+
+pub fn read_one(kind: Kind, status: u16, headers: Vec<(str, str)>, body: [u8]) -> Result<Pull, Said> {
+    match kind { .GitHub => read_pull(status, headers, body), .GitLab => gl_read_mr(status, headers, body) }
+}
+
+pub fn make_ask(p: Place, r: RepoRef, head: str, base: str, title: str, body: str, token: str) -> BodyAsk {
+    match r.kind { .GitHub => make_pull_ask(p, gh_of(r), head, base, title, body, token), .GitLab => gl_make_ask(p, gl_of(r), head, base, title, body, token) }
+}
+
+pub fn read_made_any(kind: Kind, status: u16, headers: Vec<(str, str)>, body: [u8], base: str) -> Made {
+    match kind { .GitHub => read_made(status, headers, body, base), .GitLab => gl_read_made(status, headers, body, base) }
+}
+
+/// The merge of request `number` the way `way` says (a code of `ways`), only while its head is
+/// `sha`.
+pub fn merge_any_ask(p: Place, r: RepoRef, number: u64, way: str, sha: str, token: str) -> BodyAsk {
+    match r.kind { .GitHub => merge_ask(p, gh_of(r), number, way, sha, token), .GitLab => gl_merge_ask(p, gl_of(r), number, way, sha, token) }
+}
+
+pub fn read_merge_any(kind: Kind, status: u16, headers: Vec<(str, str)>, body: [u8]) -> Merged {
+    match kind { .GitHub => read_merge(status, headers, body), .GitLab => gl_read_merge(status, headers, body) }
+}
+
+/// What a way of merging does, in a person's words, among the ways `ways` a repository allows on
+/// forge `kind`: a squash on GitLab is followed by the project's own method, a merge commit too
+/// when that is `merge`; on GitHub it is the one commit alone.
+pub fn way_words(way: str, ways: Vec<str>, kind: Kind = Kind.GitHub) -> str {
+    match way {
+        "merge" => "with a merge commit",
+        "rebase" => "rebased onto its base, with no merge commit",
+        "fast_forward" => "fast-forward, with no merge commit",
+        "rebase_merge" => "rebased onto its target, then a merge commit",
+        "squash" => {
+            if ways.contains("fast_forward") { "squashed into one commit, then fast-forward" }
+            else if ways.contains("rebase_merge") { "squashed into one commit, rebased onto its target, then a merge commit" }
+            else if kind == Kind.GitLab && ways.contains("merge") { "squashed into one commit, then a merge commit" }
+            else { "squashed into one commit" }
+        },
+        _ => way.clone(),
+    }
+}
+
+/// "pull request" on GitHub, "merge request" on GitLab.
+pub fn noun(k: Kind) -> str { match k { .GitHub => "pull request", .GitLab => "merge request" } }
+
+/// How the forge numbers one: `#12` on GitHub, `!12` on GitLab.
+pub fn numbered(k: Kind, n: i64) -> str { match k { .GitHub => "#$n", .GitLab => "!$n" } }
+
+/// The forge a pull request's `forge` names: GitHub when it names none it knows.
+pub fn kind_named(forge: str) -> Kind { Kind.parse(forge) ?? Kind.GitHub }

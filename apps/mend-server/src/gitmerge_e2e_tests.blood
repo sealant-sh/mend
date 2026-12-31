@@ -128,7 +128,7 @@ test "a pull request is merged by the session's owner alone, with the words show
             // Before anything is asked: the words an ask would send, the agent's own.
             let shown = call(port, "GET", "/sessions/$sid/pull-requests/preview", r.key, "")?
             let preview: Option<api.PullRequestPreview> = try std.json.decode<api.PullRequestPreview>(shown.body)
-            check(mut failures, shown.status == 200 && preview is .Some(pv) && pv.from == "commits" && pv.title == "Fix the login loop" && pv.body == "The token was read twice." && pv.head == "mend/fix", "the preview is the agent's own commit's words: ${shown.status} ${shown.body}")
+            check(mut failures, shown.status == 200 && preview is .Some(pv) && pv.from == "commits" && pv.title == "Fix the login loop" && pv.body == "The token was read twice." && pv.head == "mend/fix" && pv.forge == "github", "the preview is the agent's own commit's words: ${shown.status} ${shown.body}")
             let asked = ask_pull_now(port, r.key, sid, "{}", "merge-op-ask")?
             let .Some(a) = asked else { fail std.sys.IoError { kind: .Other { code: 0 }, path: "no pull request was asked" } }
             check(mut failures, preview is .Some(pv) && a.title == pv.title && a.body == pv.body, "an ask with no words sends the preview's: ${std.text.show(asked)}")

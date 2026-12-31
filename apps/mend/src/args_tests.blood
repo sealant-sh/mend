@@ -159,4 +159,8 @@ test "a pull request is shown before it is asked, and merged by --merge with its
     assert refused(["pr", "abc", "--merge", "--base", "main"]).contains("takes --method and --pull only")
     assert refused(["pr", "abc", "--method", "squash"]).contains("go with --merge")
     assert refused(["pr", "abc", "--merge", "--method", "fast"]).contains("merge, squash or rebase")
+    // GitLab's ways, and its merge requests' numbers.
+    assert parsed(["pr", "abc", "--merge", "--method", "fast_forward", "--pull", "!3"])? == Cmd.Pr { session: "abc", json: false, merge: true, method: "fast_forward", pull: "!3" }
+    assert parsed(["pr", "abc", "--merge", "--method", "rebase_merge"])? == Cmd.Pr { session: "abc", json: false, merge: true, method: "rebase_merge" }
+    assert refused(["pr", "abc", "--merge", "--method", "fast"]).contains("fast_forward, rebase_merge or squash on GitLab")
 }

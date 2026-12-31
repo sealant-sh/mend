@@ -1,0 +1,116 @@
+namespace forge
+
+priv fn gl() -> Place { Place { kind: .GitLab, host: "gitlab.example.com", api: "https://gitlab.example.com/api/v4" } }
+
+/// A merge request as GitLab's documentation shows one, trimmed.
+priv const ONE_MR: str = r#"{"id":1,"iid":12,"project_id":3,"source_project_id":3,"target_project_id":3,"title":"Fix the login loop","description":"","state":"opened","target_branch":"main","source_branch":"mend/fix","sha":"8888888888888888888888888888888888888888","merge_commit_sha":null,"squash_commit_sha":null,"detailed_merge_status":"mergeable","web_url":"https://gitlab.example.com/group/sub/app/-/merge_requests/12"}"#
+
+test "a GitLab project is named by its whole path, and a GitLab under a sub-path is refused in words" {
+    let .Some(url) = repo_url("https://gitlab.example.com/group/sub/app.git") else { assert false; return }
+    assert gl_project(url) == .Some(GlProject { path: "group/sub/app" })
+    assert repo_ref(.GitLab, url) == .Some(RepoRef { kind: .GitLab, path: "group/sub/app" })
+    // GitHub names two segments only; GitLab at least two.
+    assert repo_ref(.GitHub, url) is .None
+    let .Some(bare) = repo_url("https://gitlab.example.com/app.git") else { assert false; return }
+    assert gl_project(bare) is .None
+    assert (try place(.GitLab, "gitlab.example.com/gitlab")) is .Err(e) && e.why.contains("at the root of its host")
+    assert (try place(.GitHub, "github.example.com/x")) is .Err(e2) && !e2.why.contains("GitLab")
+}
+
+test "GitLab's asks name the project URL-encoded, carry the token in its header alone, and never ask for a train or a pipeline" {
+    let r = GlProject { path: "group/sub/app" }
+    let a = gl_open_ask(gl(), r, "mend/fix", "main", "glpat-x")
+    assert a.url == "https://gitlab.example.com/api/v4/projects/group%2Fsub%2Fapp/merge_requests?state=opened&source_branch=mend%2Ffix&target_branch=main&per_page=30"
+    assert a.headers.any({ h => h.0 == "PRIVATE-TOKEN" && h.1 == "glpat-x" }) && !a.url.contains("glpat")
+    let made = gl_make_ask(gl(), r, "mend/fix", "main", "Fix it", "", "glpat-x")
+    assert made.body.contains("\"source_branch\":\"mend/fix\"") && made.body.contains("\"remove_source_branch\":false") && !made.body.contains("glpat")
+    let m = gl_merge_ask(gl(), r, 12, "squash", "8".repeat(40), "glpat-x")
+    assert m.ask.method == "PUT" && m.ask.url.ends_with("/merge_requests/12/merge")
+    assert m.body.contains("\"squash\":true") && m.body.contains("\"sha\":\"${"8".repeat(40)}\"") && !m.body.contains("merge_when_pipeline") && !m.body.contains("auto_merge")
+    assert gl_merge_ask(gl(), r, 12, "fast_forward", "8".repeat(40), "t").body.contains("\"squash\":false")
+}
+
+test "a project's ways are its one method and squash as its option allows, each said in words" {
+    assert gl_ways("merge", "default_off") == ["merge", "squash"]
+    assert gl_ways("ff", "never") == ["fast_forward"]
+    assert gl_ways("rebase_merge", "always") == ["squash"]
+    assert gl_ways("ff", "default_on") == ["fast_forward", "squash"]
+    let body = std.bytes.of_str(r#"{"id":3,"default_branch":"trunk","merge_method":"ff","squash_option":"default_off"}"#)
+    assert gl_read_project(200, [], body) == .Ok(ForgeFacts { default_branch: "trunk", ways: ["fast_forward", "squash"], method: "ff" })
+    assert way_words("fast_forward", ["fast_forward", "squash"]) == "fast-forward, with no merge commit"
+    assert way_words("squash", ["fast_forward", "squash"]) == "squashed into one commit, then fast-forward"
+    assert way_words("rebase_merge", ["rebase_merge"]) == "rebased onto its target, then a merge commit"
+    assert way_words("merge", ["merge", "squash", "rebase"]) == "with a merge commit"
+    assert way_words("rebase", ["merge", "squash", "rebase"]) == "rebased onto its base, with no merge commit"
+    assert way_words("squash", ["merge", "squash"]) == "squashed into one commit"
+    // On GitLab a project's merge method still makes its merge commit after the squash.
+    assert way_words("squash", ["merge", "squash"], Kind.GitLab) == "squashed into one commit, then a merge commit"
+    assert way_words("squash", ["squash"], Kind.GitLab) == "squashed into one commit"
+    // Never a guess: two allowed, none named.
+    assert choose_method(gl_ways("merge", "default_on"), "") is .Err(_)
+    assert choose_method(gl_ways("ff", "never"), "") == .Ok("fast_forward")
+}
+
+test "a merge request reads open, merged, closed or locked, with why GitLab will not merge it in words" {
+    assert gl_read_mr(200, [], std.bytes.of_str(ONE_MR)) == .Ok(Pull { number: 12, url: "https://gitlab.example.com/group/sub/app/-/merge_requests/12", state: "open", head_sha: "8".repeat(40), base: "main" })
+    let blocked = ONE_MR.replace("\"mergeable\"", "\"not_approved\"")
+    assert gl_read_mr(200, [], std.bytes.of_str(blocked)) is .Ok(p) && p.blocked == "it needs its approvals first"
+    assert gl_read_mr(200, [], std.bytes.of_str(ONE_MR.replace("\"mergeable\"", "\"need_rebase\""))) is .Ok(p2) && p2.blocked.contains("Mend never rebases it")
+    // GitLab in the middle of a merge: locked, never one to merge again.
+    assert gl_read_mr(200, [], std.bytes.of_str(ONE_MR.replace("\"opened\"", "\"locked\""))) is .Ok(p3) && p3.state == "locked" && p3.blocked == ""
+    assert gl_read_mr(200, [], std.bytes.of_str(ONE_MR.replace("\"opened\"", "\"merged\""))) is .Ok(p4) && p4.state == "merged"
+    // Only open ones, or locked ones, are found.
+    let list = "[${ONE_MR.replace("\"opened\"", "\"closed\"")},$ONE_MR]"
+    assert gl_read_open(200, [], std.bytes.of_str(list)) is .Ok(ms) && ms.len() == 1 && ms[0].number == 12
+}
+
+test "a merge request from a fork, with the same branch name, is never taken for the session's" {
+    // Anyone who may fork the project can open one from their own mend/fix into main.
+    let fork = ONE_MR.replace("\"iid\":12", "\"iid\":11").replace("\"source_project_id\":3", "\"source_project_id\":9").replace("merge_requests/12", "merge_requests/11")
+    assert gl_read_open(200, [], std.bytes.of_str("[$fork,$ONE_MR]")) is .Ok(ms) && ms.len() == 1 && ms[0].number == 12
+    assert gl_read_open(200, [], std.bytes.of_str("[$fork]")) is .Ok(none) && none.is_empty()
+    // Read again by its number, or as made: still ours, or not taken.
+    assert gl_read_mr(200, [], std.bytes.of_str(fork)) is .Err(s) && s.words.contains("from another project") && !s.again
+    assert gl_read_made(201, [], std.bytes.of_str(fork), "main") is .Refused(s2) && s2.words.contains("from another project")
+    // One that does not say where it is from is not known to be ours.
+    let unsaid = ONE_MR.replace("\"source_project_id\":3,", "")
+    assert gl_read_mr(200, [], std.bytes.of_str(unsaid)) is .Err(_)
+}
+
+test "a merge request GitLab is still checking is neither mergeable nor blocked: it is read again" {
+    for status in ["checking", "unchecked", "preparing", "approvals_syncing"] {
+        let doc = ONE_MR.replace("\"mergeable\"", "\"$status\"")
+        assert gl_read_mr(200, [], std.bytes.of_str(doc)) is .Ok(p) && p.checking && p.blocked == ""
+    }
+    assert gl_read_mr(200, [], std.bytes.of_str(ONE_MR)) is .Ok(m) && !m.checking
+    assert gl_read_mr(200, [], std.bytes.of_str(ONE_MR.replace("\"mergeable\"", "\"not_approved\""))) is .Ok(b) && !b.checking
+    // A merged or closed one is checked for nothing.
+    assert gl_read_mr(200, [], std.bytes.of_str(ONE_MR.replace("\"opened\"", "\"merged\"").replace("\"mergeable\"", "\"checking\""))) is .Ok(d) && !d.checking
+}
+
+test "making a merge request: made, open already, no such base, or refused" {
+    assert gl_read_made(201, [], std.bytes.of_str(ONE_MR), "main") is .Made(m) && m.number == 12
+    assert gl_read_made(409, [], std.bytes.of_str(r#"{"message":["Another open merge request already exists for this source branch: !12"]}"#), "main") == .Exists
+    assert gl_read_made(400, [], std.bytes.of_str(r#"{"message":{"target_branch":["does not exist"]}}"#), "trunk") is .Refused(s) && s.words.contains("no branch trunk on GitLab")
+    assert gl_read_made(401, [], std.bytes.of_str("{}"), "main") is .Refused(s2) && s2.words.contains("connect it again")
+}
+
+test "a merge is merged only when GitLab says merged, a 200 that is not merged is said, and each refusal has words of its own" {
+    let merged = ONE_MR.replace("\"opened\"", "\"merged\"").replace("\"merge_commit_sha\":null", "\"merge_commit_sha\":\"${"9".repeat(40)}\"")
+    assert gl_read_merge(200, [], std.bytes.of_str(merged)) == .Merged("9".repeat(40))
+    // Squashed and merged: the merge commit is the one on the target, the squash its parent.
+    let both = merged.replace("\"squash_commit_sha\":null", "\"squash_commit_sha\":\"${"7".repeat(40)}\"")
+    assert gl_read_merge(200, [], std.bytes.of_str(both)) == .Merged("9".repeat(40))
+    // Squashed and fast-forwarded: no merge commit, the squash is on the target.
+    let squashed = ONE_MR.replace("\"opened\"", "\"merged\"").replace("\"squash_commit_sha\":null", "\"squash_commit_sha\":\"${"7".repeat(40)}\"")
+    assert gl_read_merge(200, [], std.bytes.of_str(squashed)) == .Merged("7".repeat(40))
+    // A 200 that is not merged (a train, or a merge set to wait for its pipeline) is not one.
+    assert gl_read_merge(200, [], std.bytes.of_str(ONE_MR.replace("\"mergeable\"", "\"ci_still_running\""))) is .Refused(s) && s.words.contains("has not merged it: its pipeline is still running") && !s.again
+    assert gl_read_merge(409, [], std.bytes.of_str(r#"{"message":"SHA does not match HEAD of source branch"}"#)) == .Moved
+    assert gl_read_merge(406, [], std.bytes.of_str(r#"{"message":"Branch cannot be merged"}"#)) is .Refused(s2) && s2.words.contains("conflicts")
+    assert gl_read_merge(405, [], std.bytes.of_str(r#"{"message":"405 Method Not Allowed"}"#)) is .Refused(s3) && s3.words.contains("GitLab won't merge it yet")
+    assert gl_read_merge(403, [], std.bytes.of_str(r#"{"error":"insufficient_scope"}"#)) is .Refused(s4) && s4.words.contains("api scope")
+    let limited = gl_refusal(429, [("Retry-After", "60"), ("RateLimit-Reset", "1800000600")], std.bytes.of_str("{}"))
+    assert limited.limited && limited.retry_after == 60 && wait_secs(limited, 1_800_000_000) == 60
+    for status in [401u16, 403, 404, 422, 500] { assert !gl_refusal(status, [], std.bytes.of_str("glpat-secret")).words.contains("glpat") }
+}
