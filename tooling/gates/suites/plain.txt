@@ -325,6 +325,7 @@ mend.a record's text reaches the terminal with no control sequence, and a newlin
 mend.a response head gives its status, length and framing
 mend.a sequence split between two pieces is still removed
 mend.a session is named by its id or the start of exactly one
+mend.a start and the status say what the server does with its console, and how to add one
 mend.a wait of the whole session, for a login, is the followed turn's wait
 mend.an error answer becomes trouble with its message
 mend.an unended sequence gives up after MAX_SEQUENCE characters and drops what it held
@@ -372,7 +373,9 @@ mend.server.what the agent left uncommitted is committed on its commits
 mend.short ids are eight characters unless another id shares them
 mend.sizes, in MiB
 mend.text keeps every character while the sequences around it go, however it is cut
+mend.the console is MEND_WEB_DIR, else mend-web next to mend when it holds a build, else none
 mend.the property catches a filter that starts afresh at each event
+mend.the server is given the console, and none when there is none
 mend.the text property also catches a filter that starts afresh at each event
 mend.wrong usage is refused with a plain reason
 node.a guest that no longer has the process, or has it stopped already, counts as stopped

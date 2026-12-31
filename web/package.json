@@ -19,7 +19,8 @@
     "revision": "node scripts/revision.mjs",
     "client": "node scripts/client.mjs",
     "check": "node scripts/client.mjs --check && pnpm typecheck && pnpm lint && pnpm kit && pnpm revision && pnpm test",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "archive": "node scripts/archive.mjs dist out"
   },
   "dependencies": {
     "@base-ui/react": "1.7.0",

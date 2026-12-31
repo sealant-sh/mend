@@ -132,3 +132,35 @@ test "private files are written whole with mode 0600, and a secret once made is 
         assert (try private_dir(root)).is_err()
     }
 }
+
+test "the console is MEND_WEB_DIR, else mend-web next to mend when it holds a build, else none" {
+    assert web_choice("/srv/console", "/opt/mend/bin/mend-web", true) == "/srv/console"
+    assert web_choice("", "/opt/mend/bin/mend-web", true) == "/opt/mend/bin/mend-web"
+    assert web_choice("", "/opt/mend/bin/mend-web", false) == ""
+}
+
+test "the server is given the console, and none when there is none" {
+    provide { std.sys.Host } {
+        let plan = Plan { server_bin: "/b/mend-server", node_bin: "/b/mend-node", guest: "/b/mend-guest", server_port: 8470, runtime: "docker", image: "mend-base:dev", web: "/b/mend-web" }
+        let with = server_part("/state", plan).argv
+        let i = with.len() - 2
+        assert with.get_cloned(i) == .Some("--web") && with.get_cloned(i + 1) == .Some("/b/mend-web")
+        plan.web = ""
+        assert !server_part("/state", plan).argv.contains("--web")
+        // A plan written before the console reads as one without it.
+        let old = std.json.decode<Plan>(r#"{"server_bin":"/b/s","node_bin":"/b/n","guest":"/b/g","server_port":1,"runtime":"docker","image":"i"}"#)?
+        assert old.web == ""
+    }
+}
+
+test "a start and the status say what the server does with its console, and how to add one" {
+    let url = "http://127.0.0.1:8470"
+    assert console_note("/b/mend-web", "served", url) == "The web console is at http://127.0.0.1:8470/"
+    assert console_note("", "off", url).contains("is not installed") && console_note("", "off", url).contains("mend-web next to mend")
+    assert console_note("/b/mend-web", "unavailable", url).contains("mend server logs server says why")
+    assert console_row("served", url) == ("served", "http://127.0.0.1:8470/")
+    assert console_row("off", url).0 == "not installed"
+    assert console_row("unavailable", url).0 == "unavailable"
+    // A server from before the word says nothing of its console.
+    assert console_row("", url).0 == "unknown"
+}

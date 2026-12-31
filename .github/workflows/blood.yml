@@ -711,7 +711,8 @@ jobs:
         run: python3 -I tooling/gates/gates.py run access
 
   # The web console (web/): its types, lint, the kit's copy checked against main, the API revision
-  # it is built for, its unit tests, and a build within the first load's budget.
+  # it is built for, its unit tests, a build within the first load's budget, and the mend-web
+  # archive of it (the `mend-web` artifact), which `mend server start` finds next to mend.
   web:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -730,6 +731,15 @@ jobs:
         run: pnpm -C web check
       - name: Build within the first load's budget
         run: pnpm -C web build
+      - name: The mend-web archive, which mend server start finds next to mend
+        run: pnpm -C web archive
+      - name: Keep the archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mend-web
+          path: web/out/mend-web-*.tar.gz
+          retention-days: 90
+          if-no-files-found: error
 
   # The console in a real Chromium against a real mend-server, on a Postgres container of the
   # suite's own: sign-in, joining, a reset link, an upgrade under an open page, a console the

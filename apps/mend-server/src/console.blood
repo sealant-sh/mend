@@ -96,7 +96,7 @@ pub fn console_path_ok(p: str) -> bool {
 }
 
 /// What to do about a console that is not this server's, as its pages say it.
-pub const REBUILD_FIX: str = "build the console from the same commit as the server (pnpm -C web install, then pnpm -C web build), start the server with --web naming the directory that made (web/dist), and restart it. Or use the mend-web archive released with this server"
+pub const REBUILD_FIX: str = "put the console built from the same commit as the server in the directory --web names, and restart the server. mend server start finds it as mend-web next to mend: unpack the mend-web archive CI builds with the server there, or build it with pnpm -C web install and pnpm -C web build, and copy web/dist"
 
 /// A console that cannot be served: `log` for the server's log, with its paths; `shown` for the
 /// pages, with the build's own names only.
@@ -256,7 +256,7 @@ pub fn console_page(c: Console, req: http.Request) -> http.Response {
 /// `console_page` for a request with these `Accept-Encoding` and `If-None-Match` values.
 pub fn console_page_for(c: Console, accept: str, if_none: str) -> http.Response {
     match c {
-        .Off => unavailable_page(404, "This server was started without its web console", "start it with --web DIR (or $WEB_ENV) naming a build of web/"),
+        .Off => unavailable_page(404, "This server was started without its web console", "put the console next to mend as mend-web and run mend server start again, or start mend-server with --web DIR (or $WEB_ENV) naming a build of web/"),
         .Broken { shown, fix, .. } => unavailable_page(503, shown, fix),
         .Ready { files, .. } => {
             let .Some(index) = files.get_view("index.html") else { return unavailable_page(503, "The console has no index.html", REBUILD_FIX) }
@@ -279,6 +279,15 @@ pub fn console_asset_for(c: Console, name: str, accept: str, if_none: str) -> ht
     if !console_path_ok(path) { return missing }
     let .Some(f) = files.get_view(path) else { return missing }
     console_headers(file_reply(f, accept, if_none, "public, max-age=31536000, immutable"))
+}
+
+/// What `/health` says of the console: `served`, `unavailable` or `off`.
+pub fn console_word(c: Console) -> str {
+    match c {
+        .Off => "off",
+        .Broken { .. } => "unavailable",
+        .Ready { .. } => "served",
+    }
 }
 
 /// The router's ids for the console: one for each of its pages (`api.console_pages`), in order,

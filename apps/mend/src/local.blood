@@ -68,6 +68,8 @@ pub struct Plan {
     pub image: str
     /// Replay agents in place of the real ones: not real agents.
     pub replay_agents: bool = false
+    /// The web console's build the server is given (`--web`), "" for none.
+    pub web: str = ""
 }
 
 /// A process, known by its pid and the moment it started, so a pid used again by another

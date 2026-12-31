@@ -38,6 +38,24 @@ priv fn needs_site(name: str) -> Option<SiteKit> needs { std.sys.Env, std.sys.St
     .Some(SiteKit { cli, server, node: k.node.clone(), guest: k.guest.clone(), image: k.image.clone() })
 }
 
+/// A web console of one page, as a build's `manifest.json` names it, in a new directory: what
+/// `mend server start` gives the server from MEND_WEB_DIR.
+priv fn tiny_console() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let tmp = std.sys.Env.var("TMPDIR") ?? ""
+    let b = std.sys.Random.bytes(5) catch { _ => fail std.sys.IoError { kind: .Other { code: 0 }, path: "random" } }
+    let dir = std.path.join(if tmp.is_empty() { "/tmp" } else { tmp }, "mend-console-${std.enc.hex_str(b.view_of())}")
+    std.sys.Fs.make_dir_all(dir)?
+    let page = "<!doctype html><meta name=\"mend-build\" content=\"site-test\"><title>Mend</title>"
+    let bytes = std.bytes.of_str(page)
+    let digest = std.crypto.sha256(bytes.view_of())
+    let raw: Vec<u8> = []
+    for x in digest { raw.push(x) }
+    std.sys.Fs.write(std.path.join(dir, "index.html"), bytes)?
+    let manifest = "{\"format\":1,\"build\":\"site-test\",\"api\":\"${api.API_REVISION}\",\"files\":[{\"path\":\"index.html\",\"sha256\":\"${std.enc.hex_str(raw.view_of())}\",\"bytes\":${page.len()}}]}"
+    std.sys.Fs.write(std.path.join(dir, "manifest.json"), std.bytes.of_str(manifest))?
+    dir
+}
+
 priv fn site_unset() -> bool needs { std.sys.Env } {
     node_kit_unset() || (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty() || (std.sys.Env.var(SERVER_BIN_ENV) ?? "").is_empty()
 }
@@ -241,7 +259,8 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
             assert site_unset()
             return
         }
-        let s = new_site(kit, [])?
+        let console = tiny_console()?
+        let s = new_site(kit, ["MEND_WEB_DIR=$console"])?
         let failures: Vec<str> = []
         // The site's own port, free when it was picked and below the kernel's own range: while this
         // install is stopped, no other test's install looks there, so the reply followed across
@@ -250,6 +269,7 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
         let ran = try {
             let first = mend_run(s, ["server", "start", "--port", "$own_port", "--image", kit.image.clone()], 400_000)?
             check(mut failures, first.code == 0 && first.err.contains("Mend is running at http://127.0.0.1:$own_port") && first.err.contains("mend project add"), "start from nothing: $first")
+            check(mut failures, first.err.contains("The web console is at http://127.0.0.1:$own_port/"), "the start gave the server the console and says where it is: $first")
             check_one_set(s, mut failures, "after the first start")?
             let before = load_keeper_state(s.state)
             let again = start_site(s)?
@@ -262,7 +282,7 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
             check(mut failures, load_keeper_state(s.state) == before, "and leaves the keeper and its parts as they were")
             check_one_set(s, mut failures, "after the login was saved again")?
             let status = mend_run(s, ["server", "status"], 60_000)?
-            for part in ["postgres  running, answers", "server    running, answers", "node      running, connected", "PostgreSQL 18", "mend-server 0.1.0-blood", "mend-node 0.1.0-blood", "logs"] {
+            for part in ["postgres  running, answers", "server    running, answers", "console   served", "node      running, connected", "PostgreSQL 18", "mend-server 0.1.0-blood", "mend-node 0.1.0-blood", "logs"] {
                 check(mut failures, status.err.contains(part), "status shows $part: ${status.err}")
             }
             let repo = make_web_repo(s.dir, 300, "0.02")?
@@ -552,6 +572,8 @@ test "a taken port is refused when asked for, and otherwise another is chosen an
             check(mut failures, ready.is_ok(), "saved an install with its ports: ${std.text.show(ready)}")
             let first = start_site(s)?
             check(mut failures, first.code == 0, "start: $first")
+            // No console next to mend and none named: the start says so and how to add one.
+            check(mut failures, first.err.contains("The web console is not installed") && first.err.contains("mend-web next to mend"), "a start with no console says how to add one: $first")
             let .Some(i1) = site_install(s) else { fail std.sys.IoError { kind: .NotFound, path: "install.json" } }
             check(mut failures, i1.server_port == server_port && i1.postgres_port == postgres_port, "it took the remembered ports: $i1")
             let repo = make_web_repo(s.dir, 5, "0.01")?

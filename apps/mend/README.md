@@ -29,6 +29,11 @@ says why in one message and stops whatever it had started.
 `mend-server`, `mend-node` and `mend-guest` (the static build) are found next to `mend`, then on
 `PATH`. `MEND_SERVER_PROGRAM`, `MEND_NODE_PROGRAM` and `MEND_GUEST` override that.
 
+The web console is `mend-web` next to `mend` (the `mend-web` archive CI builds, unpacked there, or
+`web/dist` after `pnpm -C web build`), or the directory `MEND_WEB_DIR` names. `start` gives it to
+the server with `--web` and says where it is; with none it says how to add one, and everything else
+works the same. `status` says whether the server serves it (`console`).
+
 - **One keeper per install.** `mend server keep` runs in a session of its own, so it outlives the
   terminal. It runs the server and the node, starts a part again when it dies (waiting longer each
   time, up to 30 s), and keeps their logs in files of at most 8 MiB, with one older file each.

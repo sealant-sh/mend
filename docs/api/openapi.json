@@ -7077,12 +7077,16 @@
           "node": {
             "type": "string",
             "default": ""
+          },
+          "console": {
+            "type": "string",
+            "default": ""
           }
         },
         "required": [
           "ok"
         ],
-        "description": "`GET /health`, which needs no key. `version` is the server's, and `node` the id of the node\nwhose channel is open, or empty when none is."
+        "description": "`GET /health`, which needs no key. `version` is the server's, and `node` the id of the node\nwhose channel is open, or empty when none is. `console` is what the server does with its web\nconsole: `served`, `unavailable` (it was given one it cannot serve; its log says why) or `off`."
       },
       "ProjectList": {
         "type": "object",
