@@ -1,0 +1,9 @@
+Package {
+    name: "removal.model"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "removal", caps: [] }
+        Dep { name: "verify", source: .Blood }
+    ]
+}

@@ -1,0 +1,218 @@
+namespace removal.model
+
+/// Two removers race, with one ask, three tokens and three statuses.
+priv fn removers() -> LedgerModel { LedgerModel { removers: 2, askers: 1, max_tokens: 3, max_statuses: 3 } }
+
+/// Two asks and statuses in any order, with one remover and two tokens.
+priv fn asks() -> LedgerModel { LedgerModel { removers: 1, askers: 2, max_tokens: 2, max_statuses: 3 } }
+
+priv fn explored(m: LedgerModel) -> verify.Explored<World, Act, verify.Exact<LedgerModel, World>> {
+    verify.spec<LedgerModel, World, Act>(m.clone()).try_explore(.{ name: "removal" })
+}
+
+/// The planted bug `mutant`, explored with every check on, breaks the check named `what`, and that
+/// one first, as a TLA+ row names the invariant it must break. A bug another check finds first is
+/// caught for another reason than the one its test names.
+priv fn caught(m: LedgerModel, mutant: str, what: str) needs { std.test.Asserts } {
+    let p = explored(m).verdict
+    verify.breaks(mutant, p, .{ op: .Some("state"), kind: .Some(.Custom(what.clone())) }).assert_caught()
+}
+
+/// The check named `what`, alone, also catches `mutant`: for a bug another check finds first.
+priv fn caught_alone(m: LedgerModel, mutant: str, what: str) needs { std.test.Asserts } {
+    let one = m.clone()
+    one.only = what.clone()
+    caught(one, mutant, what)
+}
+
+// 45 s on a desktop; the deadline is generous.
+@timeout(ms: 300_000)
+test "two removers: no crash, lapse or late message removes unsaved work or a workspace the ledger does not hold" {
+    let r = explored(removers())
+    dbg(r.space.states_len())
+    r.verdict.assert_proved()
+}
+
+@timeout(ms: 300_000)
+test "two asks: no late, repeated or reordered status or ask lets unsaved work be removed" {
+    let r = explored(asks())
+    dbg(r.space.states_len())
+    r.verdict.assert_proved()
+}
+
+@timeout(ms: 120_000)
+test "the model catches a status older than the newest recorded, taken anyway" {
+    let m = asks()
+    m.takes_old_status = true
+    caught(m, "takes_old_status", "unsaved work removed")
+}
+
+@timeout(ms: 120_000)
+test "the model catches a node that delivers a late ask" {
+    let m = asks()
+    m.node_delivers_late = true
+    // With every check on, the late ask is seen past its fence before any work is removed.
+    caught(m, "node_delivers_late", "asked past a fence")
+    caught_alone(m, "node_delivers_late", "unsaved work removed")
+}
+
+@timeout(ms: 120_000)
+test "the model catches an issue that skips the evidence check (broken-issue-skips-evidence)" {
+    // The evidence check has a second guard: anything that moves the evidence voids an
+    // authorization not yet sent (`Row.bump`), so the issue finds none to skip past. The planted
+    // bug takes that guard away too, as an open that keeps the authorization.
+    let m = removers()
+    m.issue_skips_evidence = true
+    m.open_keeps_authorization = true
+    caught(m, "issue_skips_evidence", "sent on stale evidence")
+}
+
+@timeout(ms: 120_000)
+test "the model catches an authorization on a read the evidence moved past (broken-reissue-on-stale-decision)" {
+    let m = removers()
+    m.authorize_on_stale_read = true
+    caught(m, "authorize_on_stale_read", "sent on stale evidence")
+}
+
+@timeout(ms: 120_000)
+test "the model catches an ask opened while a removal is issued with its hold lapsed (broken-observe-while-issued)" {
+    let m = removers()
+    m.ask_while_issued = true
+    caught(m, "ask_while_issued", "asked before removal")
+}
+
+@timeout(ms: 120_000)
+test "the model catches a takeover that sends a second request while the first is unknown (broken-release-over-unknown)" {
+    let m = removers()
+    m.reissue_over_unknown = true
+    caught(m, "reissue_over_unknown", "removed while not issued")
+}
+
+@timeout(ms: 120_000)
+test "the model catches a release without the node's answer (broken-release-before-bound)" {
+    let m = removers()
+    m.release_without_node = true
+    caught(m, "release_without_node", "removed while not issued")
+}
+
+@timeout(ms: 120_000)
+test "the model catches a node that acts on a request it said it refused (assumption-send-outlives-bound)" {
+    let m = removers()
+    m.node_acts_after_refusing = true
+    caught(m, "node_acts_after_refusing", "removed while not issued")
+}
+
+@timeout(ms: 120_000)
+test "the model catches a removal recorded on an unknown outcome (broken-complete-on-unknown)" {
+    let m = removers()
+    m.complete_on_unknown = true
+    caught(m, "complete_on_unknown", "removed but present")
+}
+
+@timeout(ms: 120_000)
+test "the model catches an authorization over a removed workspace (broken-authorize-over-deleted)" {
+    let m = removers()
+    m.authorize_over_removed = true
+    caught(m, "authorize_over_removed", "removal undone")
+}
+
+@timeout(ms: 120_000)
+test "the model catches an ask of a removed workspace (broken-observe-deleted)" {
+    let m = removers()
+    m.ask_removed = true
+    caught(m, "ask_removed", "asked of a removed workspace")
+}
+
+@timeout(ms: 120_000)
+test "the model catches an authorization while an ask is open (broken-authorize-over-recovery)" {
+    let m = removers()
+    m.authorize_over_ask = true
+    caught(m, "authorize_over_ask", "authorized while asked")
+}
+
+@timeout(ms: 120_000)
+test "the model catches a missing workspace relabelling a stopped one (broken-label-unranked)" {
+    let m = removers()
+    m.gone_overwrites = true
+    caught(m, "gone_overwrites", "label weakened")
+}
+
+@timeout(ms: 120_000)
+test "the model catches a label read from the last status over a removal (broken-save-unranked)" {
+    let m = removers()
+    m.label_prefers_status = true
+    caught(m, "label_prefers_status", "label weakened")
+}
+
+@timeout(ms: 120_000)
+test "the model catches a removal as missing without the node's word (broken-missing-without-gone-runtime)" {
+    let m = removers()
+    m.gone_without_node_word = true
+    // With every check on, the row says removed of a workspace still present before its label does.
+    caught(m, "gone_without_node_word", "removed but present")
+    caught_alone(m, "gone_without_node_word", "removed label on a present workspace")
+}
+
+@timeout(ms: 120_000)
+test "the model catches a keep decision that writes its label (finding-label-weakened)" {
+    let m = removers()
+    m.keep_writes_label = true
+    caught(m, "keep_writes_label", "label weakened")
+}
+
+@timeout(ms: 120_000)
+test "the model catches a decision to remove unsaved work" {
+    let m = removers()
+    m.remove_unsaved = true
+    caught(m, "remove_unsaved", "unsaved work removed")
+}
+
+@timeout(ms: 120_000)
+test "the model catches a status that closes asks it does not cover" {
+    let m = asks()
+    m.record_closes_uncovered = true
+    caught(m, "record_closes_uncovered", "unsaved work removed")
+}
+
+@timeout(ms: 120_000)
+test "the model catches a fence that closes the asks of a workspace nobody discarded" {
+    let m = asks()
+    m.fence_undiscarded = true
+    caught(m, "fence_undiscarded", "unsaved work removed")
+}
+
+@timeout(ms: 120_000)
+test "the model catches asks closed by a fence the node has not made" {
+    let m = asks()
+    m.fence_without_node = true
+    caught(m, "fence_without_node", "asked past a fence")
+}
+
+@timeout(ms: 120_000)
+test "the model catches an ask taken after the owner discarded" {
+    let m = asks()
+    m.ask_after_discard = true
+    caught(m, "ask_after_discard", "unsaved work removed")
+}
+
+// 45 s on a desktop; the deadline is generous.
+@timeout(ms: 300_000)
+test "the bounds reach past the deepest planted bugs: a second token, and a second status" {
+    // Each is missed one below the depth it needs, so the bounds (three tokens, three statuses)
+    // are above what any planted bug needs.
+    let tokens = removers()
+    tokens.reissue_over_unknown = true
+    tokens.only = "removed while not issued"
+    tokens.max_tokens = 1
+    explored(tokens).verdict.assert_proved()
+    tokens.max_tokens = 2
+    caught(tokens, "reissue_over_unknown", "removed while not issued")
+    let statuses = asks()
+    statuses.takes_old_status = true
+    statuses.only = "unsaved work removed"
+    statuses.max_statuses = 1
+    explored(statuses).verdict.assert_proved()
+    statuses.max_statuses = 2
+    caught(statuses, "takes_old_status", "unsaved work removed")
+}
+

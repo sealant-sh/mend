@@ -17,5 +17,5 @@ Package {
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "crypto", source: .Blood, caps: [] }
     ]
-    test_deps: [Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }]
+    test_deps: [Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }, Dep { name: "verify", source: .Blood }, Dep { name: "removal.model", caps: [] }]
 }
