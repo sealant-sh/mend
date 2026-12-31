@@ -318,6 +318,7 @@ mend.--help anywhere after a command asks for that command's help
 mend.SSE frames are read across pieces, with comments and line endings of every kind
 mend.a body that is not chunked encoding is refused
 mend.a chunked body is decoded however its bytes arrive
+mend.a container or volume is gone only when docker's listing answered without it
 mend.a dropped stream resumes after the last event seen, and prints nothing twice
 mend.a log stays under twice its limit, keeps everything written last, and is for its owner alone
 mend.a machine's line says whose it is, when it was heard, and when it said what it has

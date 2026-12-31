@@ -414,10 +414,12 @@ pub fn stop_parts(root: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sy
     any
 }
 
+/// Stops the install's Postgres unless it is plainly stopped: `exited`, `created` or `dead`. A
+/// container `restarting` or `paused` may run again, so it is stopped too.
 priv fn stop_postgres(id: str) -> bool needs { std.sys.Env, std.sys.Process } fails { Stuck } {
     let name = container_name(id)
     let c = find_container(name)?
-    if !c.exists || c.install != id || c.status != "running" { return false }
+    if !c.exists || c.install != id || c.status == "exited" || c.status == "created" || c.status == "dead" { return false }
     let o = docker(["stop", name])?
     if !succeeded(o) { fail stuck("could not stop Postgres: ${first_words(o)}") }
     true

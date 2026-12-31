@@ -137,6 +137,15 @@ priv fn keepers_of(state: str) -> Vec<u64> needs { std.sys.Fs } {
 }
 
 /// The names of the containers labelled with install `id`, and their states.
+/// The install's Postgres as Docker has it: its status, and when it last started and stopped.
+priv fn postgres_times(id: str) -> str needs { std.sys.Process } {
+    let format = "{{.State.Status}} started {{.State.StartedAt}} finished {{.State.FinishedAt}} restarts {{.RestartCount}}"
+    match try sh_out("docker container inspect --format ${quote_sh(format)} ${container_name(id)}") {
+        .Ok(o) => if o.stdout.trim().is_empty() { "docker said: ${o.stderr.trim()}" } else { o.stdout.trim() },
+        .Err(_) => "docker inspect could not run",
+    }
+}
+
 priv fn containers_of(id: str) -> Vec<str> needs { std.sys.Process } {
     let out = try sh_out("docker ps --all --filter label=$INSTALL_LABEL=$id --format '{{.Names}} {{.State}}'")
     match out {
@@ -739,12 +748,15 @@ test "a database a newer Mend made is refused plainly, and nothing is left start
             check(mut failures, succeeded(bumped), "a newer migration was recorded: ${bumped.stdout} ${bumped.stderr}")
             let stopped = mend_run(s, ["server", "stop"], 180_000)?
             check(mut failures, stopped.code == 0, "stop: $stopped")
+            // A start finds Postgres running only if the stop left it: then it rightly leaves it.
+            let after_stop = postgres_times(id)
+            check(mut failures, !after_stop.starts_with("running "), "the stop stopped Postgres: $after_stop; it said $stopped")
             let refused = start_site(s)?
             check(mut failures, refused.code == 1 && refused.err.contains("the database was made by a newer mend-server: it has migration 9999 and this one (0.1.0-blood) knows up to ${store.newest_known()}"), "an older Mend refuses the newer database: $refused")
             check(mut failures, keepers_of(s.state).is_empty() && find_parts(s.state).is_empty(), "the refused start left no process")
             let running: Vec<str> = []
             for c in containers_of(id) { if c.ends_with(" running") { running.push(c.clone()) } }
-            check(mut failures, running.is_empty(), "the refused start stopped Postgres again: $running")
+            check(mut failures, running.is_empty(), "the refused start stopped Postgres again: $running (${postgres_times(id)}); it said $refused")
         }
         let left = end_site(s)
         check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")

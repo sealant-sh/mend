@@ -164,3 +164,16 @@ test "a start and the status say what the server does with its console, and how 
     // A server from before the word says nothing of its console.
     assert console_row("", url).0 == "unknown"
 }
+
+priv fn docker_listed(code: u8, out: str) -> std.sys.Output { std.sys.Output { status: std.sys.Exit.Code { code }, stdout: out.clone(), stderr: "" } }
+
+test "a container or volume is gone only when docker's listing answered without it" {
+    let name = "mend-postgres-0a0a0a0a0a0a"
+    assert listing_has(docker_listed(0, ""), name) == .Some(false)
+    assert listing_has(docker_listed(0, "mend-postgres-0a0a0a0a0a0a\n"), name) == .Some(true)
+    // The filter matches more than the name: only a whole line is it.
+    assert listing_has(docker_listed(0, "mend-postgres-0a0a0a0a0a0a-old\nx-mend-postgres-0a0a0a0a0a0a\n"), name) == .Some(false)
+    // A listing that failed says nothing, whatever it printed.
+    assert listing_has(docker_listed(1, ""), name) == .None
+    assert listing_has(docker_listed(125, "mend-postgres-0a0a0a0a0a0a\n"), name) == .None
+}
