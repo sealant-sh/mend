@@ -66,7 +66,8 @@ export const closeWords = (code: number, reason: string): { readonly why: Why | 
 /**
  * Whether a close is the line dropping, not an ending the server said: the connection lost (1006,
  * or none, 1005), the server going away (1001, a restart) or failing (1011, the machine's line
- * gone). The pane attaches again to the same terminal, as `mend shell` does; the shell runs on.
+ * gone). The pane attaches again to the same terminal, as the command line's shell does; the
+ * shell runs on.
  */
 export const drops = (code: number): boolean => code === 1001 || code === 1005 || code === CLOSE_LOST || code === CLOSE_FAILED;
 
