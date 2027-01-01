@@ -1,0 +1,44 @@
+namespace mend
+
+priv fn tv(id: str, attached: bool) -> api.TerminalView { api.TerminalView { terminal: id.clone(), attached, opened_at: "2027-01-01T00:00:00Z" } }
+
+test "mend shell is parsed with its session, and a terminal only with --attach" {
+    assert parse_args(["shell", "s1"])? == Cmd.Shell { session: "s1" }
+    assert parse_args(["shell", "s1", "--attach"])? == Cmd.Shell { session: "s1", attach: true }
+    assert parse_args(["shell", "s1", "--attach", "0123456789abcdef"])? == Cmd.Shell { session: "s1", attach: true, terminal: "0123456789abcdef" }
+    assert parse_args(["shell", "--attach", "s1"])? == Cmd.Shell { session: "s1", attach: true }
+    assert parse_args(["shell", "s1", "--list"])? == Cmd.Shell { session: "s1", list: true }
+    assert parse_args(["shell", "s1", "--close", "0123"])? == Cmd.Shell { session: "s1", close: "0123" }
+    assert (try parse_args(["shell"])).is_err()
+    assert (try parse_args(["shell", "s1", "0123"])).is_err()
+    assert (try parse_args(["shell", "s1", "--list", "--attach"])).is_err()
+    assert help_for("shell") is .Some(_)
+}
+
+test "--attach without a terminal takes the newest detached one, and a terminal is named by the start of its id" {
+    let list: Vec<api.TerminalView> = [tv("aaaa000000000000", true), tv("bbbb000000000000", false), tv("bbbc000000000000", false)]
+    // The server lists them newest first.
+    assert newest_detached(list) == "bbbb000000000000"
+    assert newest_detached([tv("aaaa000000000000", true)]) == ""
+    assert terminal_named(list, "aaaa") == .Ok("aaaa000000000000")
+    assert terminal_named(list, "bbb").is_err()
+    assert terminal_named(list, "cc").is_err()
+}
+
+test "a refused terminal is said in words, and an ended frame's status is read" {
+    assert open_words("not_running", "", "s1", "").contains("not running")
+    assert open_words("too_many", "", "s1", "").contains("mend shell s1 --list")
+    assert open_words("no_terminal", "", "s1", "abc").contains("no terminal abc")
+    assert open_words("other", "the words", "s1", "") == "the server refused the terminal: the words"
+    assert ended_status("{\"t\":\"ended\",\"why\":\"exit\",\"status\":137}") == "137"
+    assert ended_status("{\"t\":\"ended\",\"why\":\"idle\"}") == ""
+    let notice = shell_notice("s1", "abc", false)
+    assert notice.len() == 2 && notice[0].contains("~.") && notice[1].contains("can read what you type")
+    assert shell_notice("s1", "abc", true)[0].starts_with("attached to")
+}
+
+test "the reset saves the cursor first, so leaving an alternate screen never on leaves it where it is" {
+    assert TERM_RESET.starts_with("\u{1b}7")
+    assert TERM_RESET.contains("\u{1b}[?1049l") && TERM_RESET.contains("\u{1b}[?25h") && TERM_RESET.contains("\u{1b}[?2004l")
+    assert REPLAY_CLEAR.starts_with(TERM_RESET) && REPLAY_CLEAR.ends_with("\u{1b}[H\u{1b}[2J")
+}

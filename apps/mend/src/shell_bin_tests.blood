@@ -1,0 +1,484 @@
+namespace mend
+
+// `mend shell`, built, in the pty `script` gives it, against a stand-in server in this test that
+// answers the session, the terminal's POST and its WebSocket: a replay, a prompt, `live`, then what
+// was typed; and either the shell's exit or nothing, for a detach.
+
+priv const SH_SID: str = "0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
+priv const SH_TERM: str = "0123456789abcdef"
+
+/// What the stand-in's terminal saw of the CLI.
+priv struct ShSeen {
+    /// What was typed, on every line together, and on each by itself.
+    typed: str = ""
+    lines: Vec<str> = []
+    /// The close code the CLI sent, 0 for none.
+    closed: u16 = 0
+    unmasked: bool = false
+    posts: Vec<str> = []
+    /// How many WebSockets it opened.
+    opens: u64 = 0
+    /// How long after its last step's keys the CLI exited, in ms.
+    exit_after_ms: u64 = 0
+}
+
+/// Keys typed once `after` has shown `times` times, `wait_ms` later.
+priv struct ShStep {
+    after: str
+    times: u64 = 1
+    wait_ms: u64 = 0
+    keys: str
+}
+
+/// What the stand-in does with each line.
+priv struct ShPlan {
+    /// Once this is typed on a line, the shell exits with status 3.
+    exit_on: str = ""
+    /// A full-screen program runs: the alternate screen, the cursor hidden, the mouse reported.
+    fullscreen: bool = false
+    /// Every line is dropped as soon as it is taken.
+    drop_each: bool = false
+    /// The first line is dropped once this is typed on it, and for `away_ms` after every connection is
+    /// closed unanswered (`u64` max: for good).
+    drop_first_on: str = ""
+    away_ms: u64 = 0
+    /// While away, a connection is taken and never answered, as a server that went silent.
+    hang: bool = false
+    /// The 101 and the first frames come in two sends, 300 ms apart; else in one, so the CLI has
+    /// them with the handshake's head, and nothing more comes after.
+    split: bool = false
+    /// The first line's shell has ended already: its `ended` and its close 4000 come in that send.
+    end_in_hello: bool = false
+    /// Once the first line is dropped, the terminal's POSTs are answered with these refusals in
+    /// turn ("not_running", "unavailable"), then with a ticket again.
+    refuse_then: Vec<str> = []
+    /// The first line is closed with this code just after its prompt.
+    close_first: u16 = 0
+}
+
+priv fn sh_answer(head: str) -> str {
+    // One terminal, detached: what --attach, --list and --close find.
+    if head.starts_with("GET /sessions/$SH_SID/terminals ") { return http_reply("200 OK", "", "{\"terminals\":[{\"terminal\":\"$SH_TERM\",\"attached\":false,\"opened_at\":\"2027-01-01T00:00:00Z\"}]}") }
+    if head.starts_with("POST /sessions/$SH_SID/terminals/$SH_TERM/close ") { return http_reply("200 OK", "", "{\"result\":\"closed\"}") }
+    if head.starts_with("POST /sessions/$SH_SID/terminals ") {
+        let t = "ab".repeat(32)
+        return http_reply("201 Created", "", "{\"terminal\":\"$SH_TERM\",\"ticket\":\"$t\",\"expires_in\":30}")
+    }
+    if head.starts_with("GET /sessions/$SH_SID ") {
+        return http_reply("200 OK", "", "{\"session\":{\"id\":\"$SH_SID\",\"project_id\":\"p\",\"title\":\"\",\"last_seq\":5,\"created_at\":\"\"},\"turns\":[]}")
+    }
+    summaries_reply(SH_SID)
+}
+
+/// Whether `raw` holds a whole request: its head, and as much body as its `Content-Length` says.
+priv fn sh_whole(raw: [u8]) -> bool {
+    let .Some(end) = head_end(raw) else { return false }
+    let head = std.text.from_utf8_lossy(raw[0..end])
+    let at = (try head.find("Content-Length: ")).ok() ?? head.len()
+    if at >= head.len() { return true }
+    let tail = head[at + 16..].clone()
+    let first = tail.split("\r")[0].clone()
+    let n = std.num.parse_u64(first.trim()) ?? 0
+    raw.len() >= end + n
+}
+
+/// Sends all of `b` on `conn`, waiting a little when the socket is full.
+priv fn sh_send(conn: std.os.Fd, b: std.bytes.Bytes) needs { std.sys.Net, std.sys.Clock } {
+    let from: u64 = 0
+    let deadline = now_ns() + 5_000_000_000
+    while from < b.len() && now_ns() < deadline {
+        match try std.sys.Net.send_from(conn, b, from) {
+            .Ok(n) => from += n,
+            .Err(_) => pause_ms(2),
+        }
+    }
+}
+
+priv fn sh_text(conn: std.os.Fd, t: str) needs { std.sys.Net, std.sys.Clock } { sh_send(conn, http.ws_encode_frame(true, 1, std.bytes.of_str(t).view_of(), .None)) }
+priv fn sh_bytes(conn: std.os.Fd, t: str) needs { std.sys.Net, std.sys.Clock } { sh_send(conn, http.ws_encode_frame(true, 2, std.bytes.of_str(t).view_of(), .None)) }
+
+/// Runs `mend <args>` in a pty against the stand-in, as `plan` has it, typing each of `steps` in
+/// turn. Returns how it ended.
+priv fn sh_run(cli: str, root: str, args: str, steps: Vec<ShStep>, plan: ShPlan, mut seen: ShSeen, mut failures: Vec<str>) -> Ran needs { std.sys.Host } fails { std.sys.IoError } {
+    let config = std.path.join(root, "config")
+    let env = cli_env_noted(config, 5)
+    env.push("TERM=xterm")
+    let (server, port) = listen_local()?
+    let saved = try save_login(config, Saved { server: "http://127.0.0.1:$port", key: TEST_KEY })
+    check(mut failures, saved.is_ok(), "a login was saved for the stand-in")
+    let cmd = std.sys.command("script")
+    cmd.args = ["-qfec", "$cli $args", "/dev/null"]
+    cmd.env = .Some(env.clone())
+    let spawned = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })
+    let .Ok(child) = move spawned else {
+        std.sys.Net.close_quiet(move server)
+        fail std.sys.IoError { kind: .NotFound, path: "script" }
+    }
+    let mine = Cli { child, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
+    let ws: i32 = 0
+    let rx: Vec<u8> = []
+    let step: u64 = 0
+    let step_seen_at: u64 = 0
+    let last_keys_at: u64 = 0
+    let ended = false
+    let away_until: u64 = 0
+    let dropped_first = false
+    let hung: Vec<i32> = []
+    let refused_n: u64 = 0
+    let deadline = now_ns() + 90_000_000_000
+    let polled = try {
+        while now_ns() < deadline {
+            let now = now_ns() / 1_000_000
+            let accepted = try std.sys.Net.accept_nonblocking(server)
+            match move accepted {
+                .Ok(conn) => {
+                    if now < away_until && plan.hang {
+                        // Away and silent: the connection is held, and nothing is said on it.
+                        hung.push(std.os.into_raw(move conn))
+                    } else if now < away_until {
+                        // Away: the connection goes unanswered.
+                        std.sys.Net.close_quiet(move conn)
+                    } else {
+                        let raw = std.bytes.Bytes.new()
+                        let until = now_ns() + 10_000_000_000
+                        // The head, and the body its length says.
+                        while !sh_whole(raw.view_of()) && now_ns() < until {
+                            match try std.sys.Net.recv_upto(conn, mut raw, 65_536) {
+                                .Ok(0) => break,
+                                .Ok(_) => (),
+                                .Err(_) => pause_ms(2),
+                            }
+                        }
+                        let head = std.bytes.to_str(raw.view_of()) ?? ""
+                        if head.starts_with("POST ") { seen.posts.push(head.clone()) }
+                        let refusing = dropped_first && refused_n < plan.refuse_then.len() && head.starts_with("POST /sessions/$SH_SID/terminals ")
+                        if refusing {
+                            let code = plan.refuse_then[refused_n].clone()
+                            refused_n += 1
+                            let reply = if code == "not_running" { http_reply("409 Conflict", "", "{\"error\":\"not_running\",\"message\":\"the machine the session's workspace runs on is not connected now\"}") } else { http_reply("503 Service Unavailable", "", "{\"error\":\"$code\",\"message\":\"the server is starting\"}") }
+                            sh_send(conn, std.bytes.Bytes.from_vec(std.bytes.of_str(reply)))
+                            std.sys.Net.close_quiet(move conn)
+                        } else if head.starts_with("GET /sessions/$SH_SID/terminal ") && ws == 0 {
+                            seen.opens += 1
+                            seen.lines.push("")
+                            // The head and the first frames, in one send unless the plan splits them.
+                            let hello = std.bytes.Bytes.from_vec(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Protocol: ${api.TERMINAL_PROTOCOL}\r\n\r\n"))
+                            if plan.split || plan.drop_each {
+                                sh_send(conn, hello)
+                                hello = std.bytes.Bytes.new()
+                                if plan.split { pause_ms(300) }
+                            }
+                            if plan.drop_each {
+                                std.sys.Net.close_quiet(move conn)
+                            } else {
+                                let frames = [
+                                    http.ws_encode_frame(true, 1, std.bytes.of_str(api.replay_frame(12)).view_of(), .None),
+                                    http.ws_encode_frame(true, 2, std.bytes.of_str("old-output\r\n").view_of(), .None),
+                                    http.ws_encode_frame(true, 1, std.bytes.of_str(api.live_frame()).view_of(), .None),
+                                    http.ws_encode_frame(true, 2, std.bytes.of_str("standin$$ ").view_of(), .None),
+                                ]
+                                for f in frames { hello.push_bytes(f.view_of()) }
+                                if plan.fullscreen { hello.push_bytes(http.ws_encode_frame(true, 2, std.bytes.of_str("\u{1b}[?1049h\u{1b}[?25l\u{1b}[?1000h\u{1b}[?2004hFULL").view_of(), .None).view_of()) }
+                                let closing: u16 = if plan.end_in_hello && seen.opens == 1 { 4000 } else if seen.opens == 1 { plan.close_first } else { 0 }
+                                if plan.end_in_hello && seen.opens == 1 { hello.push_bytes(http.ws_encode_frame(true, 1, std.bytes.of_str("{\"t\":\"ended\",\"why\":\"exit\",\"status\":3}").view_of(), .None).view_of()) }
+                                if closing != 0 {
+                                    let p: Vec<u8> = [(closing >> 8).to_u8(), (closing & 255).to_u8()]
+                                    hello.push_bytes(http.ws_encode_frame(true, 8, p.view_of(), .None).view_of())
+                                }
+                                sh_send(conn, hello)
+                                if closing != 0 {
+                                    // Then the end of the stream, as the server closes.
+                                    std.sys.Net.close_quiet(move conn)
+                                } else {
+                                    ws = std.os.into_raw(move conn)
+                                }
+                            }
+                        } else {
+                            sh_send(conn, std.bytes.Bytes.from_vec(std.bytes.of_str(sh_answer(head))))
+                            std.sys.Net.close_quiet(move conn)
+                        }
+                    }
+                },
+                .Err(_) => (),
+            }
+            if ws != 0 {
+                let fd = std.os.from_raw(ws)
+                let buf = std.bytes.Bytes.new()
+                let got = try std.sys.Net.recv_upto(fd, mut buf, 65_536)
+                let gone = got is .Ok(0)
+                if got is .Ok(n) && n > 0 { for b in buf.view_of() { rx.push(b) } }
+                let at: u64 = 0
+                let stop = false
+                while !stop && at < rx.len() {
+                    match http.ws_decode_frame(rx[at..], 65_536) {
+                        .Frame { frame, consumed } => {
+                            at += consumed
+                            if !frame.masked { seen.unmasked = true }
+                            if frame.opcode == 2 {
+                                let t = std.text.from_utf8_lossy(frame.payload.view_of())
+                                seen.typed = "${seen.typed}$t"
+                                let k = seen.lines.len() - 1
+                                seen.lines[k] = "${seen.lines[k]}$t"
+                            }
+                            if frame.opcode == 8 && seen.closed == 0 {
+                                let p = frame.payload.clone()
+                                seen.closed = if p.len() >= 2 { (p[0].to_u16() << 8) | p[1].to_u16() } else { 1005 }
+                            }
+                        },
+                        _ => stop = true,
+                    }
+                }
+                if at > 0 { rx = rx[at..].to_vec() }
+                let line_typed = seen.lines[seen.lines.len() - 1].clone()
+                if !plan.exit_on.is_empty() && !ended && line_typed.contains(plan.exit_on) {
+                    ended = true
+                    sh_text(fd, "{\"t\":\"ended\",\"why\":\"exit\",\"status\":3}")
+                    let p: Vec<u8> = [15, 160]
+                    for b in std.bytes.of_str("the shell exited") { p.push(b) }
+                    sh_send(fd, http.ws_encode_frame(true, 8, p.view_of(), .None))
+                }
+                if !plan.drop_first_on.is_empty() && !dropped_first && line_typed.contains(plan.drop_first_on) {
+                    // The line drops with no close, and the server is away.
+                    dropped_first = true
+                    away_until = if plan.away_ms == 18_446_744_073_709_551_615 { plan.away_ms } else { now + plan.away_ms }
+                    std.sys.Net.close_quiet(move fd)
+                    ws = 0
+                    rx = []
+                } else if gone {
+                    std.sys.Net.close_quiet(move fd)
+                    ws = 0
+                    rx = []
+                } else {
+                    let _ = std.os.into_raw(move fd)
+                }
+            }
+            pump(mut mine)?
+            if step < steps.len() {
+                let s = steps[step].clone()
+                if step_seen_at == 0 && out_of(mine).split(s.after).len() > s.times { step_seen_at = now }
+                if step_seen_at != 0 && now >= step_seen_at + s.wait_ms {
+                    mine.child.write_all(std.bytes.of_str(s.keys).view_of())?
+                    last_keys_at = now
+                    step += 1
+                    step_seen_at = 0
+                }
+            }
+            if mine.child.try_wait()? is .Some(_) {
+                seen.exit_after_ms = now_ns() / 1_000_000 - last_keys_at
+                break
+            }
+            pause_ms(5)
+        }
+    }
+    let _ = polled
+    if ws != 0 { std.sys.Net.close_quiet(std.os.from_raw(ws)) }
+    for h in hung { std.sys.Net.close_quiet(std.os.from_raw(h)) }
+    std.sys.Net.close_quiet(move server)
+    check(mut failures, step == steps.len(), "every step's keys were typed, ${step} of ${steps.len()}: ${std.text.show(out_of(mine))}")
+    finish_cli(move mine, 10_000)?
+}
+
+priv fn needs_script(name: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if (std.sys.Fs.exists("/usr/bin/script") ?? false) || (std.sys.Fs.exists("/bin/script") ?? false) { return true }
+    std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs mend shell in a pty from util-linux's script, which this machine lacks")
+    false
+}
+
+@tag("bin")
+@timeout(ms: 120_000)
+test "mend shell shows the replay and the shell, types what is typed, masked, and exits with the shell's status" {
+    provide { std.sys.Host } {
+        let name = "mend shell shows the replay and the shell, types what is typed, masked, and exits with the shell's status"
+        let .Some(cli) = needs_cli(name) else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        assert needs_script(name)
+        let failures: Vec<str> = []
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-shell-${std.sys.Process.pid()}")
+        let seen = ShSeen {}
+        let prompt = ShStep { after: "standin$$", keys: "hello\r" }
+        let ran = try sh_run(cli, root, "shell 0b9f", [prompt], ShPlan { exit_on: "hello" }, mut seen, mut failures)
+        std.sys.Fs.remove_tree(root) ?? ()
+        match ran {
+            .Ok(r) => {
+                check(mut failures, r.code == 3, "it exits with the shell's status, 3: $r")
+                check(mut failures, r.out.contains("the shell exited (3)"), "and says so: ${std.text.show(r.out)}")
+                check(mut failures, r.out.contains(REPLAY_CLEAR) && !r.out.contains("\u{1b}c") && r.out.contains("old-output"), "the replay resets the modes and clears the screen, not the scrollback, and shows the recent output")
+                check(mut failures, r.out.contains("can read what you type"), "the notice says the agent can read what is typed")
+            },
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        check(mut failures, seen.typed.contains("hello\r"), "what was typed reached the shell: ${std.text.show(seen.typed)}")
+        check(mut failures, !seen.unmasked, "every frame of the CLI's is masked")
+        check(mut failures, seen.posts.len() == 1 && seen.posts[0].starts_with("POST /sessions/$SH_SID/terminals "), "one terminal was asked for: ${seen.posts.len()}")
+        // The same with the frames apart from the handshake, after a pause.
+        let seen2 = ShSeen {}
+        let ran2 = try sh_run(cli, "$root-split", "shell 0b9f", [ShStep { after: "standin$$", keys: "hello\r" }], ShPlan { exit_on: "hello", split: true }, mut seen2, mut failures)
+        check(mut failures, ran2 is .Ok(r) && r.code == 3 && r.out.contains("old-output"), "frames that come after the handshake are shown too: ${std.text.show(ran2)}")
+        // The shell ended already: its `ended` and close 4000 come with the handshake, then the
+        // stream ends. Its status, not a line lost.
+        let seen3 = ShSeen {}
+        let ran3 = try sh_run(cli, "$root-ended", "shell 0b9f", [], ShPlan { end_in_hello: true }, mut seen3, mut failures)
+        check(mut failures, ran3 is .Ok(r) && r.code == 3 && r.out.contains("the shell exited (3)") && !r.out.contains("reconnecting"), "a shell's end that came with the handshake is its end: ${std.text.show(ran3)}")
+        check(mut failures, seen3.opens == 1, "and nothing was come back to: ${seen3.opens}")
+        std.sys.Fs.remove_tree("$root-split") ?? ()
+        std.sys.Fs.remove_tree("$root-ended") ?? ()
+        assert check_all(failures)
+    }
+}
+
+@tag("bin")
+@timeout(ms: 120_000)
+test "mend shell's ~. detaches, and --attach, --list and --close" {
+    provide { std.sys.Host } {
+        let name = "mend shell's ~. detaches, and --attach, --list and --close"
+        let .Some(cli) = needs_cli(name) else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        assert needs_script(name)
+        let failures: Vec<str> = []
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-shell-d-${std.sys.Process.pid()}")
+        let seen = ShSeen {}
+        let ran = try sh_run(cli, root, "shell 0b9f --attach", [ShStep { after: "FULL", keys: "ls\r~." }], ShPlan { fullscreen: true }, mut seen, mut failures)
+        check(mut failures, seen.posts.len() == 1 && seen.posts[0].contains("\"attach\":\"$SH_TERM\""), "--attach asked for the detached terminal: ${std.text.show(seen.posts)}")
+        // --list and --close, without a terminal of their own.
+        let config = std.path.join(root, "config")
+        let (server, port) = listen_local()?
+        let _ = try save_login(config, Saved { server: "http://127.0.0.1:$port", key: TEST_KEY })
+        let heads: Vec<str> = []
+        let listed = try {
+            let c = spawn_cli(cli, cli_env_noted(config, 5), ["shell", "0b9f", "--list"], "")?
+            serve_while(server, move c, { h => sh_answer(h) }, mut heads)?
+        }
+        let closed = try {
+            let c = spawn_cli(cli, cli_env_noted(config, 5), ["shell", "0b9f", "--close", "0123"], "")?
+            serve_while(server, move c, { h => sh_answer(h) }, mut heads)?
+        }
+        std.sys.Net.close_quiet(move server)
+        check(mut failures, listed is .Ok(r) && r.code == 0 && r.out.contains(SH_TERM) && r.out.contains("no"), "--list shows the terminal, detached: ${std.text.show(listed)}")
+        check(mut failures, closed is .Ok(r) && r.code == 0 && r.err.contains("terminal $SH_TERM of session"), "--close closes it by the start of its id: ${std.text.show(closed)}")
+        let close_posts = heads.filter({ h => h.starts_with("POST /sessions/$SH_SID/terminals/$SH_TERM/close ") })
+        check(mut failures, close_posts.len() == 1 && api.operation_ok(header_in(close_posts[0], api.OPERATION_HEADER)), "the close is one POST, under an operation id")
+        let unrun = rows_unrun_here("mend shell's ~. detaches, and --attach, --list and --close", config)
+        check(mut failures, unrun.is_empty(), "every flag its rows of docs/blood-cli-commands.md say is run, it ran; not: ${std.text.join(unrun, ", ")}")
+        std.sys.Fs.remove_tree(root) ?? ()
+        match ran {
+            .Ok(r) => {
+                check(mut failures, r.code == 0, "a detach exits 0: $r")
+                check(mut failures, r.out.contains("detached from $SH_TERM") && r.out.contains("--attach $SH_TERM"), "and says how to come back: ${std.text.show(r.out)}")
+                // The full-screen program's modes are undone after its last byte: the terminal is
+                // the person's again.
+                let after = r.out.split("FULL")
+                check(mut failures, after.len() == 2 && after[1].contains(TERM_RESET), "the alternate screen, the cursor, the mouse and the paste mode are put back after it: ${std.text.show(after)}")
+            },
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        check(mut failures, seen.typed == "ls\r", "the line went, the escape did not: ${std.text.show(seen.typed)}")
+        check(mut failures, seen.closed != 0 && seen.closed != 1000, "it closed with a code that detaches: ${seen.closed}")
+        assert check_all(failures)
+    }
+}
+
+@tag("bin")
+@timeout(ms: 180_000)
+test "mend shell comes back to a line that drops or closes 1011, and what was typed while it was down never reaches the shell" {
+    provide { std.sys.Host } {
+        let name = "mend shell comes back to a line that drops or closes 1011, and what was typed while it was down never reaches the shell"
+        let .Some(cli) = needs_cli(name) else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        assert needs_script(name)
+        let failures: Vec<str> = []
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-shell-b-${std.sys.Process.pid()}")
+        // Away for 3 s after the line drops; `rm -rf x` and Enter typed meanwhile.
+        let seen = ShSeen {}
+        let steps: Vec<ShStep> = [
+            ShStep { after: "standin$$", keys: "ls\r" },
+            ShStep { after: "reconnecting", keys: "rm -rf x\r" },
+            ShStep { after: "standin$$", times: 2, keys: "echo ok\r" },
+        ]
+        let ran = try sh_run(cli, root, "shell 0b9f", steps, ShPlan { drop_first_on: "ls", away_ms: 3_000, exit_on: "echo ok" }, mut seen, mut failures)
+        match ran {
+            .Ok(r) => check(mut failures, r.code == 3, "it came back, and the shell's exit is its own: $r"),
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        check(mut failures, seen.opens == 2, "two lines, the second after the server came back: ${seen.opens}")
+        check(mut failures, !seen.typed.contains("rm -rf"), "what was typed while the line was down never reached the shell: ${std.text.show(seen.lines)}")
+        check(mut failures, seen.lines.len() == 2 && seen.lines[1] == "echo ok\r", "the new line has only what was typed on it: ${std.text.show(seen.lines)}")
+        check(mut failures, seen.posts.len() == 2 && seen.posts[1].contains("\"attach\":\"$SH_TERM\""), "it came back by attaching to the same terminal: ${std.text.show(seen.posts)}")
+        // Closed with 1011, the machine's line gone: come back to as a line lost.
+        let seen2 = ShSeen {}
+        let ran2 = try sh_run(cli, "$root-1011", "shell 0b9f", [ShStep { after: "standin$$", times: 2, keys: "hello\r" }], ShPlan { close_first: 1011, exit_on: "hello" }, mut seen2, mut failures)
+        match ran2 {
+            .Ok(r) => check(mut failures, r.code == 3, "a 1011 is come back to: $r"),
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        check(mut failures, seen2.opens == 2, "two lines: ${seen2.opens}")
+        // The server back before its machine: not_running twice, then a 503, then the ticket. The
+        // same terminal is come back to, and what is typed there reaches it.
+        let seen3 = ShSeen {}
+        let steps3: Vec<ShStep> = [ShStep { after: "standin$$", keys: "ls\r" }, ShStep { after: "standin$$", times: 2, keys: "echo ok\r" }]
+        let ran3 = try sh_run(cli, "$root-busy", "shell 0b9f", steps3, ShPlan { drop_first_on: "ls", refuse_then: ["not_running", "not_running", "unavailable"], exit_on: "echo ok" }, mut seen3, mut failures)
+        match ran3 {
+            .Ok(r) => check(mut failures, r.code == 3 && !r.out.contains("mend send"), "not_running and a 503 while coming back are waited on, and it came back: $r"),
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        check(mut failures, seen3.opens == 2 && seen3.posts.len() == 5, "two lines, after three refused tries: ${seen3.opens} lines, ${seen3.posts.len()} POSTs")
+        check(mut failures, seen3.posts.len() == 5 && seen3.posts[4].contains("\"attach\":\"$SH_TERM\""), "the last attaches the same terminal")
+        check(mut failures, seen3.lines.len() == 2 && seen3.lines[1] == "echo ok\r", "what was typed reached it: ${std.text.show(seen3.lines)}")
+        std.sys.Fs.remove_tree("$root-busy") ?? ()
+        std.sys.Fs.remove_tree(root) ?? ()
+        std.sys.Fs.remove_tree("$root-1011") ?? ()
+        assert check_all(failures)
+    }
+}
+
+@tag("bin")
+@timeout(ms: 180_000)
+test "mend shell never spins on a server that takes its line and drops it, and ~. in the middle of a line stops the coming back at once" {
+    provide { std.sys.Host } {
+        let name = "mend shell never spins on a server that takes its line and drops it, and ~. in the middle of a line stops the coming back at once"
+        let .Some(cli) = needs_cli(name) else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        assert needs_script(name)
+        let failures: Vec<str> = []
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-shell-s-${std.sys.Process.pid()}")
+        // Every line taken and dropped: 4 s of it, then ~..
+        let seen = ShSeen {}
+        let ran = try sh_run(cli, root, "shell 0b9f", [ShStep { after: "reconnecting", wait_ms: 4_000, keys: "~." }], ShPlan { drop_each: true }, mut seen, mut failures)
+        match ran {
+            .Ok(r) => check(mut failures, r.code == 0 && r.out.contains("detached from"), "~. stops it: $r"),
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        // 1, then at once, then after waits of 0.5, 1 and 2 s: about five in four seconds.
+        check(mut failures, seen.opens >= 2 && seen.opens <= 6, "the same coming back, waits and all, not a new one each time: ${seen.opens} lines")
+        // Half a line typed, the line lost, the server away for good: ~. ends it within a second.
+        let seen2 = ShSeen {}
+        let steps: Vec<ShStep> = [ShStep { after: "standin$$", keys: "abc" }, ShStep { after: "reconnecting", wait_ms: 300, keys: "~." }]
+        let ran2 = try sh_run(cli, "$root-m", "shell 0b9f", steps, ShPlan { drop_first_on: "abc", away_ms: 18_446_744_073_709_551_615 }, mut seen2, mut failures)
+        match ran2 {
+            .Ok(r) => check(mut failures, r.code == 0 && r.out.contains("detached from"), "~. after half a line detaches: $r"),
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        check(mut failures, seen2.exit_after_ms < 1_500, "and at once, not after a try's time: ${seen2.exit_after_ms} ms")
+        // The line lost, and the next connection taken and never answered, as a server gone silent
+        // on a laptop that slept: ~. ends the try it is in, at once.
+        let seen3 = ShSeen {}
+        let steps3: Vec<ShStep> = [ShStep { after: "standin$$", keys: "ls\r" }, ShStep { after: "reconnecting", wait_ms: 300, keys: "~." }]
+        let ran3 = try sh_run(cli, "$root-h", "shell 0b9f", steps3, ShPlan { drop_first_on: "ls", away_ms: 18_446_744_073_709_551_615, hang: true }, mut seen3, mut failures)
+        match ran3 {
+            .Ok(r) => check(mut failures, r.code == 0 && r.out.contains("detached from"), "~. in a try that hangs detaches: $r"),
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        check(mut failures, seen3.exit_after_ms < 1_500, "and at once, not after the try's 5 s: ${seen3.exit_after_ms} ms")
+        std.sys.Fs.remove_tree("$root-h") ?? ()
+        std.sys.Fs.remove_tree(root) ?? ()
+        std.sys.Fs.remove_tree("$root-m") ?? ()
+        assert check_all(failures)
+    }
+}

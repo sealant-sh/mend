@@ -117,7 +117,7 @@ priv fn run(cmd: Cmd, verbose: bool = false) -> u8 needs { std.sys.Env, std.sys.
 
 /// Runs a command that needs the saved login.
 /// `secret` is a login `mend connect` read, for `ConnectReady`; empty otherwise.
-priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Process, std.sys.Random } {
+priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Tty } {
     let saved = try {
         let dir = config_dir()?
         load_login(dir)?
@@ -183,6 +183,7 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
             .EnvLoad { project, file, secrets, all_secret, yes, skip, rename, skip_unread, moves, variables } => env_load(mut io, at, project, file, LoadChoices { secrets: secrets.clone(), all_secret, skip: skip.clone(), rename: rename.clone(), skip_unread, moves: moves.clone(), variables: variables.clone() }, yes)?,
             .Diff { session, turn, checkpoint } => diff(mut io, at, session, turn, checkpoint)?,
             .Checkpoints { session, json } => checkpoints(mut io, at, session, json)?,
+            .Shell { session, attach, terminal, list, close } => shell(mut io, at, session, attach, terminal, list, close)?,
             .Land { session, name, json, wait, pr, base, title, body } => {
                 let landed = land(mut io, at, session, name, json, wait || pr)?
                 if landed != 0 || !pr { landed } else { ask_pr(mut io, at, session, base, title, body, json, wait)? }

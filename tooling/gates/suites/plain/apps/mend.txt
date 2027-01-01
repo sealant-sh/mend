@@ -1,5 +1,6 @@
 # The tests of apps/mend that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+mend.--attach without a terminal takes the newest detached one, and a terminal is named by the start of its id
 mend.--help anywhere after a command asks for that command's help
 mend.--move and --variables read as they are written, and a name is not in --secrets and --variables both
 mend.--move goes with --brokered and --direct, so a variable moves straight to either
@@ -11,6 +12,7 @@ mend.a command's requests carry one traceparent, and its id is the one --verbose
 mend.a container or volume is gone only when docker's listing answered without it
 mend.a deleted session ends the follow, whichever turn is followed, once
 mend.a dropped stream resumes after the last event seen, and prints nothing twice
+mend.a line that went is tried again with growing waits for a minute, and stopped at once by a refusal or a terminal gone
 mend.a load leaves out the names --skip gives and stores --rename's under their new names, and its refusal prints the command that stores the rest
 mend.a log stays under twice its limit, keeps everything written last, and is for its owner alone
 mend.a machine's line says whose it is, when it was heard, and when it said what it has
@@ -28,6 +30,7 @@ mend.a record reads as text, a span's end with how long it took, and other lines
 mend.a record's text reaches the terminal with no control sequence, and a newline in it starts no line of its own
 mend.a refusal is said in the server's words, with its command alone on the next line
 mend.a refusal of the followed turn, or of none, is said with its command; another turn's is not
+mend.a refused terminal is said in words, and an ended frame's status is read
 mend.a registry's answer to the start's ask is read plainly, and what it cannot tell never refuses the start
 mend.a response head gives its status, length and framing
 mend.a secret from standard input loses one final newline and nothing else, and one that is not text or too long is said
@@ -36,10 +39,13 @@ mend.a sequence split between two pieces is still removed
 mend.a session is named by its id or the start of exactly one
 mend.a start and the status say what the server does with its console, and how to add one
 mend.a wait of the whole session, for a login, is the followed turn's wait
+mend.an ESC alone waits a moment, and after the window everything goes
 mend.an error answer becomes trouble with its message
 mend.an unended sequence gives up after MAX_SEQUENCE characters and drops what it held
 mend.bytes that are not UTF-8 become one replacement character each
+mend.coming back, a refusal time mends is waited on as a lost line, for the same minute, and said as one when it runs out
 mend.connect and logins take a forge, and its host
+mend.each end of a terminal is said in its own words, with an exit code
 mend.escape sequences, controls and carriage returns are removed
 mend.every command a person is told to run, in the words of the CLI, the server, the node and the console, begins with a row's command
 mend.every command of the CLI's helps is a row of docs/blood-cli-commands.md, and every row a command of them
@@ -70,6 +76,7 @@ mend.mend project network reads hosts as a person names them, and changes the po
 mend.mend project network says Standard as every project starts, and Restricted with each host
 mend.mend server refuses what it cannot use, saying why
 mend.mend server's commands read their flags
+mend.mend shell is parsed with its session, and a terminal only with --attach
 mend.only plain http to this machine is taken as a server
 mend.plain text, newlines, tabs and Unicode pass through
 mend.private files are written whole with mode 0600, and a secret once made is kept
@@ -80,12 +87,16 @@ mend.reconnecting waits longer each time and gives up after the deadline
 mend.short ids are eight characters unless another id shares them
 mend.sizes, in MiB
 mend.text keeps every character while the sequences around it go, however it is cut
+mend.the answers to old output's questions are dropped while a replay is shown, keys are not, however the reads split
 mend.the command a refusal names is the CLI's own, and allows that host in that project
 mend.the commands a Git login's and a move's refusals name are the CLI's own
 mend.the console is MEND_WEB_DIR, else mend-web next to mend when it holds a build, else none
 mend.the discard command mend prints names the machine the person named, and reads back as that discard
+mend.the escapes work at a line's start only, as ssh's do
 mend.the keeper says how the server or the node ended: a trap, out of memory, a signal or a failure
 mend.the property catches a filter that starts afresh at each event
+mend.the reset saves the cursor first, so leaving an alternate screen never on leaves it where it is
 mend.the server is given the console, and none when there is none
 mend.the text property also catches a filter that starts afresh at each event
+mend.while answers are dropped, Enter, Ctrl+C, an arrow and a key typed inside an answer all reach the shell, however the reads split, and after live
 mend.wrong usage is refused with a plain reason

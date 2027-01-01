@@ -433,15 +433,8 @@ pub fn run_terminal(srv: Server, token_file: str, root: str, job: TermJob, up: s
             tun.close()
             return
         }
-        // The program draws itself again: one row less (one more with a single row), then the
-        // viewer's size, always, with a pause between them. SIGWINCH does not queue, so two at
-        // once may be seen as one, at a size the program had already; ncurses, and Node's
-        // `resize` (so Ink), draw only on a change.
-        let first = if rows > 1 { rows - 1 } else { rows + 1 }
-        let _ = try c.send(.Resize { name: name.clone(), size: guestproto.Size { rows: first.to_u16(), cols: cols.to_u16() } }) // discard: a lost resize only leaves the old screen
-        sleep_ms(RESIZE_PAUSE_MS)
-        let _ = try c.send(.Resize { name: name.clone(), size: guestproto.Size { rows: rows.to_u16(), cols: cols.to_u16() } }) // discard: a lost resize only leaves the old screen
-        std.Log.log(.Info, "node.terminal", "terminal attached again", fields)
+        // Its size, and the program's redraw, wait for `Taken` (`relay_terminal`): a viewer that
+        // never comes leaves the one there with its own size.
     } else {
         // Its record before its shell: a sweep never takes a new shell for a leftover.
         let rec = TermRecord { id: job.id.clone(), session: job.session.clone(), ws: job.ws.clone(), inc: job.inc, opened_ms: wall_ms(), attached: true }
@@ -476,7 +469,7 @@ pub fn run_terminal(srv: Server, token_file: str, root: str, job: TermJob, up: s
         }
     }
     if job.kind != "attach" { std.Log.log(.Info, "node.terminal", "terminal started", fields) }
-    let ended = relay_terminal(mut tun, mut c, root, job.id, name, fields, mut gen, mut untaken)
+    let ended = relay_terminal(mut tun, mut c, root, job.id, name, fields, mut gen, mut untaken, rows, cols)
     if untaken {
         // Its viewer never came, or the record was not its to take: nothing of the terminal's is
         // this worker's to change, and the one before goes on.
@@ -533,6 +526,18 @@ pub fn term_in<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, mut hel
 
 /// How long an attach leaves between the two sizes of its jiggle, so the program sees each.
 pub const RESIZE_PAUSE_MS: u64 = 100
+
+/// The shell at its new viewer's size, and the program in it drawn again: one row less (one more
+/// with a single row), then the viewer's size, always, with a pause between them. SIGWINCH does
+/// not queue, so two at once may be seen as one, at a size the program had already; ncurses, and
+/// Node's `resize` (so Ink), draw only on a change. Only once that viewer has the connection
+/// (`TermIn.Taken`), so the redraw reaches it and a viewer that never comes changes nothing.
+priv fn jiggle(mut c: guesthost.Conn<runtime.Channel>, name: str, rows: u64, cols: u64) {
+    let first = if rows > 1 { rows - 1 } else { rows + 1 }
+    let _ = try c.send(.Resize { name: name.clone(), size: guestproto.Size { rows: first.to_u16(), cols: cols.to_u16() } }) // discard: a lost resize only leaves the old screen
+    sleep_ms(RESIZE_PAUSE_MS)
+    let _ = try c.send(.Resize { name: name.clone(), size: guestproto.Size { rows: rows.to_u16(), cols: cols.to_u16() } }) // discard: a lost resize only leaves the old screen
+}
 
 /// What a viewer that attaches again is shown before the live output: `Replay`, the journal's tail
 /// (`Tail`) in `Output` frames, then `Live`. The journal is read whole, from its first record to
@@ -613,7 +618,7 @@ pub const TERM_HELD_MAX: u64 = 1_048_576
 /// connection is read no more, and its silence is not counted meanwhile. An attach's worker
 /// (`untaken`) takes the record's next generation (`gen`) when the server says its viewer has the
 /// connection (`Taken`), or `refused` when that record is gone or being stopped.
-priv fn relay_terminal(mut tun: objstore.Tunnel, mut c: guesthost.Conn<runtime.Channel>, root: str, id: str, name: str, fields: Vec<std.log.Field>, mut gen: u64, mut untaken: bool) -> str needs { std.Log, ossl.Sys, std.sys.Clock, std.sys.Net, std.sys.Fs } {
+priv fn relay_terminal(mut tun: objstore.Tunnel, mut c: guesthost.Conn<runtime.Channel>, root: str, id: str, name: str, fields: Vec<std.log.Field>, mut gen: u64, mut untaken: bool, rows: u64, cols: u64) -> str needs { std.Log, ossl.Sys, std.sys.Clock, std.sys.Net, std.sys.Fs } {
     let dec = wire.Decoder.new(nodeproto.MAX_FRAME)
     let buf = std.bytes.Bytes.new()
     let held = guesthost.HeldInput.new()
@@ -662,6 +667,8 @@ priv fn relay_terminal(mut tun: objstore.Tunnel, mut c: guesthost.Conn<runtime.C
                 let .Ok((.Some(r), "")) = changed else { return "refused" }
                 gen = r.gen
                 untaken = false
+                jiggle(mut c, name, rows, cols)
+                std.Log.log(.Info, "node.terminal", "terminal attached again", fields)
                 continue
             }
             let (typed, ok) = term_in(mut c, mut held, name, m)

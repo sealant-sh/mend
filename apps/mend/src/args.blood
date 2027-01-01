@@ -89,6 +89,8 @@ pub enum Cmd {
     Diff { session: str, turn: str = "", checkpoint: str = "" }
     /// `mend checkpoints <session> [--json]`.
     Checkpoints { session: str, json: bool }
+    /// `mend shell <session> [--attach [<terminal>]] [--list] [--close <terminal>]`.
+    Shell { session: str, attach: bool = false, terminal: str = "", list: bool = false, close: str = "" }
     /// `mend land <session> [--as NAME] [--json] [--no-wait]`.
     Land { session: str, name: str, json: bool, wait: bool = true, pr: bool = false, base: str = "", title: str = "", body: Option<str> = .None }
     /// `mend pr <session> [--base B] [--title T] [--body TEXT] [--list]`: a pull request on GitHub,
@@ -178,7 +180,7 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
-        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" || flag == "--shared" || flag == "--skip-unread" || flag == "--brokered" || flag == "--keep" || flag == "--direct" || (flag == "--move" && topic == "env set") {
+        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" || flag == "--shared" || flag == "--skip-unread" || flag == "--brokered" || flag == "--keep" || flag == "--direct" || flag == "--attach" || (flag == "--move" && topic == "env set") {
             if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
             w.switches.push(flag)
             continue
@@ -600,6 +602,18 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             if !checkpoint.is_empty() && cp.is_none() { fail usage("--checkpoint takes a checkpoint's number, not $checkpoint.", topic) }
             if !turn.is_empty() && !checkpoint.is_empty() { fail usage("--turn and --checkpoint are not taken together.", topic) }
             .Diff { session: one(w, topic, "a session")?, turn, checkpoint }
+        },
+        "shell" => {
+            let w = words(args, 1, topic, ["--attach", "--list", "--close"])?
+            if w.help { return .Help { topic } }
+            let attach = w.switches.contains("--attach")
+            let list = w.switches.contains("--list")
+            let close = w.values.lookup("--close") ?? ""
+            if w.operands.is_empty() { fail usage("$topic needs a session.", topic) }
+            if w.operands.len() > 2 || (w.operands.len() == 2 && !attach) { fail usage("$topic takes one session, and a terminal only with --attach.", topic) }
+            let chosen: u64 = (if attach { 1u64 } else { 0u64 }) + (if list { 1u64 } else { 0u64 }) + (if close.is_empty() { 0u64 } else { 1u64 })
+            if chosen > 1 { fail usage("--attach, --list and --close are not taken together.", topic) }
+            .Shell { session: w.operands[0].clone(), attach, terminal: w.operands.get_cloned(1) ?? "", list, close }
         },
         "checkpoints" => {
             let w = words(args, 1, topic, ["--json"])?
@@ -1078,6 +1092,23 @@ pub fn help_for(topic: str) -> Option<str> {
             n holds it, while a turn runs too: what an agent's call of land asks you about. It
             comes from the server's checkpoints, so it works once the workspace is gone and after
             the session moved to another machine.
+
+            """,
+        "shell" => """
+            Usage: mend shell <session> [--attach [<terminal>]]
+                   mend shell <session> --list
+                   mend shell <session> --close <terminal>
+
+            Opens a shell in the session's running workspace, in this terminal: in the repository,
+            as the agent's user, sized to the window and resized with it. exit or Ctrl-D ends it.
+            At the start of a line, ~. detaches and leaves the shell running for 10 minutes, ~?
+            lists the escapes, and ~~ sends ~. A connection that drops is come back to for a
+            minute. The agent runs as the same user, so it can read what is typed here.
+
+            With --attach, joins the newest detached terminal again, or the one named, with its
+            recent output; a viewer it has elsewhere is closed. --list shows the session's
+            terminals, and --close ends one and its shell. Needs a terminal on its standard
+            input and output.
 
             """,
         "checkpoints" => """

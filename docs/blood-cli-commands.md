@@ -122,6 +122,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `session delete` | `--confirm` `--json` | | S | object | cli rows S |
 | `session machines` | `--json` | | S | object | cli rows S |
 | `sessions` | `--json` | | S | lines | cli rows S |
+| `shell` | `--attach` `--list` `--close` | | the built CLI, in a pty from `script`, against a stand-in terminal (`cli-bin`) | | mend shell's ~. detaches, and --attach, --list and --close |
 | `stop` | `--json` `--save` `--no-wait` | | N | object | cli rows N |
 | `whoami` | `--json` | | S | indented | cli rows S |
 

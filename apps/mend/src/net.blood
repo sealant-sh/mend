@@ -18,6 +18,7 @@ pub const STREAM_IDLE_MS: u64 = 45_000
 
 priv const TOKEN_SIGNAL: u64 = 1
 priv const TOKEN_SOCKET: u64 = 2
+priv const TOKEN_STDIN: u64 = 3
 
 /// Why a request did not get an answer `mend` can use.
 @derive(Eq, Show)
@@ -86,6 +87,22 @@ pub linear struct Io {
     /// While set, a first Ctrl-C lets the request in flight finish, so the person learns what
     /// it did. A second one stops it.
     pub hold: bool
+    /// While set, something typed on standard input stops the wait as Ctrl-C does: `mend shell`
+    /// reads it, as it comes back to a line, so `~.` acts at once (`Io.watch_typing`).
+    typing: bool = false
+}
+
+/// Whether what is typed stops a wait (`Trouble.Interrupted`), from now on.
+pub fn Io.watch_typing(mut io: Io, on: bool) needs { std.sys.Poll } {
+    if on == io.typing { return }
+    let fd = std.os.from_raw(0)
+    if on {
+        std.sys.Poll.register_fd(mut io.poller, fd.borrow(), std.sys.Token { raw: TOKEN_STDIN }, std.sys.Interest.of(.Readable)) ?? ()
+    } else {
+        std.sys.Poll.deregister_fd(mut io.poller, fd.borrow()) ?? ()
+    }
+    let _ = std.os.into_raw(move fd)
+    io.typing = on
 }
 
 pub fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
@@ -161,6 +178,8 @@ priv fn wait_registered(mut io: Io, deadline_ms: u64) -> bool needs { std.sys.Po
             let .Some(ev) = events.get_view(i) else { continue }
             if ev.token.raw == TOKEN_SIGNAL {
                 take_signals(mut io)?
+            } else if ev.token.raw == TOKEN_STDIN {
+                fail Trouble.Interrupted
             } else if ev.token.raw == TOKEN_SOCKET {
                 ready = true
             }
@@ -191,7 +210,7 @@ priv fn addr_of(s: Server) -> std.sys.SocketAddr fails { Trouble } {
 }
 
 /// Opens a connection to `s`.
-priv fn dial(mut io: Io, s: Server) -> std.os.Fd needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+priv fn dial(mut io: Io, s: Server, connect_ms: u64 = CONNECT_MS) -> std.os.Fd needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
     let addr = addr_of(s)?
     let started = std.sys.Net.connect_start(addr) catch { e => fail Trouble.Unreachable { why: why_of(e) } }
     match move started {
@@ -200,7 +219,7 @@ priv fn dial(mut io: Io, s: Server) -> std.os.Fd needs { std.sys.Net, std.sys.Po
             fd
         },
         .InProgress { fd } => {
-            let waited = try wait_fd(mut io, fd, true, now_ms() + CONNECT_MS)
+            let waited = try wait_fd(mut io, fd, true, now_ms() + connect_ms)
             let finished: Result<(), Trouble> = match move waited {
                 .Ok(true) => match try std.sys.Net.connect_finish(fd) {
                     .Ok(()) => .Ok(()),
@@ -383,7 +402,7 @@ pub fn call_raw(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str, ms: 
 /// `call_raw`, sent once.
 priv fn call_once(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str, ms: u64 = REQUEST_MS, slow: str = "") -> (u16, std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
     let deadline = now_ms() + ms
-    let fd = dial(mut io, at.server)?
+    let fd = dial(mut io, at.server, std.num.min(CONNECT_MS, ms))?
     let got = try {
         send_all(mut io, fd, request_bytes(at, verb, path, body, 0), deadline)?
         let (head, raw) = read_head(mut io, fd, deadline, slow)?
@@ -491,4 +510,54 @@ pub fn Events.read(mut e: Events, mut io: Io, mut out: Vec<SseEvent>) -> Got nee
     if e.chunks.is_broken() || e.sse.broken { return .Ended { why: "the server sent a stream mend could not read" } }
     if e.chunks.is_done() { return .Ended { why: "the server ended the stream" } }
     .Some
+}
+
+/// What opening a terminal's WebSocket gave: the connection (its raw descriptor, the caller's to
+/// close) with the bytes read past the `101`; or the status and body of a refusal.
+pub enum Opened {
+    Open { raw: i32, rest: Vec<u8> }
+    Refused { status: u16, body: str }
+}
+
+/// Opens the WebSocket at `path`, offering `protocols` (`Sec-WebSocket-Protocol`), with the key
+/// or the cookie as any request has them, and the `Origin` a cookie needs.
+pub fn open_ws(mut io: Io, at: Endpoint, path: str, protocols: str, ms: u64 = REQUEST_MS) -> Opened needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { Trouble } {
+    let deadline = now_ms() + ms
+    let nonce = std.sys.Random.bytes(16) catch { _ => fail Trouble.Unreachable { why: "there is no randomness for the connection's key" } }
+    let req = std.bytes.Bytes.new()
+    req.push_str("GET $path HTTP/1.1\r\nHost: ${at.server.host}\r\nUser-Agent: mend/$VERSION\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n")
+    req.push_str("Sec-WebSocket-Key: ${std.enc.base64_str(nonce.view_of(), .Standard)}\r\nSec-WebSocket-Protocol: $protocols\r\n")
+    if !at.key.is_empty() {
+        req.push_str("Authorization: Bearer ")
+        req.push_str(at.key)
+        req.push_str("\r\n")
+    }
+    if !at.cookie.expose().is_empty() { req.push_str("Cookie: ${at.cookie.expose()}\r\nOrigin: ${at.origin}\r\n") }
+    if !at.trace.is_empty() { req.push_str("${api.TRACE_HEADER}: ${at.trace}\r\n") }
+    req.push_str("\r\n")
+    let fd = dial(mut io, at.server, std.num.min(CONNECT_MS, ms))?
+    let got = try {
+        send_all(mut io, fd, req, deadline)?
+        let (head, raw) = read_head(mut io, fd, deadline)?
+        if head.status == 101 {
+            let rest: Vec<u8> = raw.view_of()[head.body_start..].to_vec()
+            let none: str = ""
+            (101u16, rest, none)
+        } else {
+            let bytes = read_body(mut io, fd, head, raw, deadline) ?? std.bytes.Bytes.new()
+            let empty: Vec<u8> = []
+            (head.status, empty, std.text.from_utf8_lossy(bytes.view_of()))
+        }
+    }
+    match got {
+        .Ok((101, rest, _)) => .Open { raw: std.os.into_raw(move fd), rest },
+        .Ok((status, _, body)) => {
+            std.sys.Net.close_quiet(move fd)
+            .Refused { status, body }
+        },
+        .Err(t) => {
+            std.sys.Net.close_quiet(move fd)
+            fail t
+        },
+    }
 }
