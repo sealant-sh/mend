@@ -4,6 +4,8 @@ mend.a reply full of control sequences reaches a pipe as it was sent
 mend.a stop whose answer is lost is sent again under the same operation id, and nothing else carries one
 mend.an event mend knows and cannot read stops following, non-zero, and says the session goes on; newer kinds are said once and skipped
 mend.mend node execs mend-node in its place: its pid, its arguments and environment, its exit, nothing more open, and an exec that fails says why
+mend.mend shell shows the replay and the shell, types what is typed, masked, and exits with the shell's status
+mend.mend shell's ~. detaches, and --attach, --list and --close
 mend.the key is never sent on to where a redirect points
 mend.with --json, an event mend knows and cannot read goes out as it came, and nothing after it, and mend exits 1
 mend.with --json, events of kinds mend does not know go to standard output as they came, and the note to standard error

@@ -1,0 +1,243 @@
+namespace mend
+
+// `mend shell`, built, in the pty `script` gives it, against a stand-in server in this test that
+// answers the session, the terminal's POST and its WebSocket: a replay, a prompt, `live`, then what
+// was typed; and either the shell's exit or nothing, for a detach.
+
+priv const SH_SID: str = "0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
+priv const SH_TERM: str = "0123456789abcdef"
+
+/// What the stand-in's terminal saw of the CLI.
+priv struct ShSeen {
+    typed: str = ""
+    /// The close code the CLI sent, 0 for none.
+    closed: u16 = 0
+    unmasked: bool = false
+    posts: Vec<str> = []
+}
+
+priv fn sh_answer(head: str) -> str {
+    // One terminal, detached: what --attach, --list and --close find.
+    if head.starts_with("GET /sessions/$SH_SID/terminals ") { return http_reply("200 OK", "", "{\"terminals\":[{\"terminal\":\"$SH_TERM\",\"attached\":false,\"opened_at\":\"2027-01-01T00:00:00Z\"}]}") }
+    if head.starts_with("POST /sessions/$SH_SID/terminals/$SH_TERM/close ") { return http_reply("200 OK", "", "{\"result\":\"closed\"}") }
+    if head.starts_with("POST /sessions/$SH_SID/terminals ") {
+        let t = "ab".repeat(32)
+        return http_reply("201 Created", "", "{\"terminal\":\"$SH_TERM\",\"ticket\":\"$t\",\"expires_in\":30}")
+    }
+    if head.starts_with("GET /sessions/$SH_SID ") {
+        return http_reply("200 OK", "", "{\"session\":{\"id\":\"$SH_SID\",\"project_id\":\"p\",\"title\":\"\",\"last_seq\":5,\"created_at\":\"\"},\"turns\":[]}")
+    }
+    summaries_reply(SH_SID)
+}
+
+/// Whether `raw` holds a whole request: its head, and as much body as its `Content-Length` says.
+priv fn sh_whole(raw: [u8]) -> bool {
+    let .Some(end) = head_end(raw) else { return false }
+    let head = std.text.from_utf8_lossy(raw[0..end])
+    let at = (try head.find("Content-Length: ")).ok() ?? head.len()
+    if at >= head.len() { return true }
+    let tail = head[at + 16..].clone()
+    let first = tail.split("\r")[0].clone()
+    let n = std.num.parse_u64(first.trim()) ?? 0
+    raw.len() >= end + n
+}
+
+/// Sends all of `b` on `conn`, waiting a little when the socket is full.
+priv fn sh_send(conn: std.os.Fd, b: std.bytes.Bytes) needs { std.sys.Net, std.sys.Clock } {
+    let from: u64 = 0
+    let deadline = now_ns() + 5_000_000_000
+    while from < b.len() && now_ns() < deadline {
+        match try std.sys.Net.send_from(conn, b, from) {
+            .Ok(n) => from += n,
+            .Err(_) => pause_ms(2),
+        }
+    }
+}
+
+priv fn sh_text(conn: std.os.Fd, t: str) needs { std.sys.Net, std.sys.Clock } { sh_send(conn, http.ws_encode_frame(true, 1, std.bytes.of_str(t).view_of(), .None)) }
+priv fn sh_bytes(conn: std.os.Fd, t: str) needs { std.sys.Net, std.sys.Clock } { sh_send(conn, http.ws_encode_frame(true, 2, std.bytes.of_str(t).view_of(), .None)) }
+
+/// Runs `mend shell 0b9f` in a pty against the stand-in, typing `keys` once its notice is shown,
+/// and ending the shell with status 3 once `hello` is typed when `exits`. Returns how it ended.
+priv fn sh_run(cli: str, root: str, args: str, keys: str, exits: bool, mut seen: ShSeen, mut failures: Vec<str>) -> Ran needs { std.sys.Host } fails { std.sys.IoError } {
+    let config = std.path.join(root, "config")
+    let env = cli_env_noted(config, 5)
+    env.push("TERM=xterm")
+    let (server, port) = listen_local()?
+    let saved = try save_login(config, Saved { server: "http://127.0.0.1:$port", key: TEST_KEY })
+    check(mut failures, saved.is_ok(), "a login was saved for the stand-in")
+    let cmd = std.sys.command("script")
+    cmd.args = ["-qfec", "$cli $args", "/dev/null"]
+    cmd.env = .Some(env.clone())
+    let spawned = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })
+    let .Ok(child) = move spawned else {
+        std.sys.Net.close_quiet(move server)
+        fail std.sys.IoError { kind: .NotFound, path: "script" }
+    }
+    let mine = Cli { child, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
+    let ws: i32 = 0
+    let rx: Vec<u8> = []
+    let typed_keys = false
+    let ended = false
+    let deadline = now_ns() + 60_000_000_000
+    let polled = try {
+        while now_ns() < deadline {
+            let accepted = try std.sys.Net.accept_nonblocking(server)
+            match move accepted {
+                .Ok(conn) => {
+                    let raw = std.bytes.Bytes.new()
+                    let until = now_ns() + 10_000_000_000
+                    // The head, and the body its length says.
+                    while !sh_whole(raw.view_of()) && now_ns() < until {
+                        match try std.sys.Net.recv_upto(conn, mut raw, 65_536) {
+                            .Ok(0) => break,
+                            .Ok(_) => (),
+                            .Err(_) => pause_ms(2),
+                        }
+                    }
+                    let head = std.bytes.to_str(raw.view_of()) ?? ""
+                    if head.starts_with("POST ") { seen.posts.push(head.clone()) }
+                    if head.starts_with("GET /sessions/$SH_SID/terminal ") && ws == 0 {
+                        sh_send(conn, std.bytes.Bytes.from_vec(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Protocol: ${api.TERMINAL_PROTOCOL}\r\n\r\n")))
+                        sh_text(conn, api.replay_frame(12))
+                        sh_bytes(conn, "old-output\r\n")
+                        sh_text(conn, api.live_frame())
+                        sh_bytes(conn, "standin$$ ")
+                        ws = std.os.into_raw(move conn)
+                    } else {
+                        sh_send(conn, std.bytes.Bytes.from_vec(std.bytes.of_str(sh_answer(head))))
+                        std.sys.Net.close_quiet(move conn)
+                    }
+                },
+                .Err(_) => (),
+            }
+            if ws != 0 {
+                let fd = std.os.from_raw(ws)
+                let buf = std.bytes.Bytes.new()
+                let got = try std.sys.Net.recv_upto(fd, mut buf, 65_536)
+                if got is .Ok(n) && n > 0 { for b in buf.view_of() { rx.push(b) } }
+                let at: u64 = 0
+                let stop = false
+                while !stop && at < rx.len() {
+                    match http.ws_decode_frame(rx[at..], 65_536) {
+                        .Frame { frame, consumed } => {
+                            at += consumed
+                            if !frame.masked { seen.unmasked = true }
+                            if frame.opcode == 2 { seen.typed = "${seen.typed}${std.text.from_utf8_lossy(frame.payload.view_of())}" }
+                            if frame.opcode == 8 && seen.closed == 0 {
+                                let p = frame.payload.clone()
+                                seen.closed = if p.len() >= 2 { (p[0].to_u16() << 8) | p[1].to_u16() } else { 1005 }
+                            }
+                        },
+                        _ => stop = true,
+                    }
+                }
+                if at > 0 { rx = rx[at..].to_vec() }
+                if exits && !ended && seen.typed.contains("hello") {
+                    ended = true
+                    sh_text(fd, "{\"t\":\"ended\",\"why\":\"exit\",\"status\":3}")
+                    let p: Vec<u8> = [15, 160]
+                    for b in std.bytes.of_str("the shell exited") { p.push(b) }
+                    sh_send(fd, http.ws_encode_frame(true, 8, p.view_of(), .None))
+                }
+                let _ = std.os.into_raw(move fd)
+            }
+            pump(mut mine)?
+            if !typed_keys && out_of(mine).contains("terminal $SH_TERM") && out_of(mine).contains("standin$$") {
+                typed_keys = true
+                mine.child.write_all(std.bytes.of_str(keys).view_of())?
+            }
+            if mine.child.try_wait()? is .Some(_) { break }
+            pause_ms(5)
+        }
+    }
+    let _ = polled
+    if ws != 0 { std.sys.Net.close_quiet(std.os.from_raw(ws)) }
+    std.sys.Net.close_quiet(move server)
+    check(mut failures, typed_keys, "the notice and the prompt were shown, so the keys were typed: ${std.text.show(out_of(mine))}")
+    finish_cli(move mine, 10_000)?
+}
+
+priv fn needs_script(name: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if (std.sys.Fs.exists("/usr/bin/script") ?? false) || (std.sys.Fs.exists("/bin/script") ?? false) { return true }
+    std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs mend shell in a pty from util-linux's script, which this machine lacks")
+    false
+}
+
+@tag("bin")
+test "mend shell shows the replay and the shell, types what is typed, masked, and exits with the shell's status" {
+    provide { std.sys.Host } {
+        let name = "mend shell shows the replay and the shell, types what is typed, masked, and exits with the shell's status"
+        let .Some(cli) = needs_cli(name) else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        assert needs_script(name)
+        let failures: Vec<str> = []
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-shell-${std.sys.Process.pid()}")
+        let seen = ShSeen {}
+        let ran = try sh_run(cli, root, "shell 0b9f", "hello\r", true, mut seen, mut failures)
+        std.sys.Fs.remove_tree(root) ?? ()
+        match ran {
+            .Ok(r) => {
+                check(mut failures, r.code == 3, "it exits with the shell's status, 3: $r")
+                check(mut failures, r.out.contains("the shell exited (3)"), "and says so: ${std.text.show(r.out)}")
+                check(mut failures, r.out.contains("\u{1b}c") && r.out.contains("old-output"), "the replay resets the screen and shows the recent output")
+                check(mut failures, r.out.contains("can read what you type"), "the notice says the agent can read what is typed")
+            },
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        check(mut failures, seen.typed.contains("hello\r"), "what was typed reached the shell: ${std.text.show(seen.typed)}")
+        check(mut failures, !seen.unmasked, "every frame of the CLI's is masked")
+        check(mut failures, seen.posts.len() == 1 && seen.posts[0].starts_with("POST /sessions/$SH_SID/terminals "), "one terminal was asked for: ${seen.posts.len()}")
+        assert check_all(failures)
+    }
+}
+
+@tag("bin")
+test "mend shell's ~. detaches, and --attach, --list and --close" {
+    provide { std.sys.Host } {
+        let name = "mend shell's ~. detaches, and --attach, --list and --close"
+        let .Some(cli) = needs_cli(name) else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        assert needs_script(name)
+        let failures: Vec<str> = []
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-shell-d-${std.sys.Process.pid()}")
+        let seen = ShSeen {}
+        let ran = try sh_run(cli, root, "shell 0b9f --attach", "ls\r~.", false, mut seen, mut failures)
+        check(mut failures, seen.posts.len() == 1 && seen.posts[0].contains("\"attach\":\"$SH_TERM\""), "--attach asked for the detached terminal: ${std.text.show(seen.posts)}")
+        // --list and --close, without a terminal of their own.
+        let config = std.path.join(root, "config")
+        let (server, port) = listen_local()?
+        let _ = try save_login(config, Saved { server: "http://127.0.0.1:$port", key: TEST_KEY })
+        let heads: Vec<str> = []
+        let listed = try {
+            let c = spawn_cli(cli, cli_env_noted(config, 5), ["shell", "0b9f", "--list"], "")?
+            serve_while(server, move c, { h => sh_answer(h) }, mut heads)?
+        }
+        let closed = try {
+            let c = spawn_cli(cli, cli_env_noted(config, 5), ["shell", "0b9f", "--close", "0123"], "")?
+            serve_while(server, move c, { h => sh_answer(h) }, mut heads)?
+        }
+        std.sys.Net.close_quiet(move server)
+        check(mut failures, listed is .Ok(r) && r.code == 0 && r.out.contains(SH_TERM) && r.out.contains("no"), "--list shows the terminal, detached: ${std.text.show(listed)}")
+        check(mut failures, closed is .Ok(r) && r.code == 0 && r.err.contains("terminal $SH_TERM of session"), "--close closes it by the start of its id: ${std.text.show(closed)}")
+        let close_posts = heads.filter({ h => h.starts_with("POST /sessions/$SH_SID/terminals/$SH_TERM/close ") })
+        check(mut failures, close_posts.len() == 1 && api.operation_ok(header_in(close_posts[0], api.OPERATION_HEADER)), "the close is one POST, under an operation id")
+        let unrun = rows_unrun_here("mend shell's ~. detaches, and --attach, --list and --close", config)
+        check(mut failures, unrun.is_empty(), "every flag its rows of docs/blood-cli-commands.md say is run, it ran; not: ${std.text.join(unrun, ", ")}")
+        std.sys.Fs.remove_tree(root) ?? ()
+        match ran {
+            .Ok(r) => {
+                check(mut failures, r.code == 0, "a detach exits 0: $r")
+                check(mut failures, r.out.contains("detached from $SH_TERM") && r.out.contains("--attach $SH_TERM"), "and says how to come back: ${std.text.show(r.out)}")
+            },
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        check(mut failures, seen.typed == "ls\r", "the line went, the escape did not: ${std.text.show(seen.typed)}")
+        check(mut failures, seen.closed != 0 && seen.closed != 1000, "it closed with a code that detaches: ${seen.closed}")
+        assert check_all(failures)
+    }
+}

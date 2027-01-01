@@ -31,10 +31,16 @@ skill: what is quoted here is what each state must say, not its wording.
 - **The phone:** the same terminal at the phone's width, with a row of the keys a phone lacks
   (Esc, Tab, Ctrl, arrows); usable for a short command.
 - **`mend shell <session>`** opens one in the terminal `mend` runs in, in raw mode, sized to it and
-  resized when it changes (polled twice a second: `std.sys.Signal` has no SIGWINCH). **Leaving:**
-  `exit` or Ctrl-D ends it; `Ctrl-]` then `q` detaches and leaves it running for the same
-  10 minutes; `mend shell <session> --attach` rejoins the newest detached one. Without a terminal on
-  its standard input it refuses, in words. The shell's bytes reach the person's own terminal, as
+  resized when it changes (read twice a second: `std.sys.Signal` has no SIGWINCH), and put back as
+  it was at every end, a hang-up or a `kill` too. **Leaving:** `exit` or Ctrl-D ends it; at a
+  line's start, as ssh has them, `~.` detaches and leaves it running for the same 10 minutes, `~?`
+  lists the escapes and `~~` sends `~`. `mend shell <session> --attach [<terminal>]` rejoins the
+  newest detached one, or the one named by the start of its id; `--list` shows them and `--close`
+  ends one. A line that drops is come back to with an attach of the same terminal, for a minute
+  (`connection lost, reconnecting… (~. stops)`). While a replay is shown, and 200 ms after `live`,
+  the answers the person's own terminal gives to the questions in its old output (the cursor's
+  place, what the terminal is, its colours) are not typed. It says, when it opens, that the agent
+  can read what is typed there. Without a terminal on its standard input it refuses, in words. The shell's bytes reach the person's own terminal, as
   with ssh: what the workspace prints (the agent's doing, or a repository's) is what their
   terminal interprets.
 
