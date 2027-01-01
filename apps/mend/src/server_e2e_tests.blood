@@ -707,12 +707,13 @@ test "each missing requirement is said in one plain message, and nothing is left
             let bad_runtime = new_site(kit, ["MEND_NODE_KERNEL=${std.path.join(s.dir, "no-kernel")}"])?
             let vm_args: Vec<str> = ["server", "start", "--runtime", "vm", "--image", kit.image.clone()]
             let r = mend_run(bad_runtime, vm_args, 300_000)?
-            check(mut failures, r.code == 1 && r.err.contains("mend-node stopped as it started"), "a node that cannot start is reported: $r")
+            // Its whole answer, whichever check fails: `undo` says there what it could not stop.
+            check(mut failures, r.code == 1 && r.err.contains("mend-node stopped as it started") && !r.err.contains("Stopping what it had started failed too"), "a node that cannot start is reported, and what it started is stopped: $r")
             check(mut failures, keepers_of(bad_runtime.state).is_empty() && find_parts(bad_runtime.state).is_empty(), "the failed start stopped what it started")
             let id = site_id(bad_runtime)
             let running: Vec<str> = []
             for c in containers_of(id) { if c.ends_with(" running") { running.push(c.clone()) } }
-            check(mut failures, running.is_empty(), "the failed start stopped Postgres again: $running")
+            check(mut failures, running.is_empty(), "the failed start stopped Postgres again: $running, after it said: $r")
             let left_bad = end_site(bad_runtime)
             check(mut failures, left_bad.is_empty(), "nothing is left of the failed start: $left_bad")
             // With everything there, it starts.
