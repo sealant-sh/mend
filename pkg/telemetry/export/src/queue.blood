@@ -87,6 +87,9 @@ pub struct Queue {
     priv reports: std.sync.Shared<std.sync.Mutex<ReportsTo>>
     /// Whether anything is exported: when not, the queue takes nothing and counts nothing.
     priv on: bool
+    /// Whether a collector is named (OTLP): without one, log records and spans are not queued or
+    /// counted, as nothing would take them, and errors have the queue to themselves.
+    priv collected: bool = true
     priv words: telemetry.Vocabulary
     priv sample: otel.SampleRule = otel.SampleRule.always_on()
     priv last_error: std.sync.Shared<std.sync.Mutex<str>>
@@ -112,7 +115,7 @@ pub fn Queue.new(capacity: u64, errors_wanted: bool, move words: telemetry.Vocab
 pub fn Queue.of(c: Config) -> Queue {
     let ws: Vec<str> = c.codes.clone()
     ws.push(c.service.clone())
-    Queue { on: c.enabled(), sample: otel.SampleRule.ratio(c.sample_ratio), ..Queue.new(c.capacity, c.sentry.is_some() || c.makers.is_some(), telemetry.Vocabulary.of(ws)) }
+    Queue { on: c.enabled(), collected: c.otlp.is_some(), sample: otel.SampleRule.ratio(c.sample_ratio), ..Queue.new(c.capacity, c.sentry.is_some() || c.makers.is_some(), telemetry.Vocabulary.of(ws)) }
 }
 
 pub fn Queue.capacity(q: Queue) -> u64 { q.cap }
@@ -152,6 +155,10 @@ priv fn count(q: Queue, f: (mut Counts) -> ()) {
 priv fn put(q: Queue, move item: Item) {
     if !q.on { return }
     let kind: u8 = match item { .Log(_) => 0, .Span(_) => 1, .Error(_) => 2 }
+    if kind != 2 && !q.collected {
+        let _ = move item
+        return
+    }
     let ok = q.ch.try_send(move item).is_ok()
     count(q) { mut c =>
         if ok {

@@ -65,7 +65,7 @@ priv fn tracker_begin(q: Queue, state: std.sync.Mutex<log.SpanTracker>, now_ns: 
 priv fn queue_span(q: Queue, move act: log.SpanTracker.Active, status: std.log.SpanStatus, end_fields: [std.log.Field], now_ns: u64) {
     // Kept or dropped whole: by the trace's id and the sampled flag it came with.
     if !act.ctx.is_sampled() || !q.sample.decide(act.ctx.trace_id).is_sampled() {
-        if q.on { count(q) { mut c => c.unsampled_spans += 1 } }
+        if q.on && q.collected { count(q) { mut c => c.unsampled_spans += 1 } }
         let _ = move act
         return
     }

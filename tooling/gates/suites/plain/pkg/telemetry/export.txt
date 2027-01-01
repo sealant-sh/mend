@@ -16,3 +16,4 @@ telemetry.export.error reports are off until the program says where, and off, an
 telemetry.export.nothing lost is not said, and what was is said with its counts
 telemetry.export.what is queued holds no planted secret, prompt, path or name, in any encoding
 telemetry.export.where reports may go: the operator's own Sentry when one is named, else Mend's makers' when built in, else none
+telemetry.export.with no collector named, log records and spans are not queued or counted, no loss is said, and errors still go

@@ -269,3 +269,33 @@ test "where reports may go: the operator's own Sentry when one is named, else Me
     for n in ["off", "makers", "own"] { assert (ReportsTo.parse(n) ?? .Off).name() == n }
     assert ReportsTo.parse("everyone") is .None
 }
+
+test "with no collector named, log records and spans are not queued or counted, no loss is said, and errors still go" {
+    // Only the operator's own Sentry, and, apart, only the built-in one.
+    let own = Config { service: "mend-test", version: "0.1.0", sentry: .Some(Sentry { url: "https://localhost:1/api/42/envelope/", key: std.Redacted.new("k") }), codes: ["save", "io.no_space", "guest.saver.write"] }
+    let built_in = Config { service: "mend-test", version: "0.1.0", makers: .Some(Sentry { url: "https://localhost:1/api/7/envelope/", key: std.Redacted.new("k") }), codes: ["save", "io.no_space", "guest.saver.write"] }
+    for c in [own, built_in] {
+        assert c.enabled()
+        let q = Queue.of(c)
+        q.set_reports(c.destination())
+        let buf = log.Ring.Buffer.new(64)
+        let l = Losses.new()
+        provide { std.sys.Clock.Test, std.Log.Null, log.Ring(buf), Export(q, .Info) } {
+            for i in 0u64..50 { std.Log.log(.Info, "save", "saved", [.Uint(telemetry.COUNT, i)]) }
+            let s = std.Log.span_at(.Info, "save", .None, "save")
+            s.end()
+            std.Log.log(.Error, "save", "failed", [.Str(telemetry.ERROR_KIND, "io.no_space"), .Str(telemetry.ERROR_PLACE, "guest.saver.write")])
+            l.check(q, 1_000)
+        }
+        let b = drain(q)
+        let k = q.counts()
+        let warned = buf.snapshot().any({ r => r.target == "telemetry.export" && r.level is .Warn })
+        buf.close()
+        q.close()
+        assert b.logs.is_empty() && b.spans.is_empty() && b.errors.len() == 1
+        assert k.queued_logs == 0 && k.queued_spans == 0 && k.unsampled_spans == 0
+        assert k.dropped_logs == 0 && k.dropped_spans == 0 && k.failed_logs == 0 && k.failed_spans == 0
+        assert k.queued_errors == 1
+        assert !warned && l.said == 0
+    }
+}
