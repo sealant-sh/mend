@@ -157,3 +157,100 @@ test "a session of several repositories brings each into its own directory with 
         assert report(failures)
     }
 }
+
+@tag("db")
+@timeout(ms: 1_500_000)
+test "a start of several forge repositories spends one 20 s on the forge in all: after a forge that stalls, the rest clone as a first start does" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a start of several forge repositories spends one 20 s on the forge in all"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r0) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let f = match try start_lend_forge(r0, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r0)
+                fail e
+            },
+        }
+        let made: Option<()> = try {
+            forge_repo(f.dir, "private/aa", "true")?
+            forge_repo(f.dir, "private/bb", "true")?
+        }
+        let image = match try image_trusting(r0, f.ca) {
+            .Ok(x) if made is .Some(_) => x,
+            other => {
+                std.sys.Stdio.eprintln("the forge's repositories or image: ${std.text.show(other.err())}")
+                end_lend_forge(f)
+                end_rig(r0)
+                assert false
+                return
+            },
+        }
+        let rk = r0.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r0.db.clone(), db_url: r0.db_url.clone(), key: r0.key.clone(), dir: r0.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let started: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1"], server_log)?
+            let node = bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_BRIDGE_TOKENS=${rig_path(r, "bridge-tokens")}", "MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = started else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}/smart"
+            connect_test_login(port, r.key, "codex")?
+            let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, g.status == 201, "Ada connects her Git login: ${g.status} ${g.body}")
+            let p = several_project(port, r.key, "pair", ["$base/private/aa.git", "$base/private/bb.git"], mut failures)?
+            // The first start clones both, and the machine keeps both in the background.
+            let s1 = session_in(port, r.key, p, mut failures)?
+            let (o1, t1) = several_turn(port, r.key, s1, mut failures)?
+            check(mut failures, o1 == "completed", "the first start of the pair completed: $o1 $t1")
+            check(mut failures, wait_said(node_log, kept_ready(p), 2, 300_000), "the machine keeps both repositories")
+            // aa's forge stalls for 25 s: its start spends the whole 20 s on it and clones it; bb
+            // then has none left, and is cloned as a first start clones it, never waiting 20 s more.
+            std.sys.Fs.write(std.path.join(f.dir, "smart-delay"), std.bytes.of_str("/smart/private/aa.git/ 25\n"))?
+            let spent_before = kept_now(node_log, "on the forge are spent")
+            let late_before = kept_now(node_log, OUT_OF_TIME)
+            let t0 = std.sys.Clock.now()
+            let s2 = session_in(port, r.key, p, mut failures)?
+            let (o2, t2) = several_turn(port, r.key, s2, mut failures)?
+            let took_ms = (std.sys.Clock.now() - t0) / 1_000_000
+            check(mut failures, o2 == "completed", "the second start, aa's forge stalled, completed: $o2 $t2")
+            check(mut failures, kept_now(node_log, OUT_OF_TIME) == late_before + 1, "aa's look at its forge ran out of its time, once")
+            check(mut failures, kept_now(node_log, "on the forge are spent") == spent_before + 1, "bb found the start's 20 s spent, and was cloned")
+            std.sys.Stdio.eprintln("several: a start of two forge repositories, the first's forge stalled 25 s, took $took_ms ms to its turn's end")
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        kill_bg(node)
+        kill_bg(srv)
+        end_lend_forge(f)
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("--- server\n${std.sys.Fs.read_text(server_log) ?? ""}--- node\n${std.sys.Fs.read_text(node_log) ?? ""}---")
+        }
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        assert report(failures)
+    }
+}
