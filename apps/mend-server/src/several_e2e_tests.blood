@@ -177,9 +177,9 @@ test "a session of several repositories brings each into its own directory with 
 
 @tag("db")
 @timeout(ms: 1_500_000)
-test "a start of several forge repositories spends one 20 s on the forge in all: after a forge that stalls, the rest clone as a first start does" {
+test "a start of several forge repositories loses at most 20 s on the forge in all: after a forge that stalls, the rest clone as a first start does" {
     provide { linux.Sys, std.sys.Host, ossl.Sys } {
-        let name = "a start of several forge repositories spends one 20 s on the forge in all"
+        let name = "a start of several forge repositories loses at most 20 s on the forge in all"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()
             return
@@ -245,10 +245,11 @@ test "a start of several forge repositories spends one 20 s on the forge in all:
             let (o1, t1) = several_turn(port, r.key, s1, mut failures)?
             check(mut failures, o1 == "completed", "the first start of the pair completed: $o1 $t1")
             check(mut failures, wait_said(node_log, kept_ready(p), 2, 300_000), "the machine keeps both repositories")
-            // aa's forge stalls for 25 s: its start spends the whole 20 s on it and clones it; bb
-            // then has none left, and is cloned as a first start clones it, never waiting 20 s more.
+            // aa's forge stalls for 25 s: its start loses the whole 20 s on it and clones it; bb
+            // then has none left to lose, and is cloned as a first start clones it, never waiting
+            // 20 s more.
             std.sys.Fs.write(std.path.join(f.dir, "smart-delay"), std.bytes.of_str("/smart/private/aa.git/ 25\n"))?
-            let spent_before = kept_now(node_log, "on the forge are spent")
+            let spent_before = kept_now(node_log, "already lost its 20 s on the forge")
             let late_before = kept_now(node_log, OUT_OF_TIME)
             let t0 = std.sys.Clock.now()
             let s2 = session_in(port, r.key, p, mut failures)?
@@ -256,7 +257,7 @@ test "a start of several forge repositories spends one 20 s on the forge in all:
             let took_ms = (std.sys.Clock.now() - t0) / 1_000_000
             check(mut failures, o2 == "completed", "the second start, aa's forge stalled, completed: $o2 $t2")
             check(mut failures, kept_now(node_log, OUT_OF_TIME) == late_before + 1, "aa's look at its forge ran out of its time, once")
-            check(mut failures, kept_now(node_log, "on the forge are spent") == spent_before + 1, "bb found the start's 20 s spent, and was cloned")
+            check(mut failures, kept_now(node_log, "already lost its 20 s on the forge") == spent_before + 1, "bb found the start's 20 s lost, and was cloned")
             std.sys.Stdio.eprintln("several: a start of two forge repositories, the first's forge stalled 25 s, took $took_ms ms to its turn's end")
         }
         check(mut failures, ran.is_some(), "ran without errors")

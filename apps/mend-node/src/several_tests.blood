@@ -16,6 +16,21 @@ test "the node takes each repository's name only as one plain directory name, ea
     assert several_names_problem([SessRepo { name: "api\nx", url: "/a" }]).contains("api\\nx")
 }
 
+test "a session's repositories are what its first turn named, for good: a session of one stays one when a later turn names two" {
+    let two: Vec<nodeproto.RunRepo> = [nodeproto.RunRepo { name: "api", url: "/a" }, nodeproto.RunRepo { name: "web", url: "/w", was: ["/old-w"] }]
+    // The first turn of a session of several: both, as said.
+    let first = session_repos_after("", [], two)
+    assert first == [SessRepo { name: "api", url: "/a" }, SessRepo { name: "web", url: "/w", was: ["/old-w"] }]
+    // The first turn of a session of one: none, and it is `repo` alone.
+    assert session_repos_after("", [], []).is_empty()
+    // A later turn of a session of one, once its project has two: still one.
+    assert session_repos_after("/a", [], two).is_empty()
+    // A later turn of a session of several that names three, or none: the two it was made with.
+    let three: Vec<nodeproto.RunRepo> = [nodeproto.RunRepo { name: "api", url: "/a" }, nodeproto.RunRepo { name: "web", url: "/w" }, nodeproto.RunRepo { name: "docs", url: "/d" }]
+    assert session_repos_after("/a", first, three) == first
+    assert session_repos_after("/a", first, []) == first
+}
+
 test "a repository that did not come in is said by its name, and how it came: cloned or brought in" {
     assert several_failed_words("web", "https://x.test/acme/web", "git clone said no") == "web couldn't be cloned: git clone said no"
     assert several_failed_words("api", "/src/api", "no repository at /src/api") == "api couldn't be brought in: no repository at /src/api"
