@@ -51,30 +51,33 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
             let lines: Vec<str> = []
             let talked = try {
                 check(mut failures, st == 101, "its WebSocket opens: $st")
-                tn_send(fd, "stty size; tty; pwd; id -un; echo \"port=$$APP_PORT term=$$TERM proxy=$${HTTPS_PROXY:+set}\"\r")?
-                check(mut failures, ws_until(fd, mut rx, mut lines, "proxy=", 60_000), "the shell answers: ${std.text.show(lines)}")
+                // Each wait is for words the typed line does not hold, since the terminal echoes
+                // what is typed before the shell runs it: `printf '%s-%s\n' mark 1` prints mark-1.
+                tn_send(fd, "stty size; tty; pwd; id -un; echo \"port=$$APP_PORT term=$$TERM proxy=$${HTTPS_PROXY:+set}\"; printf '%s-%s\\n' mark 1\r")?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "mark-1", 60_000), "the shell answers: ${std.text.show(lines)}")
                 let all = std.text.join(lines, "")
                 check(mut failures, all.contains("24 80"), "its PTY is the size asked: $all")
                 check(mut failures, all.contains("/dev/pts/"), "it is on a terminal of its own: $all")
                 check(mut failures, all.contains("/workspace/repo"), "it opens in the repository: $all")
                 check(mut failures, all.contains("\nagent") || all.contains("\r\nagent"), "it runs as the agent's user: $all")
                 check(mut failures, all.contains("port=8080") && all.contains("term=xterm-256color") && all.contains("proxy=set"), "it has the project's variable, a terminal's TERM and the workspace's proxy: $all")
-                // What typing costs over the real path: server, node and guest.
+                // What a command costs over the real path: typed through the server, the node and
+                // the guest, run by the shell, and its output back the same way.
                 let worst: u64 = 0
                 for i in 0u64..5 {
                     let at = now_ns()
-                    tn_send(fd, "echo e$i-done\r")?
-                    check(mut failures, ws_until(fd, mut rx, mut lines, "e$i-done\r\n", 30_000), "echo $i comes back")
+                    tn_send(fd, "printf '%s-%s\\n' echo $i\r")?
+                    check(mut failures, ws_until(fd, mut rx, mut lines, "echo-$i", 30_000), "command $i's output comes back")
                     worst = std.num.max(worst, (now_ns() - at) / 1_000_000)
                 }
-                std.sys.Stdio.eprintln("terminal: the slowest of five echoes through the server, the node and the guest took $worst ms")
+                std.sys.Stdio.eprintln("terminal: the slowest of five commands, typed through the server, the node and the guest and run by the shell, gave its output back in $worst ms")
                 // A resize reaches the PTY.
                 ws_send(fd, ws_masked(1, std.bytes.of_str(api.resize_frame(30, 100)).view_of()))?
                 tn_send(fd, "stty size\r")?
                 check(mut failures, ws_until(fd, mut rx, mut lines, "30 100", 30_000), "a resize reaches its PTY: ${std.text.show(lines)}")
                 // The journal of what it showed is the guest's, not the agent's user's.
-                tn_send(fd, "cat /var/lib/mend-guest/journal/term-$term.0 2>&1 | head -c 120; echo; echo journal-done\r")?
-                check(mut failures, ws_until(fd, mut rx, mut lines, "journal-done", 30_000), "the journal's read answers")
+                tn_send(fd, "cat /var/lib/mend-guest/journal/term-$term.0 2>&1 | head -c 120; echo; printf '%s-%s\\n' mark 3\r")?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "mark-3", 30_000), "the journal's read answers")
                 let j = std.text.join(lines, "")
                 check(mut failures, j.contains("Permission denied") || j.contains("No such file"), "the agent's user cannot read the guest's journal: $j")
                 // A second terminal beside it.
@@ -85,8 +88,8 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
                 let lines2: Vec<str> = []
                 let second = try {
                     check(mut failures, st2 == 101, "the second opens: $st2")
-                    tn_send(fd2, "stty size; echo second-done\r")?
-                    check(mut failures, ws_until(fd2, mut rx2, mut lines2, "second-done", 60_000) && std.text.join(lines2, "").contains("40 120"), "the second is a shell of its own, at its own size: ${std.text.show(lines2)}")
+                    tn_send(fd2, "stty size; printf '%s-%s\\n' mark 4\r")?
+                    check(mut failures, ws_until(fd2, mut rx2, mut lines2, "mark-4", 60_000) && std.text.join(lines2, "").contains("40 120"), "the second is a shell of its own, at its own size: ${std.text.show(lines2)}")
                     let l = call(port, "GET", "/sessions/$sid/terminals", r.key, "")?
                     check(mut failures, l.body.contains(term) && l.body.contains(json_field(b.body, "terminal")), "both are listed: ${l.body}")
                 }
@@ -104,8 +107,8 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
                 let lines3: Vec<str> = []
                 let third = try {
                     check(mut failures, st3 == 101, "the late viewer opens: $st3")
-                    tn_send(fd3, "echo late-done\r")?
-                    check(mut failures, ws_until(fd3, mut rx3, mut lines3, "late-done\r\n", 30_000), "a viewer that came after its node dialed has its shell: ${std.text.show(lines3)}")
+                    tn_send(fd3, "printf '%s-%s\\n' late 1\r")?
+                    check(mut failures, ws_until(fd3, mut rx3, mut lines3, "late-1", 30_000), "a viewer that came after its node dialed has its shell: ${std.text.show(lines3)}")
                 }
                 std.sys.Net.close_quiet(move fd3)
                 third?
@@ -149,8 +152,8 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
             let lines: Vec<str> = []
             let talked = try {
                 check(mut failures, st == 101, "it opens: $st")
-                tn_send(fd, "echo \"after=$$APP_PORT\"\r")?
-                check(mut failures, ws_until(fd, mut rx, mut lines, "after=8080", 60_000), "a node started again gives a terminal the project's variable before any turn: ${std.text.show(lines)}")
+                tn_send(fd, "printf 'after-%s\\n' \"$$APP_PORT\"\r")?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "after-8080", 60_000), "a node started again gives a terminal the project's variable before any turn: ${std.text.show(lines)}")
             }
             std.sys.Net.close_quiet(move fd)
             talked?
@@ -158,9 +161,22 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
         check(mut failures, again.is_ok() && node2.is_ok(), "the node started again without I/O errors: ${std.text.show(again)}")
         if node2 is .Ok(n) { kill_bg(n) }
         kill_bg(srv)
-        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}\nserver said:\n${std.sys.Fs.read_text(server_log) ?? ""}") }
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node's last lines:\n${tn_tail(node_log, 60)}\nserver's last lines:\n${tn_tail(server_log, 60)}") }
         assert report(failures)
     }
+}
+
+/// The last `n` lines of the log at `path`, each cut to 300 bytes, for a report whose end is kept.
+priv fn tn_tail(path: str, n: u64) -> str needs { std.sys.Fs } {
+    let all = std.sys.Fs.read_text(path) ?? ""
+    let lines = all.split("\n")
+    let from = if lines.len() > n { lines.len() - n } else { 0 }
+    let out: Vec<str> = []
+    for i in from..lines.len() {
+        let l = lines[i]
+        out.push(if l.len() > 300 { "${l[0..l.floor_char_boundary(300)]}…" } else { l.clone() })
+    }
+    std.text.join(out, "\n")
 }
 
 /// How many times `log` says `marker` so far.

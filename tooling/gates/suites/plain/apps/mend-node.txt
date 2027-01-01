@@ -27,6 +27,7 @@ node.a restore page the server cannot give yet because its store is slow or does
 node.a served workspace of another runtime is told how to keep its work, never to remove it
 node.a slot waits only for this start's word on its own image, through a few failed tries
 node.a start's clearing removes the repository and a bundle a node before the pack left, and nothing else of the temp dir
+node.a terminal reads the session's variables from its book and leaves the book where it was
 node.a terminal's output is taken only while the server's connection keeps up, and typing is answered sooner
 node.a terminal's shell has the agent's environment with a terminal's TERM, the project's variables, and never the agent's login
 node.a unit runs serve with each word quoted as systemd reads it

@@ -165,7 +165,9 @@ piece 3 a reattach takes the viewer's place only: the node's connection stays as
 
 **Node to guest:** a guest connection of the node's own for each terminal (the guest takes 64
 clients), opened with `connect` as a slot's is, on one of the node's 16 terminal workers, so the
-session's slot, its turns and the node's channel never wait on one. The shell is a guest process
+session's slot, its turns and the node's channel never wait on one. Since #2435 that connection is
+a socket the guest dials, with two threads of the node's own to carry it: a terminal costs its
+worker and those two, so 16 terminals cost a node 48 threads. The shell is a guest process
 named `term-<id>`: `bash -l` when the image has bash, else `sh -l`, as the agent's user, in
 `/workspace/repo`, on a PTY of the size asked. Its environment is the agent's (`HOME`, `PATH`,
 the language) with `TERM=xterm-256color`, and the project's variables, Direct secrets and
