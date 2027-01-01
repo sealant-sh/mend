@@ -65,7 +65,7 @@ pub enum Cmd {
     Land { session: str, name: str, json: bool, wait: bool = true, pr: bool = false, base: str = "", title: str = "", body: Option<str> = .None }
     /// `mend pr <session> [--base B] [--title T] [--body TEXT] [--list]`: a pull request on GitHub,
     /// or a merge request on GitLab, for the session's last landing, or its requests.
-    Pr { session: str, base: str = "", title: str = "", body: Option<str> = .None, list: bool = false, json: bool, wait: bool = true, show: bool = false, merge: bool = false, method: str = "", pull: str = "" }
+    Pr { session: str, base: str = "", title: str = "", body: Option<str> = .None, list: bool = false, json: bool, wait: bool = true, show: bool = false, merge: bool = false, method: str = "", pull: str = "", head: str = "" }
     /// `mend server start`. Empty fields were not given, so what the install remembers is used.
     /// `boot`: as a service of the user's own, that starts again after a reboot.
     ServerStart { runtime: str, image: str, port: u16, replay_agents: bool = false, boot: bool = false, wait: bool = false }
@@ -551,7 +551,7 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             .Land { session: one(w, topic, "a session")?, name: w.values.lookup("--as") ?? "", json: w.json, wait: !w.switches.contains("--no-wait"), pr, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body") }
         },
         "pr" => {
-            let w = words(args, 1, topic, ["--base", "--title", "--body", "--list", "--json", "--no-wait", "--show", "--merge", "--method", "--pull"])?
+            let w = words(args, 1, topic, ["--base", "--title", "--body", "--list", "--json", "--no-wait", "--show", "--merge", "--method", "--pull", "--head"])?
             if w.help { return .Help { topic } }
             let list = w.switches.contains("--list")
             if list && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--list asks for nothing: it takes no --base, --title or --body.", topic) }
@@ -559,14 +559,26 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             let merge = w.switches.contains("--merge")
             if (show && merge) || ((show || merge) && list) { fail usage("--list, --show and --merge are each a command of their own: name one.", topic) }
 
-            if merge && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--merge merges a pull request already made: it takes --method and --pull only.", topic) }
-            if !merge && (w.values.contains("--method") || w.values.contains("--pull")) { fail usage("--method and --pull go with --merge.", topic) }
+            if merge && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--merge merges a pull request already made: it takes --head, --method and --pull only.", topic) }
+            if !merge && (w.values.contains("--method") || w.values.contains("--pull") || w.values.contains("--head")) { fail usage("--head, --method and --pull go with --merge.", topic) }
+            let head = (w.values.lookup("--head") ?? "").lower()
+            if w.values.contains("--head") && !is_commit_prefix(head) { fail usage("--head is the commit you saw at the pull request's head, as mend pr --show prints it: 7 to 40 hex digits.", topic) }
             let method = w.values.lookup("--method") ?? ""
             if method != "" && method != "merge" && method != "squash" && method != "rebase" && method != "fast_forward" && method != "rebase_merge" { fail usage("--method is merge, squash or rebase on GitHub; merge, fast_forward, rebase_merge or squash on GitLab.", topic) }
-            .Pr { session: one(w, topic, "a session")?, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body"), list, json: w.json, wait: !w.switches.contains("--no-wait"), show, merge, method, pull: w.values.lookup("--pull") ?? "" }
+            .Pr { session: one(w, topic, "a session")?, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body"), list, json: w.json, wait: !w.switches.contains("--no-wait"), show, merge, method, pull: w.values.lookup("--pull") ?? "", head }
         },
         _ => fail usage("there is no command called $topic.", ""),
     }
+}
+
+/// Whether `s` is a commit as a person gives one: 7 to 40 lowercase hex digits.
+pub fn is_commit_prefix(s: str) -> bool {
+    if s.len() < 7 || s.len() > 40 { return false }
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
 }
 
 pub const EXIT_TEXT: str = """
@@ -980,8 +992,8 @@ pub fn help_for(topic: str) -> Option<str> {
             Usage: mend pr <session> [--base <branch>] [--title <title>] [--body <text>]
                            [--json] [--no-wait]
                    mend pr <session> --show [--base <branch>] [--json]
-                   mend pr <session> --merge [--method <way>] [--pull <number>]
-                           [--json] [--no-wait]
+                   mend pr <session> --merge [--head <commit>] [--method <way>]
+                           [--pull <number>] [--json] [--no-wait]
                    mend pr <session> --list [--json]
 
             Asks GitHub for a pull request, or GitLab for a merge request, from the
@@ -992,10 +1004,13 @@ pub fn help_for(topic: str) -> Option<str> {
             subject and a list of them all; Mend's own words only when it made none. Give
             --title or --body to say it better, or --body "" for no description. Nothing of
             the session's own words goes there, and the command says what it sent; --show
-            says what it would send, with any --title and --body, and asks nothing.
+            says what it would send, with any --title and --body, and asks nothing, and names
+            the open pull request with its head and the command that merges it.
             With --merge, the session's owner merges its newest open pull request (or
-            --pull's) with the head this command prints: if someone pushed since, it is
-            refused, to look again. The way is --method, or the only one the repository
+            --pull's), only at the head the person saw: --head, as --show prints it. Without
+            --head it says what it would merge and asks, in a terminal, and only a typed yes
+            merges; with no terminal it refuses (exit 2), printing the command with the head
+            there now. If the branch moved from that head, it is refused, to look again. The way is --method, or the only one the repository
             allows: never a guess. GitHub's are merge, squash and rebase; GitLab's are
             merge, fast_forward, rebase_merge and squash, as the project allows them. GitLab
             may say it won't merge one yet (an approval, its pipeline, a rebase it needs):

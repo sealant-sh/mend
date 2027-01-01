@@ -84,7 +84,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `org` | `--json` | | S | indented | cli rows S |
 | `password` | | | S | | cli rows S |
 | `password reset` | | | S | | cli rows S |
-| `pr` | `--base` `--body` `--json` `--list` `--merge` `--method` `--no-wait` `--pull` `--show` `--title` | | F | object | a pull request on GitHub from a landing |
+| `pr` | `--base` `--body` `--head` `--json` `--list` `--merge` `--method` `--no-wait` `--pull` `--show` `--title` | `--merge` asking yes in a terminal: no test has a terminal | F | object | a pull request on GitHub from a landing |
 | `project add` | `--json` `--name` `--shared` | | S | object | cli rows S |
 | `project git allow\|without` | `--repository` | | S | | cli rows S |
 | `project ls` | `--json` | | S | lines | cli rows S |

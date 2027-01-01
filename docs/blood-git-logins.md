@@ -607,7 +607,9 @@ never written (`egress.json` holds none). Neither test runs here: they kill what
 send, before anything is asked (`PullRequestPreview`: `landing`, `head`, `base`, `title`, `body`,
 `from`, and `forge`, which the Git login that would make it decides); `mend pr <session> --show` prints it. `POST /sessions/{id}/pull-requests/merge`
 (`MergePullRequest`, with an operation id) merges an open one, `{pull, method, head}`; `mend pr
-<session> --merge [--method M] [--pull N]`. Migration 19 (`head_sha`, `methods`, the merge's
+<session> --merge --head <commit> [--method M] [--pull N]`: only at the head the person
+saw, which `--show` prints with the command; without `--head` it asks in a terminal, and refuses
+with no terminal (exit 2). Migration 19 (`head_sha`, `methods`, the merge's
 columns, and `merging`, which is live as asked and open are).
 
 - **The words are the agent's own.** One function (`pull_words_for`) gives both the preview and
