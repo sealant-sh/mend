@@ -37,7 +37,7 @@ pub struct LandCfg {
 }
 
 /// For tests: holds landing `l` before its push while `cfg.push_hold` says so.
-priv fn hold_push(cfg: LandCfg, l: store.LandingRow) needs { std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn hold_push(cfg: LandCfg, l: store.LandingRow) needs { std.Log, std.sys.Fs } {
     if cfg.push_hold.is_empty() || !l.by_tool { return }
     std.Log.log(.Warn, "server.landing", "holding landing ${l.id} before its push, as MEND_SERVER_TEST_PUSH_HOLD says")
     let _ = try std.sys.Fs.write(cfg.push_hold, std.bytes.of_str("${l.id}\n")) // discard: a test hook; the test waits for this file and fails on its own when it never comes

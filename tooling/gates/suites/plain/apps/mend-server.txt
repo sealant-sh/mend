@@ -54,15 +54,18 @@ mend.server.an address change names a rule of the policy only when it opens that
 mend.server.an agent key whose endpoint names a port is brokered on that port, and on the provider's own otherwise
 mend.server.an agent that committed beside the last landing is joined with it, never rewritten
 mend.server.an agent's own host is said once in a session, not again in a later turn, while another host is said in each
+mend.server.an ask is bounded in bytes, the files shown going first, each cut said and its count kept
 mend.server.an export its node never sends ends in words a person can act on
 mend.server.an unborn HEAD commits the tree on nothing
 mend.server.anyone who sees a project reads its variables and the names of its secrets, and a shared one says who its secrets reach
 mend.server.df's answer gives the bytes free, and anything else gives none
 mend.server.events render as SSE frames with the sequence number as their id
+mend.server.every changed path counts for the files a forge runs, and links are read whole or said unread
 mend.server.every code the server's sources send is one of its words
 mend.server.every kind of slot the hub counts has its bound, in the same order, and nothing else
 mend.server.every route asks what the walk's own table says it asks
 mend.server.every route the front serves has an id of its own: the API's, the node's, the captures' and the machines'
+mend.server.everything a push sends is searched: a key committed and removed, a PEM, a binary file, a login, and the names
 mend.server.git cut short at the bound is a cut list; output git does not write is refused
 mend.server.git's list of a real change past a small bound comes back as 413, not as no files
 mend.server.health says the server's version and the node that is connected

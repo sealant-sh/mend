@@ -94,6 +94,7 @@ pub fn words() -> Vec<str> {
         "server.landing",
         "server.tools",
         "tools.call",
+        "tools.ask",
         "gone",
         "started",
         "asked",

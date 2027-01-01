@@ -11517,11 +11517,16 @@
                         ],
                         "description": "A file a session's change touched."
                       },
-                      "description": "The files it changes against the commit the session started from, in git's order, at\nmost 10,000 (`cut` when there are more)."
+                      "description": "The files it changes against the commit the session started from, in git's order, as many\nas the ask holds (`cut` when there are more, `files_count` how many in all)."
                     },
                     "cut": {
                       "type": "boolean",
                       "default": false
+                    },
+                    "files_count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "default": 0
                     },
                     "forge_runs": {
                       "type": "array",
@@ -11571,7 +11576,37 @@
                         ],
                         "description": "A file a session's change touched."
                       },
-                      "description": "Those of `files` the forge runs (workflows, CI config): each one named, and asked for even\nwhere the asking is off."
+                      "description": "The files of the change a forge runs (workflows, CI config), found among every changed file,\nnever only those `files` shows: each named in the ask, and asked for even where the asking\nis off. `forge_runs_cut` when there were more than the ask holds (`forge_runs_count` in all)."
+                    },
+                    "forge_runs_cut": {
+                      "type": "boolean",
+                      "default": false
+                    },
+                    "forge_runs_count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "default": 0
+                    },
+                    "forge_runs_unknown": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "The server could not read where the commit's symlinks lead: every changed file is taken\nas one a forge may run, and the ask says so."
+                    },
+                    "commits": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "default": 0,
+                      "description": "How many commits the push sends (the agent's own, and Mend's for work left uncommitted),\nand the paths earlier commits among them hold that the change as a whole does not: a file\nadded and removed again is pushed too. `earlier_cut` when there were more than the ask\nholds."
+                    },
+                    "earlier": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "earlier_cut": {
+                      "type": "boolean",
+                      "default": false
                     },
                     "base": {
                       "type": "string",
@@ -15844,11 +15879,16 @@
                       ],
                       "description": "A file a session's change touched."
                     },
-                    "description": "The files it changes against the commit the session started from, in git's order, at\nmost 10,000 (`cut` when there are more)."
+                    "description": "The files it changes against the commit the session started from, in git's order, as many\nas the ask holds (`cut` when there are more, `files_count` how many in all)."
                   },
                   "cut": {
                     "type": "boolean",
                     "default": false
+                  },
+                  "files_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0
                   },
                   "forge_runs": {
                     "type": "array",
@@ -15898,7 +15938,37 @@
                       ],
                       "description": "A file a session's change touched."
                     },
-                    "description": "Those of `files` the forge runs (workflows, CI config): each one named, and asked for even\nwhere the asking is off."
+                    "description": "The files of the change a forge runs (workflows, CI config), found among every changed file,\nnever only those `files` shows: each named in the ask, and asked for even where the asking\nis off. `forge_runs_cut` when there were more than the ask holds (`forge_runs_count` in all)."
+                  },
+                  "forge_runs_cut": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "forge_runs_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0
+                  },
+                  "forge_runs_unknown": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "The server could not read where the commit's symlinks lead: every changed file is taken\nas one a forge may run, and the ask says so."
+                  },
+                  "commits": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0,
+                    "description": "How many commits the push sends (the agent's own, and Mend's for work left uncommitted),\nand the paths earlier commits among them hold that the change as a whole does not: a file\nadded and removed again is pushed too. `earlier_cut` when there were more than the ask\nholds."
+                  },
+                  "earlier": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "earlier_cut": {
+                    "type": "boolean",
+                    "default": false
                   },
                   "base": {
                     "type": "string",
