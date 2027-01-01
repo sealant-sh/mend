@@ -26,6 +26,11 @@ yet (below, still to be built):
 - Every rule below on what the machine may keep holds for it: the server's list, what drops a kept
   repository, the size limit and the margin, a damaged one dropped, one lock per pair with a
   second start going unkept.
+- What it saves, measured on a CI runner (the `db` suite's `kept:` line, one run): a repository
+  of 300 MiB of history, as `localclone_e2e_tests` makes it, came into the first session's
+  workspace in 17,254 ms, packed and indexed as it streamed, its index 6 ms after. The second
+  session of the same refs took the kept pack in 7,061 ms, its index 11 ms after: about 10 s less,
+  all of it git's packing, and what is left is the stream into the guest (about 42 MiB/s there).
 
 ## What is kept, and where
 
