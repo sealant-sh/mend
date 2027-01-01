@@ -226,6 +226,138 @@ priv fn land_declined(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys
     failures.is_empty()
 }
 
+/// Whether file `path` is there within `ms`.
+priv fn appears(path: str, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if std.sys.Fs.exists(path) ?? false { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(200)
+    }
+}
+
+/// The landings of session `s` to `branch` by an agent's call.
+priv fn tool_landings(s: Saving, branch: str) -> Vec<api.Landing> needs { std.sys.Net, std.sys.Clock } {
+    let body = (try call(s.port, "GET", "/sessions/${s.sid}/landings", s.r.key, "")).ok().map { move r => r.body } ?? ""
+    let v: Option<api.LandingList> = try std.json.decode<api.LandingList>(body)
+    let out: Vec<api.Landing> = []
+    if v is .Some(l) { for x in l.landings { if x.branch == branch && x.by == "tool" { out.push(x.clone()) } } }
+    out
+}
+
+/// A call's ask, once it came, and its landing; or a failure said.
+priv fn ask_for(s: Saving, not: Vec<str>, what: str, mut failures: Vec<str>) -> Option<(api.AgentRequest, api.PublishAsk)> needs { std.sys.Net, std.sys.Clock } {
+    let .Some(q) = wait_publish(s, not, 240_000) else {
+        failures.push("no publish request came for $what")
+        return .None
+    }
+    let .Some(a) = q.publish.clone() else {
+        failures.push("the publish request for $what says nothing of what it asks")
+        return .None
+    }
+    .Some((q, a))
+}
+
+/// Every way an ask ends, with one open each time: a push under way that the agent gives up goes
+/// on and says what it did; a node stopped and started again mid-call makes one landing, never two;
+/// a discard waits for the ask; a session stopped, and an agent that dies, each close it, and
+/// nothing is pushed. No token is anywhere in the workspace.
+priv fn land_ends(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+    let failures: Vec<str> = []
+    let hold_env: Vec<str> = landing_env(600)
+    let .Some((s0, srv, node0)) = saving(name, hold_env, [], mut failures) else { return node_unset() }
+    let s = s0
+    let node = node0
+    let hold = rig_path(s.r, "push.hold")
+    // The hold is the server's own: a server started again with it knows where it is.
+    let _ = try std.sys.Fs.write(rig_path(s.r, "push.hold.path"), std.bytes.of_str(hold)) // discard: a note for whoever reads the rig's directory
+    let project = rig_path(s.r, "repo")
+    let seen: Vec<str> = []
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let token = rig_tools_token(s)
+        let mine = (std.sys.Fs.read_text(rig_path(s.r, "token")) ?? "").trim()
+        // 1. The node stopped and started again while the call waits: one landing, one answer.
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'cut\\n' > cut.txt")?
+        let t1 = prompt(s.port, s.r.key, s.sid, "land:fix-cut", mut failures)?
+        if ask_for(s, seen, "fix-cut", mut failures) is .Some((q, a)) {
+            seen.push(q.id.clone())
+            kill_bg(node)
+            node = bg_node_with(s.r, s.port, s.node_log, [], s.node_env.clone())?
+            sleep_ms(5_000) // wait: the node back posts the call again; nothing marks the moment it did
+            let ok = answer_publish(s, q.id, "accept")?
+            check(mut failures, ok.status == 200, "the owner says yes after the node came back: ${ok.status} ${ok.body}")
+            let over = wait_over(s, a.landing, 240_000)
+            check(mut failures, over is .Some(l) && l.state == "pushed", "it pushed: ${std.text.show(over)}")
+            check(mut failures, tool_landings(s, "mend/fix-cut").len() == 1, "one landing of the call, never two: ${std.text.show(tool_landings(s, "mend/fix-cut"))}")
+            let told = land_result(s, "fix-cut", 1, 120_000)
+            check(mut failures, told.contains("Pushed mend/fix-cut"), "the agent is told it pushed, after the node came back: $told")
+            check(mut failures, land_result(s, "fix-cut", 2, 3_000).is_empty(), "and told once")
+        }
+        let _ = read_until_settled(s.port, s.r.key, s.sid, t1, 240_000)?
+        // 2. A push under way the agent gives up: it goes on, and says what it did.
+        kill_bg(srv)
+        s.server_env.push("MEND_SERVER_TEST_PUSH_HOLD=$hold")
+        srv = bg_server_env(s)?
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'held\\n' > held.txt")?
+        let t2 = prompt(s.port, s.r.key, s.sid, "land:fix-held", mut failures)?
+        if ask_for(s, seen, "fix-held", mut failures) is .Some((q, a)) {
+            seen.push(q.id.clone())
+            let _ = answer_publish(s, q.id, "accept")?
+            check(mut failures, appears(hold, 120_000), "the push is held")
+            let op = tools_db_text(s.r.db_url, "SELECT op FROM tool_calls WHERE landing_id = '${a.landing}'::uuid")
+            let gone = post_tool(s, mine, op, token, true)?
+            check(mut failures, gone.status == 200 && gone.body.contains("\"done\""), "gone while pushing is answered: ${gone.status} ${gone.body}")
+            let mid = tool_landings(s, "mend/fix-held")
+            check(mut failures, mid.len() == 1 && mid[0].state == "pushing", "and the push is not undone: ${std.text.show(mid)}")
+            let _ = try std.sys.Fs.remove(hold) // discard: the test's hold, made by the server in the rig's directory
+            let over = wait_over(s, a.landing, 240_000)
+            check(mut failures, over is .Some(l) && l.state == "pushed", "the push went on and says it pushed: ${std.text.show(over)}")
+            check(mut failures, git_ok(project, "cat-file -e refs/heads/mend/fix-held:held.txt"), "mend/fix-held is in the project's repository")
+        }
+        let _ = read_until_settled(s.port, s.r.key, s.sid, t2, 240_000)?
+        // 3. A discard waits for an ask; a stop closes it, and nothing is pushed.
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'stop\\n' > stop.txt")?
+        let t3 = prompt(s.port, s.r.key, s.sid, "land:fix-stop", mut failures)?
+        if ask_for(s, seen, "fix-stop", mut failures) is .Some((q, a)) {
+            seen.push(q.id.clone())
+            let preview = call(s.port, "POST", "/sessions/${s.sid}/discard", s.r.key, "{}")?
+            let code = json_field(preview.body, "code")
+            let busy = call(s.port, "POST", "/sessions/${s.sid}/discard", s.r.key, "{\"confirm\": \"$code\"}")?
+            check(mut failures, busy.status == 409 && busy.body.contains("\"busy\""), "a discard while the ask waits is refused as busy: ${busy.status} ${busy.body}")
+            check(mut failures, wait_publish(s, [], 3_000) is .Some(_), "and the ask still waits")
+            let stopped = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+            check(mut failures, stopped.status == 200 || stopped.status == 202, "the session is stopped: ${stopped.status} ${stopped.body}")
+            let over = wait_over(s, a.landing, 240_000)
+            check(mut failures, over is .Some(l) && l.state == "declined" && l.why.contains("turn ended"), "the stop declines its ask: ${std.text.show(over)}")
+            check(mut failures, !git_ok(project, "rev-parse --verify --quiet refs/heads/mend/fix-stop"), "nothing was pushed")
+        }
+        let _ = read_until_settled(s.port, s.r.key, s.sid, t3, 240_000)?
+        // 4. The agent dies while its call waits: the ask is closed, and nothing is pushed.
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'die\\n' > die.txt")?
+        let t4 = prompt(s.port, s.r.key, s.sid, "land:fix-die", mut failures)?
+        if ask_for(s, seen, "fix-die", mut failures) is .Some((q, a)) {
+            seen.push(q.id.clone())
+            let _ = in_workspace(s.r, s.sid, "agent", "touch /workspace/repo/codex-die")?
+            let over = wait_over(s, a.landing, 240_000)
+            check(mut failures, over is .Some(l) && l.state == "declined", "an agent that dies declines its ask: ${std.text.show(over)}")
+            check(mut failures, !git_ok(project, "rev-parse --verify --quiet refs/heads/mend/fix-die"), "nothing was pushed")
+        }
+        let _ = read_until_settled(s.port, s.r.key, s.sid, t4, 240_000)?
+        let _ = in_workspace(s.r, s.sid, "agent", "rm -f /workspace/repo/codex-die")?
+        // 5. No token anywhere in the workspace: its files, and every process's words, as root
+        // and as the agent, whose own environment root cannot read.
+        let look = "grep -rlaF -e '$token' / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev 2>/dev/null; for p in /proc/[0-9]*; do grep -aqF -e '$token' $$p/environ $$p/cmdline 2>/dev/null && echo $$p; done; true"
+        let as_root = in_workspace(s.r, s.sid, "root", look)?
+        let as_agent = in_workspace(s.r, s.sid, "agent", look)?
+        check(mut failures, !token.is_empty() && as_root.stdout.trim().is_empty() && as_agent.stdout.trim().is_empty(), "no tools token in the workspace: ${as_root.stdout}${as_agent.stdout}")
+    }
+    if ran is .Err(e) { failures.push("the test stopped: ${std.text.show(e.kind)} ${e.path}") }
+    tools_said(s, failures)
+    end_saving(s, srv, node, failures)
+    failures.is_empty()
+}
+
 @tag("landing")
 @timeout(ms: 1_500_000)
 test "an agent's call of land is asked of its owner, and a yes pushes exactly the checkpoint asked about" {
@@ -239,5 +371,13 @@ test "an agent's call of land is asked of its owner, and a yes pushes exactly th
 test "an agent's call of land a person declines lands nothing, is not asked again, and an ask ends with its turn" {
     provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         assert land_declined("land declined")
+    }
+}
+
+@tag("landing")
+@timeout(ms: 2_400_000)
+test "an ask ends every way, a node stopped mid-call makes one landing, and no token is in the workspace" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert land_ends("land ends")
     }
 }

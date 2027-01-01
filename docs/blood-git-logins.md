@@ -210,10 +210,16 @@ asking on and with it off:
     are text the agent wrote, and the public reads them: a link, a claim, a mention that pages a
     team, or a Direct secret the agent read from its environment.
 - **Whatever the asking is**, the server looks for a value of the project's secrets (Direct or
-  Brokered), or a login the server keeps for anyone, in:
+  Brokered), every Git login the server keeps for anyone, and the session owner's own Codex and
+  Claude logins (the likeliest to leak: a copy of one is in the workspace), in:
   - a branch name, a title or a description;
-  - a landed change.
+  - everything the push sends, as git would send it (`rev-list --objects` of the commit, not its
+    base, each object read by one `cat-file --batch`): every file of every commit, so a key
+    committed and removed again is found, a PEM across its lines, a secret in a binary file;
+    every commit's message; every file's name.
 
+  The search fails closed: what cannot be listed or read whole (over 64 MiB, or git failing), a
+  secret that cannot be opened, or a server with no master key, refuses the publish in words.
   It refuses a publish that holds one, in words that name where, never the value. This is a net,
   not a guarantee: a value encoded, split, or changed in any way gets through, and the ask is
   what a person reads. Values shorter than 8 bytes are left out of the search, or a secret set to
@@ -270,6 +276,11 @@ by running them with no network:
     - The per-server key is `timeout`, in milliseconds, and it wins over `MCP_TOOL_TIMEOUT`: at
       20000 the same call is answered. `toolTimeoutMs` and `toolTimeoutSec` are not read.
     - `timeout: 86460000` holds as given: a 20 s call is answered with `MCP_TOOL_TIMEOUT` at 5000.
+    - With nothing set at all, a call of 25 minutes was answered: the default is longer than that,
+      and longer than any test waits.
+    - The node's test (`tools_wait_tests`, `docker`) holds it with the node's exact words: a call
+      of 6 s under `MCP_TOOL_TIMEOUT` at 3000 is answered, and the same words without our
+      `timeout` are cut at 3 s.
 
 ### How it's built
 
@@ -307,6 +318,17 @@ by running them with no network:
   - Then `access.decide` again, on a new action `UseTool`, for the session's owner, with the
     rights they hold now: a session that ended, or an owner who left, stops it. A person who may
     not land may not have their agent land.
+  - The call and its landing are taken in one transaction, so a server stopped between them
+    leaves neither or both; a call with no landing is answered, not done.
+  - What is asked is made on the pushers' threads, never the lander's, so one session's large
+    change holds up no one's landing; a landing that waits for its person is left out of the
+    lander's look until the answer comes.
+  - The files a forge runs are found among every changed path, not only those the ask shows;
+    links that cannot be read make every changed file count, and the ask says so. The ask shows
+    how many commits the push sends and the paths earlier ones hold that the change as a whole
+    does not. It is at most 256 KiB, the files shown cut first, each cut said with its count.
+  - At the push, the Git login must be the account the ask named, or nothing is pushed: "the Git
+    login changed since this was asked". A yes taken just before the turn ends stands.
   - It makes the capture a checkpoint (`made_by: tool`), through the same steps as a landing's
     `deriving`, and runs the secrets search.
   - Then it opens an `agent_requests` row of kind `publish`, holding the commit, the branch, the
