@@ -323,8 +323,10 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
         // the stop never goes to the wrong server.
         let own_port = s.port
         let ran = try {
-            let first = mend_run(s, ["server", "start", "--port", "$own_port", "--image", kit.image.clone()], 400_000)?
-            check(mut failures, first.code == 0 && first.err.contains("Mend is running at http://127.0.0.1:$own_port") && first.err.contains("mend project add"), "start from nothing: $first")
+            // `--runtime docker` says what no --runtime means: the second start, without it, finds
+            // nothing to change.
+            let first = mend_run(s, ["server", "start", "--port", "$own_port", "--runtime", "docker", "--image", kit.image.clone()], 400_000)?
+            check(mut failures, first.code == 0 && first.err.contains("Mend is running at http://127.0.0.1:$own_port") && first.err.contains("mend project add") && first.err.contains("runs workspaces in Docker"), "start from nothing: $first")
             check(mut failures, first.err.contains("The web console is at http://127.0.0.1:$own_port/"), "the start gave the server the console and says where it is: $first")
             check_one_set(s, mut failures, "after the first start")?
             let before = load_keeper_state(s.state)
