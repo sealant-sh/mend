@@ -522,6 +522,8 @@ priv fn start_bg_both(argv: Vec<str>, env: Vec<str>, log: str) -> Bg needs { std
 /// `start_bg_both`, whose process may be `also`'s programs by the time it is ended: one that
 /// execs another in its place (`mend node`).
 priv fn start_bg_both_as(argv: Vec<str>, env: Vec<str>, log: str, also: Vec<str>) -> Bg needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let barred = testkill.may_not_here()
+    if !barred.is_empty() { fail std.sys.IoError { kind: .Other { code: 0 }, path: barred } }
     let line = "exec env -i"
     for e in env { line.push(" ${quote(e)}") }
     for a in argv { line.push(" ${quote(a)}") }

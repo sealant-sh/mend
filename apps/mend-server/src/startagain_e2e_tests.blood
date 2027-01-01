@@ -138,7 +138,17 @@ test "a stopped workspace with unsaved work whose record cannot be read is left 
                 kill_bg(n)
                 first_ended = true
             }
+            // The killed node's lock on the workspace goes with its last descriptor, which a child it
+            // was forking at that moment holds until its exec (the lock is close-on-exec, and the
+            // keeper closes every descriptor it inherits): tried again for a few seconds.
             let (stopped, _, stopped_why) = node_said(r, ["stop", ws.clone()])
+            let stop_deadline = now_ns() + 10_000_000_000
+            while !stopped && stopped_why.contains("another mend-node is driving") && now_ns() < stop_deadline {
+                sleep_ms(200)
+                let (s2, _, w2) = node_said(r, ["stop", ws.clone()])
+                stopped = s2
+                stopped_why = w2
+            }
             check(mut failures, stopped, "the workspace was stopped: $stopped_why")
             // Its record, damaged.
             let record = sh_out("find '${rig_path(r, "state")}' -path '*/workspaces/$ws/workspace.json' | head -1")

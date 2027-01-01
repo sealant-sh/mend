@@ -79,6 +79,8 @@ priv fn start_server(bin: str, url: str, port: u16, extra: Vec<str>) -> Srv need
 
 /// `start_server`, with the whole environment `env` (`NAME=value`) when it is not empty.
 priv fn start_server_env(bin: str, url: str, port: u16, extra: Vec<str>, env: Vec<str>) -> Srv needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let barred = testkill.may_not_here()
+    if !barred.is_empty() { fail std.sys.IoError { kind: .Other { code: 0 }, path: barred } }
     let deadline = now_ns() + 60_000_000_000
     loop {
         let cmd = std.sys.command(bin)

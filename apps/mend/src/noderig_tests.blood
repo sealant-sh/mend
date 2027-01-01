@@ -144,6 +144,8 @@ priv fn quote_sh(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
 
 /// Starts the node in the background, serving the server on `port`. Returns its pid.
 priv fn start_node_bg(k: NodeKit, root: str, port: u16) -> u64 needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let barred = testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "")
+    if !barred.is_empty() { fail std.sys.IoError { kind: .Other { code: 0 }, path: barred } }
     let line = "exec env -i"
     let env: Vec<str> = ["MEND_NODE_STATE=${std.path.join(root, "state")}", "MEND_GUEST=${k.guest}", "MEND_NODE_DOCKER=${k.docker}", "MEND_NODE_CODEX=bash /workspace/repo/fake-codex.sh", "MEND_NODE_CLAUDE=bash /workspace/repo/fake-claude.sh"]
     for name in ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR", "XDG_RUNTIME_DIR", "MEND_NODE_EGRESS"] {

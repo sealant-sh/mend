@@ -64,6 +64,8 @@ priv fn end_lend_forge(f: LendForge) needs { std.sys.Process } {
 }
 
 priv fn start_lend_forge(r: Rig, image: str) -> LendForge needs { std.sys.Process, std.sys.Fs, std.sys.Clock, ossl.Sys } fails { std.sys.IoError } {
+    let barred = testkill.may_not_here()
+    if !barred.is_empty() { fail std.sys.IoError { kind: .Other { code: 0 }, path: barred } }
     let f = rig_path(r, "forge")
     std.sys.Fs.make_dir_all(std.path.join(f, "tls"))?
     std.sys.Fs.make_dir_all(std.path.join(f, "smart/private"))?

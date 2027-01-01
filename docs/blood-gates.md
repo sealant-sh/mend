@@ -217,6 +217,18 @@ Now every test that starts a server, a node or a container, or signals a process
 - `testkill` refuses every signal (`refusal` says so first), and `group_holds` holds no group. A
   held child (`signal_child`) is still ended: it is the test's own, and its start was held back.
 
+The functions that really start things refuse too, in `may_not`'s words, so a new test that
+forgets its entry's check still starts nothing: the server rigs' `start_bg` and `start_bg_both_as`
+(every node and lab machine, `serve_machine` among them), `start_server_env` in both packages, the
+CLI's `start_node_bg`, and the forge stand-ins' `start_lend_forge` and `start_forge`. `gates.py
+starts` fails on a test file that starts a process or a container (`spawn_io`, `.abort()`,
+`docker run`) and names none of these, nor `may_not`.
+
+The plain tests that hold one child of their own and end it by its handle need no switch, and are
+no gap: `signals_tests` (the node's signals), `dial_tests` (a stand-in for Docker's socket),
+`channel_tests` (a pipe's other end) and objstore's `hostile_tests` (a task of its own, not a
+process). They are on `START_OWN`, with those reasons.
+
 CI sets it for every job (`.github/workflows/blood.yml`), and `gates.py run SUITE` sets it for the
 suite it runs (`run_env`), so a suite never skips for it there; if one did, the skip fails the suite
 as every skip does. On your own machine, run a suite that starts processes only through `gates.py

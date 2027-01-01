@@ -53,6 +53,8 @@ priv fn forge_dir() -> str needs { std.sys.Process, std.sys.Fs, ossl.Sys } fails
 }
 
 priv fn start_forge(dir: str) -> Forge needs { linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let barred = testkill.may_not_here()
+    if !barred.is_empty() { fail std.sys.IoError { kind: .Other { code: 0 }, path: barred } }
     let data = forge_testdata()?
     let bg = start_bg(["python3", "-I", std.path.join(data, "forge.py"), dir.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], std.path.join(dir, "forge.out"))?
     let deadline = now_ns() + 20_000_000_000

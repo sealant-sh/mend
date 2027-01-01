@@ -126,6 +126,8 @@ priv fn env_with(more: Vec<str>) -> Vec<str> needs { std.sys.Env } {
 /// `start_server`, with the whole environment `env` (`NAME=value`) when it is not empty: see
 /// `env_with`.
 priv fn start_server_env(bin: str, url: str, extra: Vec<str>, env: Vec<str>) -> Server needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let barred = testkill.may_not_here()
+    if !barred.is_empty() { fail std.sys.IoError { kind: .Other { code: 0 }, path: barred } }
     let cmd = server_command(bin, url, extra)
     if !env.is_empty() { cmd.env = .Some(env.clone()) }
     let log = server_log_path(url)
