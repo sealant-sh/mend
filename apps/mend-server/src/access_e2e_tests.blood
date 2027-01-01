@@ -446,6 +446,14 @@ test "every route, as each of five people by key and by sign-in and as no one: a
                         let inv = (try std.json.decode<api.InvitationList>(r.body)).ok() ?? api.InvitationList { invitations: [] }
                         check(mut failures, inv.invitations.all({ i => i.token.is_empty() && i.link.is_empty() }), "${p.path} as ${who.name} shows no invitation's link: ${r.body}")
                     }
+                    // A project's variables say whether the reader may change them, as a change
+                    // is decided: a client offers nothing it would be refused.
+                    if p.route == api.Route.ProjectEnv && r.status == 200 {
+                        let may = access.decide(a, access.Action.ChangeEnv, t) == access.Verdict.Allow
+                        let e = (try std.json.decode<api.ProjectEnv>(r.body)).ok()
+                        check(mut failures, (match e { .Some(v) => v.may_change == may, .None => false }), "${p.path} as ${who.name} by ${std.text.show(via)} says may_change $may: ${r.body}")
+                        counts.insert("env may_change", (counts.lookup("env may_change") ?? 0) + 1)
+                    }
                     counts.insert("allowed reads", (counts.lookup("allowed reads") ?? 0) + 1)
                 }
               }
@@ -464,7 +472,8 @@ test "every route, as each of five people by key and by sign-in and as no one: a
                 }
             }
         }
-        std.sys.Stdio.eprintln("access walk: ${counts.lookup("hidden") ?? 0} hidden, ${counts.lookup("refused") ?? 0} refused, ${counts.lookup("nobody") ?? 0} with no login, ${counts.lookup("allowed reads") ?? 0} allowed reads, ${counts.lookup("checked replies") ?? 0} of them held to their contracts")
+        std.sys.Stdio.eprintln("access walk: ${counts.lookup("hidden") ?? 0} hidden, ${counts.lookup("refused") ?? 0} refused, ${counts.lookup("nobody") ?? 0} with no login, ${counts.lookup("allowed reads") ?? 0} allowed reads, ${counts.lookup("checked replies") ?? 0} of them held to their contracts, ${counts.lookup("env may_change") ?? 0} env reads")
+        check(mut failures, (counts.lookup("env may_change") ?? 0) > 0, "some person read a project's variables")
         let stopped = try stop_server(move srv)
         provide { tls.Disabled } { pool.close() }
         let log = match stopped { .Ok((_, l)) => l, .Err(_) => "" }

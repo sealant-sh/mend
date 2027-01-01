@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, AuditPage, DiscardAnswer, DiscardDraft, Done, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, LimitDraft, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, OperatorOrgList, OperatorPeople, Org, OrgDraft, OrgMade, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, RoleDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, Turn } from "./generated.ts";
+import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, AuditPage, DiscardAnswer, DiscardDraft, Done, EnvDraft, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, LimitDraft, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, OperatorOrgList, OperatorPeople, Org, OrgDraft, OrgMade, Project, ProjectDraft, ProjectEnv, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, RoleDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, Turn } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -59,6 +59,12 @@ export const getNetwork = (id: string): Promise<Result<NetworkPolicy>> => reques
 
 /** `POST /projects/{id}/network`: the whole policy, at the revision read; 409 `stale` when another change came first. */
 export const setNetwork = (id: string, draft: NetworkDraft): Promise<Result<NetworkPolicy>> => request("SetNetwork", { id, body: draft });
+
+/** `GET /projects/{id}/env`: the project's variables, with their values, and its secrets, never theirs. */
+export const getEnv = (id: string): Promise<Result<ProjectEnv>> => request("ProjectEnv", { id });
+
+/** `POST /projects/{id}/env`: changes made together or not at all, at the revision read, under an operation id. */
+export const setEnv = (id: string, draft: EnvDraft, operation: string): Promise<Result<ProjectEnv>> => request("SetEnv", { id, body: draft, operation });
 
 /** `POST /sessions`, under operation id `op`: sent again, it makes the one session. */
 export const createSession = (draft: SessionDraft, op: string): Promise<Result<Session>> => request("CreateSession", { body: draft, operation: op });

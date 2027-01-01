@@ -15,6 +15,7 @@ import type { Failure } from "#/api/client.ts";
 import type { Me, Project } from "#/api/generated.ts";
 import { createProject, shareProject } from "#/api/routes.ts";
 import { NotFoundScreen, QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
+import { EnvSection } from "#/components/env-section.tsx";
 import { NetworkSection } from "#/components/network-policy.tsx";
 import { PhoneBack, PhoneBackBar } from "#/components/phone-tabs.tsx";
 import { SettingRow, SettingSection } from "#/components/settings/settings-page.tsx";
@@ -281,6 +282,7 @@ export function ProjectPage({ id, me }: { readonly id: string; readonly me: Me }
           />
         </SettingSection>
         <NetworkSection project={p.id} owner={owner} />
+        <EnvSection project={p.id} />
       </div>
     </div>
   );

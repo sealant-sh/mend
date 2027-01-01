@@ -290,6 +290,44 @@ their own machine, and the organization's owners' machines. The page says so bes
 - **The secrets scan** (`secrets_e2e_tests.blood`) plants a project's Direct secret too, and finds it
   in no log, export, `/metrics`, command line or file others may read.
 
+## As built (the console)
+
+- **The project's page** has **Variables and secrets** after its network: two lists, each saying
+  how many it holds, a field that finds a name once there are more than 12, and add, change,
+  replace, remove and import a `.env` file. A variable's value is shown, folded to three lines
+  when it is long, with a button that shows it whole; a secret's row says only how it is delivered,
+  who set it and when.
+- **What the reader may do** comes with the view: `may_change` (decided as a change is, by the same
+  `access.decide` on `ChangeEnv`, asked before the route's gate) and `keeps_secrets` (the server has
+  its master key). Without `may_change`, no control is offered, and the page says who changes them;
+  without `keeps_secrets`, "This server keeps no secrets" stands in place of "Add a secret", before
+  anyone types one. The access walk checks `may_change` against `decide` for every person who reads
+  a project's env, by key and by sign-in.
+- **A value typed is the form's alone**: never in the query cache, the address or storage, and gone
+  when the form closes. A secret's value is hidden as it is typed, over several lines, with a Show
+  button. A variable whose name looks like a secret's, or whose value is a URL with a password or a
+  token in it, says so as it is typed and offers to make it a secret: the value goes with it.
+- **A move between lanes** is one change: an item with `move` sets a secret over a variable of the
+  same name, at one revision, never without either. The store makes the row a secret in place (its
+  lane, its value cleared, the sealed value written in one upsert), and the audit row and the
+  session's event say `moved`. Only a variable moves, to the secrets: a `move` to the variables is
+  refused in words, since it would show what was hidden, and without `move` the other lane is
+  refused as before (`other_lane`). A move does not undo who could read the value while it was a
+  variable, so where the page offers one it says so: "Its value until now could be read by anyone
+  who could see this project. If that matters, change it where it was issued, and save the new one."
+  `mend env set --secret` and `mend env load` do not ask for a move yet: they still say to remove the
+  variable first.
+- **An import** is read in the browser by the console's copy of `parse_dotenv` and routed as `mend
+  env load` routes (`web/src/lib/env.ts`); both languages' tests read the same cases
+  (`pkg/projectenv/testdata/dotenv.json`), so the two can't drift. Each entry the server would
+  refuse, and each line that is not read, needs an answer before anything is saved: "Leave it out",
+  or "Save it as MYAPP_…" where the refusal suggests a name, or "Move it to the secrets" for a name
+  that is a variable now. Once answered, a row says what it came to, with a way back ("Change",
+  "Put it back"), and the plan's one filled button is its Save. A quote that never closes can't be
+  answered: nothing after it was read, so the file is fixed and chosen again. Nothing is left out
+  without the person saying so, the button counts what will be saved, and the rest goes as one
+  change.
+
 ## Settled
 
 1. When a change applies: Brokered at once; variables and Direct from the next prompt, the agent

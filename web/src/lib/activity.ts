@@ -90,6 +90,7 @@ const SAYS: Readonly<Record<string, (e: AuditEvent, d: Detail) => string>> = {
     const thing = name === "" ? `a ${lane}` : `the ${lane} ${name}`;
     if (what === "removed") return `removed ${thing} from ${project(e)}.`;
     if (what === "changed") return `changed ${thing} of ${project(e)}.`;
+    if (what === "moved") return `moved ${name === "" ? "a variable" : `the variable ${name}`} of ${project(e)} to its secrets.`;
     return `added ${thing} to ${project(e)}.`;
   },
   "git_login.consented": (e, d) => `answered whether their Git login may be used for ${project(e)}: ${text(d, "answer") || "answered"}.`,

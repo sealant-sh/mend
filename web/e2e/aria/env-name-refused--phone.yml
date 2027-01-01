@@ -1,0 +1,49 @@
+- main:
+  - link "Back to Projects":
+    - /url: /p
+  - heading "checkout" [level=1]
+  - region "Repository":
+    - heading "Repository" [level=2]
+    - paragraph: Repository
+    - text: /srv/repos/checkout
+    - paragraph: Added
+    - text: DAY
+  - region "Who sees it":
+    - heading "Who sees it" [level=2]
+    - paragraph: Shared with everyone in the organization
+    - text: Only the person who added it sees it and its sessions.
+    - switch "Shared with everyone in the organization"
+  - region "Network":
+    - heading "Network" [level=2]
+    - paragraph: Where its workspaces may connect.
+    - paragraph: Standard
+    - text: The public internet, never a private, metadata or host address.
+    - button "Change…"
+    - paragraph: Where it's in effect
+    - status:
+      - paragraph: No workspace of it runs now.
+    - paragraph: Last changed
+    - text: "Never: it's the Standard every project starts with."
+  - region "Variables and secrets":
+    - heading "Variables and secrets" [level=2]
+    - paragraph: What every session of this project gets in its workspace, besides its code. A change applies from each session's next message.
+    - form "Add a variable":
+      - group:
+        - text: Name
+        - textbox "Name" [invalid]:
+          - /placeholder: DATABASE_URL
+          - text: OPENAI_API_KEY
+        - alert: "OPENAI_API_KEY is read by the agent itself, which would use it in place of its own login for every session of the project: save it as MYAPP_OPENAI_API_KEY, and start your app with OPENAI_API_KEY=\"$MYAPP_OPENAI_API_KEY\" in front of its command."
+      - group:
+        - text: Value
+        - textbox "Value": "https://api.example.com/${REGION}"
+        - paragraph: "Everyone who sees the project reads it. For a key or a password, add a secret instead. It's stored as it stands: nothing expands a $NAME in it."
+      - paragraph: OPENAI_API_KEY's name looks like a secret's. As a variable, everyone who sees the project reads it.
+      - paragraph: This server keeps no secrets, so it can only be saved as a variable.
+      - button "Save the variable"
+      - button "Cancel"
+    - heading "Variables" [level=3]
+    - paragraph: "None yet: ports, modes, switches and public addresses go here."
+    - heading "Secrets" [level=3]
+    - paragraph: No one reads a secret back, here or in mend. Whoever runs a session's machine can read what the session is given.
+    - paragraph: None yet.

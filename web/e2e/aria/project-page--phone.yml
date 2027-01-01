@@ -24,3 +24,14 @@
       - paragraph: No workspace of it runs now.
     - paragraph: Last changed
     - text: "Never: it's the Standard every project starts with."
+  - region "Variables and secrets":
+    - heading "Variables and secrets" [level=2]
+    - paragraph: What every session of this project gets in its workspace, besides its code. A change applies from each session's next message.
+    - button "Add a variable"
+    - button "Import a .env file…"
+    - paragraph: "This server keeps no secrets: only variables can be set. Its operator starts it with --store-key-file to keep them."
+    - heading "Variables" [level=3]
+    - paragraph: "None yet: ports, modes, switches and public addresses go here."
+    - heading "Secrets" [level=3]
+    - paragraph: No one reads a secret back, here or in mend. Whoever runs a session's machine can read what the session is given.
+    - paragraph: None yet.
