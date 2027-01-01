@@ -294,7 +294,11 @@ export function ProjectPage({ id, me }: { readonly id: string; readonly me: Me }
             // The row says how it stands; the switch is what changes it. A private project is seen
             // by its creator alone, so whoever reads it private is that person (docs/blood-access.md).
             label={p.shared === true ? "Everyone in the organization sees it" : "Only you see it"}
-            description={p.shared === true ? "They read its sessions too. Made private, only the person who added it would see it." : "Its sessions too. Shared, everyone in the organization would see it and read its sessions."}
+            description={
+              p.shared === true
+                ? `They can read its sessions too.${owner ? " Turn this off and only the person who added it sees it." : ""}`
+                : `You alone read its sessions.${owner ? " Turn this on to share it with everyone in the organization." : ""}`
+            }
             note={
               failure === null ? (
                 owner ? null : (

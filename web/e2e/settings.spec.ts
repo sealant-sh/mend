@@ -38,10 +38,12 @@ test("a project is added private, listed, and an owner shares it", async ({ page
   const who = page.getByRole("region", { name: "Who sees it" });
   await expect(toggle).not.toBeChecked();
   await expect(who.getByText("Only you see it", { exact: true })).toBeVisible();
+  await expect(who.getByText("You alone read its sessions. Turn this on to share it with everyone in the organization.", { exact: true })).toBeVisible();
   await expect(who.getByText("Everyone in the organization sees it", { exact: true })).toHaveCount(0);
   await toggle.click();
   await expect(toggle).toBeChecked();
   await expect(who.getByText("Everyone in the organization sees it", { exact: true })).toBeVisible();
+  await expect(who.getByText("They can read its sessions too. Turn this off and only the person who added it sees it.", { exact: true })).toBeVisible();
   await expect(who.getByText("Only you see it", { exact: true })).toHaveCount(0);
   await expectAccessible(page);
   await page.getByRole("link", { name: "Projects", exact: true }).click();
@@ -69,6 +71,8 @@ test("a member sees no one else's private project, and cannot share one", async 
   await page.goto(`${server.url}/p/${shared.body.id}`);
   await expect(page.getByRole("switch", { name: "Shared with everyone in the organization" })).toBeDisabled();
   await expect(page.getByText("Only an owner of the organization can change this.")).toBeVisible();
+  // Nothing to turn, so no word of turning it.
+  await expect(page.getByText("They can read its sessions too.", { exact: true })).toBeVisible();
 });
 
 test("a settings page named as its group is named once in the breadcrumb", async ({ page, server, ada }) => {
