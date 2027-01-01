@@ -100,7 +100,7 @@ pub fn say_open_network(dir: str, id: str) needs { std.Log, std.sys.Fs } {
 /// The workspace `w.id`, launched if it is not running, with its code in. Safe to repeat after a
 /// crash at any point: the container is found by its name and labels, and code that did not
 /// finish going in is brought in again.
-pub fn open_workspace(ctx: Ctx, wanted: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
+pub fn open_workspace(ctx: Ctx, wanted: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     let dir = workspace_dir(ctx.root, wanted.id)
     let on_disk = load_workspace(dir)?
     // A record with nothing behind it at the runtime and no base (a node that died during the
@@ -237,7 +237,7 @@ priv fn start_guest(w: Want, rt: str, parent: Option<std.log.SpanContext>) -> gu
 }
 
 /// The session's repository cloned into the workspace, and the guest told what to save.
-priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, parent: Option<std.log.SpanContext>) -> str needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
+priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, parent: Option<std.log.SpanContext>) -> str needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     let sp = std.Log.span_at(.Info, "node.start", parent, "start.clone", [.Str(telemetry.RUNTIME, rt), .Str(telemetry.SESSION_ID, w.session)])
     defer sp.end()
     errdefer sp.mark_error()
@@ -325,7 +325,7 @@ pub fn exit_status(e: guestproto.Exit) -> u8 {
 }
 
 /// `mend-node run`: the command's output as it comes, then its exit status as this program's.
-pub fn cmd_run(ctx: Ctx, w: Want, argv: Vec<str>) -> u8 needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+pub fn cmd_run(ctx: Ctx, w: Want, argv: Vec<str>) -> u8 needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Broke } {
     let dir = workspace_dir(ctx.root, w.id)
     let lock = lock_workspace(dir)?
     defer std.sys.Fs.close_quiet(move lock)
