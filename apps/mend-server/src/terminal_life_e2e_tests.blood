@@ -1,0 +1,193 @@
+namespace mend.server
+
+// A terminal's life in a real Docker workspace (docs/blood-terminals.md, piece 3a): a viewer that
+// goes without closing detaches it and its shell runs on; a close frame of 1000 or the close
+// route ends it; detached ones count toward the session's 4; a detached shell outlives the node
+// and the server starting again; the node's sweep ends one nobody attached; a stop ends them
+// all. The node's sweep runs every second, and a detached shell ends after 20 s here. It starts
+// containers, so CI runs it.
+
+/// The pid file a shell of this test writes its own pid to, in the workspace.
+priv fn tl_pid(term: str) -> str { "/tmp/tl-$term.pid" }
+
+/// Whether the shell of terminal `term` still runs in the session's workspace.
+priv fn tl_alive(r: Rig, sid: str, term: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let script = "p=$$(cat ${tl_pid(term)} 2>/dev/null); if [ -n \"$$p\" ] && [ -d /proc/$$p ]; then echo alive; else echo gone; fi"
+    match try in_workspace(r, sid, "agent", script) { .Ok(o) => o.stdout.trim(), .Err(_) => "?" }
+}
+
+/// Waits up to `ms` for `tl_alive` to say `want`.
+priv fn tl_until(r: Rig, sid: str, term: str, want: str, ms: u64) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    while now_ns() < deadline {
+        if tl_alive(r, sid, term) == want { return true }
+        sleep_ms(500)
+    }
+    false
+}
+
+/// A terminal opened and its shell's pid written: the connection, its id, and what came after the
+/// head. 0 when it did not open.
+priv fn tl_open(port: u16, key: str, sid: str) -> (i32, str, Vec<u8>) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let a = call(port, "POST", "/sessions/$sid/terminals", key, r#"{"rows":24,"cols":80}"#)?
+    if a.status != 201 { return (0, json_field(a.body, "error"), []) }
+    let term = json_field(a.body, "terminal")
+    let (fd, st, _, rest) = ws_open(port, sid, json_field(a.body, "ticket"), key_auth(key))?
+    if st != 101 {
+        std.sys.Net.close_quiet(move fd)
+        return (0, term, [])
+    }
+    let rx = rest
+    let lines: Vec<str> = []
+    let wrote = try {
+        // A word the typed line does not hold: the terminal echoes what is typed.
+        tn_send(fd, "echo $$$$ > ${tl_pid(term)}; printf '%s-%s\\n' pid written\r")?
+        ws_until(fd, mut rx, mut lines, "pid-written", 60_000)
+    }
+    let ok = match wrote { .Ok(b) => b, .Err(_) => false }
+    let raw = std.os.into_raw(move fd)
+    if !ok {
+        std.sys.Net.close_quiet(std.os.from_raw(raw))
+        return (0, term, [])
+    }
+    (raw, term, rx)
+}
+
+priv fn tl_drop(raw: i32) needs { std.sys.Net } { if raw != 0 { std.sys.Net.close_quiet(std.os.from_raw(raw)) } }
+
+/// Whether the session's list of terminals holds `term`, attached or not as `attached` says.
+priv fn tl_listed(port: u16, key: str, sid: str, term: str) -> str needs { std.sys.Net, std.sys.Clock } {
+    let l = try call(port, "GET", "/sessions/$sid/terminals", key, "")
+    match l {
+        .Ok(x) => {
+            if !x.body.contains(term) { return "absent" }
+            let at = (try x.body.find(term)).ok() ?? 0
+            let rest = x.body[at..].clone()
+            if rest.contains("\"attached\":false") && ((try rest.find("\"attached\":false")).ok() ?? 0) < ((try rest.find("}")).ok() ?? 0) { "detached" } else { "attached" }
+        },
+        .Err(_) => "?",
+    }
+}
+
+priv fn tl_listed_until(port: u16, key: str, sid: str, term: str, want: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    while now_ns() < deadline {
+        if tl_listed(port, key, sid, term) == want { return true }
+        sleep_ms(300)
+    }
+    false
+}
+
+@tag("db")
+@timeout(ms: 900_000)
+test "a terminal's shell runs on when its viewer goes, ends when its owner closes it or nobody comes back, counts while detached, and outlives the node and the server starting again" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a terminal's shell runs on when its viewer goes, ends when its owner closes it or nobody comes back, counts while detached, and outlives the node and the server starting again"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let hooks: Vec<str> = ["MEND_NODE_TEST_TERMINAL_SWEEP_MS=1000", "MEND_NODE_TEST_TERMINAL_UNATTACHED_MS=20000"]
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], hooks)
+        let sid = ""
+        let kept = ""
+        let ran = try {
+            connect_test_login(port, r.key, test_agent())?
+            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"life\",\"repositories\":[${std.json.encode(repo)}]}")?
+            let pid = json_field(p.body, "id")
+            let s = call(port, "POST", "/sessions", r.key, "{\"project_id\":\"$pid\",\"agent\":\"${test_agent()}\"}")?
+            sid = json_field(s.body, "id")
+            let t1 = prompt(port, r.key, sid, "first", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
+            check(mut failures, o1 == "completed", "the first turn completed: $o1")
+
+            // A viewer that goes without closing: detached, and its shell runs on.
+            let (a, ta, _) = tl_open(port, r.key, sid)?
+            check(mut failures, a != 0, "the first terminal opens: $ta")
+            tl_drop(a)
+            check(mut failures, tl_listed_until(port, r.key, sid, ta, "detached", 30_000), "a dropped viewer leaves its terminal detached in the list")
+            check(mut failures, tl_alive(r, sid, ta) == "alive", "a detached terminal's shell runs on")
+            // A close of 1000 is its owner's: the shell ends.
+            let (b, tb, _) = tl_open(port, r.key, sid)?
+            check(mut failures, b != 0, "the second terminal opens")
+            if b != 0 {
+                let fd = std.os.from_raw(b)
+                let _ = try ws_send(fd, ws_masked(8, [3, 232]))
+                let _ = std.os.into_raw(move fd)
+            }
+            check(mut failures, tl_until(r, sid, tb, "gone", 30_000), "a close of 1000 ends its shell")
+            tl_drop(b)
+            check(mut failures, tl_listed_until(port, r.key, sid, tb, "absent", 30_000), "and its terminal leaves the list")
+            // The close route ends a detached one.
+            let c = call(port, "POST", "/sessions/$sid/terminals/$ta/close", r.key, "")?
+            check(mut failures, c.status == 200, "the close route takes a detached terminal: ${c.status} ${c.body}")
+            check(mut failures, tl_until(r, sid, ta, "gone", 30_000), "the close route ends a detached terminal's shell")
+            let again = call(port, "POST", "/sessions/$sid/terminals/$ta/close", r.key, "")?
+            check(mut failures, again.status == 404 && again.body.contains("\"no_terminal\""), "a terminal closed already is no more: ${again.status}")
+
+            // Detached ones count toward the session's 4.
+            let opened: Vec<str> = []
+            for _ in 0u64..4 {
+                let (x, tx, _) = tl_open(port, r.key, sid)?
+                check(mut failures, x != 0, "terminal $tx of four opens")
+                opened.push(tx.clone())
+                tl_drop(x)
+            }
+            for t in opened { check(mut failures, tl_listed_until(port, r.key, sid, t, "detached", 30_000), "$t detaches") }
+            let fifth = call(port, "POST", "/sessions/$sid/terminals", r.key, r#"{"rows":24,"cols":80}"#)?
+            check(mut failures, fifth.status == 409 && fifth.body.contains("\"too_many\""), "four detached terminals fill the session: ${fifth.status} ${fifth.body}")
+            for t in opened {
+                if t != opened[0] { let _ = call(port, "POST", "/sessions/$sid/terminals/$t/close", r.key, "")? }
+            }
+            kept = opened[0].clone()
+        }
+        // The node starts again: the detached shell runs on, and the server keeps it.
+        if node is .Ok(n) { kill_bg(n) }
+        let node2 = try bg_node_with(r, port, rig_path(r, "node2.log"), [], hooks)
+        check(mut failures, wait_said(rig_path(r, "node2.log"), "connected to", 1, 60_000), "the node connects again")
+        check(mut failures, tl_alive(r, sid, kept) == "alive", "a detached shell outlives its node starting again")
+        check(mut failures, tl_listed(port, r.key, sid, kept) == "detached", "and the server still lists it")
+        // The server starts again: the node says what it holds, and the server keeps it.
+        kill_bg(srv)
+        let srv2 = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], rig_path(r, "server2.log"))?
+        let after_server = try {
+            check(mut failures, wait_listening(rig_path(r, "server2.log"), port, 1, 60_000), "the server listens again")
+            check(mut failures, tl_listed_until(port, r.key, sid, kept, "detached", 60_000), "a server started again lists the terminal its node still holds")
+            check(mut failures, tl_alive(r, sid, kept) == "alive", "and its shell runs on")
+            // Nobody comes back: the node's sweep ends it, and the server frees its place.
+            check(mut failures, tl_until(r, sid, kept, "gone", 90_000), "a terminal nobody attaches to ends")
+            check(mut failures, tl_listed_until(port, r.key, sid, kept, "absent", 30_000), "and leaves the list")
+            // A stop ends every terminal of the session, attached or detached.
+            let (d, td, rest) = tl_open(port, r.key, sid)?
+            let (e, te, _) = tl_open(port, r.key, sid)?
+            tl_drop(e)
+            check(mut failures, tl_listed_until(port, r.key, sid, te, "detached", 30_000), "one detaches before the stop")
+            let st = call(port, "POST", "/sessions/$sid/stop", r.key, "")?
+            check(mut failures, st.status == 202 || st.status == 200, "the session stops: ${st.status} ${st.body}")
+            if d != 0 {
+                let fd = std.os.from_raw(d)
+                let rx = rest
+                let lines: Vec<str> = []
+                check(mut failures, ws_until(fd, mut rx, mut lines, "close:4002", 90_000), "the attached terminal closes with 4002 at the stop: ${std.text.show(lines)}")
+                std.sys.Net.close_quiet(move fd)
+            }
+            check(mut failures, tl_until(r, sid, te, "gone", 90_000) || tl_alive(r, sid, te) == "?", "the detached one's shell ends at the stop")
+            check(mut failures, tl_listed_until(port, r.key, sid, td, "absent", 30_000) && tl_listed_until(port, r.key, sid, te, "absent", 30_000), "and neither is listed")
+        }
+        check(mut failures, ran.is_ok() && after_server.is_ok() && node2.is_ok(), "ran without I/O errors: ${std.text.show(ran)} ${std.text.show(after_server)}")
+        if node2 is .Ok(n) { kill_bg(n) }
+        kill_bg(srv2)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node's last lines:\n${tn_tail(rig_path(r, "node2.log"), 60)}\nserver's last lines:\n${tn_tail(rig_path(r, "server2.log"), 60)}") }
+        assert report(failures)
+    }
+}

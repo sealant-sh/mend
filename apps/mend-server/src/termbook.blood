@@ -51,6 +51,13 @@ pub struct TermEntry {
     pub node_connected: bool = false
     /// Why its node could not start it, in a person's words, once it said so: the viewer is told.
     pub refused: str = ""
+    /// Its viewer went without closing it: its shell runs on, on its node, with nobody attached,
+    /// until the node's sweep, a stop or a viewer attaching again.
+    pub detached: bool = false
+    /// When a key last reached it, on the server's clock, for the session's activity.
+    pub last_key_ms: u64 = 0
+    /// Its owner closed it while a viewer was attached: the relay closes the viewer with 1000.
+    pub closing: bool = false
     /// Why it must end, once the feeder or a newer ticket says so.
     pub end: Option<api.Ended> = .None
 }
@@ -79,6 +86,8 @@ pub struct TermOrder {
     pub node: bool = false
     /// Why its node could not start it: the viewer closes with these words.
     pub refused: str = ""
+    /// Its owner closed it: the viewer closes with 1000.
+    pub closed: bool = false
 }
 
 @derive(Eq, Show)
@@ -281,8 +290,8 @@ pub fn TermBook.of_session(b: TermBook, session: str) -> Vec<api.TerminalView> {
     while i > 0 {
         i -= 1
         let e = b.entries[i].clone()
-        if e.session != session || !e.connected || e.end is .Some(_) { continue }
-        out.push(api.TerminalView { terminal: e.id.clone(), attached: e.attached, opened_at: e.opened_at.clone(), last_key_at: e.last_key_at.clone() })
+        if e.session != session || !(e.connected || e.detached) || e.end is .Some(_) { continue }
+        out.push(api.TerminalView { terminal: e.id.clone(), attached: e.attached && !e.detached, opened_at: e.opened_at.clone(), last_key_at: e.last_key_at.clone() })
     }
     out
 }
@@ -290,20 +299,25 @@ pub fn TermBook.of_session(b: TermBook, session: str) -> Vec<api.TerminalView> {
 /// The connected terminals, with who views each, for the feeder to decide again.
 pub fn TermBook.viewers(b: TermBook) -> Vec<(str, str, access.Actor)> {
     let out: Vec<(str, str, access.Actor)> = []
-    for e in b.entries { if e.connected && e.end is .None { out.push((e.id.clone(), e.session.clone(), e.who.clone())) } }
+    for e in b.entries { if (e.connected || e.detached) && e.end is .None { out.push((e.id.clone(), e.session.clone(), e.who.clone())) } }
     out
 }
 
-/// The feeder decided again for `id`'s viewer: it may (`allowed`), or it ends for access.
-pub fn TermBook.decided(mut b: TermBook, id: str, allowed: bool) {
+/// The feeder decided again for `id`'s viewer: it may (`allowed`), or it ends for access, and
+/// its shell is stopped on its node, detached or not.
+pub fn TermBook.decided(mut b: TermBook, id: str, allowed: bool, now_ms: u64) -> Option<TermStop> {
     for i in 0u64..b.entries.len() {
         if b.entries[i].id != id { continue }
         let e = b.entries[i].clone()
-        if e.end is .Some(_) { return }
-        if allowed { e.checked = true } else { e.end = .Some(.Access) }
-        b.entries[i] = e
-        return
+        if e.end is .Some(_) { return .None }
+        if allowed {
+            e.checked = true
+            b.entries[i] = e
+            return .None
+        }
+        return b.stop(id, "access", now_ms)
     }
+    .None
 }
 
 /// Whether a viewer waits for the feeder's first answer: its bytes wait with it.
@@ -317,16 +331,19 @@ pub fn TermBook.orders(b: TermBook) -> Vec<TermOrder> {
     let out: Vec<TermOrder> = []
     // A terminal whose node dialed before its viewer came is listed too: the relay keeps the
     // node's connection while it lives.
-    for e in b.entries { if e.connected || e.node_connected { out.push(TermOrder { id: e.id.clone(), checked: e.checked, end: e.end, node: !e.node.is_empty(), refused: e.refused.clone() }) } }
+    for e in b.entries { if e.connected || e.node_connected { out.push(TermOrder { id: e.id.clone(), checked: e.checked, end: e.end, node: !e.node.is_empty(), refused: e.refused.clone(), closed: e.closing }) } }
     out
 }
 
 /// The relay thread saw a key reach `id` at `wall`, or its viewer go.
-pub fn TermBook.touched(mut b: TermBook, id: str, wall: str, attached: bool) {
+pub fn TermBook.touched(mut b: TermBook, id: str, wall: str, attached: bool, now_ms: u64 = 0) {
     for i in 0u64..b.entries.len() {
         if b.entries[i].id != id { continue }
         let e = b.entries[i].clone()
-        if !wall.is_empty() { e.last_key_at = wall.clone() }
+        if !wall.is_empty() {
+            e.last_key_at = wall.clone()
+            e.last_key_ms = now_ms
+        }
         e.attached = attached
         b.entries[i] = e
         return
@@ -357,5 +374,109 @@ pub fn TermBook.give_back(mut b: TermBook, ends: Vec<TermClosed>) {
 pub fn TermBook.take_ends(mut b: TermBook) -> Vec<TermClosed> {
     let out = b.ends.clone()
     b.ends = []
+    out
+}
+
+/// A stop for a terminal's node: which terminal, and why (`nodeproto.term_word`).
+@derive(Eq, Show)
+pub struct TermStop {
+    pub node: str
+    pub session: str
+    pub id: str
+    pub why: str
+}
+
+/// The ending a stop's word is said to a viewer as, if any.
+pub fn ended_of(why: str) -> Option<api.Ended> {
+    if why == "closed" { return .None }
+    api.Ended.of(why)
+}
+
+/// Its viewer closed it on purpose: its end is recorded, and its shell is stopped on its node.
+pub fn TermBook.closed_on_purpose(mut b: TermBook, id: str, now_ms: u64, bytes_in: u64, bytes_out: u64) -> Option<TermStop> {
+    for e in b.entries {
+        if e.id != id { continue }
+        let s: Option<TermStop> = if e.node.is_empty() { .None } else { .Some(TermStop { node: e.node.clone(), session: e.session.clone(), id: id.clone(), why: "closed" }) }
+        b.closed(id, now_ms, bytes_in, bytes_out, "closed")
+        return s
+    }
+    .None
+}
+
+/// Its viewer went without closing it, and its shell runs on, on its node: the terminal stays,
+/// detached, in the list and the limits; one of the stand-in's, which has no node, ends.
+pub fn TermBook.detached(mut b: TermBook, id: str, now_ms: u64, bytes_in: u64, bytes_out: u64) {
+    for i in 0u64..b.entries.len() {
+        if b.entries[i].id != id { continue }
+        let e = b.entries[i].clone()
+        if e.node.is_empty() || e.end is .Some(_) || !e.refused.is_empty() {
+            b.closed(id, now_ms, bytes_in, bytes_out, "closed")
+            return
+        }
+        e.connected = false
+        e.node_connected = false
+        e.attached = false
+        e.checked = false
+        e.detached = true
+        e.ticket = []
+        e.node_ticket = []
+        b.entries[i] = e
+        return
+    }
+}
+
+/// Stops terminal `id` because `why`: a connected one's viewer is told by the relay, which then
+/// records its end; a detached one's end is recorded now. Returns the stop for its node, if it
+/// has one.
+pub fn TermBook.stop(mut b: TermBook, id: str, why: str, now_ms: u64) -> Option<TermStop> {
+    for i in 0u64..b.entries.len() {
+        if b.entries[i].id != id { continue }
+        let e = b.entries[i].clone()
+        let s: Option<TermStop> = if e.node.is_empty() { .None } else { .Some(TermStop { node: e.node.clone(), session: e.session.clone(), id: id.clone(), why: why.clone() }) }
+        if e.connected && !e.detached {
+            if why == "closed" { e.closing = true } else { e.end = .Some(ended_of(why) ?? api.Ended.Access) }
+            b.entries[i] = e
+        } else {
+            b.closed(id, now_ms, 0, 0, why)
+        }
+        return s
+    }
+    .None
+}
+
+/// The stops for every terminal of `session`, because `why`.
+pub fn TermBook.stop_session(mut b: TermBook, session: str, why: str, now_ms: u64) -> Vec<TermStop> {
+    let ids: Vec<str> = []
+    for e in b.entries { if e.session == session { ids.push(e.id.clone()) } }
+    let out: Vec<TermStop> = []
+    for id in ids { if b.stop(id, why, now_ms) is .Some(s) { out.push(s.clone()) } }
+    out
+}
+
+/// Node `node` ended terminal `id` itself (its sweep, a final save): its end is recorded.
+/// Another node's word is not taken.
+pub fn TermBook.ended_by(mut b: TermBook, id: str, node: str, why: str, now_ms: u64) -> bool {
+    for e in b.entries {
+        if e.id == id {
+            if e.node != node { return false }
+            b.closed(id, now_ms, 0, 0, why)
+            return true
+        }
+    }
+    false
+}
+
+/// Whether the book holds terminal `id`.
+pub fn TermBook.holds(b: TermBook, id: str) -> bool {
+    for e in b.entries { if e.id == id { return true } }
+    false
+}
+
+/// The sessions with a terminal a viewer is attached to and typed in within the last hour.
+pub fn TermBook.active_sessions(b: TermBook, now_ms: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in b.entries {
+        if e.attached && e.connected && e.last_key_ms != 0 && now_ms < e.last_key_ms + 3_600_000 && !out.contains(e.session) { out.push(e.session.clone()) }
+    }
     out
 }

@@ -70,9 +70,39 @@ pub fn terminals_closed(ends: Vec<TermEnd>) needs { sql.Db } fails { sql.Error }
 }
 
 /// Writes `terminal.closed` as `server_lost` for every terminal opened in the last two days that
-/// has none: a server that died ended them with nothing written. Run by a server that holds the
-/// engine lease before it serves, when no terminal of its own is open yet. Returns how many.
-pub fn terminals_lost() -> u64 needs { sql.Db } fails { sql.Error } {
-    let n = sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) SELECT o.organization_id, o.actor_id, 'terminal.closed', o.subject, jsonb_build_object('terminal', o.detail->>'terminal', 'seconds', 0, 'bytes_in', 0, 'bytes_out', 0, 'why', 'server_lost') FROM audit_events o WHERE o.action = 'terminal.opened' AND o.at > now() - interval '2 days' AND NOT EXISTS (SELECT 1 FROM audit_events c WHERE c.action = 'terminal.closed' AND c.at >= o.at AND c.detail->>'terminal' = o.detail->>'terminal')".exec()?
+/// has none and is not in `keep`: a server that died ended them with nothing written. Run once by
+/// a server that holds the engine lease, late enough after its start that every node holding a
+/// terminal has said so in its hello and been kept (`keep`). Returns how many.
+pub fn terminals_lost(keep: Vec<str> = []) -> u64 needs { sql.Db } fails { sql.Error } {
+    let kept = std.json.encode(keep)
+    let n = sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) SELECT o.organization_id, o.actor_id, 'terminal.closed', o.subject, jsonb_build_object('terminal', o.detail->>'terminal', 'seconds', 0, 'bytes_in', 0, 'bytes_out', 0, 'why', 'server_lost') FROM audit_events o WHERE o.action = 'terminal.opened' AND o.at > now() - interval '2 days' AND NOT (o.detail->>'terminal' IN (SELECT jsonb_array_elements_text($kept::jsonb))) AND NOT EXISTS (SELECT 1 FROM audit_events c WHERE c.action = 'terminal.closed' AND c.at >= o.at AND c.detail->>'terminal' = o.detail->>'terminal')".exec()?
     if n < 0 { 0 } else { n.to_u64() }
+}
+
+/// Who opened terminal `id`, and in which organization, from the server's own `terminal.opened`
+/// row: what a node says of a terminal is never taken for who may have it.
+@derive(sql.Row, Eq, Show)
+pub struct TermOpener {
+    pub person: str
+    pub org: str
+    pub session: str
+}
+
+pub fn terminal_opener(id: str) -> Option<TermOpener> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT coalesce(actor_id::text, '') AS person, coalesce(organization_id::text, '') AS org, subject AS session FROM audit_events WHERE action = 'terminal.opened' AND detail->>'terminal' = $id ORDER BY id DESC LIMIT 1".query_opt<TermOpener>()?
+}
+
+/// Where session `id`'s workspace runs now, for a terminal a node still holds: as
+/// `terminal_place`, asked by the server itself, not for a person.
+pub fn terminal_place_now(id: str) -> Option<TermPlace> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return .None }
+    sql"SELECT w.node_id AS node, w.inc FROM sessions s JOIN workspaces w ON w.session_id = s.id AND w.node_id = s.node_id WHERE s.id = $id::uuid AND s.deleted_at IS NULL AND s.save_state = 'live' AND s.node_id <> '' AND w.removal = 'none' AND NOT w.discarded AND NOT w.forgotten".query_opt<TermPlace>()?
+}
+
+/// Sessions a person is at work in through a terminal: each's `active_at` is now, so it is not
+/// stopped for being idle (docs/blood-terminals.md, "Activity").
+pub fn touch_active(ids: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return }
+    let all = std.json.encode(ids)
+    let _ = sql"UPDATE sessions SET active_at = now(), idle_tries = 0 WHERE deleted_at IS NULL AND id::text IN (SELECT jsonb_array_elements_text($all::jsonb))".exec()?
 }

@@ -499,13 +499,6 @@ pub fn serve(o: Options, q: telemetry.export.Queue, move watching: Option<std.sy
         },
     }
     std.Log.log(.Info, "server", "holding the engine lease, epoch $epoch")
-    // Terminals a server that died left open are recorded as lost, now that none is this one's.
-    let lost = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.terminals_lost() }
-    match lost {
-        .Ok(0) => (),
-        .Ok(k) => std.Log.log(.Info, "server.terminal", "recorded $k terminals a server that stopped without a word left open", [.Uint(telemetry.COUNT, k)]),
-        .Err(err) => std.Log.log(.Error, "server.terminal", "recording the terminals a stopped server left open failed: database error ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.serve")]),
-    }
     let bound = try http.BoundServer.bind(http.ServerConfig {
         addr: o.listen_addr,
         port: o.listen_port,

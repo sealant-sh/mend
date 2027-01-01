@@ -12,18 +12,28 @@ namespace node
 /// A terminal's shell in the guest: `term-` and its id.
 pub fn terminal_process(id: str) -> str { "term-$id" }
 
-/// What a worker is given: everything it needs, read by the link thread. Not `Show`: it holds
-/// the ticket and the project's secrets.
+/// What a worker is given, read by the link thread: a terminal to open, a shell to stop, or a
+/// pass of the sweep. Not `Show`: an open holds the ticket and the project's secrets.
 pub struct TermJob {
-    pub session: str
-    pub id: str
-    pub ws: str
-    pub user: str
-    pub rows: u64
-    pub cols: u64
-    pub ticket: nodeproto.TermTicket
+    /// `open`, `stop` or `sweep`.
+    pub kind: str = "open"
+    pub session: str = ""
+    pub id: str = ""
+    pub ws: str = ""
+    pub inc: u64 = 0
+    pub user: str = ""
+    pub rows: u64 = 24
+    pub cols: u64 = 80
+    pub ticket: nodeproto.TermTicket = nodeproto.TermTicket { value: "" }
     /// The shell's whole environment, `NAME=value`.
-    pub env: Vec<str>
+    pub env: Vec<str> = []
+    /// Why a shell is stopped (`nodeproto.term_word`).
+    pub why: str = ""
+    /// A sweep's first pass since the node started: every running workspace's guest is asked.
+    pub first: bool = false
+    /// A sweep's 10 minutes, and the pass gap that starts them again (`term_unattached_ms`).
+    pub unattached_ms: u64 = TERM_UNATTACHED_MS
+    pub gap_ms: u64 = TERM_GAP_MS
 }
 
 /// The shell's environment: the workspace's (its user's home, `PATH`, the language), the project's
@@ -65,17 +75,25 @@ pub fn env_of(m: Option<SlotMsg>) -> Vec<str> {
     out
 }
 
-/// One worker: takes terminals from `jobs` until it closes, and tells the link each one's end,
-/// so its place is free again.
-pub fn run_terminal_worker(srv: Server, token_file: str, jobs: std.sync.Channel<TermJob>, up: std.sync.Channel<Up>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, linux.Sys } {
+/// One worker: takes jobs from `jobs` until it closes, and tells the link each terminal's end, so
+/// its place is free again.
+pub fn run_terminal_worker(srv: Server, token_file: str, root: str, jobs: std.sync.Channel<TermJob>, up: std.sync.Channel<Up>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, linux.Sys } {
     loop {
         let got = try std.sync.Channel.recv(jobs)
         let job = match move got {
             .Ok(j) => j,
             .Err(_) => return,
         }
+        if job.kind == "sweep" {
+            sweep_terminals(root, job.first, job.unattached_ms, job.gap_ms, up)
+            continue
+        }
+        if job.kind == "stop" {
+            stop_terminal(root, job.id, job.why, up)
+            continue
+        }
         let id = job.id.clone()
-        run_terminal(srv, token_file, job)
+        run_terminal(srv, token_file, root, job, up)
         let _ = up.send(.TermDone { id })
     }
 }
@@ -114,37 +132,154 @@ priv fn term_fail(move t: objstore.Tunnel, why: str) needs { std.sys.Net, std.sy
     tt.close()
 }
 
+/// Stops the shell of terminal `id` because `why`, whether a viewer is attached or not, and
+/// forgets it. Its record says why first, so an attached one's worker says that to the viewer
+/// rather than an exit; a detached one's end is said to the server here.
+pub fn stop_terminal(root: str, id: str, why: str, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Threads } {
+    let .Some(r) = load_term_record(root, id) else { return }
+    let rec = r.clone()
+    rec.stop_why = why.clone()
+    let _ = try save_term_record(root, rec) // discard: a record that cannot be written leaves the shell said as an exit, no worse
+    let reached = try connect(rec.ws, 5_000)
+    match move reached {
+        .Ok(c) => {
+            let cc = c
+            stop_shell(mut cc, terminal_process(id), !rec.attached)
+            hang_up(move cc)
+        },
+        // No guest: the shell went with it.
+        .Err(_) => (),
+    }
+    if !rec.attached {
+        remove_term_record(root, id)
+        let _ = up.send(.TermEnded { session: rec.session.clone(), id: id.clone(), why: why.clone() })
+    }
+    std.Log.log(.Info, "node.terminal", "a terminal's shell was stopped", [.Str(telemetry.SESSION_ID, rec.session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.REASON, why)])
+}
+
+/// TERM, then KILL after 5 s; and, with `forget`, waits for its end and forgets it.
+priv fn stop_shell(mut c: guesthost.Conn<runtime.Channel>, name: str, forget: bool) needs { std.Log, std.sys.Clock } {
+    let stopped = try c.done(.Stop { name: name.clone(), grace_ms: 5_000 })
+    if stopped is .Err(e) {
+        if !(e is .Refused { .. }) { std.Log.log(.Warn, "node.terminal", "a terminal's shell could not be stopped: ${std.text.show(e)}", []) }
+        return
+    }
+    if !forget { return }
+    let deadline = now_ms() + 7_000
+    while now_ms() < deadline {
+        let e = try c.next_for(name, 200)
+        match e {
+            .Ok(.Some(.Exited { .. })) => break,
+            .Ok(_) => (),
+            .Err(_) => break,
+        }
+    }
+    let _ = try c.done(.Remove { name: name.clone() }) // discard: a shell not forgotten now is forgotten when the guest starts again
+}
+
+/// The session's terminals stopped before its final save freezes the workspace, through the
+/// slot's own guest connection: attached ones' workers say `stopped` to their viewers; detached
+/// ones are said ended to the server here. Called by the slot just before the freeze.
+pub fn stop_terminals_for_save(root: str, session: str, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { std.Log, std.sys.Clock, std.sys.Fs } {
+    for r in term_records(root) {
+        if r.session != session { continue }
+        let rec = r.clone()
+        rec.stop_why = "stopped"
+        let _ = try save_term_record(root, rec) // discard: a record that cannot be written leaves the shell said as an exit, no worse
+        stop_shell(mut c, terminal_process(rec.id), !rec.attached)
+        if !rec.attached {
+            remove_term_record(root, rec.id)
+            let _ = up.send(.TermEnded { session: session.clone(), id: rec.id.clone(), why: "stopped" })
+        }
+    }
+}
+
+/// One pass of the sweep: each record's 10 minutes and 12 hours (`sweep_step`), and on the first
+/// pass since the node started, every `term-` shell of a running workspace that no record names,
+/// a dead node's leftover. It never starts, thaws or wakes a workspace: a guest that does not
+/// answer at once is left alone, and a frozen one refuses the stop, which is left as it is.
+pub fn sweep_terminals(root: str, first: bool, limit: u64, gap: u64, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Threads } {
+    let now = wall_ms()
+    let recs = term_records(root)
+    for r in recs {
+        let (n, why) = sweep_step(r, now, limit, gap)
+        if why.is_empty() {
+            let _ = try save_term_record(root, n) // discard: the next pass counts from the last one written
+            continue
+        }
+        let _ = try save_term_record(root, n) // discard: stop_terminal reads it again
+        stop_terminal(root, n.id, why, up)
+    }
+    if !first { return }
+    let names: Vec<str> = []
+    for r in recs { names.push(terminal_process(r.id)) }
+    let wsroot = std.path.join(root, "workspaces")
+    let entries: Vec<std.sys.DirEntry> = (try std.sys.Fs.list(wsroot)).ok() ?? []
+    for e in entries {
+        let ws = e.name.clone()
+        let fenced = match load_ledger(root, ws) { .Some(l) => l.fence_inc != 0 && l.fence_inc == l.inc, .None => false }
+        if fenced { continue }
+        let reached = try connect(ws, 1_000)
+        let .Ok(c) = move reached else { continue }
+        let cc = c
+        let listed = try cc.call(.List)
+        if listed is .Ok(.Processes { list }) {
+            for p in list {
+                if !p.name.starts_with("term-") || names.contains(p.name) { continue }
+                std.Log.log(.Info, "node.terminal", "a terminal's shell no record names was stopped: a node before this one left it", [.Str(telemetry.REASON, "lost")])
+                stop_shell(mut cc, p.name, true)
+            }
+        }
+        hang_up(move cc)
+    }
+}
+
 /// One terminal, from the server's connection to the shell's end.
-pub fn run_terminal(srv: Server, token_file: str, job: TermJob) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, linux.Sys } {
+pub fn run_terminal(srv: Server, token_file: str, root: str, job: TermJob, up: std.sync.Channel<Up>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, linux.Sys } {
     let fields: Vec<std.log.Field> = [.Str(telemetry.SESSION_ID, job.session), .Str(telemetry.TERMINAL_ID, job.id)]
+    // The guest first, which may take a while to answer: the server's connection, dialed after,
+    // never waits silent for it, and a guest that does not answer is said on the channel in its
+    // own words.
+    let connected = try connect(job.ws, 20_000)
+    let c = match move connected {
+        .Ok(c) => c,
+        .Err(b) => {
+            let _ = up.send(.TermRefused { session: job.session.clone(), id: job.id.clone(), why: "the workspace's guest does not answer: ${b.why}" })
+            return
+        },
+    }
     let token = read_token(token_file) catch { b => {
         std.Log.log(.Warn, "node.terminal", "a terminal cannot dial the server: ${b.why}", fields)
+        hang_up(move c)
         return
     } }
     let url = server_url(srv.origin, srv.ca_file, srv.hosts_file, nodeproto.TERMINAL_PATH) catch { b => {
         std.Log.log(.Warn, "node.terminal", "a terminal cannot dial the server: ${b.why}", fields)
+        hang_up(move c)
         return
     } }
     let headers: Vec<(str, str)> = [("Authorization", "Bearer ${token.expose()}"), (nodeproto.VERSION_HEADER, "${nodeproto.VERSION}"), (nodeproto.TERMINAL_HEADER, "${job.id} ${job.ticket.value}")]
     let (tun, _) = objstore.Tunnel.open(url, headers, nodeproto.TERMINAL_PROTOCOL, HANDSHAKE_MS) catch {
         objstore.NotSwitched { status, .. } => {
             std.Log.log(.Warn, "node.terminal", "the server did not open a terminal's connection: it answered $status", fields)
+            hang_up(move c)
             return
         },
         _ => {
             std.Log.log(.Warn, "node.terminal", "the server did not open a terminal's connection", fields)
-            return
-        },
-    }
-    let connected = try connect(job.ws, 20_000)
-    let c = match move connected {
-        .Ok(c) => c,
-        .Err(b) => {
-            term_fail(move tun, "the workspace's guest does not answer: ${b.why}")
+            hang_up(move c)
             return
         },
     }
     let name = terminal_process(job.id)
+    // Its record before its shell: a sweep never takes a new shell for a leftover.
+    let rec = TermRecord { id: job.id.clone(), session: job.session.clone(), ws: job.ws.clone(), inc: job.inc, opened_ms: wall_ms(), attached: true }
+    let wrote = try save_term_record(root, rec)
+    if wrote is .Err(b) {
+        hang_up(move c)
+        term_fail(move tun, "this machine could not keep the terminal's record: ${b.why}")
+        return
+    }
     let start = guestproto.Start { name: name.clone(), argv: terminal_argv(), env: job.env.clone(), cwd: REPO, user: .Name { name: job.user.clone() }, io: .Pty { size: guestproto.Size { rows: std.num.min(job.rows, 500).to_u16(), cols: std.num.min(job.cols, 1_000).to_u16() } } }
     let began = try c.start(start)
     let why: str = match began {
@@ -153,6 +288,7 @@ pub fn run_terminal(srv: Server, token_file: str, job: TermJob) needs { std.sys.
         .Err(e) => "the guest could not start the shell: ${std.text.show(e)}",
     }
     if !why.is_empty() {
+        remove_term_record(root, job.id)
         hang_up(move c)
         term_fail(move tun, why)
         return
@@ -161,30 +297,26 @@ pub fn run_terminal(srv: Server, token_file: str, job: TermJob) needs { std.sys.
     if attached is .Err(e) {
         // The guest owns the shell, which keeps running when this connection goes: it is stopped
         // first, and said when that fails.
-        let stopped = try c.done(.Stop { name: name.clone(), grace_ms: 1_000 })
-        if stopped is .Err(se) { std.Log.log(.Warn, "node.terminal", "a terminal's shell could not be stopped: ${std.text.show(se)}", fields) }
+        stop_shell(mut c, name, true)
+        remove_term_record(root, job.id)
         hang_up(move c)
         term_fail(move tun, "the guest could not attach to the shell: ${std.text.show(e)}")
         return
     }
     std.Log.log(.Info, "node.terminal", "terminal started", fields)
-    let ended = relay_terminal(mut tun, mut c, name, fields)
-    // The shell goes with its terminal: TERM, then KILL after 5 s, and it is forgotten once it
-    // has gone. The guest owns it, so it keeps running unless it is stopped here.
-    if ended != "exit" {
-        let stopped = try c.done(.Stop { name: name.clone(), grace_ms: 5_000 })
-        if stopped is .Err(se) { std.Log.log(.Warn, "node.terminal", "a terminal's shell could not be stopped: ${std.text.show(se)}", fields) }
-        let deadline = now_ms() + 7_000
-        while now_ms() < deadline {
-            let e = try c.next_for(name, 200)
-            match e {
-                .Ok(.Some(.Exited { .. })) => break,
-                .Ok(_) => (),
-                .Err(_) => break,
-            }
+    let ended = relay_terminal(mut tun, mut c, root, job.id, name, fields)
+    if ended == "closed" {
+        // The viewer went, or the server: the shell keeps running, detached, for the sweep's
+        // 10 minutes, and the terminal's place with it.
+        if load_term_record(root, job.id) is .Some(r) {
+            let d = r.clone()
+            d.attached = false
+            let _ = try save_term_record(root, d) // discard: a record still attached is only swept later
         }
+    } else {
+        if ended == "failed" { stop_shell(mut c, name, true) } else { let _ = try c.done(.Remove { name: name.clone() }) } // discard: a shell not forgotten now is forgotten when the guest starts again
+        remove_term_record(root, job.id)
     }
-    let _ = try c.done(.Remove { name: name.clone() }) // discard: a shell not forgotten now is forgotten when the guest starts again
     hang_up(move c)
     let deadline = now_ms() + 2_000
     while tun.pending() > 0 && now_ms() < deadline {
@@ -192,38 +324,50 @@ pub fn run_terminal(srv: Server, token_file: str, job: TermJob) needs { std.sys.
         sleep_ms(10)
     }
     tun.close()
-    std.Log.log(.Info, "node.terminal", "terminal ended", [.Str(telemetry.SESSION_ID, job.session), .Str(telemetry.TERMINAL_ID, job.id), .Str(telemetry.REASON, ended)])
+    std.Log.log(.Info, "node.terminal", if ended == "closed" { "terminal detached: its shell keeps running" } else { "terminal ended" }, [.Str(telemetry.SESSION_ID, job.session), .Str(telemetry.TERMINAL_ID, job.id), .Str(telemetry.REASON, ended)])
 }
 
+/// How much typed input the worker holds for a shell that is not reading before it reads no more
+/// from the server, so TCP holds the viewer back.
+pub const TERM_HELD_MAX: u64 = 1_048_576
+
 /// Relays the shell's bytes to the server and the server's to the shell until either ends.
-/// Returns why: `exit` (the shell exited, said to the server), `closed` (the server's connection
-/// ended, or was silent for `nodeproto.QUIET_MS`) or `failed`. The shell's output is taken only
-/// while the server's connection keeps up (`take_output`); what is typed is always read, so a
-/// Ctrl-C reaches a shell whose output waits.
-priv fn relay_terminal(mut tun: objstore.Tunnel, mut c: guesthost.Conn<runtime.Channel>, name: str, fields: Vec<std.log.Field>) -> str needs { std.Log, ossl.Sys, std.sys.Clock, std.sys.Net } {
+/// Returns why: `exit` (the shell exited or was stopped, said to the server), `closed` (the
+/// server's connection ended, or was silent for `nodeproto.QUIET_MS`) or `failed`. The shell's
+/// output is taken only while the server's connection keeps up (`take_output`). What is typed is
+/// held in order and sent a piece at a time (`guesthost.HeldInput`), so a shell that is not
+/// reading loses none of it and its output still comes; past `TERM_HELD_MAX` the server's
+/// connection is read no more, and its silence is not counted meanwhile.
+priv fn relay_terminal(mut tun: objstore.Tunnel, mut c: guesthost.Conn<runtime.Channel>, root: str, id: str, name: str, fields: Vec<std.log.Field>) -> str needs { std.Log, ossl.Sys, std.sys.Clock, std.sys.Net, std.sys.Fs } {
     let dec = wire.Decoder.new(nodeproto.MAX_FRAME)
     let buf = std.bytes.Bytes.new()
+    let held = guesthost.HeldInput.new()
     let heard_ms = now_ms()
     let said_ms = now_ms()
     let last_key_ms: u64 = 0
+    let typed_written: u64 = 0
     loop {
         let now = now_ms()
-        // What the viewer typed, its size, and the server's beats.
-        buf.clear()
-        let got = try tun.recv(mut buf, 65_536)
-        match got {
-            .Ok(0) => (),
-            .Ok(_) => {
-                dec.push(buf.view_of())
-                heard_ms = now
-            },
-            .Err(_) => return "closed",
+        // What the viewer typed, its size, and the server's beats, while there is room for it.
+        if held.pending() < TERM_HELD_MAX {
+            buf.clear()
+            let got = try tun.recv(mut buf, 65_536)
+            match got {
+                .Ok(0) => (),
+                .Ok(_) => {
+                    dec.push(buf.view_of())
+                    heard_ms = now
+                },
+                .Err(_) => return "closed",
+            }
+        } else {
+            heard_ms = now
         }
         if now >= heard_ms + nodeproto.QUIET_MS {
             std.Log.log(.Warn, "node.terminal", "the server's connection for a terminal was silent for ${nodeproto.QUIET_MS} ms: taken for dead", fields)
             return "closed"
         }
-        loop {
+        while held.pending() < TERM_HELD_MAX {
             let next = try dec.next()
             let body = match move next {
                 .Ok(.Some(b)) => b,
@@ -235,25 +379,38 @@ priv fn relay_terminal(mut tun: objstore.Tunnel, mut c: guesthost.Conn<runtime.C
                 return "failed"
             } }
             if m.problem() is .Some(_) { return "failed" }
-            let acted = try {
-                match m {
-                    .Input { data } => {
-                        last_key_ms = now
-                        c.write_input(name, data.view_of())?
-                    },
-                    .Resize { rows, cols } => c.done(.Resize { name: name.clone(), size: guestproto.Size { rows: rows.to_u16(), cols: cols.to_u16() } })?,
-                    .Beat => (),
-                }
-            }
-            if acted is .Err(e) {
-                std.Log.log(.Warn, "node.terminal", "the guest refused a terminal's input: ${std.text.show(e)}", fields)
-                if e is .Closed || e is .Garbled { return "failed" }
+            match m {
+                .Input { data } => {
+                    last_key_ms = now
+                    held.push(data.view_of())
+                },
+                .Resize { rows, cols } => {
+                    let done = try c.done(.Resize { name: name.clone(), size: guestproto.Size { rows: rows.to_u16(), cols: cols.to_u16() } })
+                    if done is .Err(e) && (e is .Closed || e is .Garbled) { return "failed" }
+                },
+                .Beat => (),
             }
         }
-        // What the shell wrote, while the server takes it.
+        if (try held.pump(mut c, name, now)).is_err() { return "failed" }
+        // "Last typed", for the sweep's 12 hours, at most once a minute.
+        if last_key_ms != 0 && now >= typed_written + TERM_TYPED_EVERY_MS {
+            if load_term_record(root, id) is .Some(r) {
+                let t = r.clone()
+                t.typed_ms = wall_ms()
+                let _ = try save_term_record(root, t) // discard: the next minute writes it again
+            }
+            typed_written = now
+        }
+        // What the shell wrote, while the server takes it, and the guest's answers to the input.
         if take_output(tun.pending()) {
-            let e = try c.next_for(name, output_wait_ms(now, last_key_ms))
+            let e = try c.next_for_or_reply(name, output_wait_ms(now, last_key_ms), held.ids().view_of())
             match e {
+                .Ok(.Some(.Reply { id: rid, reply })) => {
+                    if held.replied(rid, reply, now) is .Err(why) {
+                        let _ = term_put(mut tun, .Failed { why })
+                        return "failed"
+                    }
+                },
                 .Ok(.Some(.Output { data, .. })) => {
                     let at: u64 = 0
                     while at < data.len() {
@@ -264,9 +421,13 @@ priv fn relay_terminal(mut tun: objstore.Tunnel, mut c: guesthost.Conn<runtime.C
                     said_ms = now
                 },
                 .Ok(.Some(.Exited { exit, .. })) => {
-                    let _ = match exit {
-                        .Code { code } => term_put(mut tun, .Exited { code: code.to_i64() }),
-                        .Signal { signal, .. } => term_put(mut tun, .Exited { signal: signal.to_i64() }),
+                    // Stopped on purpose, the stop's word; else how it exited.
+                    let why = match load_term_record(root, id) { .Some(r) => r.stop_why.clone(), .None => "" }
+                    let _ = if why == "idle" || why == "stopped" { term_put(mut tun, .Ended { why }) } else {
+                        match exit {
+                            .Code { code } => term_put(mut tun, .Exited { code: code.to_i64() }),
+                            .Signal { signal, .. } => term_put(mut tun, .Exited { signal: signal.to_i64() }),
+                        }
                     }
                     return "exit"
                 },

@@ -83,7 +83,7 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         .ListSummaries | .SummaryFeed => .Asks { action: .ListSessions, subject: .Caller },
         .MarkSession | .Record | .Change => .Asks { action: .ReadSession, subject: .Path },
         // The session's owner alone, by key too (docs/blood-terminals.md).
-        .OpenTerminal | .ListTerminals => .Asks { action: .OpenTerminal, subject: .Path },
+        .OpenTerminal | .ListTerminals | .CloseTerminal => .Asks { action: .OpenTerminal, subject: .Path },
     }
 }
 

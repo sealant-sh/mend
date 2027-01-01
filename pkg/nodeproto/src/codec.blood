@@ -214,6 +214,7 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
         },
         .Image { image, state, why } => if image.len() <= MAX_REPO && (state == "ready" || state == "preparing" || state == "failed") && why.len() <= MAX_REASON { .None } else { .Some("image") },
         .TerminalRefused { session, id, why } => if is_uuid(session) && is_terminal_id(id) && why.len() <= MAX_REASON { .None } else { .Some("terminal") },
+        .TerminalEnded { session, id, why } => if is_uuid(session) && is_terminal_id(id) && term_word(why) { .None } else { .Some("terminal") },
         .Beat | .Room { .. } => .None,
     }
 }
@@ -238,6 +239,7 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
             for k in kept { if !is_uuid(k.project) || k.repo.is_empty() || k.repo.len() > MAX_REPO { return .Some("kept") } }
             .None
         },
+        .TerminalStop { session, id, why } => if is_uuid(session) && is_terminal_id(id) && term_word(why) { .None } else { .Some("terminal") },
         .Run { session, turn, prompt, repo, thread, agent, trace, repo_was, project, .. } => {
             if !project.is_empty() && !is_uuid(project) { return .Some("project") }
             if repo_was.len() > MAX_REPO_WAS { return .Some("repo") }
@@ -321,7 +323,7 @@ pub fn ToNode.session(m: ToNode) -> str {
     match m {
         .Welcome { .. } | .Beat | .Reports { .. } | .Kept { .. } => "",
         .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } | .Answer { session, .. } | .Login { session, .. } | .Git { session, .. } | .Network { session, .. } | .Env { session, .. } | .Tools { session, .. } => session.clone(),
-        .Terminal { session, .. } => session.clone(),
+        .Terminal { session, .. } | .TerminalStop { session, .. } => session.clone(),
     }
 }
 
@@ -383,5 +385,11 @@ pub fn TermOut.problem(m: TermOut) -> Option<str> {
         .Output { data } => if data.len() <= MAX_TERM_BYTES { .None } else { .Some("output") },
         .Exited { .. } | .Beat => .None,
         .Failed { why } => if why.len() <= MAX_REASON { .None } else { .Some("failed") },
+        .Ended { why } => if term_word(why) { .None } else { .Some("ended") },
     }
+}
+
+/// A word a terminal's end is said in, on either side.
+pub fn term_word(w: str) -> bool {
+    w == "unattached" || w == "idle" || w == "stopped" || w == "moved" || w == "access" || w == "closed" || w == "exit" || w == "lost"
 }
