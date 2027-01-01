@@ -66,6 +66,7 @@ test "a session of several repositories brings each into its own directory with 
         let port = free_port(r)?
         let server_log = rig_path(r, "server.log")
         let node_log = rig_path(r, "node.log")
+        let node2_log = rig_path(r, "node2.log")
         // The hook that stops a start between its repositories is kept from firing until the test
         // takes its file away.
         let between = rig_path(r, "between")
@@ -73,7 +74,7 @@ test "a session of several repositories brings each into its own directory with 
         let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], ["MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1"], server_log)?
         check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
         check(mut failures, wait_said(server_log, "MEND_SERVER_TEST_SEVERAL_REPOSITORIES is set", 1, 10_000), "the server says at its start that its test hook is set")
-        let node = try bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_END_IN_START=between:$between"])
+        let node: Result<Bg, std.sys.IoError> = try bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_END_IN_START=between:$between"])
         let ran = try {
             check(mut failures, wait_said(node_log, "this machine is", 1, 60_000), "the node is connected to its server")
             connect_test_login(port, r.key, "codex")?
@@ -98,14 +99,34 @@ test "a session of several repositories brings each into its own directory with 
             // Nothing of the layout is in either repository.
             check(mut failures, several_ws(r, s1, "git -C /workspace/repo/api status --porcelain --untracked-files=all | grep -v ' changes.txt$$' | wc -l") == "0", "nothing of the note or the links is in api")
 
+            // The person's own: a file at the top, a file of theirs where a link would be, and a link
+            // of their own; and changes in both repositories. The next turn makes the links again
+            // and leaves every one of them as it is, saying which place it left.
+            let put = several_ws(r, s1, "set -e; cd /workspace/repo; echo mine > mine.txt; rm .claude/skills/api-check; echo theirs > .claude/skills/api-check; ln -s /workspace/repo/web .claude/skills/mylink; echo a > api/a-change.txt; echo w > web/w-change.txt; echo done")
+            check(mut failures, put == "done", "the person's things are put: $put")
+            let (o1b, t1b) = several_turn(port, r.key, s1, mut failures)?
+            check(mut failures, o1b == "completed", "the next turn completed: $o1b $t1b")
+            check(mut failures, several_ws(r, s1, "cat /workspace/repo/mine.txt; test -L /workspace/repo/.claude/skills/api-check && echo link || cat /workspace/repo/.claude/skills/api-check; readlink /workspace/repo/.claude/skills/mylink") == "mine\ntheirs\n/workspace/repo/web", "the person's file, their file at a link's place and their own link are as they left them")
+            check(mut failures, wait_said(node_log, "/workspace/repo/.claude/skills/api-check is the person's, so nothing of the repositories is linked there", 1, 10_000), "and the node says it left that place to them")
+            check(mut failures, several_ws(r, s1, "readlink /workspace/repo/.claude/commands/api") == "/workspace/repo/api/.claude/commands", "api's commands are still linked")
+            // The node started again: the workspace's code is in (its record says so), so nothing is
+            // cleared and nothing brought in again; both repositories' changes are there.
+            if node is .Ok(b) { kill_bg(b) }
+            node = try bg_node_with(r, port, node2_log, [], ["MEND_NODE_TEST_END_IN_START=between:$between"])
+            check(mut failures, wait_said(node2_log, "this machine is", 1, 60_000), "the node started again is connected")
+            let (o1c, t1c) = several_turn(port, r.key, s1, mut failures)?
+            check(mut failures, o1c == "completed", "a turn after the node started again completed: $o1c $t1c")
+            check(mut failures, several_ws(r, s1, "cat /workspace/repo/api/a-change.txt /workspace/repo/web/w-change.txt /workspace/repo/mine.txt") == "a\nw\nmine", "the changes in both repositories and the person's file are all there")
+            check(mut failures, !(std.sys.Fs.read_text(node2_log) ?? "").contains("came in, in"), "nothing was brought in again")
+
             // 2. A third that is not there: the start ends at it, by its name, and no repository
             // after it is brought in.
             let three = several_project(port, r.key, "three", [api.clone(), docs.clone(), web.clone()], mut failures)?
             let s2 = session_in(port, r.key, three, mut failures)?
             let (o2, t2) = several_turn(port, r.key, s2, mut failures)?
             check(mut failures, o2 == "failed" && t2.contains("docs couldn't be brought in"), "the start ends at docs, by its name: $o2 $t2")
-            check(mut failures, wait_said(node_log, "repository 2 of 3, docs, did not come in, and the start ends there", 1, 10_000), "the node says where the start ended")
-            check(mut failures, !(std.sys.Fs.read_text(node_log) ?? "").contains("repository 3 of 3, web, came in"), "web, after it, is never brought in")
+            check(mut failures, wait_said(node2_log, "repository 2 of 3, docs, did not come in, and the start ends there", 1, 10_000), "the node says where the start ended")
+            check(mut failures, !(std.sys.Fs.read_text(node2_log) ?? "").contains("repository 3 of 3, web, came in"), "web, after it, is never brought in")
             // Once docs is there, the next start is clean and whole; api comes from what the
             // machine kept of its first start.
             std.sys.Fs.make_dir_all(docs)?
@@ -113,14 +134,14 @@ test "a session of several repositories brings each into its own directory with 
             let (o3, t3) = several_turn(port, r.key, s2, mut failures)?
             check(mut failures, o3 == "completed", "the next start, docs there, completed: $o3 $t3")
             check(mut failures, several_ws(r, s2, "for d in api docs web; do git -C /workspace/repo/$$d rev-parse --verify -q HEAD >/dev/null && echo $$d; done | tr '\\n' ' '") == "api docs web", "all three are in, each whole")
-            check(mut failures, wait_said(node_log, "came in from the pack this machine kept for its refs", 1, 10_000), "a repository the failed start brought in came from what the machine kept")
+            check(mut failures, wait_said(node2_log, "came in from the pack this machine kept for its refs", 1, 10_000), "a repository the failed start brought in came from what the machine kept")
 
             // 3. A stop between two repositories ends the start there; the next comes in whole.
             std.sys.Fs.remove(between)?
             let s3 = session_in(port, r.key, two, mut failures)?
             let (o4, t4) = several_turn(port, r.key, s3, mut failures)?
-            check(mut failures, wait_said(node_log, "between its repositories", 1, 10_000), "the start was stopped between its repositories")
-            let nlog = std.sys.Fs.read_text(node_log) ?? ""
+            check(mut failures, wait_said(node2_log, "between its repositories", 1, 10_000), "the start was stopped between its repositories")
+            let nlog = std.sys.Fs.read_text(node2_log) ?? ""
             let stop_at = match try nlog.find("between its repositories") { .Ok(i) => i, .Err(_) => 0 }
             let after = nlog[stop_at..nlog.len()].clone()
             check(mut failures, after.contains("web, did not come in, and the start ends there"), "that start ended at web, the one after the stop")
@@ -130,7 +151,7 @@ test "a session of several repositories brings each into its own directory with 
         if node is .Ok(b) { kill_bg(b) }
         kill_bg(srv)
         if !failures.is_empty() {
-            std.sys.Stdio.eprintln("--- server\n${std.sys.Fs.read_text(server_log) ?? ""}--- node\n${std.sys.Fs.read_text(node_log) ?? ""}---")
+            std.sys.Stdio.eprintln("--- server\n${std.sys.Fs.read_text(server_log) ?? ""}--- node\n${std.sys.Fs.read_text(node2_log) ?? ""}---")
         }
         end_rig(r)
         assert report(failures)
