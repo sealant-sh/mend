@@ -267,15 +267,22 @@ priv enum Heard {
 
 /// Reads what came and acts on its frames: the shell's bytes to the terminal, `replay` and `live`
 /// to the answers' filter, a ping answered.
-priv fn line_read(mut l: Line, mut ans: Answers, now: u64) -> Heard needs { std.sys.Net, std.sys.Random, std.sys.Stdio } {
-    let fd = std.os.from_raw(l.raw)
-    let buf = std.bytes.Bytes.new()
-    let got = try std.sys.Net.recv_upto(fd, mut buf, SHELL_RX_MAX)
-    let _ = std.os.into_raw(move fd)
-    match got {
-        .Ok(0) => return .Broke,
-        .Ok(_) => { for b in buf.view_of() { l.rx.push(b) } },
-        .Err(e) => if !(e.kind is .WouldBlock) { return .Broke },
+/// With `recv`, what the socket holds is read first (the poll said it is readable); without, only
+/// what is held already, as the bytes that came with the handshake. Every whole frame held is acted
+/// on before a stream that ended counts: a close with the shell's status, then the end of the
+/// connection, is the shell's end, not a line lost.
+priv fn line_read(mut l: Line, mut ans: Answers, now: u64, recv: bool = true) -> Heard needs { std.sys.Net, std.sys.Random, std.sys.Stdio } {
+    let ended = false
+    if recv {
+        let fd = std.os.from_raw(l.raw)
+        let buf = std.bytes.Bytes.new()
+        let got = try std.sys.Net.recv_upto(fd, mut buf, SHELL_RX_MAX)
+        let _ = std.os.into_raw(move fd)
+        match got {
+            .Ok(0) => ended = true,
+            .Ok(_) => { for b in buf.view_of() { l.rx.push(b) } },
+            .Err(e) => if !(e.kind is .WouldBlock) { ended = true },
+        }
     }
     let at: u64 = 0
     let heard: Heard = .Going
@@ -320,6 +327,7 @@ priv fn line_read(mut l: Line, mut ans: Answers, now: u64) -> Heard needs { std.
         l.rx.copy_within(0, at, rest)
         l.rx.truncate(rest)
     }
+    if heard is .Going && ended { return .Broke }
     heard
 }
 
@@ -392,6 +400,9 @@ priv fn run_shell(mut io: Io, at: Endpoint, session: str, short: str, id: str) -
     let _ = std.os.into_raw(move fd_in)
     if std.sys.Signals.poll_fd(sigs) is .Some(sfd) { std.sys.Poll.register_fd(mut p, sfd, std.sys.Token { raw: SHELL_TOKEN_SIG }, std.sys.Interest.of(.Readable)) ?? () }
     let line: Option<Line> = .Some(line0)
+    // What came with the handshake is acted on at once, with nothing more to wait for: a replay, a
+    // prompt, or the shell's end.
+    let fresh = true
     if line is .Some(l) { watch_line(mut p, l.raw) }
     let esc = Escapes.new('~')
     let ans = Answers.new()
@@ -462,11 +473,13 @@ priv fn run_shell(mut io: Io, at: Endpoint, session: str, short: str, id: str) -
         if !held.is_empty() && line is .Some(l) { let _ = line_send(l, 2, held.view_of()) }
         // What the server said, and whether the line went.
         let lost = false
-        if heard {
+        if heard || fresh {
+            let by_poll = heard
+            fresh = false
             let taken = line.take()
             if taken is .Some(l) {
                 let ll = l
-                match line_read(mut ll, mut ans, now) {
+                match line_read(mut ll, mut ans, now, by_poll) {
                     .Going => line = .Some(ll),
                     .Broke => {
                         std.sys.Net.close_quiet(std.os.from_raw(ll.raw))
@@ -540,6 +553,7 @@ priv fn run_shell(mut io: Io, at: Endpoint, session: str, short: str, id: str) -
                 .Open { line: l, .. } => {
                     watch_line(mut p, l.raw)
                     line = .Some(l)
+                    fresh = true
                     back = .None
                     kept = .Some(rr)
                     steady_at = now_ms() + SHELL_STEADY_MS

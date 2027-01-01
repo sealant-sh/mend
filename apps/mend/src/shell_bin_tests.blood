@@ -44,6 +44,11 @@ priv struct ShPlan {
     away_ms: u64 = 0
     /// While away, a connection is taken and never answered, as a server that went silent.
     hang: bool = false
+    /// The 101 and the first frames come in two sends, 300 ms apart; else in one, so the CLI has
+    /// them with the handshake's head, and nothing more comes after.
+    split: bool = false
+    /// The first line's shell has ended already: its `ended` and its close 4000 come in that send.
+    end_in_hello: bool = false
     /// The first line is closed with this code just after its prompt.
     close_first: u16 = 0
 }
@@ -145,18 +150,33 @@ priv fn sh_run(cli: str, root: str, args: str, steps: Vec<ShStep>, plan: ShPlan,
                         if head.starts_with("GET /sessions/$SH_SID/terminal ") && ws == 0 {
                             seen.opens += 1
                             seen.lines.push("")
-                            sh_send(conn, std.bytes.Bytes.from_vec(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Protocol: ${api.TERMINAL_PROTOCOL}\r\n\r\n")))
+                            // The head and the first frames, in one send unless the plan splits them.
+                            let hello = std.bytes.Bytes.from_vec(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Protocol: ${api.TERMINAL_PROTOCOL}\r\n\r\n"))
+                            if plan.split || plan.drop_each {
+                                sh_send(conn, hello)
+                                hello = std.bytes.Bytes.new()
+                                if plan.split { pause_ms(300) }
+                            }
                             if plan.drop_each {
                                 std.sys.Net.close_quiet(move conn)
                             } else {
-                                sh_text(conn, api.replay_frame(12))
-                                sh_bytes(conn, "old-output\r\n")
-                                sh_text(conn, api.live_frame())
-                                sh_bytes(conn, "standin$$ ")
-                                if plan.fullscreen { sh_bytes(conn, "\u{1b}[?1049h\u{1b}[?25l\u{1b}[?1000h\u{1b}[?2004hFULL") }
-                                if plan.close_first != 0 && seen.opens == 1 {
-                                    let p: Vec<u8> = [(plan.close_first >> 8).to_u8(), (plan.close_first & 255).to_u8()]
-                                    sh_send(conn, http.ws_encode_frame(true, 8, p.view_of(), .None))
+                                let frames = [
+                                    http.ws_encode_frame(true, 1, std.bytes.of_str(api.replay_frame(12)).view_of(), .None),
+                                    http.ws_encode_frame(true, 2, std.bytes.of_str("old-output\r\n").view_of(), .None),
+                                    http.ws_encode_frame(true, 1, std.bytes.of_str(api.live_frame()).view_of(), .None),
+                                    http.ws_encode_frame(true, 2, std.bytes.of_str("standin$$ ").view_of(), .None),
+                                ]
+                                for f in frames { hello.push_bytes(f.view_of()) }
+                                if plan.fullscreen { hello.push_bytes(http.ws_encode_frame(true, 2, std.bytes.of_str("\u{1b}[?1049h\u{1b}[?25l\u{1b}[?1000h\u{1b}[?2004hFULL").view_of(), .None).view_of()) }
+                                let closing: u16 = if plan.end_in_hello && seen.opens == 1 { 4000 } else if seen.opens == 1 { plan.close_first } else { 0 }
+                                if plan.end_in_hello && seen.opens == 1 { hello.push_bytes(http.ws_encode_frame(true, 1, std.bytes.of_str("{\"t\":\"ended\",\"why\":\"exit\",\"status\":3}").view_of(), .None).view_of()) }
+                                if closing != 0 {
+                                    let p: Vec<u8> = [(closing >> 8).to_u8(), (closing & 255).to_u8()]
+                                    hello.push_bytes(http.ws_encode_frame(true, 8, p.view_of(), .None).view_of())
+                                }
+                                sh_send(conn, hello)
+                                if closing != 0 {
+                                    // Then the end of the stream, as the server closes.
                                     std.sys.Net.close_quiet(move conn)
                                 } else {
                                     ws = std.os.into_raw(move conn)
@@ -281,6 +301,18 @@ test "mend shell shows the replay and the shell, types what is typed, masked, an
         check(mut failures, seen.typed.contains("hello\r"), "what was typed reached the shell: ${std.text.show(seen.typed)}")
         check(mut failures, !seen.unmasked, "every frame of the CLI's is masked")
         check(mut failures, seen.posts.len() == 1 && seen.posts[0].starts_with("POST /sessions/$SH_SID/terminals "), "one terminal was asked for: ${seen.posts.len()}")
+        // The same with the frames apart from the handshake, after a pause.
+        let seen2 = ShSeen {}
+        let ran2 = try sh_run(cli, "$root-split", "shell 0b9f", [ShStep { after: "standin$$", keys: "hello\r" }], ShPlan { exit_on: "hello", split: true }, mut seen2, mut failures)
+        check(mut failures, ran2 is .Ok(r) && r.code == 3 && r.out.contains("old-output"), "frames that come after the handshake are shown too: ${std.text.show(ran2)}")
+        // The shell ended already: its `ended` and close 4000 come with the handshake, then the
+        // stream ends. Its status, not a line lost.
+        let seen3 = ShSeen {}
+        let ran3 = try sh_run(cli, "$root-ended", "shell 0b9f", [], ShPlan { end_in_hello: true }, mut seen3, mut failures)
+        check(mut failures, ran3 is .Ok(r) && r.code == 3 && r.out.contains("the shell exited (3)") && !r.out.contains("reconnecting"), "a shell's end that came with the handshake is its end: ${std.text.show(ran3)}")
+        check(mut failures, seen3.opens == 1, "and nothing was come back to: ${seen3.opens}")
+        std.sys.Fs.remove_tree("$root-split") ?? ()
+        std.sys.Fs.remove_tree("$root-ended") ?? ()
         assert check_all(failures)
     }
 }
