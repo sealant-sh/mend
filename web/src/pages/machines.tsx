@@ -1,5 +1,6 @@
 import { InlineAlert } from "@mend/ui/components/banner";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@mend/ui/components/ui/alert-dialog";
+import { CopyField } from "@mend/ui/components/copy-field";
 import { Button } from "@mend/ui/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@mend/ui/components/ui/empty";
 import { Field, FieldDescription, FieldLabel } from "@mend/ui/components/ui/field";
@@ -10,7 +11,6 @@ import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } fr
 
 import type { Me, MachineChanged } from "#/api/generated.ts";
 import { changeMachine, listMachines, removeMachine, serverReports } from "#/api/routes.ts";
-import { Coded } from "#/components/coded.tsx";
 import { useFocusAfterChange } from "#/components/focus-back.ts";
 import { QueryError, QueryPending } from "#/components/route-screens.tsx";
 import { changeRefusal, elsewhereFor, facts, isIn, type Machine, ordered, stateSentence, whoseWords } from "#/lib/machines.ts";
@@ -51,15 +51,13 @@ function ReportsLine() {
   if (reports.data === undefined) return null;
   const w = memberLine(reports.data.to);
   return (
-    <p className="text-meta text-muted-foreground" aria-label="Error reports">
-      {w.title}
-      {w.detail === "" ? null : (
-        <>
-          {" "}
-          <Coded text={w.detail} />
-        </>
-      )}
-    </p>
+    <div className="grid gap-2" role="group" aria-label="Error reports">
+      <p className="text-meta text-muted-foreground">
+        {w.title}
+        {w.detail === "" ? null : ` ${w.detail}`}
+      </p>
+      {w.command === "" ? null : <CopyField value={w.command} label="Copy command" className="w-full max-w-xl" />}
+    </div>
   );
 }
 

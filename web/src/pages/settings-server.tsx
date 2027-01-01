@@ -21,7 +21,7 @@ import { day } from "#/lib/time.ts";
 import type { Words } from "#/lib/words.ts";
 
 /**
- * Settings → Server → Organizations and accounts, for the server's operator alone
+ * Settings → Server, for the server's operator alone
  * (docs/blood-access.md, "The operator"): its organizations, made here with their first owner's
  * invitation, their limits and another owner's invitation; and its accounts, a reset link for any
  * and disabling one. None of it reads what an organization holds. The server's own settings (error
@@ -35,7 +35,7 @@ const reportsQuery = () => queryOptions({ queryKey: ["operator", "error-reportin
 export function ServerSettings() {
   const me = useSuspenseQuery(meQuery()).data;
   return (
-    <SettingsPage page="server" intro="This server's organizations and accounts, and its error reports. You make an organization with its first owner's invitation, and can give any account a reset link; what an organization holds stays its own.">
+    <SettingsPage page="server" intro="This server's organizations, its accounts, and whether it sends its error reports. You make an organization with its first owner's invitation, and can give any account a reset link; what an organization holds stays its own.">
       {me.operator ? (
         <>
           <Organizations />

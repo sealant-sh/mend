@@ -41,7 +41,7 @@
       - button "Remove…"
       - paragraph: "Drain: it takes nothing new; each session on it is saved and stopped, and goes on when a machine may take it at its next prompt."
       - status
-  - paragraph:
-    - text: "Error reports are on. This server sends a report of each error to the people who make Mend. If you run a machine of your own here, you can keep it from sending any:"
-    - code: mend node install -- --no-error-reports
-    - text: .
+  - group "Error reports":
+    - paragraph: "Error reports are on. This server sends a report of each error to the people who make Mend. If you run a machine of your own here, you can keep it from sending any by running this on it:"
+    - paragraph: mend node install -- --no-error-reports
+    - button "Copy command"

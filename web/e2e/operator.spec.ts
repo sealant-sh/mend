@@ -148,6 +148,6 @@ test("someone who isn't the operator sees no Server group, and its page says so"
   await signIn(page, server, bea);
   await page.goto(`${server.url}/settings/server`);
   await expect(page.getByText("Only this server's operator manages its organizations and accounts.")).toBeVisible();
-  await expect(page.getByRole("link", { name: "Organizations and accounts" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Server", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Make an organization" })).toHaveCount(0);
 });

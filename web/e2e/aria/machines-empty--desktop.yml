@@ -32,4 +32,5 @@
   - paragraph: "On this computer, run:"
   - text: mend node pair http://HOST
   - paragraph: It shows a code and a link. Open the link here, signed in, and approve the code. The machine then shows on this page and takes your sessions; one person's sessions never go to another's machine.
-  - paragraph: Error reports are off.
+  - group "Error reports":
+    - paragraph: Error reports are off.

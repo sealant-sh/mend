@@ -147,11 +147,11 @@ export const machinesLine = (v: OperatorReports): string | null => {
   return `${names.join(", ")}. Their owner said no for them, or they have no Sentry of their own named.`;
 };
 
-/** What everyone signed in reads, where they pair a machine. */
-export const memberLine = (to: string): Words => {
-  if (to === "off") return { title: "Error reports are off.", detail: "" };
+/** What everyone signed in reads, where they pair a machine, and the command to copy, if any. */
+export const memberLine = (to: string): Words & { readonly command: string } => {
+  if (to === "off") return { title: "Error reports are off.", detail: "", command: "" };
   const where = to === "makers" ? "the people who make Mend" : "its operator's Sentry";
-  return { title: "Error reports are on.", detail: `This server sends a report of each error to ${where}. If you run a machine of your own here, you can keep it from sending any: ${NO_REPORTS_COMMAND}.` };
+  return { title: "Error reports are on.", detail: `This server sends a report of each error to ${where}. If you run a machine of your own here, you can keep it from sending any by running this on it:`, command: NO_REPORTS_COMMAND };
 };
 
 /** What the section says after turning reports off: one request may already be on its way. */

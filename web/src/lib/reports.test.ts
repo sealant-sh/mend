@@ -85,8 +85,9 @@ describe("the counts, the machines, and what everyone reads", () => {
   });
 
   it("tells everyone where reports go, and a machine's owner how to say no", () => {
-    expect(memberLine("off")).toEqual({ title: "Error reports are off.", detail: "" });
-    expect(memberLine("own").detail).toBe("This server sends a report of each error to its operator's Sentry. If you run a machine of your own here, you can keep it from sending any: mend node install -- --no-error-reports.");
+    expect(memberLine("off")).toEqual({ title: "Error reports are off.", detail: "", command: "" });
+    expect(memberLine("own").detail).toBe("This server sends a report of each error to its operator's Sentry. If you run a machine of your own here, you can keep it from sending any by running this on it:");
+    expect(memberLine("own").command).toBe("mend node install -- --no-error-reports");
     expect(memberLine("makers").detail).toContain("to the people who make Mend.");
   });
 

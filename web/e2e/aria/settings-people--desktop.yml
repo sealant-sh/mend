@@ -24,7 +24,7 @@
 - text: Server
 - list:
   - listitem:
-    - link "Organizations and accounts":
+    - link "Server":
       - /url: /settings/server
 - button "Ada Lovelace ada , account menu"
 - main:
