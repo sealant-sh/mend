@@ -679,8 +679,8 @@ pub fn purge_due(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
 }
 
 /// What is left of deleted session `id` goes, in one transaction: its turns, its record, its
-/// workspaces' rows, its worktree and everything that names it, its checkpoints, needs and
-/// landings. The session's own row stays, with who deleted it, when, and what they were
+/// workspaces' rows, its worktree and everything that names it, its checkpoints, needs, landings,
+/// pull requests, its agent's requests and each person's mark on it. The session's own row stays, with who deleted it, when, and what they were
 /// told; nothing else of it is kept.
 pub fn purge_session(id: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
@@ -706,7 +706,15 @@ pub fn purge_session(id: str) -> bool needs { sql.Db } fails { sql.Error } {
         // Its landings' rows: the branches they pushed are the project's, and stay. The server's
         // refs of the session go at the checkpointer's next sweep, which counts a deleted
         // session as gone, whichever of the two comes first.
+        // Its pull requests' rows (the repository's address, a title, a body) and its landings':
+        // what they put on the forge is the project's, and stays.
+        let _ = tx.exec(sql"DELETE FROM pull_requests WHERE session_id = $id::uuid")?
         let _ = tx.exec(sql"DELETE FROM landings WHERE session_id = $id::uuid")?
+        // What its agent asked, answered or not, before the turns they name; each person's mark on it;
+        // and any operation id left.
+        let _ = tx.exec(sql"DELETE FROM agent_requests WHERE session_id = $id::uuid")?
+        let _ = tx.exec(sql"DELETE FROM session_marks WHERE session_id = $id::uuid")?
+        let _ = tx.exec(sql"DELETE FROM operations WHERE session_id = $id::uuid")?
         let _ = tx.exec(sql"UPDATE sessions SET base_commit = '', title = '', last_seq = 0 WHERE id = $id::uuid")?
         let _ = tx.exec(sql"DELETE FROM turns WHERE session_id = $id::uuid")?
         let _ = tx.exec(sql"UPDATE sessions SET purged_at = now() WHERE id = $id::uuid")?

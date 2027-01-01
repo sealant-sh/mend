@@ -423,6 +423,13 @@ worktrees due, which Postgres read here by whole scans of these small tables (9,
 is larger than a few pages. The deletes are bounded: 512 a look, four at once, and a minute at most,
 so a slow or silent store holds up the idle stops and purges of a look for a minute at most.
 
+A deleted session's purge takes every row that names it but its own, the tombstone: its turns and
+record, its workspaces', worktree's and landings' rows, its pull requests, what its agent asked
+(answered or not, before the turns they name), each person's mark on it and any operation id
+(`purge_session`, `purge_tests.blood`). One that cannot be purged is said, with its error, and
+passed over: `purge_due` takes the oldest first, so a failure that ended the look would have held
+every later purge, and the rest of the look, for good (`retention_purge_tests.blood`).
+
 S3's multi-object delete (1,000 keys a request) would make the 1,120 requests two. It needs a
 Content-MD5 header, which `pkg/ossl` does not compute yet; not built.
 

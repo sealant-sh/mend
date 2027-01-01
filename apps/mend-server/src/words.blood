@@ -103,6 +103,7 @@ pub fn words() -> Vec<str> {
         "server.retention",
         "server.retention.deleter",
         "server.retention.run_retention",
+        "server.retention.purge",
         "server.run_front",
         "server.serve",
         "wire.too_large",

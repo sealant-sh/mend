@@ -1,0 +1,49 @@
+namespace store
+
+// A deleted session's purge (`purge_session`) with what ordinary use leaves in it: requests its agent
+// asked, one still open and one answered, a pull request, and a person's mark. Afterwards no table
+// that names a session holds a row of it: its own row in `sessions` stays, the tombstone that says
+// who deleted it, when, and what they were told.
+
+@tag("db")
+test "a deleted session whose agent asked something, with a pull request and a mark, is purged, and nothing that names it is left" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("session purge") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let t = p_queue_prompt(ada, sid, "ask me")? ?? fail sql.Error.NotFound
+                let tid = t.id.clone()
+                // Two requests of its agent's: one still open, one answered.
+                let _ = sql"INSERT INTO agent_requests (session_id, id, turn_id, node_id, ask, kind, title, reason, state, deadline) VALUES ($sid::uuid, 'r-open', $tid::uuid, 'n1', 'question', 'input', 'Which one?', '', 'open', now() + interval '1 hour')".exec()?
+                let _ = sql"INSERT INTO agent_requests (session_id, id, turn_id, node_id, ask, kind, title, reason, state, decision, answered_by, answered_at, deadline) VALUES ($sid::uuid, 'r-done', $tid::uuid, 'n1', 'approval', 'command', 'Run it?', '', 'answered', 'accept', $ada::uuid, now(), now() + interval '1 hour')".exec()?
+                // A pull request from it, and a person's mark on it.
+                let _ = sql"INSERT INTO pull_requests (session_id, repository, head, title, body) VALUES ($sid::uuid, 'https://github.com/acme/app.git', 'mend/x', 'Fix the login loop', 'what it does')".exec()?
+                let _ = sql"INSERT INTO session_marks (person_id, session_id, done_at) VALUES ($ada::uuid, $sid::uuid, now())".exec()?
+                // Deleted, with nothing left in a workspace or the store.
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed', settled_at = now() WHERE id = $tid::uuid".exec()?
+                let _ = sql"UPDATE sessions SET deleted_at = now() WHERE id = $sid::uuid".exec()?
+                let purged = try purge_session(sid)
+                if purged is .Err(e) { std.sys.Stdio.eprintln("purge_session failed: ${std.text.show(e)}") } // what a failure was, for its report
+                assert purged.ok() ?? false
+                assert sql"SELECT purged_at IS NOT NULL FROM sessions WHERE id = $sid::uuid".scalar<bool>()?
+                // Every table that names a session holds nothing of it: `sessions` names it by its
+                // own id, and its row is the tombstone.
+                let tables = sql"SELECT coalesce(string_agg(table_name::text, ',' ORDER BY table_name), '') FROM information_schema.columns WHERE column_name = 'session_id' AND table_schema = current_schema()".scalar<str>()?
+                assert tables.contains("agent_requests") && tables.contains("pull_requests") && tables.contains("session_marks")
+                for tname in tables.split(",") {
+                    let table = sql.frag(tname)
+                    let n = sql"SELECT count(*)::bigint FROM ${table} WHERE session_id = $sid::uuid".scalar<i64>()?
+                    std.test.assert_eq(tname, n, 0)
+                }
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
