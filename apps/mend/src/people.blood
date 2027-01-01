@@ -22,7 +22,8 @@ pub const ACCESS_HELP: str = """
       mend keys [--json]                             your keys in this organization
       mend keys add <name> [--days N]                a new key, shown once (0 days: never expires)
       mend keys revoke <key id>
-      mend invite [--owner] [--days N] [--note TEXT] a link that makes whoever opens it a member
+      mend invite [--owner] [--days N] [--note TEXT]
+                                                     a link that makes whoever opens it a member
       mend invitations [--json]
       mend invitations revoke <invitation id>
       mend join [--name NAME] [--login LOGIN]        a new account, or the one with that login
@@ -49,6 +50,8 @@ pub const ACCESS_HELP: str = """
       mend operator org invite <org id>              another owner's link
       mend operator reset <person id>
       mend operator disable <person id>
+
+    With --json, each prints the server's answer as one JSON object, indented.
 
     Commands an access key may not do sign in with your password for that one command. Give
     --login NAME (or MEND_LOGIN) for your login. The password is asked for without showing it;
@@ -146,7 +149,7 @@ priv fn next_secret(mut s: Secrets, prompt: str) -> std.Redacted<str> needs { st
         s.read = true
     }
     let .Some(line) = s.lines.get_cloned(s.next) else {
-        say(if s.file.is_empty() { "no password on standard input: give it on its first line, or run mend in a terminal." } else { "${s.file} has no line ${s.next + 1} for the password." })
+        say(if s.file.is_empty() { "no password on standard input: give it on its first line, or run the command in a terminal." } else { "${s.file} has no line ${s.next + 1} for the password." })
         fail done(2)
     }
     s.next += 1

@@ -762,6 +762,7 @@ pub fn help_for(topic: str) -> Option<str> {
         "connect" => """
             Usage: mend connect codex [--api-key [--endpoint <url>]] [--from-file <auth.json>]
                    mend connect claude [--api-key [--endpoint <url>]]
+                   mend connect github|gitlab [--host <host>]
 
             Gives the server a login of your own for the agent, which every session of yours
             runs on and nobody else's does. The server keeps it sealed and never shows it again.
@@ -1018,7 +1019,16 @@ pub fn help_for(topic: str) -> Option<str> {
         "server" | "server start" | "server stop" | "server status" | "server logs" | "server password" => return .Some(SERVER_HELP),
         _ => return .None,
     }
-    .Some("$body$EXIT_TEXT")
+    .Some("$body${json_note(topic, body)}$EXIT_TEXT")
+}
+
+/// What `--json` prints, for a help that names it and does not say: one object per line for the
+/// commands that list or follow, one object for the rest.
+pub fn json_note(topic: str, body: str) -> str {
+    if !body.contains("--json") || body.contains("JSON") { return "" }
+    let lines: Vec<str> = ["sessions", "project ls", "logins", "checkpoints", "codex", "claude", "send", "attach"]
+    if lines.contains(topic) { return "    With --json, it prints one JSON object per line.\n\n" }
+    "    With --json, it prints one JSON object, on one line.\n\n"
 }
 
 pub const SERVER_HELP: str = """
