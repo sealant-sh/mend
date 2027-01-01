@@ -67,13 +67,50 @@ says so where it opens.
 
 ## The bytes' way
 
-**Browser to server:** a WebSocket at `GET /sessions/{id}/terminal` (`?attach=<terminal>` to
-rejoin), with the session cookie and an `Origin` the server allows (ADR 0004's rule), or a key in
-`Authorization` for the CLI; never a token in a URL. The pinned Blood `http` (v0.0.28) has the
-handshake and the frames but no socket: a probe built with the pinned toolchain gave
-`http.websocket_accept_key("dGhlIHNhbXBsZSBub25jZQ==")` as RFC 6455's `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`
-and decoded a masked binary frame with `http.ws_decode_frame`. So the server answers 101 and takes
-the socket over as it does `/node/channel`, and frames it with those.
+**Browser to server, in two steps.** The pinned Blood `http` (v0.0.28) answers an upgrade only
+from the reactor: an `Outcome.Upgrade` from a worker is a plain 501. But the checks a terminal
+needs read the database (who the cookie or key is, `OpenTerminal`, whether a workspace runs, how
+many terminals are open). A browser reads nothing of a refused handshake either, only an `error`
+event. So the checks come first, as a request of their own, and the upgrade then needs only
+memory:
+
+1. `POST /sessions/{id}/terminals` with `{ rows, cols, attach? }`, on a worker, with the cookie
+   and ADR 0004's rule or a key. Every check is here, refused in JSON that the console and `mend`
+   both read: 401; 403 for someone who is not the session's owner, or a request from another
+   site; 404; 409 `not_running` or `too_many`; 400. It answers 201
+   `{ terminal, ticket, expires_in: 30 }` and writes `terminal.opened`. The ticket is one use and
+   lasts 30 s. The server keeps only its hash, with the session, the terminal and the hash of the
+   credential that asked.
+2. `GET /sessions/{id}/terminal`, a WebSocket whose `Sec-WebSocket-Protocol` offers
+   `mend.terminal.v1` and `mend.ticket.<ticket>`, so no token is ever in a URL. It is answered on
+   the reactor from memory: the ticket must be unexpired and for this session, and is spent on its
+   first use. The request must carry the same cookie or key the ticket was made for. A cookie
+   needs an `Origin` the server is reached at, always, as a write does: a cross-site page can open
+   a WebSocket with the person's cookie, and ADR 0004 lets any `GET` through. Anything else is
+   403 `ticket`, with no more said. The answer is 101 with `mend.terminal.v1` alone.
+
+**Tickets.**
+
+- A ticket counts as an open terminal from the `POST` on. It counts in the session's 4, and in the
+  node's and the server's caps. A ticket that expires unused is freed, and gets its
+  `terminal.closed` (0 s, 0 bytes, "never connected"), so the audit shows no terminal that never
+  ends.
+- The owner may be removed, or the key revoked, between the `POST` and the 101, and the reactor
+  cannot ask the database. So the terminal's own thread decides again before it relays the first
+  byte, and every second after that (below).
+- The ticket travels in `Sec-WebSocket-Protocol`. No access log, span, error report or refusal
+  holds that header, and it is never echoed back. The server's secrets test checks this with a
+  marker, and `blood-secrets.md` gives the ticket a row.
+- `attach` is checked in the `POST`: it must be a terminal of this session in the workspace's
+  incarnation (below), and the ticket is bound to it.
+- The server keeps tickets in memory, so a server that starts again has none. The console and
+  `mend shell` take a 403 `ticket` as that, ask for a new one once, and say so only if that also
+  fails.
+
+The pinned `http` has the handshake and the frames but no socket: a probe built with the pinned
+toolchain gave `http.websocket_accept_key("dGhlIHNhbXBsZSBub25jZQ==")` as RFC 6455's
+`s3pPLMBiTxaQ9kYGzzhZRbK+xOo=` and decoded a masked binary frame with `http.ws_decode_frame`. So
+the server takes the socket over as it does `/node/channel`, and frames it with those.
 
 **Server to node:** not over the node's one channel. The engine is one thread, and `Entries` go to
 the database on it; a busy terminal there would hold up every turn. The server tells the node on
@@ -140,10 +177,12 @@ Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
 ## The pieces, in order
 
 1. **Access and the API, with the WebSocket** (one PR): `OpenTerminal`, the audit actions, the
-   route and its contract (101, 403, 404, 409 `too_many`, `not_running`); the server's upgrade with
-   the cookie, `Origin` and key checks, framed with `http`'s helpers, against a stand-in terminal.
-   Tests: the access table and walk, plain frame tests, the access suite's refusals (a cross-site
-   Origin, a reader, no credential).
+   two routes and their contract (the `POST`'s 201, 401, 403, 404, 409 `too_many` and
+   `not_running`; the upgrade's 101 and 403 `ticket`), the tickets, and the server's upgrade with
+   the credential and `Origin` checks, framed with `http`'s helpers, against a stand-in terminal.
+   Tests: the access table and walk, plain frame and ticket tests, the access suite's refusals (a
+   cross-site Origin, a reader, an organization's owner, no credential; a spent ticket, another
+   session's, another credential's, a missing Origin).
 2. **Node and guest:** nodeproto 23, `/node/terminal`, the node's guest connection, the shell's
    user, environment (puts back `blood-project-env.md`'s terminal sentence) and size, the relay.
    Tests: a Docker workspace running `stty size`, `tty`, input echoed, a resize, a second terminal,
