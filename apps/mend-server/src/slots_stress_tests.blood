@@ -22,10 +22,19 @@ priv fn stress_done(port: u16, key: str, sid: str, t: str, label: str, ms: u64) 
     (outcome == "completed" && text == reply_to(label, 10), outcome)
 }
 
+/// What Docker lists of session `sid`'s containers now: id, name, state, creation and status.
+priv fn stress_listed(sid: str) -> str needs { std.sys.Process } {
+    match try sh_run("docker ps -a --no-trunc --format '{{.ID}} {{.Names}} {{.State}} created {{.CreatedAt}} {{.Status}}' | grep -F '${sid.replace("-", "")}' || echo none") { .Ok(x) => x.stdout.trim(), .Err(_) => "docker ps did not run" }
+}
+
 /// Lets the hold in session `sid`'s workspace go: "" once the file is gone, or what the exec said.
 priv fn stress_let_go_once(r: Rig, sid: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     match try in_workspace(r, sid, "agent", "rm -f /workspace/repo/codex-hold && test ! -e /workspace/repo/codex-hold && echo let-go") {
-        .Ok(o) => if o.status == (std.sys.Exit.Code { code: 0 }) && o.stdout.trim() == "let-go" { "" } else { "status ${std.text.show(o.status)}, out '${o.stdout.trim()}', err '${o.stderr.trim()}'" },
+        .Ok(o) => if o.status == (std.sys.Exit.Code { code: 0 }) && o.stdout.trim() == "let-go" { "" } else {
+            // What Docker lists of the workspace at that moment, beside the exec's words.
+            let listed = stress_listed(sid)
+            "status ${std.text.show(o.status)}, out '${o.stdout.trim()}', err '${o.stderr.trim()}'; docker lists: $listed"
+        },
         .Err(e) => "the exec did not run: ${std.text.show(e)}",
     }
 }
@@ -98,6 +107,7 @@ priv fn stress_rounds(kit: Kit, offset: u64) -> bool needs { linux.Sys, std.sys.
             while now_ns() < deadline && (phase_of(port, r.key, a)? != "running" || phase_of(port, r.key, b)? != "running") { sleep_ms(100) }
             let (pa, pb) = (phase_of(port, r.key, a)?, phase_of(port, r.key, b)?)
             check(mut failures, pa == "running" && pb == "running", "$said_round: both held turns run at once within 120 s: $pa, $pb")
+            let at_start = "at ${std.sys.Clock.now() / 1_000_000} ms: a ${stress_listed(a)} | b ${stress_listed(b)}"
             if !failures.is_empty() { break }
             if silence > 0 { sleep_ms(silence * 1_000) } // wait: the silence of a held turn is what this round varies
             let tc = prompt(port, r.key, c, "third $k", mut failures)?
@@ -108,6 +118,7 @@ priv fn stress_rounds(kit: Kit, offset: u64) -> bool needs { linux.Sys, std.sys.
             }
             let (first, t_first, l_first, second, t_second, l_second) = if a_first { (a.clone(), ta.clone(), "hold a $k", b.clone(), tb.clone(), "hold b $k") } else { (b.clone(), tb.clone(), "hold b $k", a.clone(), ta.clone(), "hold a $k") }
             let (went1, tries1) = stress_let_go(r, first)
+            if !tries1.is_empty() { exec_failed.push("$said_round, when both first ran, Docker listed: $at_start; once the first went: ${stress_listed(first)}") }
             for t in tries1 { exec_failed.push("$said_round, the first: $t") }
             check(mut failures, went1, "$said_round: the first is let go in its own workspace within 30 s")
             let (c_ok, c_out) = stress_done(port, r.key, c, tc, "third $k", 120_000)?
@@ -128,6 +139,15 @@ priv fn stress_rounds(kit: Kit, offset: u64) -> bool needs { linux.Sys, std.sys.
     std.sys.Stdio.eprintln("slots-stress: from variation $offset, $rounds rounds passed${if failures.is_empty() { "" } else { "; then $said_round failed" }}; ${exec_failed.len()} releases failed and were tried again")
     for x in exec_failed { std.sys.Stdio.eprintln("slots-stress: a release failed: $x") }
     if !failures.is_empty() {
+        // Each session's stand-in first, short: a long output is cut in its middle.
+        for (label, sid) in watched {
+            let said = match try in_workspace(r, sid, "agent", "echo \"holds: $$(cat /tmp/fake-codex.hold 2>/dev/null | tr '\\n' ';')\"; test -e /workspace/repo/codex-hold && echo 'codex-hold is there' || echo 'codex-hold is gone'; ps -eo pid,stat,etimes,args | grep -v ' ps ' | tail -n 12") { .Ok(o) => "${o.stdout}${o.stderr}", .Err(e) => std.text.show(e) }
+            std.sys.Stdio.eprintln("slots-stress: $label ($sid), its stand-in now:\n$said")
+            if !out_dir.is_empty() {
+                let _ = try sh_run("mkdir -p '$out_dir/from-$offset'") // discard: the copy is for the artifact; the words above are printed whatever it does
+                let _ = try std.sys.Fs.write(std.path.join(out_dir, "from-$offset/$label.txt"), std.bytes.of_str(said)) // discard: as above
+            }
+        }
         for (label, sid) in watched {
             let agent = match try in_workspace(r, sid, "agent", "cat /tmp/fake-codex.hold 2>&1; tail -n 20 /tmp/fake-codex.in 2>&1") { .Ok(o) => o.stdout, .Err(e) => std.text.show(e) }
             std.sys.Stdio.eprintln("--- $label ($sid)\n  node:\n    ${records_of(node_log, sid)}\n  server:\n    ${records_of(server_log, sid)}\n  its stand-in:\n$agent")

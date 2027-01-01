@@ -85,6 +85,10 @@ jobs:
           burners=()
           for i in $(seq "$(nproc)"); do (while :; do :; done) & burners+=($!); done # kill: this script's own children, by the pids $! gave it
           (while :; do dd if=/dev/zero of="$RUNNER_TEMP/burn" bs=1M count=256 conv=fsync status=none; done) & burners+=($!) # kill: this script's own child, by the pid $! gave it
+          # Every container's create, start, die, destroy and rename on this Docker, with times,
+          # for the whole run: three rigs share it.
+          mkdir -p "$MEND_STRESS_OUT"
+          docker events --format '{{.TimeNano}} {{.Type}} {{.Action}} {{.Actor.ID}} {{index .Actor.Attributes "name"}}' --filter type=container > "$MEND_STRESS_OUT/docker-events.txt" & burners+=($!) # kill: this script's own child, by the pid $! gave it
           status=0
           python3 -I tooling/gates/gates.py run slots-stress --test-timeout 2400 || status=$?
           kill "${burners[@]}" 2>/dev/null || true # kill: this script's own children, by the pids $! gave it
