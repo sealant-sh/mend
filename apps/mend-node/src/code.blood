@@ -396,7 +396,7 @@ priv fn is_shallow(path: str) -> bool needs { std.sys.Process } {
 /// Puts the code from `repo` at `REPO` in the workspace, cloned there by `git` as `user`, and
 /// returns the commit it starts from. A path on this machine goes in as a bundle of its branches.
 /// Run again after a crash, it starts over.
-pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str) -> str needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str, old_bundle: bool = false) -> str needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     // A start cut short (a node that died mid-stream) may have left its bundle, under a name of
     // its own, up to the repository's size: it goes with the clone.
     need(exec(mut c, user, ["sh", "-c", "rm -rf \"$1\" /tmp/mend-code-*.bundle", "mend-clear", REPO], "/", [])?, "clear $REPO and any bundle left in /tmp")?
@@ -414,7 +414,7 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, 
         // A shallow clone's bundle names commits it does not hold, and git's clone of it says
         // only "remote did not send all necessary objects": say what to do instead.
         if is_shallow(path) { fail broke(SHALLOW_WORDS) }
-        let done = try pack_in(mut c, user, repo, path, scratch_root)
+        let done = if old_bundle { try bundle_in(mut c, user, path) } else { try pack_in(mut c, user, repo, path, scratch_root) }
         if done is .Err(b) {
             // Nothing half made stays: the next start finds no repository, and brings it in whole.
             let _ = try exec(mut c, user, ["rm", "-rf", REPO], "/", []) // discard: the start fails with what went wrong, and the next clears it too
@@ -451,4 +451,145 @@ pub fn diff(mut c: guesthost.Conn<runtime.Channel>, user: str, base: str) -> std
     let _ = exec(mut c, user, ["rm", "-f", index], "/", [])?
     need(d, "git diff")?
     d.out
+}
+
+// MEASURING DRAFT ONLY (MEND_NODE_TEST_CLONE_BUNDLE=1): #2418's way, the bundle cloned in the guest.
+
+priv enum GitPieceOld {
+    Bytes(Vec<u8>)
+    Done { ok: bool, why: str }
+}
+
+priv enum PouredOld {
+    Whole { bytes: u64 }
+    Cut { why: str, bytes: u64 }
+}
+
+priv fn bundle_args_old(path: str) -> Vec<str> {
+    ["-c", "core.bigFileThreshold=8m", "-C", path.clone(), "bundle", "create", "--quiet", "-", "--all"]
+}
+
+priv fn read_bundle_old(path: str, pieces: std.sync.Channel<GitPieceOld>) needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.args = bundle_args_old(path)
+    let started = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
+    let child = match move started {
+        .Ok(ch) => ch,
+        .Err(e) => {
+            let _ = pieces.send(.Done { ok: false, why: "cannot run git: ${std.text.show(e.kind)}" })
+            return
+        },
+    }
+    child.close_stdin()
+    let piece = std.bytes.Bytes.with_capacity(BUNDLE_PIECE)
+    let eof = false
+    while !eof {
+        let n = try child.read_stdout_some(mut piece)
+        match n {
+            .Ok(0) => eof = true,
+            .Ok(_) => {},
+            .Err(e) => {
+                child.abort()
+                let _ = pieces.send(.Done { ok: false, why: "reading git's bundle: ${std.text.show(e.kind)}" })
+                return
+            },
+        }
+        // Exactly a piece at a time: what git gave past it waits for the next.
+        while piece.len() >= BUNDLE_PIECE || (eof && piece.len() > 0) {
+            let take = std.num.min(BUNDLE_PIECE, piece.len())
+            let out: Vec<u8> = piece.view_range(0, take).to_vec()
+            let rest = piece.len() - take
+            piece.copy_within(0, take, rest)
+            piece.truncate(rest)
+            if pieces.send(.Bytes(out)).is_err() {
+                child.abort()
+                return
+            }
+        }
+    }
+    let closed = try child.close()
+    let _ = match closed {
+        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) => pieces.send(.Done { ok: true, why: "" }),
+        .Ok(o) => pieces.send(.Done { ok: false, why: "git bundle create: ${std.text.show(o.status)}: ${o.stderr.trim()}" }),
+        .Err(e) => pieces.send(.Done { ok: false, why: "git bundle create: ${std.text.show(e.kind)}" }),
+    }
+}
+
+priv fn pour_bundle_old(mut c: guesthost.Conn<runtime.Channel>, name: str, path: str, mut times: PourTimes) -> PouredOld needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let pieces: std.sync.Channel<GitPieceOld> = std.sync.Channel.new(1)
+    let bytes: u64 = 0
+    let result: PouredOld = .Cut { why: "git's bundle ended before git said how", bytes: 0 }
+    scope {
+        let reader = fork { read_bundle_old(path, pieces) }
+        loop {
+            let r0 = std.sys.Clock.now()
+            let got = try pieces.recv()
+            times.git_ns += std.sys.Clock.now() - r0
+            match move got {
+                .Ok(.Bytes(b)) => {
+                    let p0 = std.sys.Clock.now()
+                    let wrote = try c.write_input_counted(name, b.view_of(), mut times.waits)
+                    times.put_ns += std.sys.Clock.now() - p0
+                    times.pieces += 1
+                    if wrote is .Err(e) {
+                        result = .Cut { why: "the workspace took no more of it: ${show_error(e)}", bytes }
+                        break
+                    }
+                    bytes += b.len()
+                },
+                .Ok(.Done { ok, why }) => {
+                    result = if ok { PouredOld.Whole { bytes } } else { PouredOld.Cut { why: why.clone(), bytes } }
+                    break
+                },
+                .Err(_) => break,
+            }
+        }
+        // A reader still sending (the guest took no more) finds the channel closed, and stops git.
+        std.sync.Channel.close(pieces)
+        std.tasks.Task.join_ok(move reader)
+    }
+    std.sync.Channel.close_drain(move pieces, { move _ => () })
+    result
+}
+
+priv fn send_bundle_old(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str, mut times: PourTimes) -> u64 needs { std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Broke } {
+    let name = exec_start(mut c, user, ["sh", "-c", "umask 077 && exec cat > \"$1\"", "mend-bundle", to.clone()], "/", [])?
+    match pour_bundle_old(mut c, name, path, mut times) {
+        .Whole { bytes } => {
+            c.done(.CloseInput { name: name.clone() }) catch { e => fail guest_failed("the end of the bundle", e) }
+            let wrote = exec_wait(mut c, name, "cat")?
+            if wrote.ok() { return bytes }
+            let _ = exec(mut c, user, ["rm", "-f", to.clone()], "/", [])?
+            if disk_full(wrote) { fail broke("the workspace's disk is full: the bundle of $path, ${mib(bytes)}, did not fit in /tmp") }
+            fail broke("writing the bundle of $path in the workspace: ${wrote.why()}")
+        },
+        .Cut { why, bytes } => {
+            // The guest's process may have ended already (it is what refused more); a stop of one
+            // that has is refused, and its words are what it left.
+            let _ = try c.done(.Stop { name: name.clone(), grace_ms: 1_000 }) // discard: what it left says how it ended
+            let wrote = exec_wait(mut c, name, "cat")?
+            let _ = exec(mut c, user, ["rm", "-f", to.clone()], "/", [])?
+            if disk_full(wrote) { fail broke("the workspace's disk is full: the bundle of $path did not fit in /tmp, after ${mib(bytes)}") }
+            let guest = if wrote.ok() || wrote.err.is_empty() { "" } else { "; in the workspace: ${wrote.why()}" }
+            fail broke("the bundle of $path did not come in whole, after ${mib(bytes)}, and was not cloned: $why$guest")
+        },
+    }
+}
+
+priv fn bundle_in(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str) needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+        let bundle = "/tmp/mend-code-${random_hex(6)?}.bundle"
+        let t0 = std.sys.Clock.now()
+        let times = PourTimes {}
+        let bytes = send_bundle_old(mut c, user, path, bundle, mut times)?
+        let t1 = std.sys.Clock.now()
+        let cloned = exec(mut c, user, ["git", "clone", "--quiet", bundle.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?
+        let _ = exec(mut c, user, ["rm", "-f", bundle], "/", [])?
+        if !cloned.ok() && disk_full(cloned) { fail broke("the workspace's disk is full: git's clone of $path, from its bundle of ${mib(bytes)}, did not fit in $REPO") }
+        need(cloned, "git clone of the bundle of $path")?
+        let in_ms = (t1 - t0) / 1_000_000
+        let clone_ms = (std.sys.Clock.now() - t1) / 1_000_000
+        std.Log.log(.Info, "node.start", "the bundle, ${mib(bytes)}, came in in $in_ms ms", [.Str(telemetry.STATE, "start.clone.bundle"), .Uint(telemetry.BYTES, bytes), .Uint(telemetry.DURATION_MS, in_ms)])
+        // Where it went: git, or the guest, and of the guest's part its waits for room.
+        std.Log.log(.Info, "node.start", "of it, ${times.git_ns / 1_000_000} ms waiting on git, ${times.put_ns / 1_000_000} ms putting its ${times.pieces} pieces in the guest in ${times.waits.calls} calls (${times.waits.send_ns / 1_000_000} ms sending them, ${times.waits.reply_ns / 1_000_000} ms waiting for the replies after), of which the guest's input was full ${times.waits.full} times, ${times.waits.full_ns / 1_000_000} ms waiting for room", [.Str(telemetry.STATE, "start.clone.pieces"), .Uint(telemetry.DURATION_MS, times.put_ns / 1_000_000)])
+        std.Log.log(.Info, "node.start", "git cloned the bundle in $clone_ms ms", [.Str(telemetry.STATE, "start.clone.git"), .Uint(telemetry.DURATION_MS, clone_ms)])
 }

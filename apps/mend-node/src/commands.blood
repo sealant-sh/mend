@@ -48,6 +48,8 @@ pub struct Want {
     pub served: bool = false
     /// `Serve.end_in_start`, for tests: '' for none.
     pub end_in_start: str = ""
+    /// MEASURING DRAFT ONLY: `Serve.clone_bundle`.
+    pub clone_bundle: bool = false
 }
 
 /// What a workspace saves: its code and the agent's sessions in `user`'s home, as worktree
@@ -245,7 +247,7 @@ priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, sc
     if !w.git.is_empty() && is_url(w.repo) {
         runtime.Runtime.broker(w.id, w.secrets, w.git, w.lend_version, .None) catch { e => fail broke("giving the workspace's proxy the Git login: ${show_runtime(e)}") }
     }
-    let b = bring_code(mut c, w.user, w.repo, scratch_root)?
+    let b = bring_code(mut c, w.user, w.repo, scratch_root, w.clone_bundle)?
     c.keep(keep_of(w.user, if w.worktree.is_empty() { w.id.clone() } else { w.worktree.clone() }, w.epoch)) catch { e => fail guest_failed("telling ${w.id} what to save", e) }
     b
 }
