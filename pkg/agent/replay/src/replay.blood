@@ -101,7 +101,7 @@ stream() {
           # The answer is kept from inside the pipeline: an interrupted turn ends this function, not
           # the call, whose answer still comes.
           while ! grep -q '"id":2' "$$out" 2>/dev/null; do sleep 0.1; done
-          grep '"id":2' "$$out" >> "$$HOME/land-results/$$name"; } | "$$cmd" tools > "$$out" 2>/dev/null ;;
+          grep '"id":2' "$$out" >> "$$HOME/land-results/$$name"; } | "$$cmd" tools > "$$out" 2>> "$$HOME/land-results/mcp.err" ;;
     esac
   done
   echo "$$x" >> /workspace/repo/changes.txt

@@ -21,6 +21,7 @@ test "mend answer shows an agent's call of land in the approved words, every fil
     assert text.starts_with("The agent wants to push `mend/fix-login` to https://github.com/acme/app.git, under your Git login `ada-gh`, with the change saved at 14:02 UTC on 2027-01-01 (commit `3f9c2e1`).\n")
     assert text.contains("\nIf this repository runs checks on each push, this code runs there.\n")
     assert text.contains("\nIt changes 4 files:\n")
+    assert !text.contains("commits")
     assert text.contains("  added  invoice⟨U+202E⟩txt.exe\n") && text.contains("  added  n⟨0xFF⟩\n")
     assert text.contains("\nIt edits a file the forge runs: .github/workflows/ci.yml\n")
     assert text.contains("\nSee the change: mend diff 1a2b3c4d --checkpoint 7\n")
@@ -33,6 +34,25 @@ test "mend answer shows an agent's call of land in the approved words, every fil
     let plain = publish_text(bare, "1a2b3c4d")
     assert plain.starts_with("The agent wants to push `mend/fix-login` to the project's repository, with the change saved at")
     assert !plain.contains("forge runs")
+}
+
+test "mend answer says every commit the push sends, what earlier ones hold, and a forge-run list it could not read" {
+    let a = an_ask()
+    a.commits = 3
+    a.earlier = ["leak.env", "tmp/\u{200B}x"]
+    a.earlier_cut = true
+    a.files_count = 12_000
+    a.cut = true
+    let text = publish_text(a, "1a2b3c4d")
+    assert text.contains("\nIt changes 12000 files, 4 of them shown:\n")
+    assert text.contains("\nIt pushes 3 commits; earlier ones also hold: leak.env, tmp/⟨U+200B⟩x, and more\n")
+    let u = an_ask()
+    u.forge_runs_unknown = true
+    assert publish_text(u, "1a2b3c4d").contains("every file it changes is taken as one the forge may run")
+    let c = an_ask()
+    c.forge_runs_cut = true
+    c.forge_runs_count = 5
+    assert publish_text(c, "1a2b3c4d").contains("It edits a file the forge runs: .github/workflows/ci.yml, and 4 more")
 }
 
 test "mend diff takes a checkpoint, never with a turn" {

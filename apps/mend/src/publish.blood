@@ -31,13 +31,21 @@ pub fn publish_text(a: api.PublishAsk, short: str) -> str {
     let repo = if a.repository.is_empty() { "the project's repository" } else { tools.visible(std.bytes.of_str(a.repository).view_of()) }
     lines.push("The agent wants to push `${a.branch}` to $repo$under, with the change saved at ${saved_words(a.saved_at)} (commit `${short_commit(a.commit)}`).")
     lines.push("If this repository runs checks on each push, this code runs there.")
-    let n = a.files.len()
-    lines.push("It changes $n file${if n == 1 { "" } else { "s" }}${if a.cut { " and more" } else { "" }}:")
+    let n = if a.files_count > 0 { a.files_count } else { a.files.len() }
+    lines.push("It changes $n file${if n == 1 { "" } else { "s" }}${if a.cut { ", ${a.files.len()} of them shown" } else { "" }}:")
     for f in a.files { lines.push("  ${f.status}  ${shown_path(f)}") }
-    if !a.forge_runs.is_empty() {
+    if a.commits > 1 {
+        let earlier: Vec<str> = []
+        for p in a.earlier { earlier.push(tools.visible(std.bytes.of_str(p).view_of())) }
+        lines.push("It pushes ${a.commits} commits${if earlier.is_empty() { "." } else { "; earlier ones also hold: ${std.text.join(earlier, ", ")}${if a.earlier_cut { ", and more" } else { "" }}" }}")
+    }
+    if a.forge_runs_unknown {
+        lines.push("The server could not read where the commit's links lead: every file it changes is taken as one the forge may run.")
+    } else if !a.forge_runs.is_empty() {
         let runs: Vec<str> = []
         for f in a.forge_runs { runs.push(shown_path(f)) }
-        lines.push("It edits a file the forge runs: ${std.text.join(runs, ", ")}")
+        let more = if a.forge_runs_cut { ", and ${a.forge_runs_count - a.forge_runs.len()} more" } else { "" }
+        lines.push("It edits a file the forge runs: ${std.text.join(runs, ", ")}$more")
     }
     lines.push("See the change: mend diff $short --checkpoint ${a.checkpoint}")
     lines.push("Answer it: mend answer $short --accept, or --decline. Each publish is asked on its own.")

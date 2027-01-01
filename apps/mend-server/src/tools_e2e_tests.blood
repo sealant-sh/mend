@@ -86,6 +86,24 @@ priv fn post_tool(s: Saving, node: str, op: str, token: str, gone: bool, tool: s
     call(s.port, "POST", "/node/tools", node, body)?
 }
 
+/// When a test of the tools failed: what failed, and what each side said of the call, so the next
+/// run is never guesswork.
+priv fn tools_said(s: Saving, failures: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    if failures.is_empty() { return }
+    std.sys.Stdio.eprintln("failed:\n  ${std.text.join(failures, "\n  ")}")
+    let inside = try in_workspace(s.r, s.sid, "agent", "echo '== config.toml'; cat \"$$HOME/.codex/config.toml\" 2>&1; echo '== /run/mend-guest'; ls -la /run/mend-guest 2>&1; echo '== answers'; for f in \"$$HOME\"/land-results/*; do echo \"-- $$f\"; cat \"$$f\"; done 2>&1; echo '== mcp lines'; for f in /tmp/fake-codex.land-*; do echo \"-- $$f\"; cat \"$$f\"; done 2>&1")
+    match inside {
+        .Ok(o) => std.sys.Stdio.eprintln("the workspace holds:\n${o.stdout}${o.stderr}"),
+        .Err(e) => std.sys.Stdio.eprintln("the workspace could not be read: ${std.text.show(e.kind)}"),
+    }
+    for (part, file) in [("node", s.node_log.clone()), ("server", s.server_log.clone())] {
+        let text = std.sys.Fs.read_text(file) ?? ""
+        let lines: Vec<str> = []
+        for l in text.lines() { if l.contains("tools") || l.contains("Tools") || l.contains("land") { lines.push(l.clone()) } }
+        std.sys.Stdio.eprintln("the $part said of tools and landings (${lines.len()} lines):\n${std.text.join(lines, "\n")}")
+    }
+}
+
 /// An agent's call of `land` is asked of the session's owner with the checkpoint it saved, which
 /// "See the change" reads while the turn runs; a yes pushes that checkpoint, whatever the
 /// workspace holds by then, and the agent is told what was pushed. Only the node the session is
@@ -156,6 +174,7 @@ priv fn land_asked(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dn
         check(mut failures, still is .Some(l) && l.state == "pushed", "and the landing still says it pushed: ${std.text.show(still)}")
     }
     if ran is .Err(e) { failures.push("the test stopped: ${std.text.show(e.kind)} ${e.path}") }
+    tools_said(s, failures)
     end_saving(s, srv, node, failures)
     failures.is_empty()
 }
@@ -202,6 +221,7 @@ priv fn land_declined(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys
         check(mut failures, told.contains("turn ended"), "the agent's call is answered: $told")
     }
     if ran is .Err(e) { failures.push("the test stopped: ${std.text.show(e.kind)} ${e.path}") }
+    tools_said(s, failures)
     end_saving(s, srv, node, failures)
     failures.is_empty()
 }
