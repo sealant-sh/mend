@@ -92,6 +92,8 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `operator org invite` | | | S | | cli rows S |
 | `operator org limit` | | | S | | cli rows S |
 | `operator orgs\|people` | `--json` | | S | indented | cli rows S |
+| `operator errors` | `--json` | | S | indented | cli rows S |
+| `operator errors on\|off` | `--yes` | | S | | cli rows S |
 | `operator reset` | | | S | | cli rows S |
 | `org` | `--json` | | S | indented | cli rows S |
 | `password` | | | S | | cli rows S |

@@ -7,19 +7,21 @@ import { queryOptions, useQuery, useQueryClient, useSuspenseQuery } from "@tanst
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
 import type { OrgMade } from "#/api/generated.ts";
-import { operatorCreateOrg, operatorDisable, operatorEnable, operatorInviteOwner, operatorLimit, operatorOrgs, operatorPeople, operatorReset } from "#/api/routes.ts";
+import { operatorCreateOrg, operatorDisable, operatorEnable, operatorInviteOwner, operatorLimit, operatorOrgs, operatorPeople, operatorReports, operatorReset, setReports } from "#/api/routes.ts";
+import { Coded } from "#/components/coded.tsx";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
 import { useFocusBack } from "#/components/focus-back.ts";
 import { ShownOnce } from "#/components/shown-once.tsx";
 import { type Account, accountLine, accountName, accountsMatching, FIND_FROM, invitationDays, limitOf, type OperatorOrg, operatorRefusal, orgLine } from "#/lib/operator.ts";
 import { failureOf, read } from "#/lib/queries.ts";
+import { countsLine, dialogWords, keptOffSaid, machinesLine, OFF_SAID, reportsRefusal, reportsState, SECTION_DESCRIPTION } from "#/lib/reports.ts";
 import { meQuery } from "#/lib/session.ts";
 import { day } from "#/lib/time.ts";
 import type { Words } from "#/lib/words.ts";
 
 /**
- * Settings → Server → Organizations and accounts, for the server's operator alone
+ * Settings → Server, for the server's operator alone
  * (docs/blood-access.md, "The operator"): its organizations, made here with their first owner's
  * invitation, their limits and another owner's invitation; and its accounts, a reset link for any
  * and disabling one. None of it reads what an organization holds. The server's own settings (error
@@ -28,15 +30,17 @@ import type { Words } from "#/lib/words.ts";
 
 const orgsQuery = () => queryOptions({ queryKey: ["operator", "organizations"], queryFn: () => read(operatorOrgs()), retry: false });
 const peopleQuery = () => queryOptions({ queryKey: ["operator", "people"], queryFn: () => read(operatorPeople()), retry: false });
+const reportsQuery = () => queryOptions({ queryKey: ["operator", "error-reporting"], queryFn: () => read(operatorReports()), retry: false });
 
 export function ServerSettings() {
   const me = useSuspenseQuery(meQuery()).data;
   return (
-    <SettingsPage page="server" intro="This server's organizations and accounts. You make an organization with its first owner's invitation, and can give any account a reset link; what an organization holds stays its own.">
+    <SettingsPage page="server" intro="This server's organizations, its accounts, and whether it sends its error reports. You make an organization with its first owner's invitation, and can give any account a reset link; what an organization holds stays its own.">
       {me.operator ? (
         <>
           <Organizations />
           <Accounts self={me.person} />
+          <ErrorReports />
         </>
       ) : (
         <SettingRow label="Only this server's operator manages its organizations and accounts." description="Ask them if an organization needs an owner, or an account a reset link." />
@@ -374,3 +378,123 @@ function AccountRow({ a, self }: { readonly a: Account; readonly self: boolean }
     />
   );
 }
+
+/**
+ * Settings → Server → Error reports (docs/blood-error-reporting.md): the one switch, in words that
+ * name where reports go or that there is nowhere; why they are off; what a report holds, asked
+ * before they go on; the counts since the server started, and the machines that send nothing.
+ */
+function ErrorReports() {
+  const queryClient = useQueryClient();
+  const reports = useQuery(reportsQuery());
+  const [asking, setAsking] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<Words | null>(null);
+  const [said, setSaid] = useState<string | null>(null);
+  const opener = useFocusBack<HTMLButtonElement>();
+  const v = reports.data;
+  const change = async (on: boolean) => {
+    if (v === undefined) return;
+    setFailure(null);
+    setSaid(null);
+    setPending(true);
+    const r = await setReports({ on, to: on ? v.found : "", revision: v.revision });
+    if (r.ok) {
+      queryClient.setQueryData(reportsQuery().queryKey, r.data);
+      if (!on) setSaid(v.why_off === "changed_destination" ? keptOffSaid(v.agreed ?? "") : OFF_SAID);
+    } else if (r.failure.kind === "refused" && r.failure.code === "not_in_effect") {
+      // Kept, and not in effect yet: read again by itself for a few seconds, and said only if
+      // it is still not so.
+      const want = on ? v.found : "off";
+      let now = v;
+      for (let i = 0; i < 10 && now.to !== want; i++) {
+        await new Promise((done) => setTimeout(done, 500));
+        const again = await operatorReports();
+        if (again.ok) now = again.data;
+      }
+      queryClient.setQueryData(reportsQuery().queryKey, now);
+      if (now.to !== want) setFailure(reportsRefusal(r.failure));
+      else if (!on) setSaid(OFF_SAID);
+    } else {
+      setFailure(reportsRefusal(r.failure));
+      if (r.failure.kind === "refused" && r.failure.code === "changed") void queryClient.invalidateQueries({ queryKey: reportsQuery().queryKey });
+    }
+    setPending(false);
+    setAsking(false);
+    opener.back();
+  };
+  if (reports.isPending) {
+    return (
+      <SettingSection title="Error reports" description={SECTION_DESCRIPTION}>
+        <QueryPending what="the error reports setting" />
+      </SettingSection>
+    );
+  }
+  if (v === undefined) {
+    return (
+      <SettingSection title="Error reports" description={SECTION_DESCRIPTION}>
+        <QueryError failure={failureOf(reports.error)} what="the error reports setting" retry={() => void reports.refetch()} retrying={reports.isFetching} />
+      </SettingSection>
+    );
+  }
+  const state = reportsState(v);
+  const dialog = dialogWords(v);
+  const counts = countsLine(v);
+  const machines = machinesLine(v);
+  return (
+    <SettingSection title="Error reports" description={SECTION_DESCRIPTION}>
+      {reports.isError ? <QueryStale failure={failureOf(reports.error)} what="the error reports setting" retry={() => void reports.refetch()} retrying={reports.isFetching} /> : null}
+      <SettingRow
+        label={state.label}
+        description={<Coded text={said ?? state.detail} />}
+        layout="stack"
+        note={<Failed failure={failure} />}
+        control={
+          state.action === "on" ? (
+            <>
+              <Button ref={opener.ref} variant="outline" size="sm" className="max-lg:h-11" onClick={() => setAsking(true)} disabled={pending}>
+                Turn on…
+              </Button>
+              {state.keepOff === true ? (
+                <Button variant="outline" size="sm" className="max-lg:h-11" onClick={() => void change(false)} disabled={pending}>
+                  Keep them off
+                </Button>
+              ) : null}
+              <AlertDialog open={asking} onOpenChange={(o) => setAsking(o)}>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>{dialog.title}</AlertDialogTitle>
+                  </AlertDialogHeader>
+                  <ul className="grid list-disc gap-1 pl-5 text-row text-foreground-2">
+                    {dialog.lines.map((l) => (
+                      <li key={l}>
+                        <Coded text={l} />
+                      </li>
+                    ))}
+                  </ul>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <Button className="max-lg:h-11" onClick={() => void change(true)} disabled={pending}>
+                      Turn on
+                    </Button>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            </>
+          ) : state.action === "off" ? (
+            <Button ref={opener.ref} variant="outline" size="sm" className="max-lg:h-11" onClick={() => void change(false)} disabled={pending}>
+              Turn off
+            </Button>
+          ) : state.keepOff === true ? (
+            <Button ref={opener.ref} variant="outline" size="sm" className="max-lg:h-11" onClick={() => void change(false)} disabled={pending}>
+              Keep them off
+            </Button>
+          ) : undefined
+        }
+      />
+      {counts === null ? null : <SettingRow label="Reports since the server started" description={counts} />}
+      {machines === null ? null : <SettingRow label="Machines that send no reports" description={machines} />}
+    </SettingSection>
+  );
+}
+

@@ -1,5 +1,6 @@
 import { InlineAlert } from "@mend/ui/components/banner";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@mend/ui/components/ui/alert-dialog";
+import { CopyField } from "@mend/ui/components/copy-field";
 import { Button } from "@mend/ui/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@mend/ui/components/ui/empty";
 import { Field, FieldDescription, FieldLabel } from "@mend/ui/components/ui/field";
@@ -9,11 +10,12 @@ import { ServerIcon } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import type { Me, MachineChanged } from "#/api/generated.ts";
-import { changeMachine, listMachines, removeMachine } from "#/api/routes.ts";
+import { changeMachine, listMachines, removeMachine, serverReports } from "#/api/routes.ts";
 import { useFocusAfterChange } from "#/components/focus-back.ts";
 import { QueryError, QueryPending } from "#/components/route-screens.tsx";
 import { changeRefusal, elsewhereFor, facts, isIn, type Machine, ordered, stateSentence, whoseWords } from "#/lib/machines.ts";
 import { failureOf, read } from "#/lib/queries.ts";
+import { memberLine } from "#/lib/reports.ts";
 import { sentence, type Words } from "#/lib/words.ts";
 
 /**
@@ -35,6 +37,27 @@ function PageHeader({ action }: { readonly action?: ReactNode }) {
       </h1>
       {action}
     </header>
+  );
+}
+
+const reportsViewQuery = () => queryOptions({ queryKey: ["server", "error-reporting"], queryFn: () => read(serverReports()), retry: false });
+
+/**
+ * Whether this server sends its error reports, and to whom, for the person whose machine it may
+ * be: with reports on, how to keep their own machine from sending any. Nothing while unread.
+ */
+function ReportsLine() {
+  const reports = useQuery(reportsViewQuery());
+  if (reports.data === undefined) return null;
+  const w = memberLine(reports.data.to);
+  return (
+    <div className="grid gap-2" role="group" aria-label="Error reports">
+      <p className="text-meta text-muted-foreground">
+        {w.title}
+        {w.detail === "" ? null : ` ${w.detail}`}
+      </p>
+      {w.command === "" ? null : <CopyField value={w.command} label="Copy command" className="w-full max-w-xl" />}
+    </div>
   );
 }
 
@@ -60,6 +83,7 @@ function AddMachine() {
         mend node pair {server}
       </pre>
       <p className="text-row text-foreground-2">It shows a code and a link. Open the link here, signed in, and approve the code. The machine then shows on this page and takes your sessions; one person's sessions never go to another's machine.</p>
+      <ReportsLine />
     </div>
   );
 }
@@ -117,6 +141,7 @@ export function MachinesPage({ me }: { readonly me: Me }) {
                 <MachineItem key={m.id} m={m} me={me} seen={{ sinceRead, elsewhere: elsewhereFor(list, m), server: machines.data?.server_version ?? "" }} />
               ))}
             </ul>
+            {adding ? null : <ReportsLine />}
           </>
         )}
       </div>

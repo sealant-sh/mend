@@ -165,15 +165,22 @@ server says so, and to the destination the server's yes was for:
   was shown, or off: 200 once the export has it; 409 `changed` when the revision moved or the server
   found another destination than `to`; 409 `no_sentry` with none found; 503 `not_in_effect`, with
   the setting kept, when the export has not taken it within 2 s.
-- **CLI:** `mend operator errors` says the state, where reports go or would go, and the counts.
-  `mend operator errors on|off` changes it, and `on` says where to before it asks for the password.
-  Each gets its row in `docs/blood-cli-commands.md`, run by the rig that runs the stand-in Sentry.
-- **Console:** a section of the Server settings page (`web/src/pages/settings-server.tsx`, #2397),
-  "Error reports", beside Organizations and Accounts. It holds the switch, in words that name the
-  destination, or that there is none and how to name one; why it is off, when it is; what a report
-  holds and what it never does, in the rows above, with the network-address line; the counts, the
-  last failure, and the nodes that send nothing. Everyone else sees the one line, where Settings
-  shows the server.
+- **CLI:** `mend operator errors [--json]` says the state, where reports go or would go, the counts,
+  and the machines that send nothing. `mend operator errors on|off [--yes]` changes it. Like every
+  operator command it signs in with the password first, as where reports would go is the operator's
+  to read; `on` then says where and what a report holds, and asks (`--yes` answers for a script;
+  with no terminal and no `--yes` nothing changes). Each has its row in `docs/blood-cli-commands.md`,
+  run by "cli rows S" with a built-in destination that nothing listens on.
+- **Console:** a section of the Server settings page, "Error reports", after Organizations and
+  Accounts (`web/src/pages/settings-server.tsx`, its words in `web/src/lib/reports.ts`). It holds
+  the state in words that name where reports go or that there is nowhere and how to name one; why
+  they are off when they are; "Turn on…", which asks with what a report holds and that its Sentry
+  sees the network address, or "Turn off" at once; the counts and the last failure; and the
+  machines that send nothing. A change the export has not taken within 2 s is read again by the
+  page for 5 s before it says so.
+- **Everyone else** reads one line on Machines, where they pair a machine: off, or on and to whom,
+  with how to keep a machine of their own from sending any (`mend node install --
+  --no-error-reports`). The operator's Sentry host is never shown to them.
 
 ## Tests it owes
 

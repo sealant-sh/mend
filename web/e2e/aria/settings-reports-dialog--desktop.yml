@@ -1,0 +1,13 @@
+- alertdialog "Send error reports to the people who make Mend?":
+  - heading "Send error reports to the people who make Mend?" [level=2]
+  - list:
+    - listitem: A report holds the kind of error, where in Mend it happened, the program and its version, and when.
+    - listitem: It never holds a message's words, a name, a repository, a path, a prompt, code or a secret.
+    - listitem: Reports to the people who make Mend also leave out ids, ports and process ids.
+    - listitem:
+      - text: A machine's owner can say no for it with
+      - code: mend node install -- --no-error-reports
+      - text: .
+    - listitem: Sentry also sees the network address each report comes from.
+  - button "Cancel"
+  - button "Turn on"

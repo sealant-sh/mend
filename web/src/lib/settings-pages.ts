@@ -22,13 +22,13 @@ export const SETTINGS_PAGES: ReadonlyArray<SettingsPageInfo> = [
   { id: "keys", path: "/settings/keys", label: "Access keys", group: "account", audience: "you" },
   { id: "people", path: "/settings/people", label: "People", group: "organization", audience: "organization" },
   { id: "activity", path: "/settings/activity", label: "Activity", group: "organization", audience: "owners" },
-  { id: "server", path: "/settings/server", label: "Organizations and accounts", group: "server", audience: "operator" },
+  { id: "server", path: "/settings/server", label: "Server", group: "server", audience: "operator" },
 ];
 
 /** The groups a person's settings show: the server's only to its operator. */
 export const groupsFor = (me: { readonly operator: boolean }): ReadonlyArray<SettingsGroup> => (me.operator ? ["account", "organization", "server"] : ["account", "organization"]);
 
-export const GROUP_NAMES: Readonly<Record<SettingsGroup, string>> = { account: "Account", organization: "Organization", server: "Server" };
+export const GROUP_NAMES: Readonly<Record<SettingsGroup, string>> = { account: "Account", organization: "Organization", server: "Operator" };
 
 export const audienceLine = (a: SettingsAudience): string => {
   switch (a) {

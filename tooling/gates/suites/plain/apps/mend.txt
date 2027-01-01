@@ -56,6 +56,10 @@ mend.mend env set --brokered takes where the proxy puts a secret, and --keep onl
 mend.mend env set --direct makes a secret Direct, and --secret alone sends no delivery
 mend.mend env shows variables' values and secrets' names, and a shared project's reach
 mend.mend env shows where a Brokered secret goes and the placeholder the workspace holds, and each host the policy does not reach
+mend.mend operator errors off skips only a setting already off: a yes for a destination gone is still taken back
+mend.mend operator errors on says where and what a report holds before it asks
+mend.mend operator errors says each state, and how to turn them on only when it can
+mend.mend operator errors says where reports go while on, the counts, and the machines that send nothing
 mend.mend project delete lists each session on its own line, those with changes never pushed first, as the console does
 mend.mend project network reads hosts as a person names them, and changes the policy it read
 mend.mend project network says Standard as every project starts, and Restricted with each host

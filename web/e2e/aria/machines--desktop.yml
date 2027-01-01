@@ -108,3 +108,5 @@
       - button "Remove…"
       - paragraph: "Drain: it takes nothing new; each session on it is saved and stopped, and goes on when a machine may take it at its next prompt."
       - status
+  - group "Error reports":
+    - paragraph: Error reports are off.

@@ -1,0 +1,62 @@
+- list:
+  - listitem:
+    - link "Back to app":
+      - /url: /
+- text: Account
+- list:
+  - listitem:
+    - link "Account":
+      - /url: /settings/account
+  - listitem:
+    - link "Logins":
+      - /url: /settings/logins
+  - listitem:
+    - link "Access keys":
+      - /url: /settings/keys
+- text: Organization
+- list:
+  - listitem:
+    - link "People":
+      - /url: /settings/people
+  - listitem:
+    - link "Activity":
+      - /url: /settings/activity
+- text: Operator
+- list:
+  - listitem:
+    - link "Server":
+      - /url: /settings/server
+- button "Ada Lovelace ada , account menu"
+- main:
+  - navigation "Breadcrumb":
+    - list:
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem: Operator
+      - listitem: Server
+  - heading "Server" [level=1]
+  - paragraph: Only this server's operator
+  - paragraph: This server's organizations, its accounts, and whether it sends its error reports. You make an organization with its first owner's invitation, and can give any account a reset link; what an organization holds stays its own.
+  - region "Organizations":
+    - heading "Organizations" [level=2]
+    - paragraph: Each has its own people, projects and machines.
+    - button "Make an organization"
+    - paragraph: Ada Lovelace
+    - text: 1 member, 1 owner · 0 sessions open, no limit · made DAY
+    - button "Invite an owner of Ada Lovelace": Invite an owner
+    - button "Limit of Ada Lovelace…": Limit…
+  - region "Accounts":
+    - heading "Accounts" [level=2]
+    - paragraph: Everyone with an account on this server, in any organization or none.
+    - paragraph: Ada Lovelace (ada), you
+    - text: In 1 organization · this server's operator
+  - region "Error reports":
+    - heading "Error reports" [level=2]
+    - paragraph: When this server or one of its machines hits an error, it can send a report of it to a Sentry. Reports are off until you turn them on.
+    - paragraph: Error reports are off.
+    - text: This server has no Sentry to send them to. To use your own, start the server with
+    - code: SENTRY_DSN
+    - text: set to its DSN, or with
+    - code: "--sentry-dsn-file FILE"
+    - text: .

@@ -49,6 +49,10 @@ const signIn = async (page: Page, server: Server, who: Pick<Person, "login" | "p
   await expect(page.getByRole("heading", { level: 1 })).not.toHaveText("Sign in");
 };
 
+/** The operator's view of error reports, as the server would answer it in a state a test server does not reach. */
+const reportsAre = (page: Page, view: Record<string, unknown>) =>
+  page.route((url) => url.pathname === "/operator/error-reporting", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(view) }));
+
 /** An answer of the API's shape, for a state the real server reaches only slowly or rarely. */
 const refuse = (page: Page, path: string, status: number, error: string, message: string, headers: Record<string, string> = {}) =>
   page.route(`**${path}`, (r) => r.fulfill({ status, headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ error, message }) }));
@@ -951,6 +955,76 @@ const STATES: ReadonlyArray<State> = [
       await signIn(page, server, ada);
       await page.goto(`${server.url}/settings/server`);
       await expect(page.getByRole("region", { name: "Accounts" })).toContainText("Bartholomew");
+    },
+  },
+  {
+    name: "settings-reports-none",
+    says: "Error reports, on a server with no Sentry to send them to: off, and how to name one",
+    reach: async ({ page, server, ada }) => {
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/server`);
+      await expect(page.getByRole("region", { name: "Error reports" })).toContainText("This server has no Sentry to send them to.");
+      await page.getByRole("region", { name: "Error reports" }).scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    name: "settings-reports-off",
+    says: "Error reports, off before any yes, with the operator's own Sentry found",
+    reach: async ({ page, server, ada }) => {
+      await reportsAre(page, { to: "off", found: "own", host: "sentry.acme.dev", why_off: "never_on", revision: 0, withheld: 3 });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/server`);
+      await expect(page.getByRole("button", { name: "Turn on…" })).toBeVisible();
+      await page.getByRole("region", { name: "Error reports" }).scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    name: "settings-reports-dialog",
+    says: "Turning error reports on to Mend's makers: what a report holds, asked first",
+    reach: async ({ page, server, ada }) => {
+      await reportsAre(page, { to: "off", found: "makers", why_off: "switched_off", revision: 2, changed_by: "Ada Lovelace (ada)", changed_secs: 7_200 });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/server`);
+      await page.getByRole("button", { name: "Turn on…" }).click();
+      await expect(page.getByRole("alertdialog", { name: "Send error reports to the people who make Mend?" })).toBeVisible();
+    },
+  },
+  {
+    name: "settings-reports-on",
+    says: "Error reports on, to the operator's own Sentry: who turned them on, the counts, the last failure, and the machines that send nothing",
+    reach: async ({ page, server, ada }) => {
+      await reportsAre(page, { to: "own", agreed: "own", found: "own", host: "sentry.acme.dev", revision: 3, changed_by: "Ada Lovelace (ada)", changed_secs: 5_400, sent: 12, failed: 2, withheld: 5, last_failure: "sentry:status_503", nodes_without: ["attic", "tower"] });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/server`);
+      await expect(page.getByRole("button", { name: "Turn off" })).toBeVisible();
+      await page.getByRole("region", { name: "Error reports" }).scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    name: "settings-reports-changed",
+    says: "Error reports off because the server would now send them elsewhere than the yes was for",
+    reach: async ({ page, server, ada }) => {
+      await reportsAre(page, { to: "off", agreed: "own", found: "makers", why_off: "changed_destination", revision: 3, changed_by: "Ada Lovelace (ada)", changed_secs: 86_400 * 3 });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/server`);
+      await expect(page.getByRole("region", { name: "Error reports" })).toContainText("would now send them to");
+      await page.getByRole("region", { name: "Error reports" }).scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    name: "machines-reports-on",
+    says: "Machines while error reports are on: how a machine's owner keeps it from sending any",
+    reach: async ({ page, server, ada }) => {
+      await page.route("**/server/error-reporting", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ to: "makers" }) }));
+      // One machine of Ada's, as the server answers: the line comes after the list.
+      await page.route(
+        (url) => url.pathname === "/machines",
+        (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ server_version: "0.2.0", machines: [{ id: "a", name: "ada-laptop", whose: "person", owner: "Ada Lovelace", state: "connected", seen_secs: 4, slots: 4, sessions: 1, running: 1, version: "0.2.0", platform: "linux/amd64" }] }) }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/m`);
+      await expect(page.getByLabel("Error reports")).toContainText("mend node install -- --no-error-reports");
+      await page.getByLabel("Error reports").scrollIntoViewIfNeeded();
     },
   },
   {

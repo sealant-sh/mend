@@ -21,10 +21,10 @@
   - listitem:
     - link "Activity":
       - /url: /settings/activity
-- text: Server
+- text: Operator
 - list:
   - listitem:
-    - link "Organizations and accounts":
+    - link "Server":
       - /url: /settings/server
 - button "Ada Lovelace ada , account menu"
 - main:

@@ -1,0 +1,31 @@
+- main:
+  - link "Back to Settings":
+    - /url: /settings
+  - paragraph: Server
+  - paragraph: Operator
+  - heading "Server" [level=1]
+  - paragraph: Only this server's operator
+  - paragraph: This server's organizations, its accounts, and whether it sends its error reports. You make an organization with its first owner's invitation, and can give any account a reset link; what an organization holds stays its own.
+  - region "Organizations":
+    - heading "Organizations" [level=2]
+    - paragraph: Each has its own people, projects and machines.
+    - button "Make an organization"
+    - paragraph: Ada Lovelace
+    - text: 1 member, 1 owner · 0 sessions open, no limit · made DAY
+    - button "Invite an owner of Ada Lovelace": Invite an owner
+    - button "Limit of Ada Lovelace…": Limit…
+  - region "Accounts":
+    - heading "Accounts" [level=2]
+    - paragraph: Everyone with an account on this server, in any organization or none.
+    - paragraph: Ada Lovelace (ada), you
+    - text: In 1 organization · this server's operator
+  - region "Error reports":
+    - heading "Error reports" [level=2]
+    - paragraph: When this server or one of its machines hits an error, it can send a report of it to a Sentry. Reports are off until you turn them on.
+    - paragraph: Error reports are on.
+    - text: This server and its machines send a report of each error to your Sentry at sentry.acme.dev. Ada Lovelace (ada) turned them on an hour ago.
+    - button "Turn off"
+    - paragraph: Reports since the server started
+    - text: 12 sent, 2 failed, 5 not sent because reports were off. The last failure was HTTP 503.
+    - paragraph: Machines that send no reports
+    - text: attic, tower. Their owner said no for them, or they have no Sentry of their own named.
