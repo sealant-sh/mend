@@ -148,6 +148,7 @@ test "logs, spans, metrics and errors reach a collector and Sentry over TLS, and
         if otelc is .Some(o) && sentry is .Some(s) {
             let c = config_to(o.port, s.port, "$root/ca.pem", 5_000)
             let q = Queue.of(c)
+            q.set_reports(c.destination())
             provide { std.Log.Null, Export(q, .Info) } {
                 with_worker<()>(q, c, { =>
                     for p in planted() { one_turn(1, p) }
@@ -216,6 +217,7 @@ priv fn round(mode: str, turns: u64, c: Config, o: Standin, s: Standin) -> Round
         st_signal(s, 19)
     }
     let q = Queue.of(cfg)
+    q.set_reports(cfg.destination())
     let lat: Vec<u64> = []
     let rss0 = rss_kib()
     let rss1: u64 = 0
@@ -358,6 +360,7 @@ test "the OpenTelemetry Collector takes every signal over TLS, and the count of 
             codes: ["planted", "turn", "turn.step", "store.refused", "guest.saver.write", "flood"],
         }
         let q = Queue.of(cfg)
+        q.set_reports(cfg.destination())
         if ready {
             provide { std.Log.Null, Export(q, .Info) } {
                 with_worker<()>(q, cfg, { =>
@@ -407,6 +410,7 @@ test "a failing export makes no new export, and logs nothing" {
             metrics_ms: 50,
         }
         let q = Queue.of(cfg)
+        q.set_reports(cfg.destination())
         let ring = log.Ring.Buffer.new(64)
         provide { std.Log.Null, log.Ring(ring), Export(q, .Trace) } {
             with_worker<()>(q, cfg, { =>
@@ -461,6 +465,7 @@ test "a collector that answers 429 with Retry-After is not asked again before th
             set_mode(o, "busy")
             let c = Config { service: "mend-test", version: "0.1.0", otlp: .Some(Otlp { base: "https://localhost:${o.port}", headers: [], ca_file: "$root/ca.pem", timeout_ms: 2_000 }), flush_ms: 50, metrics_ms: 600_000, codes: ["turn.step"] }
             let q = Queue.of(c)
+            q.set_reports(c.destination())
             let asked_early: u64 = 0
             provide { std.Log.Null, Export(q, .Info) } {
                 with_worker<()>(q, c, { =>
@@ -511,6 +516,7 @@ test "an error repeated is sent once, then once more saying how many followed" {
         if sentry is .Some(s) {
             let c = Config { service: "mend-test", version: "0.1.0", sentry: .Some(Sentry { url: "https://localhost:${s.port}/api/42/envelope/", key: std.Redacted.new("sentrypublickey0001"), ca_file: "$root/ca.pem", timeout_ms: 2_000 }), flush_ms: 50, repeat_window_ms: 500, codes: ["planted", "store.refused", "guest.saver.write"] }
             let q = Queue.of(c)
+            q.set_reports(c.destination())
             provide { std.Log.Null, Export(q, .Info) } {
                 with_worker<()>(q, c, { =>
                     for _ in 0u64..100 { std.Log.log(.Error, "planted", "the same failure", [.Str(telemetry.ERROR_KIND, "store.refused"), .Str(telemetry.ERROR_PLACE, "guest.saver.write")]) }
@@ -554,6 +560,7 @@ test "a batch on a kept connection the collector closes as it is used is sent on
             set_mode(o, "drop")
             let c = Config { service: "mend-test", version: "0.1.0", otlp: .Some(Otlp { base: "https://localhost:${o.port}", headers: [], ca_file: "$root/ca.pem", timeout_ms: 2_000 }), flush_ms: 50, metrics_ms: 600_000, codes: ["turn.step"] }
             let q = Queue.of(c)
+            q.set_reports(c.destination())
             provide { std.Log.Null, Export(q, .Info) } {
                 with_worker<()>(q, c, { =>
                     // Ten batches, each after the last was taken, so each finds a kept connection.
@@ -570,6 +577,51 @@ test "a batch on a kept connection the collector closes as it is used is sent on
             if dropped == 0 { fails.push("no kept connection was closed: the test proved nothing") }
             if k.sent_logs != 10 || k.failed_logs != 0 { fails.push("records lost: ${std.text.show(k)}") }
             stop_standin(o)
+        } else {
+            fails.push("the stand-in did not start")
+        }
+        let _ = st_sh("rm -rf ${st_quote(root)}")
+        for f in fails { std.sys.Stdio.eprintln("FAIL $f") }
+        assert fails.is_empty()
+    }
+}
+
+@tag("telemetry")
+@timeout(ms: 120_000)
+test "errors queued while Sentry stalls are not sent once reports go off, though it recovers: only the one request on the wire may arrive" {
+    provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let root = st_sh("mktemp -d /tmp/mend-telemetry.XXXXXX").stdout.trim()
+        let .Some(ca) = st_ca(root) else { assert false; return }
+        let sentry = open_standin(root, "sentry", ca)
+        ca.free()
+        let fails: Vec<str> = []
+        if sentry is .Some(s) {
+            let c = Config { service: "mend-test", version: "0.1.0", sentry: .Some(Sentry { url: "https://localhost:${s.port}/api/42/envelope/", key: std.Redacted.new("sentrypublickey0001"), ca_file: "$root/ca.pem", timeout_ms: 2_000 }), flush_ms: 50, repeat_window_ms: 60_000, codes: ["planted", "store.refused", "guest.saver.write", "a", "b", "c", "d", "e", "f"] }
+            let q = Queue.of(c)
+            q.set_reports(c.destination())
+            // Sentry stalls: the first error's request hangs there until its timeout.
+            st_signal(s, 19)
+            provide { std.Log.Null, Export(q, .Info) } {
+                with_worker<()>(q, c, { =>
+                    std.Log.log(.Error, "planted", "the first", [.Str(telemetry.ERROR_KIND, "store.refused"), .Str(telemetry.ERROR_PLACE, "a")])
+                    st_pause_ms(300)
+                    // Five more, each its own kind and place so none is counted as a repeat, queued
+                    // behind the request on the wire.
+                    for p in ["b", "c", "d", "e", "f"] { std.Log.log(.Error, "planted", "another", [.Str(telemetry.ERROR_KIND, "store.refused"), .Str(telemetry.ERROR_PLACE, p)]) }
+                    st_pause_ms(100)
+                    // Off, then Sentry recovers: what is queued must not leave.
+                    q.set_reports(.Off)
+                    st_signal(s, 18)
+                    st_pause_ms(4_000)
+                })
+            }
+            let k = q.counts()
+            q.close()
+            let envs = requests(s)
+            if envs.len() > 1 { fails.push("${envs.len()} envelopes reached Sentry after reports went off; at most the one on the wire may") }
+            if k.withheld_errors < 5 { fails.push("withheld: ${k.withheld_errors}, not the 5 queued behind the request on the wire") }
+            if k.sent_errors > 1 { fails.push("sent: ${k.sent_errors}") }
+            stop_standin(s)
         } else {
             fails.push("the stand-in did not start")
         }

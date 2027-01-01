@@ -33,6 +33,10 @@ pub enum Subject {
 pub fn route_access(r: api.Route) -> RouteAccess {
     match r {
         .Health => .Open,
+        // Whether reports leave is everyone's to read; where, and the switch, the operator's.
+        .ServerReports => .Asks { action: .ReadOrg, subject: .Caller },
+        .OperatorReports => .Asks { action: .OperatorRead, subject: .Caller },
+        .SetReports => .Asks { action: .OperatorWrite, subject: .Caller },
         .ListProjects => .Asks { action: .ListProjects, subject: .Caller },
         .CreateProject => .Asks { action: .CreateProject, subject: .Caller },
         .ListSessions => .Asks { action: .ListSessions, subject: .Caller },

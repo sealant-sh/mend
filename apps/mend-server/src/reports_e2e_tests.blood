@@ -1,0 +1,330 @@
+namespace mend.server
+
+// The switch of error reports on the real server (docs/blood-error-reporting.md): a Sentry of the
+// operator's own (the TLS stand-in, pkg/telemetry/export/testdata/standin.py) named with
+// `--sentry-dsn-file`, and a built-in destination of the makers' (MEND_TEST_MAKERS_DSN) that is a
+// listener counting every connection made to it at all. A server error is made on demand, the
+// project variables' table renamed away under a request that reads it. Off sends nothing, on
+// sends to the one destination agreed, a restart keeps the yes, and a restart that finds another
+// destination sends nothing, to either. No DSN's key is in what the server says or answers.
+
+priv const RE_OWN_KEY: str = "ownpublickey0001"
+priv const RE_MAKERS_KEY: str = "makerskey0001"
+
+/// A listener that keeps a file under DIR/conns for each connection it takes, and ends once its
+/// owner, the test, is gone. It never reads or answers: a connection made at all is what counts.
+priv const RE_RECORDER: str = r#"import os, socket, sys
+d, owner = sys.argv[1], sys.argv[2]
+os.makedirs(os.path.join(d, "conns"), exist_ok=True)
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen(16)
+s.settimeout(0.5)
+with open(os.path.join(d, "port.tmp"), "w") as f:
+    f.write(str(s.getsockname()[1]))
+os.rename(os.path.join(d, "port.tmp"), os.path.join(d, "port"))
+n = 0
+while os.path.exists("/proc/" + owner):
+    try:
+        c, _ = s.accept()
+    except socket.timeout:
+        continue
+    n += 1
+    with open(os.path.join(d, "conns", "%06d" % n), "w") as f:
+        f.write("taken")
+    c.close()
+"#
+
+/// The last 25 lines of a server's log that bear on its reports: what it said of the switch, the
+/// export, and the errors made.
+priv fn re_said_of(log: str) -> str {
+    let kept: Vec<str> = []
+    for l in log.lines() {
+        let low = l.lower()
+        if low.contains("report") || low.contains("telemetry") || low.contains("\"level\":\"error\"") || low.contains("level=error") { kept.push(l.clone()) }
+    }
+    let from = if kept.len() > 25 { kept.len() - 25 } else { 0 }
+    std.text.join(kept.slice(from, kept.len()), "\n")
+}
+
+/// Starts the recorder in `dir`: its pid and port, the port 0 when it did not start.
+priv fn re_recorder(dir: str) -> (u64, u64) needs { std.sys.Process, std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    std.sys.write_text(std.path.join(dir, "rec.py"), RE_RECORDER) ?? ()
+    // kill: the recorder is told this shell's parent, the test, so it ends with it; it signals nothing
+    let pid = tr_sh("(python3 -I '$dir/rec.py' '$dir' $$PPID > '$dir.out' 2>&1 & echo $$!)")
+    let port = loop (i: u64 = 0) {
+        let p = std.num.parse_u64((std.sys.Fs.read_text("$dir/port") ?? "").trim()) ?? 0
+        if p > 0 || i > 400 { break p }
+        sleep_ms(25)
+        continue(i + 1)
+    }
+    (std.num.parse_u64(pid) ?? 0, port)
+}
+
+/// How many connections the recorder in `dir` took.
+priv fn re_connections(dir: str) -> u64 needs { std.sys.Fs } {
+    (std.sys.Fs.list(std.path.join(dir, "conns")) ?? []).len()
+}
+
+/// How many envelopes the stand-in in `dir` read, and how many of them carried `key`.
+priv fn re_envelopes(dir: str, key: str) -> (u64, u64) needs { std.sys.Process } {
+    let out = tr_sh("python3 -I -c 'import glob,sys; fs=[f[:-5] for f in glob.glob(sys.argv[1]+\"/got/*.path\") if \"/envelope/\" in open(f).read()]; print(len(fs), sum(1 for f in fs if (\"sentry_key=\"+sys.argv[2]) in open(f+\".head\").read()))' '$dir' '$key'")
+    let parts = out.split(" ")
+    (std.num.parse_u64(parts.get_cloned(0) ?? "") ?? 0, std.num.parse_u64(parts.get_cloned(1) ?? "") ?? 0)
+}
+
+/// Waits up to `ms` for the stand-in in `dir` to have read `n` envelopes; how many it has.
+priv fn re_wait_envelopes(dir: str, n: u64, ms: u64) -> u64 needs { std.sys.Process, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let (got, _) = re_envelopes(dir, RE_OWN_KEY)
+        if got >= n || now_ns() > deadline { return got }
+        sleep_ms(100)
+    }
+}
+
+/// This test's environment without anything that names where telemetry goes, with `more` after it.
+priv fn re_env(more: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let all: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() {
+        if k.starts_with("SENTRY_") || k.starts_with("OTEL_") || k == "MEND_TEST_MAKERS_DSN" || k == "MEND_SENTRY_CA_FILE" { continue }
+        all.push("$k=$v")
+    }
+    for e in more { all.push(e.clone()) }
+    all
+}
+
+/// The operator's view of the switch, as the signed-in operator reads it.
+priv fn re_view(port: u16, cookie: str) -> (Raw, Option<api.OperatorReports>) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let r = send(port, "GET", "/operator/error-reporting", "", cookie, "http://127.0.0.1:$port", "")?
+    let v: Option<api.OperatorReports> = if r.status == 200 { (try std.json.decode<api.OperatorReports>(r.body)).ok() } else { .None }
+    (r, v)
+}
+
+priv fn re_set(port: u16, cookie: str, on: bool, to: str, revision: i64) -> Raw needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    send(port, "POST", "/operator/error-reporting", "", cookie, "http://127.0.0.1:$port", "{\"on\":$on,\"to\":\"$to\",\"revision\":$revision}")?
+}
+
+/// Makes one server error: the project variables' table renamed away while a request reads it,
+/// then put back. The request's status.
+priv fn re_fault(pool: sql.pg.Pool, port: u16, key: str, pid: str) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { std.sys.IoError } {
+    if !exec_sql(pool, sql"ALTER TABLE project_env RENAME TO project_env_away") { return 0 }
+    let r = try call(port, "GET", "/projects/$pid/env", key, "")
+    let back = exec_sql(pool, sql"ALTER TABLE project_env_away RENAME TO project_env")
+    if !back { return 1 }
+    r?.status
+}
+
+/// Waits up to 30 s for the operator's view to count at least `n` reports withheld; the count.
+priv fn re_wait_withheld(port: u16, cookie: str, n: u64) -> u64 needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let deadline = now_ns() + 30_000_000_000
+    loop {
+        let (_, v) = re_view(port, cookie)?
+        let w = v.map({ move x => x.withheld }) ?? 0
+        if w >= n || now_ns() > deadline { return w }
+        sleep_ms(100)
+    }
+}
+
+/// Watches for `ms` that nothing more reaches either destination: the envelopes the stand-in
+/// read and the recorder's connections, at the end.
+priv fn re_quiet(own: str, makers: str, ms: u64) -> (u64, u64) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    // wait: nothing arriving is what is checked; the export sends each batch within a second, so
+    // a report let through in this time would have been read by the stand-in or the recorder
+    let deadline = now_ns() + ms * 1_000_000
+    while now_ns() < deadline { sleep_ms(100) }
+    (re_envelopes(own, RE_OWN_KEY).0, re_connections(makers))
+}
+
+/// The first run: the server finds the operator's own Sentry; off until the operator says yes to
+/// it, on at once when they do, off at once again, and on once more for the restart.
+priv fn re_first(port: u16, pool: sql.pg.Pool, key: str, own: str, makers: str, own_port: u64, mut failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let cookie = sign_in_as(port, "http://127.0.0.1:$port", "ada", PASSWORD_ADA)?
+    check(mut failures, !cookie.is_empty(), "first run: Ada signs in")
+    let p = call(port, "POST", "/projects", key, r#"{"name":"web","repositories":["https://example.com/web.git"]}"#)?
+    check(mut failures, p.status == 201, "a project is made: ${p.status} ${p.body}")
+    let pid = json_field(p.body, "id")
+    std.sys.write_text(std.path.join(own, "../project"), pid) ?? ()
+    let (r0, v0) = re_view(port, cookie)?
+    check(mut failures, !r0.body.contains(RE_OWN_KEY) && !r0.body.contains(RE_MAKERS_KEY), "the view names no DSN's key: ${r0.body}")
+    match v0 {
+        .Some(v) => check(mut failures, v.to == "off" && v.found == "own" && v.why_off == "never_on" && v.host == "localhost:$own_port" && v.revision == 0, "at first, off, never turned on, with the operator's Sentry found: ${r0.body}"),
+        .None => check(mut failures, false, "the operator reads the switch: ${r0.status} ${r0.body}"),
+    }
+    // Off: a server error is withheld, and nothing reaches either destination.
+    check(mut failures, re_fault(pool, port, key, pid)? == 500, "the first error is made")
+    check(mut failures, re_wait_withheld(port, cookie, 1)? >= 1, "off, the error is counted withheld")
+    let (e0, c0) = re_quiet(own, makers, 3_000)
+    check(mut failures, e0 == 0 && c0 == 0, "off, nothing was sent: $e0 envelopes, $c0 connections to the built-in")
+    // A yes for a destination the server did not find, or from a revision read before, changes nothing.
+    let wrong = re_set(port, cookie, true, "makers", 0)?
+    check(mut failures, wrong.status == 409 && json_field(wrong.body, "error") == "changed", "a yes for the makers' is refused as changed: ${wrong.status} ${wrong.body}")
+    let stale = re_set(port, cookie, true, "own", 5)?
+    check(mut failures, stale.status == 409 && json_field(stale.body, "error") == "changed", "a yes from another revision is refused: ${stale.status} ${stale.body}")
+    // On: the next error reaches the operator's Sentry, with its key, and nothing the built-in.
+    let on = re_set(port, cookie, true, "own", 0)?
+    check(mut failures, on.status == 200 && json_field(on.body, "to") == "own", "on, for the operator's own Sentry: ${on.status} ${on.body}")
+    check(mut failures, re_fault(pool, port, key, pid)? == 500, "the second error is made")
+    let got = re_wait_envelopes(own, 1, 30_000)
+    let (_, keyed) = re_envelopes(own, RE_OWN_KEY)
+    check(mut failures, got == 1 && keyed == 1, "on, the error reached the operator's Sentry with its key: $got envelopes, $keyed with the key")
+    // Off again, at once: the next error is withheld and nothing more is sent.
+    let off = re_set(port, cookie, false, "", 1)?
+    check(mut failures, off.status == 200 && json_field(off.body, "to") == "off" && json_field(off.body, "why_off") == "switched_off", "off again, as turned off: ${off.status} ${off.body}")
+    let (_, before) = re_view(port, cookie)?
+    let held = before.map({ move x => x.withheld }) ?? 0
+    check(mut failures, re_fault(pool, port, key, pid)? == 500, "the third error is made")
+    check(mut failures, re_wait_withheld(port, cookie, held + 1)? >= held + 1, "off again, the error is counted withheld")
+    let (e1, c1) = re_quiet(own, makers, 3_000)
+    check(mut failures, e1 == 1 && c1 == 0, "off again, nothing more was sent: $e1 envelopes, $c1 connections to the built-in")
+    // On for the restart.
+    let again = re_set(port, cookie, true, "own", 2)?
+    check(mut failures, again.status == 200 && json_field(again.body, "to") == "own", "on again: ${again.status} ${again.body}")
+}
+
+/// After a restart with the same DSN: still on. An error is made, and the server is stopped at once
+/// after it (by the caller): what is queued under the yes is still sent.
+priv fn re_restarted(port: u16, pool: sql.pg.Pool, key: str, pid: str, mut failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { std.sys.IoError } {
+    let cookie = sign_in_as(port, "http://127.0.0.1:$port", "ada", PASSWORD_ADA)?
+    let (r, v) = re_view(port, cookie)?
+    check(mut failures, v.map({ move x => x.to == "own" && x.agreed == "own" && x.why_off.is_empty() && x.revision == 3 }) ?? false, "restarted, reports are still on for the operator's Sentry: ${r.body}")
+    check(mut failures, re_fault(pool, port, key, pid)? == 500, "the restart's error is made")
+}
+
+/// After a restart with no DSN named: the server finds only the built-in, which no one said yes
+/// to, so reports are off, a yes for the old one is refused, and an error reaches neither.
+priv fn re_elsewhere(port: u16, pool: sql.pg.Pool, key: str, pid: str, own: str, makers: str, mut failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let cookie = sign_in_as(port, "http://127.0.0.1:$port", "ada", PASSWORD_ADA)?
+    let (r, v) = re_view(port, cookie)?
+    check(mut failures, v.map({ move x => x.to == "off" && x.found == "makers" && x.agreed == "own" && x.why_off == "changed_destination" && x.host.is_empty() }) ?? false, "without its DSN, the server is off and says the destination changed: ${r.body}")
+    check(mut failures, !r.body.contains(RE_MAKERS_KEY), "the view names no DSN's key: ${r.body}")
+    let old = re_set(port, cookie, true, "own", 3)?
+    check(mut failures, old.status == 409 && json_field(old.body, "error") == "changed", "a yes for the Sentry it no longer finds is refused: ${old.status} ${old.body}")
+    check(mut failures, re_fault(pool, port, key, pid)? == 500, "the last error is made")
+    check(mut failures, re_wait_withheld(port, cookie, 1)? >= 1, "the last error is counted withheld")
+    let (e, c) = re_quiet(own, makers, 3_000)
+    check(mut failures, e == 2 && c == 0, "the last error went nowhere: $e envelopes, $c connections to the built-in")
+}
+
+@tag("db")
+@timeout(ms: 600_000)
+test "error reports are off until the operator says yes, go at once to the one destination agreed and stop at once, keep the yes across a restart, and a server that finds another destination sends to neither" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "error reports are off until the operator says yes, go at once to the one destination agreed and stop at once, keep the yes across a restart, and a server that finds another destination sends to neither"
+        let .Some((url, bin)) = needs_server(name) else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let tmp = std.sys.Env.var("TMPDIR") ?? ""
+        let dir = std.path.join(if tmp.is_empty() { "/tmp" } else { tmp }, "mend-reports-$db")
+        let own = std.path.join(dir, "own")
+        let makers = std.path.join(dir, "makers")
+        std.sys.Fs.make_dir_all(own)?
+        let config = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let failures: Vec<str> = []
+        // The stand-in Sentry, over TLS with a CA of the test's, and the built-in's listener.
+        let made: Result<(str, str), ossl.Error> = try {
+            let (cert, key) = ossl.make_ca("reports-test-ca")?
+            std.sys.write_text(std.path.join(dir, "ca.pem"), cert) ?? ()
+            let ca = ossl.Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key))?
+            let issued = ca.issue("localhost", 7)?
+            ca.free()
+            issued
+        }
+        let (cert, ckey) = match made { .Ok(x) => x, .Err(_) => ("", "") }
+        std.sys.write_text(std.path.join(own, "cert.pem"), cert) ?? ()
+        std.sys.write_text(std.path.join(own, "key.pem"), ckey) ?? ()
+        let (own_pid, own_port) = tr_collector(own)
+        let (makers_pid, makers_port) = re_recorder(makers)
+        check(mut failures, own_port > 0 && makers_port > 0, "the stand-in Sentry and the built-in's listener started")
+        // The operator's DSN in a file only its owner reads; the makers' through the test's variable.
+        let dsn_file = std.path.join(dir, "sentry.dsn")
+        std.sys.write_text(dsn_file, "https://$RE_OWN_KEY@localhost:$own_port/42\n") ?? ()
+        let _ = tr_sh("chmod 600 '$dsn_file'")
+        let env = re_env(["MEND_SENTRY_CA_FILE=${std.path.join(dir, "ca.pem")}", "MEND_TEST_MAKERS_DSN=http://$RE_MAKERS_KEY@127.0.0.1:$makers_port/7"])
+        let logs: Vec<str> = []
+        let seeded: Option<(str, str)> = try seed_ada(bin, db_url, pool, mut failures)
+        let key = match seeded { .Some((k, _)) => k, .None => "" }
+        check(mut failures, !key.is_empty(), "Ada, the operator, is made")
+        // First run, with the operator's DSN.
+        match move try start_server_env(bin, db_url, ["--sentry-dsn-file", dsn_file.clone()], env.clone()) {
+            .Ok(s) => {
+                let ran = try re_first(s.port, pool, key, own, makers, own_port, mut failures)
+                check(mut failures, ran.is_ok(), "first run ran without I/O errors: ${std.text.show(ran)}")
+                match try stop_server(move s) {
+                    .Ok((exit, log)) => {
+                        // Ended by its own hand, not by the signal: what it had queued was sent first.
+                        check(mut failures, exit == (std.sys.Exit.Code { code: 0 }), "run ${logs.len() + 1} of the server ended ${std.text.show(exit)} on SIGTERM, not 0")
+                        logs.push(log)
+                    },
+                    .Err(_) => (),
+                }
+            },
+            .Err(e) => check(mut failures, false, "the first run started: ${std.text.show(e)}"),
+        }
+        let pid = (std.sys.Fs.read_text(std.path.join(dir, "project")) ?? "").trim()
+        // Restarted, the same DSN.
+        match move try start_server_env(bin, db_url, ["--sentry-dsn-file", dsn_file.clone()], env.clone()) {
+            .Ok(s) => {
+                let ran = try re_restarted(s.port, pool, key, pid, mut failures)
+                check(mut failures, ran.is_ok(), "the restart ran without I/O errors: ${std.text.show(ran)}")
+                // Stopped at once after its error: the error is still sent, as the switch is on.
+                match try stop_server(move s) {
+                    .Ok((exit, log)) => {
+                        // Ended by its own hand, not by the signal: what it had queued was sent first.
+                        check(mut failures, exit == (std.sys.Exit.Code { code: 0 }), "run ${logs.len() + 1} of the server ended ${std.text.show(exit)} on SIGTERM, not 0")
+                        logs.push(log)
+                    },
+                    .Err(_) => (),
+                }
+                let got = re_wait_envelopes(own, 2, 30_000)
+                check(mut failures, got == 2 && re_connections(makers) == 0, "restarted and stopped at once after an error, the error reached the operator's Sentry and nothing the built-in: $got envelopes")
+            },
+            .Err(e) => check(mut failures, false, "the restart started: ${std.text.show(e)}"),
+        }
+        // Restarted without it: only the built-in is found.
+        match move try start_server_env(bin, db_url, [], env.clone()) {
+            .Ok(s) => {
+                let ran = try re_elsewhere(s.port, pool, key, pid, own, makers, mut failures)
+                check(mut failures, ran.is_ok(), "the run without a DSN ran without I/O errors: ${std.text.show(ran)}")
+                match try stop_server(move s) {
+                    .Ok((exit, log)) => {
+                        // Ended by its own hand, not by the signal: what it had queued was sent first.
+                        check(mut failures, exit == (std.sys.Exit.Code { code: 0 }), "run ${logs.len() + 1} of the server ended ${std.text.show(exit)} on SIGTERM, not 0")
+                        logs.push(log)
+                    },
+                    .Err(_) => (),
+                }
+            },
+            .Err(e) => check(mut failures, false, "the run without a DSN started: ${std.text.show(e)}"),
+        }
+        // What the server said, in all three runs: the switch's words, and no DSN's key.
+        check(mut failures, logs.len() == 3, "all three runs ended and said what they said")
+        // Only the run whose built-in destination is the test's says it was replaced.
+        let replaced = logs.map({ l => l.contains("reports.makers_replaced") })
+        check(mut failures, replaced == [false, false, true], "the run with the test's built-in destination said it was replaced, and only it: ${std.text.show(replaced)}")
+        let said = std.text.join(logs, "\n")
+        check(mut failures, !said.contains(RE_OWN_KEY) && !said.contains(RE_MAKERS_KEY), "no DSN's key is in what the server said")
+        check(mut failures, said.contains("reports.on") && said.contains("reports.off"), "the server said when reports went on and off")
+        check(mut failures, re_connections(makers) == 0, "nothing ever connected to the built-in destination")
+        let it = testkill.Its { programs: ["python3"], dir: dir.clone() }
+        if own_pid.len() > 0 { let _ = testkill.kill(std.num.parse_u64(own_pid) ?? 0, it, 9) }
+        if makers_pid > 0 { let _ = testkill.kill(makers_pid, it, 9) }
+        if !failures.is_empty() {
+            let run: u64 = 0
+            for l in logs {
+                run += 1
+                std.sys.Stdio.eprintln("run $run of the server said of its reports:\n${re_said_of(l)}")
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        dropped_or_said(try store.drop_scratch(base, db))
+        let _ = try std.sys.Fs.remove_tree(dir)
+        assert report(failures)
+    }
+}

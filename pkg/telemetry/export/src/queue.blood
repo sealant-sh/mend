@@ -66,6 +66,9 @@ pub struct Counts {
     /// Errors not sent because one of the same kind and place was within its window: the window's
     /// last envelope says how many.
     pub repeated_errors: u64 = 0
+    /// Errors not sent because reports were off: not queued, or dropped from the queue before their
+    /// request when reports went off (docs/blood-error-reporting.md).
+    pub withheld_errors: u64 = 0
     /// Spans not kept because their trace is not sampled.
     pub unsampled_spans: u64 = 0
     /// Requests that failed, of all kinds.
@@ -80,15 +83,20 @@ pub struct Queue {
     priv cap: u64
     priv counts: std.sync.Shared<std.sync.Mutex<Counts>>
     priv errors_wanted: bool
+    /// Where error reports go now: off until the program says (`set_reports`).
+    priv reports: std.sync.Shared<std.sync.Mutex<ReportsTo>>
     /// Whether anything is exported: when not, the queue takes nothing and counts nothing.
     priv on: bool
+    /// Whether a collector is named (OTLP): without one, log records and spans are not queued or
+    /// counted, as nothing would take them, and errors have the queue to themselves.
+    priv collected: bool = true
     priv words: telemetry.Vocabulary
     priv sample: otel.SampleRule = otel.SampleRule.always_on()
     priv last_error: std.sync.Shared<std.sync.Mutex<str>>
 }
 
 /// A queue of `capacity` records (at least 1), whose codes must be words of `words`. Errors are
-/// queued only when `errors_wanted`: when Sentry is set.
+/// queued only when `errors_wanted` (a Sentry is named or built in) and reports are on.
 pub fn Queue.new(capacity: u64, errors_wanted: bool, move words: telemetry.Vocabulary) -> Queue {
     let cap = if capacity == 0 { 1 } else { capacity }
     Queue {
@@ -96,6 +104,7 @@ pub fn Queue.new(capacity: u64, errors_wanted: bool, move words: telemetry.Vocab
         cap,
         counts: std.sync.Shared.new_mutex<Counts>(Counts {}),
         errors_wanted,
+        reports: std.sync.Shared.new_mutex<ReportsTo>(ReportsTo.Off),
         on: true,
         words,
         last_error: std.sync.Shared.new_mutex<str>(""),
@@ -106,7 +115,7 @@ pub fn Queue.new(capacity: u64, errors_wanted: bool, move words: telemetry.Vocab
 pub fn Queue.of(c: Config) -> Queue {
     let ws: Vec<str> = c.codes.clone()
     ws.push(c.service.clone())
-    Queue { on: c.enabled(), sample: otel.SampleRule.ratio(c.sample_ratio), ..Queue.new(c.capacity, c.sentry.is_some(), telemetry.Vocabulary.of(ws)) }
+    Queue { on: c.enabled(), collected: c.otlp.is_some(), sample: otel.SampleRule.ratio(c.sample_ratio), ..Queue.new(c.capacity, c.sentry.is_some() || c.makers.is_some(), telemetry.Vocabulary.of(ws)) }
 }
 
 pub fn Queue.capacity(q: Queue) -> u64 { q.cap }
@@ -117,15 +126,25 @@ pub fn Queue.counts(q: Queue) -> Counts { std.sync.Shared.with_mutex<Counts, Cou
 /// when none failed.
 pub fn Queue.last_error(q: Queue) -> str { std.sync.Shared.with_mutex<str, str>(q.last_error) { mut s => s.clone() } }
 
+/// Where error reports go now.
+pub fn Queue.reports(q: Queue) -> ReportsTo { std.sync.Shared.with_mutex<ReportsTo, ReportsTo>(q.reports) { mut r => r } }
+
+/// Sends error reports to `to` from now on, or none (`.Off`). Off, no error is queued, and the
+/// worker drops what is waiting before its next request (`worker.blood`).
+pub fn Queue.set_reports(q: Queue, to: ReportsTo) {
+    std.sync.Shared.with_mutex<ReportsTo, ()>(q.reports) { mut r => r = to }
+}
+
 /// Closes the queue to new records. The worker sends what is in it, then returns.
 pub fn Queue.shutdown(q: Queue) { if !q.ch.is_closed() { q.ch.close() } }
 
 /// Releases the queue, dropping what is left in it.
 pub fn Queue.close(move q: Queue) {
-    let Queue { ch, counts, last_error, .. } = move q
+    let Queue { ch, counts, last_error, reports, .. } = move q
     if !ch.is_closed() { ch.close() }
     let _ = std.sync.Channel.into_vec<Item>(move ch)
     std.sync.Shared.release_mutex<Counts>(move counts)
+    std.sync.Shared.release_mutex<ReportsTo>(move reports)
     std.sync.Shared.release_mutex<str>(move last_error)
 }
 
@@ -136,6 +155,10 @@ priv fn count(q: Queue, f: (mut Counts) -> ()) {
 priv fn put(q: Queue, move item: Item) {
     if !q.on { return }
     let kind: u8 = match item { .Log(_) => 0, .Span(_) => 1, .Error(_) => 2 }
+    if kind != 2 && !q.collected {
+        let _ = move item
+        return
+    }
     let ok = q.ch.try_send(move item).is_ok()
     count(q) { mut c =>
         if ok {

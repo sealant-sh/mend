@@ -106,6 +106,8 @@ const SAYS: Readonly<Record<string, (e: AuditEvent, d: Detail) => string>> = {
   },
   "machine.forgotten": (e, d) => `wrote off ${machine(e)}${(num(d, "workspaces_lost") ?? 0) > 0 ? `; what ${count(num(d, "workspaces_lost") ?? 0, "workspace", "workspaces")} on it hadn't saved is lost` : ""}.`,
   "machine.removed": (e) => `removed ${machine(e)}: drained, its workspaces removed, then cut off.`,
+  // The destination's kind only: never its host, nor anything of a DSN.
+  "server.error_reporting_changed": (_e, d) => (text(d, "to") === "makers" ? "turned this server's error reports on, to the people who make Mend." : text(d, "to") === "own" ? "turned this server's error reports on, to its own Sentry." : "turned this server's error reports off."),
   "machine.cut_off": (e, d) => `cut off ${machine(e)}${text(d, "why") === "" ? "" : `: ${text(d, "why")}`}.`,
 };
 

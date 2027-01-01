@@ -64,6 +64,6 @@ pub fn run_prober(pool: sql.pg.Pool, handle: http.ServerHandle, f: Forges) needs
         if ran is .Err(err) {
             std.Log.log(.Error, "server.prober", "the prober failed: database error ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.prober.run_prober")])
         }
-        sleep_ms(PROBE_TICK_MS)
+        nap(handle, PROBE_TICK_MS)
     }
 }

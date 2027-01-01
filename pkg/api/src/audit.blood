@@ -34,6 +34,8 @@ pub enum AuditAction {
     AccountDisabled
     /// The operator enabled a disabled account again.
     AccountEnabled
+    /// The server's error reports turned on, for a destination, or off (docs/blood-error-reporting.md).
+    ServerErrorReportingChanged
     /// An access key was made.
     AccessKeyCreated
     /// An access key was revoked.
@@ -73,7 +75,7 @@ pub enum AuditAction {
 }
 
 pub fn AuditAction.all() -> Vec<AuditAction> {
-    [.OrganizationCreated, .OrganizationLimitSet, .InvitationCreated, .InvitationRevoked, .InvitationAccepted, .MemberAdded, .MemberRoleChanged, .MemberRemoved, .MemberLeft, .MemberPasswordResetIssued, .RecoveryPasswordResetIssued, .AccountPasswordChanged, .AccountDisabled, .AccountEnabled, .AccessKeyCreated, .AccessKeyRevoked, .ProjectVisibilityChanged, .ProjectRenamed, .ProjectTakenOver, .ProjectRepositoryChanged, .ProjectDeleted, .ProjectNetworkChanged, .ProjectEnvChanged, .GitLoginConsented, .SessionStoppedNoAccess, .MachinePaired, .MachineRenamed, .MachineDrained, .MachineUndrained, .MachineLimited, .MachineForgotten, .MachineRemoved, .MachineCutOff]
+    [.OrganizationCreated, .OrganizationLimitSet, .InvitationCreated, .InvitationRevoked, .InvitationAccepted, .MemberAdded, .MemberRoleChanged, .MemberRemoved, .MemberLeft, .MemberPasswordResetIssued, .RecoveryPasswordResetIssued, .AccountPasswordChanged, .AccountDisabled, .AccountEnabled, .ServerErrorReportingChanged, .AccessKeyCreated, .AccessKeyRevoked, .ProjectVisibilityChanged, .ProjectRenamed, .ProjectTakenOver, .ProjectRepositoryChanged, .ProjectDeleted, .ProjectNetworkChanged, .ProjectEnvChanged, .GitLoginConsented, .SessionStoppedNoAccess, .MachinePaired, .MachineRenamed, .MachineDrained, .MachineUndrained, .MachineLimited, .MachineForgotten, .MachineRemoved, .MachineCutOff]
 }
 
 /// The code an audit row holds, and `AuditEvent.action` says.
@@ -93,6 +95,7 @@ pub fn AuditAction.code(a: AuditAction) -> str {
         .AccountPasswordChanged => "account.password_changed",
         .AccountDisabled => "account.disabled",
         .AccountEnabled => "account.enabled",
+        .ServerErrorReportingChanged => "server.error_reporting_changed",
         .AccessKeyCreated => "access_key.created",
         .AccessKeyRevoked => "access_key.revoked",
         .ProjectVisibilityChanged => "project.visibility_changed",
@@ -127,6 +130,8 @@ pub enum AuditSubject {
     Organization
     /// An invitation, which has no name.
     Invitation
+    /// The server itself, which has no name.
+    Server
 }
 
 pub fn AuditAction.subject(a: AuditAction) -> AuditSubject {
@@ -137,6 +142,7 @@ pub fn AuditAction.subject(a: AuditAction) -> AuditSubject {
         .AccessKeyCreated | .AccessKeyRevoked => .Key,
         .ProjectVisibilityChanged | .ProjectRenamed | .ProjectTakenOver | .ProjectRepositoryChanged | .ProjectDeleted | .ProjectNetworkChanged | .ProjectEnvChanged | .GitLoginConsented => .Project,
         .SessionStoppedNoAccess => .SessionOwner,
+        .ServerErrorReportingChanged => .Server,
         .MachinePaired | .MachineRenamed | .MachineDrained | .MachineUndrained | .MachineLimited | .MachineForgotten | .MachineRemoved | .MachineCutOff => .Machine,
     }
 }

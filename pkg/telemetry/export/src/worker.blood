@@ -147,7 +147,9 @@ priv struct Dests {
     priv logs: Dest
     priv traces: Dest
     priv metrics: Dest
+    /// The operator's own Sentry, and Mend's makers': at most one is on, by `Config.destination`.
     priv sentry: Dest
+    priv makers: Dest
 }
 
 priv fn off(what: str) -> Dest { Dest { on: false, ..dest("", [], "", 0, what) } }
@@ -172,6 +174,24 @@ priv fn origin_of(c: Config) -> Origin {
 
 priv fn repeat_key(e: ErrorItem) -> str { "${e.kind}|${e.place}|${e.target}" }
 
+/// Sends error `e` where reports go now, read just before its request (`to`): to the operator's own
+/// Sentry as it is, to Mend's makers as `for_makers` cuts it. Returns whether it was taken; with
+/// reports off nothing is sent, and the caller counts it withheld.
+priv fn send_error(q: Queue, c: Config, mut ds: Dests, to: ReportsTo, e: ErrorItem, deadline_ns: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, ossl.Sys } {
+    match to {
+        .Off => false,
+        .Own => ds.sentry.on && send(q, mut ds.sentry, envelope(event_id(), origin_of(c), e), deadline_ns),
+        .Makers => ds.makers.on && send(q, mut ds.makers, envelope(event_id(), makers_origin(c), for_makers(e)), deadline_ns),
+    }
+}
+
+/// Counts `n` errors sent, failed, or withheld when reports were off.
+priv fn count_errors(q: Queue, to: ReportsTo, ok: bool, n: u64) {
+    count(q) { mut k =>
+        if to is .Off { k.withheld_errors += n } else if ok { k.sent_errors += n } else { k.failed_errors += n }
+    }
+}
+
 /// Sends what `r` holds of windows that are over: one envelope each that says how many more came.
 priv fn send_repeats(q: Queue, c: Config, mut ds: Dests, mut r: Map<str, Repeat>, from: Origin, deadline_ns: u64, all: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, ossl.Sys } {
     let now = std.sys.Clock.now()
@@ -184,8 +204,10 @@ priv fn send_repeats(q: Queue, c: Config, mut ds: Dests, mut r: Map<str, Repeat>
         let e = x.first.clone()
         e.fields.retain { f => f.key != telemetry.COUNT }
         e.fields.push(log.OwnedField.uint(telemetry.COUNT, x.more))
-        let ok = ds.sentry.on && send(q, mut ds.sentry, envelope(event_id(), from, e), deadline_ns)
-        count(q) { mut n => if ok { n.sent_errors += 1 } else { n.failed_errors += 1 } }
+        let _ = from
+        let to = q.reports()
+        let ok = send_error(q, c, mut ds, to, e, deadline_ns)
+        count_errors(q, to, ok, 1)
     }
 }
 
@@ -203,6 +225,13 @@ priv fn flush(q: Queue, c: Config, resource: otel.Resource, mut ds: Dests, mut b
         b.spans.clear()
     }
     let from = origin_of(c)
+    // Where reports go is read again before the errors' requests: off since they were queued, they
+    // are dropped here, counted withheld, and none of them leaves.
+    if q.reports() is .Off && !b.errors.is_empty() {
+        count(q) { mut k => k.withheld_errors += b.errors.len() }
+        b.errors.clear()
+        repeats.clear()
+    }
     for e in b.errors {
         let key = repeat_key(e)
         if repeats.get_view(key) is .Some(_) {
@@ -214,8 +243,10 @@ priv fn flush(q: Queue, c: Config, resource: otel.Resource, mut ds: Dests, mut b
             count(q) { mut k => k.repeated_errors += 1 }
             continue
         }
-        let ok = ds.sentry.on && send(q, mut ds.sentry, envelope(event_id(), from, e), deadline_ns)
-        count(q) { mut k => if ok { k.sent_errors += 1 } else { k.failed_errors += 1 } }
+        // Read again for each: a switch turned off in the middle of a batch holds back the rest.
+        let to = q.reports()
+        let ok = send_error(q, c, mut ds, to, e, deadline_ns)
+        count_errors(q, to, ok, 1)
         if repeats.len() < REPEATS_MAX { repeats.insert(key, Repeat { since_ns: std.sys.Clock.now(), more: 0, first: e.clone() }) }
     }
     b.errors.clear()
@@ -243,6 +274,7 @@ pub fn run(q: Queue, c: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Clock
         traces: match c.otlp { .Some(o) => otlp_dest(o, "/v1/traces", "application/x-protobuf", "otlp.traces"), .None => off("otlp.traces") },
         metrics: match c.otlp { .Some(o) => otlp_dest(o, "/v1/metrics", "application/x-protobuf", "otlp.metrics"), .None => off("otlp.metrics") },
         sentry: match c.sentry { .Some(s) => sentry_dest(s), .None => off("sentry") },
+        makers: match c.makers { .Some(s) => sentry_dest(s), .None => off("makers") },
     }
     let wall0 = std.sys.Clock.wall().ns
     let start: u64 = if wall0 < 0 { 0 } else { wall0.to_u64() }
@@ -286,7 +318,7 @@ pub fn run(q: Queue, c: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Clock
                 match item {
                     .Log(_) => count(q) { mut k => k.failed_logs += 1 },
                     .Span(_) => count(q) { mut k => k.failed_spans += 1 },
-                    .Error(_) => count(q) { mut k => k.failed_errors += 1 },
+                    .Error(_) => count(q) { mut k => if q.reports() is .Off { k.withheld_errors += 1 } else { k.failed_errors += 1 } },
                 }
             }
             break

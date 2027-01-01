@@ -50,6 +50,7 @@ priv fn drain(q: Queue) -> Batch {
 
 test "what is queued holds no planted secret, prompt, path or name, in any encoding" {
     let q = Queue.new(1024, true, test_words())
+    q.set_reports(.Own)
     provide { std.sys.Clock.Fixed, std.Log.Null, Export(q, .Info) } {
         for s in planted() { log_planted(s) }
     }
@@ -120,6 +121,7 @@ test "a flood of records holds the queue's capacity, and every one dropped is co
 
 test "below the least level nothing is queued, but an error always is" {
     let q = Queue.new(16, true, test_words())
+    q.set_reports(.Own)
     provide { std.sys.Clock.Fixed, std.Log.Null, Export(q, .Warn) } {
         std.Log.log(.Info, "quiet", "not exported")
         std.Log.log(.Error, "loud", "exported", [.Str(telemetry.ERROR_KIND, "store.refused")])
@@ -170,6 +172,7 @@ test "a disabled config sends nothing and lets the body run" {
     let c = Config { service: "mend-test", version: "0.1.0" }
     assert !c.enabled()
     let q = Queue.of(c)
+    q.set_reports(c.destination())
     let got = provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
         with_worker<u64>(q, c, { => 7 })
     }
@@ -181,6 +184,7 @@ test "a disabled config sends nothing and lets the body run" {
 test "a trace is kept or dropped whole, by its id, and an unsampled parent keeps nothing" {
     let c = Config { service: "mend-test", version: "0.1.0", otlp: .Some(Otlp { base: "https://localhost:1", headers: [] }), sample_ratio: 0.5, capacity: 4_096, codes: ["turn", "save"] }
     let q = Queue.of(c)
+    q.set_reports(c.destination())
     provide { std.sys.Clock.Test, std.Log.Null, Export(q, .Info) } {
         for _ in 0u64..1_000 {
             let outer = std.Log.span_at(.Info, "turn", .None, "turn")
@@ -207,4 +211,91 @@ test "a trace is kept or dropped whole, by its id, and an unsampled parent keeps
     let k = q.counts()
     assert k.unsampled_spans + b.spans.len() == 2_001
     q.close()
+}
+
+test "error reports are off until the program says where, and off, an error is not queued but counted withheld, while its record is" {
+    let q = Queue.new(64, true, test_words())
+    assert q.reports() is .Off
+    provide { std.sys.Clock.Fixed, std.Log.Null, Export(q, .Info) } {
+        std.Log.log(.Error, "save", "failed", [.Str(telemetry.ERROR_KIND, "io.no_space"), .Str(telemetry.ERROR_PLACE, "guest.saver.write")])
+    }
+    let off = drain(q)
+    assert off.errors.is_empty() && off.logs.len() == 1
+    assert q.counts().withheld_errors == 1 && q.counts().queued_errors == 0
+    q.set_reports(.Makers)
+    provide { std.sys.Clock.Fixed, std.Log.Null, Export(q, .Info) } {
+        std.Log.log(.Error, "save", "failed", [.Str(telemetry.ERROR_KIND, "io.no_space"), .Str(telemetry.ERROR_PLACE, "guest.saver.write")])
+    }
+    assert drain(q).errors.len() == 1
+    assert q.counts().withheld_errors == 1
+    q.close()
+}
+
+test "a report to Mend's makers holds no id, port or pid, and no environment; codes and other numbers stay" {
+    let fields: Vec<log.OwnedField> = [
+        log.OwnedField.str(telemetry.SESSION_ID, "0b0e6b4e-8d3c-4b52-9f6a-1c2d3e4f5a6b"),
+        log.OwnedField.str(telemetry.PROJECT_ID, "1c1e6b4e-8d3c-4b52-9f6a-1c2d3e4f5a6b"),
+        log.OwnedField.str(telemetry.ORG_ID, "2d2e6b4e-8d3c-4b52-9f6a-1c2d3e4f5a6b"),
+        log.OwnedField.uint("port", 5432),
+        log.OwnedField.uint("pid", 4242),
+        log.OwnedField.str(telemetry.OUTCOME, "save"),
+        log.OwnedField.uint(telemetry.COUNT, 3),
+        log.OwnedField.uint("status", 503),
+    ]
+    let e = ErrorItem { ts_ns: 1_000_000_000, target: "save", kind: "io.no_space", place: "guest.saver.write", ctx: .None, fields }
+    let c = Config { service: "mend-test", version: "0.1.0", sentry: .Some(Sentry { url: "https://sentry.test/api/1/envelope/", key: std.Redacted.new("k"), environment: "acme-prod" }) }
+    let own = envelope("0123456789abcdef0123456789abcdef", origin_of(c), e)
+    let theirs = envelope("0123456789abcdef0123456789abcdef", makers_origin(c), for_makers(e))
+    // The operator's own Sentry gets every allowed field, and their environment's word.
+    for w in ["0b0e6b4e-8d3c", "1c1e6b4e-8d3c", "2d2e6b4e-8d3c", "5432", "4242", "acme-prod"] { assert holds(own.view_of(), w) }
+    // Mend's makers get none of them.
+    for w in ["0b0e6b4e-8d3c", "1c1e6b4e-8d3c", "2d2e6b4e-8d3c", "5432", "4242", "acme-prod", "session_id", "project_id", "org_id"] { std.test.assert_eq(w, holds(theirs.view_of(), w), false) }
+    // What they do get: the codes, the other numbers, the error's kind and place, the version.
+    for w in ["io.no_space", "guest.saver.write", "\"outcome\":\"save\"", "\"count\":3", "\"status\":503", "0.1.0"] { std.test.assert_eq(w, holds(theirs.view_of(), w), true) }
+}
+
+test "where reports may go: the operator's own Sentry when one is named, else Mend's makers' when built in, else none" {
+    let own = Sentry { url: "https://o1.ingest.test/api/1/envelope/", host: "o1.ingest.test", key: std.Redacted.new("k") }
+    let makers = Sentry { url: "https://makers.test/api/2/envelope/", host: "makers.test", key: std.Redacted.new("m") }
+    assert (Config { service: "s", version: "0.1.0" }).destination() is .Off
+    assert (Config { service: "s", version: "0.1.0", makers: .Some(makers) }).destination() is .Makers
+    assert (Config { service: "s", version: "0.1.0", sentry: .Some(own.clone()) }).destination() is .Own
+    assert (Config { service: "s", version: "0.1.0", sentry: .Some(own) }).own_host() == "o1.ingest.test"
+    // The built-in DSN is empty in the program as it is: nothing of Mend's makers' is written in it.
+    assert MAKERS_DSN.is_empty()
+    // A DSN's host, and nothing of its key or project.
+    let parsed = sentry_of(std.Redacted.new("https://plantedkey0001@o9.ingest.test:8443/42"))?
+    assert parsed.host == "o9.ingest.test:8443"
+    for n in ["off", "makers", "own"] { assert (ReportsTo.parse(n) ?? .Off).name() == n }
+    assert ReportsTo.parse("everyone") is .None
+}
+
+test "with no collector named, log records and spans are not queued or counted, no loss is said, and errors still go" {
+    // Only the operator's own Sentry, and, apart, only the built-in one.
+    let own = Config { service: "mend-test", version: "0.1.0", sentry: .Some(Sentry { url: "https://localhost:1/api/42/envelope/", key: std.Redacted.new("k") }), codes: ["save", "io.no_space", "guest.saver.write"] }
+    let built_in = Config { service: "mend-test", version: "0.1.0", makers: .Some(Sentry { url: "https://localhost:1/api/7/envelope/", key: std.Redacted.new("k") }), codes: ["save", "io.no_space", "guest.saver.write"] }
+    for c in [own, built_in] {
+        assert c.enabled()
+        let q = Queue.of(c)
+        q.set_reports(c.destination())
+        let buf = log.Ring.Buffer.new(64)
+        let l = Losses.new()
+        provide { std.sys.Clock.Test, std.Log.Null, log.Ring(buf), Export(q, .Info) } {
+            for i in 0u64..50 { std.Log.log(.Info, "save", "saved", [.Uint(telemetry.COUNT, i)]) }
+            let s = std.Log.span_at(.Info, "save", .None, "save")
+            s.end()
+            std.Log.log(.Error, "save", "failed", [.Str(telemetry.ERROR_KIND, "io.no_space"), .Str(telemetry.ERROR_PLACE, "guest.saver.write")])
+            l.check(q, 1_000)
+        }
+        let b = drain(q)
+        let k = q.counts()
+        let warned = buf.snapshot().any({ r => r.target == "telemetry.export" && r.level is .Warn })
+        buf.close()
+        q.close()
+        assert b.logs.is_empty() && b.spans.is_empty() && b.errors.len() == 1
+        assert k.queued_logs == 0 && k.queued_spans == 0 && k.unsampled_spans == 0
+        assert k.dropped_logs == 0 && k.dropped_spans == 0 && k.failed_logs == 0 && k.failed_spans == 0
+        assert k.queued_errors == 1
+        assert !warned && l.said == 0
+    }
 }

@@ -67,6 +67,7 @@ mend.server.git's list of a real change past a small bound comes back as 413, no
 mend.server.health says the server's version and the node that is connected
 mend.server.one person has at most DIFF_EACH diffs made at once, and everyone together DIFF_SLOTS
 mend.server.readyz is ready only when the database answers and the lease is held
+mend.server.reports go on at start only to the destination the operator said yes to, and say why when they do not
 mend.server.seconds are written with the digits they hold
 mend.server.the agent's own commit is pushed as it is when it holds the whole change
 mend.server.the command line is read strictly
@@ -80,6 +81,7 @@ mend.server.the pattern a test searches for the Git token with holds none of the
 mend.server.the repositories cloned with no login are one binding for each host and port, each repository once
 mend.server.the store's slow calls take at most STORE_SLOTS workers, and a recover's walk at most RECOVER_SLOTS of them
 mend.server.the words a session waits with for a Git answer give the commands as mend reads them, the project by its id
+mend.server.two changes of where reports go, given out of order, leave what the later one said
 mend.server.two servers whose key files lie in one directory refresh in directories of their own
 mend.server.what git and the forge said of a failed push keeps no part of the login, and a refusal the forge explains has its own words
 mend.server.what the agent left uncommitted is committed on its commits

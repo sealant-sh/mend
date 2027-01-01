@@ -1,0 +1,58 @@
+namespace store
+
+// Whether this server sends its error reports, and to where (docs/blood-error-reporting.md): one row
+// for the whole server, its operator's alone to change. A yes is for one destination (`agreed`,
+// and for the operator's own Sentry its `host`); the server turns reports on at start only while it
+// finds that one. No DSN is ever here.
+
+/// The setting as it is kept: off when its row is absent.
+@derive(sql.Row, Eq, Show)
+pub struct ErrorReporting {
+    pub on: bool
+    /// `makers` or `own` when on; what the last yes was for, or "", when off.
+    pub agreed: str
+    /// The operator's own Sentry's host, when `agreed` is `own`.
+    pub host: str
+    pub revision: i64
+    pub changed_secs: i64
+    /// Who last changed it, as "Name (login)", or "" for never.
+    pub changed_by: str
+}
+
+/// The setting now; off, at revision 0, when it was never changed.
+pub fn error_reporting() -> ErrorReporting needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT r.on_ AS \"on\", r.agreed, r.host, r.revision, extract(epoch FROM now() - r.changed_at)::bigint AS changed_secs, coalesce((SELECT p.name || coalesce(' (' || p.login || ')', '') FROM people p WHERE p.id = r.changed_by), '') AS changed_by FROM error_reporting r".query_opt<ErrorReporting>()?
+    row ?? ErrorReporting { on: false, agreed: "", host: "", revision: 0, changed_secs: -1, changed_by: "" }
+}
+
+/// What a change of the setting came to.
+@derive(Eq, Show)
+pub enum ReportingSet {
+    Done { revision: i64 }
+    /// It changed since `revision` was read: look again.
+    Changed
+    NotFound
+}
+
+/// Turns the server's error reports on for destination `to` (`makers` or `own`, `host` with `own`),
+/// or off (`to` ""), if the setting is still at `revision`. The operator's alone (`OperatorWrite`),
+/// decided again under the row's lock; audited in the operator's own log with the destination's
+/// kind and nothing of its host or DSN.
+pub fn set_error_reporting(g: access.Grant, on: bool, to: str, host: str, revision: i64) -> ReportingSet needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorWrite { return ReportingSet.NotFound }
+    if on && to != "makers" && to != "own" { return ReportingSet.NotFound }
+    let agreed = if on { to.clone() } else { "" }
+    let kept_host = if on && to == "own" { host.clone() } else { "" }
+    let by = g.person()
+    sql.tx({ mut tx =>
+        let _ = tx.exec(sql"INSERT INTO error_reporting (one) VALUES (true) ON CONFLICT DO NOTHING")?
+        let now = tx.scalar<i64>(sql"SELECT revision FROM error_reporting WHERE one FOR UPDATE")?
+        if !hold(tx, g)? { return ReportingSet.NotFound }
+        if now != revision { return ReportingSet.Changed }
+        let next = now + 1
+        let _ = tx.exec(sql"UPDATE error_reporting SET on_ = $on, agreed = $agreed, host = $kept_host, revision = $next, changed_by = $by::uuid, changed_at = now() WHERE one")?
+        let kind = if on { agreed.clone() } else { "off" }
+        audit(tx, "", by, api.AuditAction.ServerErrorReportingChanged, "server", sql"jsonb_build_object('to', $kind::text)")?
+        ReportingSet.Done { revision: next }
+    })?
+}

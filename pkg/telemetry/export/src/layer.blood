@@ -26,7 +26,10 @@ priv fn wall_ns() -> u64 needs { std.sys.Clock } {
 
 priv fn queue_log(q: Queue, level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, fields: [std.log.Field], ts: u64) {
     let tgt = q.words.admit(target, "log")
-    if q.errors_wanted && level is .Error {
+    if q.errors_wanted && level is .Error && q.reports() is .Off {
+        // Reports are off: not queued, and counted, so /metrics tells "off" from "Sentry is down".
+        count(q) { mut c => c.withheld_errors += 1 }
+    } else if q.errors_wanted && level is .Error {
         let kind = field_code(q, fields, telemetry.ERROR_KIND) ?? tgt.clone()
         let place = field_code(q, fields, telemetry.ERROR_PLACE) ?? tgt.clone()
         put(q, .Error(ErrorItem { ts_ns: ts, target: tgt.clone(), kind, place, ctx, fields: telemetry.admit_all(fields, q.words) }))
@@ -62,7 +65,7 @@ priv fn tracker_begin(q: Queue, state: std.sync.Mutex<log.SpanTracker>, now_ns: 
 priv fn queue_span(q: Queue, move act: log.SpanTracker.Active, status: std.log.SpanStatus, end_fields: [std.log.Field], now_ns: u64) {
     // Kept or dropped whole: by the trace's id and the sampled flag it came with.
     if !act.ctx.is_sampled() || !q.sample.decide(act.ctx.trace_id).is_sampled() {
-        if q.on { count(q) { mut c => c.unsampled_spans += 1 } }
+        if q.on && q.collected { count(q) { mut c => c.unsampled_spans += 1 } }
         let _ = move act
         return
     }

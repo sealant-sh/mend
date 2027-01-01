@@ -1,0 +1,55 @@
+namespace mend.server
+
+// Where error reports go at start (`reports_at_start`): on only while the server finds the
+// destination the operator's yes was for (docs/blood-error-reporting.md).
+
+priv fn setting(on: bool, agreed: str, host: str) -> store.ErrorReporting {
+    store.ErrorReporting { on, agreed: agreed.clone(), host: host.clone(), revision: if on { 1 } else { 0 }, changed_secs: 0, changed_by: "" }
+}
+
+test "reports go on at start only to the destination the operator said yes to, and say why when they do not" {
+    // Never turned on: off, whatever the server found.
+    let never = reports_at_start(.Own, "o1.ingest.test", setting(false, "", ""))
+    assert never.to is .Off && never.why_off == "never_on" && never.found is .Own && never.host == "o1.ingest.test"
+    // On for the operator's own Sentry, found again at the same host: on.
+    let same = reports_at_start(.Own, "o1.ingest.test", setting(true, "own", "o1.ingest.test"))
+    assert same.to is .Own && same.why_off == ""
+    // Their own, now at another host: off, as another destination.
+    let moved = reports_at_start(.Own, "o2.ingest.test", setting(true, "own", "o1.ingest.test"))
+    assert moved.to is .Off && moved.why_off == "changed_destination"
+    // On for their own, and the server started without SENTRY_DSN, so the built-in one is next:
+    // off, and never to Mend's makers.
+    let dropped = reports_at_start(.Makers, "", setting(true, "own", "o1.ingest.test"))
+    assert dropped.to is .Off && dropped.why_off == "changed_destination"
+    // On for Mend's makers, and the operator has since named their own: off.
+    let named = reports_at_start(.Own, "o1.ingest.test", setting(true, "makers", ""))
+    assert named.to is .Off && named.why_off == "changed_destination"
+    // On for Mend's makers, found again: on, with no host.
+    let makers = reports_at_start(.Makers, "", setting(true, "makers", ""))
+    assert makers.to is .Makers && makers.host == ""
+    // On, and the server found nowhere at all: off, as changed; never on, and none found: says so.
+    assert reports_at_start(.Off, "", setting(true, "makers", "")).why_off == "changed_destination"
+    let none = reports_at_start(.Off, "", setting(false, "", ""))
+    assert none.to is .Off && none.why_off == "none_found"
+    // Turned on once and off since: off, and says it was turned off, not that it never was.
+    let switched = reports_at_start(.Own, "o1.ingest.test", store.ErrorReporting { revision: 2, ..setting(false, "", "") })
+    assert switched.to is .Off && switched.why_off == "switched_off" && switched.revision == 2
+}
+
+test "two changes of where reports go, given out of order, leave what the later one said" {
+    provide { Hub.Memory } {
+        // The setting as read at start, at revision 1: on.
+        let first = Hub.set_reports(Reports { found: .Own, to: .Own, why_off: "", revision: 1 })
+        // An "off" at revision 3 is given first, and the "on" it followed, at revision 2, after it.
+        let off = Hub.set_reports(Reports { found: .Own, to: .Off, why_off: "switched_off", revision: 3 })
+        assert off > first
+        let late = Hub.set_reports(Reports { found: .Own, to: .Own, why_off: "", revision: 2 })
+        // The late one changes nothing: still off, at the off's generation, which is what the
+        // export is given.
+        assert late == off
+        let now = Hub.reports()
+        assert now.to is .Off && now.revision == 3 && now.gen == off && now.why_off == "switched_off"
+        // The same revision again is taken: a start that reads what is already held.
+        assert Hub.set_reports(Reports { found: .Own, to: .Off, why_off: "switched_off", revision: 3 }) > off
+    }
+}

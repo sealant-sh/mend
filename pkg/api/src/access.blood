@@ -408,3 +408,40 @@ pub fn is_hex32(s: str) -> bool {
 
 /// Shows a secret as nothing of it: a link's token, the link itself.
 pub fn hidden(_x: str, mut s: str) { s.push("<redacted>") }
+
+/// `GET /server/error-reporting`, for anyone signed in: where this server sends its error reports
+/// now, `off`, `makers` (the people who make Mend) or `own` (its operator's Sentry).
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct ReportsView { pub to: str }
+
+/// `GET /operator/error-reporting`, the operator's: where reports go (`to`), where the last yes was
+/// for (`agreed`) and where the server found they may go at start (`found`), with why they are off
+/// when they are (`why_off`: `never_on`, `switched_off`, `changed_destination`, `none_found`, `unread`, or ""), the
+/// operator's own Sentry's `host` when `found` is `own`, who changed it and when, its `revision`, and
+/// the export's counts since the server started, the last failure being a code. Never a DSN.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct OperatorReports {
+    pub to: str
+    pub agreed: str = ""
+    pub found: str
+    @std.Json(omit_empty) pub why_off: str = ""
+    @std.Json(omit_empty) pub host: str = ""
+    @std.Json(omit_empty) pub changed_by: str = ""
+    pub changed_secs: i64 = -1
+    pub revision: i64
+    pub sent: u64 = 0
+    pub failed: u64 = 0
+    pub withheld: u64 = 0
+    @std.Json(omit_empty) pub last_failure: str = ""
+}
+
+/// `POST /operator/error-reporting`: on, to the destination the operator was shown (`to`: `makers`
+/// or `own`), or off (`on` false, `to` ignored), if the setting is still at `revision`. Refused with
+/// 409 `changed` when the revision moved or the server found another destination than `to`, and
+/// 409 `no_sentry` when it found none.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct ReportsDraft {
+    pub on: bool
+    pub to: str = ""
+    pub revision: i64
+}

@@ -100,6 +100,7 @@ pub fn encode_counts(resource: otel.Resource, c: Counts, start: u64, now: u64) -
         sum("mend.telemetry.dropped", "Records dropped because the export queue was full.", now, start, [("signal", "logs", c.dropped_logs), ("signal", "spans", c.dropped_spans), ("signal", "errors", c.dropped_errors)]),
         sum("mend.telemetry.sent", "Records a collector or Sentry took.", now, start, [("signal", "logs", c.sent_logs), ("signal", "spans", c.sent_spans), ("signal", "errors", c.sent_errors)]),
         sum("mend.telemetry.failed", "Records not taken: their request failed, or was not tried while its destination was backed off.", now, start, [("signal", "logs", c.failed_logs), ("signal", "spans", c.failed_spans), ("signal", "errors", c.failed_errors)]),
+        sum("mend.telemetry.withheld", "Errors not sent because error reports were off.", now, start, [("signal", "errors", c.withheld_errors)]),
     ]
     otel.encode_export_metrics_request(otel.ExportMetricsRequest { resource_metrics: [otel.ResourceMetrics { resource: resource.clone(), scope_metrics: [otel.ScopeMetrics { scope: otel.Scope.new("mend.telemetry"), metrics: ms }] }] })?
 }
@@ -120,6 +121,7 @@ pub fn prometheus_counts(c: Counts) -> str {
         ("mend_telemetry_failed_total", "Records not taken: their request failed, or was not tried while its destination was backed off.", "logs", c.failed_logs),
         ("mend_telemetry_failed_total", "", "spans", c.failed_spans),
         ("mend_telemetry_failed_total", "", "errors", c.failed_errors),
+        ("mend_telemetry_withheld_total", "Errors not sent because error reports were off.", "errors", c.withheld_errors),
     ]
     for (name, help, signal, n) in rows {
         if !help.is_empty() {
@@ -219,6 +221,26 @@ pub fn envelope(event_id: str, from: Origin, e: ErrorItem) -> Vec<u8> {
     out.push_byte('\n')
     std.bytes.Bytes.into_vec(move out)
 }
+
+/// What of error `e` goes to Mend's makers (docs/blood-error-reporting.md, "What a report holds"):
+/// its codes and numbers, but no id (they name things inside one server, and together would tell
+/// its people and projects apart), no port (half an address) and no pid (the machine's).
+pub fn for_makers(e: ErrorItem) -> ErrorItem {
+    let out = e.clone()
+    out.fields.retain { f => !makers_withhold(f.key) }
+    out
+}
+
+/// Whether field `key` is kept from Mend's makers.
+pub fn makers_withhold(key: str) -> bool {
+    let kb: [u8] = key
+    if telemetry.class_of(kb) is .Some(.Id) { return true }
+    key == "port" || key == "pid"
+}
+
+/// Who an envelope to Mend's makers is from: the program and its version alone, never the
+/// operator's environment's word, which may name them.
+pub fn makers_origin(c: Config) -> Origin { Origin { service: c.service.clone(), version: c.version.clone(), release: c.version.clone() } }
 
 /// An error for `envelope`, built outside the queue: for a supervisor that reports how a child
 /// ended. `target`, `kind` and `place` must be words of `words`, or they are replaced.

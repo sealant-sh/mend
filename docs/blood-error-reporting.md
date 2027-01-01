@@ -21,9 +21,11 @@ Three destinations, worked out when the server starts:
 | neither, and the built-in one is empty | **none** |
 
 The built-in DSN is one constant in the program (`telemetry.export.MAKERS_DSN`), empty until
-Yiannis gives its value, in its own commit. No other DSN is in code, tests or docs. While it is
+Mend's owner gives its value, in its own commit. No other DSN is in code, tests or docs. While it is
 empty and none is named, the server has no destination, and the switch cannot go on: 409
-`no_sentry`, with words that say how to name one.
+`no_sentry`, with words that say how to name one. A test replaces the built-in one with
+`MEND_TEST_MAKERS_DSN`; a program that finds it set says so at start, in a warning with no value
+(`reports.makers_replaced`), so reports said to go to Mend's makers never go elsewhere unsaid.
 
 A DSN, built in or named, is held in `std.Redacted` from where it is read, as every secret is
 (`docs/blood-secrets.md`). Never in the database, the API, the console, a log, an audit row or a
@@ -74,7 +76,11 @@ The export keeps running either way. Logs, spans and metrics to a collector
   still arrive: it is not recalled. So after "off", no envelope leaves but that one.
 - The state is read from the database at start, before the export starts, and is off until it is
   read. A change takes effect at once: the route that makes it sets the state after its transaction
-  commits. A server that could not read it stays off, and says so.
+  commits, and answers once the export has it. Two changes answered out of order leave what the
+  later revision said: the state keeps the setting's revision and takes none older. A server that
+  could not read it stays off, and says so.
+- **A stop leaves the state as it is.** What is queued under a yes is still sent within the
+  worker's deadline at a stop, as before the switch: those are often the reports of why it stopped.
 
 ## What a report holds
 
@@ -116,6 +122,10 @@ request's `X-Sentry-Auth`: `mend-telemetry/0.1`). The page says so beside the sw
 
 ## Its nodes
 
+**Not yet so.** Until step 3 is in, a node does not follow the switch: one started with its own
+`SENTRY_DSN` sends its errors there whatever the switch says, and off does not stop it. It never
+sends to the built-in destination. Step 3 removes this paragraph.
+
 A node sends its own errors with its own DSN today. Under the switch, a node sends only while its
 server says so, and to the destination the server's yes was for:
 
@@ -138,14 +148,16 @@ server says so, and to the destination the server's yes was for:
 ## Where it shows
 
 - **API:** `GET /server/error-reporting` for anyone signed in: `{to}` (`off`, `makers`, `own`).
-  `GET /operator/error-reporting` for the operator: `{to, agreed, found, why_off, host, changed_at,
+  `GET /operator/error-reporting` for the operator: `{to, agreed, found, why_off, host, changed_secs,
   changed_by, revision, sent, failed, withheld, last_failure, nodes_without}`. `agreed` is the
   destination the yes was for and `found` the one the server started with; `why_off` is a code
-  (`never_on`, `changed_destination`, `none_found`, `unread`). The counts are the export's since the
+  (`never_on`, `switched_off`, `changed_destination`, `none_found`, `unread`). The counts are the export's since the
   server started. `last_failure` is a code (`http.503`, `timeout`), never words from Sentry, and
   `nodes_without` the names of the nodes that send nothing under `own`. `POST
-  /operator/error-reporting` `{on, revision}` turns it on for the destination found, or off: 200;
-  409 `changed` when the revision moved; 409 `no_sentry` with none found.
+  /operator/error-reporting` `{on, to, revision}` turns it on for `to`, the destination the person
+  was shown, or off: 200 once the export has it; 409 `changed` when the revision moved or the server
+  found another destination than `to`; 409 `no_sentry` with none found; 503 `not_in_effect`, with
+  the setting kept, when the export has not taken it within 2 s.
 - **CLI:** `mend operator errors` says the state, where reports go or would go, and the counts.
   `mend operator errors on|off` changes it, and `on` says where to before it asks for the password.
   Each gets its row in `docs/blood-cli-commands.md`, run by the rig that runs the stand-in Sentry.
@@ -199,4 +211,4 @@ stays empty in every test.
    reports under it (a migration of its own, numbered when it lands).
 3. The nodes under it (a nodeproto version).
 4. The console section and the CLI's rows.
-5. The built-in DSN's value, when Yiannis gives it, in its own commit.
+5. The built-in DSN's value, when Mend's owner gives it, in its own commit.

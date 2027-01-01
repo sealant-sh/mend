@@ -1,0 +1,20 @@
+namespace store
+
+/// Whether this server sends its error reports, and to where (docs/blood-error-reporting.md): one
+/// row for the whole server, absent until its operator first changes it, which reads as off. `to`
+/// is where the yes was for (`makers` or `own`), and `host` the operator's own Sentry's host when it
+/// is `own`: at start, a server whose destination is not that one keeps reports off. No DSN is here,
+/// nor anywhere in the database.
+pub const M0028_ERROR_REPORTING: str = r#"
+CREATE TABLE error_reporting (
+    one boolean PRIMARY KEY DEFAULT true CHECK (one),
+    on_ boolean NOT NULL DEFAULT false,
+    agreed text NOT NULL DEFAULT '' CHECK (agreed IN ('', 'makers', 'own')),
+    host text NOT NULL DEFAULT '' CHECK (length(host) <= 255),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    changed_by uuid REFERENCES people (id) ON DELETE SET NULL,
+    changed_at timestamptz NOT NULL DEFAULT now(),
+    CHECK (NOT on_ OR agreed <> ''),
+    CHECK (agreed = 'own' OR host = '')
+);
+"#

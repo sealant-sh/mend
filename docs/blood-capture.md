@@ -360,7 +360,7 @@ lifetimes, the old-writer trigger, the drain and recovery claims, and the remova
    going on after a lost pack: built, `docs/blood-capture-step6-retention.md`. Checkpoints, diffs
    and landing: built, `docs/blood-capture-step6-landing.md`.
 
-## Questions for Yiannis
+## Questions for Mend's owner
 
 1. Is `.git` saved as plain files acceptable, given each committed change uploads twice? I recommend
    yes. It removes the guest's need for git and every git-fidelity rule, and SHA-256 and shallow
@@ -373,4 +373,4 @@ lifetimes, the old-writer trigger, the drain and recovery claims, and the remova
    ever. A mark is kept until its checkpoint is made (the server's commit then holds what it held)
    and then ages as an `auto` does; finals and heads stay for the session's life.
 
-The orchestrator puts these to Yiannis. Until he answers, the design assumes each recommendation.
+The orchestrator puts these to Mend's owner. Until they answer, the design assumes each recommendation.

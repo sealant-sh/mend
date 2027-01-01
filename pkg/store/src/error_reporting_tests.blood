@@ -1,0 +1,60 @@
+namespace store
+
+// The server's one setting for its error reports: the operator's alone, changed only from the
+// revision it was read at, audited with the destination's kind and never its host.
+
+@tag("db")
+test "error reporting is off until the operator turns it on, from the revision they read" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("error reporting is off until the operator turns it on, from the revision they read") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                // Never changed: off, at revision 0, agreed to nothing.
+                let first = error_reporting()?
+                assert !first.on && first.agreed == "" && first.host == "" && first.revision == 0 && first.changed_by == ""
+                // Ada, the first person, is the operator; Carol is not, and no grant of hers changes it.
+                let (ada, carol, _org, _sid) = two_people()?
+                let op = grant_signed(ada, .OperatorWrite, "")? ?? fail sql.Error.NotFound
+                assert grant_signed(carol, .OperatorWrite, "")? is .None
+                let other = grant_signed(ada, .OperatorRead, "")? ?? fail sql.Error.NotFound
+                assert set_error_reporting(other, true, "makers", "", 0)? == ReportingSet.NotFound
+                // A destination that is neither is refused.
+                assert set_error_reporting(op, true, "elsewhere", "", 0)? == ReportingSet.NotFound
+                // On, for the operator's own Sentry, from revision 0.
+                assert set_error_reporting(op, true, "own", "sentry.example.test", 0)? == ReportingSet.Done { revision: 1 }
+                let on = error_reporting()?
+                assert on.on && on.agreed == "own" && on.host == "sentry.example.test" && on.revision == 1
+                assert on.changed_by.starts_with("Ada") && on.changed_secs >= 0
+                // From a revision read before: changed, and nothing moved.
+                assert set_error_reporting(op, false, "", "", 0)? == ReportingSet.Changed
+                assert error_reporting()?.on
+                // Off keeps no destination: the next yes is asked again.
+                assert set_error_reporting(op, false, "", "ignored.example.test", 1)? == ReportingSet.Done { revision: 2 }
+                let off = error_reporting()?
+                assert !off.on && off.agreed == "" && off.host == "" && off.revision == 2
+                // The makers' destination keeps no host.
+                assert set_error_reporting(op, true, "makers", "ignored.example.test", 2)? == ReportingSet.Done { revision: 3 }
+                assert error_reporting()?.host == ""
+                // Each change is in the operator's log, with its kind and nothing of a host.
+                let kinds = sql"SELECT string_agg(detail->>'to', ',' ORDER BY id) FROM audit_events WHERE action = 'server.error_reporting_changed' AND organization_id IS NULL AND subject = 'server' AND actor_id = $ada::uuid".scalar<str>()?
+                assert kinds == "own,off,makers"
+                assert sql"SELECT count(*)::bigint FROM audit_events WHERE detail::text LIKE '%example.test%'".scalar<i64>()? == 0
+                // The table holds its own rules: on needs a destination, a host only with `own`.
+                assert (try sql"UPDATE error_reporting SET agreed = '' WHERE one".exec()).is_err()
+                assert (try sql"UPDATE error_reporting SET host = 'x' WHERE one".exec()).is_err()
+                assert (try sql"INSERT INTO error_reporting (one) VALUES (false)".exec()).is_err()
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

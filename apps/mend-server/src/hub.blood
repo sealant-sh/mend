@@ -97,6 +97,27 @@ priv struct HubState {
     tallies: Tallies = Tallies {}
     /// What each session's node last said of its network policy, as the engine heard it.
     network: Map<str, NetReach> = Map.new()
+    /// Where error reports go now (docs/blood-error-reporting.md), and the generation of it the
+    /// export has been given (`run_reports`).
+    reports: Reports = Reports {}
+    reports_applied: u64 = 0
+}
+
+/// What the server knows of its error reports: where they may go, as it started (`found`, and the
+/// operator's own Sentry's `host`), where they go now (`to`), and why they are off when they are.
+@derive(Eq, Show)
+pub struct Reports {
+    /// Each change's number: the export has it once `reports_applied` reaches it.
+    pub gen: u64 = 0
+    /// The setting's revision this says (`store.ErrorReporting.revision`), -1 before it was read:
+    /// `set_reports` takes none older than what it holds, so two changes answered out of order
+    /// leave what the later one said.
+    pub revision: i64 = -1
+    pub found: telemetry.export.ReportsTo = .Off
+    pub host: str = ""
+    pub to: telemetry.export.ReportsTo = .Off
+    /// `never_on`, `switched_off`, `changed_destination`, `none_found` or `unread`; "" while on.
+    pub why_off: str = "unread"
 }
 
 /// What a session's node said of the network policy its workspace's proxy is on
@@ -130,6 +151,8 @@ pub struct Tallies {
     pub retention_dropped: u64 = 0
     /// What the export queue and its worker counted, as the server last read it.
     pub export: telemetry.export.Counts = telemetry.export.Counts {}
+    /// The export's last failed request, as a code (`sentry:status_503`); "" for none.
+    pub export_failure: str = ""
     /// Whether this server holds the engine lease and has recovered its turns.
     pub lease: bool = false
     /// API requests a worker is answering now.
@@ -225,8 +248,22 @@ pub shareable service Hub {
     fn note_duration(route: str, micros: u64)
     /// Retention looked at `now_ms`, and dropped `dropped` captures.
     fn note_retention(now_ms: u64, dropped: u64)
-    /// The export queue's counts now.
-    fn note_export(c: telemetry.export.Counts)
+    /// The export queue's counts now, and its last failed request as a code.
+    fn note_export(c: telemetry.export.Counts, last_failure: str)
+    /// The export queue's counts, as last noted.
+    fn export_counts() -> telemetry.export.Counts
+    /// The export's last failed request, as a code; "" for none.
+    fn export_last_failure() -> str
+    /// Where error reports go from now on, with what the server found: a new generation, which
+    /// `run_reports` gives the export, unless `r` says a revision older than the one held, which
+    /// changes nothing. Returns the generation in effect then.
+    fn set_reports(r: Reports) -> u64
+    /// What the server knows of its error reports now.
+    fn reports() -> Reports
+    /// The export has been given generation `gen` (`run_reports`).
+    fn note_reports_applied(gen: u64)
+    /// The last generation the export has been given.
+    fn reports_applied() -> u64
     /// What session `session`'s node said of its network policy now.
     fn note_network(session: str, reach: NetReach)
     /// What the nodes of `sessions` last said of their network policy, for each one heard of.
@@ -539,7 +576,31 @@ pub layer mend.server.Hub.Memory: Hub {
         })
     }
 
-    fn note_export(c: telemetry.export.Counts) { std.sync.Shared.with_mutex(st, { mut s => s.tallies.export = c.clone() }) }
+    fn note_export(c: telemetry.export.Counts, last_failure: str) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            s.tallies.export = c.clone()
+            s.tallies.export_failure = last_failure.clone()
+        })
+    }
+
+    fn export_counts() -> telemetry.export.Counts { std.sync.Shared.with_mutex(st, { mut s => s.tallies.export.clone() }) }
+
+    fn export_last_failure() -> str { std.sync.Shared.with_mutex(st, { mut s => s.tallies.export_failure.clone() }) }
+
+    fn set_reports(r: Reports) -> u64 {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if r.revision < s.reports.revision { return s.reports.gen }
+            let gen = s.reports.gen + 1
+            s.reports = Reports { gen, ..r.clone() }
+            gen
+        })
+    }
+
+    fn reports() -> Reports { std.sync.Shared.with_mutex(st, { mut s => s.reports.clone() }) }
+
+    fn note_reports_applied(gen: u64) { std.sync.Shared.with_mutex(st, { mut s => if gen > s.reports_applied { s.reports_applied = gen } }) }
+
+    fn reports_applied() -> u64 { std.sync.Shared.with_mutex(st, { mut s => s.reports_applied }) }
 
     fn note_network(session: str, reach: NetReach) { std.sync.Shared.with_mutex(st, { mut s => s.network.insert(session.clone(), reach.clone()) }) }
 
