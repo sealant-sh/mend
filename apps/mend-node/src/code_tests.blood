@@ -1,7 +1,8 @@
 namespace node
 
-// The bundle a repository on the node's machine goes into a workspace as, made with `bundle_args`
-// on repositories of the test's own and cloned as the guest clones it. Needs git on PATH.
+// The pack a repository on the node's machine goes into a workspace as (`pack.blood`), made with
+// `pack_args` on repositories of the test's own, indexed as this machine indexes it, and put in
+// place with its refs as the guest puts it. Needs git on PATH.
 
 /// Runs `script` in bash with no git config of the machine's, and gives its standard output.
 priv fn bsh(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
@@ -26,9 +27,20 @@ test "a bundle has every branch and tag, a big text file's loose versions keep t
         // two of git's own repacks, a loose random file of 9 MiB, a branch, two tags and a link.
         let _ = bsh("git init -q -b main '$d/src' && cd '$d/src' && seq 1 300000 | sed 's/^/\"pkg-&\": \"1.0.0\",/' > lock.json && ln -s lock.json link && git add -A && git commit -qm lock && for i in $$(seq 1 40); do sed -i \"$${i}s/.*/\\\"changed-$$i\\\": 1,/\" lock.json; git commit -qam \"lock $$i\"; [ $$i = 20 ] && git gc -q; done; head -c 9M /dev/urandom > big.bin && git add big.bin && git commit -qm big && git branch feature HEAD~3 && git tag -a v1 -m v1 HEAD~5 && git tag light HEAD~7")?
         let loose = bsh("git -C '$d/src' count-objects | cut -d' ' -f1")?
-        let args: Vec<str> = []
-        for a in bundle_args("$d/src") { args.push("'$a'") }
-        let _ = bsh("git ${std.text.join(args, " ")} > '$d/b.bundle' && git clone -q '$d/b.bundle' '$d/ws'")?
+        // As the node does: the refs read, the pack made of them and indexed in a repository of
+        // its own, the pack and index put in the workspace's new repository, and the refs set by
+        // `PLACE_SCRIPT` on its input; then the files written out.
+        let refs_said = bsh("git ${quoted(refs_args("$d/src"))}")?
+        let branch_said = bsh("git ${quoted(branch_args("$d/src"))} || true")?
+        let head_said = bsh("git ${quoted(head_args("$d/src"))}")?
+        let refs = match read_refs(refs_said, branch_said, head_said) { .Ok(r) => r, .Err(why) => fail std.sys.IoError { kind: .Other { code: 0 }, path: why } }
+        std.sys.Fs.write("$d/input", std.bytes.of_str(pack_input(refs)))?
+        std.sys.Fs.write("$d/updates", std.bytes.of_str(ref_updates(refs)))?
+        let format = match object_format(bsh("git ${quoted(format_args("$d/src"))}")?) { .Ok(f) => f, .Err(why) => fail std.sys.IoError { kind: .Other { code: 0 }, path: why } }
+        let name = pack_name(bsh("git init -q --bare --object-format=$format '$d/scratch' && git ${quoted(pack_args("$d/src"))} < '$d/input' | tee '$d/p.pack' | git -C '$d/scratch' index-pack --stdin")?)
+        std.sys.Fs.write("$d/place.sh", std.bytes.of_str(PLACE_SCRIPT))?
+        let _ = bsh("git init -q --object-format=$format '$d/ws' && cp '$d/scratch/objects/pack/pack-$name.idx' '$d/p.idx'&& sh -c \"$$(cat '$d/place.sh')\" '$d/ws' '$d/p.pack' '$d/p.idx' $name '${refs.branch}' ${refs.head} '$d/src' '${short_branch(refs.branch)}' < '$d/updates' && git -C '$d/ws' reset -q --hard")?
+        let checked_out = bsh("git -C '$d/ws' symbolic-ref HEAD; git -C '$d/ws' config branch.main.merge; git -C '$d/ws' config remote.origin.url; git -C '$d/ws' status --porcelain | wc -l")?
         let heads = bsh("git -C '$d/src' for-each-ref --format='%(objectname) %(refname:strip=2)' refs/heads")?
         let cloned = bsh("git -C '$d/ws' for-each-ref --format='%(objectname) %(refname:strip=3)' refs/remotes/origin | grep -v ' HEAD$$'")?
         let tags = bsh("git -C '$d/src' for-each-ref --format='%(objectname) %(refname)' refs/tags")?
@@ -50,14 +62,86 @@ test "a bundle has every branch and tag, a big text file's loose versions keep t
         assert tags.lines().len() == 2 && tags == tags_ws
         assert fsck.ends_with("fsck exit 0")
         assert link == "lock.json"
+        assert checked_out == "refs/heads/main\nrefs/heads/main\n$d/src\n0"
         assert threshold == "none"
         assert shallow && !whole
         assert kept > 9 * 1024 && kept < 12 * 1024
     }
 }
 
-test "the bundle's git looks for no delta for a loose file of 8 MiB or more, and writes the bundle on its output" {
-    let a = bundle_args("/srv/repo")
-    assert a == ["-c", "core.bigFileThreshold=8m", "-C", "/srv/repo", "bundle", "create", "--quiet", "-", "--all"]
+priv fn quoted(args: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for a in args { out.push("'$a'") }
+    std.text.join(out, " ")
+}
+
+@tag("git")
+@timeout(ms: 120_000)
+test "a SHA-256 repository goes in in its own format, as its bundle went before" {
+    provide { std.sys.Host } {
+        let d = bsh("mktemp -d \"$${TMPDIR:-/tmp}/mend-sha256.XXXXXX\"")?
+        defer { let _ = bsh_ok("rm -rf '$d'") }
+        let _ = bsh("git init -q --object-format=sha256 -b main '$d/src' && cd '$d/src' && echo one > a && git add -A && git commit -qm one && git branch side && echo two > a && git commit -qam two && git tag v1")?
+        let format = match object_format(bsh("git ${quoted(format_args("$d/src"))}")?) { .Ok(f) => f, .Err(why) => fail std.sys.IoError { kind: .Other { code: 0 }, path: why } }
+        let refs = match read_refs(bsh("git ${quoted(refs_args("$d/src"))}")?, bsh("git ${quoted(branch_args("$d/src"))} || true")?, bsh("git ${quoted(head_args("$d/src"))}")?) { .Ok(r) => r, .Err(why) => fail std.sys.IoError { kind: .Other { code: 0 }, path: why } }
+        std.sys.Fs.write("$d/input", std.bytes.of_str(pack_input(refs)))?
+        std.sys.Fs.write("$d/updates", std.bytes.of_str(ref_updates(refs)))?
+        std.sys.Fs.write("$d/place.sh", std.bytes.of_str(PLACE_SCRIPT))?
+        let name = pack_name(bsh("git init -q --bare --object-format=$format '$d/scratch' && git ${quoted(pack_args("$d/src"))} < '$d/input' | tee '$d/p.pack' | git -C '$d/scratch' index-pack --stdin")?)
+        let _ = bsh("git init -q --object-format=$format '$d/ws' && cp '$d/scratch/objects/pack/pack-$name.idx' '$d/p.idx' && sh -c \"$$(cat '$d/place.sh')\" '$d/ws' '$d/p.pack' '$d/p.idx' $name '${refs.branch}' ${refs.head} '$d/src' '${short_branch(refs.branch)}' < '$d/updates' && git -C '$d/ws' reset -q --hard")?
+        let said = bsh("git -C '$d/ws' rev-parse --show-object-format; git -C '$d/ws' rev-parse HEAD; git -C '$d/ws' for-each-ref --format='%(refname)' | tr '\\n' ' '; git -C '$d/ws' fsck --strict --no-dangling 2>&1; echo \"fsck $$?\"")?
+        assert format == "sha256" && name.len() == 64
+        assert said == "sha256\n${refs.head}\nrefs/heads/main refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/side refs/tags/v1 fsck 0"
+    }
+}
+
+test "a repository's format is one a workspace takes, and a full disk of this machine is told apart" {
+    assert format_args("/srv/repo") == ["-C", "/srv/repo", "rev-parse", "--show-object-format"]
+    assert object_format("sha1\n") == .Ok("sha1") && object_format("sha256\n") == .Ok("sha256")
+    assert object_format("sha3\n") is .Err(_) && object_format("") is .Err(_)
+    assert host_full("git index-pack on this machine: Code { code: 128 }: fatal: unable to write: No space left on device")
+    assert host_full("mkdir: cannot create directory: Disk quota exceeded")
+    assert !host_full("git pack-objects: fatal: unable to read 1234")
+    assert scratch_dir("/var/lib/mend-node") == "/var/lib/mend-node/scratch"
+}
+
+test "the pack's git looks for no delta for a loose file of 8 MiB or more, reads its tips on its input and writes the pack on its output" {
+    assert pack_args("/srv/repo") == ["-c", "core.bigFileThreshold=8m", "-C", "/srv/repo", "pack-objects", "--revs", "--stdout", "-q"]
+    assert refs_args("/srv/repo") == ["-C", "/srv/repo", "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"]
+    assert branch_args("/srv/repo") == ["-C", "/srv/repo", "symbolic-ref", "-q", "HEAD"]
+    assert head_args("/srv/repo") == ["-C", "/srv/repo", "rev-parse", "--verify", "-q", "HEAD^{commit}"]
     assert BUNDLE_PIECE == guestproto.MAX_FILE
+}
+
+priv const A: str = "1111111111111111111111111111111111111111"
+priv const B: str = "2222222222222222222222222222222222222222"
+priv const T: str = "3333333333333333333333333333333333333333"
+
+test "a workspace's refs are the repository's branches and tags, set as git clone sets them, HEAD's branch its own" {
+    let r = read_refs("$A refs/heads/main\n$B refs/heads/feature\n$T refs/tags/v1\n", "refs/heads/main\n", "$A\n")
+    assert r == .Ok(Refs { tips: [Tip { object: A, name: "refs/heads/main" }, Tip { object: B, name: "refs/heads/feature" }, Tip { object: T, name: "refs/tags/v1" }], branch: "refs/heads/main", head: A })
+    let .Ok(refs) = r else { assert false; return }
+    assert ref_updates(refs) == "create refs/remotes/origin/main $A\ncreate refs/heads/main $A\ncreate refs/remotes/origin/feature $B\ncreate refs/tags/v1 $T\n"
+    assert pack_input(refs) == "$A\n$B\n$T\n$A\n"
+    assert short_branch(refs.branch) == "main" && short_branch("") == ""
+    // Detached: HEAD is its commit, and no branch is the workspace's own.
+    let d = read_refs("$A refs/heads/main\n", "", "$B\n")
+    let .Ok(detached) = d else { assert false; return }
+    assert detached.branch == "" && detached.head == B
+    assert ref_updates(detached) == "create refs/remotes/origin/main $A\n"
+    // Nothing to start from, or a ref git could not have: said, never guessed at.
+    assert read_refs("", "refs/heads/main\n", "$A\n") == .Err("the repository has no branch or tag")
+    // What `rev-parse --symbolic-full-name HEAD HEAD` says, the branch twice: no commit in it.
+    assert read_refs("$A refs/heads/main\n", "refs/heads/main\n", "refs/heads/main\n") == .Err("the repository's HEAD names no commit")
+    assert read_refs("$A refs/heads/a b\n", "refs/heads/main\n", "$A\n") is .Err(_)
+    assert read_refs("nothex refs/heads/main\n", "refs/heads/main\n", "$A\n") is .Err(_)
+    assert read_refs("$A refs/remotes/origin/x\n", "refs/heads/main\n", "$A\n") is .Err(_)
+}
+
+test "the names git index-pack and sha1sum give are read only when they are names" {
+    assert pack_name("pack\t$A\n") == A
+    assert pack_name("keep\t$B\n") == B
+    assert pack_name("pack\tnothex\n") == "" && pack_name("") == ""
+    assert sum_of("$A  -\n") == A
+    assert sum_of("sha1sum: x: No such file\n") == "" && sum_of("") == ""
 }

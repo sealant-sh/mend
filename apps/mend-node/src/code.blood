@@ -12,20 +12,10 @@ priv fn need(r: Ran, what: str) fails { Broke } {
     if !r.ok() { fail broke("$what: ${r.why()}") }
 }
 
-/// git's bundle of every branch and tag of the repository at `path`, on its standard output.
-/// An object git has packed goes in as it is in its pack, delta and all; a loose one of 8 MiB or
-/// more goes in without git looking for a delta for it (`core.bigFileThreshold`), which costs
-/// seconds for each such file and almost never finds one. A smaller loose one is looked at as
-/// before: the workspace keeps the pack it gets, and a lockfile's loose versions without their
-/// deltas would make that pack, and every save of it, many times larger.
-pub fn bundle_args(path: str) -> Vec<str> {
-    ["-c", "core.bigFileThreshold=8m", "-C", path.clone(), "bundle", "create", "--quiet", "-", "--all"]
-}
-
-/// Bytes of git's output the node holds at most before they go in: one piece of the guest's.
+/// Bytes of git's pack the node holds at most before they go in: one piece of the guest's.
 pub const BUNDLE_PIECE: u64 = 524_288
 
-/// Where a bundle's time went: waiting on git for its bytes, and putting its pieces in the guest,
+/// Where a pack's time went: waiting on git for its bytes, and putting its pieces in the guest,
 /// with the guest's own waits (its input full) among the latter.
 @derive(Eq, Show)
 pub struct PourTimes {
@@ -35,81 +25,159 @@ pub struct PourTimes {
     pub waits: guesthost.InputWaits = guesthost.InputWaits {}
 }
 
-/// How git's bundle went into the guest's process `name`.
+/// How git's pack went into the guest's process `name`.
 priv enum Poured {
-    /// git exited 0, and all it wrote was taken: `bytes` of it.
-    Whole { bytes: u64 }
+    /// git exited 0, and all it wrote was taken: `bytes` of it, whose SHA-1 is `sum`. This machine
+    /// indexed it meanwhile, as pack `name`.
+    Whole { bytes: u64, name: str, sum: str }
     /// Not whole, for `why`, after `bytes` had gone in.
     Cut { why: str, bytes: u64 }
 }
 
-/// What the reader of git's bundle hands on: a piece of exactly `BUNDLE_PIECE` bytes (the last
-/// may be shorter), or how git ended.
+/// What the reader of git's pack hands on: a piece of exactly `BUNDLE_PIECE` bytes (the last may
+/// be shorter), or how git ended, with the name this machine's index of the pack has.
 priv enum GitPiece {
     Bytes(Vec<u8>)
-    Done { ok: bool, why: str }
+    Done { ok: bool, why: str, name: str }
 }
 
-/// git's bundle of `path`, read on a thread of its own a piece at a time and handed on through
-/// `pieces`, whose one place lets it read the next piece while the node writes the last. Each
-/// piece is exactly `BUNDLE_PIECE` bytes, one `Write` to the guest. A `pieces` closed by the node
-/// (the guest took no more) stops git.
-priv fn read_bundle(path: str, pieces: std.sync.Channel<GitPiece>) needs { std.sys.Process } {
+/// Pieces of the pack this machine's `index-pack` may be behind the stream by: 16 MiB. The index
+/// is fed on a task of its own, so neither git's packing nor the guest waits on it piece by piece.
+pub const INDEX_BEHIND: u64 = 32
+
+/// `git index-pack --stdin` in the bare repository `scratch`, fed the pack's pieces from `feed` as
+/// they come, until `feed` is closed: then what git said of it, "" and the pack's name when it
+/// indexed the whole pack. One that fails closes `feed`, so the reader stops git, and says why
+/// in git's own words (a full disk of this machine among them).
+priv fn index_pack(scratch: str, feed: std.sync.Channel<Vec<u8>>) -> (str, str) needs { std.sys.Process } {
     let cmd = std.sys.command("git")
-    cmd.args = bundle_args(path)
+    cmd.args = ["-C", scratch.clone(), "index-pack", "--stdin"]
     let started = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
-    let child = match move started {
+    let index = match move started {
         .Ok(ch) => ch,
         .Err(e) => {
-            let _ = pieces.send(.Done { ok: false, why: "cannot run git: ${std.text.show(e.kind)}" })
+            std.sync.Channel.close(feed)
+            return ("cannot run git index-pack: ${std.text.show(e.kind)}", "")
+        },
+    }
+    let broke_off = ""
+    loop {
+        let got = try feed.recv()
+        match move got {
+            .Ok(b) => {
+                let wrote = try index.write_all(b.view_of())
+                if wrote is .Err(e) {
+                    broke_off = std.text.show(e.kind)
+                    break
+                }
+            },
+            .Err(_) => break,
+        }
+    }
+    if !broke_off.is_empty() { std.sync.Channel.close(feed) }
+    index.close_stdin()
+    let named = try index.close()
+    match named {
+        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) && broke_off.is_empty() && !pack_name(o.stdout).is_empty() => ("", pack_name(o.stdout)),
+        .Ok(o) => ("git index-pack on this machine: ${std.text.show(o.status)}: ${o.stderr.trim()}", ""),
+        .Err(e) => ("git index-pack on this machine: ${std.text.show(e.kind)}", ""),
+    }
+}
+
+/// git's pack of `path`, of the tips in `input`, read on a thread of its own a piece at a time and
+/// handed on through `pieces`, whose one place lets it read the next piece while the node writes
+/// the last. Each piece also goes to this machine's `index-pack` in the bare repository `scratch`
+/// (`index_pack`), on a task of its own, at most `INDEX_BEHIND` pieces behind, which indexes the
+/// pack with all the machine's cores while it streams. Each piece is exactly `BUNDLE_PIECE` bytes,
+/// one `Write` to the guest. A `pieces` closed by the node (the guest took no more), or an index
+/// that failed, stops git.
+priv fn read_pack(path: str, input: str, scratch: str, pieces: std.sync.Channel<GitPiece>) needs { std.sys.Process, std.tasks.Tasks } {
+    let cmd = std.sys.command("git")
+    cmd.args = pack_args(path)
+    let started = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
+    let git = match move started {
+        .Ok(ch) => ch,
+        .Err(e) => {
+            let _ = pieces.send(.Done { ok: false, why: "cannot run git: ${std.text.show(e.kind)}", name: "" })
             return
         },
     }
-    child.close_stdin()
-    let piece = std.bytes.Bytes.with_capacity(BUNDLE_PIECE)
+    let fed = try git.write_all(std.bytes.of_str(input).view_of())
+    git.close_stdin()
+    if fed is .Err(e) {
+        git.abort()
+        let _ = pieces.send(.Done { ok: false, why: "giving git the refs to pack: ${std.text.show(e.kind)}", name: "" })
+        return
+    }
+    let feed: std.sync.Channel<Vec<u8>> = std.sync.Channel.new(INDEX_BEHIND)
+    let read_why = ""
+    let node_gone = false
+    let index_gone = false
     let eof = false
-    while !eof {
-        let n = try child.read_stdout_some(mut piece)
-        match n {
-            .Ok(0) => eof = true,
-            .Ok(_) => {},
-            .Err(e) => {
-                child.abort()
-                let _ = pieces.send(.Done { ok: false, why: "reading git's bundle: ${std.text.show(e.kind)}" })
-                return
-            },
-        }
-        // Exactly a piece at a time: what git gave past it waits for the next.
-        while piece.len() >= BUNDLE_PIECE || (eof && piece.len() > 0) {
-            let take = std.num.min(BUNDLE_PIECE, piece.len())
-            let out: Vec<u8> = piece.view_range(0, take).to_vec()
-            let rest = piece.len() - take
-            piece.copy_within(0, take, rest)
-            piece.truncate(rest)
-            if pieces.send(.Bytes(out)).is_err() {
-                child.abort()
-                return
+    let packed = ""
+    let (index_why, name) = ("", "")
+    scope {
+        let indexer = fork { index_pack(scratch, feed) }
+        let piece = std.bytes.Bytes.with_capacity(BUNDLE_PIECE)
+        while !eof && read_why.is_empty() && !node_gone && !index_gone {
+            let n = try git.read_stdout_some(mut piece)
+            match n {
+                .Ok(0) => eof = true,
+                .Ok(_) => {},
+                .Err(e) => read_why = "reading git's pack: ${std.text.show(e.kind)}",
+            }
+            // Exactly a piece at a time: what git gave past it waits for the next.
+            while read_why.is_empty() && !node_gone && !index_gone && (piece.len() >= BUNDLE_PIECE || (eof && piece.len() > 0)) {
+                let take = std.num.min(BUNDLE_PIECE, piece.len())
+                let out: Vec<u8> = piece.view_range(0, take).to_vec()
+                let rest = piece.len() - take
+                piece.copy_within(0, take, rest)
+                piece.truncate(rest)
+                if feed.send(out.clone()).is_err() { index_gone = true }
+                else if pieces.send(.Bytes(out)).is_err() { node_gone = true }
             }
         }
+        packed = if eof && read_why.is_empty() && !node_gone && !index_gone {
+            match try git.close() {
+                .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) => "",
+                .Ok(o) => "git pack-objects: ${std.text.show(o.status)}: ${o.stderr.trim()}",
+                .Err(e) => "git pack-objects: ${std.text.show(e.kind)}",
+            }
+        } else {
+            git.abort()
+            read_why.clone()
+        }
+        // The end of the pack, for the index; or, when it is cut short, an index of part of it,
+        // which git refuses.
+        std.sync.Channel.close(feed)
+        let (w, nm) = std.tasks.Task.join_ok(move indexer)
+        index_why = w
+        name = nm
     }
-    let closed = try child.close()
-    let _ = match closed {
-        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) => pieces.send(.Done { ok: true, why: "" }),
-        .Ok(o) => pieces.send(.Done { ok: false, why: "git bundle create: ${std.text.show(o.status)}: ${o.stderr.trim()}" }),
-        .Err(e) => pieces.send(.Done { ok: false, why: "git bundle create: ${std.text.show(e.kind)}" }),
-    }
+    std.sync.Channel.close_drain(move feed, { move _ => () })
+    if node_gone { return }
+    // git's own words first: an index that failed on a pack cut short says less.
+    let why = if !packed.is_empty() { packed } else { index_why }
+    let _ = pieces.send(.Done { ok: why.is_empty(), why, name })
 }
 
-/// git's bundle of `path`, written into process `name`'s input as git makes it, a piece at a
-/// time, git reading the next piece while the guest takes the last (`read_bundle`). The guest
-/// refuses more while it has `MAX_INPUT` unwritten, and `write_input` waits for room, so however
-/// slow the guest is the node holds two pieces and git waits on its pipe.
-priv fn pour(mut c: guesthost.Conn<runtime.Channel>, name: str, path: str, mut times: PourTimes) -> Poured needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+priv fn hex_of(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in bytes { out.push_hex(b.to_u64(), 2, .Lower) }
+    out.to_str() ?? ""
+}
+
+/// git's pack of `path`, written into process `name`'s input as git makes it, a piece at a time,
+/// git reading the next piece while the guest takes the last (`read_pack`), and hashed as it goes.
+/// The guest refuses more while it has `MAX_INPUT` unwritten, and `write_input` waits for room,
+/// so however slow the guest is the node holds two pieces and git waits on its pipe.
+priv fn pour(mut c: guesthost.Conn<runtime.Channel>, name: str, path: str, input: str, scratch: str, mut times: PourTimes) -> Poured needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let pieces: std.sync.Channel<GitPiece> = std.sync.Channel.new(1)
     let bytes: u64 = 0
-    let result: Poured = .Cut { why: "git's bundle ended before git said how", bytes: 0 }
+    let h = std.crypto.Sha1.new()
+    let result: Poured = .Cut { why: "git's pack ended before git said how", bytes: 0 }
     scope {
-        let reader = fork { read_bundle(path, pieces) }
+        let reader = fork { read_pack(path, input, scratch, pieces) }
         loop {
             let r0 = std.sys.Clock.now()
             let got = try pieces.recv()
@@ -124,10 +192,11 @@ priv fn pour(mut c: guesthost.Conn<runtime.Channel>, name: str, path: str, mut t
                         result = .Cut { why: "the workspace took no more of it: ${show_error(e)}", bytes }
                         break
                     }
+                    h.update(b.view_of())
                     bytes += b.len()
                 },
-                .Ok(.Done { ok, why }) => {
-                    result = if ok { Poured.Whole { bytes } } else { Poured.Cut { why: why.clone(), bytes } }
+                .Ok(.Done { ok, why, name: pack }) => {
+                    result = if ok { Poured.Whole { bytes, name: pack.clone(), sum: hex_of(h.finish()) } } else { Poured.Cut { why: why.clone(), bytes } }
                     break
                 },
                 .Err(_) => break,
@@ -149,33 +218,165 @@ priv fn disk_full(r: Ran) -> bool {
 
 priv fn mib(bytes: u64) -> str { "${bytes / 1_048_576} MiB" }
 
-/// Streams a bundle of every branch of the repository at `path` into the workspace at `to`, as
-/// `user`, through one process of the guest's that writes its input to the file. The file is
-/// closed, and so may be cloned, only once git has exited 0: a bundle git cut short (an object
-/// it could not read, the repository repacked under it) never is. Then the guest's process is
-/// stopped, what it wrote removed, and git's own words said. Returns the bundle's size.
-priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str, mut times: PourTimes) -> u64 needs { std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Broke } {
-    let name = exec_start(mut c, user, ["sh", "-c", "umask 077 && exec cat > \"$1\"", "mend-bundle", to.clone()], "/", [])?
-    match pour(mut c, name, path, mut times) {
-        .Whole { bytes } => {
-            c.done(.CloseInput { name: name.clone() }) catch { e => fail guest_failed("the end of the bundle", e) }
-            let wrote = exec_wait(mut c, name, "cat")?
-            if wrote.ok() { return bytes }
-            let _ = exec(mut c, user, ["rm", "-f", to.clone()], "/", [])?
-            if disk_full(wrote) { fail broke("the workspace's disk is full: the bundle of $path, ${mib(bytes)}, did not fit in /tmp") }
-            fail broke("writing the bundle of $path in the workspace: ${wrote.why()}")
+/// What the guest's `sha1sum` said of the file at `to`, as `user`.
+priv fn guest_sum(mut c: guesthost.Conn<runtime.Channel>, user: str, to: str) -> str needs { std.sys.Clock, std.sys.Random } fails { Broke } {
+    let said = exec(mut c, user, ["cat", "$to.sum"], "/", [])?
+    need(said, "reading the workspace's SHA-1 of $to")?
+    sum_of(said.out.to_str() ?? "")
+}
+
+/// Streams git's pack of `path`, of the tips in `input`, into the workspace at `to`, as `user`,
+/// through one process of the guest's that writes its input to the file and hashes it as it
+/// does (`HASHED_WRITE`), while this machine indexes it in `scratch`. The file is closed only
+/// once git has exited 0, and kept only when the guest's SHA-1 of it is the one the node sent:
+/// a pack git cut short (an object it could not read, the repository repacked under it), or one
+/// that came in changed, never is. Then the guest's process is stopped, and git's own words said.
+/// Returns its size and its name.
+priv fn send_pack(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, input: str, scratch: str, to: str, mut times: PourTimes) -> (u64, str) needs { std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Broke } {
+    let name = exec_start(mut c, user, ["sh", "-c", HASHED_WRITE, "mend-pack", to.clone()], "/", [])?
+    match pour(mut c, name, path, input, scratch, mut times) {
+        .Whole { bytes, name: pack, sum } => {
+            c.done(.CloseInput { name: name.clone() }) catch { e => fail guest_failed("the end of the pack", e) }
+            let wrote = exec_wait(mut c, name, "sh")?
+            if !wrote.ok() {
+                if disk_full(wrote) { fail broke("the workspace's disk is full: the pack of $path, ${mib(bytes)}, did not fit in $REPO") }
+                fail broke("writing the pack of $path in the workspace: ${wrote.why()}")
+            }
+            let theirs = guest_sum(mut c, user, to)?
+            if theirs != sum { fail broke("the pack of $path came in changed, and was not cloned: its SHA-1 in the workspace is '$theirs', not $sum") }
+            (bytes, pack)
         },
         .Cut { why, bytes } => {
             // The guest's process may have ended already (it is what refused more); a stop of one
             // that has is refused, and its words are what it left.
             let _ = try c.done(.Stop { name: name.clone(), grace_ms: 1_000 }) // discard: what it left says how it ended
-            let wrote = exec_wait(mut c, name, "cat")?
-            let _ = exec(mut c, user, ["rm", "-f", to.clone()], "/", [])?
-            if disk_full(wrote) { fail broke("the workspace's disk is full: the bundle of $path did not fit in /tmp, after ${mib(bytes)}") }
+            let wrote = exec_wait(mut c, name, "sh")?
+            if disk_full(wrote) { fail broke("the workspace's disk is full: the pack of $path did not fit in $REPO, after ${mib(bytes)}") }
+            if host_full(why) { fail broke("this machine's disk is full: the pack of $path could not be indexed in ${scratch}, after ${mib(bytes)}; nothing of it is kept here or in the workspace") }
             let guest = if wrote.ok() || wrote.err.is_empty() { "" } else { "; in the workspace: ${wrote.why()}" }
-            fail broke("the bundle of $path did not come in whole, after ${mib(bytes)}, and was not cloned: $why$guest")
+            fail broke("the pack of $path did not come in whole, after ${mib(bytes)}, and was not cloned: $why$guest")
         },
     }
+}
+
+/// `data` written in the workspace at `to`, as `user`, and kept only when the guest's SHA-1 of it
+/// is the node's.
+priv fn send_file(mut c: guesthost.Conn<runtime.Channel>, user: str, data: [u8], to: str, what: str) needs { std.sys.Clock, std.sys.Random } fails { Broke } {
+    let name = exec_start(mut c, user, ["sh", "-c", HASHED_WRITE, "mend-file", to.clone()], "/", [])?
+    let wrote_in = try c.write_input(name, data)
+    let closed = try c.done(.CloseInput { name: name.clone() })
+    if wrote_in.is_err() || closed.is_err() { let _ = try c.done(.Stop { name: name.clone(), grace_ms: 1_000 }) } // discard: what it left says how it ended
+    let wrote = exec_wait(mut c, name, "sh")?
+    if disk_full(wrote) { fail broke("the workspace's disk is full: $what did not fit in $REPO") }
+    if wrote_in is .Err(e) { fail broke("writing $what in the workspace: ${show_error(e)}") }
+    need(wrote, "writing $what in the workspace")?
+    let h = std.crypto.Sha1.new()
+    h.update(data)
+    let sum = hex_of(h.finish())
+    let theirs = guest_sum(mut c, user, to)?
+    if theirs != sum { fail broke("$what came in changed: its SHA-1 in the workspace is '$theirs', not $sum") }
+}
+
+/// Runs `args` of git on this machine, and gives what it wrote, or git's words.
+priv fn host_git(args: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.args = args.clone()
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) => .Ok(o.stdout.clone()),
+        .Ok(o) => .Err("git ${args.get_cloned(2) ?? ""}: ${std.text.show(o.status)}: ${o.stderr.trim()}"),
+        .Err(e) => .Err("cannot run git: ${std.text.show(e.kind)}"),
+    }
+}
+
+/// The repository at `path` of this machine put in `REPO` as `user`: a pack of its branches and
+/// tags streamed in while this machine indexes it, the pack and its index put in place, the refs
+/// set as `git clone` sets them, its objects checked to reach from every ref, and its files
+/// written out. Nothing is indexed in the workspace. What fails leaves no repository there.
+priv fn pack_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, path: str, scratch_root: str) needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+    let listed = host_git(refs_args(path))
+    // A detached HEAD names no branch: git says nothing and ends 1.
+    let branch = host_git(branch_args(path)).ok() ?? ""
+    let head = host_git(head_args(path))
+    if listed is .Err(why) { fail broke("reading the refs of $path: $why") }
+    if head is .Err(_) { fail broke("$path: the repository's HEAD names no commit") }
+    let read = read_refs(listed.ok() ?? "", branch, head.ok() ?? "")
+    let refs = match move read {
+        .Ok(r) => r,
+        .Err(why) => fail broke("$path: $why"),
+    }
+    // Both repositories in the repository's own format: a SHA-256 one went in as a bundle before.
+    let said = host_git(format_args(path))
+    if said is .Err(why) { fail broke("reading the object format of $path: $why") }
+    let format = match object_format(said.ok() ?? "") {
+        .Ok(f) => f,
+        .Err(why) => fail broke("$path: $why"),
+    }
+    // A directory of the node's own, 0700, in its state directory, never this machine's temp dir
+    // (memory on many machines, and kept for good when a node dies before it removes it): the pack
+    // is indexed there, it goes once the pack is in, and what a node that died left goes when the
+    // node starts to serve again.
+    let mk = std.sys.command("sh")
+    mk.args = ["-c", "mkdir -p -m 700 \"$1\" && mktemp -d \"$1/pack-XXXXXXXX\"", "mend-scratch", scratch_root.clone()]
+    let scratch = match try std.sys.Process.run_status(mk) {
+        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) && !o.stdout.trim().is_empty() => o.stdout.trim(),
+        .Ok(o) if host_full(o.stderr) => fail broke("this machine's disk is full: there is no room in $scratch_root to index the pack of $path in"),
+        .Ok(o) => fail broke("making a directory on this machine to index the pack in: ${o.stderr.trim()}"),
+        .Err(e) => fail broke("cannot run mkdir and mktemp: ${std.text.show(e.kind)}"),
+    }
+    let sent: Result<(), Broke> = match host_git(["init", "--bare", "-q", "--object-format=$format", "--", scratch.clone()]) {
+        .Ok(_) => try pack_sent(mut c, user, repo, path, refs, scratch, format),
+        .Err(why) if host_full(why) => .Err(broke("this machine's disk is full: there is no room in $scratch_root to index the pack of $path in")),
+        .Err(why) => .Err(broke("making a repository on this machine to index the pack in: $why")),
+    }
+    let rm = std.sys.command("rm")
+    rm.args = ["-rf", "--", scratch.clone()]
+    let _ = try std.sys.Process.run_status(rm) // discard: a directory of the node's own state, 0700; what is left of it goes when the node next starts to serve
+    sent?
+}
+
+/// Removes what starts left in the node's scratch directory (`scratch_dir`): a node that died
+/// mid-start leaves a pack of a project's code there. Run when the node starts to serve, before
+/// anything is served, under its lock. Says whether anything was there.
+pub fn clear_scratch(root: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let dir = scratch_dir(root)
+    let there = std.sys.Fs.exists(dir) ?? false
+    if !there { return false }
+    let rm = std.sys.command("rm")
+    rm.args = ["-rf", "--", dir.clone()]
+    let _ = try std.sys.Process.run_status(rm) // discard: a start makes its own directory again, and the next start of the node tries again
+    true
+}
+
+priv fn pack_sent(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, path: str, refs: Refs, scratch: str, format: str) needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+    need(exec(mut c, user, ["git", "init", "-q", "--object-format=$format", REPO], "/", [])?, "git init $REPO")?
+    let tmp = "$REPO/.git/objects/pack/tmp-${random_hex(6)?}"
+    let t0 = std.sys.Clock.now()
+    let times = PourTimes {}
+    let (bytes, pack) = send_pack(mut c, user, path, pack_input(refs), scratch, "$tmp.pack", mut times)?
+    let t1 = std.sys.Clock.now()
+    let idx = std.sys.Fs.read("$scratch/objects/pack/pack-$pack.idx") catch { e => fail broke("reading the pack's index on this machine: ${std.text.show(e.kind)}") }
+    send_file(mut c, user, idx.view_of(), "$tmp.idx", "the pack's index")?
+    let t2 = std.sys.Clock.now()
+    let placing = exec_start(mut c, user, ["sh", "-c", PLACE_SCRIPT, REPO, "$tmp.pack", "$tmp.idx", pack.clone(), refs.branch.clone(), refs.head.clone(), repo.clone(), short_branch(refs.branch)], "/", [])?
+    let set = try c.write_input(placing, std.bytes.of_str(ref_updates(refs)).view_of())
+    let closed = try c.done(.CloseInput { name: placing.clone() })
+    if set.is_err() || closed.is_err() { let _ = try c.done(.Stop { name: placing.clone(), grace_ms: 1_000 }) } // discard: what it left says how it ended
+    let placed = exec_wait(mut c, placing, "sh")?
+    if set is .Err(e) { fail broke("setting the refs of the pack of $path: ${show_error(e)}") }
+    need(placed, "putting the pack of $path in place, with its refs")?
+    let t3 = std.sys.Clock.now()
+    let checked = exec(mut c, user, ["git", "-C", REPO, "reset", "-q", "--hard"], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?
+    if !checked.ok() && disk_full(checked) { fail broke("the workspace's disk is full: the files of $path, from its pack of ${mib(bytes)}, did not fit in $REPO") }
+    need(checked, "writing out the files of $path")?
+    let t4 = std.sys.Clock.now()
+    let in_ms = (t1 - t0) / 1_000_000
+    std.Log.log(.Info, "node.start", "the pack, ${mib(bytes)}, came in in $in_ms ms", [.Str(telemetry.STATE, "start.clone.pack"), .Uint(telemetry.BYTES, bytes), .Uint(telemetry.DURATION_MS, in_ms)])
+    // Where it went: git, or the guest, and of the guest's part its waits for room.
+    std.Log.log(.Info, "node.start", "of it, ${times.git_ns / 1_000_000} ms waiting on git, ${times.put_ns / 1_000_000} ms putting its ${times.pieces} pieces in the guest in ${times.waits.calls} calls (${times.waits.send_ns / 1_000_000} ms sending them, ${times.waits.reply_ns / 1_000_000} ms waiting for the replies after), of which the guest's input was full ${times.waits.full} times, ${times.waits.full_ns / 1_000_000} ms waiting for room", [.Str(telemetry.STATE, "start.clone.pieces"), .Uint(telemetry.DURATION_MS, times.put_ns / 1_000_000)])
+    let index_ms = (t2 - t1) / 1_000_000
+    std.Log.log(.Info, "node.start", "its index, made on this machine as it came in, went in $index_ms ms after it", [.Str(telemetry.STATE, "start.clone.index"), .Uint(telemetry.BYTES, idx.len()), .Uint(telemetry.DURATION_MS, index_ms)])
+    let out_ms = (t4 - t2) / 1_000_000
+    std.Log.log(.Info, "node.start", "its refs were set and its objects checked in ${(t3 - t2) / 1_000_000} ms, and its files written out in ${(t4 - t3) / 1_000_000} ms", [.Str(telemetry.STATE, "start.clone.checkout"), .Uint(telemetry.DURATION_MS, out_ms)])
 }
 
 /// What a session of a project on a shallow repository on the node's machine says.
@@ -195,7 +396,7 @@ priv fn is_shallow(path: str) -> bool needs { std.sys.Process } {
 /// Puts the code from `repo` at `REPO` in the workspace, cloned there by `git` as `user`, and
 /// returns the commit it starts from. A path on this machine goes in as a bundle of its branches.
 /// Run again after a crash, it starts over.
-pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) -> str needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str) -> str needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     // A start cut short (a node that died mid-stream) may have left its bundle, under a name of
     // its own, up to the repository's size: it goes with the clone.
     need(exec(mut c, user, ["sh", "-c", "rm -rf \"$1\" /tmp/mend-code-*.bundle", "mend-clear", REPO], "/", [])?, "clear $REPO and any bundle left in /tmp")?
@@ -213,21 +414,12 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) 
         // A shallow clone's bundle names commits it does not hold, and git's clone of it says
         // only "remote did not send all necessary objects": say what to do instead.
         if is_shallow(path) { fail broke(SHALLOW_WORDS) }
-        let bundle = "/tmp/mend-code-${random_hex(6)?}.bundle"
-        let t0 = std.sys.Clock.now()
-        let times = PourTimes {}
-        let bytes = send_bundle(mut c, user, path, bundle, mut times)?
-        let t1 = std.sys.Clock.now()
-        let cloned = exec(mut c, user, ["git", "clone", "--quiet", bundle.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?
-        let _ = exec(mut c, user, ["rm", "-f", bundle], "/", [])?
-        if !cloned.ok() && disk_full(cloned) { fail broke("the workspace's disk is full: git's clone of $path, from its bundle of ${mib(bytes)}, did not fit in $REPO") }
-        need(cloned, "git clone of the bundle of $path")?
-        let in_ms = (t1 - t0) / 1_000_000
-        let clone_ms = (std.sys.Clock.now() - t1) / 1_000_000
-        std.Log.log(.Info, "node.start", "the bundle, ${mib(bytes)}, came in in $in_ms ms", [.Str(telemetry.STATE, "start.clone.bundle"), .Uint(telemetry.BYTES, bytes), .Uint(telemetry.DURATION_MS, in_ms)])
-        // Where it went: git, or the guest, and of the guest's part its waits for room.
-        std.Log.log(.Info, "node.start", "of it, ${times.git_ns / 1_000_000} ms waiting on git, ${times.put_ns / 1_000_000} ms putting its ${times.pieces} pieces in the guest in ${times.waits.calls} calls (${times.waits.send_ns / 1_000_000} ms sending them, ${times.waits.reply_ns / 1_000_000} ms waiting for the replies after), of which the guest's input was full ${times.waits.full} times, ${times.waits.full_ns / 1_000_000} ms waiting for room", [.Str(telemetry.STATE, "start.clone.pieces"), .Uint(telemetry.DURATION_MS, times.put_ns / 1_000_000)])
-        std.Log.log(.Info, "node.start", "git cloned the bundle in $clone_ms ms", [.Str(telemetry.STATE, "start.clone.git"), .Uint(telemetry.DURATION_MS, clone_ms)])
+        let done = try pack_in(mut c, user, repo, path, scratch_root)
+        if done is .Err(b) {
+            // Nothing half made stays: the next start finds no repository, and brings it in whole.
+            let _ = try exec(mut c, user, ["rm", "-rf", REPO], "/", []) // discard: the start fails with what went wrong, and the next clears it too
+            fail b
+        }
     }
     // The workspace's git never repacks on its own: a repack writes every object again in new
     // packs, and the next save would upload the whole repository again (docs/blood-capture.md).

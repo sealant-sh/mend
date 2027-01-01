@@ -2,9 +2,10 @@ namespace mend.server
 
 // Measured by hand (tag `measure`): a repository on the node's own machine cloned into new
 // workspaces, MEND_MEASURE_N (5) times for each shape, one after another on one node. For each
-// start the node's own records say how large the bundle was, how long it took to come in and how
-// long git took to clone it (`start.clone.bundle`, `start.clone.git`); the test adds the time
-// from the prompt to the first word, and the node's peak memory after the shape.
+// start the node's own records say how large the pack was, how long it took to come in, how long
+// its index, made on the node's machine, came after, and how long the refs, the checks and the
+// files took (`start.clone.pack`, `start.clone.index`, `start.clone.checkout`); the test adds the
+// time from the prompt to the first word, and the node's peak memory after the shape.
 //
 // MEND_MEASURE_CLONE_SHAPES, comma-separated:
 //   common  what most people have: 3000 commits of text and some binaries, packed, 83 MiB
@@ -57,10 +58,12 @@ priv fn cm_shape(kit: Kit, shape: str, n: u64, out: str, mut lines: Vec<str>, mu
             let first = (now_ns() - t0) / 1_000_000
             let (text, outcome) = turn_text(seen.view_of(), turn)
             check(mut failures, outcome == "completed", "$label start $i: the turn completed: $outcome $text")
-            let sizes = said_numbers(node_log, "the bundle, ", " MiB, came in")
+            let sizes = said_numbers(node_log, "the pack, ", " MiB, came in")
             let ins = said_numbers(node_log, "came in in ", " ms")
-            let gits = said_numbers(node_log, "git cloned the bundle in ", " ms")
-            lines.push("$label start $i: bundle ${sizes.get_cloned(i) ?? "?"} MiB, in ${ins.get_cloned(i) ?? "?"} ms, cloned in ${gits.get_cloned(i) ?? "?"} ms; prompt to settled $first ms")
+            let idxs = said_numbers(node_log, "as it came in, went in ", " ms after it")
+            let checks = said_numbers(node_log, "its refs were set and its objects checked in ", " ms")
+            let outs = said_numbers(node_log, "and its files written out in ", " ms")
+            lines.push("$label start $i: pack ${sizes.get_cloned(i) ?? "?"} MiB, in ${ins.get_cloned(i) ?? "?"} ms, its index ${idxs.get_cloned(i) ?? "?"} ms after, refs and checks ${checks.get_cloned(i) ?? "?"} ms, files ${outs.get_cloned(i) ?? "?"} ms; prompt to settled $first ms")
         }
     }
     check(mut failures, ran.is_ok() && node.is_ok(), "$label: ran without I/O errors: ${std.text.show(ran)}")
