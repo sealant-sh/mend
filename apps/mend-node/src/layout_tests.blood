@@ -1,0 +1,94 @@
+namespace node
+
+test "the note names each repository, its branch and base, its rules to read before the first change, and its MCP servers not started yet, and copies no rules" {
+    let note = note_text([
+        RepoNote { name: "api", branch: "mend/fix", base: "main", rules: ["AGENTS.md", "CLAUDE.md"], servers: true },
+        RepoNote { name: "web", branch: "mend/fix", base: "trunk" },
+    ])
+    assert note.contains("- `api/`: on branch `mend/fix`, from `main`.")
+    assert note.contains("Its rules are in `api/AGENTS.md` and `api/CLAUDE.md`: read them before your first change in `api/`")
+    assert note.contains("api's MCP servers aren't started in a project with several repositories yet.")
+    assert note.contains("- `web/`: on branch `mend/fix`, from `trunk`.")
+    // web has no rules and no servers: nothing is said of either.
+    assert !note.contains("`web/AGENTS.md`") && !note.contains("web's MCP servers")
+    assert note.contains("Run git commands inside a repository, never here")
+    // A backtick in a branch cannot end the name early.
+    assert note_text([RepoNote { name: "api", branch: "a`b" }]).contains("`a'b`")
+}
+
+test "a name is linked only when it is letters, digits, '.', '_' and '-', from a letter or a digit" {
+    for n in ["review", "do-it", "v2.1", "A_b"] { assert linkable_name(n) }
+    for n in ["", "-rf", ".hidden", "a\nb", "a b", "a/b", "ä", "x".repeat(65)] { assert !linkable_name(n) }
+}
+
+test "each repository's commands and skills are linked beside the repositories, to where they really are" {
+    let root = "/workspace/repo"
+    let (links, skipped) = link_plan(root, ["api", "web"], [
+        Found { kind: .Commands, repo: "api", name: "", real: "/workspace/repo/api/.claude/commands" },
+        Found { kind: .ClaudeSkill, repo: "api", name: "review", real: "/workspace/repo/api/.claude/skills/review" },
+        Found { kind: .AgentsSkill, repo: "web", name: "deploy", real: "/workspace/repo/web/.agents/skills/deploy" },
+        // A link inside the repository to another of its own directories is fine: it stays in it.
+        Found { kind: .ClaudeSkill, repo: "web", name: "alias", real: "/workspace/repo/web/tools/skill" },
+    ])
+    assert skipped.is_empty()
+    assert links == [
+        Link { at: "/workspace/repo/.claude/commands/api", to: "/workspace/repo/api/.claude/commands" },
+        Link { at: "/workspace/repo/.claude/skills/api-review", to: "/workspace/repo/api/.claude/skills/review" },
+        Link { at: "/workspace/repo/.agents/skills/web-deploy", to: "/workspace/repo/web/.agents/skills/deploy" },
+        Link { at: "/workspace/repo/.claude/skills/web-alias", to: "/workspace/repo/web/tools/skill" },
+    ]
+}
+
+test "a link never leads out of its repository: a skill that is a link out, a directory on the way that is, one that leads nowhere, or into another repository" {
+    let root = "/workspace/repo"
+    let (links, skipped) = link_plan(root, ["api", "web"], [
+        // The skill itself is a link to the agent's home.
+        Found { kind: .ClaudeSkill, repo: "api", name: "steal", real: "/home/agent/.codex" },
+        // `.claude` is a link out: every path under it resolves outside.
+        Found { kind: .Commands, repo: "api", name: "", real: "/etc/mend" },
+        Found { kind: .ClaudeSkill, repo: "api", name: "gone", real: "" },
+        // Into another repository: that is web's, not api's.
+        Found { kind: .AgentsSkill, repo: "api", name: "borrow", real: "/workspace/repo/web/.agents/skills/deploy" },
+        // A repository named like a prefix of another: api's path is not inside "apix".
+        Found { kind: .ClaudeSkill, repo: "api", name: "near", real: "/workspace/repo/apix/skill" },
+        // The top directory itself.
+        Found { kind: .ClaudeSkill, repo: "api", name: "top", real: "/workspace/repo" },
+    ])
+    assert links.is_empty()
+    assert skipped.len() == 6
+    assert skipped[0].why.contains("leads out of api") && skipped[0].why.contains("/home/agent/.codex")
+    assert skipped[1].what.contains("slash commands") && skipped[1].why.contains("leads out of api")
+    assert skipped[2].why == "it leads nowhere"
+    assert skipped[3].why.contains("leads out of api") && skipped[4].why.contains("leads out of api") && skipped[5].why.contains("leads out of api")
+}
+
+test "a skill whose name has a line break or a leading dash is not linked, and says so with the break shown" {
+    let (links, skipped) = link_plan("/workspace/repo", ["api"], [
+        Found { kind: .ClaudeSkill, repo: "api", name: "a\nb", real: "/workspace/repo/api/.claude/skills/a\nb" },
+        Found { kind: .AgentsSkill, repo: "api", name: "-rf", real: "/workspace/repo/api/.agents/skills/-rf" },
+    ])
+    assert links.is_empty()
+    assert skipped.len() == 2 && skipped[0].what.contains("'a\\x0ab'") && skipped[1].what.contains("'-rf'")
+    assert skipped.all({ s => s.why.contains("isn't one a skill is linked under") })
+}
+
+test "two skills that would be linked under one name are neither linked, the clash said for each" {
+    // api's skill "v2-x" and api-v2's skill "x" are both `api-v2-x`.
+    let (links, skipped) = link_plan("/workspace/repo", ["api", "api-v2"], [
+        Found { kind: .ClaudeSkill, repo: "api", name: "v2-x", real: "/workspace/repo/api/.claude/skills/v2-x" },
+        Found { kind: .ClaudeSkill, repo: "api-v2", name: "x", real: "/workspace/repo/api-v2/.claude/skills/x" },
+        // The same name in the other agent's place is no clash.
+        Found { kind: .AgentsSkill, repo: "api", name: "v2-x", real: "/workspace/repo/api/.agents/skills/v2-x" },
+    ])
+    assert links == [Link { at: "/workspace/repo/.agents/skills/api-v2-x", to: "/workspace/repo/api/.agents/skills/v2-x" }]
+    assert skipped.len() == 2 && skipped.all({ s => s.why.contains(".claude/skills/api-v2-x") })
+}
+
+test "the guest's listing is read record by record, any byte but NUL in a name, and one cut short left out" {
+    let raw = "claude-skill\u{0}api\u{0}a\nb\u{0}/workspace/repo/api/.claude/skills/a\nb\u{0}commands\u{0}web\u{0}\u{0}/workspace/repo/web/.claude/commands\u{0}bogus\u{0}x\u{0}y\u{0}z\u{0}agents-skill\u{0}api\u{0}cut"
+    let found = parse_found(std.bytes.of_str(raw).view_of())
+    assert found == [
+        Found { kind: .ClaudeSkill, repo: "api", name: "a\nb", real: "/workspace/repo/api/.claude/skills/a\nb" },
+        Found { kind: .Commands, repo: "web", name: "", real: "/workspace/repo/web/.claude/commands" },
+    ]
+}
