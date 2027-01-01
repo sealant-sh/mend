@@ -396,10 +396,18 @@ priv fn is_shallow(path: str) -> bool needs { std.sys.Process } {
 /// Puts the code from `repo` at `REPO` in the workspace, cloned there by `git` as `user`, and
 /// returns the commit it starts from. A path on this machine goes in as a bundle of its branches.
 /// Run again after a crash, it starts over.
+/// What clears the way for a start's code, run in the workspace: the repository at `repo`, and
+/// any bundle a node before the pack (#2423) left in `tmp` when it died mid-stream
+/// (`mend-code-*.bundle`, under names of their own). A workspace made on `blood` before #2423 can
+/// still hold one. Nothing else in `tmp` is touched.
+pub fn clear_args(repo: str, tmp: str) -> Vec<str> {
+    ["sh", "-c", "rm -rf \"$1\" \"$2\"/mend-code-*.bundle", "mend-clear", repo.clone(), tmp.clone()]
+}
+
 pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str) -> str needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
-    // A start cut short (a node that died mid-stream) may have left its bundle, under a name of
-    // its own, up to the repository's size: it goes with the clone.
-    need(exec(mut c, user, ["sh", "-c", "rm -rf \"$1\" /tmp/mend-code-*.bundle", "mend-clear", REPO], "/", [])?, "clear $REPO and any bundle left in /tmp")?
+    // What a start cut short left goes with it: the repository, and a bundle a node before the
+    // pack (#2423) left in /tmp when it died mid-stream, up to the repository's size.
+    need(exec(mut c, user, clear_args(REPO, "/tmp"), "/", [])?, "clear $REPO and any bundle left in /tmp")?
     // A project made before SSH addresses were refused: the clone could never work (no SSH client
     // in a workspace, and no way out but its proxy), so it says what to do instead of git's words.
     let ssh = api.ssh_problem(repo)

@@ -21,6 +21,7 @@ node.a repository's format is one a workspace takes, and a full disk of this mac
 node.a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while
 node.a served workspace of another runtime is told how to keep its work, never to remove it
 node.a slot waits only for this start's word on its own image, through a few failed tries
+node.a start's clearing removes the repository and a bundle a node before the pack left, and nothing else of the temp dir
 node.a unit runs serve with each word quoted as systemd reads it
 node.a workspace follows its repository's new address only from one of its earlier ones
 node.a workspace that was here before this start is never made again, whatever its record says
