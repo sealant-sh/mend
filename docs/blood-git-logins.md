@@ -401,7 +401,7 @@ saying what happened.
   from a cursor (`GET /v1/refused?since=N`).
 - **The node relays it.** On the slot's own look (every 5 s, in `pump_run` as in its idle loop) it
   reads what is new (`runtime.refused`; a proxy that started again counts from 0, and is read
-  whole) and sends `ToServer.Refused` (nodeproto 15: a move's `detail`), at most 32 hosts a message. It marks a host
+  whole) and sends `ToServer.Refused` (nodeproto 16: a move's `detail`), at most 32 hosts a message. It marks a host
   the session's own agent calls by itself (`agent_own`, from `agent_hosts.blood`). A refusal may go
   unsaid across a node's or a proxy's restart.
 - **Two answers the proxy reads** (`Policy.git_answer`), which it does not refuse: they reach git

@@ -61,36 +61,34 @@ test "a Restricted project's private repository with no login, and one that move
             check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")
             let origin = "http://127.0.0.1:$port"
             let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
-            // Its public repository first, so the workspace is made; then the private one and the
-            // moved one, each with no login.
-            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"gitsays\",\"repositories\":[${std.json.encode("$base/open/pub.git")},${std.json.encode("$base/private/app.git")},${std.json.encode("$base/moved/app.git")}],\"shared\":true}")?
-            check(mut failures, p.status == 201, "the project: ${p.status} ${p.body}")
-            let pid = json_field(p.body, "id")
-            let shut = send(port, "POST", "/projects/$pid/network", "", cookie, origin, r#"{"mode":"restricted","hosts":[],"revision":0}"#)?
-            check(mut failures, shut.status == 200, "Restricted with nothing listed: ${shut.status} ${shut.body}")
-            let sid = session_in(port, r.key, pid, mut failures)?
-            let t = prompt(port, r.key, sid, "hello", mut failures)?
-            let (_, o) = turn_text(read_until_settled(port, r.key, sid, t, 300_000)?.view_of(), t)
-            std.sys.Stdio.eprintln("git says: the first turn settled as $o")
-            // The fetches again from inside, in case bringing the code stopped at the first.
-            let private = fetch_in(r, f, sid, "private/app", "")
-            let moved = fetch_in(r, f, sid, "moved/app", "")
+            // A project for each case, as a session takes one repository: the private one and the
+            // moved one, each Restricted with nothing listed, each cloned with no login.
+            let private_p = said_project(port, r.key, cookie, origin, "private-app", "$base/private/app.git", mut failures)?
+            let moved_p = said_project(port, r.key, cookie, origin, "moved-app", "$base/moved/app.git", mut failures)?
+            let private_s = first_turn(port, r.key, private_p, mut failures)?
+            let moved_s = first_turn(port, r.key, moved_p, mut failures)?
+            // The fetches again from inside, where a workspace was made, in case bringing the code
+            // stopped before them.
+            let private = fetch_in(r, f, private_s, "private/app", "")
+            let moved = fetch_in(r, f, moved_s, "moved/app", "")
             check(mut failures, !private.ends_with("status=0"), "the private repository does not fetch with no login: $private")
             check(mut failures, forge_lines(f, "/smart/private/app.git/info/refs").len() >= 1, "the forge answered the private repository")
             check(mut failures, forge_lines(f, "/smart/moved/app.git/info/refs").len() >= 1, "the forge answered the moved repository")
-            let login = refusals_with(port, r.key, sid, "\"git_login_needed\"", 1, 120_000)
+            let login = refusals_with(port, r.key, private_s, "\"git_login_needed\"", 1, 120_000)
             check(mut failures, login.len() == 1, "the 401 is said once: $login")
             if login.get_cloned(0) is .Some(e) {
                 let read = api.read_event("network.refused", e.data)
                 check(mut failures, read is .Known(.NetRefused(n)) && n.host == "forge.test" && n.words == "a repository on forge.test needs a Git login, or doesn't exist: check its address, or connect a login for forge.test with mend connect." && n.command.is_empty(), "as needing a Git login, with no command for a forge its name does not say: ${e.data}")
             }
-            let mv = refusals_with(port, r.key, sid, "\"repository_moved\"", 1, 120_000)
+            let mv = refusals_with(port, r.key, moved_s, "\"repository_moved\"", 1, 120_000)
             check(mut failures, mv.len() == 1, "the move is said once: $mv")
             if mv.get_cloned(0) is .Some(e) {
                 let read = api.read_event("network.refused", e.data)
                 let to = "https://forge.test:${f.https}/smart/open/app.git"
-                check(mut failures, read is .Known(.NetRefused(n)) && n.words == "the repository moved to $to. An owner can allow its new address in the network policy until the project's address can be changed." && n.command == "mend project network ${api.project_ref(pid)} allow forge.test:${f.https}/smart/open/app.git/", "as moved, with where to and the owner's command for that repository alone: ${e.data}")
+                check(mut failures, read is .Known(.NetRefused(n)) && n.words == "the repository moved to $to. An owner can allow its new address in the network policy until the project's address can be changed." && n.command == "mend project network ${api.project_ref(moved_p)} allow forge.test:${f.https}/smart/open/app.git/", "as moved, with where to and the owner's command for that repository alone: ${e.data}")
             }
+            // Each is said in its own session only.
+            check(mut failures, refusals_with(port, r.key, private_s, "\"repository_moved\"", 1, 1_000).is_empty(), "the private project's session says no move")
             // Neither goes in a log: the server's and the node's hold no repository path of it.
             let slog = std.sys.Fs.read_text(server_log) ?? ""
             let nlog = std.sys.Fs.read_text(rig_path(r, "node.log")) ?? ""
@@ -106,4 +104,24 @@ test "a Restricted project's private repository with no login, and one that move
         end_rig(r)
         assert report(failures)
     }
+}
+
+/// A project named `name` on `url` alone, Restricted with nothing listed by Ada (`cookie`).
+priv fn said_project(port: u16, key: str, cookie: str, origin: str, name: str, url: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let p = call(port, "POST", "/projects", key, "{\"name\":\"$name\",\"repositories\":[${std.json.encode(url)}],\"shared\":true}")?
+    check(mut failures, p.status == 201, "project $name: ${p.status} ${p.body}")
+    let pid = json_field(p.body, "id")
+    let shut = send(port, "POST", "/projects/$pid/network", "", cookie, origin, r#"{"mode":"restricted","hosts":[],"revision":0}"#)?
+    check(mut failures, shut.status == 200, "$name: Restricted with nothing listed: ${shut.status} ${shut.body}")
+    pid
+}
+
+/// A session of project `pid`, with its first turn settled however it settles: bringing its code is
+/// what is looked at, not the turn.
+priv fn first_turn(port: u16, key: str, pid: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let sid = session_in(port, key, pid, mut failures)?
+    let t = prompt(port, key, sid, "hello", mut failures)?
+    let (_, o) = turn_text(read_until_settled(port, key, sid, t, 300_000)?.view_of(), t)
+    std.sys.Stdio.eprintln("git says: a first turn settled as $o")
+    sid
 }
