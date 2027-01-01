@@ -261,6 +261,19 @@ priv fn node_tool(r: Rig, args: Vec<str>) -> std.sys.Command needs { std.sys.Env
     c
 }
 
+/// `in_workspace`, with `env` (each `NAME=value`) in the environment its shell starts with, so it
+/// is in that shell's own `/proc/<pid>/environ` for the whole run. `export` never puts it there: a
+/// process's environ is what it started with.
+pub fn in_workspace_env(r: Rig, sid: str, user: str, env: Vec<str>, script: str) -> std.sys.Output needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let ws = "s-${sid.replace("-", "")}"
+    let args: Vec<str> = ["exec", ws.clone(), "--user", user.clone(), "--", "env"]
+    for e in env { args.push(e.clone()) }
+    args.push("sh")
+    args.push("-c")
+    args.push(script.clone())
+    run_limited(r, node_tool(r, args), "mend-node exec $ws")?
+}
+
 /// Runs `script` in session `sid`'s workspace as `user`, through the node, whatever the
 /// workspace runs in.
 pub fn in_workspace(r: Rig, sid: str, user: str, script: str) -> std.sys.Output needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
