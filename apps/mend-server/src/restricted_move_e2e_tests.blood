@@ -5,7 +5,9 @@ namespace mend.server
 // where its endpoint is still reached and the rest still refused. The endpoint is the stand-in
 // internet's (`api.test` on a port that is not 443, every request's Authorization in its
 // `seen.log`), on Docker's bridge, as in `gitlend_e2e_tests.blood`; the saves and the move are the
-// resume rig's (`resume_tests.blood`). It kills a node, so CI runs it, as its own suite
+// resume rig's (`resume_tests.blood`). The turns are the stand-in agent's, so it proves the policy,
+// the saves and the move under Restricted, not that the real Codex or Claude Code works without
+// the hosts of its own that are refused. It kills a node, so CI runs it, as its own suite
 // (`restricted-move`) in the `resume` job's step with the stand-in's image.
 
 /// The made-up key the endpoint's login holds, which only the proxy ever sends.

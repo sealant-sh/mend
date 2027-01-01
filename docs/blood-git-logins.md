@@ -194,7 +194,10 @@ saying what happened.
    as in effect that a proxy is not on.
 3. **6c: what Restricted keeps.** The project's repositories as fetch-only rules, and the proof that
    a Restricted session with no list at all (its agent on an API key at a custom endpoint and
-   port) runs a turn, saves and comes back on another node.
+   port) runs a turn, saves and comes back on another node. Its turns are the stand-in agent's, so
+   it proves that the policy, the saves and the move hold under Restricted, not that the real
+   Codex or Claude Code works without the hosts of its own that Restricted refuses: that waits for
+   someone to see it with a real login.
 4. **6d: a refusal a person can act on.** The proxy's 403 words, a bounded tally of refused hosts,
    `Refused` from the node and the session event `network.refused`. A host the agent named is shown
    only when our own parser reads it as a host name or an address, lowercased and bounded; otherwise
@@ -688,7 +691,8 @@ as it pushes a landing: with the Git login of the person who asked, decided when
   endpoint on a port that is not 443. A turn on node A; the workspace holds a placeholder, the
   endpoint gets the key, and a public fetch is refused. Saved, node A's machine killed, and the next
   turn completes on node B with its conversation, where the endpoint is still reached and the rest
-  still refused.
+  still refused. The turns are the stand-in agent's (`pkg/agent/replay`): it proves the policy, the
+  saves and the move, not the real agents without their own hosts.
 - `gitexport_e2e_tests` (`db`, `gitexport`; CI's resume job), on the real server, two nodes, a
   store and the stand-in forge: node A cut off, the session moves to node B, and node A's workspace
   is stale. Asked while node A is cut off, the export ends by itself in words; asked again, the
