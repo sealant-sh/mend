@@ -170,12 +170,18 @@ pub fn retention_once(pool: sql.pg.Pool, keep: Option<Keeping>, idle_secs: i64, 
             }
         }
     }
-    // 6. Deleted sessions.
+    // 6. Deleted sessions. One that cannot be purged is said, with its error, and passed over:
+    // the others, and the rest of the look, go on, and it is tried again at the next look.
     let gone = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.purge_due(32)? }
     for sid in gone {
-        if provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.purge_session(sid)? } {
-            out.purged += 1
-            Hub.changed(sid)
+        let purged = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.purge_session(sid) }
+        match purged {
+            .Ok(true) => {
+                out.purged += 1
+                Hub.changed(sid)
+            },
+            .Ok(false) => {},
+            .Err(err) => std.Log.log(.Error, "server.retention", "retention: a deleted session could not be purged, and is passed over until the next look: ${std.text.show(err)}", [.Str(telemetry.SESSION_ID, sid), .Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.retention.purge")]),
         }
     }
     // 7. Operation ids past their days: a request sent again after them is a new one.
