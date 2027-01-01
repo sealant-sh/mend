@@ -424,7 +424,8 @@ priv fn pack_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, pa
 pub const KEPT_PACK_CHANGED: str = "the kept pack is not the one it was kept as"
 pub const KEPT_PACK_CAME_CHANGED: str = "the kept pack came in changed"
 pub const KEPT_INDEX_CHANGED: str = "the kept index is not the one it was kept as"
-/// What the workspace's git says when the objects of a pack put in place do not reach from its refs.
+/// What a start says when the pack it put in place, with its refs, fails git's check of it
+/// (`pack_sent`, the one place it is said): `kept_fault` reads it back.
 pub const PLACED_WORDS: str = "putting the pack of"
 
 /// Whether a failed start with a kept pack failed for the pack's own fault. Pure.
@@ -481,7 +482,7 @@ priv fn pack_sent(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, 
     if set.is_err() || closed.is_err() { let _ = try c.done(.Stop { name: placing.clone(), grace_ms: 1_000 }) } // discard: what it left says how it ended
     let placed = exec_wait(mut c, placing, "sh")?
     if set is .Err(e) { fail broke("setting the refs of the pack of $path: ${show_error(e)}") }
-    need(placed, "putting the pack of $path in place, with its refs")?
+    need(placed, "$PLACED_WORDS $path in place, with its refs")?
     let t3 = std.sys.Clock.now()
     let checked = exec(mut c, user, ["git", "-C", REPO, "reset", "-q", "--hard"], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?
     if !checked.ok() && disk_full(checked) { fail broke("the workspace's disk is full: the files of $path, from its pack of ${mib(bytes)}, did not fit in $REPO") }
