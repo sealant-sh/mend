@@ -155,10 +155,25 @@ An operator's `--image` is theirs. One that is not here is asked of its registry
     to open it. Only `mend-node run` by hand refuses a workspace that differs from what it asks.
   - New workspaces take the new image only once it is ready.
   - The old one goes when no workspace's record names it.
-- **Retention knows them.** A node keeps its current image and every image a workspace's record
-  names, with their disks. Anything else of its own (by its `sh.mend.*` label, or under its
-  `images/` and `boot/` directories) it removes, a day after it was last named. Each one goes in
-  the node's records and in `/metrics` with its size.
+- **Retention knows them** (PR 2, `apps/mend-node/src/keep.blood`). A node keeps its current
+  image and every image a workspace's record names, with the root disk each microVM was built over
+  (by its recorded key). Of its own, and only its own (a base tag `mend-base:ctx-*`, a root disk it
+  built), anything else goes a day after it was last named (`images-named.json` keeps when, across
+  restarts), once this start's image is ready; the runtime checks again that no workspace of its
+  own names it before it goes (`Runtime.forget_image`). A look forgets anything only when it read
+  every workspace's record: one record it cannot read (or a list of them it cannot read) and it
+  forgets nothing, and says so, since that record may name an image a workspace needs. The
+  microVM runtime's own check refuses the same way. Only what this node itself named once is ever
+  forgotten: a base tag belongs to the whole Docker, and another node's current image is one this
+  node never named. What a making left half way is swept under its lock, and a build directory only
+  once it is older than a build may take.
+  Not yet: an operator's tag that moved (`--image team/base:latest`, pulled again) leaves the old
+  root disk of a microVM, whose reference the node still names. The runtime weighs a record by its
+  image's id, so it would let it go, but the node names images by reference and never asks: a leak,
+  not a loss, filed. What a making left half way is swept under
+  the making's own lock (`sweep_leftovers`). `mend-base:dev`, `mend-base:ci` and an operator's
+  image are never touched. Each one forgotten is a record, with its root disk's size; a gauge in
+  `/metrics` is not built yet (the node has no metrics endpoint).
 
 ### Tests, in CI (they start and stop nodes)
 

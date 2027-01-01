@@ -191,6 +191,16 @@ pub struct Workspace {
     pub open_network: bool = false
 }
 
+/// An image of the runtime's own: its reference and Docker's id for it, its root disk when a
+/// microVM's (`disk`, "" for none), and how many bytes that disk holds.
+@derive(std.Json, Eq, Show)
+pub struct OwnImage {
+    pub reference: str
+    pub id: str = ""
+    pub disk: str = ""
+    pub bytes: u64 = 0
+}
+
 /// A prepared image.
 @derive(Eq, Show)
 pub struct Image {
@@ -226,6 +236,16 @@ pub shareable service Runtime {
     /// build that ended part way is not at `tag`: Docker tags an image only once it is whole. It
     /// ends within `BUILD_MS`, and at once when file `cancel` appears, ending its `docker build`.
     fn build(tag: str, dockerfile: str, cancel: str) fails { Error }
+    /// The images this runtime made or holds of its own: each base tag (`is_base_tag`), and for
+    /// microVMs each root disk it built, with the image it was built from. Never another's.
+    fn own_images() -> Vec<OwnImage> fails { Error }
+    /// Forgets image `o` of its own, unless a workspace of this runtime still names it: its tag,
+    /// and a microVM's root disk built from it. Whether it went.
+    fn forget_image(o: OwnImage) -> bool fails { Error }
+    /// Removes what a root disk's making left half way, under the making's own lock, and a build's
+    /// directory once it is older than `BUILD_MS` (a younger one may be a build under way): how
+    /// many it removed.
+    fn sweep_leftovers() -> u64 fails { Error }
     /// Pulls `image` unless it is here, within `BUILD_MS`, and ends the pull at once when file
     /// `cancel` appears: Docker keeps the layers it has.
     fn fetch(image: str, cancel: str) fails { Error }

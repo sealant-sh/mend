@@ -327,6 +327,30 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
         ok(docker(config, ["image", "inspect", "--format", "{{.Id}}", image.clone()])?)
     }
 
+    fn own_images() -> Vec<runtime.OwnImage> fails { runtime.Error } {
+        let out = docker(config, ["image", "ls", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}}\t{{.ID}}", "--filter", "reference=${runtime.BASE_REPO}:ctx-*"])?
+        if !ok(out) { fail failed("image ls", out) }
+        let found: Vec<runtime.OwnImage> = []
+        for line in out.stdout.lines() {
+            let f = line.trim().split("\t")
+            if f.len() == 2 && runtime.is_base_tag(f[0]) { found.push(runtime.OwnImage { reference: f[0].clone(), id: f[1].clone() }) }
+        }
+        found
+    }
+
+    fn forget_image(o: runtime.OwnImage) -> bool fails { runtime.Error } {
+        if !runtime.is_base_tag(o.reference) { return false }
+        // Never one a container of ours still runs on, or was made from.
+        let used = docker(config, ["ps", "--all", "--quiet", "--filter", "label=$OWNER=${config.owner}", "--filter", "ancestor=${o.reference}"])?
+        if !ok(used) || !used.stdout.trim().is_empty() { return false }
+        ok(docker(config, ["image", "rm", o.reference.clone()])?)
+    }
+
+    fn sweep_leftovers() -> u64 fails { runtime.Error } {
+        if config.root.is_empty() { return 0 }
+        runtime.sweep_old_builds(std.path.join(config.root, "build"))
+    }
+
     fn fetch(image: str, cancel: str) fails { runtime.Error } {
         if image.is_empty() || image.starts_with("-") { fail runtime.Error.Invalid { why: "image $image" } }
         if ok(docker(config, ["image", "inspect", "--format", "{{.Id}}", image.clone()])?) { return }

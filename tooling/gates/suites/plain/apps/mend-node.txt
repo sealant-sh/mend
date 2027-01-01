@@ -8,6 +8,7 @@ node.a hello waits a quarter of a second for each proxy's word, three seconds fo
 node.a host the session's own agent calls by itself is marked as that, only when refused as not listed
 node.a new conversation id is a version 4 UUID
 node.a new state directory is for its owner alone
+node.a node keeps what is named, and forgets its own a day after it was last named, never before
 node.a node's own fetch the store did not give is asked for again within the same wait, and the person is told only after a second miss or 5 s
 node.a prompt sent as its session gives its slot back is never lost, whatever the timing
 node.a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while
@@ -22,6 +23,7 @@ node.an acknowledgement of the log a node has drops what it covers, and says whe
 node.an agent the guest will not stop is kept, and one it stopped or no longer has is not
 node.an ended agent's record is removed at the next start once it exited, and kept while it still ends
 node.an export's bundle goes to the server in parts that cover it once, the last shorter
+node.an image is forgotten only when every workspace's record was read: one that cannot be read keeps them all
 node.contract gate, ended before acknowledged: the turn starts and ends once, in that order
 node.contract gate, joined again in the middle: the same output and inputs ask for the same writes
 node.contract: a question is opened by both agents and answered once, in each one's words

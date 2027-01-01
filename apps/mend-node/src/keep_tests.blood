@@ -1,0 +1,36 @@
+namespace node
+
+priv fn own(r: str) -> runtime.OwnImage { runtime.OwnImage { reference: r.clone(), id: "sha256:$r" } }
+
+test "a node keeps what is named, and forgets its own a day after it was last named, never before" {
+    let a = "mend-base:ctx-aaaaaaaaaaaaaaaa"
+    let b = "mend-base:ctx-bbbbbbbbbbbbbbbb"
+    let day = IMAGE_GRACE_MS
+    // Named now: kept, and its day starts again.
+    let (f1, n1) = images_to_forget([own(a)], [a.clone()], [NamedAt { reference: a.clone(), at_ms: 0 }], 10 * day)
+    assert f1.is_empty() && n1 == [NamedAt { reference: a.clone(), at_ms: 10 * day }]
+    // Never named by this node (another node's on the same Docker): never forgotten, however long,
+    // and not kept in its times.
+    let (f2, n2) = images_to_forget([own(b)], [a.clone()], [], 5)
+    assert f2.is_empty() && n2.is_empty()
+    let (f2b, n2b) = images_to_forget([own(b)], [a.clone()], [], 100 * day)
+    assert f2b.is_empty() && n2b.is_empty()
+    // Not named, last named a moment under a day ago: kept, with its time.
+    let (f3, n3) = images_to_forget([own(b)], [a.clone()], [NamedAt { reference: b.clone(), at_ms: 100 }], 100 + day - 1)
+    assert f3.is_empty() && n3 == [NamedAt { reference: b.clone(), at_ms: 100 }]
+    // A day after: forgotten, and no longer kept in the times.
+    let (f4, n4) = images_to_forget([own(b)], [a.clone()], [NamedAt { reference: b.clone(), at_ms: 100 }], 100 + day)
+    assert f4 == [own(b)] && n4.is_empty()
+    // An image gone from the machine drops out of the times.
+    let (_, n5) = images_to_forget([], [a.clone()], [NamedAt { reference: b.clone(), at_ms: 1 }], 2)
+    assert n5.is_empty()
+}
+
+test "an image is forgotten only when every workspace's record was read: one that cannot be read keeps them all" {
+    let cur = "mend-base:ctx-cccccccccccccccc"
+    let old = "mend-base:ctx-oooooooooooooooo"
+    assert named_from(cur, [RecordRead.Named { image: old.clone() }, RecordRead.Named { image: "" }]) == .Ok([cur.clone(), old.clone()])
+    assert named_from(cur, []) == .Ok([cur.clone()])
+    // One record that cannot be read: nothing is named for certain, so nothing may be forgotten.
+    assert named_from(cur, [RecordRead.Named { image: old.clone() }, RecordRead.Unreadable { id: "s-1" }]) == .Err("s-1")
+}

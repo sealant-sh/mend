@@ -35,6 +35,7 @@ mend.server.a wait whose write fails is said at the next look, not taken for sai
 mend.server.a workspace that ends each time it starts fails the turn with how the last one ended, and leaves one workspace
 mend.server.a workspace that ends while it starts is started again, and the first turn completes
 mend.server.a workspace that ends while it starts, in a Restricted project, is made again Restricted, and its proxy is given nothing again
+mend.server.an image of the node's own that no workspace names any more is forgotten after its grace, and one a workspace names, or not the node's own, is kept
 mend.server.an upgrade to a new image: a session whose workspace is here goes on at once, and a new session waits for the new image
 mend.server.another person's key gets 404 on every session route, the same as a missing session
 mend.server.health answers at once while API requests wait on a locked table

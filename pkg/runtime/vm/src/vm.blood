@@ -559,6 +559,18 @@ priv fn keep_network(cfg: Config, rec: Record) needs { std.Log, vmm.Vmm, linux.S
     let _ = egress.node.ensure(cfg.egress, egress_place(cfg, rec.id), access_of(cfg, rec)) catch { e => fail failed("the workspace's proxy: ${e.why}") }
 }
 
+/// Removes what in `dir` starts with one of `prefixes`, under `dir`'s making lock: how many.
+priv fn sweep_under_lock(dir: str, prefixes: Vec<str>) -> u64 needs { std.sys.Fs } fails { runtime.Error } {
+    if !(std.sys.Fs.exists(dir) ?? false) { return 0 }
+    let lock = std.sys.Fs.lock_path(std.path.join(dir, ".lock")) catch { e => fail io("lock", e) }
+    let n: u64 = 0
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if prefixes.any({ p => e.name.starts_with(p) }) && (try std.sys.Fs.remove_tree(std.path.join(dir, e.name))).is_ok() { n += 1 }
+    }
+    std.sys.Fs.Lock.release(move lock)
+    n
+}
+
 /// Gets the guest of a running monitor to answer: it may still wait for its settings, when the
 /// node that started it stopped before giving them.
 priv fn reach(cfg: Config, rec: Record, mon: Monitor, guest: str) needs { std.Log, vmm.Vmm, linux.Sys, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { runtime.Error } {
@@ -634,6 +646,69 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, 
         if !ok(have) { return false }
         let .Some(key) = image_key(have.stdout.trim()) else { return false }
         std.sys.Fs.exists(std.path.join(std.path.join(config.root, "images"), "$key.ext4")) ?? false
+    }
+
+    fn own_images() -> Vec<runtime.OwnImage> fails { runtime.Error } {
+        let found: Vec<runtime.OwnImage> = []
+        // Each root disk it built, by the record kept beside it.
+        let dir = std.path.join(config.root, "images")
+        for e in std.sys.Fs.list(dir) ?? [] {
+            if !e.name.ends_with(".json") || e.name.starts_with(".") { continue }
+            let key = e.name[0..e.name.len() - 5].clone()
+            let disk = std.path.join(dir, "$key.ext4")
+            let .Some(rec) = (try std.json.decode<ImageRecord>(std.sys.Fs.read_text(std.path.join(dir, e.name)) ?? "")).ok() else { continue }
+            let bytes = (try std.sys.Fs.stat(disk)).ok().map({ move s => s.len }) ?? 0
+            found.push(runtime.OwnImage { reference: rec.reference.clone(), id: rec.id.clone(), disk: disk, bytes })
+        }
+        // And each base tag Docker holds for it.
+        let out = run(config.docker, ["image", "ls", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}}\t{{.ID}}", "--filter", "reference=${runtime.BASE_REPO}:ctx-*"], 60_000)?
+        if ok(out) {
+            for line in out.stdout.lines() {
+                let f = line.trim().split("\t")
+                if f.len() == 2 && runtime.is_base_tag(f[0]) && !found.any({ o => o.reference == f[0] }) { found.push(runtime.OwnImage { reference: f[0].clone(), id: f[1].clone() }) }
+            }
+        }
+        found
+    }
+
+    fn forget_image(o: runtime.OwnImage) -> bool fails { runtime.Error } {
+        // Never one a workspace of its own was made from: its disks sit on that root disk.
+        let base = std.path.join(config.root, "workspaces")
+        // A list it cannot read may hold one made over this image: it is kept.
+        let entries: Vec<std.sys.DirEntry> = if std.sys.Fs.exists(base) ?? true { (try std.sys.Fs.list(base)).ok() ?? return false } else { [] }
+        for e in entries {
+            if !runtime.valid_id(e.name) { continue }
+            // A record it cannot read may be one made over this image: it is kept. One that names
+            // its image's id is weighed by id: a tag that moved names another image.
+            match try find(config, e.name) {
+                .Ok(.Some((rec, _))) => if (if rec.image_id.is_empty() { rec.image == o.reference } else { rec.image_id == o.id }) { return false },
+                .Ok(.None) => {},
+                .Err(_) => return false,
+            }
+        }
+        let gone = true
+        if !o.disk.is_empty() {
+            let dir = std.path.join(config.root, "images")
+            let lock = std.sys.Fs.lock_path(std.path.join(dir, ".lock")) catch { e => fail io("lock", e) }
+            let a = try std.sys.Fs.remove(o.disk)
+            let _ = try std.sys.Fs.remove("${o.disk[0..o.disk.len() - 5]}.json") // discard: a record with no disk is made again by the next build
+            std.sys.Fs.Lock.release(move lock)
+            gone = a.is_ok() || !(std.sys.Fs.exists(o.disk) ?? true)
+        }
+        if runtime.is_base_tag(o.reference) {
+            let rm = run(config.docker, ["image", "rm", o.reference.clone()], 120_000)?
+            gone = gone && ok(rm)
+        }
+        gone
+    }
+
+    fn sweep_leftovers() -> u64 fails { runtime.Error } {
+        // What a making leaves half way: in `images/`, `.<key>.tar` and `.<key>.ext4` (the key is
+        // `sha256-…`); in `boot/`, `.tree-<digest>` and `.guest-<digest>.ext4`. Each under the
+        // making's own lock, so nothing half made while a making runs is touched.
+        let n = sweep_under_lock(std.path.join(config.root, "images"), [".sha256-"])?
+        n += sweep_under_lock(std.path.join(config.root, "boot"), [".tree-", ".guest-"])?
+        n + runtime.sweep_old_builds(std.path.join(config.root, "build"))
     }
 
     fn fetch(image: str, cancel: str) fails { runtime.Error } {
