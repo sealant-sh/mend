@@ -168,7 +168,7 @@ priv const LAB_TRIES: u64 = 3
 priv fn cli_as(l: Lab, cfg: str, args: Vec<str>) -> (u8, str, str) needs { std.sys.Process, std.sys.Env } {
     let c = std.sys.command(l.lk.cli)
     c.args = args.clone()
-    c.env = .Some(["MEND_CONFIG_DIR=$cfg", "PATH=${std.sys.Env.var("PATH") ?? ""}", "HOME=${l.r.dir}"])
+    c.env = .Some(["MEND_CONFIG_DIR=$cfg", "PATH=${std.sys.Env.var("PATH") ?? ""}", "HOME=${l.r.dir}", "MEND_TEST_ARGV_LOG=${rig_path(l.r, "runs.log")}"])
     c.timeout_ns = 300_000_000_000
     match try std.sys.Process.run_status(c) {
         .Ok(o) => (match o.status { .Code { code } => code, _ => 255 }, o.stdout.clone(), o.stderr.clone()),
@@ -275,6 +275,8 @@ priv fn machine_env(l: Lab, m: Machine) -> Vec<str> needs { std.sys.Env } {
     for e in m.env { all.push(e.clone()) }
     for e in node_env(l.r) { if !e.starts_with("MEND_NODE_STATE=") { all.push(e.clone()) } }
     all.push("MEND_NODE_STATE=${m.state}")
+    // Every run of the built CLI (`mend node …`), for its rows' flags to be held to.
+    all.push("MEND_TEST_ARGV_LOG=${rig_path(l.r, "runs.log")}")
     all.push("MEND_NODE_SERVER_CA_FILE=${l.ca}")
     if !m.netns { all.push("MEND_NODE_TEST_HOSTS_FILE=${l.hosts}") }
     // The first of each name wins, as env(1) would not: what the machine says comes first.

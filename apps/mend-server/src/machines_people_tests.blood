@@ -193,6 +193,8 @@ priv fn token_and_removal(name: str) -> bool needs { linux.Sys, std.sys.Net, std
         check(mut failures, !sh_out("'${l.r.kit.docker}' ps -aq --filter label=sh.mend.owner=$owner").is_empty(), "and its workspace, with what it did not save, stays on it")
     }
     if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    // Its rows are run with the built CLI, when it is here.
+    if !(std.sys.Env.var("MEND_CLI_BIN") ?? "").is_empty() { check_rows_ran(mut failures, l.r, name) }
     end_lab(l, [m, sleeper], failures)
     report(failures)
 }
