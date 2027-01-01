@@ -101,14 +101,28 @@ pub fn take_output(pending: u64) -> bool { pending <= TERM_PENDING_MAX }
 /// type comes back at once, and longer when nothing was typed for a second.
 pub fn output_wait_ms(now: u64, last_key_ms: u64) -> u64 { if last_key_ms != 0 && now < last_key_ms + 1_000 { 5 } else { 20 } }
 
-/// Puts `m` on the server's connection; `false` when it cannot be framed.
-priv fn term_put(mut t: objstore.Tunnel, m: nodeproto.TermOut) -> bool needs { ossl.Sys } {
+/// What became of a frame for the server: sent, the connection broken, or a frame the node could
+/// not make.
+@derive(Copy, Eq, Show)
+pub enum TermPut { Sent, Broken, Unframed }
+
+/// How a terminal's relay ends when a frame for the server did not go, or "" when it did: a broken
+/// connection (the server gone, a line reset) only detaches it, and its shell runs on, as a dev
+/// server printing while the server dies must; a frame the node cannot make is its own fault.
+pub fn put_end(p: TermPut) -> str {
+    match p {
+        .Sent => "",
+        .Broken => "closed",
+        .Unframed => "failed",
+    }
+}
+
+/// Puts `m` on the server's connection.
+priv fn term_put(mut t: objstore.Tunnel, m: nodeproto.TermOut) -> TermPut needs { ossl.Sys } {
     let framed = try wire.frame(nodeproto.encode_term_out(m).view_of(), nodeproto.MAX_FRAME)
     match framed {
-        .Ok(f) => {
-            (try t.send(f.view_of())).is_ok()
-        },
-        .Err(_) => false,
+        .Ok(f) => if (try t.send(f.view_of())).is_ok() { .Sent } else { .Broken },
+        .Err(_) => .Unframed,
     }
 }
 
@@ -518,7 +532,8 @@ priv fn relay_terminal(mut tun: objstore.Tunnel, mut c: guesthost.Conn<runtime.C
                     let at: u64 = 0
                     while at < data.len() {
                         let n = std.num.min(data.len() - at, nodeproto.MAX_TERM_BYTES)
-                        if !term_put(mut tun, .Output { data: data[at..at + n].to_vec() }) { return "failed" }
+                        let put = put_end(term_put(mut tun, .Output { data: data[at..at + n].to_vec() }))
+                        if !put.is_empty() { return put }
                         at += n
                     }
                     said_ms = now
@@ -545,7 +560,8 @@ priv fn relay_terminal(mut tun: objstore.Tunnel, mut c: guesthost.Conn<runtime.C
             sleep_ms(5)
         }
         if now >= said_ms + nodeproto.BEAT_MS {
-            if !term_put(mut tun, .Beat) { return "failed" }
+            let put = put_end(term_put(mut tun, .Beat))
+            if !put.is_empty() { return put }
             said_ms = now
         }
         if (try tun.flush()).is_err() { return "closed" }
