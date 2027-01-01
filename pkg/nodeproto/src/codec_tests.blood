@@ -42,6 +42,7 @@ priv fn every_to_node() -> Vec<ToNode> {
         .Ask { session: S, turn: T },
         .Run { session: S, turn: T, prompt: "go on", repo: "/r", thread: "019b-thread", inc: 1, ask: 2, agent: "claude", approvals: true },
         .Run { session: S, turn: T, prompt: "traced", repo: "/r", thread: "", inc: 1, ask: 3, agent: "codex", approvals: false, trace: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01" },
+        .Run { session: S, turn: T, prompt: "two", repo: "https://x.test/a/api", thread: "", inc: 1, ask: 4, agent: "codex", approvals: false, repos: [RunRepo { name: "api", url: "https://x.test/a/api", was: ["https://x.test/old/api"] }, RunRepo { name: "web", url: "/src/web" }] },
         .Moved { session: S },
         .Stop { session: S, ask: 4, inc: 2, wask: 5 },
         .Export { session: S, ask: 2, branch: "mend/export/0b9f2d6e-1", inc: 1, wask: 3 },
@@ -142,6 +143,26 @@ test "ids, sizes and positions are checked" {
     // says none, and never anything but a project's id.
     assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "/r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, project: "0d4e61a2-53d6-4eaa-bb6f-9afad67cc378" }.problem().is_none()
     assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "/r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, project: "../x" }.problem() == .Some("project")
+    // Every repository of a project of several, each under a name of the store's shape, once, the
+    // first the one `repo` names; never a list of one, which `repo` says already.
+    let two: Vec<RunRepo> = [RunRepo { name: "api", url: "/r" }, RunRepo { name: "web", url: "/w" }]
+    assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "/r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, repos: two.clone() }.problem().is_none()
+    let bads: Vec<Vec<RunRepo>> = [
+        [RunRepo { name: "api", url: "/r" }],
+        [RunRepo { name: "api", url: "/r" }, RunRepo { name: "api", url: "/w" }],
+        [RunRepo { name: "-api", url: "/r" }, RunRepo { name: "web", url: "/w" }],
+        [RunRepo { name: "Api", url: "/r" }, RunRepo { name: "web", url: "/w" }],
+        [RunRepo { name: "api", url: "/r" }, RunRepo { name: "w\neb", url: "/w" }],
+        [RunRepo { name: "api", url: "/r" }, RunRepo { name: "web", url: "" }],
+        [RunRepo { name: "web", url: "/w" }, RunRepo { name: "api", url: "/r" }],
+        [RunRepo { name: "api", url: "/r" }, RunRepo { name: "web", url: "/w", was: ["/w"] }],
+    ]
+    for bad in bads {
+        assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "/r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, repos: bad.clone() }.problem() == .Some("repos")
+    }
+    let many: Vec<RunRepo> = []
+    for i in 0u64..(MAX_RUN_REPOS + 1) { many.push(RunRepo { name: "r$i", url: if i == 0 { "/r" } else { "/r$i" } }) }
+    assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "/r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, repos: many }.problem() == .Some("repos")
     assert Body.Thread { id: "" }.problem() == .Some("thread")
     for bad in ["main", "mend/export/", "mend/export/a..b", "mend/export/A", "mend/export/a/b", "mend/export/x.", "refs/heads/mend/export/a"] {
         assert ToNode.Export { session: S, ask: 1, branch: bad.clone(), inc: 1, wask: 1 }.problem() == .Some("export")
