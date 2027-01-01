@@ -90,6 +90,13 @@ const envAnswer = async (page: Page, id: string, over: Record<string, unknown>) 
     (r) => (r.request().method() === "GET" ? r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ project: id, revision: 7, variables: [], secrets: [], may_change: true, keeps_secrets: true, ...over }) }) : r.fallback()),
   );
 
+/** What deleting project `id` would do, as the server answers it, with `over` in place of its parts. */
+const deletionAnswer = async (page: Page, id: string, over: Record<string, unknown>) =>
+  page.route(
+    (url) => url.pathname === `/projects/${id}/deletion`,
+    (r) => (r.request().method() === "GET" ? r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions: 1, others: [], unsaved: [], lost: "the project and 1 session", code: "c0de", name: "checkout", each: [{ session: "s1", label: "“Fix the cart total” (1c2d3e4f)", lost: "its conversation and its 9 turns, with their checkpoints and diffs", unlanded: true }], ...over }) }) : r.fallback()),
+  );
+
 /** On a phone, Inbox is home's page: its Running group opened, as the desk's was. */
 const openSidebar = async (page: Page) => {
   await expect(page.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible();
@@ -1215,6 +1222,140 @@ const STATES: ReadonlyArray<State> = [
       const plan = page.getByRole("region", { name: "What .env gives" });
       await expect(plan).toContainText("Line 2 opens a quote that never closes");
       await expect(plan.getByRole("button", { name: "Save 1 entry" })).toBeDisabled();
+    },
+  },
+  {
+    name: "project-rename",
+    says: "A project renamed from its page: the name in place, what a new one changes, and Save",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Rename…" }).click();
+      await page.getByRole("form", { name: "Rename the project" }).getByLabel("Name", { exact: true }).fill("storefront");
+    },
+  },
+  {
+    name: "project-address-refused",
+    says: "A new address the server can't read with the person's Git login: its words, and the way to connect one",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await page.route(
+        (url) => url.pathname === `/projects/${id}/address`,
+        (r) => r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "not_readable", message: "https://git.acme.test/acme/checkout.git cannot be read with your Git login for its host, or with none if you have none: connect one that reads it, or check the address. Nothing was changed" }) }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: /^Change address of/ }).click();
+      const form = page.getByRole("form", { name: /^A new address for/ });
+      await form.getByLabel("New address").fill("https://git.acme.test/acme/checkout.git");
+      await form.getByRole("button", { name: "Change the address" }).click();
+      await expect(form.getByRole("link", { name: "Connect a Git login in Settings" })).toBeVisible();
+    },
+  },
+  {
+    name: "project-address-changed",
+    says: "A repository at its new address: said, and the network rules that open it, each with its command",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await page.route(
+        (url) => url.pathname === `/projects/${id}/address`,
+        (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "changed", rules: [{ host: "github.com", paths: ["/acme/checkout.git"] }], commands: ["mend project network id:0b1e2f3a remove github.com"] }) }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: /^Change address of/ }).click();
+      const form = page.getByRole("form", { name: /^A new address for/ });
+      await form.getByLabel("New address").fill("https://github.com/acme/storefront.git");
+      await form.getByRole("button", { name: "Change the address" }).click();
+      await expect(page.getByRole("list", { name: "Rules that open the repository" })).toBeVisible();
+    },
+  },
+  {
+    name: "project-delete",
+    says: "Deleting a project: what goes, those sessions with changes never pushed first, another member's sessions, what isn't touched, and its name to type",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await deletionAnswer(page, id, {
+        sessions: 3,
+        each: [
+          { session: "s1", label: "“Tidy the README” (0b1e2f3a)", lost: "its conversation and its 2 turns, with their checkpoints and diffs; its 4 saves, 1.2 MiB in the store", unlanded: false },
+          { session: "s2", label: "“Fix the cart total” (1c2d3e4f)", lost: "its conversation and its 9 turns, with their checkpoints and diffs; its 31 saves, 18 MiB in the store", unlanded: true },
+          { session: "s3", label: "“Upgrade React” (2d3e4f5a)", lost: "its conversation and its 5 turns, with their checkpoints and diffs; its 12 saves, 6 MiB in the store", unlanded: false },
+        ],
+        others: [{ person: "00000000-0000-4000-8000-0000000000b2", name: "Bea Example", sessions: 1 }],
+      });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Delete project…" }).click();
+      const dialog = page.getByRole("alertdialog");
+      await expect(dialog).toContainText("Has changes never pushed");
+      await dialog.getByLabel("Type checkout to delete it").fill("checkout");
+    },
+  },
+  {
+    name: "project-delete-busy",
+    says: "A project that can't be deleted now, a turn running: why, and Check again",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await deletionAnswer(page, id, { busy: "“Fix the cart total” (1c2d3e4f): a turn of it is running: stop it first (mend stop)" });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Delete project…" }).click();
+      await expect(page.getByRole("alertdialog").getByRole("button", { name: "Check again" })).toBeVisible();
+    },
+  },
+  {
+    name: "project-delete-unsaved",
+    says: "A project whose workspace holds work not saved: said, and a switch, off, that must be on to delete it",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await deletionAnswer(page, id, { unsaved: ["“Fix the cart total” (1c2d3e4f)'s workspace mend-1c2d3e4f on laptop: What the session did after its last save, at 14:02, is nowhere else: discarding it loses that for good. It saved twice more on laptop, but those saves never reached Mend's store, and they go too."] });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Delete project…" }).click();
+      const dialog = page.getByRole("alertdialog");
+      await expect(dialog.getByRole("switch", { name: "Delete that work too" })).not.toBeChecked();
+      await dialog.getByLabel("Type checkout to delete it").fill("checkout");
+    },
+  },
+  {
+    name: "project-delete-forty",
+    says: "Deleting a project of forty sessions: eight listed, those never pushed first, the rest counted with how many of them were never pushed, the field and the button in reach",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      const each = Array.from({ length: 40 }, (_, i) => ({ session: `s${i}`, label: `“Session ${i + 1}” (${String(i).padStart(8, "0")})`, lost: i === 0 ? "its conversation and its 1 turn, with its checkpoint and diff" : `its conversation and its ${i + 1} turns, with their checkpoints and diffs`, unlanded: i >= 30 }));
+      await deletionAnswer(page, id, { sessions: 40, each });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Delete project…" }).click();
+      await expect(page.getByRole("alertdialog")).toContainText("And 32 more, 2 with changes never pushed.");
+    },
+  },
+  {
+    name: "project-delete-one",
+    says: "Deleting a project with one session: said in the singular, the session never pushed said so",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await deletionAnswer(page, id, { others: [{ person: "00000000-0000-4000-8000-0000000000b2", name: "Bea Example", sessions: 1 }] });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Delete project…" }).click();
+      await expect(page.getByRole("alertdialog")).toContainText("its 1 session: its conversation, changes and saves, for everyone in it.");
+    },
+  },
+  {
+    name: "projects-deleted",
+    says: "Where a person lands after deleting a project: Projects, told what was deleted",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Delete project…" }).click();
+      const dialog = page.getByRole("alertdialog");
+      await dialog.getByLabel("Type checkout to delete it").fill("checkout");
+      await dialog.getByRole("button", { name: "Delete checkout" }).click();
+      await expect(page.getByRole("status").filter({ hasText: "Deleted checkout." })).toBeFocused();
     },
   },
   {

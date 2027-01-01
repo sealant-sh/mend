@@ -591,8 +591,8 @@ pub fn bytes_words(b: i64) -> str {
 
 priv fn delete_words(f: DeleteFacts, size: SessionSize, ws: [WsRow]) -> str needs { sql.Db } fails { sql.Error } {
     let parts: Vec<str> = []
-    parts.push("its conversation and its ${f.turns} turns, with their checkpoints and diffs")
-    parts.push("its ${size.captures} saves, ${bytes_words(size.bytes)} in the store, of which ${bytes_words(size.only)} no other session of the project shares and is freed")
+    parts.push(if f.turns == 0 { "its conversation, which has no turn yet" } else if f.turns == 1 { "its conversation and its 1 turn, with its checkpoint and diff" } else { "its conversation and its ${f.turns} turns, with their checkpoints and diffs" })
+    parts.push(if size.captures == 1 { "its 1 save, ${bytes_words(size.bytes)} in the store, of which ${bytes_words(size.only)} no other session of the project shares and is freed" } else { "its ${size.captures} saves, ${bytes_words(size.bytes)} in the store, of which ${bytes_words(size.only)} no other session of the project shares and is freed" })
     for w in ws {
         if w.removal == "removed" { continue }
         let l = lost_words_of(w)?

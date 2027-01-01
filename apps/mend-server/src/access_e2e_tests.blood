@@ -456,6 +456,19 @@ test "every route, as each of five people by key and by sign-in and as no one: a
                         check(mut failures, (match e { .Some(v) => v.may_change == may, .None => false }), "${p.path} as ${who.name} by ${std.text.show(via)} says may_change $may: ${r.body}")
                         counts.insert("env may_change", (counts.lookup("env may_change") ?? 0) + 1)
                     }
+                    // Each project listed says what its reader may do to it, as each change is decided.
+                    if p.route == api.Route.ListProjects && r.status == 200 {
+                        let listed = (try std.json.decode<api.ProjectList>(r.body)).ok() ?? api.ProjectList { projects: [] }
+                        for lp in listed.projects {
+                            let .Some(wp) = w.projects.find { x => x.id == lp.id } else { continue }
+                            let pt = access.Target.Project { org: wp.org.clone(), creator: wp.creator.clone(), shared: wp.shared, creator_member: true }
+                            let rename = access.decide(a, access.Action.RenameProject, pt) == access.Verdict.Allow
+                            let address = access.decide(a, access.Action.ChangeRepository, pt) == access.Verdict.Allow
+                            let delete = access.decide(a, access.Action.DeleteProject, pt) == access.Verdict.Allow
+                            check(mut failures, lp.may_rename == rename && lp.may_change_address == address && lp.may_delete == delete, "/projects as ${who.name} by ${std.text.show(via)} says what may be done to ${lp.id}: ${lp.may_rename} ${lp.may_change_address} ${lp.may_delete}")
+                            counts.insert("project mays", (counts.lookup("project mays") ?? 0) + 1)
+                        }
+                    }
                     counts.insert("allowed reads", (counts.lookup("allowed reads") ?? 0) + 1)
                 }
               }
@@ -476,6 +489,7 @@ test "every route, as each of five people by key and by sign-in and as no one: a
         }
         std.sys.Stdio.eprintln("access walk: ${counts.lookup("hidden") ?? 0} hidden, ${counts.lookup("refused") ?? 0} refused, ${counts.lookup("nobody") ?? 0} with no login, ${counts.lookup("allowed reads") ?? 0} allowed reads, ${counts.lookup("checked replies") ?? 0} of them held to their contracts, ${counts.lookup("env may_change") ?? 0} env reads")
         check(mut failures, (counts.lookup("env may_change") ?? 0) > 0, "some person read a project's variables")
+        check(mut failures, (counts.lookup("project mays") ?? 0) > 0, "some person listed a project")
         let stopped = try stop_server(move srv)
         provide { tls.Disabled } { pool.close() }
         let log = match stopped { .Ok((_, l)) => l, .Err(_) => "" }

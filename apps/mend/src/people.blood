@@ -975,7 +975,7 @@ priv fn project_delete(mut io: Io, signed: Endpoint, a: Args, id: str) -> u8 nee
     let named = if p.name.trim().is_empty() { "project $ref" } else { "project \u{201c}${clean_text(p.name.trim())}\u{201d} ($ref)" }
     let code = a.flags.lookup("--confirm") ?? ""
     if code.is_empty() {
-        say("deleting $named loses ${clean_text(p.lost)}")
+        for line in deletion_lines(named, p) { say(line) }
         for o in p.others { say("  ${clean_text(o.name)} has ${count_sessions(o.sessions)} in it, which go with it") }
         for u in p.unsaved { say("  not saved, and lost unless its session is stopped first: ${clean_text(u)}") }
         if !p.busy.is_empty() { say("it cannot be deleted now: ${clean_text(p.busy)}") }
@@ -994,6 +994,17 @@ priv fn project_delete(mut io: Io, signed: Endpoint, a: Args, id: str) -> u8 nee
     let with = if d.sessions == 0 { "" } else { " and its ${count_sessions(d.sessions)}" }
     say("deleted $named$with. Its key and its secrets are gone, so what the store still holds of it cannot be read; the server's repositories of its code go at the server's next look, each workspace as its machine answers, and the store deletes its saves after that, the last of them a day after the last machine answered")
     return 0
+}
+
+/// What deleting `named` loses, as `mend project delete` says it before anything goes: each
+/// session on a line of its own, those with changes never pushed first, as the console lists them.
+/// A preview with no sessions listed says what it loses in one line.
+pub fn deletion_lines(named: str, p: api.ProjectDeletion) -> Vec<str> {
+    if p.each.is_empty() { return ["deleting $named loses ${clean_text(p.lost)}"] }
+    let out: Vec<str> = ["deleting $named loses the project and ${count_sessions(p.each.len())}:"]
+    for e in p.each { if e.unlanded { out.push("  ${clean_text(e.label)}: has changes never pushed; ${clean_text(e.lost)}") } }
+    for e in p.each { if !e.unlanded { out.push("  ${clean_text(e.label)}: ${clean_text(e.lost)}") } }
+    out
 }
 
 /// "1 session", "3 sessions".

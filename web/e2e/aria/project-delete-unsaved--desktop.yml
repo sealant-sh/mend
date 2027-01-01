@@ -1,0 +1,16 @@
+- alertdialog "Delete “checkout”?":
+  - heading "Delete “checkout”?" [level=2]
+  - paragraph: "It goes with its variables and secrets, and its 1 session: its conversation, changes and saves, for everyone in it. This can't be undone. The repository itself isn't touched: branches and pull requests already pushed stay."
+  - group "The sessions, which scroll":
+    - list "Sessions that go with it":
+      - listitem: “Fix the cart total” (1c2d3e4f) Has changes never pushed Its conversation and its 9 turns, with their checkpoints and diffs.
+  - paragraph: "Not saved yet, and lost unless its session is stopped first:"
+  - list:
+    - listitem: "“Fix the cart total” (1c2d3e4f)'s workspace mend-1c2d3e4f on laptop: What the session did after its last save, at TIME, is nowhere else: discarding it loses that for good. It saved twice more on laptop, but those saves never reached Mend's store, and they go too."
+  - switch "Delete that work too"
+  - text: Delete that work too
+  - group:
+    - text: Type checkout to delete it
+    - textbox "Type checkout to delete it": checkout
+  - button "Keep it"
+  - button "Delete checkout and 1 session" [disabled]

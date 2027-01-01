@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, AuditPage, DiscardAnswer, DiscardDraft, Done, EnvDraft, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, LimitDraft, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, OperatorOrgList, OperatorPeople, Org, OrgDraft, OrgMade, Project, ProjectDraft, ProjectEnv, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, RoleDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, Turn } from "./generated.ts";
+import type { AcceptDraft, Accepted, AddressAnswer, AnswerDraft, AnswerResult, AuditPage, DiscardAnswer, DiscardDraft, Done, EnvDraft, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, LimitDraft, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, OperatorOrgList, OperatorPeople, Org, OrgDraft, OrgMade, Project, ProjectDeleted, ProjectDeletion, ProjectDraft, ProjectEnv, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, RoleDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, Turn } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -53,6 +53,15 @@ export const shareProject = (id: string, shared: boolean): Promise<Result<Done>>
 
 /** `POST /projects/{id}/name`: the project's new name, by its creator or an owner who sees it. */
 export const renameProject = (id: string, name: string): Promise<Result<Done>> => request("RenameProject", { id, body: { name } });
+
+/** `POST /projects/{id}/address`: repository `repository` (from 1) at a new address that shares its history. */
+export const changeAddress = (id: string, repository: number, url: string): Promise<Result<AddressAnswer>> => request("ChangeAddress", { id, body: { url, repository } });
+
+/** `GET /projects/{id}/deletion`: what deleting the project would do, and the code that confirms it. */
+export const getDeletion = (id: string): Promise<Result<ProjectDeletion>> => request("ProjectDeletion", { id });
+
+/** `POST /projects/{id}/deletion`: the project deleted, as the preview with `code` showed it. */
+export const deleteProject = (id: string, code: string, discardUnsaved: boolean): Promise<Result<ProjectDeleted>> => request("DeleteProject", { id, body: { code, discard_unsaved: discardUnsaved } });
 
 /** `GET /projects/{id}/network`: the project's network policy, and how far it has reached its running workspaces. */
 export const getNetwork = (id: string): Promise<Result<NetworkPolicy>> => request("NetworkPolicy", { id });

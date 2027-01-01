@@ -1,0 +1,19 @@
+- alertdialog "Delete “checkout”?":
+  - heading "Delete “checkout”?" [level=2]
+  - paragraph: "It goes with its variables and secrets, and its 40 sessions: their conversations, changes and saves, for everyone in them. This can't be undone. The repository itself isn't touched: branches and pull requests already pushed stay."
+  - group "The sessions, which scroll":
+    - list "Sessions that go with it":
+      - listitem: “Session 31” (00000030) Has changes never pushed Its conversation and its 31 turns, with their checkpoints and diffs.
+      - listitem: “Session 32” (00000031) Has changes never pushed Its conversation and its 32 turns, with their checkpoints and diffs.
+      - listitem: “Session 33” (00000032) Has changes never pushed Its conversation and its 33 turns, with their checkpoints and diffs.
+      - listitem: “Session 34” (00000033) Has changes never pushed Its conversation and its 34 turns, with their checkpoints and diffs.
+      - listitem: “Session 35” (00000034) Has changes never pushed Its conversation and its 35 turns, with their checkpoints and diffs.
+      - listitem: “Session 36” (00000035) Has changes never pushed Its conversation and its 36 turns, with their checkpoints and diffs.
+      - listitem: “Session 37” (00000036) Has changes never pushed Its conversation and its 37 turns, with their checkpoints and diffs.
+      - listitem: “Session 38” (00000037) Has changes never pushed Its conversation and its 38 turns, with their checkpoints and diffs.
+  - paragraph: And 32 more, 2 with changes never pushed.
+  - group:
+    - text: Type checkout to delete it
+    - textbox "Type checkout to delete it"
+  - button "Keep it"
+  - button "Delete checkout and 40 sessions" [disabled]

@@ -22,6 +22,12 @@ export type ProjectList = {
     readonly repositories: ReadonlyArray<string>;
     readonly created_at: string;
     readonly shared?: boolean;
+    /** Whether the reader may rename it, change a repository's address, or delete it: each decided
+     * as the change is (`RenameProject`, `ChangeRepository`, `DeleteProject`), so a client offers
+     * no change it would be refused. */
+    readonly may_rename?: boolean;
+    readonly may_change_address?: boolean;
+    readonly may_delete?: boolean;
   }>;
 };
 
@@ -40,6 +46,12 @@ export type Project = {
   readonly repositories: ReadonlyArray<string>;
   readonly created_at: string;
   readonly shared?: boolean;
+  /** Whether the reader may rename it, change a repository's address, or delete it: each decided
+   * as the change is (`RenameProject`, `ChangeRepository`, `DeleteProject`), so a client offers
+   * no change it would be refused. */
+  readonly may_rename?: boolean;
+  readonly may_change_address?: boolean;
+  readonly may_delete?: boolean;
 };
 
 export type SessionList = {
@@ -648,6 +660,14 @@ export type ProjectDeletion = {
   readonly code: string;
   /** The project's name, so the person sees it is the one they mean. */
   readonly name?: string;
+  /** Each session that goes with it, in id order: what goes with it in words, and whether it has
+   * changes never pushed (`unlanded`). */
+  readonly each?: ReadonlyArray<{
+    readonly session: string;
+    readonly label: string;
+    readonly lost: string;
+    readonly unlanded?: boolean;
+  }>;
 };
 
 /** `POST /projects/{id}/deletion`: the project deleted, confirming `code` as the preview gave it.

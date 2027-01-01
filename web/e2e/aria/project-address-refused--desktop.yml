@@ -1,0 +1,79 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- paragraph: No sessions yet. Start one with New session.
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "checkout" [level=1]
+  - region "Repository":
+    - heading "Repository" [level=2]
+    - paragraph: Name
+    - text: checkout
+    - button "Rename…"
+    - form "A new address for /srv/repos/checkout":
+      - paragraph: Now at /srv/repos/checkout
+      - group:
+        - text: New address
+        - textbox "New address":
+          - /placeholder: https://github.com/acme/app.git
+          - text: https://git.acme.test/acme/checkout.git
+        - paragraph: "It must share this repository's history: the same repository moved or renamed. Each session's workspace follows it, and each person is asked again whether their Git login may be used for it."
+      - alert:
+        - text: The new address can't be read. Mend can't read https://git.acme.test/acme/checkout.git with your Git login for that host, or without one. Connect one that reads it, or check the address. Nothing was changed.
+        - link "Connect a Git login in Settings":
+          - /url: /settings/logins
+      - button "Change the address"
+      - button "Cancel"
+    - paragraph: Added
+    - text: DAY
+  - region "Who sees it":
+    - heading "Who sees it" [level=2]
+    - paragraph: Shared with everyone in the organization
+    - text: Only the person who added it sees it and its sessions.
+    - switch "Shared with everyone in the organization"
+  - region "Network":
+    - heading "Network" [level=2]
+    - paragraph: Where its workspaces may connect.
+    - paragraph: Standard
+    - text: The public internet, never a private, metadata or host address.
+    - button "Change…"
+    - paragraph: Where it's in effect
+    - status:
+      - paragraph: No workspace of it runs now.
+    - paragraph: Last changed
+    - text: "Never: it's the Standard every project starts with."
+  - region "Variables and secrets":
+    - heading "Variables and secrets" [level=2]
+    - paragraph: What every session of this project gets in its workspace, besides its code. A change applies from each session's next message.
+    - button "Add a variable"
+    - button "Import a .env file…"
+    - paragraph: "This server keeps no secrets: only variables can be set. Its operator starts it with --store-key-file to keep them."
+    - heading "Variables" [level=3]
+    - paragraph: "None yet: ports, modes, switches and public addresses go here."
+    - heading "Secrets" [level=3]
+    - paragraph: No one reads a secret back, here or in mend. Whoever runs a session's machine can read what the session is given.
+    - paragraph: None yet.
+  - region "Delete this project":
+    - heading "Delete this project" [level=2]
+    - paragraph: "It goes with its variables and secrets, and every session in it, for everyone. This can't be undone. The repository itself isn't touched: branches and pull requests already pushed stay."
+    - button "Delete project…"
