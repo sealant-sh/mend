@@ -112,3 +112,47 @@ test "the files a forge runs are found in a large change with many links at once
         assert ms < 10_000
     }
 }
+
+test "a secret's value is found wherever it is, long enough, and never said" {
+    let needles: Vec<Needle> = [
+        Needle { what: "the project's secret DEPLOY_KEY", value: std.Redacted.new("dk_live_0123456789") },
+        Needle { what: "the project's secret SHORT", value: std.Redacted.new("test") },
+        Needle { what: "a Git login the server keeps", value: std.Redacted.new("ghp_aaaaBBBBccccDDDD") },
+        Needle { what: "the project's secret SAME_START", value: std.Redacted.new("dk_live_9999") },
+    ]
+    let places: Vec<(str, Vec<u8>)> = [
+        ("the branch's name", std.bytes.of_str("fix-test")),
+        ("the change", std.bytes.of_str("+KEY=dk_live_0123456789\n+a test\n+tok ghp_aaaaBBBBccccDDDD at the end")),
+        ("a commit's message", std.bytes.of_str("dk_live_9999 and dk_live_0123456789")),
+        ("nothing", []),
+    ]
+    let found = find_secrets(places, needles)
+    assert found == [
+        Found { place: "the change", what: "the project's secret DEPLOY_KEY" },
+        Found { place: "the change", what: "a Git login the server keeps" },
+        Found { place: "a commit's message", what: "the project's secret DEPLOY_KEY" },
+        Found { place: "a commit's message", what: "the project's secret SAME_START" },
+    ]
+    let words = found_words(found)
+    assert words.contains("the project's secret DEPLOY_KEY is in the change") && !words.contains("dk_live")
+    // A value cut at the end of the text is not found.
+    let cut = find_secrets([("the change", std.bytes.of_str("+dk_live_01234567"))], [Needle { what: "x", value: std.Redacted.new("dk_live_0123456789") }])
+    assert cut.is_empty()
+}
+
+test "the secrets search reads 16 MiB against hundreds of values at once" {
+    provide { std.sys.Host } {
+        let needles: Vec<Needle> = []
+        for i in 0u64..300 { needles.push(Needle { what: "s$i", value: std.Redacted.new("secret-value-number-$i-xyz") }) }
+        let text = std.bytes.Bytes.new()
+        let line = std.bytes.of_str("+ some ordinary line of code, secret-value-number-is-not-here\n")
+        while text.len() < 16 * 1_048_576 { text.push_bytes(line.view_of()) }
+        text.push_str("secret-value-number-299-xyz")
+        let start = std.sys.Clock.now()
+        let found = find_secrets([("the change", text.into_vec())], needles)
+        let ms = (std.sys.Clock.now() - start) / 1_000_000
+        let _ = dbg("16 MiB against 300 values: $ms ms")
+        assert found == [Found { place: "the change", what: "s299" }]
+        assert ms < 30_000
+    }
+}

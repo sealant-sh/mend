@@ -1,0 +1,34 @@
+namespace store
+
+/// The agent's tools (docs/blood-git-logins.md, 8). A landing an agent's call of `land` asks for
+/// (`by_tool`, in turn `turn_id`) waits in `asking` for the person's answer to its `publish`
+/// request once its commit is made, and ends `declined` on a no, on nobody answering in time, or on
+/// its turn ending first; its checkpoint is marked `by_tool`. A request of kind `publish` names
+/// its landing, which acts on the answer in the node's stead. `tool_calls` holds each call by its
+/// operation id: what it came to, given again to a node that posts it again.
+pub const M0029_AGENT_TOOLS: str = r#"
+ALTER TABLE landings DROP CONSTRAINT landings_state_check;
+ALTER TABLE landings ADD CONSTRAINT landings_state_check CHECK (state IN ('marking', 'deriving', 'committing', 'asking', 'pushing', 'pushed', 'nothing', 'refused', 'declined', 'failed'));
+ALTER TABLE landings ADD COLUMN by_tool boolean NOT NULL DEFAULT false;
+ALTER TABLE landings ADD COLUMN turn_id uuid REFERENCES turns (id);
+ALTER TABLE landings ADD CONSTRAINT landings_tool_turn CHECK (by_tool = (turn_id IS NOT NULL));
+ALTER TABLE checkpoints ADD COLUMN by_tool boolean NOT NULL DEFAULT false;
+ALTER TABLE agent_requests ADD COLUMN landing_id uuid REFERENCES landings (id) ON DELETE CASCADE;
+ALTER TABLE agent_requests ADD CONSTRAINT agent_requests_publish CHECK ((kind = 'publish') = (landing_id IS NOT NULL));
+CREATE UNIQUE INDEX agent_requests_one_per_landing ON agent_requests (landing_id) WHERE landing_id IS NOT NULL;
+
+CREATE TABLE tool_calls (
+    session_id uuid NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    op text NOT NULL CHECK (op ~ '^[A-Za-z0-9._-]{8,64}$'),
+    tool text NOT NULL CHECK (length(tool) BETWEEN 1 AND 64),
+    turn_id uuid REFERENCES turns (id),
+    landing_id uuid REFERENCES landings (id) ON DELETE SET NULL,
+    -- `working` until it is answered, then `done` with the MCP result the agent is given.
+    state text NOT NULL CHECK (state IN ('working', 'done')),
+    result text NOT NULL DEFAULT '' CHECK (length(result) <= 65536),
+    made_at timestamptz NOT NULL DEFAULT now(),
+    done_at timestamptz,
+    PRIMARY KEY (session_id, op)
+);
+CREATE INDEX tool_calls_working ON tool_calls (landing_id) WHERE state = 'working';
+"#

@@ -58,15 +58,18 @@ pub fn landing_view(l: store.LandingRow, repo: str) -> api.Landing {
         "marking" => "waiting for the workspace to save its work",
         "deriving" => "making checkpoint ${l.checkpoint_n} into a commit",
         "committing" => "committing what the session left uncommitted",
+        "asking" => "waiting for the person's answer to the agent's call: ${short(l.commit_id)} to ${l.branch}",
         "pushing" => "putting ${short(l.commit_id)} on ${l.branch}",
         "pushed" => if l.mend_commit { "pushed · ${l.branch} · ${short(l.commit_id)} · Mend's commit, for the work left uncommitted" } else { "pushed · ${l.branch} · ${short(l.commit_id)} · the agent's own commit" },
         "nothing" => "nothing new · ${l.why}",
         "refused" => "not landed · ${l.why}",
+        "declined" => "not landed · ${l.why}",
         _ => "landing failed · ${l.why} · land again to try again",
     }
     api.Landing {
         id: l.id.clone(), branch: l.branch.clone(), state: l.state.clone(), words, why: l.why.clone(), checkpoint: if l.checkpoint_n > 0 { l.checkpoint_n.to_u64() } else { 0 },
         commit: l.commit_id.clone(), mend_commit: l.mend_commit, repository: repo.clone(), asked_at: l.asked_at.clone(), done_at: l.done_at.clone(),
+        by: if l.by_tool { "tool" } else { "person" },
     }
 }
 
@@ -171,6 +174,11 @@ pub fn step_landing(k: Keeping, r: Repos, cfg: LandCfg, logins: Option<LoginKey>
             }
             if !store.landing_step(l.id, "deriving", "committing", "", l.mark_n, l.checkpoint_n, "", false)? { return }
             "committing"
+        },
+        // An agent's call waits for the person: asked once, then moved on by the answer.
+        "asking" => {
+            step_asking(r, logins, c, l)?
+            "asking"
         },
         s => s,
     }
@@ -361,7 +369,8 @@ priv fn commit_landing(r: Repos, cfg: LandCfg, c: store.ChangeOf, l: store.Landi
         }
     }
     die_here(cfg, "committed")
-    let _ = store.landing_step(l.id, "committing", "pushing", "", l.mark_n, l.checkpoint_n, commit, mine)?
+    // An agent's call asks the person first, about exactly this commit (`step_asking`).
+    let _ = store.landing_step(l.id, "committing", if l.by_tool { "asking" } else { "pushing" }, "", l.mark_n, l.checkpoint_n, commit, mine)?
 }
 
 priv fn fail_commit(l: store.LandingRow, why: str) -> bool needs { sql.Db } fails { sql.Error } {

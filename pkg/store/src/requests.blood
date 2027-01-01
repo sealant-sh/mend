@@ -29,11 +29,16 @@ pub struct RequestRow {
     pub answers: str
     pub why: str
     pub deadline: str
+    /// For kind `publish`: what it asks, as JSON (`api.PublishAsk`), and the landing it is for.
+    pub data: str = ""
+    pub landing_id: str = ""
+    /// Someone answered it, not the server at its deadline.
+    pub by_person: bool = false
 }
 
 priv fn request_select() -> str {
     let deadline = iso("r.deadline")
-    "SELECT r.session_id::text AS session_id, r.id, r.turn_id::text AS turn_id, r.node_id, r.ask, r.kind, r.title, r.reason, r.questions::text AS questions, r.state, r.decision, r.answers::text AS answers, r.why, $deadline AS deadline FROM agent_requests r"
+    "SELECT r.session_id::text AS session_id, r.id, r.turn_id::text AS turn_id, r.node_id, r.ask, r.kind, r.title, r.reason, r.questions::text AS questions, r.state, r.decision, r.answers::text AS answers, r.why, $deadline AS deadline, r.data, coalesce(r.landing_id::text, '') AS landing_id, r.answered_by IS NOT NULL AS by_person FROM agent_requests r"
 }
 
 /// One question as the record keeps it.
@@ -76,6 +81,46 @@ pub fn open_request(tx: sql.Tx, session_id: str, turn_id: str, node: str, id: st
     let _ = append_event(tx, session_id, turn_id, "turn.request", sql"jsonb_build_object('turn_id', $turn_id::text, 'request', jsonb_build_object('id', $rid::text, 'ask', $ask::text, 'kind', $k::text, 'title', $t::text, 'reason', $why::text, 'questions', $q::jsonb, 'deadline', $deadline::text))")?
 }
 
+/// Landing `landing` of session `session_id`, asked for by its agent's call in turn `turn_id`,
+/// asks the person `publish` request `id`: `title`, and `data`, what it asks (`api.PublishAsk` as
+/// JSON), as `turn.request` says too. A turn that ended first gets none: false. One per landing.
+pub fn open_publish_request(session_id: str, turn_id: str, landing: str, id: str, title: str, data: str, wait_s: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let t = without_nul(title)
+    let d = without_nul(data)
+    sql.tx({ mut tx =>
+        let .Some(node) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $session_id::uuid AND deleted_at IS NULL FOR UPDATE")? else { return false }
+        let live = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM turns WHERE id = $turn_id::uuid AND phase IN ('sending', 'running'))")?
+        if !live { return false }
+        let made = tx.scalar_opt<str>(sql"INSERT INTO agent_requests (session_id, id, turn_id, node_id, ask, kind, title, reason, data, state, deadline, landing_id) VALUES ($session_id::uuid, $id, $turn_id::uuid, $node, 'approval', 'publish', $t, '', $d, 'open', now() + make_interval(secs => $wait_s), $landing::uuid) ON CONFLICT DO NOTHING RETURNING id")?
+        if made.is_none() { return true }
+        let deadline = tx.scalar<str>(sql"SELECT to_char(deadline AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM agent_requests WHERE session_id = $session_id::uuid AND id = $id")?
+        let _ = append_event(tx, session_id, turn_id, "turn.request", sql"jsonb_build_object('turn_id', $turn_id::text, 'request', jsonb_build_object('id', $id::text, 'ask', 'approval', 'kind', 'publish', 'title', $t::text, 'reason', '', 'questions', '[]'::jsonb, 'deadline', $deadline::text, 'publish', $d::jsonb))")?
+        true
+    })?
+}
+
+/// The `publish` request of landing `landing`, if it has one.
+pub fn publish_request_of(landing: str) -> Option<RequestRow> needs { sql.Db } fails { sql.Error } {
+    let select = request_select()
+    sql"${sql.frag(select)} WHERE r.landing_id = $landing::uuid".query_opt<RequestRow>()?
+}
+
+/// The landing acted on the answer to its `publish` request: it reached what asked, as an answer
+/// reaches an agent.
+pub fn publish_acted(session_id: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE agent_requests SET state = 'delivered', closed_at = now() WHERE session_id = $session_id::uuid AND id = $id AND state = 'answered'".exec()?
+}
+
+/// The agent gave up the call `publish` request `id` asks for: closed, and said so, if it waits.
+pub fn close_publish_request(session_id: str, id: str, why: str) needs { sql.Db } fails { sql.Error } {
+    let words = without_nul(why)
+    sql.tx({ mut tx =>
+        let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid FOR UPDATE")?
+        let .Some(turn) = tx.scalar_opt<str>(sql"UPDATE agent_requests SET state = 'closed', why = $words, closed_at = now() WHERE session_id = $session_id::uuid AND id = $id AND state IN ('open', 'answered') RETURNING turn_id::text")? else { return }
+        let _ = append_event(tx, session_id, turn, "turn.request_closed", sql"jsonb_build_object('turn_id', $turn::text, 'request_id', $id::text, 'reason', $words::text)")?
+    })?
+}
+
 /// The node said whether the answer to request `id` reached the agent.
 pub fn note_answered(tx: sql.Tx, session_id: str, turn_id: str, id: str, delivered: bool, why: str) needs { sql.Db } fails { sql.Error } {
     let rid = without_nul(id)
@@ -112,6 +157,8 @@ pub enum Answering {
     NotFound
     /// It no longer waits: `state` says what became of it.
     Gone { state: str, why: str }
+    /// Not an answer this request takes: why.
+    Invalid { why: str }
 }
 
 /// `g`'s person answers request `id` of session `session_id` (`AnswerRequest`, which `decide`
@@ -127,6 +174,8 @@ pub fn answer_request(g: access.Grant, session_id: str, id: str, decision: str, 
         let select = request_select()
         let .Some(r) = tx.query_opt<RequestRow>(sql"${sql.frag(select)} WHERE r.session_id = $session_id::uuid AND r.id = $id FOR UPDATE")? else { return .NotFound }
         if r.state != "open" { return .Gone { state: r.state.clone(), why: r.why.clone() } }
+        // A publish is asked on its own, each time: yes or no.
+        if r.kind == "publish" && ((decision != "accept" && decision != "decline") || !answers.is_empty()) { return .Invalid { why: "a publish request takes accept or decline: each publish is asked on its own" } }
         if !claim_op(tx, owner, op, session_id)? { return .NotFound }
         let clean: Vec<AnswerDoc> = []
         for a in answers { clean.push(AnswerDoc { question: without_nul(a.question), answer: without_nul(a.answer) }) }
@@ -152,7 +201,7 @@ pub fn live_requests(session_id: str) -> Vec<RequestRow> needs { sql.Db } fails 
 /// session runs on now. One of a settled turn is never given (`close_turn_requests` closes it).
 pub fn answers_due() -> Vec<RequestRow> needs { sql.Db } fails { sql.Error } {
     let deadline = iso("r.deadline")
-    sql"SELECT r.session_id::text AS session_id, r.id, r.turn_id::text AS turn_id, s.node_id, r.ask, r.kind, r.title, r.reason, r.questions::text AS questions, r.state, r.decision, r.answers::text AS answers, r.why, $deadline AS deadline FROM agent_requests r JOIN sessions s ON s.id = r.session_id JOIN turns t ON t.id = r.turn_id WHERE r.state = 'answered' AND t.phase <> 'settled' ORDER BY r.answered_at LIMIT 256".query_as<RequestRow>()?
+    sql"SELECT r.session_id::text AS session_id, r.id, r.turn_id::text AS turn_id, s.node_id, r.ask, r.kind, r.title, r.reason, r.questions::text AS questions, r.state, r.decision, r.answers::text AS answers, r.why, $deadline AS deadline FROM agent_requests r JOIN sessions s ON s.id = r.session_id JOIN turns t ON t.id = r.turn_id WHERE r.state = 'answered' AND r.kind <> 'publish' AND t.phase <> 'settled' ORDER BY r.answered_at LIMIT 256".query_as<RequestRow>()?
 }
 
 /// Requests nobody answered by their deadline: declined by the server, and said so. Returns the

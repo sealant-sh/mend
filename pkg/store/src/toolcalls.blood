@@ -1,0 +1,55 @@
+namespace store
+
+// The agent's calls of Mend's tools, by operation id (docs/blood-git-logins.md, 8): `working`
+// until the server answers, then `done` with the MCP result the agent is given, which a node that
+// posts the op again is given again. A call is first taken for the session's running turn.
+
+@derive(sql.Row, Eq, Show)
+pub struct ToolCallRow {
+    pub session_id: str
+    pub op: str
+    pub tool: str
+    pub turn_id: str
+    pub landing_id: str
+    pub state: str
+    pub result: str
+}
+
+priv fn tool_call_select() -> str {
+    "SELECT session_id::text AS session_id, op, tool, coalesce(turn_id::text, '') AS turn_id, coalesce(landing_id::text, '') AS landing_id, state, result FROM tool_calls"
+}
+
+pub fn tool_call(session: str, op: str) -> Option<ToolCallRow> needs { sql.Db } fails { sql.Error } {
+    let select = tool_call_select()
+    sql"${sql.frag(select)} WHERE session_id = $session::uuid AND op = $op".query_opt<ToolCallRow>()?
+}
+
+/// The turn of session `session` running now, "" when none is.
+pub fn running_turn(session: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id::text FROM turns WHERE session_id = $session::uuid AND phase IN ('sending', 'running') ORDER BY ordinal DESC LIMIT 1".scalar_opt<str>()? ?? ""
+}
+
+/// Takes call `op` of session `session` to `tool`, in turn `turn` ("" for none): whether it is
+/// new. One taken before is left as it is.
+pub fn begin_tool_call(session: str, op: str, tool: str, turn: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let t: Option<str> = if turn.is_empty() { .None } else { .Some(turn.clone()) }
+    let made = sql"INSERT INTO tool_calls (session_id, op, tool, turn_id, state) VALUES ($session::uuid, $op, $tool, $t::uuid, 'working') ON CONFLICT DO NOTHING RETURNING op".scalar_opt<str>()?
+    made.is_some()
+}
+
+/// Call `op` goes on as landing `landing`.
+pub fn tool_call_landing(session: str, op: str, landing: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE tool_calls SET landing_id = $landing::uuid WHERE session_id = $session::uuid AND op = $op AND state = 'working'".exec()?
+}
+
+/// Call `op` is answered with `result`, once: whether this answered it.
+pub fn finish_tool_call(session: str, op: str, result: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let r = if result.len() > 65_536 { "{\"content\":[{\"type\":\"text\",\"text\":\"Mend's answer was too long to give\"}],\"isError\":true}" } else { without_nul(result) }
+    let moved = sql"UPDATE tool_calls SET state = 'done', result = $r, done_at = now() WHERE session_id = $session::uuid AND op = $op AND state = 'working' RETURNING op".scalar_opt<str>()?
+    moved.is_some()
+}
+
+/// The node session `session` is placed on now, "" when none.
+pub fn session_node(session: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT node_id FROM sessions WHERE id = $session::uuid AND deleted_at IS NULL".scalar_opt<str>()? ?? ""
+}

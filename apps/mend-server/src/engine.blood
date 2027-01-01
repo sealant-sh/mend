@@ -913,6 +913,9 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
             let _ = ensure_login(mut e, i, mine.session_id, mine.owner, mine.agent)?
             let _ = ensure_git(mut e, i, mine.session_id)?
             ensure_network(mut e, i, mine.session_id)?
+            // A node that came back in the middle of a turn holds no token: its agent's calls
+            // wait for it.
+            ensure_tools(mut e, i, mine.session_id)?
         }
         if !mine.told {
             if mine.phase == session.Phase.Sending {
@@ -985,8 +988,9 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         // Only once the ask is open: a prompt that waits (a workspace being removed under the same
         // name) sends nothing, and wakes no slot of the session while the node removes it.
         ensure_network(mut e, i, row.session_id, true)?
-        // And its project's variables and secrets, which its agent starts with.
+        // And its project's variables and secrets, which its agent starts with, and its tools.
         ensure_env(mut e, i, row.session_id)?
+        ensure_tools(mut e, i, row.session_id)?
         // The server's part of a start: from the prompt queued to its node told, on the database's clock.
         std.Log.log(.Info, "server.engine", "turn ${row.id} sent to node $node, ${row.queued_ms} ms after it was queued", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.TURN_ID, row.id), .Str(telemetry.NODE_ID, node), .Str(telemetry.STATE, "turn.queued"), .Uint(telemetry.DURATION_MS, row.queued_ms.to_u64())], telemetry.passed_parent(row.trace))
         tell(mut e, i, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone(), thread: thread.clone(), inc, ask, agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(), repo_was: was_of(row.repo_was) })

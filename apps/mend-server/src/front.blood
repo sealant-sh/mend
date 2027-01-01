@@ -111,6 +111,9 @@ pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Excha
         for (method, path, id, max) in machine_node_routes() {
             b.add_with_plan(method, path, id, .Worker { max_bytes: .Some(max) })?
         }
+        for (method, path, id, max) in tools_routes() {
+            b.add_with_plan(method, path, id, .Worker { max_bytes: .Some(max) })?
+        }
         // The console's pages and files, answered here from memory (console.blood).
         let pages = api.console_pages()
         for i in 0u64..pages.len() {
@@ -206,7 +209,7 @@ pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Opti
                 .Some(c) => .Some(std.log.SpanContext { trace_id: c.trace_id, span_id: c.span_id, flags: if sampler.keeps(c.trace_id) { 1 } else { 0 }, is_remote: false }),
                 .None => .None,
             }
-            let answered = if is_machine_node_route(meta.route_id) { try answer_machine_node(meta, req) } else if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else if meta.route_id == api.Route.Recover.id() { try answer_recover(req, keep.clone()) } else if meta.route_id == api.Route.ChangeAddress.id() { try answer_address(req, keep.clone(), logins.clone()) } else if meta.route_id == api.Route.ProjectDeletion.id() || meta.route_id == api.Route.DeleteProject.id() { try answer_deletion(api.Route.from_id(meta.route_id) ?? .ProjectDeletion, req) } else if is_change_route(meta.route_id) { try answer_change_route(meta, req, keep.clone()) } else if is_login_route(meta.route_id) { try answer_logins(meta, req, logins.clone()) } else { try answer(meta, req) }
+            let answered = if meta.route_id == TOOLS_ROUTE { try answer_tools(req, keep.clone(), logins.clone()) } else if is_machine_node_route(meta.route_id) { try answer_machine_node(meta, req) } else if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else if meta.route_id == api.Route.Recover.id() { try answer_recover(req, keep.clone()) } else if meta.route_id == api.Route.ChangeAddress.id() { try answer_address(req, keep.clone(), logins.clone()) } else if meta.route_id == api.Route.ProjectDeletion.id() || meta.route_id == api.Route.DeleteProject.id() { try answer_deletion(api.Route.from_id(meta.route_id) ?? .ProjectDeletion, req) } else if is_change_route(meta.route_id) { try answer_change_route(meta, req, keep.clone()) } else if is_login_route(meta.route_id) { try answer_logins(meta, req, logins.clone()) } else { try answer(meta, req) }
             let out = match answered {
                 .Ok(o) => o,
                 .Err(e) => {
@@ -367,7 +370,8 @@ pub fn session_of(move r: store.SessionRow) -> api.Session {
 
 pub fn request_of(r: store.RequestRow) -> api.AgentRequest {
     let questions = std.json.decode<Vec<api.Question>>(r.questions) ?? []
-    api.AgentRequest { id: r.id.clone(), turn_id: r.turn_id.clone(), ask: r.ask.clone(), kind: r.kind.clone(), title: r.title.clone(), reason: r.reason.clone(), questions, state: r.state.clone(), deadline: r.deadline.clone() }
+    let publish: Option<api.PublishAsk> = if r.kind == "publish" { (try std.json.decode<api.PublishAsk>(r.data)).ok() } else { .None }
+    api.AgentRequest { id: r.id.clone(), turn_id: r.turn_id.clone(), ask: r.ask.clone(), kind: r.kind.clone(), title: r.title.clone(), reason: r.reason.clone(), questions, state: r.state.clone(), deadline: r.deadline.clone(), publish }
 }
 
 pub fn turn_of(move r: store.TurnRow) -> api.Turn {
@@ -537,6 +541,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
                     .Again(_) => json_reply(200, api.AnswerResult { state: "answered" }),
                     _ => error_reply(404, "not_found", "the session has no such request"),
                 },
+                .Invalid { why } => error_reply(400, "invalid", why),
                 .Gone { state, why } => error_reply(409, "not_waiting", if why.is_empty() { "the request no longer waits for an answer: it is $state" } else { "the request no longer waits for an answer: it is $state ($why)" }),
             }
         },
