@@ -2,7 +2,8 @@
 
 SLNT-1799. Until now, a project could only be made, listed and shared. Its name and its repositories'
 addresses never changed, and it could not be deleted. This page says how the three changes work
-before any code for them is written. A **Question** marks something that is not decided yet.
+before any code for them is written. What was open on it is decided (the orchestrator's answers,
+2027-01-01).
 
 ## What is there to change
 
@@ -22,14 +23,16 @@ before any code for them is written. A **Question** marks something that is not 
 
 ## Who
 
-All three are for **the project's creator, or an owner who sees it**: `ShareProject`'s rule. They
-are new `access` actions (`RenameProject`, `ChangeRepository`, `DeleteProject`), each with rows in
-`decide`'s table and `access`-tagged tests. Each needs a sign-in, not a key, as `ChangeNetwork`
-does: a key left on a laptop must not be able to point a project's pushes somewhere else, or
-delete it. Each is written with its audit row in the same transaction.
+Three new `access` actions, each with rows in `decide`'s table and `access`-tagged tests, and each
+written with its audit row in the same transaction:
 
-**Question 1.** Should deleting be for owners only? A creator who is a member can delete their own
-private project in this proposal.
+- **`RenameProject`**: the project's creator, or an owner who sees it, as `ShareProject`. A key is
+  enough, as it is for `share`: a rename changes what lists show, and nothing else.
+- **`ChangeRepository`**: the same people, signed in (`needs_sign_in`), as `ChangeNetwork` is: a key
+  left on a laptop must not be able to point a project's fetches and pushes somewhere else.
+- **`DeleteProject`**: signed in too. Its creator, while every session in it is theirs; otherwise an
+  owner who sees it. A shared project holds other people's sessions, and a member does not delete
+  those. The preview says how many sessions are other people's, and whose.
 
 ## Rename
 
@@ -44,8 +47,11 @@ private project in this proposal.
 
 ## A repository's new address
 
-For the **same** repository at another address: SSH to https, renamed on its forge, or moved to
-another host. A different repository is refused: make a new project.
+For a repository at another address that **shares history** with the old one: SSH to https,
+renamed on its forge, moved to another host, or a fork the project moves to. A shared commit is all
+that is known: it tells an unrelated repository apart, not the same repository from a fork of it, so
+nothing here (the page, the answer, the words) says more than "shares history with". A repository
+that shares none is refused: make a new project.
 
 `POST /projects/{id}/repositories/{n}` `{url}`, and `mend project address <project> <url>`
 (repository 1, the only one a session takes, unless `--repository N`).
@@ -56,7 +62,7 @@ another host. A different repository is refused: make a new project.
 SSH (`ssh_problem`). It must be the https form `forge.repo_url` reads. An address whose normal form
 is the one it already has is `unchanged`, and nothing is written.
 
-### The same repository, known by a shared commit
+### Shared history, known by a shared commit
 
 The server knows commits of the old repository: each session's base commit, kept as
 `refs/mend/base/<session>` in the project's own repository, and each commit a landing pushed
@@ -69,20 +75,18 @@ cheapest first:
 2. **An advertised tip is a known commit.** `git ls-remote` of the new address, through the
    address guard (`Dial.public_only`, and `--forge-host`), with the asker's own Git login for that
    host when they have one, or none. If any tip it advertises is a base commit or a landed commit,
-   it is the same repository.
+   it shares history.
 3. **The history holds a known commit.** The new address's default branch is fetched into the
    project's repository, under `refs/mend/probe/<change>`, commits only (`--filter=tree:0`, no
-   tags), with a deadline and a byte bound. If any base commit is then reachable from it, it is
-   the same repository. The probe ref is deleted either way.
+   tags), with a deadline and a byte bound. If any base commit is then reachable from it, it shares
+   history. The probe ref is deleted either way.
 
-If none of these proves it, the change is refused in words: "… shares no commit with this
+If none of these shows it, the change is refused in words: "… shares no history with this
 project's sessions: if it is another repository, make a new project for it." If the new address
 cannot be reached (401, 404, an address the guard refuses), the words say so, and nothing changes.
-
-**Question 2.** When step 3 stops at its bound (a very large repository), should the change be
-refused, or may the creator confirm it with `--confirm`? I'd refuse, and say to try again with a
-Git login, which reaches the same history faster. A forced confirm is a door to "a different
-repository" that the issue means to keep shut.
+When step 3 stops at its bound (a very large repository), the change is refused as well, with no
+confirm that forces it: the words say that it could not be shown in time, and that a Git login for
+the host, if the person has none, lets the check reach the history faster.
 
 A history rewritten on the forge (a force-push over everything) shares no commit and is refused.
 That is what it is: another history.
@@ -105,15 +109,11 @@ go to one address or the other, depending on timing.
 | A running workspace | Its record keeps the repository it was made with (`kept_by`). Its `origin` is the old address. | The next `Run` carries the old addresses (`repo_was`, nodeproto next). The node sets `origin` to the new address only where `origin` is one of them, updates the record, and the session says so: "the project's repository is at <new address> now; this workspace's `origin` follows it." An `origin` the agent or the person changed is left alone. |
 | A saved session | Its next workspace restores from saves, and the `.git/config` in them holds the old `origin`. | The same rule, right after the restore and before anything runs. |
 | Git bindings | Made from the current address; the lend key holds the URLs, so a change sends new ones (`ensure_git`). | The old address's binding goes, and the new one comes, with no login until asked (below). Under Restricted, a fetch from the old address is refused as not the project's. That is why `origin` follows. |
-| Git consents | `(person, repository)`, held only while the URL is the one answered for. | They no longer match, so each person is asked again. |
-| Checkpoints and diffs | Keyed by project id, against commits. | Unchanged: the same repository's commits. |
+| Git consents | `(person, repository)`, held only while the URL is the one answered for. | They no longer match, so each person is asked again, on the same host too: the new address may be a fork, and a login would push to a repository its owner never agreed to. |
+| Checkpoints and diffs | Keyed by project id, against commits. | Unchanged: the commits they name stay in the project's own repository. |
 | Landing and export | Push to the current address. | Go to the new address. A branch landed before stays where it went. |
-| Pull requests | Rows keep the normalized address they were opened on (`pull_requests.repository`). | Same forge host (a rename): the rows move to the new address in the same transaction, since the forge keeps the pull request. Another host: they stay, read as "on the project's old address", and `mend pr` says so instead of asking the old forge as if it were current. |
+| Pull requests | Rows keep the normalized address they were opened on (`pull_requests.repository`). | They move to the new address only when the forge itself says the old address is the new one now: its API answers the old path with the new repository's id, or redirects to it. A fork on the same host is another repository, whose #7 is someone else's #7. Otherwise they stay, read as "on the project's old address", and `mend pr` says so instead of asking the old forge as if it were current. |
 | The network policy | Only hosts and path prefixes. An owner may have allowed the new address's path by hand, as #2383's interim command tells them to. | Never edited by this change: that is the owner's, with its own revision and audit. The answer lists each rule whose host and path cover the old or new address, and `mend` prints the command that removes it: the repository is now the project's, fetched through its binding, so the rule only opens pushes to that path. |
-
-**Question 3.** Should a consent carry over when the host stays the same (a rename on GitHub)? The
-issue says to ask again, which I kept. Carrying it over would mean one consent reached a
-repository its giver never saw named; asking again costs one answer.
 
 ### The words for a move, once an address can change
 
@@ -151,14 +151,25 @@ still works but opens more than the change would.
   and no object in the store, a last step of retention's removes its repositories' rows, consents
   and policy (`ON DELETE CASCADE`), its checkpoint repositories on disk (`<repos>/<project>*.git`),
   and its sealed key (`project_keys`).
-- **What stays:** the project row, as a tombstone (`deleted_at`, no name), because the session rows
-  `purge_session` keeps and the audit rows name it; and the branches already landed or exported to
-  the repository, which are the person's, as a session's deletion says.
-
-**Question 4.** Should the project's sealed key go at once, at the deletion, rather than last? Then
-whatever the store still holds is unreadable from that moment (crypto-shredding), and the purge only
-reclaims space. Retention dooms by spans in the database and never reads an object, so I think it
-can. I'd do that, if a check of retention's code confirms it.
+- **The sealed key goes at once,** in the deletion's transaction, so whatever the store still holds
+  is unreadable from that moment (crypto-shredding), and the purge only reclaims space. This holds
+  only if the code bears it out, and two checks are owed before it is built: that nothing of
+  retention's sweep opens a manifest (it dooms by spans in the database), and that a node still
+  holding a workspace of the project can finish that workspace's removal without it. If either
+  fails, the key goes last, as the purge's final step.
+- **What stays:** the project row, as a tombstone (`deleted_at`), because the session rows
+  `purge_session` keeps and the audit rows name it. It keeps its name if the project was shared,
+  so the activity page says which project an owner deleted for the people who saw it. It drops the
+  name if the project was private: nobody else saw it, as for removed people in #2379. The
+  branches already landed or exported to the repository also stay: they are the person's, as a
+  session's deletion says.
+- **What someone in the project sees** when it is deleted while their page is open: each session
+  gets `session.deleted`, whose words say the project was deleted, and by whom ("Ada deleted the
+  project; its sessions are deleted."). Then its stream ends. The console shows those words where
+  today it says "The session was deleted.", and its page then reads as a session that is gone.
+  `mend attach` and a `mend` following a turn print the words and exit, where today they pass
+  over `session.deleted` and go on waiting. That gap is the delete PR's to close, for a session's
+  own deletion too.
 
 ## Where it shows
 
@@ -172,18 +183,26 @@ can. I'd do that, if a check of retention's code confirms it.
 
 - **Plain:**
   - the `access` rows for the three actions;
-  - the same-repository decision as a pure function of what the server knows (the base commits,
-    the landed commits, the tips advertised, what the probe reached), one row per case above;
+  - the shared-history decision as a pure function of what the server knows (the base commits,
+    the landed commits, the tips advertised, what the probe reached, whether it hit its bound),
+    one row per case above;
+  - who may do each: a creator deleting a project with another person's session is refused, an
+    owner is not; a rename by key;
+  - whether pull requests move: only on the forge's own word that the old path is the new
+    repository;
   - the node's `origin` rule: followed only from a known old address;
   - the words.
 - **Store `db`:**
   - rename and address under their locks, with the history and audit rows;
-  - delete's refusals and its transaction;
+  - delete's refusals and its transaction, the tombstone's name kept for a shared project and
+    dropped for a private one, and the key gone at once;
   - the last step of the purge, only once nothing is left.
 - **Rig (`db`, CI):**
   - an address changed from the stand-in forge's `smart/moved/app` to `smart/open/app`, with a
     running session whose `origin` follows and a saved one restored with it;
-  - a different repository refused;
+  - a repository sharing no history refused;
+  - a person following a session of a project an owner deletes sees the words, and their stream
+    ends;
   - a project deleted with a workspace not saved: refused, then deleted with `--discard-unsaved`,
     and everything gone from the store and the disk by the end.
 - **The built `mend`:** `mend project rename`, `address` and `delete`, pasted from the words where
