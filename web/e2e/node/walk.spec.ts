@@ -53,12 +53,13 @@ const lookDark = async (page: Page, name: string) => {
  * The first of `names` the page shows as a link, a button or a tab, tapped: what a person would
  * find. A page still loading gets a while to show one, as a person waits for it.
  */
-const tap = async (page: Page, ...names: string[]) => {
+const tap = async (page: Page, ...names: ReadonlyArray<string | RegExp>) => {
   const until = Date.now() + 15_000;
   for (;;) {
     for (const name of names) {
       for (const role of ["link", "button", "tab"] as const) {
-        const el = page.getByRole(role, { name, exact: true });
+        // A name as written, exactly; a pattern for one that carries a count ("Change · 1 file").
+        const el = typeof name === "string" ? page.getByRole(role, { name, exact: true }) : page.getByRole(role, { name });
         if ((await el.count()) > 0 && (await el.first().isVisible())) {
           await el.first().click();
           return name;
@@ -163,7 +164,7 @@ test("the console walked as a person, on a real node", async ({ browser }) => {
   await look(bea, "bea-turn-done");
 
   // The change, the saves, a terminal.
-  await tap(bea, "Change");
+  await tap(bea, /^Change\b/);
   await expect(bea.getByText("changes.txt").first()).toBeVisible({ timeout: 120_000 });
   await look(bea, "bea-change");
   await lookDark(bea, "bea-change");
@@ -180,7 +181,7 @@ test("the console walked as a person, on a real node", async ({ browser }) => {
   await look(bea, "bea-terminal");
 
   // Landed on a branch, then as a pull request.
-  await tap(bea, "Change");
+  await tap(bea, /^Change\b/);
   await bea.getByLabel("Branch").fill("cart-total");
   await tap(bea, "Land");
   await expect(bea.getByText(/mend\/cart-total/).first()).toBeVisible({ timeout: 180_000 });
@@ -217,7 +218,7 @@ test("the console walked as a person, on a real node", async ({ browser }) => {
   await phone.waitForURL((u) => u.pathname === new URL(session).pathname);
   await expect(phone.getByText(/Completed|finished its turn|Running/).first()).toBeVisible({ timeout: 300_000 });
   await look(phone, "phone-session");
-  await tap(phone, "Change");
+  await tap(phone, /^Change\b/);
   await look(phone, "phone-change");
   await phoneCtx.close();
   await adaCtx.close();
