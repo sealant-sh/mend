@@ -5071,6 +5071,170 @@
         ]
       }
     },
+    "/projects/{id}/address": {
+      "post": {
+        "operationId": "ChangeAddress",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddressDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddressAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "description": "Conflict: no_shared_history, not_readable, unreached, too_large, unchecked, moved, landing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "no_shared_history",
+              "not_readable",
+              "unreached",
+              "too_large",
+              "unchecked",
+              "moved",
+              "landing"
+            ]
+          },
+          "413": {
+            "description": "Content Too Large: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "too_large"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable, no_logins",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable",
+              "no_logins"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/projects/{id}/take-over": {
       "post": {
         "operationId": "TakeOver",
@@ -12122,6 +12286,69 @@
         ],
         "description": "`POST /projects/{id}/name`: the project's new name, checked as a new project's is."
       },
+      "AddressDraft": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 1
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "description": "`POST /projects/{id}/address`: repository `repository` (from 1) of the project at `url`, an\naddress that must share its history (docs/blood-projects.md). Refused with 409 and a code when\nit cannot be shown to (`no_shared_history`, `not_readable`, `unreached`, `too_large`,\n`unchecked`), when the address changed since it was checked (`moved`), or while a landing\npushes (`landing`)."
+      },
+      "AddressAnswer": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "string"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "host": {
+                  "type": "string"
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "host"
+              ],
+              "description": "A host a Restricted network policy allows: an exact name or address, lowercase, never a\nwildcard; on `ports` (443 when none are given), and only under `paths` when any are."
+            }
+          },
+          "commands": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "description": "What an address change did: `changed` or `unchanged`, and the rules of the project's network\npolicy that open the old address's repository or the new one's and nothing wider, with the\ncommand that removes each, offered as a choice: the repository is fetched through its own\nbinding now. A rule for the whole host is not named."
+      },
       "KeyList": {
         "type": "object",
         "properties": {
@@ -14850,6 +15077,24 @@
           "words"
         ],
         "description": "`project.env_changed`: the project's variables and secrets moved to `revision`, by `count`\nchanges made together; with one, its `change` (`added`, `changed` or `removed`) of `name`.\n`words` say how many and when it applies: from the session's next message, whose agent starts\nagain first. Never a value."
+      },
+      "RepositoryChanged": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The repository's new address, as it is kept."
+          },
+          "words": {
+            "type": "string",
+            "description": "What a person reads of it."
+          }
+        },
+        "required": [
+          "url",
+          "words"
+        ],
+        "description": "`repository.changed`: the project's repository was given a new address that shares its\nhistory (docs/blood-projects.md), said in each of its sessions. A workspace whose `origin` was an\nearlier address follows it; each person's Git login is asked for again."
       }
     },
     "securitySchemes": {
@@ -14953,6 +15198,9 @@
     },
     "project.env_changed": {
       "$ref": "#/components/schemas/EnvChanged"
+    },
+    "repository.changed": {
+      "$ref": "#/components/schemas/RepositoryChanged"
     }
   },
   "x-mend-feed": {
@@ -15009,6 +15257,7 @@
     "project.visibility_changed",
     "project.renamed",
     "project.taken_over",
+    "project.repository_changed",
     "project.network_changed",
     "project.env_changed",
     "git_login.consented",

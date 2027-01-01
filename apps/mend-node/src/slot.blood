@@ -178,7 +178,7 @@ priv struct Slot {
     network: Option<NetNow> = .None
     net: session.NetHeld = session.NetHeld {}
     /// When the network policy was last given to the proxy and not taken.
-    net_tried_ms: u64 = 0
+    net_tried: Tried = Tried {}
     /// What the workspace holds was read from its record and its proxy (`Runtime.network_at`).
     net_loaded: bool = false
     /// The serial last said to be in effect; when the proxy was last asked whether it is still on
@@ -192,14 +192,14 @@ priv struct Slot {
     net_refused_dropped: u64 = 0
     net_wait_ms: u64 = 0
     /// When the Git logins were last given to an idle workspace's proxy.
-    git_tried_ms: u64 = 0
+    git_tried: Tried = Tried {}
     /// The base commit this slot said, once its workspace was open with a turn to run.
     base_said: str = ""
     /// The version of the last withdrawn login this slot opened the workspace for, to take the
     /// login out of it: once for each.
     withdraw_tried: u64 = 0
     /// When a changed login was last given to the proxy of a workspace not held here.
-    login_proxy_ms: u64 = 0
+    login_proxy: Tried = Tried {}
     /// A workspace held here was opened for a changed login of this version (0: none), and how
     /// many such opens failed in a row, the last when: a withdrawn login is opened for again.
     login_opening: u64 = 0
@@ -724,9 +724,11 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         if withdraw { s.login_opening = version }
         // Its proxy alone, until it takes the login: tried again a while later when it does not,
         // so a withdrawal reaches it in the end. Done for this version only once it did.
-        if step == IdleLogin.ProxyOnly && now_ms() >= s.login_proxy_ms + LOGIN_PROXY_AGAIN_MS {
-            s.login_proxy_ms = now_ms()
-            if login_to_proxy(mut s)? { s.withdraw_tried = version }
+        if step == IdleLogin.ProxyOnly && s.login_proxy.due(version, now_ms(), LOGIN_PROXY_AGAIN_MS) {
+            let at = now_ms()
+            let took = login_to_proxy(mut s)?
+            s.login_proxy = tried(version, took, at)
+            if took { s.withdraw_tried = version }
         }
         if withdraw && !has_work(s) { std.Log.log(.Info, "node.slot", "session ${s.st.session}: its login changed: its workspace, held here, is opened with no turn to run to put it in place", [.Str(telemetry.SESSION_ID, s.st.session)]) }
         if !has_work(s) && !s.st.doomed && !withdraw {
@@ -1487,7 +1489,7 @@ priv fn on_network(mut s: Slot, net: NetNow) {
     }
     s.net = h
     s.network = .Some(net.clone())
-    s.net_tried_ms = 0
+    s.net_tried = Tried {}
     s.net_wait_ms = 0
 }
 

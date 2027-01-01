@@ -1109,7 +1109,7 @@ priv fn load_policy(mut p: Proxy, mut c: Conn, body: str, now: u64) needs { std.
     let revision = pol.revision
     let mode_text = match pol.mode { .Standard => "standard", .Restricted => "restricted" }
     let has_ca = !pol.ca_cert.is_empty()
-    let git_tags = pol.git_tags()
+    let git_repos = pol.git_repo_count()
     match try p.control.load(move pol, now) {
         .Err(why) => {
             if new_ca is .Some(ca) { ca.free() }
@@ -1133,7 +1133,7 @@ priv fn load_policy(mut p: Proxy, mut c: Conn, body: str, now: u64) needs { std.
     p.recent = Map.new()
     let closed = sweep(mut p, now)
     p.lease_was_ok = p.control.lease_ok(now)
-    std.Log.log(.Info, "egress.policy", "policy loaded; its Git bindings name $git_tags", [.Str(telemetry.STATE, mode_text), .Uint(telemetry.REVISION, revision), .Uint(telemetry.CLOSED, closed)])
+    std.Log.log(.Info, "egress.policy", "policy loaded, with $git_repos repositories in its Git bindings", [.Str(telemetry.STATE, mode_text), .Uint(telemetry.REVISION, revision), .Uint(telemetry.CLOSED, closed)])
     json_reply(mut c, 200, "{\"ok\":true,\"revision\":$revision,\"closed\":$closed}")
 }
 
@@ -1419,8 +1419,9 @@ pub fn original_destination(fd: i32) -> Option<egress.Endpoint> needs { linux.Sy
     .Some(egress.Endpoint { ip: .V4(ip), port })
 }
 
-/// A Git request refused, said by its code, the tag of the repository it asked for and the tags of
-/// those the policy's bindings name, at the policy's revision: never a path.
+/// A Git request refused, said by its code and the policy's revision, with how many repositories its
+/// bindings hold: never a path, nor anything a guess at one could be checked against.
 priv fn git_refused(pol: egress.Policy, code: egress.GitRefusal, target: str) needs { std.Log } {
-    std.Log.log(.Info, "egress.git", "a Git request was refused (${code.text()}): it asked for ${egress.target_tag(target)}, and the bindings name ${pol.git_tags()}", [.Str(telemetry.OUTCOME, code.text()), .Uint(telemetry.REVISION, pol.revision)])
+    let _ = target
+    std.Log.log(.Info, "egress.git", "a Git request was refused (${code.text()}), with ${pol.git_repo_count()} repositories in the policy's Git bindings", [.Str(telemetry.OUTCOME, code.text()), .Uint(telemetry.REVISION, pol.revision)])
 }

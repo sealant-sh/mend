@@ -172,10 +172,9 @@ test "a project's repository takes a new address only when it shares its history
 }
 
 /// What the server, the node and each workspace's proxy said of the Git bindings, for a failure's
-/// report: their records of the sets, by count, version and each repository's tag, never a path;
-/// and the tags of the addresses the test used, to read them by.
+/// report: their records of the sets, by count and version, and each refusal with its time.
 priv fn binding_lines(r: Rig) -> str needs { std.sys.Fs, std.sys.Process } {
-    let out: Vec<str> = ["tags: /smart/open/pub.git ${egress.repo_tag("/smart/open/pub.git")}, /smart/open/moved-on.git ${egress.repo_tag("/smart/open/moved-on.git")}, /open/pub.git ${egress.repo_tag("/open/pub.git")}, /smart/open/pubb.git ${egress.repo_tag("/smart/open/pubb.git")}"]
+    let out: Vec<str> = []
     for (who, file) in [("server", "server.log"), ("node", "node.log")] {
         let text = std.sys.Fs.read_text(rig_path(r, file)) ?? ""
         for l in text.split("\n") {
