@@ -126,3 +126,10 @@ test "a stop's answer says whether the shell stopped, was gone, or may still run
     assert stop_outcome(.Err(.Refused { error: .Frozen })) == "failed"
     assert stop_outcome(.Err(.Timeout { what: "stop" })) == "failed"
 }
+
+test "a frame for the server that does not go detaches a terminal when the line broke, and ends it only for the node's own fault" {
+    assert put_end(.Sent) == ""
+    // The server gone, or the line reset, while a dev server prints: the shell runs on.
+    assert put_end(.Broken) == "closed"
+    assert put_end(.Unframed) == "failed"
+}

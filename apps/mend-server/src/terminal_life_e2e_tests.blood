@@ -188,6 +188,20 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
         check(mut failures, wait_said(rig_path(r, "node2.log"), "connected to", 1, 60_000), "the node connects again")
         check(mut failures, tl_alive(r, sid, kept) == "alive", "a detached shell outlives its node starting again")
         check(mut failures, tl_listed(port, r.key, sid, kept) == "detached", "and the server still lists it")
+        // An attached terminal whose shell prints, as a dev server does, while the server dies: the
+        // node's send breaks, which only detaches it, and its shell runs on.
+        let printing = try tl_open(port, r.key, sid)
+        let none: (i32, str, Vec<u8>) = (0, "", [])
+        let (pr, tp, prx) = match printing { .Ok(x) => x, .Err(_) => none }
+        check(mut failures, pr != 0, "a terminal that prints opens")
+        if pr != 0 {
+            let fd = std.os.from_raw(pr)
+            let sc = tn_screen()
+            let rxp = prx
+            let _ = try tn_send(fd, "while :; do printf '%s-%s\\n' tick tock; sleep 0.05; done\r")
+            check(mut failures, tn_until(fd, mut rxp, mut sc, "tick-tock", 30_000), "its shell prints")
+            let _ = std.os.into_raw(move fd)
+        }
         // The server starts again: the node says what it holds, and the server keeps it.
         kill_bg(srv)
         let srv2 = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], rig_path(r, "server2.log"))?
@@ -195,6 +209,12 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
             check(mut failures, wait_listening(rig_path(r, "server2.log"), port, 1, 60_000), "the server listens again")
             check(mut failures, tl_listed_until(port, r.key, sid, kept, "detached", 60_000), "a server started again lists the terminal its node still holds")
             check(mut failures, tl_alive(r, sid, kept) == "alive", "and its shell runs on")
+            if pr != 0 {
+                check(mut failures, tl_alive(r, sid, tp) == "alive", "a shell that printed while the server died runs on")
+                check(mut failures, tl_listed_until(port, r.key, sid, tp, "detached", 60_000), "and its terminal is kept, detached")
+                tl_drop(pr)
+                let _ = call(port, "POST", "/sessions/$sid/terminals/$tp/close", r.key, "")?
+            }
             // Nobody comes back: the node's sweep ends it, and the server frees its place.
             check(mut failures, tl_until(r, sid, kept, "gone", 90_000), "a terminal nobody attaches to ends")
             check(mut failures, tl_listed_until(port, r.key, sid, kept, "absent", 30_000), "and leaves the list")
