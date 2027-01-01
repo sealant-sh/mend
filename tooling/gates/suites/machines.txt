@@ -4,6 +4,7 @@ mend.server.a certificate expired, for another name, from an unknown CA or from 
 mend.server.a code works once and by no access key, two approvals at once make one machine, guesses at full speed stop at the limit, and a flood is bounded
 mend.server.a laptop asleep past the lease, its program and workspace stopped, wakes an hour later by its clock: its session went on elsewhere once, and it takes nothing more of it
 mend.server.a laptop with a network of its own pairs through Caddy, runs a session with its saves, lands it, and when drained its session restores on another machine and its workspace goes
+mend.server.a machine drained once its session's agent went idle takes the login out before the final save, and its workspace goes
 mend.server.a machine of another version is told before any message which side to upgrade, and mend nodes says so; a token replaced and never confirmed ends once the new one is shown
 mend.server.a member's own laptops asleep when they leave: one woken within the hour saves and is cut off at its end, one woken two days later is refused with its work left on it
 mend.server.a token replaced while a turn runs loses nothing and the old one opens nothing; a machine removed while connected is saved, emptied and refused; one asleep is cut off after the leave time

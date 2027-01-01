@@ -419,9 +419,12 @@ pub enum IdleLogin {
 /// opening it would make it, restore it and take the session's worktree for a turn nobody sent.
 /// After `failed` opens that did not put the login in place, the next waits `login_open_pause_ms`
 /// since the last (`since_ms`).
-pub fn idle_login_step(due: bool, held: bool, failed: u64 = 0, since_ms: u64 = 0) -> IdleLogin {
+/// A workspace its final save froze (`saved`) is never opened for a login either: an open thaws it,
+/// nothing would save it again, and the removal that waits for its saved evidence would never
+/// come. Its proxy stops lending the login at once, and its files go with the workspace.
+pub fn idle_login_step(due: bool, held: bool, failed: u64 = 0, since_ms: u64 = 0, saved: bool = false) -> IdleLogin {
     if !due { return .Nothing }
-    if !held { return .ProxyOnly }
+    if !held || saved { return .ProxyOnly }
     if failed > 0 && since_ms < login_open_pause_ms(failed) { return .Nothing }
     .Open
 }
@@ -685,7 +688,10 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
     loop {
         if !take_msgs(mut s, inbox, up)? { return s.left }
         say_overtaken(mut s)
-        if s.stop_ask > 0 {
+        // A login withdrawn from a held workspace goes out of it before its final save: a drain
+        // sends the withdrawal and then the stop, and both are taken here together when the
+        // agent was idle. The withdrawal's open runs first; the stop is saved on the next pass.
+        if s.stop_ask > 0 && !withdraw_first(s) {
             final_save(mut s)
             continue
         }
@@ -760,7 +766,8 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             }
         }
         if !due { s.login_open_failed = 0 }
-        let step = idle_login_step(due, held_from(record_now(s.cfg, s.st.workspace), load_lease(workspace_dir(s.cfg.ctx.root, s.st.workspace)).is_some()), s.login_open_failed, now_ms() - std.num.min(s.login_open_failed_ms, now_ms()))
+        let lease_now = load_lease(workspace_dir(s.cfg.ctx.root, s.st.workspace))
+        let step = idle_login_step(due, held_from(record_now(s.cfg, s.st.workspace), lease_now.is_some()), s.login_open_failed, now_ms() - std.num.min(s.login_open_failed_ms, now_ms()), final_saved(lease_now))
         let withdraw = step == IdleLogin.Open
         if withdraw { s.login_opening = version }
         // Its proxy alone, until it takes the login: tried again a while later when it does not,
@@ -1266,6 +1273,22 @@ pub fn not_saved_words(why: guestproto.SaveFault, detail: str, count: u64) -> st
 /// was live, or it was of another incarnation) is never overtaken: no turn can be ordered against it.
 pub fn overtakes(stop_ask: u64, stop_wask: u64, ask: u64) -> bool { stop_ask > 0 && stop_wask > 0 && ask > stop_wask }
 
+/// Whether a lease says its workspace's final save froze it: every process stopped for a stop.
+pub fn final_saved(lease: Option<LeaseFile>) -> bool {
+    match lease { .Some(l) => l.frozen && l.stop_ask > 0, .None => false }
+}
+
+/// Whether a pending stop's final save waits for a withdrawn login to be taken out of the
+/// workspace first: the login is withdrawn, not yet out, and the slot's login step would open the
+/// workspace for it now. One paused after failed opens, or for a workspace not held here, does not
+/// hold the save up.
+priv fn withdraw_first(s: Slot) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(l) = s.login else { return false }
+    if l.refused.is_empty() || !login_stale(s) || l.version == s.withdraw_tried { return false }
+    let lease = load_lease(workspace_dir(s.cfg.ctx.root, s.st.workspace))
+    idle_login_step(true, held_from(record_now(s.cfg, s.st.workspace), lease.is_some()), s.login_open_failed, now_ms() - std.num.min(s.login_open_failed_ms, now_ms()), final_saved(lease)) == IdleLogin.Open
+}
+
 /// The pending stop is overtaken by a newer turn: it is never made, and the server hears so
 /// (`overtaken`), once, from the lease, as it hears what any stop came to. Its workspace ask is
 /// closed as one whose purpose passed. Said in the record by `say_overtaken`, where the slot's
@@ -1366,6 +1389,7 @@ priv fn final_save(mut s: Slot) needs { std.sys.Threads, std.Log, runtime.Runtim
             },
         }
     }
+    std.Log.log(.Info, "node.slot", "session ${s.st.session}: the final save of stop $ask: $state${if why.is_empty() { "" } else { " ($why)" }}${if frozen { ", every process stopped" } else { "" }}", [.Str(telemetry.SESSION_ID, s.st.session)])
     let saved = try change_lease(dir, .Stop { ask, state, why, heads, frozen })
     if saved is .Err(b) { std.Log.log(.Info, "node.slot", "session ${s.st.session}: ${b.why}", [.Str(telemetry.SESSION_ID, s.st.session)]) }
 }
