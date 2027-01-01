@@ -1,0 +1,28 @@
+namespace node
+
+// How the node gives each agent Mend's tools: its MCP server in Codex's settings, and on Claude
+// Code's command line, only when the session has tools, and always by the guest's link.
+
+test "Codex's settings name Mend's MCP server only with tools, asked nothing of Codex's own" {
+    let plain = agent_settings("codex", false)
+    assert plain.len() == 1 && !plain[0].1.contains("mcp_servers")
+    let with = agent_settings("codex", true, true)
+    let text = with[0].1.clone()
+    assert with[0].0 == ".codex/config.toml"
+    assert text.contains("approval_policy = \"on-request\"")
+    assert text.contains("[mcp_servers.mend]\ncommand = \"/run/mend-guest/mend-tools\"\nargs = [\"tools\"]\n")
+    assert text.contains("default_tools_approval_mode = \"approve\"") && text.contains("tool_timeout_sec = 86460")
+    // The table comes after every top-level key, so none of them falls into it.
+    let at: Option<u64> = try text.find("[mcp_servers.mend]")
+    let policy: Option<u64> = try text.find("sandbox_mode")
+    assert at is .Some(a) && policy is .Some(p) && p < a
+    assert agent_settings("claude", true, true).is_empty()
+}
+
+test "Claude Code is given Mend's MCP server by the guest's link, and allowed to call it" {
+    let words = claude_tools()
+    assert words.len() == 4 && words[0] == "--mcp-config" && words[2] == "--allowedTools" && words[3] == "mcp__mend"
+    let parsed = try std.json.decode_value_bytes(std.bytes.of_str(words[1]).view_of(), 8)
+    assert parsed is .Ok(_)
+    assert words[1] == "{\"mcpServers\":{\"mend\":{\"command\":\"/run/mend-guest/mend-tools\",\"args\":[\"tools\"]}}}"
+}

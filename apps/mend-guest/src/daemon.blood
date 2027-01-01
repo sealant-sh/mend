@@ -57,8 +57,10 @@ const T_TOOL: u64 = 10
 /// its place. One line in, one line out, for each call.
 pub const TOOLS_DIR: str = "/run/mend-guest"
 
-/// The tools socket in directory `dir`.
+/// The tools socket in directory `dir`, and the link to the guest's own program there that an agent
+/// runs Mend's MCP server by (`guestproto.TOOLS_COMMAND`).
 pub fn tools_socket(dir: str) -> str { "$dir/tools.sock" }
+pub fn tools_link(dir: str) -> str { "$dir/mend-tools" }
 
 priv fn token(kind: u64, key: u64) -> u64 { (key << 8) | kind }
 
@@ -991,6 +993,7 @@ priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vso
     for fd in inputs { let _ = Sys.watch(ep, WATCH_ADD, fd, EPOLLIN, token(T_POWER, fd.to_u64())) }
     let g = Guest { ep, sig, listen, dir: dir.clone(), opts: opts.clone(), euid: Sys.euid().to_i64(), vsock, inputs: inputs.clone(), sv: open_saver(state) }
     g.tools_listen = listen_tools(g.opts.tools_dir)
+    if g.tools_listen >= 0 { link_tools(g.opts.tools_dir) }
     if g.tools_listen >= 0 { let _ = Sys.watch(ep, WATCH_ADD, g.tools_listen, EPOLLIN, token(T_TOOLS, 0)) }
     keep_forwarder(mut g, now())
     g.sv.begin(now())
@@ -1066,6 +1069,20 @@ priv fn listen_tools(dir: str) -> i32 needs { std.Log, Sys } {
     let _ = Sys.chmod(cpath(sock).view_of(), 0o666)
     std.Log.log(.Info, "guest.tools", "the agent's tools are on $sock")
     fd
+}
+
+/// Makes the link an agent runs Mend's MCP server by: to this program, wherever the runtime put it
+/// (`/.mend-guest` in a container, `/init` in a microVM). Said when it cannot: the agent then has
+/// no tools, and everything else goes on.
+priv fn link_tools(dir: str) needs { std.Log, Sys, std.sys.Fs } {
+    let link = tools_link(dir)
+    let exe = std.sys.Fs.read_link("/proc/self/exe") catch { e => {
+        std.Log.log(.Warn, "guest.tools", "cannot read this program's path (${std.text.show(e)}): the agent has no tools here", [.Str(telemetry.ERROR_KIND, "io"), .Str(telemetry.ERROR_PLACE, "guest.tools.link")])
+        return
+    } }
+    let _ = Sys.unlink(cpath(link).view_of())
+    let r = Sys.symlink(cpath(exe).view_of(), cpath(link).view_of())
+    if r < 0 { std.Log.log(.Warn, "guest.tools", "cannot link $link: errno ${-r}: the agent has no tools here", [.Str(telemetry.ERROR_KIND, "io"), .Str(telemetry.ERROR_PLACE, "guest.tools.link")]) }
 }
 
 priv fn accept_tools(mut g: Guest) needs { std.Log, Sys } {

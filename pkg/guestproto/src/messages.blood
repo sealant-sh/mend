@@ -16,6 +16,11 @@ pub const MAX_TOOL_BYTES: u64 = 393_216
 pub const MAX_HELD_BYTES: u64 = 786_432
 pub const MAX_RESULT_BYTES: u64 = 65_536
 
+/// The command an agent runs Mend's MCP server by, with the argument `tools`, in a container and a
+/// microVM alike: a link the guest makes to its own program, in its tools directory, which only it
+/// writes.
+pub const TOOLS_COMMAND: str = "/run/mend-guest/mend-tools"
+
 /// One call of the agent's to one of Mend's tools, as the guest holds it until the node answers:
 /// its operation id (the same for each try of it), the tool, its arguments as JSON, and when the
 /// guest took it.

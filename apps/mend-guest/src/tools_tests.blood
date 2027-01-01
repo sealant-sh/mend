@@ -298,6 +298,8 @@ priv fn within_bounds(r: TRig, mut bad: Vec<str>) needs { std.sys.Process, Sys }
     ck(mut bad, said(r, "{\"op\":\"tool-aaaaaaaa\",\"tool\":\"land\",\"arguments\":{\"name\":\"$long\"}}").contains("at most 65536 bytes"), "a call's arguments bounded by its tool")
     // The socket is anyone's in the workspace to connect to, in a directory only the guest writes.
     ck(mut bad, tsh_ok("test \"$$(stat -c %a '${r.dir}/tools')\" = 755 && test \"$$(stat -c %a '$sock')\" = 666"), "the modes of the socket and its directory")
+    // The command an agent runs the MCP server by is the guest's own program.
+    ck(mut bad, tsh_ok("test \"$$(readlink '${r.dir}/tools/mend-tools')\" = \"$$(readlink -f '${r.bin}')\""), "the link to the guest's program")
 }
 
 @tag("guest-bin")
