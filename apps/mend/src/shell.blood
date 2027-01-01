@@ -176,7 +176,11 @@ priv fn open_line(mut io: Io, at: Endpoint, session: str, short: str, id: str, r
             let body = std.json.decode<api.ErrorBody>(r.body) ?? api.ErrorBody { error: "", message: "" }
             if body.error == "no_terminal" && !id.is_empty() { return .Failed { how: .NoTerminal } }
             if r.status >= 500 && r.status != 503 { return .Failed { how: .Lost } }
-            return .Failed { how: .Refused { words: open_words(body.error, body.message, short, id) } }
+            // What time may mend: the machine not connected again yet, the server not ready, too
+            // many asks at once. A stand-in that answers no terminal is not one of them.
+            let words = open_words(body.error, body.message, short, id)
+            if body.error == "not_running" || r.status == 429 || (r.status == 503 && body.error != "stand_in") { return .Failed { how: .Busy { words } } }
+            return .Failed { how: .Refused { words } }
         }
         let decoded = try std.json.decode<api.TerminalTicket>(r.body)
         let .Ok(ticket) = decoded else { return .Failed { how: .Refused { words: "the server answered a terminal mend could not read." } } }
@@ -362,7 +366,7 @@ priv fn run_shell(mut io: Io, at: Endpoint, session: str, short: str, id: str) -
     let (line0, terminal) = match move first {
         .Open { line, terminal } => (line, terminal),
         .Failed { how } => {
-            say(match how { .Lost => "the server could not be reached.", .NoTerminal => "session $short has no terminal $id open.", .Refused { words } => words.clone() })
+            say(match how { .Lost => "the server could not be reached.", .NoTerminal => "session $short has no terminal $id open.", .Busy { words } | .Refused { words } => words.clone() })
             return 1
         },
         .Typed => {

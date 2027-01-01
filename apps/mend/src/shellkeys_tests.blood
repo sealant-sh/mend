@@ -128,3 +128,25 @@ test "while answers are dropped, Enter, Ctrl+C, an arrow and a key typed inside 
     c.live(1_100)
     assert c.flush(1_100 + ANSWERS_AFTER_MS) == std.bytes.of_str("\u{1b}[\r").view_of().to_vec()
 }
+
+test "coming back, a refusal time mends is waited on as a lost line, for the same minute, and said as one when it runs out" {
+    let r = Reconnect.new(0, "s1", "0123456789abcdef")
+    let busy = TryEnd.Busy { words: "session s1's workspace is not running, so it has no shell: mend send s1 <prompt> starts it with a turn." }
+    let now: u64 = 0
+    let waits: u64 = 0
+    let last = Back.Wait { at: 0 }
+    loop {
+        last = r.failed(busy, now)
+        match last {
+            .Wait { at } => { waits += 1; now = at },
+            .Stop { .. } => break,
+        }
+    }
+    assert waits >= 5
+    // The shell runs on: the lost line's words, the way back with them, not "send a turn".
+    assert last == Back.Stop { words: lost_words("s1", "0123456789abcdef"), code: 1 }
+    // A refusal that time does not mend ends it at once.
+    let q = Reconnect.new(0, "s1", "0123456789abcdef")
+    assert q.failed(.Refused { words: "only the session's owner may open its terminals." }, 0) == Back.Stop { words: "only the session's owner may open its terminals.", code: 1 }
+    assert q.failed(.NoTerminal, 0) is .Stop { .. }
+}

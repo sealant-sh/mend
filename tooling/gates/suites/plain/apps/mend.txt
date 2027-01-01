@@ -43,6 +43,7 @@ mend.an ESC alone waits a moment, and after the window everything goes
 mend.an error answer becomes trouble with its message
 mend.an unended sequence gives up after MAX_SEQUENCE characters and drops what it held
 mend.bytes that are not UTF-8 become one replacement character each
+mend.coming back, a refusal time mends is waited on as a lost line, for the same minute, and said as one when it runs out
 mend.connect and logins take a forge, and its host
 mend.each end of a terminal is said in its own words, with an exit code
 mend.escape sequences, controls and carriage returns are removed

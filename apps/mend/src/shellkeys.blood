@@ -187,7 +187,11 @@ pub enum TryEnd {
     Lost
     /// The server has no such terminal any more: its shell ended while the line was down.
     NoTerminal
-    /// The server refused it in words (access, moved, not running): they stop it.
+    /// The server refused it in words that time may change (the workspace's machine not connected
+    /// again yet, the server not ready): tried again while coming back, as a line lost; at a first
+    /// open, the end, in these words.
+    Busy { words: str }
+    /// The server refused it in words (access, moved, the terminal gone): they stop it.
     Refused { words: str }
 }
 
@@ -227,7 +231,9 @@ pub fn Reconnect.failed(mut r: Reconnect, how: TryEnd, now: u64) -> Back {
     match how {
         .NoTerminal => .Stop { words: "the shell ended while the connection was down.", code: 1 },
         .Refused { words } => .Stop { words: words.clone(), code: 1 },
-        .Lost => {
+        // The server is back before the machine, or not ready: waited on as a line lost, and said
+        // as one when the minute runs out, since the shell runs on.
+        .Lost | .Busy { .. } => {
             r.tries += 1
             let wait = std.num.min(500u64 << std.num.min(r.tries - 1, 4), 8_000)
             if now + wait >= r.started + RECONNECT_FOR_MS { return .Stop { words: lost_words(r.session, r.id), code: 1 } }

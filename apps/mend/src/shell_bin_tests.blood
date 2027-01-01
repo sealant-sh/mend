@@ -49,6 +49,9 @@ priv struct ShPlan {
     split: bool = false
     /// The first line's shell has ended already: its `ended` and its close 4000 come in that send.
     end_in_hello: bool = false
+    /// Once the first line is dropped, the terminal's POSTs are answered with these refusals in
+    /// turn ("not_running", "unavailable"), then with a ticket again.
+    refuse_then: Vec<str> = []
     /// The first line is closed with this code just after its prompt.
     close_first: u16 = 0
 }
@@ -121,6 +124,7 @@ priv fn sh_run(cli: str, root: str, args: str, steps: Vec<ShStep>, plan: ShPlan,
     let away_until: u64 = 0
     let dropped_first = false
     let hung: Vec<i32> = []
+    let refused_n: u64 = 0
     let deadline = now_ns() + 90_000_000_000
     let polled = try {
         while now_ns() < deadline {
@@ -147,7 +151,14 @@ priv fn sh_run(cli: str, root: str, args: str, steps: Vec<ShStep>, plan: ShPlan,
                         }
                         let head = std.bytes.to_str(raw.view_of()) ?? ""
                         if head.starts_with("POST ") { seen.posts.push(head.clone()) }
-                        if head.starts_with("GET /sessions/$SH_SID/terminal ") && ws == 0 {
+                        let refusing = dropped_first && refused_n < plan.refuse_then.len() && head.starts_with("POST /sessions/$SH_SID/terminals ")
+                        if refusing {
+                            let code = plan.refuse_then[refused_n].clone()
+                            refused_n += 1
+                            let reply = if code == "not_running" { http_reply("409 Conflict", "", "{\"error\":\"not_running\",\"message\":\"the machine the session's workspace runs on is not connected now\"}") } else { http_reply("503 Service Unavailable", "", "{\"error\":\"$code\",\"message\":\"the server is starting\"}") }
+                            sh_send(conn, std.bytes.Bytes.from_vec(std.bytes.of_str(reply)))
+                            std.sys.Net.close_quiet(move conn)
+                        } else if head.starts_with("GET /sessions/$SH_SID/terminal ") && ws == 0 {
                             seen.opens += 1
                             seen.lines.push("")
                             // The head and the first frames, in one send unless the plan splits them.
@@ -406,6 +417,19 @@ test "mend shell comes back to a line that drops or closes 1011, and what was ty
             .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
         }
         check(mut failures, seen2.opens == 2, "two lines: ${seen2.opens}")
+        // The server back before its machine: not_running twice, then a 503, then the ticket. The
+        // same terminal is come back to, and what is typed there reaches it.
+        let seen3 = ShSeen {}
+        let steps3: Vec<ShStep> = [ShStep { after: "standin$$", keys: "ls\r" }, ShStep { after: "standin$$", times: 2, keys: "echo ok\r" }]
+        let ran3 = try sh_run(cli, "$root-busy", "shell 0b9f", steps3, ShPlan { drop_first_on: "ls", refuse_then: ["not_running", "not_running", "unavailable"], exit_on: "echo ok" }, mut seen3, mut failures)
+        match ran3 {
+            .Ok(r) => check(mut failures, r.code == 3 && !r.out.contains("mend send"), "not_running and a 503 while coming back are waited on, and it came back: $r"),
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        check(mut failures, seen3.opens == 2 && seen3.posts.len() == 5, "two lines, after three refused tries: ${seen3.opens} lines, ${seen3.posts.len()} POSTs")
+        check(mut failures, seen3.posts.len() == 5 && seen3.posts[4].contains("\"attach\":\"$SH_TERM\""), "the last attaches the same terminal")
+        check(mut failures, seen3.lines.len() == 2 && seen3.lines[1] == "echo ok\r", "what was typed reached it: ${std.text.show(seen3.lines)}")
+        std.sys.Fs.remove_tree("$root-busy") ?? ()
         std.sys.Fs.remove_tree(root) ?? ()
         std.sys.Fs.remove_tree("$root-1011") ?? ()
         assert check_all(failures)
