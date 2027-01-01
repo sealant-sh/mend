@@ -120,6 +120,7 @@ node.the node's ledger admits incarnations and asks in rising order, and none af
 node.the note names each repository, its branch and base, its rules to read before the first change, and its MCP servers not started yet, and copies no rules
 node.the pack's git looks for no delta for a loose file of 8 MiB or more, reads its tips on its input and writes the pack on its output
 node.the replay agents' scripts, land: included, are bash that parses
+node.the scripts the node runs in the guest hold no NUL byte: an argument of a process cannot, and one would cut the script short
 node.the shells of a save's stop are stopped all at once, their exits heard, and waited for once
 node.two skills that would be linked under one name are neither linked, the clash said for each
 node.what a start queues for the background comes back once, one for each pair, and a record that names no process of ours ends none

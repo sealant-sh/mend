@@ -21,6 +21,23 @@ priv fn several_ws(r: Rig, sid: str, script: str) -> str needs { std.sys.Env, st
     }
 }
 
+/// The node of a test of several repositories: the rig's, with its stand-in agents run from the
+/// first repository (`first`), where the rig's repositories hold them, since `/workspace/repo` is
+/// none of them. `env` after.
+priv fn bg_node_several(r: Rig, port: u16, log: str, first: str, env: Vec<str>) -> Bg needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let c = node_command(r, port)
+    let argv: Vec<str> = [r.kit.node.clone()]
+    for a in c.args { argv.push(a.clone()) }
+    let all: Vec<str> = []
+    for e in c.env ?? [] {
+        if e.starts_with("MEND_NODE_CODEX=") { all.push("MEND_NODE_CODEX=bash /workspace/repo/$first/fake-codex.sh") }
+        else if e.starts_with("MEND_NODE_CLAUDE=") { all.push("MEND_NODE_CLAUDE=bash /workspace/repo/$first/fake-claude.sh") }
+        else { all.push(e.clone()) }
+    }
+    for e in env { all.push(e.clone()) }
+    start_bg(argv, all, log)?
+}
+
 /// A turn of session `sid`, to its end: its outcome and its words.
 priv fn several_turn(port: u16, key: str, sid: str, mut failures: Vec<str>) -> (str, str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let t = prompt(port, key, sid, "hello", mut failures)?
@@ -74,7 +91,7 @@ test "a session of several repositories brings each into its own directory with 
         let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], ["MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1"], server_log)?
         check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
         check(mut failures, wait_said(server_log, "MEND_SERVER_TEST_SEVERAL_REPOSITORIES is set", 1, 10_000), "the server says at its start that its test hook is set")
-        let node: Result<Bg, std.sys.IoError> = try bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_END_IN_START=between:$between"])
+        let node: Result<Bg, std.sys.IoError> = try bg_node_several(r, port, node_log, "api", ["MEND_NODE_TEST_END_IN_START=between:$between"])
         let ran = try {
             check(mut failures, wait_said(node_log, "this machine is", 1, 60_000), "the node is connected to its server")
             connect_test_login(port, r.key, "codex")?
@@ -112,7 +129,7 @@ test "a session of several repositories brings each into its own directory with 
             // The node started again: the workspace's code is in (its record says so), so nothing is
             // cleared and nothing brought in again; both repositories' changes are there.
             if node is .Ok(b) { kill_bg(b) }
-            node = try bg_node_with(r, port, node2_log, [], ["MEND_NODE_TEST_END_IN_START=between:$between"])
+            node = try bg_node_several(r, port, node2_log, "api", ["MEND_NODE_TEST_END_IN_START=between:$between"])
             check(mut failures, wait_said(node2_log, "this machine is", 1, 60_000), "the node started again is connected")
             let (o1c, t1c) = several_turn(port, r.key, s1, mut failures)?
             check(mut failures, o1c == "completed", "a turn after the node started again completed: $o1c $t1c")
@@ -205,7 +222,7 @@ test "a start of several forge repositories spends one 20 s on the forge in all:
         let started: Option<(u16, Bg, Bg)> = try {
             let port = free_port(r)?
             let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1"], server_log)?
-            let node = bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_BRIDGE_TOKENS=${rig_path(r, "bridge-tokens")}", "MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            let node = bg_node_several(r, port, node_log, "aa", ["MEND_NODE_TEST_BRIDGE_TOKENS=${rig_path(r, "bridge-tokens")}", "MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
             (port, srv, node)
         }
         let .Some((port, srv, node)) = started else {
