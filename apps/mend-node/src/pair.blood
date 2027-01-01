@@ -164,6 +164,9 @@ pub fn unit_text(program: str, args: Vec<str>, env: Vec<str>) -> str {
     lines.push("ExecStart=${systemd_quote(program)} ${std.text.join(quoted, " ")}")
     // Stopped, its workspaces keep running and keep their work; it comes back and takes them up.
     lines.push("KillMode=process")
+    // A node told to stop sends what its export holds, then ends with the code a shell gives a
+    // process SIGTERM (or SIGINT) ended: a clean stop, not a failure.
+    lines.push("SuccessExitStatus=143 130")
     lines.push("Restart=always")
     lines.push("RestartSec=5")
     lines.push("")

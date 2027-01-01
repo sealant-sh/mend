@@ -252,7 +252,7 @@ priv fn machine_command(command: str, rest: Vec<str>) -> u8 needs { std.sys.Env,
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Signals } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--version" {
         let _ = try std.sys.Stdio.write_out(std.bytes.of_str("mend-node $VERSION\n").view_of())
@@ -288,15 +288,39 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Proc
     let code = provide { std.tasks.PoolTasks, linux.Sys, ossl.Sys, stdwrite.Sys, stdwrite.Waiting } {
         if command == "serve" {
             provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()) } {
+                // SIGTERM and SIGINT are blocked before the first thread starts, so they reach the
+                // stopper below and not a thread that would end the node at once.
+                let watching: Option<std.sys.SignalWatcher> = (try std.sys.Signals.open([.Term, .Int])).ok()
+                // The watcher is linear: it reaches the stopper's thread through a channel.
+                let to_stopper: std.sync.Channel<std.sys.SignalWatcher> = std.sync.Channel.new(1)
+                match move watching {
+                    .Some(w) => match move to_stopper.send(move w) {
+                        .Ok(()) => (),
+                        .Err(.Full { item }) | .Err(.Closed { item }) => item.close() ?? (),
+                    },
+                    .None => (),
+                }
+                let worker_done = std.sync.WaitFlag.new()
+                let served = std.sync.WaitFlag.new()
                 // The worker sends what the queue holds; it never logs, so nothing it does comes back.
-                scope {
-                    let worker = fork { telemetry.export.run(q, c) }
+                let ended = scope {
+                    let worker = fork {
+                        telemetry.export.run(q, c)
+                        worker_done.notify_all()
+                    }
+                    let stopper = fork { stop_on_signal(to_stopper, q, worker_done, served) }
                     defer {
+                        served.notify_all()
+                        std.tasks.Task.join_ok(move stopper)
                         q.shutdown()
                         let _ = std.tasks.Task.join(move worker)
                     }
                     node_main(name, command, rest, q, c.min_level)
                 }
+                std.sync.Channel.close_drain(move to_stopper) { move w => w.close() ?? () }
+                std.sync.WaitFlag.close(move served)
+                std.sync.WaitFlag.close(move worker_done)
+                ended
             }
         } else {
             // A person's command: what it shares with `serve` is said as the line it always was,
@@ -341,4 +365,45 @@ priv fn node_main(name: str, command: str, rest: Vec<str>, q: telemetry.export.Q
                 1
             },
         }    }
+}
+
+
+/// How long a node that is told to stop gives its export to send what it holds.
+pub const STOP_FLUSH_MS: u64 = 2_000
+
+/// Waits for SIGTERM or SIGINT until `served` is set. On one, the node ends as a kill ends it,
+/// touching no slot, workspace or file: its export is given at most `STOP_FLUSH_MS` to send what
+/// it holds, the signal is raised again at this process, and, as every thread still blocks it,
+/// the node ends with the code a shell gives a process that signal ended (143 for SIGTERM, 130
+/// for SIGINT), which its unit counts as a clean stop (`SuccessExitStatus`). Its sessions' turns
+/// go on in their workspaces (`KillMode=process`).
+priv fn stop_on_signal(inbox: std.sync.Channel<std.sys.SignalWatcher>, q: telemetry.export.Queue, worker_done: std.sync.WaitFlag, served: std.sync.WaitFlag) needs { std.Log, std.sys.Signals, std.sys.Process, std.sys.Clock } {
+    let .Ok(w) = inbox.try_recv() else {
+        std.Log.log(.Warn, "node", "cannot watch for SIGTERM: a stop ends this machine's node at once, and what its export holds is lost")
+        return
+    }
+    let number: i32 = loop {
+        if served.is_set() { break 0 }
+        let got = try std.sys.Signals.wait(w, .Some(100_000_000))
+        if got is .Ok(.Some(sig)) { break match sig { .Int => 2, _ => 15 } }
+    }
+    if number == 0 {
+        w.close() ?? ()
+        return
+    }
+    {
+        q.shutdown()
+        let _ = worker_done.wait_timeout(STOP_FLUSH_MS * 1_000_000 + 500_000_000)
+        w.close() ?? ()
+        // kill: the signal goes to this node's own process alone: its own pid, as getpid gives
+        // it, never a pid read from anywhere, never its parent, a process group or -1. With the
+        // watcher closed the signal is not blocked here, so its default action ends the node as a
+        // kill always has.
+        let _ = try std.sys.Process.kill(std.sys.Process.pid().to_u64(), number) // discard: a signal that did not go leaves the exit below to end it
+        std.sys.Clock.sleep(std.time.millis(100))
+        // Still here: the other threads block the signal, and closing the watcher gives back
+        // only this thread's mask, so it waits for one that never takes it. The node ends with
+        // the code a shell gives a process that signal ended.
+        std.sys.Process.exit((128 + number).to_u8())
+    }
 }
