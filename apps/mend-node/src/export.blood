@@ -43,7 +43,7 @@ printf '%s\n' "$commit"
 
 /// Exports what workspace `workspace` holds as `branch`, and tells the server how it went under
 /// `ask`.
-pub fn export_stale(cfg: Serve, session: str, workspace: str, paused: str, ask: u64, branch: str, inc: u64, wask: u64) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+pub fn export_stale(cfg: Serve, session: str, workspace: str, paused: str, ask: u64, branch: str, inc: u64, wask: u64) needs { linux.Sys, std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
     let done = try export_to_branch(cfg.ctx, cfg.reach, session, workspace, paused, ask, branch, inc, wask)
     let word = match done {
         .Ok(.Here(commit)) => nodeproto.ExportWord { session: session.clone(), workspace: workspace.clone(), ask, state: "exported", commit },
@@ -62,7 +62,7 @@ pub enum Exported {
     Sent { commit: str, bytes: u64, sha256: str }
 }
 
-priv fn export_to_branch(ctx: Ctx, reach: Reach, session: str, workspace: str, paused: str, ask: u64, branch: str, inc: u64, wask: u64) -> Exported needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+priv fn export_to_branch(ctx: Ctx, reach: Reach, session: str, workspace: str, paused: str, ask: u64, branch: str, inc: u64, wask: u64) -> Exported needs { linux.Sys, std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     if !nodeproto.export_branch_ok(branch) { fail broke("$branch is not a branch an export goes to") }
     let dir = workspace_dir(ctx.root, workspace)
     let .Some(rec) = load_workspace(dir)? else { fail broke("this node has no workspace $workspace") }

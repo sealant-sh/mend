@@ -203,6 +203,9 @@ pub struct SessionState {
     pub session: str
     pub workspace: str
     pub repo: str
+    /// The session's project, as the server said it (`Run.project`), for what this machine may
+    /// keep of its repository; '' before one said it.
+    pub project: str = ""
     /// The repository's earlier addresses, as the server last said them (`Run.repo_was`): a
     /// workspace whose `origin` is one of them follows `repo`.
     pub repo_was: Vec<str> = []

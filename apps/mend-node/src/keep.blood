@@ -130,7 +130,7 @@ pub fn keep_images(cfg: Serve, now: u64) needs { std.Log, runtime.Runtime, std.s
 }
 
 /// Looks every `KEEP_EVERY_MS`, and a minute after the start, until `stop` closes.
-pub fn keep_images_loop(cfg: Serve, stop: std.sync.Channel<u8>) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs } {
+pub fn keep_images_loop(cfg: Serve, stop: std.sync.Channel<u8>) needs { linux.Sys, std.sys.Process, std.sys.Random, std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs } {
     let wait = std.num.min(60_000u64, cfg.keep_every_ms)
     loop {
         match move stop.recv_timeout(wait * 1_000_000) {
@@ -138,6 +138,8 @@ pub fn keep_images_loop(cfg: Serve, stop: std.sync.Channel<u8>) needs { std.Log,
             _ => return,
         }
         keep_images(cfg, now_ms())
+        // And each repository kept a day unused (docs/blood-kept-packs.md), on the wall's clock.
+        let _ = kept_sweep(cfg.ctx.root, objstore.unix_now().to_u64() * 1_000)
         wait = cfg.keep_every_ms
     }
 }

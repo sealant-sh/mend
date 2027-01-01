@@ -231,8 +231,8 @@ priv fn guest_sum(mut c: guesthost.Conn<runtime.Channel>, user: str, to: str) ->
 /// once git has exited 0, and kept only when the guest's SHA-1 of it is the one the node sent:
 /// a pack git cut short (an object it could not read, the repository repacked under it), or one
 /// that came in changed, never is. Then the guest's process is stopped, and git's own words said.
-/// Returns its size and its name.
-priv fn send_pack(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, input: str, scratch: str, to: str, mut times: PourTimes) -> (u64, str) needs { std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Broke } {
+/// Returns its size, its name and its SHA-1.
+priv fn send_pack(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, input: str, scratch: str, to: str, mut times: PourTimes) -> (u64, str, str) needs { std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Broke } {
     let name = exec_start(mut c, user, ["sh", "-c", HASHED_WRITE, "mend-pack", to.clone()], "/", [])?
     match pour(mut c, name, path, input, scratch, mut times) {
         .Whole { bytes, name: pack, sum } => {
@@ -244,7 +244,7 @@ priv fn send_pack(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, 
             }
             let theirs = guest_sum(mut c, user, to)?
             if theirs != sum { fail broke("the pack of $path came in changed, and was not cloned: its SHA-1 in the workspace is '$theirs', not $sum") }
-            (bytes, pack)
+            (bytes, pack, sum)
         },
         .Cut { why, bytes } => {
             // The guest's process may have ended already (it is what refused more); a stop of one
@@ -257,6 +257,55 @@ priv fn send_pack(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, 
             fail broke("the pack of $path did not come in whole, after ${mib(bytes)}, and was not cloned: $why$guest")
         },
     }
+}
+
+/// The pack kept on this machine streamed into the workspace at `to`, as `user`, a piece at a
+/// time from its file, hashed here as it is read and by the guest as it is written: kept only when
+/// both are the SHA-1 it was kept with. Its size.
+priv fn send_kept(mut c: guesthost.Conn<runtime.Channel>, user: str, kp: KeptPack, to: str, mut times: PourTimes) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Broke } {
+    let name = exec_start(mut c, user, ["sh", "-c", HASHED_WRITE, "mend-pack", to.clone()], "/", [])?
+    let opened = try std.sys.Fs.open(kp.pack, std.sys.OpenHow.Read)
+    let .Ok(fd) = opened else {
+        let _ = try c.done(.Stop { name: name.clone(), grace_ms: 1_000 }) // discard: what it left says how it ended
+        fail broke("the kept pack could not be opened")
+    }
+    let h = std.crypto.Sha1.new()
+    let at: u64 = 0
+    let piece = std.bytes.Bytes.new()
+    let cut = ""
+    while at < kp.bytes && cut.is_empty() {
+        piece.clear()
+        let got = try std.sys.Fs.read_at(fd, at, std.num.min(BUNDLE_PIECE, kp.bytes - at), mut piece)
+        match got {
+            .Ok(n) if n > 0 => {
+                h.update(piece.view_of())
+                let p0 = std.sys.Clock.now()
+                let wrote = try c.write_input_counted(name, piece.view_of(), mut times.waits)
+                times.put_ns += std.sys.Clock.now() - p0
+                times.pieces += 1
+                if wrote is .Err(e) { cut = "writing it in the workspace: ${show_error(e)}" }
+                at += n
+            },
+            _ => cut = "reading it on this machine",
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if !cut.is_empty() {
+        let _ = try c.done(.Stop { name: name.clone(), grace_ms: 1_000 }) // discard: what it left says how it ended
+        let _ = exec_wait(mut c, name, "sh")?
+        fail broke("the kept pack did not go in whole: $cut")
+    }
+    c.done(.CloseInput { name: name.clone() }) catch { e => fail guest_failed("the end of the kept pack", e) }
+    let wrote = exec_wait(mut c, name, "sh")?
+    if !wrote.ok() {
+        if disk_full(wrote) { fail broke("the workspace's disk is full: the kept pack, ${mib(kp.bytes)}, did not fit in $REPO") }
+        fail broke("writing the kept pack in the workspace: ${wrote.why()}")
+    }
+    let mine = hex_of(h.finish())
+    if mine != kp.sum { fail broke("$KEPT_PACK_CHANGED: its SHA-1 here is $mine, not ${kp.sum}") }
+    let theirs = guest_sum(mut c, user, to)?
+    if theirs != kp.sum { fail broke("$KEPT_PACK_CAME_CHANGED: its SHA-1 in the workspace is '$theirs', not ${kp.sum}") }
+    kp.bytes
 }
 
 /// `data` written in the workspace at `to`, as `user`, and kept only when the guest's SHA-1 of it
@@ -292,7 +341,7 @@ priv fn host_git(args: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
 /// tags streamed in while this machine indexes it, the pack and its index put in place, the refs
 /// set as `git clone` sets them, its objects checked to reach from every ref, and its files
 /// written out. Nothing is indexed in the workspace. What fails leaves no repository there.
-priv fn pack_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, path: str, scratch_root: str) needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+priv fn pack_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, path: str, scratch_root: str, keep: KeepAt = KeepAt {}) needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks, linux.Sys } fails { Broke } {
     let listed = host_git(refs_args(path))
     // A detached HEAD names no branch: git says nothing and ends 1.
     let branch = host_git(branch_args(path)).ok() ?? ""
@@ -323,15 +372,72 @@ priv fn pack_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, pa
         .Ok(o) => fail broke("making a directory on this machine to index the pack in: ${o.stderr.trim()}"),
         .Err(e) => fail broke("cannot run mkdir and mktemp: ${std.text.show(e.kind)}"),
     }
-    let sent: Result<(), Broke> = match host_git(["init", "--bare", "-q", "--object-format=$format", "--", scratch.clone()]) {
-        .Ok(_) => try pack_sent(mut c, user, repo, path, refs, scratch, format),
+    // What this machine keeps of it, when the server's list names it and no other start holds it
+    // now: the pack kept for this very set of refs goes in as it is, neither packed nor indexed
+    // again; else the one made now is kept in its place (docs/blood-kept-packs.md).
+    let set = kept_set(refs, format)
+    let listed = !keep.root.is_empty() && kept_listed(kept_list(keep.root), keep.project, repo)
+    let lock: Option<std.sys.Fs.Lock> = if listed { kept_lock(keep.root, keep.project, repo) } else { .None }
+    let kept: Option<KeptPack> = if lock.is_some() { kept_pick(keep.root, keep.project, repo, set) } else { .None }
+    let sent: Result<(str, str, u64), Broke> = match host_git(["init", "--bare", "-q", "--object-format=$format", "--", scratch.clone()]) {
+        .Ok(_) => {
+            let first = try pack_sent(mut c, user, repo, path, refs, scratch, format, kept)
+            match move first {
+                // A kept pack at fault (its SHA-1, its index's, what git checks of it) is dropped,
+                // and the start goes on with one made now, in a repository cleared of what came
+                // in of it: it never fails for what was kept. Any other fault (the workspace's
+                // disk, the guest) is the start's, and the pack, good, stays.
+                .Err(b) if kept.is_some() && kept_fault(b.why) => {
+                    kept_drop(keep.root, keep.project, kept_key(repo), "kept.damaged", "it did not go in whole: ${b.why}")
+                    let cleared = try exec(mut c, user, clear_args(REPO, "/tmp"), "/", [])
+                    if cleared is .Ok(r) && r.ok() { try pack_sent(mut c, user, repo, path, refs, scratch, format) } else { .Err(b) }
+                },
+                other => other,
+            }
+        },
         .Err(why) if host_full(why) => .Err(broke("this machine's disk is full: there is no room in $scratch_root to index the pack of $path in")),
         .Err(why) => .Err(broke("making a repository on this machine to index the pack in: $why")),
+    }
+    if lock.is_some() && sent is .Ok((name, sum, bytes)) {
+        // The wall's time, not this run's: a node that starts again keeps the day it counted.
+        let now = objstore.unix_now().to_u64() * 1_000
+        let was_kept = kept is .Some(kp) && kp.name == name
+        if was_kept {
+            kept_touch(keep.root, keep.project, repo, now)
+            std.Log.log(.Info, "node.keep", "the repository of project ${keep.project} came in from the pack this machine kept for its refs", [.Str(telemetry.STATE, "kept.used"), .Uint(telemetry.BYTES, bytes)])
+        } else {
+            let _ = kept_keep(keep.root, keep.project, repo, set, scratch, name, sum, bytes, now)
+        }
+    }
+    match move lock {
+        .Some(l) => l.release(),
+        .None => {},
     }
     let rm = std.sys.command("rm")
     rm.args = ["-rf", "--", scratch.clone()]
     let _ = try std.sys.Process.run_status(rm) // discard: a directory of the node's own state, 0700; what is left of it goes when the node next starts to serve
-    sent?
+    let _ = sent?
+}
+
+/// What a kept pack at fault says first: its own bytes, its index, or what came in of it. Each
+/// drops it, and the start packs its repository again.
+pub const KEPT_PACK_CHANGED: str = "the kept pack is not the one it was kept as"
+pub const KEPT_PACK_CAME_CHANGED: str = "the kept pack came in changed"
+pub const KEPT_INDEX_CHANGED: str = "the kept index is not the one it was kept as"
+/// What a start says when the pack it put in place, with its refs, fails git's check of it
+/// (`pack_sent`, the one place it is said): `kept_fault` reads it back.
+pub const PLACED_WORDS: str = "putting the pack of"
+
+/// Whether a failed start with a kept pack failed for the pack's own fault. Pure.
+pub fn kept_fault(why: str) -> bool {
+    why.starts_with(KEPT_PACK_CHANGED) || why.starts_with(KEPT_PACK_CAME_CHANGED) || why.starts_with(KEPT_INDEX_CHANGED) || why.starts_with(PLACED_WORDS)
+}
+
+/// Where a start may keep what it makes: the node's root and the session's project ('' for a
+/// person's `mend-node run`, which keeps nothing).
+pub struct KeepAt {
+    pub root: str = ""
+    pub project: str = ""
 }
 
 /// Removes what starts left in the node's scratch directory (`scratch_dir`): a node that died
@@ -347,14 +453,27 @@ pub fn clear_scratch(root: str) -> bool needs { std.sys.Process, std.sys.Fs } {
     true
 }
 
-priv fn pack_sent(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, path: str, refs: Refs, scratch: str, format: str) needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+/// The pack of `refs` in `REPO`, as `pack_in` says: the one kept on this machine for them when
+/// `kept` names one, else one git makes of `path` now, indexed in `scratch`. Returns the pack's
+/// name, its SHA-1 and its size, for keeping.
+priv fn pack_sent(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, path: str, refs: Refs, scratch: str, format: str, kept: Option<KeptPack> = .None) -> (str, str, u64) needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     need(exec(mut c, user, ["git", "init", "-q", "--object-format=$format", REPO], "/", [])?, "git init $REPO")?
     let tmp = "$REPO/.git/objects/pack/tmp-${random_hex(6)?}"
     let t0 = std.sys.Clock.now()
     let times = PourTimes {}
-    let (bytes, pack) = send_pack(mut c, user, path, pack_input(refs), scratch, "$tmp.pack", mut times)?
+    let (bytes, pack, sum) = match kept {
+        .Some(kp) => (send_kept(mut c, user, kp, "$tmp.pack", mut times)?, kp.name.clone(), kp.sum.clone()),
+        .None => send_pack(mut c, user, path, pack_input(refs), scratch, "$tmp.pack", mut times)?,
+    }
+    let idx_path = match kept { .Some(kp) => kp.idx.clone(), .None => "$scratch/objects/pack/pack-$pack.idx" }
     let t1 = std.sys.Clock.now()
-    let idx = std.sys.Fs.read("$scratch/objects/pack/pack-$pack.idx") catch { e => fail broke("reading the pack's index on this machine: ${std.text.show(e.kind)}") }
+    let idx = std.sys.Fs.read(idx_path) catch { e => fail broke("reading the pack's index on this machine: ${std.text.show(e.kind)}") }
+    if kept is .Some(kp) {
+        let h = std.crypto.Sha1.new()
+        h.update(idx.view_of())
+        let mine = hex_of(h.finish())
+        if mine != kp.idx_sum { fail broke("$KEPT_INDEX_CHANGED: its SHA-1 here is $mine, not ${kp.idx_sum}") }
+    }
     send_file(mut c, user, idx.view_of(), "$tmp.idx", "the pack's index")?
     let t2 = std.sys.Clock.now()
     let placing = exec_start(mut c, user, ["sh", "-c", PLACE_SCRIPT, REPO, "$tmp.pack", "$tmp.idx", pack.clone(), refs.branch.clone(), refs.head.clone(), repo.clone(), short_branch(refs.branch)], "/", [])?
@@ -363,20 +482,21 @@ priv fn pack_sent(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, 
     if set.is_err() || closed.is_err() { let _ = try c.done(.Stop { name: placing.clone(), grace_ms: 1_000 }) } // discard: what it left says how it ended
     let placed = exec_wait(mut c, placing, "sh")?
     if set is .Err(e) { fail broke("setting the refs of the pack of $path: ${show_error(e)}") }
-    need(placed, "putting the pack of $path in place, with its refs")?
+    need(placed, "$PLACED_WORDS $path in place, with its refs")?
     let t3 = std.sys.Clock.now()
     let checked = exec(mut c, user, ["git", "-C", REPO, "reset", "-q", "--hard"], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?
     if !checked.ok() && disk_full(checked) { fail broke("the workspace's disk is full: the files of $path, from its pack of ${mib(bytes)}, did not fit in $REPO") }
     need(checked, "writing out the files of $path")?
     let t4 = std.sys.Clock.now()
     let in_ms = (t1 - t0) / 1_000_000
-    std.Log.log(.Info, "node.start", "the pack, ${mib(bytes)}, came in in $in_ms ms", [.Str(telemetry.STATE, "start.clone.pack"), .Uint(telemetry.BYTES, bytes), .Uint(telemetry.DURATION_MS, in_ms)])
+    std.Log.log(.Info, "node.start", "the pack, ${mib(bytes)}${if kept.is_some() { ", kept on this machine," } else { "" }}, came in in $in_ms ms", [.Str(telemetry.STATE, "start.clone.pack"), .Uint(telemetry.BYTES, bytes), .Uint(telemetry.DURATION_MS, in_ms)])
     // Where it went: git, or the guest, and of the guest's part its waits for room.
     std.Log.log(.Info, "node.start", "of it, ${times.git_ns / 1_000_000} ms waiting on git, ${times.put_ns / 1_000_000} ms putting its ${times.pieces} pieces in the guest in ${times.waits.calls} calls (${times.waits.send_ns / 1_000_000} ms sending them, ${times.waits.reply_ns / 1_000_000} ms waiting for the replies after), of which the guest's input was full ${times.waits.full} times, ${times.waits.full_ns / 1_000_000} ms waiting for room", [.Str(telemetry.STATE, "start.clone.pieces"), .Uint(telemetry.DURATION_MS, times.put_ns / 1_000_000)])
     let index_ms = (t2 - t1) / 1_000_000
-    std.Log.log(.Info, "node.start", "its index, made on this machine as it came in, went in $index_ms ms after it", [.Str(telemetry.STATE, "start.clone.index"), .Uint(telemetry.BYTES, idx.len()), .Uint(telemetry.DURATION_MS, index_ms)])
+    std.Log.log(.Info, "node.start", if kept.is_some() { "its index, kept with it, went in $index_ms ms after it" } else { "its index, made on this machine as it came in, went in $index_ms ms after it" }, [.Str(telemetry.STATE, "start.clone.index"), .Uint(telemetry.BYTES, idx.len()), .Uint(telemetry.DURATION_MS, index_ms)])
     let out_ms = (t4 - t2) / 1_000_000
     std.Log.log(.Info, "node.start", "its refs were set and its objects checked in ${(t3 - t2) / 1_000_000} ms, and its files written out in ${(t4 - t3) / 1_000_000} ms", [.Str(telemetry.STATE, "start.clone.checkout"), .Uint(telemetry.DURATION_MS, out_ms)])
+    (pack, sum, bytes)
 }
 
 /// What a session of a project on a shallow repository on the node's machine says.
@@ -404,7 +524,7 @@ pub fn clear_args(repo: str, tmp: str) -> Vec<str> {
 /// Puts the code from `repo` at `REPO` in the workspace, cloned there by `git` as `user`, and
 /// returns the commit it starts from. A path on this machine goes in as a bundle of its branches.
 /// Run again after a crash, it starts over.
-pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str) -> str needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str, keep: KeepAt = KeepAt {}) -> str needs { linux.Sys, std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     // What a start cut short left goes with it: the repository, and a bundle a node before the
     // pack (#2423) left in /tmp when it died mid-stream, up to the repository's size.
     need(exec(mut c, user, clear_args(REPO, "/tmp"), "/", [])?, "clear $REPO and any bundle left in /tmp")?
@@ -422,7 +542,7 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, 
         // A shallow clone's bundle names commits it does not hold, and git's clone of it says
         // only "remote did not send all necessary objects": say what to do instead.
         if is_shallow(path) { fail broke(SHALLOW_WORDS) }
-        let done = try pack_in(mut c, user, repo, path, scratch_root)
+        let done = try pack_in(mut c, user, repo, path, scratch_root, keep)
         if done is .Err(b) {
             // Nothing half made stays: the next start finds no repository, and brings it in whole.
             let _ = try exec(mut c, user, ["rm", "-rf", REPO], "/", []) // discard: the start fails with what went wrong, and the next clears it too

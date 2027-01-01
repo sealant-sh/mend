@@ -1,0 +1,51 @@
+namespace store
+
+@tag("db")
+test "a machine may keep the repository of each live session on it whose owner has access, and of nothing else" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("kept for a node") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, _) = two_people()?
+                let pid = p_create_project(ada, "kept", ["/tmp/repo", "/tmp/second"])?.id
+                let share = grant_signed(ada, .ShareProject, pid)? ?? fail sql.Error.NotFound
+                assert set_shared(share, true)? == Visibility.Done
+                let mine = (p_create_session(ada, pid, "")? ?? fail sql.Error.NotFound).id
+                let hers = (p_create_session(carol, pid, "")? ?? fail sql.Error.NotFound).id
+                // On no machine yet: nothing to keep anywhere.
+                assert kept_for_node("n1")?.is_empty()
+                let _ = sql"UPDATE sessions SET node_id = 'n1' WHERE id IN ($mine::uuid, $hers::uuid)".exec()?
+                // The project's first repository, once, though two sessions hold it.
+                assert kept_for_node("n1")? == [KeptRow { project: pid.clone(), repo: "/tmp/repo" }]
+                assert kept_for_node("n2")?.is_empty()
+                // All connected machines at once: the engine's sweep, one query.
+                assert kept_for_nodes(["n1", "n2"])? == [KeptNodeRow { node: "n1", project: pid.clone(), repo: "/tmp/repo" }]
+                assert kept_for_nodes([])?.is_empty()
+                // Its owner leaves: the other session still holds it.
+                let _ = sql"DELETE FROM memberships WHERE person_id = $ada::uuid".exec()?
+                assert kept_for_node("n1")?.len() == 1
+                // The other's owner disabled too: nothing on it has access any more.
+                let _ = sql"UPDATE people SET disabled_at = now() WHERE id = $carol::uuid".exec()?
+                assert kept_for_node("n1")?.is_empty()
+                let _ = sql"UPDATE people SET disabled_at = NULL WHERE id = $carol::uuid".exec()?
+                assert kept_for_node("n1")?.len() == 1
+                // Her session deleted: gone with it.
+                let _ = sql"UPDATE sessions SET deleted_at = now() WHERE id = $hers::uuid".exec()?
+                assert kept_for_node("n1")?.is_empty()
+                let _ = sql"UPDATE sessions SET deleted_at = NULL WHERE id = $hers::uuid".exec()?
+                assert kept_for_node("n1")?.len() == 1
+                // The project deleted: nothing of it is kept anywhere.
+                let _ = sql"UPDATE projects SET deleted_at = now() WHERE id = $pid::uuid".exec()?
+                assert kept_for_node("n1")?.is_empty()
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
