@@ -140,7 +140,9 @@ priv struct ClosedRow { session_id: str, id: str, why: str }
 pub fn close_turn_requests(tx: sql.Tx, turn_id: str) needs { sql.Db } fails { sql.Error } {
     let open_why = "the turn ended before anyone answered"
     let answered_why = "the turn ended before the answer reached the agent"
-    let closed = tx.query_as<ClosedRow>(sql"UPDATE agent_requests SET state = 'closed', why = CASE WHEN state = 'answered' THEN $answered_why ELSE $open_why END, closed_at = now() WHERE turn_id = $turn_id::uuid AND state IN ('open', 'answered') RETURNING session_id::text AS session_id, id, why")?
+    // A publish's answer goes to its landing, not to the agent: one answered stands, and the
+    // landing acts on it (a yes given just before the turn ended still pushes).
+    let closed = tx.query_as<ClosedRow>(sql"UPDATE agent_requests SET state = 'closed', why = CASE WHEN state = 'answered' THEN $answered_why ELSE $open_why END, closed_at = now() WHERE turn_id = $turn_id::uuid AND state IN ('open', 'answered') AND NOT (kind = 'publish' AND state = 'answered') RETURNING session_id::text AS session_id, id, why")?
     for c in closed {
         let rid = c.id.clone()
         let why = c.why.clone()

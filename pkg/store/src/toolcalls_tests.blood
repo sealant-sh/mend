@@ -21,29 +21,39 @@ test "an agent's call of land starts one landing, asks once, takes only yes or n
                 assert running_turn(sid)? == ""
                 let _ = sql"UPDATE turns SET phase = 'running' WHERE id = $tid::uuid".exec()?
                 assert running_turn(sid)? == tid
-                // A call by its op, once.
-                let op = "tool-0123456789abcdef01234567"
-                assert begin_tool_call(sid, op, "land", tid)?
-                assert !begin_tool_call(sid, op, "land", tid)?
-                assert (tool_call(sid, op)? ?? fail sql.Error.NotFound).state == "working"
+                // A refused call by its op, once, its first answer standing.
+                let no = "tool-refused0000000000000000"
+                assert tool_call_done(sid, no, "land", tid, "{\"isError\":true}")?
+                assert !tool_call_done(sid, no, "land", tid, "{\"isError\":false}")?
+                let refused = tool_call(sid, no)? ?? fail sql.Error.NotFound
+                assert refused.state == "done" && refused.result == "{\"isError\":true}"
                 let .Some(g) = grant_as(ada, .UseTool, sid)? else { fail sql.Error.Decode }
-                // Only `UseTool` starts one, from the capture the node saved.
+                // Only `UseTool` starts one, from the capture the node saved: the call and its
+                // landing together, once.
+                let op = "tool-0123456789abcdef01234567"
                 let .Some(land) = grant_as(ada, .Land, sid)? else { fail sql.Error.Decode }
-                assert start_tool_landing(land, sid, "mend/x", tid, 1_700_000_000, 3)? == Started.Gone
-                assert start_tool_landing(g, sid, "mend/x", tid, 1_700_000_000, 0)? == Started.Gone
-                let .Started(l) = start_tool_landing(g, sid, "mend/x", tid, 1_700_000_000, 3)? else { fail sql.Error.Decode }
+                assert start_tool_call(land, sid, op, tid, "mend/x", 1_700_000_000, 3, "busy")? == ToolStart.Gone
+                assert start_tool_call(g, sid, op, tid, "mend/x", 1_700_000_000, 0, "busy")? == ToolStart.Gone
+                assert tool_call(sid, op)? is .None
+                let .Started(l) = start_tool_call(g, sid, op, tid, "mend/x", 1_700_000_000, 3, "busy")? else { fail sql.Error.Decode }
                 assert l.state == "deriving" && l.by_tool && l.turn_id == tid && l.checkpoint_n == 3
-                tool_call_landing(sid, op, l.id)?
-                assert (tool_call(sid, op)? ?? fail sql.Error.NotFound).landing_id == l.id
-                // One landing at a time, a person's or the agent's.
-                assert start_tool_landing(g, sid, "mend/y", tid, 1_700_000_000, 4)? is .Busy(_)
+                let call = tool_call(sid, op)? ?? fail sql.Error.NotFound
+                assert call.state == "working" && call.landing_id == l.id
+                assert start_tool_call(g, sid, op, tid, "mend/x", 1_700_000_000, 3, "busy")? == ToolStart.Repeat
+                // One landing at a time, a person's or the agent's: another call is answered busy.
+                let other = "tool-other000000000000000000"
+                assert start_tool_call(g, sid, other, tid, "mend/y", 1_700_000_000, 4, "the busy words")? is .Busy(_)
+                let b = tool_call(sid, other)? ?? fail sql.Error.NotFound
+                assert b.state == "done" && b.result == "the busy words" && b.landing_id == ""
                 assert p_start_landing(sid, ada, "mend/z", false, 1_700_000_000, 0)? is .Busy(_)
                 // Its checkpoint is the tool's.
                 assert (checkpoint_of(sid, 3)? ?? fail sql.Error.NotFound).by_tool
                 let commit = "c".repeat(40)
                 assert landing_step(l.id, "deriving", "committing", "", 3, 3, "", false)?
                 assert landing_step(l.id, "committing", "asking", "", 3, 3, commit, true)?
-                assert open_landings()?.find { x => x.id == l.id } is .Some(_)
+                // Not asked yet: the askers', not the lander's, whose look it never fills.
+                assert open_landings()?.find { x => x.id == l.id } is .None
+                assert asks_due()?.find { x => x.id == l.id } is .Some(_)
                 // The ask, once, said in the turn's record with what it asks.
                 let rid = "publish-${l.id}"
                 // What it asks, as a client reads it in `turn.request`.
@@ -60,7 +70,12 @@ test "an agent's call of land starts one landing, asks once, takes only yes or n
                 assert answer_request(ans, sid, rid, "accept_for_session", [], "owner")? is .Invalid { .. }
                 assert answer_request(ans, sid, rid, "cancel", [], "owner")? is .Invalid { .. }
                 assert answer_request(ans, sid, rid, "accept", [AnswerDoc { question: "q", answer: "a" }], "owner")? is .Invalid { .. }
+                // Waiting for the answer: neither the askers' nor the lander's.
+                assert asks_due()?.find { x => x.id == l.id } is .None
+                assert open_landings()?.find { x => x.id == l.id } is .None
                 assert answer_request(ans, sid, rid, "decline", [], "owner")? == .Taken
+                // Answered: the lander's again.
+                assert open_landings()?.find { x => x.id == l.id } is .Some(_)
                 let a = publish_request_of(l.id)? ?? fail sql.Error.NotFound
                 assert a.state == "answered" && a.decision == "decline" && a.by_person
                 assert answers_due()?.find { x => x.id == rid } is .None
@@ -81,7 +96,7 @@ test "an agent's call of land starts one landing, asks once, takes only yes or n
                 let done = tool_call(sid, op)? ?? fail sql.Error.NotFound
                 assert done.state == "done" && done.result == "{\"isError\":true}"
                 // A second ask given up by the agent closes, said in the record.
-                let .Started(l2) = start_tool_landing(g, sid, "mend/x", tid, 1_700_000_000, 5)? else { fail sql.Error.Decode }
+                let .Started(l2) = start_tool_call(g, sid, "tool-second00000000000000000", tid, "mend/x", 1_700_000_000, 5, "busy")? else { fail sql.Error.Decode }
                 assert landing_step(l2.id, "deriving", "committing", "", 5, 5, "", false)?
                 assert landing_step(l2.id, "committing", "asking", "", 5, 5, "e".repeat(40), true)?
                 let rid2 = "publish-${l2.id}"
@@ -90,8 +105,19 @@ test "an agent's call of land starts one landing, asks once, takes only yes or n
                 assert (publish_request_of(l2.id)? ?? fail sql.Error.NotFound).state == "closed"
                 assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'turn.request_closed' AND data->>'request_id' = $rid2".scalar<i64>()? == 1
                 assert landing_step(l2.id, "asking", "declined", "gone", 5, 5, "e".repeat(40), true)?
+                // A yes taken just before the turn ends stands: the landing acts on it.
+                let .Started(l4) = start_tool_call(g, sid, "tool-fourth00000000000000000", tid, "mend/u", 1_700_000_000, 7, "busy")? else { fail sql.Error.Decode }
+                assert landing_step(l4.id, "deriving", "committing", "", 7, 7, "", false)?
+                assert landing_step(l4.id, "committing", "asking", "", 7, 7, "f".repeat(40), true)?
+                let rid4 = "publish-${l4.id}"
+                assert open_publish_request(sid, tid, l4.id, rid4, "yes just in time", ask, 3_600)?
+                assert answer_request(ans, sid, rid4, "accept", [], "owner")? == .Taken
+                sql.tx({ mut tx => close_turn_requests(tx, tid)? })?
+                let kept = publish_request_of(l4.id)? ?? fail sql.Error.NotFound
+                assert kept.state == "answered" && kept.decision == "accept"
+                assert landing_step(l4.id, "asking", "declined", "x", 7, 7, "f".repeat(40), true)?
                 // A turn that ended asks nothing.
-                let .Started(l3) = start_tool_landing(g, sid, "mend/v", tid, 1_700_000_000, 6)? else { fail sql.Error.Decode }
+                let .Started(l3) = start_tool_call(g, sid, "tool-third000000000000000000", tid, "mend/v", 1_700_000_000, 6, "busy")? else { fail sql.Error.Decode }
                 let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed', settled_at = now() WHERE id = $tid::uuid".exec()?
                 assert !open_publish_request(sid, tid, l3.id, "publish-${l3.id}", "late", "{}", 3_600)?
                 assert publish_request_of(l3.id)? is .None

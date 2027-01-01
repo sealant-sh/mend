@@ -394,23 +394,45 @@ pub fn start_landing(g: access.Grant, id: str, branch: str, named: bool, when: i
     })?
 }
 
-/// Starts a landing of session `id` to `branch` for its agent's call of `land` in turn `turn`, for
-/// `g` (`UseTool`, the session's owner): from capture `mark_n`, which the node saved for the call,
-/// made a checkpoint marked `by_tool`. The same rules as `start_landing`: one at a time.
-pub fn start_tool_landing(g: access.Grant, id: str, branch: str, turn: str, when: i64, mark_n: i64) -> Started needs { sql.Db } fails { sql.Error } {
-    if g.action() != access.Action.UseTool || g.subject() != id || mark_n <= 0 { return Started.Gone }
+/// What taking an agent's call of `land` came to.
+@derive(Eq, Show)
+pub enum ToolStart {
+    /// Taken, as this landing.
+    Started(LandingRow)
+    /// Its op was taken before: that one stands.
+    Repeat
+    /// Another landing of the session is under way: the call is answered `busy`, not done.
+    Busy(LandingRow)
+    /// The session is deleted, or being deleted.
+    Gone
+}
+
+/// Takes call `op` of session `id`'s agent, a call of `land` to `branch` in turn `turn`, for `g`
+/// (`UseTool`, the session's owner), from capture `mark_n` the node saved for it: the call and its
+/// landing in one transaction, so a server that stops leaves neither or both. The landing starts
+/// at `deriving`, its checkpoint marked `by_tool`; the same rules as `start_landing`, one at a
+/// time, and a call that finds another under way is answered `busy` in the same transaction.
+pub fn start_tool_call(g: access.Grant, id: str, op: str, turn: str, branch: str, when: i64, mark_n: i64, busy: str) -> ToolStart needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.UseTool || g.subject() != id || mark_n <= 0 { return ToolStart.Gone }
     let by = g.person()
+    let b = without_nul(busy)
     sql.tx({ mut tx =>
-        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND deleted_at IS NULL FOR UPDATE")? else { return Started.Gone }
-        if !hold(tx, g)? { return Started.Gone }
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND deleted_at IS NULL FOR UPDATE")? else { return ToolStart.Gone }
+        if !hold(tx, g)? { return ToolStart.Gone }
+        let took = tx.scalar_opt<str>(sql"INSERT INTO tool_calls (session_id, op, tool, turn_id, state) VALUES ($id::uuid, $op, 'land', $turn::uuid, 'working') ON CONFLICT DO NOTHING RETURNING op")?
+        if took.is_none() { return ToolStart.Repeat }
         let select = landing_select()
-        if tx.query_opt<LandingRow>(sql"${sql.frag(select)} WHERE l.session_id = $id::uuid AND l.state IN ('marking', 'deriving', 'committing', 'asking', 'pushing')")? is .Some(l) { return Started.Busy(l) }
-        let .Some(w) = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $id::uuid FOR UPDATE")? else { return Started.Gone }
+        if tx.query_opt<LandingRow>(sql"${sql.frag(select)} WHERE l.session_id = $id::uuid AND l.state IN ('marking', 'deriving', 'committing', 'asking', 'pushing')")? is .Some(l) {
+            let _ = tx.exec(sql"UPDATE tool_calls SET state = 'done', result = $b, done_at = now() WHERE session_id = $id::uuid AND op = $op")?
+            return ToolStart.Busy(l)
+        }
+        let .Some(w) = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $id::uuid FOR UPDATE")? else { return ToolStart.Gone }
         add_checkpoint(tx, w, mark_n)?
         let _ = tx.exec(sql"UPDATE checkpoints SET by_tool = true WHERE worktree_id = $w::uuid AND n = $mark_n")?
         let made = tx.scalar<str>(sql"INSERT INTO landings (session_id, by_id, branch, named, when_secs, state, mark_n, checkpoint_n, by_tool, turn_id) VALUES ($id::uuid, $by::uuid, $branch, true, $when, 'deriving', $mark_n, $mark_n, true, $turn::uuid) RETURNING id::text")?
+        let _ = tx.exec(sql"UPDATE tool_calls SET landing_id = $made::uuid WHERE session_id = $id::uuid AND op = $op")?
         let _ = append_event(tx, id, turn, "landing.started", sql"jsonb_build_object('landing', $made::text, 'branch', $branch::text)")?
-        Started.Started(tx.query_one<LandingRow>(sql"${sql.frag(select)} WHERE l.id = $made::uuid")?)
+        ToolStart.Started(tx.query_one<LandingRow>(sql"${sql.frag(select)} WHERE l.id = $made::uuid")?)
     })?
 }
 
@@ -437,7 +459,16 @@ pub fn landings_of(id: str) -> Vec<LandingRow> needs { sql.Db } fails { sql.Erro
 /// Landings under way, oldest first.
 pub fn open_landings() -> Vec<LandingRow> needs { sql.Db } fails { sql.Error } {
     let select = landing_select()
-    sql"${sql.frag(select)} WHERE l.state IN ('marking', 'deriving', 'committing', 'asking', 'pushing') ORDER BY l.asked_at LIMIT 64".query_as<LandingRow>()?
+    // One that asks its person and waits for the answer is left out: a day's wait of many never
+    // holds up the rest. Its answer brings it back.
+    sql"${sql.frag(select)} WHERE l.state IN ('marking', 'deriving', 'committing', 'asking', 'pushing') AND NOT (l.state = 'asking' AND NOT EXISTS (SELECT 1 FROM agent_requests r WHERE r.landing_id = l.id AND r.state <> 'open')) ORDER BY l.asked_at LIMIT 64".query_as<LandingRow>()?
+}
+
+/// Landings of agents' calls whose commit is made and that have asked nothing yet, oldest first:
+/// the askers' (`asker_once`).
+pub fn asks_due() -> Vec<LandingRow> needs { sql.Db } fails { sql.Error } {
+    let select = landing_select()
+    sql"${sql.frag(select)} WHERE l.state = 'asking' AND NOT EXISTS (SELECT 1 FROM agent_requests r WHERE r.landing_id = l.id) ORDER BY l.asked_at LIMIT 16".query_as<LandingRow>()?
 }
 
 /// The commit the last landing of session `id` that pushed to `branch` pushed, or "".

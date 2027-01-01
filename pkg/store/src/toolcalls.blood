@@ -29,17 +29,14 @@ pub fn running_turn(session: str) -> str needs { sql.Db } fails { sql.Error } {
     sql"SELECT id::text FROM turns WHERE session_id = $session::uuid AND phase IN ('sending', 'running') ORDER BY ordinal DESC LIMIT 1".scalar_opt<str>()? ?? ""
 }
 
-/// Takes call `op` of session `session` to `tool`, in turn `turn` ("" for none): whether it is
-/// new. One taken before is left as it is.
-pub fn begin_tool_call(session: str, op: str, tool: str, turn: str) -> bool needs { sql.Db } fails { sql.Error } {
+/// Call `op` of session `session` to `tool`, in turn `turn` ("" for none), answered at once with
+/// `result` (refused before anything was done): whether this is the first of it. One taken before
+/// is left as it is, and its answer stands.
+pub fn tool_call_done(session: str, op: str, tool: str, turn: str, result: str) -> bool needs { sql.Db } fails { sql.Error } {
     let t: Option<str> = if turn.is_empty() { .None } else { .Some(turn.clone()) }
-    let made = sql"INSERT INTO tool_calls (session_id, op, tool, turn_id, state) VALUES ($session::uuid, $op, $tool, $t::uuid, 'working') ON CONFLICT DO NOTHING RETURNING op".scalar_opt<str>()?
+    let r = without_nul(result)
+    let made = sql"INSERT INTO tool_calls (session_id, op, tool, turn_id, state, result, done_at) VALUES ($session::uuid, $op, $tool, $t::uuid, 'done', $r, now()) ON CONFLICT DO NOTHING RETURNING op".scalar_opt<str>()?
     made.is_some()
-}
-
-/// Call `op` goes on as landing `landing`.
-pub fn tool_call_landing(session: str, op: str, landing: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"UPDATE tool_calls SET landing_id = $landing::uuid WHERE session_id = $session::uuid AND op = $op AND state = 'working'".exec()?
 }
 
 /// Call `op` is answered with `result`, once: whether this answered it.

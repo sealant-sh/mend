@@ -73,6 +73,10 @@ pub fn landing_view(l: store.LandingRow, repo: str) -> api.Landing {
     }
 }
 
+/// What a landing of an agent's call says when the Git login it would push under is not the one
+/// its person said yes to.
+pub const LOGIN_CHANGED: str = "the Git login changed since this was asked: nothing was pushed; the agent can call land again, and its person is asked again"
+
 priv fn short(c: str) -> str { if c.len() > 12 { c[0..12].clone() } else { c.clone() } }
 
 /// `POST /sessions/{id}/land` and `GET /sessions/{id}/landings`.
@@ -203,6 +207,8 @@ pub fn pusher_once(r: Repos, cfg: LandCfg, logins: Option<LoginKey>) -> bool nee
         pushed?
     }
     if taken? { return true }
+    // What an agent's call asks its person, made here, off the lander (`asker.blood`).
+    if asker_once(r, logins)? { return true }
     // Exports to a URL whose bundle the server holds (`exports.blood`), on the same pushers.
     let exports = store.uploaded_exports()?
     let sent = try first_taken(exports) { e =>
@@ -387,6 +393,20 @@ priv fn push_landing(r: Repos, cfg: LandCfg, logins: Option<LoginKey>, c: store.
     // changed may finish.
     let (target, login): (str, Result<gitrepo.Login, str>) = if !by_url { (c.repo.clone(), .Ok(gitrepo.Login {})) } else {
         let d = push_decision(l.by_id, l.session_id, c.repo)?
+        // An agent's call pushes under the login its person said yes to, and no other.
+        if l.by_tool {
+            let asked = match store.publish_request_of(l.id)? {
+                .Some(q) => match (try std.json.decode<api.PublishAsk>(q.data)).ok() { .Some(a) => a.login.clone(), .None => "" },
+                .None => "",
+            }
+            let now = match d.login { .Some(gl) => gl.account.clone(), .None => "" }
+            if asked != now {
+                let _ = store.landing_step(l.id, "pushing", "refused", LOGIN_CHANGED, l.mark_n, l.checkpoint_n, l.commit_id, l.mend_commit)?
+                std.Log.log(.Warn, "server.landing", "landing ${l.id} of session ${l.session_id}: the Git login changed since it was asked; nothing pushed", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, "refused")])
+                Hub.changed(l.session_id)
+                return
+            }
+        }
         let t = match d.url { .Some(u) => u.text(), .None => c.repo.clone() }
         let lg: Result<gitrepo.Login, str> = match logins {
             .Some(k) => push_login(k, r.git, d, l.session_id),
