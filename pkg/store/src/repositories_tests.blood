@@ -84,6 +84,7 @@ test "a session of a project with a second repository reads its first, as it alw
                 let (_, carol, _, sid) = two_people()?
                 let pid = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
                 let first = sql"SELECT url FROM repositories WHERE project_id = $pid::uuid AND position = 1".scalar<str>()?
+                assert run_repositories(sid)?.is_empty()
                 sql"INSERT INTO repositories (project_id, url, position) VALUES ($pid::uuid, 'https://x.test/acme/second', 2)".exec()?
                 let second = sql"SELECT id::text FROM repositories WHERE project_id = $pid::uuid AND position = 2".scalar<str>()?
                 let rid = sql"SELECT id::text FROM repositories WHERE project_id = $pid::uuid AND position = 1".scalar<str>()?
@@ -102,6 +103,10 @@ test "a session of a project with a second repository reads its first, as it alw
                 let kept = kept_for_node("node-a")?
                 assert kept.len() == 1 && kept[0].repo == first
                 assert kept_for_nodes(["node-a"])?.all({ k => k.repo == first })
+                // A turn of it names every repository, in order, with each one's earlier addresses.
+                let run = run_repositories(sid)?
+                assert run.len() == 2 && run[0].url == first && run[0].was == ["https://x.test/acme/was"]
+                assert run[1].url == "https://x.test/acme/second" && run[1].name == "second" && run[1].was == ["https://x.test/acme/second-was"]
             }
         }
         provide { tls.Disabled } { pool.close() }

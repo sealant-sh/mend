@@ -38,7 +38,11 @@ The design was approved by the orchestrator on 2027-01-01, and is built in five 
 - **Git logins.** Each repository is served by the owner's login for its host. The bindings, the
   consent rule and the proxy already take every repository of a project.
 - **Limits.** 8 repositories a session to begin with. A project stored with 9 to 16 is told so when
-  a session is made, with what to do, never at the migration.
+  a session is made, with what to do, never at the migration (`session_repos_refusal`).
+- **Not offered until it is whole.** Until each repository's saves, checkpoints and landing are built
+  (PRs 3 to 5), a session of a project of several is refused as it is now, in words that say what
+  to do. A test makes one with `MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1`, which the server says at
+  its start, as it says each of its test hooks.
 - **A repository's own rules and settings.** The agent starts above the repositories, so it loads
   less of each than it does of the one repository it starts in today (below). So:
   - the note names each repository's rules file that is there (`AGENTS.md`, `CLAUDE.md`), and says
