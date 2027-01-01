@@ -552,14 +552,14 @@ priv fn replay_terminal(mut tun: objstore.Tunnel, mut c: guesthost.Conn<runtime.
     }
 
     let shown = tail.finish()
-    if !term_put(mut tun, .Replay { bytes: shown.len() }) { return "failed" }
+    if term_put(mut tun, .Replay { bytes: shown.len() }) != .Sent { return "failed" }
     let i: u64 = 0
     while i < shown.len() {
         let n = std.num.min(shown.len() - i, nodeproto.MAX_TERM_BYTES)
-        if !term_put(mut tun, .Output { data: shown[i..i + n].to_vec() }) { return "failed" }
+        if term_put(mut tun, .Output { data: shown[i..i + n].to_vec() }) != .Sent { return "failed" }
         i += n
     }
-    if !term_put(mut tun, .Live) { return "failed" }
+    if term_put(mut tun, .Live) != .Sent { return "failed" }
     // How long it took, the journal read and the tail sent: a viewer coming back waits this.
     std.Log.log(.Info, "node.terminal", "a terminal's recent output was replayed to the viewer attaching again", [.Str(telemetry.TERMINAL_ID, name[5..].clone()), .Uint(telemetry.DOWN_BYTES, shown.len()), .Uint(telemetry.UP_BYTES, journal_bytes), .Uint(telemetry.COUNT, end), .Uint(telemetry.DURATION_MS, now_ms() - t0)])
     if exit is .Some(x) {
