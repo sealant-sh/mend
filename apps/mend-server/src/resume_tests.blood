@@ -31,6 +31,18 @@ priv fn node_b(r: Rig) -> NodeB needs { std.sys.Process, std.sys.Fs, std.sys.Env
     NodeB { state, token: file, log: rig_path(r, "node-b.log"), runtime: if rt.is_empty() { r.kit.runtime.clone() } else { rt } }
 }
 
+/// How the session's saves read the workspace on `node` that is neither removed nor discarded,
+/// as JSON, or "" when they list none.
+priv fn b_workspace_json(port: u16, key: str, sid: str, node: str) -> str needs { std.sys.Net, std.sys.Clock } {
+    match try std.json.decode<api.Saves>(saves_body(port, key, sid)) {
+        .Ok(sv) => match sv.workspaces.find({ x => x.node == node && x.label != "removed" && x.label != "discarded" }) {
+            .Some(w) => std.json.encode(w),
+            .None => "",
+        },
+        .Err(_) => "",
+    }
+}
+
 /// The environment node B runs with: the rig's, with its own state and runtime.
 priv fn env_b(r: Rig, b: NodeB) -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
@@ -594,22 +606,29 @@ test "a node cut off while its agent writes loses the session, ships nothing whe
                 let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' MEND_TEST_ARGV_LOG='${rig_path(r, "runs.log")}' '$cli'"
                 let vols = volumes_of(r, s.sid)
                 // --node names the machine whose copy goes. One that holds no workspace of the
-                // session is refused, and so is node B, whose workspace is the live one: neither
-                // stale nor failed to save, it is no one's to discard.
+                // session is refused.
                 let b_ws: Option<api.Workspace> = match try std.json.decode<api.Saves>(saves_body(port, r.key, s.sid)) {
                     .Ok(sv) => sv.workspaces.find { x => x.node != w.node && x.label != "removed" && x.label != "discarded" },
                     .Err(_) => .None,
                 }
                 let nowhere = sh_run("$at discard ${s.sid} $ws --node 00000000-0000-4000-8000-000000000000 </dev/null")?
                 check(mut failures, nowhere.status != (std.sys.Exit.Code { code: 0 }) && nowhere.status != (std.sys.Exit.Code { code: 5 }) && !nowhere.stderr.trim().is_empty(), "`mend discard --node` of a machine that holds none of the session's is refused in words: ${std.text.show(nowhere.status)} ${nowhere.stdout}${nowhere.stderr}")
+                let asked = sh_run("$at discard ${s.sid} $ws --node ${w.node} </dev/null")?
+                let code = ((asked.stdout.split("--confirm ").get_cloned(1) ?? "").split(" ").get_cloned(0) ?? "").trim()
+                // Node B's workspace, the live one, may be discarded by its owner too while no turn
+                // runs there (docs/blood-capture-step5.md, "Discard"), and only with its own code:
+                // its preview names node B's machine, and node A's code discards nothing of it.
                 if b_ws is .Some(bw) {
+                    let b_before = b_workspace_json(port, r.key, s.sid, bw.node)
                     let live = sh_run("$at discard ${s.sid} $ws --node ${bw.node} </dev/null")?
-                    check(mut failures, live.status != (std.sys.Exit.Code { code: 0 }) && live.status != (std.sys.Exit.Code { code: 5 }) && !live.stderr.trim().is_empty(), "`mend discard --node` of node B, whose workspace is live, is refused in words: ${std.text.show(live.status)} ${live.stdout}${live.stderr}")
+                    check(mut failures, live.status == (std.sys.Exit.Code { code: 5 }) && live.stdout.contains("on second") && !live.stdout.contains("on test"), "`mend discard --node` of node B says what is lost there, on second, and changes nothing: ${std.text.show(live.status)} ${live.stdout}${live.stderr}")
+                    let wrong = sh_run("$at discard ${s.sid} $ws --node ${bw.node} --confirm $code </dev/null")?
+                    check(mut failures, !code.is_empty() && wrong.status != (std.sys.Exit.Code { code: 0 }) && !wrong.stderr.trim().is_empty(), "node A's code discards nothing of node B's workspace, refused in words: ${std.text.show(wrong.status)} ${wrong.stdout}${wrong.stderr}")
+                    let b_now = b_workspace_json(port, r.key, s.sid, bw.node)
+                    check(mut failures, !b_before.is_empty() && b_now == b_before, "node B's workspace reads as it did before: before $b_before, now $b_now")
                 } else {
                     check(mut failures, false, "node B's live workspace is listed beside node A's: ${saves_body(port, r.key, s.sid)}")
                 }
-                let asked = sh_run("$at discard ${s.sid} $ws --node ${w.node} </dev/null")?
-                let code = ((asked.stdout.split("--confirm ").get_cloned(1) ?? "").split(" ").get_cloned(0) ?? "").trim()
                 // Exported: what it loses names the branch that has its work, never the saves the
                 // branch holds as lost.
                 let says = if exported.is_empty() { asked.stdout.contains("never reached Mend's store") } else { asked.stdout.contains("on the branch $exported of the project's repository") && !asked.stdout.contains("never reached Mend's store") }
