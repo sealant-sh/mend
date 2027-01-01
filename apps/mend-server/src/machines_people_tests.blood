@@ -165,8 +165,10 @@ priv fn token_and_removal(name: str) -> bool needs { linux.Sys, std.sys.Net, std
             again.env = .Some(aenv)
             let refused = std.sys.Process.run_status(again)?
             check(mut failures, refused.status != (std.sys.Exit.Code { code: 0 }) && "${refused.stdout}${refused.stderr}".contains("already paired") && "${refused.stdout}${refused.stderr}".contains("--again"), "76: mend node pair on a paired machine is refused, saying --again: ${refused.stdout}${refused.stderr}")
+            // The first pairing's code, in pair.log already: --again's must be another.
+            let first_code = pair_code_in(std.path.join(m.dir, "pair.log"), 0, 0)
             let (ap, acode) = start_pair(l, m, ["--again"])?
-            check(mut failures, !acode.is_empty(), "76: mend node pair --again shows a new code: ${std.sys.Fs.read_text(std.path.join(m.dir, "pair.log")) ?? ""}")
+            check(mut failures, !first_code.is_empty() && !acode.is_empty() && acode != first_code, "76: mend node pair --again shows a new code, not the first pairing's ($first_code): $acode; ${std.sys.Fs.read_text(std.path.join(m.dir, "pair.log")) ?? ""}")
             // Its program, not its words: `env`'s own carry MEND_NODE_PROGRAM=…mend-node.
             let cmdline = std.sys.Fs.read_text("/proc/${ap.pid}/cmdline") ?? ""
             let program = cmdline.split("\u{0}").get_cloned(0) ?? ""

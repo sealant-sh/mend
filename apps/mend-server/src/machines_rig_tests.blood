@@ -362,6 +362,9 @@ priv fn password_cookie(l: Lab, key: str, login: str, password: str) -> str need
 /// Pairs machine `m` as `as` (`mine` or `organization`), approved on the approval page by the
 /// person signed in with `cookie`. Returns whether it said it was paired.
 priv fn pair_as(l: Lab, m: Machine, cookie: str, as: str, mut failures: Vec<str>) -> bool needs { linux.Sys, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net } {
+    // pair.log is appended to by every pairing of the machine: this one's word comes after
+    // the ones there already.
+    let said_before = count_of(std.sys.Fs.read_text(std.path.join(m.dir, "pair.log")) ?? "", "Paired: this machine is")
     let started = try start_pair(l, m, [])
     let .Ok((p, code)) = started else {
         failures.push("mend-node pair did not start")
@@ -379,7 +382,7 @@ priv fn pair_as(l: Lab, m: Machine, cookie: str, as: str, mut failures: Vec<str>
     }
     let page = approve_page(l, cookie, code, as)
     check(mut failures, page.contains("<h1>Paired</h1>"), "${m.name} was paired on the approval page: ${page.len()} bytes: ${page[0..std.num.min(page.len(), 400)].clone()}")
-    let paired = wait_said(std.path.join(m.dir, "pair.log"), "Paired: this machine is", 1, 30_000)
+    let paired = wait_said(std.path.join(m.dir, "pair.log"), "Paired: this machine is", said_before + 1, 30_000)
     check(mut failures, paired, "${m.name} said it is paired: ${std.sys.Fs.read_text(std.path.join(m.dir, "pair.log")) ?? ""}")
     kill_bg(p)
     paired
