@@ -342,7 +342,7 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
         // The node starts again: the detached shell runs on, and the server keeps it.
         if node is .Ok(n) { kill_bg(n) }
         let node2 = try bg_node_with(r, port, rig_path(r, "node2.log"), [], hooks)
-        check(mut failures, wait_said(rig_path(r, "node2.log"), "connected to", 1, 60_000), "the node connects again")
+        check(mut failures, until_ms(60_000, { => (try call(port, "GET", "/machines", r.key, "")).ok() is .Some(m) && m.body.contains("\"state\":\"connected\"") }), "the node connects again, as the server has it: what a terminal's route goes by")
         check(mut failures, tl_alive(r, sid, kept) == "alive", "a detached shell outlives its node starting again")
         check(mut failures, tl_listed(port, r.key, sid, kept) == "detached", "and the server still lists it")
         // Attached to again on the node started again, then left again.
