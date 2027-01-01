@@ -61,6 +61,7 @@ mend.server.a ticket opens its terminal once, for its session and its credential
 mend.server.a turn says at most its bound and then that more was refused, and the next turn says what is new again
 mend.server.a value is a person's own login only by the login's secret values, never by its endpoint or what else it holds
 mend.server.a viewer attaches again only to a connected terminal of the same session and incarnation, and a new ticket replaces its viewer
+mend.server.a viewer that goes after its node said the shell ended leaves nothing detached: the terminal ends in the node's word, with the relay's bytes
 mend.server.a viewer that goes without closing detaches a node's terminal, which stays in the list and the limits, and a stand-in's ends
 mend.server.a viewer the relay never took ends its terminal within the time it has, and an attach that never arrived leaves the viewer there
 mend.server.a viewer's end detaches when it went without closing, the server stops, or the line to its machine dropped

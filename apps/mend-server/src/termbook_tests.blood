@@ -440,3 +440,14 @@ test "a viewer's ticket for a terminal that detached before it was spent opens n
     assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [7], 60_000, [9]) == Rearm.Node
     assert b.spend("s1", [7], [1, 2, 3], false, 7_000) == .Some("aaaaaaaaaaaaaaaa")
 }
+
+test "a viewer that goes after its node said the shell ended leaves nothing detached: the terminal ends in the node's word, with the relay's bytes" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    // `exit` typed, the channel's word first, then the tab closed before the relay acted.
+    assert b.ended_by("aaaaaaaaaaaaaaaa", "n1", "exit", 7_000) == NodeSaid.Noted
+    b.detached("aaaaaaaaaaaaaaaa", 7_050, 5, 9)
+    assert !b.holds("aaaaaaaaaaaaaaaa") && b.counts("s1") == (0, 0)
+    let ends = b.take_ends()
+    assert ends.len() == 1 && ends[0].why == "exit" && ends[0].bytes_in == 5 && ends[0].bytes_out == 9
+}

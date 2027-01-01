@@ -505,6 +505,12 @@ pub fn TermBook.detached(mut b: TermBook, id: str, now_ms: u64, bytes_in: u64, b
             b.closed(id, now_ms, bytes_in, bytes_out, "closed")
             return
         }
+        // Its node said its shell ended, and the viewer went before the relay ended it: there is
+        // no shell to keep, so it ends in the node's word, with the relay's bytes.
+        if !e.said.is_empty() {
+            b.closed(id, now_ms, bytes_in, bytes_out, e.said)
+            return
+        }
         e.connected = false
         e.node_connected = false
         e.attached = false
