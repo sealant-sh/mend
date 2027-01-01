@@ -319,7 +319,7 @@ priv fn plain_request(mut p: Proxy, mut c: Conn, move req: egress.Request, host:
     if pol.denies(host) { return reply_and_close(mut c, 403, "revoked") }
     // Plain HTTP never carries a Git login, but a push is refused here too.
     if pol.git_request(host, port, req.method, req.target) is .Refuse { code } {
-        git_refused(pol, code, req.target)
+        git_refused(pol, code)
         return reply_and_close(mut c, 403, code.text())
     }
     if pol.mode == .Restricted {
@@ -440,7 +440,7 @@ priv fn check_request(p: Proxy, c: Conn, mut req: egress.Request, now: u64) -> R
     // refused, since pushes go from the server.
     match pol.git_request(c.host, c.port, req.method, req.target) {
         .Refuse { code } => {
-            git_refused(pol, code, req.target)
+            git_refused(pol, code)
             return .Err((403, code.text()))
         },
         .Add { index } => {
@@ -1421,7 +1421,6 @@ pub fn original_destination(fd: i32) -> Option<egress.Endpoint> needs { linux.Sy
 
 /// A Git request refused, said by its code and the policy's revision, with how many repositories its
 /// bindings hold: never a path, nor anything a guess at one could be checked against.
-priv fn git_refused(pol: egress.Policy, code: egress.GitRefusal, target: str) needs { std.Log } {
-    let _ = target
+priv fn git_refused(pol: egress.Policy, code: egress.GitRefusal) needs { std.Log } {
     std.Log.log(.Info, "egress.git", "a Git request was refused (${code.text()}), with ${pol.git_repo_count()} repositories in the policy's Git bindings", [.Str(telemetry.OUTCOME, code.text()), .Uint(telemetry.REVISION, pol.revision)])
 }
