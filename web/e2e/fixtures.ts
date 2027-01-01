@@ -12,6 +12,13 @@ import { type Forge, makeOperator, type Person, type Postgres, scratchDir, type 
 
 interface Watched {
   readonly errors: string[];
+  /**
+   * Files of the console Chromium dropped because the machine's network changed under it
+   * (`net::ERR_NETWORK_CHANGED`: an interface came or went, loopback's too), and not yet loaded
+   * again: the fixture loads the page again once, right after the `goto` they fell in. Any left
+   * at the end fail the test, as every other file that failed to load does.
+   */
+  readonly networkChanged: string[];
   readonly violations: string[];
   /** Messages a test expects, as a failed load of a file an older build asks for. */
   allow(pattern: RegExp): void;
@@ -23,6 +30,9 @@ interface Watched {
    */
   end(): void;
 }
+
+/** Chromium's own word when it drops what is loading because the machine's network changed. */
+const NETWORK_CHANGED = "net::ERR_NETWORK_CHANGED";
 
 /** A request that found no server to answer it: refused, cut, or given up when the server went. */
 const NO_SERVER = /net::ERR_(CONNECTION_REFUSED|CONNECTION_RESET|CONNECTION_CLOSED|EMPTY_RESPONSE|ABORTED)/;
@@ -73,6 +83,10 @@ export const watch = async (page: Page, watched: Watched, over: () => boolean = 
     const why = r.failure()?.errorText ?? "failed";
     if (!path.startsWith("/assets/")) return;
     if (over() && NO_SERVER.test(why)) return;
+    if (why === NETWORK_CHANGED) {
+      watched.networkChanged.push(path);
+      return;
+    }
     watched.errors.push(`a file of the console failed to load: ${why} ${path}`);
   });
 };
@@ -139,11 +153,12 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
     await use(makeOperator(server.db, scratch));
   },
   watched: [
-    async ({ page }, use) => {
+    async ({ page }, use, info) => {
       const allowed: RegExp[] = [];
       let over = false;
       const watched: Watched = {
         errors: [],
+        networkChanged: [],
         violations: [],
         allow: (p) => allowed.push(p),
         end: () => {
@@ -151,7 +166,24 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
         },
       };
       await watch(page, watched, () => over);
+      // A page whose files the network's change dropped is loaded again, once a test, right after
+      // its `goto` and before the test acts on it; and the run says so. Not mid-test: a reload
+      // there would lose what the test did.
+      const goto = page.goto.bind(page);
+      let again = false;
+      page.goto = async (url, options) => {
+        const before = watched.networkChanged.length;
+        const answer = await goto(url, options);
+        if (again || watched.networkChanged.length === before) return answer;
+        again = true;
+        const dropped = watched.networkChanged.splice(before);
+        const said = `the network changed while ${url} loaded (${NETWORK_CHANGED}: ${dropped.join(", ")}): loaded it again once`;
+        info.annotations.push({ type: "loaded again", description: said });
+        process.stdout.write(`[loaded again] ${info.titlePath.join(" › ")}: ${said}\n`);
+        return await goto(url, options);
+      };
       await use(watched);
+      for (const path of watched.networkChanged) watched.errors.push(`a file of the console failed to load: ${NETWORK_CHANGED} ${path}`);
       const violations = await violationsOf(page);
       const errors = watched.errors.filter((e) => !allowed.some((p) => p.test(e)));
       expect(violations, "requests the content policy blocked").toEqual([]);
