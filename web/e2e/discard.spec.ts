@@ -88,6 +88,48 @@ test("discarding a kept workspace's work shows the server's words, asks for the 
   expect(asked).toEqual([{ workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c" }, { workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c" }, { workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c", confirm: "a1b2c3" }, { workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c" }, { workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c", confirm: "d4e5f6" }]);
 });
 
+test("once a discarded workspace leaves the list, focus goes to the next one's button, then to the tab's first sentence", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const A = "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c";
+  const B = "7d2f4a6c-8e1b-4c3d-9f5a-0b1c2d3e4f5a";
+  const kept = (node: string, machine: string) => ({ node, machine, workspace: "s-old-1", inc: 1, label: "kept", words: "kept: not confirmed saved", can: ["discard"] });
+  // The server's list loses each workspace once it is discarded, as its row no longer offers it.
+  const left = new Set([A, B]);
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/saves`,
+    (r) => json(r, 200, { state: "live", label: "saving as it goes", last_secs: 60, workspaces: [kept(A, "mac-mini"), kept(B, "big-box")].filter((w) => left.has(w.node)) }),
+  );
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/discard`,
+    (r) => {
+      const body = r.request().postDataJSON() as { node: string; confirm?: string };
+      const machine = body.node === A ? "mac-mini" : "big-box";
+      if (body.confirm === undefined) return json(r, 200, { result: "preview", node: body.node, machine, workspace: "s-old-1", label: "kept", lost: LOST_1, code: "a1b2c3" });
+      left.delete(body.node);
+      return json(r, 200, { result: "discarded", node: body.node, machine, workspace: "s-old-1", label: "discarded", lost: LOST_1 });
+    },
+  );
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${sid}`);
+  await page.getByRole("tab", { name: "Saves" }).click();
+  const panel = page.getByRole("tabpanel", { name: "Saves" });
+  const discardOn = async (machine: string) => {
+    await panel.getByRole("listitem").filter({ hasText: `On ${machine}:` }).getByRole("button", { name: "Discard…" }).click();
+    const dialog = page.getByRole("alertdialog", { name: `Discard the work left on ${machine}?` });
+    await dialog.getByLabel("Type discard to lose it").fill("discard");
+    await dialog.getByRole("button", { name: "Discard the work" }).click();
+    await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  };
+  // The first of two: the other's button has the focus, where the gone one was.
+  await discardOn("mac-mini");
+  await expect(panel.getByRole("listitem").filter({ hasText: "On mac-mini:" })).toHaveCount(0);
+  await expect(panel.getByRole("listitem").filter({ hasText: "On big-box:" }).getByRole("button", { name: "Discard…" })).toBeFocused();
+  // The only one left: its section goes with it, and the tab's first sentence has the focus.
+  await discardOn("big-box");
+  await expect(panel.getByRole("heading", { name: "Workspaces kept" })).toHaveCount(0);
+  await expect(panel.locator("p").first()).toBeFocused();
+});
+
 test("work left behind offers its export first in the discard dialog", async ({ page, server, ada, pg }) => {
   const { sid } = await session(server, ada);
   pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved) VALUES ('${sid}', 'mac-mini', 's-left-1', 1, 2)`);
