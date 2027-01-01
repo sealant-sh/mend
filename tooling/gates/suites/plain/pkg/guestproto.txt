@@ -5,6 +5,7 @@ guestproto.a file write names what is wrong with it
 guestproto.a head names a chain plainly and an id of 32 bytes
 guestproto.a keep names two roots apart, absolute and plain, and a user
 guestproto.a start is checked before anything runs
+guestproto.a tool call is taken only within bounds
 guestproto.another version is named, not misread
 guestproto.boot settings and reports come back as they went
 guestproto.every cut and every flipped byte of a boot is refused or read whole

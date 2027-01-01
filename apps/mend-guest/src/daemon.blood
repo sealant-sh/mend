@@ -32,6 +32,8 @@ pub struct Options {
     pub extra_env: Vec<str> = []
     /// The workspace's proxy socket, in a container: the forwarder joins `PROXY_PORT` to it.
     pub forward_to: str = ""
+    /// The directory of the tools socket: `TOOLS_DIR` but in a test.
+    pub tools_dir: str = TOOLS_DIR
 }
 
 /// How long the guest waits before it starts a forwarder that ended again.
@@ -47,6 +49,16 @@ const T_ERR: u64 = 5
 const T_IN: u64 = 6
 const T_POWER: u64 = 7
 const T_WATCH: u64 = 8
+const T_TOOLS: u64 = 9
+const T_TOOL: u64 = 10
+
+/// Where a process of the workspace calls Mend's tools (`mend-guest tools`): a socket anyone in the
+/// workspace may connect to, in a directory only root writes, so nothing can put another socket in
+/// its place. One line in, one line out, for each call.
+pub const TOOLS_DIR: str = "/run/mend-guest"
+
+/// The tools socket in directory `dir`.
+pub fn tools_socket(dir: str) -> str { "$dir/tools.sock" }
 
 priv fn token(kind: u64, key: u64) -> u64 { (key << 8) | kind }
 
@@ -95,10 +107,33 @@ priv struct Client {
     peer: i32 = 0
 }
 
+/// A connection to the tools socket: one call, held until the node answers it, then written back
+/// and closed.
+priv struct ToolClient {
+    key: u64
+    fd: i32
+    line: std.bytes.Bytes = std.bytes.Bytes.new()
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    watch: u32 = 0
+    /// The call it made, once its line came.
+    op: str = ""
+    /// Its answer is in `out`: it closes once that is written.
+    done: bool = false
+    dead: bool = false
+}
+
 priv struct Guest {
     ep: i32
     sig: i32
     listen: i32
+    /// The tools socket's listener, -1 when there is none.
+    tools_listen: i32 = -1
+    tool_clients: Vec<ToolClient> = []
+    /// The calls held until the node answers them, and the ops of those whose caller went away,
+    /// to be said once.
+    calls: Vec<guestproto.ToolCall> = []
+    calls_gone: Vec<str> = []
     dir: str
     opts: Options
     euid: i64
@@ -536,6 +571,14 @@ priv fn handle(mut g: Guest, ci: u64, id: u64, req: guestproto.Request, now: u64
         },
         .Status => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
         .Close { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
+        .ToolCalls => {
+            let gone = std.mem.take(mut g.calls_gone)
+            return .Some(.Calls { calls: g.calls.clone(), gone })
+        },
+        .ToolDone { op, result } => {
+            tool_done(mut g, op, result)
+            return .Some(.Done)
+        },
         _ => {},
     }
     .Some(handle_process(mut g, ci, req, now))
@@ -759,6 +802,13 @@ priv fn dispatch(mut g: Guest, tok: u64, flags: u32, now: u64) needs { std.Log, 
     let readable = (flags & (EPOLLIN | EPOLLHUP | EPOLLERR)) != 0
     let writable = (flags & EPOLLOUT) != 0
     if kind == T_LISTEN { accept(mut g); return }
+    if kind == T_TOOLS { accept_tools(mut g); return }
+    if kind == T_TOOL {
+        let .Some(ti) = g.tool_clients.find_index { c => c.key == key } else { return }
+        if readable { on_tool_client(mut g, ti, now) }
+        if writable { flush_tool(mut g.tool_clients[ti]) }
+        return
+    }
     if kind == T_WATCH {
         g.sv.on_watch(key, now)
         return
@@ -841,6 +891,7 @@ priv fn settle(mut g: Guest) needs { Sys } {
         c.watch = rewatch(ep, c.fd, c.watch, ev, token(T_CLIENT, c.key))
     }
     for p in mut g.procs { rewatch_proc(ep, mut p) }
+    settle_tools(mut g)
     sync_watches(mut g)
 }
 
@@ -943,6 +994,8 @@ priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vso
     let _ = Sys.watch(ep, WATCH_ADD, sig, EPOLLIN, token(T_SIGNAL, 0))
     for fd in inputs { let _ = Sys.watch(ep, WATCH_ADD, fd, EPOLLIN, token(T_POWER, fd.to_u64())) }
     let g = Guest { ep, sig, listen, dir: dir.clone(), opts: opts.clone(), euid: Sys.euid().to_i64(), vsock, inputs: inputs.clone(), sv: open_saver(state) }
+    g.tools_listen = listen_tools(g.opts.tools_dir)
+    if g.tools_listen >= 0 { let _ = Sys.watch(ep, WATCH_ADD, g.tools_listen, EPOLLIN, token(T_TOOLS, 0)) }
     keep_forwarder(mut g, now())
     g.sv.begin(now())
     sync_watches(mut g)
@@ -975,6 +1028,11 @@ priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vso
         if finished(mut g, t) { break }
     }
     for c in g.clients { let _ = Sys.close(c.fd) }
+    for c in g.tool_clients { let _ = Sys.close(c.fd) }
+    if g.tools_listen >= 0 {
+        let _ = Sys.close(g.tools_listen)
+        let _ = Sys.unlink(cpath(tools_socket(g.opts.tools_dir)).view_of())
+    }
     for fd in g.inputs { let _ = Sys.close(fd) }
     // Journal files open for writing would keep their disk from going read-only.
     for p in g.procs {
@@ -985,4 +1043,162 @@ priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vso
     let _ = Sys.close(ep)
     std.Log.log(.Info, "guest.daemon", "stopped")
     0
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tools socket: the agent's calls of Mend's tools, held until the node answers them.
+
+/// The most tool connections held at once, and the longest line one may send.
+const MAX_TOOL_CLIENTS: u64 = 32
+const TOOL_LINE_MAX: u64 = 1_048_576 + 512
+
+/// Listens on the tools socket, made anyone's to connect to, in `dir`, made the guest's alone to
+/// write. -1, said, when it cannot: the workspace then has no tools, and everything else goes on.
+priv fn listen_tools(dir: str) -> i32 needs { std.Log, Sys } {
+    let sock = tools_socket(dir)
+    if Sys.make_dir(cpath(dir).view_of()) < 0 {
+        std.Log.log(.Warn, "guest.tools", "cannot make $dir: the agent has no tools here", [.Str(telemetry.ERROR_PLACE, "guest.tools.listen")])
+        return -1
+    }
+    let _ = Sys.chmod(cpath(dir).view_of(), 0o755)
+    let _ = Sys.unlink(cpath(sock).view_of())
+    let fd = Sys.listen(cpath(sock).view_of())
+    if fd < 0 {
+        std.Log.log(.Warn, "guest.tools", "cannot listen on $sock: errno ${-fd}: the agent has no tools here", [.Str(telemetry.ERROR_PLACE, "guest.tools.listen")])
+        return -1
+    }
+    let _ = Sys.chmod(cpath(sock).view_of(), 0o666)
+    std.Log.log(.Info, "guest.tools", "the agent's tools are on $sock")
+    fd
+}
+
+priv fn accept_tools(mut g: Guest) needs { std.Log, Sys } {
+    loop {
+        let fd = Sys.accept(g.tools_listen)
+        if fd < 0 { break }
+        if g.tool_clients.len() >= MAX_TOOL_CLIENTS {
+            std.Log.log(.Warn, "guest.tools", "refused a tool connection: $MAX_TOOL_CLIENTS already")
+            let _ = Sys.close(fd)
+            continue
+        }
+        let key = g.next_key
+        g.next_key += 1
+        g.tool_clients.push(ToolClient { key, fd })
+    }
+}
+
+/// Reads a tool connection's line, and takes its call once the line is whole.
+priv fn on_tool_client(mut g: Guest, ti: u64, now: u64) needs { std.Log, Sys } {
+    let c = g.tool_clients[ti]
+    if c.dead || c.done || !c.op.is_empty() {
+        // A connection that made its call says nothing more; one that closes gives its call up.
+        let buf = std.bytes.Bytes.zeroed(64)
+        let n = Sys.read(c.fd, mut buf.slice_mut(0, 64))
+        if n == 0 || (n < 0 && n != -EAGAIN) { tool_client_gone(mut g, ti) }
+        return
+    }
+    let buf = std.bytes.Bytes.zeroed(READ_CHUNK)
+    let n = Sys.read(c.fd, mut buf.slice_mut(0, READ_CHUNK))
+    if n == -EAGAIN { return }
+    if n <= 0 {
+        tool_client_gone(mut g, ti)
+        return
+    }
+    g.tool_clients[ti].line.push_bytes(buf.view_range(0, n.to_u64()))
+    let line = g.tool_clients[ti].line.clone()
+    let at: Option<u64> = std.bytes.find_byte_opt(line.view_of(), '\n')
+    let .Some(end) = at else {
+        if line.len() > TOOL_LINE_MAX { answer_tool(mut g.tool_clients[ti], tools.call_result("a tool call is at most $TOOL_LINE_MAX bytes", true)) }
+        return
+    }
+    match take_call(g, line.view_range(0, end), now) {
+        .Ok(call) => {
+            let op = call.op.clone()
+            g.tool_clients[ti].op = op.clone()
+            // A call made again, by a caller that lost its connection, is the same call.
+            if (g.calls.find { k => k.op == op }) is .None { g.calls.push(call) }
+            g.calls_gone.retain { o => o != op }
+            std.Log.log(.Info, "guest.tools", "took a tool call", [.Str(telemetry.OUTCOME, "taken")])
+        },
+        .Err(why) => answer_tool(mut g.tool_clients[ti], tools.call_result(why, true)),
+    }
+}
+
+/// The call one line of a tool connection makes: `{"op", "tool", "arguments"}`, within bounds.
+priv fn take_call(g: Guest, line: [u8], now: u64) -> Result<guestproto.ToolCall, str> {
+    if g.calls.len() >= guestproto.MAX_TOOL_CALLS { return .Err("${guestproto.MAX_TOOL_CALLS} tool calls wait already: wait for one to end") }
+    let parsed = try std.json.decode_value_bytes(line, 32)
+    let .Ok(v) = parsed else { return .Err("a tool call is one line of JSON") }
+    let op = match try v.get("op") { .Ok(.Str { value }) => value, _ => return .Err("a tool call names its op") }
+    if !guestproto.op_ok(op) { return .Err("an op is 8 to ${guestproto.MAX_OP} of letters, digits, '.', '_' and '-'") }
+    let tool = match try v.get("tool") { .Ok(.Str { value }) => value, _ => return .Err("a tool call names its tool") }
+    if tool.is_empty() || tool.len() > guestproto.MAX_TOOL { return .Err("no such tool") }
+    let arguments = match try v.get("arguments") { .Ok(a) => a.encode(), .Err(_) => "{}" }
+    if arguments.len() > guestproto.MAX_TOOL_BYTES { return .Err("a call's arguments are at most ${guestproto.MAX_TOOL_BYTES} bytes") }
+    .Ok(guestproto.ToolCall { op, tool, arguments, at_ms: now })
+}
+
+/// A tool connection closed before its answer: its call is given up, and the node is told once.
+priv fn tool_client_gone(mut g: Guest, ti: u64) {
+    let op = g.tool_clients[ti].op.clone()
+    g.tool_clients[ti].dead = true
+    if op.is_empty() || g.tool_clients[ti].done { return }
+    // Another connection may have made the same call again.
+    if (g.tool_clients.find { c => !c.dead && c.op == op }) is .Some(_) { return }
+    if (g.calls.find { k => k.op == op }) is .Some(_) {
+        g.calls.retain { k => k.op != op }
+        if !g.calls_gone.contains(op) { g.calls_gone.push(op) }
+    }
+}
+
+/// The node's answer to call `op`: written to each connection that made it, and the call
+/// forgotten. One with no call is an answer that came again: nothing to do.
+priv fn tool_done(mut g: Guest, op: str, result: str) needs { std.Log } {
+    g.calls.retain { k => k.op != op }
+    // The answer goes on as one line of JSON, whatever came: a result the guest cannot read is
+    // said as one, never passed on to break the caller's lines.
+    let parsed = try std.json.decode_value_bytes(std.bytes.of_str(result).view_of(), 32)
+    let line = match parsed {
+        .Ok(v) => v.encode(),
+        .Err(_) => {
+            std.Log.log(.Warn, "guest.tools", "the node's answer to a call is not JSON", [.Str(telemetry.ERROR_KIND, "bad_answer"), .Str(telemetry.ERROR_PLACE, "guest.tools.done")])
+            tools.call_result("Mend's answer to this call could not be read: whether it was done is not known; ask the person", true)
+        },
+    }
+    for c in mut g.tool_clients {
+        if c.op == op && !c.done && !c.dead { answer_tool(mut c, line) }
+    }
+    std.Log.log(.Info, "guest.tools", "answered a call", [.Str(telemetry.OUTCOME, "answered")])
+}
+
+priv fn answer_tool(mut c: ToolClient, result: str) {
+    c.out.push_str(result)
+    c.out.push_byte('\n')
+    c.done = true
+}
+
+priv fn flush_tool(mut c: ToolClient) needs { Sys } {
+    while c.sent < c.out.len() {
+        let n = Sys.write(c.fd, c.out.view_range(c.sent, c.out.len()))
+        if n > 0 { c.sent += n.to_u64() } else {
+            if n != -EAGAIN { c.dead = true }
+            break
+        }
+    }
+}
+
+/// After the events: each answered connection written and closed, each dead one closed, and each
+/// watched for what it needs.
+priv fn settle_tools(mut g: Guest) needs { Sys } {
+    for c in mut g.tool_clients {
+        if !c.dead && c.sent < c.out.len() { flush_tool(mut c) }
+        if c.done && c.sent >= c.out.len() { c.dead = true }
+    }
+    for c in g.tool_clients { if c.dead { let _ = Sys.close(c.fd) } }
+    g.tool_clients.retain { c => !c.dead }
+    let ep = g.ep
+    for c in mut g.tool_clients {
+        let ev = EPOLLIN | (if c.sent < c.out.len() { EPOLLOUT } else { 0 })
+        c.watch = rewatch(ep, c.fd, c.watch, ev, token(T_TOOL, c.key))
+    }
 }

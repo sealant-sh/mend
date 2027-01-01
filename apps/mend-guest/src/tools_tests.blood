@@ -1,0 +1,321 @@
+namespace guest
+
+// The agent's tool calls through the guest, run as the built program ($MEND_GUEST_BIN): the guest
+// on a socket of the test's own, as the first process of a namespace of its own, with its tools
+// socket in the test's directory, and `mend-guest tools` as the agent would start it, reading
+// lines the test's script writes. The test plays the node: it reads the calls (`ToolCalls`) and
+// answers them (`ToolDone`). Tagged `guest-bin`; without the variable each test says SKIPPED,
+// which fails CI.
+
+priv struct TRig {
+    bin: str
+    dir: str
+    socket: str
+    /// The `unshare` process; the guest is its child.
+    pid: str = ""
+}
+
+priv fn tsh(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", "set -eu\n$script"]
+    let out = std.sys.Process.run(c) catch {
+        std.sys.Nonzero { output } => {
+            let _ = dbg(output.stderr.clone())
+            fail std.sys.Nonzero { output }
+        }
+        e => fail e
+    }
+    out.stdout
+}
+
+priv fn tsh_ok(script: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", script.clone()]
+    let st = try std.sys.Process.run_status(c)
+    match st { .Ok(o) => o.status == .Code { code: 0 }, .Err(_) => false }
+}
+
+priv fn tools_bin() -> Option<str> needs { std.sys.Env } {
+    let b = std.sys.Env.var("MEND_GUEST_BIN") ?? ""
+    if b.is_empty() { .None } else { .Some(b) }
+}
+
+priv fn trig(bin: str) -> TRig needs { std.sys.Process, Sys } fails { std.sys.IoError, std.sys.Nonzero } {
+    let dir = tsh("mktemp -d \"$${TMPDIR:-/tmp}/mend-guest-tools.XXXXXX\"")?.trim()
+    let _ = tsh("mkdir -p '$dir/state'")?
+    let r = TRig { bin: bin.clone(), dir: dir.clone(), socket: "$dir/g.sock" }
+    let inner = "exec '$bin' serve --socket '${r.socket}' --state '$dir/state' --tools-dir '$dir/tools'"
+    let _ = tsh("cat > '$dir/up.sh' <<'EOF'\n$inner\nEOF")?
+    r.pid = tsh("setsid unshare --user --map-root-user --mount --pid --fork --mount-proc bash '$dir/up.sh' >>'$dir/guest.log' 2>&1 </dev/null & echo $$!")?.trim()
+    for _ in 0..1000 {
+        if tsh_ok("test -S '${r.socket}' && test -S '$dir/tools/tools.sock'") { return r }
+        let _ = Sys.sleep_ms(10)
+    }
+    let _ = dbg(tsh("cat '$dir/guest.log'") ?? "")
+    assert false
+    r
+}
+
+/// Stops the guest the way a node does, killing it and its namespace only if it did not stop; the
+/// agent's side ends when its script is told to.
+priv fn TRig.done(mut r: TRig) needs { linux.Sys, std.sys.Fs, std.sys.Process, Sys } {
+    let _ = tsh_ok("touch '${r.dir}/close'")
+    if !r.pid.is_empty() {
+        let opened = try Conn.open(r.socket)
+        if opened is .Ok(c) {
+            let _ = try c.call(.Shutdown { grace_ms: 500 })
+            c.close()
+        }
+        if till_sh("! kill -0 ${r.pid} 2>/dev/null") { r.pid = "" }
+    }
+    if !r.pid.is_empty() {
+        // The rig's own `unshare` (which `setsid` became), running this rig's `up.sh`: never by a
+        // pid alone (`testkill`).
+        let pid = std.num.parse_u64(r.pid) ?? 0
+        let refused = testkill.kill_tree(pid, testkill.Its { programs: ["unshare", "setsid"], dir: r.dir.clone() }, 9)
+        if !refused.is_empty() { let _ = dbg("the guest ${r.pid} was not killed: ${std.text.join(refused, "; ")}") }
+        for _ in 0..500 {
+            if !tsh_ok("kill -0 ${r.pid} 2>/dev/null") { break }
+            let _ = Sys.sleep_ms(10)
+        }
+    }
+    let _ = till_sh("! test -e '${r.dir}/agent.running'")
+    let _ = tsh_ok("rm -rf '${r.dir}'")
+}
+
+/// Starts `mend-guest tools` as the agent would, its input the lines of `steps`: each step is
+/// written once the file it names is in the rig's directory ("" for at once). Its input stays
+/// open until `close` is, or the directory is gone: nothing of it outlives the test.
+priv fn TRig.agent(r: TRig, steps: Vec<(str, str)>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let d = r.dir.clone()
+    let script = "touch '$d/agent.running'\n{\n"
+    for (when, line) in steps {
+        if !when.is_empty() { script.push("  while [ ! -e '$d/$when' ] && [ -d '$d' ]; do sleep 0.02; done\n") }
+        script.push("  printf '%s\\n' ${shq(line)}\n")
+    }
+    script.push("  while [ ! -e '$d/close' ] && [ -d '$d' ]; do sleep 0.02; done\n")
+    script.push("} | '${r.bin}' tools --tools-dir '$d/tools' > '$d/out' 2> '$d/agent.err'\necho $$? > '$d/agent.exit'\nrm -f '$d/agent.running'\n")
+    let _ = tsh("cat > '$d/agent.sh' <<'EOF'\n${script}EOF")?
+    let _ = tsh("setsid bash '$d/agent.sh' </dev/null >/dev/null 2>&1 &")?
+}
+
+
+priv fn shq(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+priv fn TRig.go(r: TRig, name: str) needs { std.sys.Process } { let _ = tsh_ok("touch '${r.dir}/$name'") }
+
+/// The lines the agent has read, as they stand.
+priv fn TRig.out(r: TRig) -> str needs { std.sys.Process } { tsh("cat '${r.dir}/out' 2>/dev/null || true") ?? "" }
+
+/// Whether `script` succeeds within 20 s, asked every 20 ms.
+priv fn till_sh(script: str) -> bool needs { std.sys.Process, Sys } {
+    for _ in 0..1000 {
+        if tsh_ok(script) { return true }
+        let _ = Sys.sleep_ms(20)
+    }
+    false
+}
+
+/// The line of the agent's output that answers request `id`, once there is one within 20 s.
+priv fn TRig.answer(r: TRig, id: u64) -> str needs { std.sys.Process, Sys } {
+    for _ in 0..1000 {
+        for l in r.out().split("\n") {
+            if l.contains("\"id\":$id,") || l.contains("\"id\":$id}") { return l.clone() }
+        }
+        let _ = Sys.sleep_ms(20)
+    }
+    ""
+}
+
+priv fn TRig.ask(r: TRig, req: guestproto.Request) -> guestproto.Reply needs { Sys } fails { Broke } {
+    let c = Conn.open(r.socket)?
+    let got = try c.call_within(req, 10_000)
+    c.close()
+    if got is .Err(e) { let _ = dbg(e.why.clone()) }
+    got?
+}
+
+/// The calls and the ops said gone since the first look, once `ok` holds of them, within 20 s.
+priv fn TRig.calls_when(r: TRig, ok: (Vec<guestproto.ToolCall>, Vec<str>) -> bool) -> (Vec<guestproto.ToolCall>, Vec<str>) needs { Sys } {
+    let calls: Vec<guestproto.ToolCall> = []
+    let gone: Vec<str> = []
+    for _ in 0..1000 {
+        let rep = r.ask(.ToolCalls) ?? guestproto.Reply.Done
+        if rep is .Calls { calls: c, gone: g } {
+            calls = c.clone()
+            for o in g { gone.push(o.clone()) }
+        }
+        if ok(calls.clone(), gone.clone()) { break }
+        let _ = Sys.sleep_ms(20)
+    }
+    (calls, gone)
+}
+
+/// What the tools socket answers line `line`, sent as any process of the workspace might.
+priv fn said(r: TRig, line: str) -> str needs { std.sys.Process } {
+    let sock = "${r.dir}/tools/tools.sock"
+    let py = "import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(open(sys.argv[2],'rb').read()); s.shutdown(socket.SHUT_WR); print(s.makefile().readline().strip())"
+    tsh("printf '%s\\n' ${shq(line)} > '${r.dir}/line'; python3 -I -c ${shq(py)} '$sock' '${r.dir}/line'") ?? ""
+}
+
+priv const INIT: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}"
+priv const INITED: str = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+priv const LIST: str = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}"
+
+priv fn land_call(id: u64, name: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"land\",\"arguments\":{\"name\":${std.json.encode(name)}}}}"
+}
+
+/// Notes `what` as failed unless `ok`. A test's body notes what failed and ends; the test stops its
+/// rig and only then fails, since a failed assert would leave the guest running.
+priv fn ck(mut bad: Vec<str>, ok: bool, what: str) { if !ok { bad.push(what.clone()) } }
+
+/// After a test's body: what it noted, and its failure if it failed, said; then the test fails
+/// on any of them.
+priv fn finish(mut bad: Vec<str>, ran: Result<(), Broke>) {
+    if ran is .Err(e) { bad.push("a step failed: ${e.why}") }
+    for b in bad { let _ = dbg(b.clone()) }
+    assert bad.is_empty()
+}
+
+priv fn answered_one_line(r: TRig, mut bad: Vec<str>) needs { std.sys.Process, Sys } fails { Broke } {
+    r.agent([("", INIT), ("", INITED), ("", LIST), ("", land_call(3, "fix-one")), ("second", land_call(4, "fix-two")), ("second", land_call(5, "fix-three"))]) ?? {
+        bad.push("the agent did not start")
+        return
+    }
+    ck(mut bad, r.answer(1).contains("\"serverInfo\""), "initialize answered")
+    ck(mut bad, r.answer(2).contains("\"name\":\"land\""), "tools/list answered")
+    // The call is the guest's until the node answers: the agent has no answer meanwhile.
+    let (calls, _) = r.calls_when({ c, _ => c.len() == 1 })
+    if calls.len() != 1 {
+        bad.push("one call waits, not ${calls.len()}")
+        return
+    }
+    ck(mut bad, calls[0].tool == "land", "the call is land's")
+    ck(mut bad, calls[0].arguments == "{\"name\":\"fix-one\"}", "the call's arguments, as given: ${calls[0].arguments}")
+    ck(mut bad, calls[0].op.starts_with("tool-") && calls[0].op.len() == 29, "the op is tool- and 24 hex digits: ${calls[0].op}")
+    ck(mut bad, !r.out().contains("\"id\":3"), "no answer before the node's")
+    // A call asked for again is the same one, still waiting.
+    let (again, _) = r.calls_when({ c, _ => c.len() == 1 })
+    ck(mut bad, again.len() == 1 && again[0].op == calls[0].op, "the same call, asked again")
+    // An answer that is not one line of JSON is said as unreadable, never passed on.
+    ck(mut bad, r.ask(.ToolDone { op: calls[0].op.clone(), result: "{\"content\":\n[" })? is .Done, "the bad answer taken")
+    let first = r.answer(3)
+    ck(mut bad, first.contains("\"isError\":true") && first.contains("could not be read"), "a bad answer said as unreadable: $first")
+    // An answer came again: nothing to do, and nothing breaks.
+    ck(mut bad, r.ask(.ToolDone { op: calls[0].op.clone(), result: tools.call_result("again", false) })? is .Done, "an answer again taken")
+    // The next call waits while one is under way, and the one after it is refused at once.
+    r.go("second")
+    let (next, _) = r.calls_when({ c, _ => c.len() == 1 && c[0].arguments.contains("fix-two") })
+    if next.len() != 1 || next[0].op == calls[0].op {
+        bad.push("the second call waits with an op of its own")
+        return
+    }
+    ck(mut bad, r.answer(5).contains("already under way"), "a third call refused while the second waits")
+    ck(mut bad, !r.out().contains("\"id\":4"), "no answer to the second before the node's")
+    ck(mut bad, r.ask(.ToolDone { op: next[0].op.clone(), result: tools.call_result("landed as mend/fix-two\nline two", false) })? is .Done, "the answer taken")
+    let second = r.answer(4)
+    ck(mut bad, second.contains("landed as mend/fix-two\\nline two") && second.contains("\"isError\":false"), "the answer, whole on one line: $second")
+    let (left, _) = r.calls_when({ c, _ => c.is_empty() })
+    ck(mut bad, left.is_empty(), "no call left")
+    r.go("close")
+    ck(mut bad, till_sh("test \"$$(cat '${r.dir}/agent.exit' 2>/dev/null)\" = 0"), "the agent's side ends well")
+}
+
+@tag("guest-bin")
+@timeout(ms: 180_000)
+test "a tool call waits in the guest until the node answers it, and the answer reaches the agent as one line" {
+    provide { linux.Sys, std.sys.Host, Sys } {
+        let .Some(bin) = tools_bin() else {
+            std.test.skip("needs MEND_GUEST_BIN, a built mend-guest")
+            return
+        }
+        let r = trig(bin)?
+        let bad: Vec<str> = []
+        let ran = try answered_one_line(r, mut bad)
+        r.done()
+        finish(mut bad, ran)
+    }
+}
+
+priv fn given_up(r: TRig, mut bad: Vec<str>) needs { std.sys.Process, Sys } fails { Broke } {
+    let cancel = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":3,\"reason\":\"the person stopped it\"}}"
+    let ping = "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"ping\"}"
+    r.agent([("", INIT), ("", INITED), ("", land_call(3, "fix-one")), ("cancel", cancel), ("cancel", ping), ("again", land_call(7, "fix-two"))]) ?? {
+        bad.push("the agent did not start")
+        return
+    }
+    let (calls, _) = r.calls_when({ c, _ => c.len() == 1 })
+    if calls.len() != 1 {
+        bad.push("one call waits, not ${calls.len()}")
+        return
+    }
+    let op = calls[0].op.clone()
+    r.go("cancel")
+    ck(mut bad, r.answer(6).contains("\"result\":{}"), "a ping answered after the cancel")
+    let (after, gone) = r.calls_when({ c, g => c.is_empty() && g.contains(op) })
+    ck(mut bad, after.is_empty() && gone == [op.clone()], "the cancelled call said gone")
+    // Said once: the next read has it no more.
+    let (_, gone_again) = r.calls_when({ _, _ => true })
+    ck(mut bad, gone_again.is_empty(), "gone said once")
+    ck(mut bad, r.ask(.ToolDone { op: op.clone(), result: tools.call_result("landed", false) })? is .Done, "a late answer taken")
+    ck(mut bad, !r.out().contains("\"id\":3"), "no answer to a cancelled call")
+    // The agent ending gives up its call the same way.
+    r.go("again")
+    let (second, _) = r.calls_when({ c, _ => c.len() == 1 })
+    if second.len() != 1 {
+        bad.push("the next call waits")
+        return
+    }
+    let op2 = second[0].op.clone()
+    r.go("close")
+    let (_, gone2) = r.calls_when({ c, g => c.is_empty() && g.contains(op2) })
+    ck(mut bad, gone2 == [op2.clone()], "the call of an agent that ended said gone")
+    ck(mut bad, till_sh("test \"$$(cat '${r.dir}/agent.exit' 2>/dev/null)\" = 0"), "the agent's side ends well")
+}
+
+@tag("guest-bin")
+@timeout(ms: 180_000)
+test "a call the agent cancels, or whose agent ends, is said gone to the node once, and its late answer changes nothing" {
+    provide { linux.Sys, std.sys.Host, Sys } {
+        let .Some(bin) = tools_bin() else {
+            std.test.skip("needs MEND_GUEST_BIN, a built mend-guest")
+            return
+        }
+        let r = trig(bin)?
+        let bad: Vec<str> = []
+        let ran = try given_up(r, mut bad)
+        r.done()
+        finish(mut bad, ran)
+    }
+}
+
+priv fn within_bounds(r: TRig, mut bad: Vec<str>) needs { std.sys.Process, Sys } {
+    let sock = "${r.dir}/tools/tools.sock"
+    // Each line as a process of the workspace might send it, straight to the socket.
+    ck(mut bad, said(r, "not json").contains("one line of JSON"), "not JSON refused")
+    ck(mut bad, said(r, "{\"tool\":\"land\"}").contains("names its op"), "no op refused")
+    ck(mut bad, said(r, "{\"op\":\"short\",\"tool\":\"land\"}").contains("8 to 64"), "a short op refused")
+    ck(mut bad, said(r, "{\"op\":\"tool-../../etc\",\"tool\":\"land\"}").contains("8 to 64"), "an op of other characters refused")
+    ck(mut bad, said(r, "{\"op\":\"tool-aaaaaaaa\"}").contains("names its tool"), "no tool refused")
+    let (calls, gone) = r.calls_when({ _, _ => true })
+    ck(mut bad, calls.is_empty() && gone.is_empty(), "nothing refused waits")
+    // The socket is anyone's in the workspace to connect to, in a directory only the guest writes.
+    ck(mut bad, tsh_ok("test \"$$(stat -c %a '${r.dir}/tools')\" = 755 && test \"$$(stat -c %a '$sock')\" = 666"), "the modes of the socket and its directory")
+}
+
+@tag("guest-bin")
+@timeout(ms: 180_000)
+test "the tools socket takes only a call within bounds, and is anyone's in the workspace to connect to" {
+    provide { linux.Sys, std.sys.Host, Sys } {
+        let .Some(bin) = tools_bin() else {
+            std.test.skip("needs MEND_GUEST_BIN, a built mend-guest")
+            return
+        }
+        let r = trig(bin)?
+        let bad: Vec<str> = []
+        within_bounds(r, mut bad)
+        r.done()
+        finish(mut bad, .Ok(()))
+    }
+}

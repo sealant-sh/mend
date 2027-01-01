@@ -1,7 +1,26 @@
 namespace guestproto
 
-/// The message version. Host and guest refuse each other's messages when it differs.
-pub const VERSION: u8 = 6
+/// The message version. Host and guest refuse each other's messages when it differs. 7: the
+/// agent's tool calls (`ToolCalls`, `ToolDone`), which a guest before it would not take.
+pub const VERSION: u8 = 7
+
+/// The most tool calls a guest holds at once, and the longest of a call's op, tool, arguments and
+/// result.
+pub const MAX_TOOL_CALLS: u64 = 16
+pub const MAX_OP: u64 = 64
+pub const MAX_TOOL: u64 = 64
+pub const MAX_TOOL_BYTES: u64 = 1_048_576
+
+/// One call of the agent's to one of Mend's tools, as the guest holds it until the node answers:
+/// its operation id (the same for each try of it), the tool, its arguments as JSON, and when the
+/// guest took it.
+@derive(bind.Pack, Eq, Show)
+pub struct ToolCall {
+    pub op: str
+    pub tool: str
+    pub arguments: str
+    pub at_ms: u64
+}
 
 /// The most processes one guest runs or remembers at once.
 pub const MAX_PROCESSES: u64 = 256
@@ -142,6 +161,12 @@ pub enum Request {
     /// With `require_saved`, only when its work is saved now; else it answers its status and
     /// closes nothing.
     Close { require_saved: bool }
+    /// The tool calls the guest holds, not yet answered, and the ops of those whose caller went
+    /// away before an answer.
+    ToolCalls
+    /// The answer to call `op`: `result` is an MCP `tools/call` result, JSON. The guest gives it to
+    /// the caller, and forgets the call.
+    ToolDone { op: str, result: str }
 }
 
 /// The server's answer to a register, as the node passes it on, or what the node found.
@@ -344,6 +369,8 @@ pub enum Reply {
     /// disk before it answers. `why` says what keeps it from saved, for logs. `closed` answers
     /// `Close`.
     Status { saved: bool, taken: u64, seq: u64, why: str, closed: bool }
+    /// The calls `ToolCalls` asked for.
+    Calls { calls: Vec<ToolCall>, gone: Vec<str> }
 }
 
 /// A message from the guest.
