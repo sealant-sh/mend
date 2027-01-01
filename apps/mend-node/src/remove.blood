@@ -218,6 +218,19 @@ pub struct NeverHeldWhy {
     pub disagree: bool = false
 }
 
+/// What workspace `ws`'s own records on this node say: its lease's file, a base, and an agent
+/// started in it. Its own, never its session's: a session's state outlives a workspace that
+/// `mend-node rm` removed or that was lost, and says nothing of the one made after it.
+pub fn said_by_records(root: str, ws: str) -> (bool, RecordSays, RecordSays) needs { std.sys.Fs } {
+    let dir = workspace_dir(root, ws)
+    let (based, started) = match try load_workspace(dir) {
+        .Ok(.Some(r)) => (if r.base.is_empty() { RecordSays.No } else { RecordSays.Yes }, if r.agent_started { RecordSays.Yes } else { RecordSays.No }),
+        .Ok(.None) => (RecordSays.Nothing, RecordSays.Nothing),
+        .Err(_) => (RecordSays.Unreadable, RecordSays.Unreadable),
+    }
+    (load_lease(dir).is_some(), based, started)
+}
+
 /// What one of a node's records says: nothing there, no, yes, or a file that cannot be read.
 @derive(Eq, Show)
 pub enum RecordSays {
@@ -228,7 +241,7 @@ pub enum RecordSays {
 }
 
 /// Why the node's own records keep a workspace, "" when none does: its lease's file (`lease`),
-/// a base in its record (`based`), an agent started for its session (`started`). A record that
+/// a base in its record (`based`), an agent started in it (`started`). A record that
 /// cannot be read keeps it too, as it may say so.
 pub fn held_by_records(lease: bool, based: RecordSays, started: RecordSays) -> NeverHeldWhy {
     if lease { return NeverHeldWhy { why: "it holds the worktree's lease here", kept: true, disagree: true } }
@@ -239,7 +252,7 @@ pub fn held_by_records(lease: bool, based: RecordSays, started: RecordSays) -> N
     }
     match started {
         .Yes => return NeverHeldWhy { why: "an agent was started in it", kept: true },
-        .Unreadable => return NeverHeldWhy { why: "its session's record cannot be read", kept: true },
+        .Unreadable => return NeverHeldWhy { why: "its record cannot be read", kept: true },
         _ => {},
     }
     NeverHeldWhy {}
@@ -255,18 +268,8 @@ pub fn held_by_records(lease: bool, based: RecordSays, started: RecordSays) -> N
 /// worktree, and a start whose heads moved before its take asks it before it makes its
 /// workspace again (`slot.prepare`), so the two agree whichever comes first.
 pub fn never_held_why(root: str, ws: str, session: str, running: bool) -> NeverHeldWhy needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    let dir = workspace_dir(root, ws)
-    let based = match try load_workspace(dir) {
-        .Ok(.Some(r)) => if r.base.is_empty() { RecordSays.No } else { RecordSays.Yes },
-        .Ok(.None) => RecordSays.Nothing,
-        .Err(_) => RecordSays.Unreadable,
-    }
-    let started = match try load_state(session_dir(root, session)) {
-        .Ok(.Some(x)) => if x.started { RecordSays.Yes } else { RecordSays.No },
-        .Ok(.None) => RecordSays.Nothing,
-        .Err(_) => RecordSays.Unreadable,
-    }
-    let on_records = held_by_records(load_lease(dir).is_some(), based, started)
+    let (lease, based, started) = said_by_records(root, ws)
+    let on_records = held_by_records(lease, based, started)
     if !on_records.why.is_empty() || !running { return on_records }
     let opened = try connect(ws, 10_000)
     match move opened {
