@@ -19,8 +19,12 @@ import { type Arrow, type Colors, readFromFrame, safeLink, type ToFrame } from "
  * console holds the socket. Up to four at once, each in a tab; what ends one is said in its place.
  */
 
-/** How long a terminal this tab left, still shown attached, is looked for again as it detaches. */
-const LOOK_AGAIN_MS = 10_000;
+/**
+ * How soon after this tab left a terminal one still shown attached is taken to be this tab's own
+ * old viewer, not yet seen gone (a page loaded again): the new attach wins over it. Later, one shown
+ * attached is another window's, and is left to it.
+ */
+const OWN_MS = 5_000;
 
 const isMac = (): boolean => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -62,23 +66,32 @@ interface Pane {
 }
 
 /**
- * The terminals this tab left running (the session or the page left), by session: coming back
- * attaches to them again without being asked. Kept for the tab alone, in its session storage;
- * without it, they are only in the list of those running without a window.
+ * The terminals this tab left running (the session or the page left), by session, and when it left
+ * them (0 while it is here): coming back attaches to them again without being asked. Kept for the
+ * tab alone, in its session storage; without it, they are only in the list of those running
+ * without a window.
  */
+interface Left {
+  readonly ids: ReadonlyArray<string>;
+  readonly at: number;
+}
 const LEFT_KEY = (session: string) => `mend.terminals.left.${session}`;
-const readLeft = (session: string): ReadonlyArray<string> => {
+const readLeft = (session: string): Left => {
   try {
-    const v: unknown = JSON.parse(sessionStorage.getItem(LEFT_KEY(session)) ?? "[]");
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && /^[0-9a-f]{16}$/.test(x)).slice(0, PER_SESSION) : [];
+    const v: unknown = JSON.parse(sessionStorage.getItem(LEFT_KEY(session)) ?? "{}");
+    if (typeof v !== "object" || v === null) return { ids: [], at: 0 };
+    const o = v as Record<string, unknown>;
+    const ids = Array.isArray(o["ids"]) ? o["ids"].filter((x): x is string => typeof x === "string" && /^[0-9a-f]{16}$/.test(x)).slice(0, PER_SESSION) : [];
+    const at = typeof o["at"] === "number" && Number.isFinite(o["at"]) ? o["at"] : 0;
+    return { ids, at };
   } catch {
-    return [];
+    return { ids: [], at: 0 };
   }
 };
-const writeLeft = (session: string, ids: ReadonlyArray<string>) => {
+const writeLeft = (session: string, left: Left) => {
   try {
-    if (ids.length === 0) sessionStorage.removeItem(LEFT_KEY(session));
-    else sessionStorage.setItem(LEFT_KEY(session), JSON.stringify(ids));
+    if (left.ids.length === 0) sessionStorage.removeItem(LEFT_KEY(session));
+    else sessionStorage.setItem(LEFT_KEY(session), JSON.stringify(left));
   } catch {
     // discard: without storage, a terminal left running is still in the list, to close or open again.
   }
@@ -142,42 +155,45 @@ export function TerminalView({ session, runs, working, onConversation }: { reado
     [others, remove, update],
   );
 
-  // The terminals this tab left when it was last here, read once, before anything writes: each is
-  // attached to again once a list fetched since now shows it detached. One still shown attached
-  // (the server may not have seen the old viewer go yet) is looked for again each second, for a
-  // while; one the list no longer has ended meanwhile.
+  // The terminals this tab left when it was last here, read once, before anything writes, and
+  // attached to again at once: the list, fetched since now, is read first only so as not to take
+  // one another window shows (attached, and not this tab's own old viewer) nor one that ended.
   const [left] = useState(() => readLeft(session));
-  const pending = useRef<ReadonlyArray<string>>(left);
-  const [pendingKey, setPendingKey] = useState(left.join(","));
-  const mountedAt = useRef(Date.now());
+  const [pendingKey, setPendingKey] = useState(left.ids.join(","));
   const listed = others.data?.terminals;
   const fetchedHere = others.isFetchedAfterMount;
-  const listedAt = others.dataUpdatedAt;
-  const refetch = others.refetch;
+  const decided = useRef(left.ids.length === 0);
   useEffect(() => {
-    if (!fetchedHere || listed === undefined || pending.current.length === 0) return;
+    if (decided.current || !fetchedHere || listed === undefined) return;
+    decided.current = true;
     const byId = new Map(listed.map((t) => [t.terminal, t]));
-    const still: string[] = [];
-    for (const id of pending.current) {
+    const mine = left.at > 0 && Date.now() - left.at < OWN_MS;
+    for (const id of left.ids) {
       const t = byId.get(id);
-      if (t === undefined) continue;
-      if (!t.attached) open(id);
-      else if (Date.now() - mountedAt.current < LOOK_AGAIN_MS) still.push(id);
+      if (t !== undefined && (!t.attached || mine)) open(id);
     }
-    pending.current = still;
-    setPendingKey(still.join(","));
-    if (still.length === 0) return;
-    const timer = setTimeout(() => void refetch(), 1_000);
-    return () => clearTimeout(timer);
-  }, [fetchedHere, listedAt, listed, open, refetch]);
+    setPendingKey("");
+  }, [fetchedHere, listed, left, open]);
 
   // What this tab would leave running, kept as it changes (a page closed runs no cleanup), with
-  // those it hasn't attached to again yet.
+  // those it hasn't attached to again yet; and when it left, once it goes (the session left, or
+  // the page).
   const running = panes.filter((p) => p.terminal !== null && (p.phase.kind === "opening" || p.phase.kind === "live")).map((p) => p.terminal ?? "");
   const keptKey = [...new Set([...running, ...(pendingKey === "" ? [] : pendingKey.split(","))])].join(",");
-  useEffect(() => writeLeft(session, keptKey === "" ? [] : keptKey.split(",")), [session, keptKey]);
+  const kept = useRef<ReadonlyArray<string>>([]);
+  kept.current = keptKey === "" ? [] : keptKey.split(",");
+  useEffect(() => writeLeft(session, { ids: keptKey === "" ? [] : keptKey.split(","), at: 0 }), [session, keptKey]);
+  useEffect(() => {
+    const gone = () => writeLeft(session, { ids: kept.current, at: Date.now() });
+    window.addEventListener("pagehide", gone);
+    return () => {
+      window.removeEventListener("pagehide", gone);
+      gone();
+    };
+  }, [session]);
 
   // A terminal still running without a window, closed from the list: its shell stops, its place is free.
+  const refetch = others.refetch;
   const closeDetached = useCallback(
     async (id: string): Promise<Words | null> => {
       const r = await closeTerminal(session, id);

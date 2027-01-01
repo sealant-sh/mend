@@ -347,15 +347,17 @@ emulator. The console keeps the WebSocket and its ticket; the frame never sees e
   viewer may never come (a hidden tab's timers slow its drawing). The frame says what it drew
   (xterm's `write` callback). The console gives it at most 1 MiB it hasn't drawn, whatever was
   started afresh since, and holds the rest (`Backlog`, `web/src/lib/terminal.ts`, tested with a
-  frame that draws slowly over many cuts). Past 8 MiB held, it does as the server does: drops what
-  it holds, resets the screen (`ESC c`, written in its turn, so nothing given before it is drawn
-  after it), gives the last 256 KiB, started after a newline where there is one, and says output
-  was skipped, in a line of its own outside the terminal's text. xterm's own `reset()` is not used:
-  it leaves its write buffer to be drawn after.
-- **Old questions drawn again.** A replay (reattaching) or a cut's tail may hold questions to the
-  terminal (`ESC[6n`, `ESC[c`, colour queries), which xterm answers as if typed. From `replay`
-  until the frame has drawn everything before `live`, and while a cut's tail is drawn, the console
-  sends nothing the frame says was typed. It goes by the frame's `drawn`, not by `live`'s arrival.
+  frame that draws slowly however often too much is held). Past 8 MiB held, it drops what it holds,
+  says output was skipped (in a line of its own outside the terminal's text), closes with 4100 and
+  attaches again to the same terminal, once the page is shown: the node replays the screen as it
+  is, with the modes in force (the alternate screen, a hidden cursor, bracketed paste, application
+  keys), which a tail kept in the browser could not set again. A reset from the server goes to
+  xterm as `ESC c`, written in its turn, so nothing given before it is drawn after it (xterm's own
+  `reset()` leaves its write buffer to be drawn after).
+- **Old questions drawn again.** A replay may hold questions to the terminal (`ESC[6n`, `ESC[c`,
+  colour queries), which xterm answers as if typed. From `replay` until the frame has drawn
+  everything before `live`, the console sends nothing the frame says was typed. It goes by the
+  frame's `drawn`, not by `live`'s arrival.
 - **Copy, paste, links, titles.** Ctrl+Shift+C (⌘C) copies the selection, at most 1 MiB, with the
   browser's own copy in the frame (`execCommand("copy")` on the person's key), which needs no https:
   many people reach their own server over plain http, where the page has no `navigator.clipboard`.
@@ -376,17 +378,29 @@ emulator. The console keeps the WebSocket and its ticket; the frame never sees e
   Looking at Change or Conversation only hides the terminals (kept mounted, their frames never
   moved, never fitted to no size). Leaving the session or the page detaches them: the console
   closes with 4100 (a page closing, with 1001), and the shell runs on. × while the ticket is asked
-  for opens nothing; × while the socket connects closes it with 1000 as it opens. A socket that
-  closes before it opens is asked for once more, with the same `attach`, so a retry never opens a
-  second shell. The tab remembers which terminals it left (its session storage); with 3b, coming
-  back to the session's Terminal tab attaches to them again unasked, and the list's "Open again"
-  is for those another window left.
+  for opens nothing and closes the terminal the ticket names (`CloseTerminal`), so its place among
+  the four is free at once; × while the socket connects closes it with 1000 as it opens. A socket
+  that closes before it opens (a server started again forgets its tickets) is asked for once more,
+  with the same `attach`: a fresh one fresh, since the server frees a terminal whose socket never
+  opened.
+- **Coming back.** The tab remembers which terminals it left, and when (its session storage).
+  Back on the session's Terminal tab it attaches to them at once: each attach answers `replay`, the
+  recent output, then `live`. It reads the list first only so as not to take a terminal another
+  window shows: one still shown attached more than 5 s after this tab left it is left to that
+  window; sooner, it is this tab's own old viewer, not yet seen gone, and the new attach wins. The
+  list of those running without a window offers Close (`CloseTerminal`) and Open again for the rest.
 - **Colours.** The terminal follows the console's light or dark theme from its first paint (the
   frame is shown once it says `themed`). Its 16 ANSI colours are chosen to read at 4.5:1 or more on
   each background (`web/src/lib/terminal.ts`, measured in its test).
 - **Tests** run against the server's stand-in shell (`MEND_SERVER_TEST_TERMINALS`): the browser
-  suite's `terminal.spec.ts` reads what the console sends off the socket itself, and the states
-  `terminal-*` picture each state in light and dark at 1280 and 390 px.
+  suite's `terminal.spec.ts` reads what the console sends off the socket itself, holds a ticket or a
+  socket at each moment (`page.route`, `page.routeWebSocket`), and the states `terminal-*` picture
+  each state in light and dark at 1280 and 390 px. The stand-in's terminals never detach, so
+  leaving and coming back is tested on a real node: `console_node_e2e_tests.blood` (suite
+  `console-node`, in CI's `landing` job) starts the server with the console's build, a node and a
+  Docker workspace, and runs `web/e2e/node` in Chromium: typed in a real shell and read back, a
+  coloured listing and diff, a resize reaching the PTY, `top` and `vi` run and left, the session
+  left and the same shell attached to again, with pictures kept three days.
 
 **Two checks need what the browser suite hasn't:** a real phone, for its keyboard over the terminal
 (the key row staying above it and the prompt in view), and a real screen reader (VoiceOver or
