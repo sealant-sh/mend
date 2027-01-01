@@ -368,7 +368,7 @@ pub shareable service Hub {
     fn stop_terminal(id: str, why: str, now_ms: u64) -> bool
     fn stop_session_terminals(session: str, why: str, now_ms: u64)
     /// Node `node` ended terminal `id` itself.
-    fn terminal_ended(id: str, node: str, why: str, now_ms: u64) -> bool
+    fn terminal_ended(id: str, node: str, why: str, now_ms: u64) -> NodeSaid
     fn take_terminal_stops() -> Vec<TermStop>
     /// A terminal a node still holds after the server started again, adopted detached.
     fn adopt_terminal(e: TermEntry) -> bool
@@ -1130,7 +1130,7 @@ pub layer mend.server.Hub.Memory: Hub {
         })
         if n > 0 { engine_bell.store(1, .Release) }
     }
-    fn terminal_ended(id: str, node: str, why: str, now_ms: u64) -> bool { std.sync.Shared.with_mutex(st, { mut s => s.terms.ended_by(id, node, why, now_ms) }) }
+    fn terminal_ended(id: str, node: str, why: str, now_ms: u64) -> NodeSaid { std.sync.Shared.with_mutex(st, { mut s => s.terms.ended_by(id, node, why, now_ms) }) }
     fn take_terminal_stops() -> Vec<TermStop> {
         std.sync.Shared.with_mutex(st, { mut s =>
             let out = s.term_stops.clone()

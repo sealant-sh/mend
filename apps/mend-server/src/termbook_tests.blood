@@ -281,8 +281,8 @@ test "a node's word ends only its own terminals, and activity is an attached ter
     let b = TermBook {}
     open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
     b.detached("aaaaaaaaaaaaaaaa", 5_000, 0, 0)
-    assert !b.ended_by("aaaaaaaaaaaaaaaa", "n2", "unattached", 9_000)
-    assert b.ended_by("aaaaaaaaaaaaaaaa", "n1", "unattached", 9_000)
+    assert b.ended_by("aaaaaaaaaaaaaaaa", "n2", "unattached", 9_000) == NodeSaid.NotMine
+    assert b.ended_by("aaaaaaaaaaaaaaaa", "n1", "unattached", 9_000) == NodeSaid.Closed
     assert b.take_ends()[0].why == "unattached" && !b.holds("aaaaaaaaaaaaaaaa")
     let c = TermBook {}
     open_on_node(mut c, "bbbbbbbbbbbbbbbb", "s2")
@@ -343,4 +343,41 @@ test "a stop kept for a node that was away is said again at its hello while it h
     let (again, kept) = stops_at_hello([a.clone(), b, c.clone()], "n1", ["aaaaaaaaaaaaaaaa"])
     assert again == [a.clone()]
     assert kept == [a.clone(), c.clone()]
+}
+
+test "a node's word of a shell's end on its channel ends a terminal nobody is attached to, and only notes it for one a viewer has, which its relay ends once with its bytes" {
+    let b = TermBook {}
+    // Attached: the channel overtook the terminal's own connection.
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    assert b.ended_by("aaaaaaaaaaaaaaaa", "n1", "exit", 7_000) == NodeSaid.Noted
+    assert b.holds("aaaaaaaaaaaaaaaa") && b.take_ends().is_empty()
+    let o = b.orders()
+    assert o.len() == 1 && o[0].said == "exit" && o[0].said_ms == 7_000
+    // A second word keeps the first.
+    assert b.ended_by("aaaaaaaaaaaaaaaa", "n1", "stopped", 7_100) == NodeSaid.Noted
+    assert b.orders()[0].said == "exit"
+    // The relay then ends it, its bytes with it: one record.
+    b.closed("aaaaaaaaaaaaaaaa", 8_000, 12, 34, "exit")
+    let ends = b.take_ends()
+    assert ends.len() == 1 && ends[0].bytes_in == 12 && ends[0].bytes_out == 34 && ends[0].why == "exit"
+    // A viewer on its way, its ticket not spent: noted too.
+    let c = TermBook {}
+    assert c.mint(node_entry("bbbbbbbbbbbbbbbb", "s1", [1], [2])) is .Ok(())
+    assert c.spend_node("bbbbbbbbbbbbbbbb", "n1", [2], 2_000)
+    assert c.ended_by("bbbbbbbbbbbbbbbb", "n1", "exit", 3_000) == NodeSaid.Noted
+    assert c.take_ends().is_empty()
+    // Detached: ended now.
+    let d = TermBook {}
+    open_on_node(mut d, "cccccccccccccccc", "s1")
+    d.detached("cccccccccccccccc", 5_000, 0, 0)
+    assert d.ended_by("cccccccccccccccc", "n1", "unattached", 9_000) == NodeSaid.Closed
+    assert d.take_ends().len() == 1
+}
+
+test "a node's word is said to its viewer in its own words, never as a terminal the server lost" {
+    assert said_close("exit") == (4000, "the shell exited", .Some((api.Ended.Exit, .None)), "exit")
+    assert said_close("stopped").0 == 4002 && said_close("idle").0 == 4001 && said_close("access").0 == 4004
+    assert said_close("closed") == (1000, "", .None, "closed")
+    // A word a viewer has no ending for is a stop, not a failure.
+    assert said_close("unattached").0 == 4002
 }

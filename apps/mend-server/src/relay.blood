@@ -207,6 +207,9 @@ priv struct Viewer {
     input_bytes: u64 = 0
     /// It closed with 1000: on purpose, so its shell is stopped. Any other end only detaches it.
     on_purpose: bool = false
+    /// What its node said on its channel of the shell's end, and when (`TermBook.ended_by`).
+    said: str = ""
+    said_ms: u64 = 0
 }
 
 priv fn relay_recv(raw: i32, mut into: std.bytes.Bytes, max: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
@@ -355,10 +358,34 @@ priv fn Viewer.from_node(mut v: Viewer, now: u64) -> bool needs { std.Log, std.s
     }
     v.node = .Some(move nn)
     if (!open || !there) && v.closing_ms == 0 {
+        // Its node said on its channel how the shell ended: that, not a line that went.
+        if !v.said.is_empty() {
+            v.end_as_said(now)
+            return true
+        }
         v.end(api.CLOSE_FAILED, if open { "the machine's connection for this terminal went silent" } else { "the machine's connection for this terminal ended" }, .None, "node_gone", now)
         return true
     }
     busy
+}
+
+/// How long a viewer waits for the shell's end on its node's own connection once the node said it
+/// on its channel: the connection's `Exited` carries the status, the channel's word does not.
+pub const RELAY_SAID_WAIT_MS: u64 = 3_000
+
+/// The close a node's word of a shell's end is said to a viewer as: its code, its reason, the
+/// `ended` frame, and the word its record keeps. `exit` has no status this way; `closed`, its owner's,
+/// is a normal close.
+pub fn said_close(word: str) -> (u16, str, Option<(api.Ended, Option<i64>)>, str) {
+    if word == "closed" { return (1000, "", .None, "closed") }
+    let e = api.Ended.of(word) ?? api.Ended.Stopped
+    let reason = if e == api.Ended.Exit { "the shell exited" } else { "the terminal ended: ${e.word()}" }
+    (e.close_code(), reason, .Some((e, .None)), e.word())
+}
+
+priv fn Viewer.end_as_said(mut v: Viewer, now: u64) {
+    let (code, reason, ended, why) = said_close(v.said)
+    v.end(code, reason, ended, why, now)
 }
 
 /// Ends the viewer: its last words as a text frame when it has them, then the close. Said once,
@@ -496,6 +523,11 @@ priv fn Viewer.turn(mut v: Viewer, order: Option<TermOrder>, now: u64) -> bool n
         .Some(o) => {
             v.checked = o.checked
             v.on_node = o.node
+            v.said = o.said.clone()
+            v.said_ms = o.said_ms
+            // Said on the channel and not on the terminal's own connection within its time: ended
+            // in the channel's word, never as a terminal the server lost.
+            if !v.said.is_empty() && v.closing_ms == 0 && !v.replaced && now >= v.said_ms + RELAY_SAID_WAIT_MS { v.end_as_said(now) }
             if o.end is .Some(e) && !v.replaced { v.end(e.close_code(), "the terminal ended: ${e.word()}", .Some((e, .None)), e.word(), now) }
             if !o.refused.is_empty() && !v.replaced { v.end(api.CLOSE_FAILED, o.refused, .None, "refused", now) }
             if o.closed && !v.replaced && v.closing_ms == 0 {

@@ -620,8 +620,10 @@ priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log
             let node = e.links[i].node.clone()
             // Its stop, if one was kept, is done.
             e.term_stops.retain { t => !(t.id == id && t.node == node) }
-            if Hub.terminal_ended(id, node, why, now_ms()) {
-                std.Log.log(.Info, "server.terminal", "a machine ended a terminal nobody was attached to", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.REASON, why)])
+            match Hub.terminal_ended(id, node, why, now_ms()) {
+                .Closed => std.Log.log(.Info, "server.terminal", "a machine ended a terminal nobody was attached to", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.REASON, why)]),
+                .Noted => std.Log.log(.Debug, "server.terminal", "a machine said a terminal's end on its channel: its viewer is told by the terminal's own connection", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.REASON, why)]),
+                .NotMine => (),
             }
         },
         .Beat => {},

@@ -25,6 +25,8 @@ mend.server.a node that dials before its viewer keeps its terminal, and its conn
 mend.server.a node's refusal reaches the viewer, only from its own node and only before it dialed, and a node that never dials refuses it
 mend.server.a node's ticket opens its terminal's connection once, for the node the terminal was asked of
 mend.server.a node's word ends only its own terminals, and activity is an attached terminal typed in within the hour
+mend.server.a node's word is said to its viewer in its own words, never as a terminal the server lost
+mend.server.a node's word of a shell's end on its channel ends a terminal nobody is attached to, and only notes it for one a viewer has, which its relay ends once with its bytes
 mend.server.a part of an export's bundle is written only whole, within the bound, and with room left on the disk
 mend.server.a path that is not UTF-8 is shown, its bytes kept in hex, never dropped
 mend.server.a policy's hosts are checked as the proxy checks them, and kept normalized

@@ -60,6 +60,10 @@ pub struct TermEntry {
     pub last_key_ms: u64 = 0
     /// Its owner closed it while a viewer was attached: the relay closes the viewer with 1000.
     pub closing: bool = false
+    /// What its node said on its channel of its end, and when, while a viewer had it or was on
+    /// its way: the relay ends that viewer, and records the end with its bytes.
+    pub said: str = ""
+    pub said_ms: u64 = 0
     /// Why it must end, once the feeder or a newer ticket says so.
     pub end: Option<api.Ended> = .None
 }
@@ -90,6 +94,10 @@ pub struct TermOrder {
     pub refused: str = ""
     /// Its owner closed it: the viewer closes with 1000.
     pub closed: bool = false
+    /// Its node said on its channel that the shell ended, in this word, at `said_ms`: the
+    /// viewer is ended so once the node's own connection has said it, or gone, or this has waited.
+    pub said: str = ""
+    pub said_ms: u64 = 0
 }
 
 @derive(Eq, Show)
@@ -336,7 +344,7 @@ pub fn TermBook.orders(b: TermBook) -> Vec<TermOrder> {
     let out: Vec<TermOrder> = []
     // A terminal whose node dialed before its viewer came is listed too: the relay keeps the
     // node's connection while it lives.
-    for e in b.entries { if e.connected || e.node_connected { out.push(TermOrder { id: e.id.clone(), checked: e.checked, end: e.end, node: !e.node.is_empty(), refused: e.refused.clone(), closed: e.closing }) } }
+    for e in b.entries { if e.connected || e.node_connected { out.push(TermOrder { id: e.id.clone(), checked: e.checked, end: e.end, node: !e.node.is_empty(), refused: e.refused.clone(), closed: e.closing, said: e.said.clone(), said_ms: e.said_ms }) } }
     out
 }
 
@@ -458,17 +466,33 @@ pub fn TermBook.stop_session(mut b: TermBook, session: str, why: str, now_ms: u6
     out
 }
 
-/// Node `node` ended terminal `id` itself (its sweep, a final save): its end is recorded.
-/// Another node's word is not taken.
-pub fn TermBook.ended_by(mut b: TermBook, id: str, node: str, why: str, now_ms: u64) -> bool {
-    for e in b.entries {
-        if e.id == id {
-            if e.node != node { return false }
+/// What `ended_by` did with a node's word.
+@derive(Copy, Eq, Show)
+pub enum NodeSaid { NotMine, Closed, Noted }
+
+/// Node `node` said on its channel that terminal `id` ended, in `why`. One nobody is attached to,
+/// and no viewer is on its way to, is recorded ended now. One a viewer has, or is coming to, is
+/// kept with the word noted: its end comes on the node's own connection too, with the shell's
+/// status, which the channel may overtake; the relay ends that viewer and records it, once, with
+/// its bytes. Another node's word is not taken.
+pub fn TermBook.ended_by(mut b: TermBook, id: str, node: str, why: str, now_ms: u64) -> NodeSaid {
+    for i in 0u64..b.entries.len() {
+        if b.entries[i].id != id { continue }
+        let e = b.entries[i].clone()
+        if e.node != node { return .NotMine }
+        let viewer = e.connected || (!e.ticket.is_empty() && now_ms < e.ticket_until_ms)
+        if !viewer {
             b.closed(id, now_ms, 0, 0, why)
-            return true
+            return .Closed
         }
+        if e.said.is_empty() {
+            e.said = why.clone()
+            e.said_ms = now_ms
+            b.entries[i] = e
+        }
+        return .Noted
     }
-    false
+    .NotMine
 }
 
 /// Node `node` named in its hello every terminal it holds: each the book has on it that the node
