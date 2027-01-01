@@ -1,5 +1,6 @@
 # The tests of apps/mend that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+mend.--attach without a terminal takes the newest detached one, and a terminal is named by the start of its id
 mend.--help anywhere after a command asks for that command's help
 mend.--move and --variables read as they are written, and a name is not in --secrets and --variables both
 mend.--move goes with --brokered and --direct, so a variable moves straight to either
@@ -29,6 +30,7 @@ mend.a record reads as text, a span's end with how long it took, and other lines
 mend.a record's text reaches the terminal with no control sequence, and a newline in it starts no line of its own
 mend.a refusal is said in the server's words, with its command alone on the next line
 mend.a refusal of the followed turn, or of none, is said with its command; another turn's is not
+mend.a refused terminal is said in words, and an ended frame's status is read
 mend.a registry's answer to the start's ask is read plainly, and what it cannot tell never refuses the start
 mend.a response head gives its status, length and framing
 mend.a secret from standard input loses one final newline and nothing else, and one that is not text or too long is said
@@ -73,6 +75,7 @@ mend.mend project network reads hosts as a person names them, and changes the po
 mend.mend project network says Standard as every project starts, and Restricted with each host
 mend.mend server refuses what it cannot use, saying why
 mend.mend server's commands read their flags
+mend.mend shell is parsed with its session, and a terminal only with --attach
 mend.only plain http to this machine is taken as a server
 mend.plain text, newlines, tabs and Unicode pass through
 mend.private files are written whole with mode 0600, and a secret once made is kept

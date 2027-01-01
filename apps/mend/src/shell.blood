@@ -1,0 +1,499 @@
+namespace mend
+
+// `mend shell`: a session's shell in the terminal mend runs in (docs/blood-terminals.md, piece 4).
+// The terminal in raw mode, its size sent as it changes (read twice a second: `std.sys.Signal` has
+// no SIGWINCH), the shell's bytes written to it as they come, and what is typed sent, with ssh's
+// escapes at a line's start (`shellkeys.blood`). A line that goes is come back to for a minute,
+// with an attach of the same terminal. The terminal is always put back as it was, at a hang-up
+// or a `kill` too.
+
+/// How long one wait of the loop lasts at most, so held keys go and the size is read.
+priv const SHELL_WAIT_MS: u64 = 50
+/// How often the window's size is read.
+pub const SHELL_SIZE_EVERY_MS: u64 = 500
+/// The most of the server's bytes kept unread at once: one frame of the largest, and its head.
+priv const SHELL_RX_MAX: u64 = 65_550
+
+priv const SHELL_TOKEN_IN: u64 = 11
+priv const SHELL_TOKEN_NET: u64 = 12
+priv const SHELL_TOKEN_SIG: u64 = 13
+
+/// What the escapes are, said at `~?`.
+pub const SHELL_ESCAPES: str = "escapes, at the start of a line: ~. detaches (the shell keeps running for 10 minutes), ~? lists these, ~~ sends ~."
+
+/// The two lines said when a shell opens: where it is and how to leave it, and who else can read
+/// what is typed.
+pub fn shell_notice(short: str, id: str, again: bool) -> Vec<str> {
+    [
+        "${if again { "attached to" } else { "a shell in" }} session $short, terminal $id. exit or Ctrl-D ends it; ~. at a line's start detaches, ~? lists the escapes.",
+        "the agent runs as the same user in this workspace, so it can read what you type here: keep secrets out of it.",
+    ]
+}
+
+/// The words of a refusal of the terminal's `POST`, from its error code.
+pub fn open_words(code: str, message: str, short: str, id: str) -> str {
+    match code {
+        "not_running" => "session $short's workspace is not running, so it has no shell: its next turn starts it.",
+        "too_many" => "session $short has 4 terminals open, its most: mend shell $short --list shows them, and --close ID closes one.",
+        "no_terminal" => if id.is_empty() { "session $short has no such terminal." } else { "session $short has no terminal $id open: mend shell $short --list shows those it has." },
+        "not_owner" => "only the session's owner may open its terminals.",
+        _ => if message.is_empty() { "the server refused the terminal ($code)." } else { "the server refused the terminal: $message" },
+    }
+}
+
+/// The terminal `--attach` without an id means: the newest detached one of `list`, newest first
+/// as the server lists them; "" when it has none.
+pub fn newest_detached(list: Vec<api.TerminalView>) -> str {
+    for t in list { if !t.attached { return t.terminal.clone() } }
+    ""
+}
+
+/// The terminal `wanted` names among `list`, by the start of its id: the id, or why not.
+pub fn terminal_named(list: Vec<api.TerminalView>, wanted: str) -> Result<str, str> {
+    let found: Vec<str> = []
+    for t in list { if t.terminal.starts_with(wanted) { found.push(t.terminal.clone()) } }
+    if found.len() == 1 { return .Ok(found[0].clone()) }
+    if found.is_empty() { return .Err("no terminal of the session has an id starting with ${clean_text(wanted)}.") }
+    .Err("${clean_text(wanted)} is the start of ${found.len()} terminals' ids: give more of it.")
+}
+
+/// `mend shell <session> [--attach [<terminal>]] [--list] [--close <terminal>]`.
+pub fn shell(mut io: Io, at: Endpoint, wanted: str, attach: bool, terminal: str, list: bool, close: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Tty, std.sys.Fs } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    let open = call_json<api.TerminalList>(mut io, at, .Get, api.Route.ListTerminals.path_for(session.id), "", 200)?
+    if list {
+        if open.terminals.is_empty() {
+            say("session $short has no terminal open.")
+            return 0
+        }
+        let rows: Vec<Vec<str>> = [["TERMINAL", "ATTACHED", "OPENED", "LAST KEY"]]
+        for t in open.terminals { rows.push([t.terminal.clone(), if t.attached { "yes" } else { "no" }, t.opened_at.clone(), t.last_key_at.clone()]) }
+        print_table(rows)
+        return 0
+    }
+    if !close.is_empty() {
+        let id = match terminal_named(open.terminals, close) {
+            .Ok(i) => i,
+            .Err(why) => {
+                say(why)
+                return 2
+            },
+        }
+        let r = call(mut io, at.with_operation()?, .Post, api.Route.CloseTerminal.path_for(session.id).replace("{terminal}", id), "")?
+        if r.status != 200 { fail trouble_of(r) }
+        say("terminal $id of session $short is closed: its shell is stopped.")
+        return 0
+    }
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        say("mend shell needs a terminal on its standard input and output, to put it in raw mode.")
+        return 2
+    }
+    let id = terminal.clone()
+    if !id.is_empty() {
+        id = match terminal_named(open.terminals, id) {
+            .Ok(i) => i,
+            .Err(why) => {
+                say(why)
+                return 2
+            },
+        }
+    } else if attach {
+        id = newest_detached(open.terminals)
+        if id.is_empty() {
+            say("session $short has no detached terminal: mend shell $short opens a new one.")
+            return 1
+        }
+    }
+    for t in open.terminals { if t.terminal == id && t.attached { say("terminal $id has a viewer now: attaching closes it there, as another viewer attached.") } }
+    run_shell(mut io, at, session.id, short, id)?
+}
+
+/// A terminal's WebSocket, open.
+priv struct Line {
+    raw: i32
+    rx: Vec<u8> = []
+    /// Its `ended` frame's status, for the close that follows it.
+    status: str = ""
+    /// A close was sent: nothing more goes.
+    closing: bool = false
+}
+
+/// How a try to open or attach ended: a line, or why not.
+priv enum Tried {
+    Open { line: Line, terminal: str }
+    Failed { how: TryEnd }
+}
+
+/// The terminal's `POST`, then its WebSocket. A ticket a server that started again no longer has
+/// is asked for once more.
+priv fn open_line(mut io: Io, at: Endpoint, session: str, short: str, id: str, rows: u64, cols: u64) -> Tried needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } {
+    let draft = std.json.encode(api.TerminalDraft { rows, cols, attach: id.clone() })
+    let tries: u64 = 0
+    loop {
+        tries += 1
+        let asked = try call(mut io, at, .Post, api.Route.OpenTerminal.path_for(session), draft)
+        let r = match asked {
+            .Ok(r) => r,
+            .Err(.Unreachable { .. }) => return .Failed { how: .Lost },
+            .Err(t) => return .Failed { how: .Refused { words: trouble_words(t) } },
+        }
+        if r.status != 201 {
+            let body = std.json.decode<api.ErrorBody>(r.body) ?? api.ErrorBody { error: "", message: "" }
+            if body.error == "no_terminal" && !id.is_empty() { return .Failed { how: .NoTerminal } }
+            if r.status >= 500 && r.status != 503 { return .Failed { how: .Lost } }
+            return .Failed { how: .Refused { words: open_words(body.error, body.message, short, id) } }
+        }
+        let decoded = try std.json.decode<api.TerminalTicket>(r.body)
+        let .Ok(ticket) = decoded else { return .Failed { how: .Refused { words: "the server answered a terminal mend could not read." } } }
+        let path = api.TERMINAL_PATH.replace("{id}", session)
+        let opened = try open_ws(mut io, at, path, "${api.TERMINAL_PROTOCOL}, ${api.TICKET_OFFER}${ticket.ticket}")
+        match opened {
+            .Ok(.Open { raw, rest }) => {
+                // Written whole, in order: what is typed waits for the line, not the other way round.
+                let fd = std.os.from_raw(raw)
+                std.sys.Net.set_nonblocking(fd, false) ?? ()
+                let _ = std.os.into_raw(move fd)
+                return .Open { line: Line { raw, rx: rest.clone() }, terminal: ticket.terminal.clone() }
+            },
+            .Ok(.Refused { status, body }) => {
+                // A server that started again has no tickets: one more is asked for.
+                if status == 403 && body.contains("\"ticket\"") && tries < 2 { continue }
+                let b = std.json.decode<api.ErrorBody>(body) ?? api.ErrorBody { error: "", message: "" }
+                return .Failed { how: .Refused { words: open_words(b.error, b.message, short, id) } }
+            },
+            .Err(.Unreachable { .. }) => return .Failed { how: .Lost },
+            .Err(t) => return .Failed { how: .Refused { words: trouble_words(t) } },
+        }
+    }
+}
+
+/// Plain words for a trouble, as the last line a shell says.
+priv fn trouble_words(t: Trouble) -> str {
+    match t {
+        .Unreachable { why } => "the server could not be reached: $why",
+        .Refused => "the server refused the access key.",
+        .Redirect { status } => "the server answered a redirect ($status), which mend does not follow.",
+        .Garbled => "the server answered something mend could not read.",
+        .Status { code, message, .. } => open_words(code, message, "", ""),
+        .Interrupted => "interrupted.",
+    }
+}
+
+/// One frame to the server, masked as a client's must be. `false` when the line broke.
+priv fn line_send(l: Line, opcode: u8, payload: [u8]) -> bool needs { std.sys.Net, std.sys.Random } {
+    let m = std.sys.Random.bytes(4) ?? [0x5a, 0x17, 0xc3, 0x88]
+    let mask: [u8; 4] = [m[0], m[1], m[2], m[3]]
+    let frame = http.ws_encode_frame(true, opcode, payload, .Some(mask))
+    let fd = std.os.from_raw(l.raw)
+    let from: u64 = 0
+    let ok = true
+    while from < frame.len() {
+        match try std.sys.Net.send_from(fd, frame, from) {
+            .Ok(0) => { ok = false; break },
+            .Ok(n) => from += n,
+            .Err(_) => { ok = false; break },
+        }
+    }
+    let _ = std.os.into_raw(move fd)
+    ok
+}
+
+/// A close of the line, with its code: 1000 only when its shell is to end.
+priv fn line_close(mut l: Line, code: u16) needs { std.sys.Net, std.sys.Random } {
+    if !l.closing {
+        l.closing = true
+        let p: Vec<u8> = [(code >> 8).to_u8(), (code & 255).to_u8()]
+        let _ = line_send(l, 8, p.view_of())
+    }
+    std.sys.Net.close_quiet(std.os.from_raw(l.raw))
+}
+
+/// The `status` of an `ended` frame (`{"t":"ended","why":"exit","status":3}`), as its digits; ""
+/// when it has none.
+pub fn ended_status(text: str) -> str {
+    let at = (try text.find("\"status\":")).ok() ?? text.len()
+    if at >= text.len() { return "" }
+    let rest = text[at + 9..].clone()
+    let n: u64 = 0
+    while n < rest.len() && rest.byte(n) >= '0' && rest.byte(n) <= '9' { n += 1 }
+    rest[0..n].clone()
+}
+
+/// What the server's frames said, read so far.
+priv enum Heard {
+    /// Nothing that ends it.
+    Going
+    /// It closed, with this code and reason.
+    Closed { code: u16, reason: str }
+    /// The line broke, or sent what the terminal does not allow.
+    Broke
+}
+
+/// Reads what came and acts on its frames: the shell's bytes to the terminal, `replay` and `live`
+/// to the answers' filter, a ping answered.
+priv fn line_read(mut l: Line, mut ans: Answers, now: u64) -> Heard needs { std.sys.Net, std.sys.Random, std.sys.Stdio } {
+    let fd = std.os.from_raw(l.raw)
+    let buf = std.bytes.Bytes.new()
+    let got = try std.sys.Net.recv_upto(fd, mut buf, SHELL_RX_MAX)
+    let _ = std.os.into_raw(move fd)
+    match got {
+        .Ok(0) => return .Broke,
+        .Ok(_) => { for b in buf.view_of() { l.rx.push(b) } },
+        .Err(e) => if !(e.kind is .WouldBlock) { return .Broke },
+    }
+    let at: u64 = 0
+    let heard: Heard = .Going
+    while at < l.rx.len() {
+        let d = http.ws_decode_frame(l.rx[at..], SHELL_RX_MAX)
+        let (frame, used) = match d {
+            .Incomplete => break,
+            .Frame { frame, consumed } => (frame, consumed),
+            _ => return .Broke,
+        }
+        at += used
+        match frame.opcode {
+            2 => std.sys.Stdio.write_out(frame.payload.view_of()) ?? (),
+            1 => {
+                let text = std.text.from_utf8_lossy(frame.payload.view_of())
+                if text.contains("\"t\":\"replay\"") {
+                    // The recent output comes next: the screen starts clean, and the answers the
+                    // person's terminal gives to its old questions are not typed.
+                    std.sys.Stdio.write_out(std.bytes.of_str("\u{1b}c").view_of()) ?? ()
+                    ans.replay()
+                } else if text.contains("\"t\":\"live\"") {
+                    ans.live(now)
+                } else if text.contains("\"t\":\"skipped\"") {
+                    std.sys.Stdio.write_out(std.bytes.of_str("\r\n[mend: some of the shell's output was skipped, the line being slow]\r\n").view_of()) ?? ()
+                } else if text.contains("\"t\":\"ended\"") {
+                    l.status = ended_status(text)
+                }
+            },
+            9 => { let _ = line_send(l, 10, frame.payload.view_of()) },
+            8 => {
+                let p = frame.payload.clone()
+                let code: u16 = if p.len() >= 2 { (p[0].to_u16() << 8) | p[1].to_u16() } else { 1005 }
+                let reason = if p.len() > 2 { std.text.from_utf8_lossy(p[2..]) } else { "" }
+                heard = .Closed { code, reason }
+                break
+            },
+            _ => (),
+        }
+    }
+    if at >= l.rx.len() { l.rx.clear() } else if at > 0 {
+        let rest = l.rx.len() - at
+        l.rx.copy_within(0, at, rest)
+        l.rx.truncate(rest)
+    }
+    heard
+}
+
+/// The line's socket, watched for what the server sends.
+priv fn watch_line(mut poll: std.sys.Poller, raw: i32) needs { std.sys.Poll } {
+    let f = std.os.from_raw(raw)
+    std.sys.Poll.register_fd(mut poll, f.borrow(), std.sys.Token { raw: SHELL_TOKEN_NET }, std.sys.Interest.of(.Readable)) ?? ()
+    let _ = std.os.into_raw(move f)
+}
+
+/// The window's size: rows and columns, at least 1 each.
+priv fn window_size() -> (u64, u64) needs { std.sys.Tty } {
+    let fd = std.os.from_raw(0)
+    let got = try std.sys.Tty.winsize(fd)
+    let _ = std.os.into_raw(move fd)
+    match got {
+        .Ok(w) => (std.num.max(w.rows.to_u64(), 1), std.num.max(w.cols.to_u64(), 1)),
+        .Err(_) => (24, 80),
+    }
+}
+
+/// A line to the person, in raw mode: its own line, whatever the shell left on the one it is on.
+priv fn raw_say(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("\r\nmend: $line\r\n").view_of()) ?? ()
+}
+
+/// Runs the shell until it ends, is detached, or its line cannot be come back to. The terminal is
+/// in raw mode for all of it, and put back before anything is said.
+priv fn run_shell(mut io: Io, at: Endpoint, session: str, short: str, id: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Tty, std.sys.Fs } fails { Trouble } {
+    let (rows, cols) = window_size()
+    let first = open_line(mut io, at, session, short, id, rows, cols)
+    let (line0, terminal) = match move first {
+        .Open { line, terminal } => (line, terminal),
+        .Failed { how } => {
+            say(match how { .Lost => "the server could not be reached.", .NoTerminal => "session $short has no terminal $id open.", .Refused { words } => words.clone() })
+            return 1
+        },
+    }
+    for l in shell_notice(short, terminal, !id.is_empty()) { say(l) }
+    let watched = try std.sys.Signals.open([.Hup, .Term])
+    let .Ok(sigs) = move watched else {
+        line_close(mut line0, 1001)
+        say("could not watch for a hang-up on this system.")
+        return 1
+    }
+    let polled = try std.sys.Poll.open()
+    let .Ok(poller) = move polled else {
+        sigs.close() ?? ()
+        line_close(mut line0, 1001)
+        say("could not watch the terminal on this system.")
+        return 1
+    }
+    let p = poller
+    let tty = std.os.from_raw(0)
+    let moded = try std.sys.Tty.raw_mode(tty)
+    let _ = std.os.into_raw(move tty)
+    let .Ok(mode) = moded else {
+        std.sys.Poll.close(mut p) ?? ()
+        sigs.close() ?? ()
+        line_close(mut line0, 1001)
+        say("could not put the terminal in raw mode.")
+        return 1
+    }
+    let fd_in = std.os.from_raw(0)
+    std.sys.Poll.register_fd(mut p, fd_in.borrow(), std.sys.Token { raw: SHELL_TOKEN_IN }, std.sys.Interest.of(.Readable)) ?? ()
+    let _ = std.os.into_raw(move fd_in)
+    if std.sys.Signals.poll_fd(sigs) is .Some(sfd) { std.sys.Poll.register_fd(mut p, sfd, std.sys.Token { raw: SHELL_TOKEN_SIG }, std.sys.Interest.of(.Readable)) ?? () }
+    let line: Option<Line> = .Some(line0)
+    if line is .Some(l) { watch_line(mut p, l.raw) }
+    let esc = Escapes.new('~')
+    let ans = Answers.new()
+    let size = (rows, cols)
+    let size_at = now_ms() + SHELL_SIZE_EVERY_MS
+    let back: Option<Reconnect> = .None
+    let back_at: u64 = 0
+    let words = ""
+    let code: u8 = 0
+    let events: Vec<std.sys.PollEvent> = []
+    let done = false
+    while !done {
+        events.clear()
+        let n = std.sys.Poll.wait(mut p, mut events, .Some(SHELL_WAIT_MS * 1_000_000)) ?? 0
+        let now = now_ms()
+        let typed = false
+        let heard = false
+        for i in 0u64..n {
+            let .Some(ev) = events.get_view(i) else { continue }
+            if ev.token.raw == SHELL_TOKEN_SIG {
+                // A hang-up or a kill: the terminal is put back, and the shell left running.
+                loop { if (std.sys.Signals.try_recv(sigs) ?? .None) is .None { break } }
+                words = "the terminal went away: the shell keeps running for 10 minutes. mend shell $short --attach $terminal comes back to it."
+                code = 129
+                done = true
+            } else if ev.token.raw == SHELL_TOKEN_IN {
+                typed = true
+            } else if ev.token.raw == SHELL_TOKEN_NET {
+                heard = true
+            }
+        }
+        if done { break }
+        if typed {
+            let keys = std.bytes.Bytes.new()
+            let f = std.os.from_raw(0)
+            let got = try std.sys.Fs.read_some(f, mut keys)
+            let _ = std.os.into_raw(move f)
+            if got is .Ok(0) || got is .Err(_) {
+                words = detach_words(short, terminal)
+                done = true
+                break
+            }
+            for act in esc.feed(keys.view_of()) {
+                match act {
+                    .Send { bytes } => {
+                        let out = ans.feed(bytes.view_of(), now)
+                        if !out.is_empty() && line is .Some(l) { let _ = line_send(l, 2, out.view_of()) }
+                    },
+                    .Help => raw_say(SHELL_ESCAPES),
+                    .Detach => {
+                        // Coming back to it or not, ~. leaves it running.
+                        let said = match back { .Some(r) => r.detached(), .None => Back.Stop { words: detach_words(short, terminal), code: 0 } }
+                        if said is .Stop { words: w, code: c } {
+                            words = w.clone()
+                            code = c
+                        }
+                        done = true
+                    },
+                }
+            }
+            if done { break }
+        }
+        let held = ans.flush(now)
+        if !held.is_empty() && line is .Some(l) { let _ = line_send(l, 2, held.view_of()) }
+        // What the server said, and whether the line went.
+        let lost = false
+        if heard {
+            let taken = line.take()
+            if taken is .Some(l) {
+                let ll = l
+                match line_read(mut ll, mut ans, now) {
+                    .Going => line = .Some(ll),
+                    .Broke => {
+                        std.sys.Net.close_quiet(std.os.from_raw(ll.raw))
+                        lost = true
+                    },
+                    .Closed { code: c, reason } => {
+                        let (w, exit, again) = close_words(c, if c == 4000 { ll.status } else { reason }, short)
+                        line_close(mut ll, c)
+                        if again {
+                            lost = true
+                        } else {
+                            words = w
+                            code = exit
+                            done = true
+                        }
+                    },
+                }
+            }
+        }
+        if done { break }
+        if lost {
+            raw_say("connection lost, reconnecting… (~. stops)")
+            back = .Some(Reconnect.new(now, short, terminal))
+            back_at = now
+        }
+        // The window's size, sent when it changed.
+        if now >= size_at {
+            size_at = now + SHELL_SIZE_EVERY_MS
+            let s = window_size()
+            if s != size {
+                size = s
+                if line is .Some(l) { let _ = line_send(l, 1, std.bytes.of_str(api.resize_frame(s.0, s.1)).view_of()) }
+            }
+        }
+        // Coming back to it, at its time.
+        let pending: Option<Reconnect> = if line is .None && now >= back_at { back.take() } else { .None }
+        if pending is .Some(r0) {
+            let rr = r0.clone()
+            match move open_line(mut io, at, session, short, terminal, size.0, size.1) {
+                .Open { line: l, .. } => {
+                    watch_line(mut p, l.raw)
+                    line = .Some(l)
+                    back = .None
+                },
+                .Failed { how } => match rr.failed(how, now_ms()) {
+                    .Wait { at: next } => {
+                        back = .Some(rr)
+                        back_at = next
+                    },
+                    .Stop { words: w, code: c } => {
+                        words = w
+                        code = c
+                        done = true
+                    },
+                },
+            }
+        }
+    }
+    // The terminal as it was, then the last words on a line of their own.
+    let tty2 = std.os.from_raw(0)
+    std.sys.Tty.restore(tty2, mode) ?? ()
+    let _ = std.os.into_raw(move tty2)
+    let taken = line.take()
+    if taken is .Some(l) {
+        let ll = l
+        // Not 1000: only the shell's own end closes it; a detach leaves it running.
+        line_close(mut ll, 1001)
+    }
+    std.sys.Poll.close(mut p) ?? ()
+    sigs.close() ?? ()
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("\r\n").view_of()) ?? ()
+    if !words.is_empty() { say(words) }
+    code
+}
