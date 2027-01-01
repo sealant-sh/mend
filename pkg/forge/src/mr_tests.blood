@@ -134,15 +134,21 @@ test "a merge is merged only when GitLab says merged, a 200 that is not merged i
     for status in [401u16, 403, 404, 422, 500] { assert !gl_refusal(status, [], std.bytes.of_str("glpat-secret")).words.contains("glpat") }
 }
 
-test "a squash GitLab merged without one is said so; any other merge says nothing more" {
+test "a squash GitLab merged without one is said so only when the project, read again, no longer allows one" {
     let merge_sha = "9".repeat(40)
     let plain = ONE_MR.replace("\"opened\"", "\"merged\"").replace("\"merge_commit_sha\":null", "\"merge_commit_sha\":\"$merge_sha\"")
-    // CE 18.0.1, a squash asked of a project whose squash_option is never: merged, no squash.
-    assert gl_merged_note(200, std.bytes.of_str(plain).view_of(), "squash") == "merged, without a squash: the project no longer allows one"
+    // CE 18.0.1's answer to a squash of a project whose squash_option is never: merged, no squash.
+    assert gl_squash_skipped(200, std.bytes.of_str(plain).view_of(), "squash")
     assert gl_read_merge(200, [], std.bytes.of_str(plain)) == .Merged(merge_sha)
     let squashed = plain.replace("\"squash_commit_sha\":null", "\"squash_commit_sha\":\"${"7".repeat(40)}\"")
-    assert gl_merged_note(200, std.bytes.of_str(squashed).view_of(), "squash") == ""
-    assert gl_merged_note(200, std.bytes.of_str(plain).view_of(), "merge") == ""
-    assert gl_merged_note(200, std.bytes.of_str(ONE_MR).view_of(), "squash") == ""
-    assert gl_merged_note(405, std.bytes.of_str(plain).view_of(), "squash") == ""
+    assert !gl_squash_skipped(200, std.bytes.of_str(squashed).view_of(), "squash")
+    assert !gl_squash_skipped(200, std.bytes.of_str(plain).view_of(), "merge")
+    assert !gl_squash_skipped(200, std.bytes.of_str(ONE_MR).view_of(), "squash")
+    assert !gl_squash_skipped(405, std.bytes.of_str(plain).view_of(), "squash")
+    // The project read again: `never` says it; the default or `always` says nothing, nor one unread.
+    assert gl_squash_words(true, .Some(gl_ways("merge", "never"))) == "merged, without a squash: the project no longer allows one"
+    assert gl_squash_words(true, .Some(gl_ways("merge", "default_off"))) == ""
+    assert gl_squash_words(true, .Some(gl_ways("merge", "always"))) == ""
+    assert gl_squash_words(true, .None) == ""
+    assert gl_squash_words(false, .Some(gl_ways("merge", "never"))) == ""
 }

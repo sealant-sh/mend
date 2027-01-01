@@ -274,16 +274,25 @@ pub fn gl_read_merge(status: u16, headers: Vec<(str, str)>, body: [u8]) -> Merge
     .Refused(gl_refusal(status, headers, body))
 }
 
-/// What a merge GitLab answered as merged left out of what was asked: "" when nothing. A squash asked
-/// of a project that no longer allows one is merged without it, and GitLab says merged (CE 18.0.1:
-/// 200 `merged`, `squash_commit_sha` null, a merge commit).
-pub fn gl_merged_note(status: u16, body: [u8], way: str) -> str {
-    if status != 200 || way != "squash" { return "" }
+/// Whether a squash was asked and GitLab answered it merged with no squash commit. That says
+/// nothing of why: a project that no longer allows a squash merges without one (CE 18.0.1: 200
+/// `merged`, `squash_commit_sha` null), and one commit may have nothing to squash, which CE was not
+/// seen to answer. So the project is read again before anything is said (`gl_squash_words`).
+pub fn gl_squash_skipped(status: u16, body: [u8], way: str) -> bool {
+    if status != 200 || way != "squash" { return false }
     let v: Option<GlMrJson> = try std.json.decode<GlMrJson>(std.text.from_utf8_lossy(body[0..std.num.min(body.len(), ANSWER_MAX)]))
-    let .Some(j) = v else { return "" }
-    if j.state != "merged" { return "" }
-    let squash = j.squash_commit_sha ?? ""
-    if squash.is_empty() { "merged, without a squash: the project no longer allows one" } else { "" }
+    let .Some(j) = v else { return false }
+    if j.state != "merged" { return false }
+    (j.squash_commit_sha ?? "").is_empty()
+}
+
+/// What a person reads of a squash GitLab merged without one, from the project read again after
+/// the merge (`ways`, `None` when it could not be read): that the project no longer allows one only
+/// when its ways say so; else nothing, since what was asked for is what they have.
+pub fn gl_squash_words(skipped: bool, ways: Option<Vec<str>>) -> str {
+    if !skipped { return "" }
+    let .Some(w) = ways else { return "" }
+    if w.contains("squash") { "" } else { "merged, without a squash: the project no longer allows one" }
 }
 
 /// The words of an answer that is not what was asked for, as GitLab's documentation says each.

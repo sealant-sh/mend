@@ -79,9 +79,12 @@ takes `#12`, `!12` or `12`. Every word names the forge.
 - **A squash GitLab did not do is said.** A squash asked of a project whose `squash_option` is
   `never` is merged without one, and GitLab answers 200 `merged` (`squash_commit_sha` null, a
   merge commit). Mend asks only the ways it last read the project allows, so this takes the
-  project's option changed between that read and the merge; the person then reads "merged, without
-  a squash: the project no longer allows one" (`forge.gl_merged_note`). Mend does not read the
-  project again before each merge.
+  project's option changed between that read and the merge. A squash merged with no squash commit
+  says nothing of why, though: one commit may have nothing to squash. So in that case alone
+  (`forge.gl_squash_skipped`) the project is read once more, after the merge, and only when its
+  ways no longer hold `squash` does the person read "merged, without a squash: the project no
+  longer allows one" (`forge.gl_squash_words`); else nothing, nor when it cannot be read. Mend does
+  not read the project again before each merge.
 - **The branch it goes into is asked first.** GitLab makes a merge request into a branch that is
   not there (CE 18.0.1 answered 201, `preparing`), where GitHub refuses one (422). So before one is
   made, `GET /projects/:id/repository/branches/:branch`, the name one URL-encoded segment
@@ -162,7 +165,9 @@ behind plain HTTP, so every `web_url` was https, as Mend takes them.
   Branch Not Found".
 - Merge: a head that moved, 409 "SHA does not match HEAD of source branch"; a squash, 200
   `merged` with `merge_commit_sha` and `squash_commit_sha`; a squash of a project whose
-  `squash_option` is `never`, 200 `merged` with no squash (`squash_commit_sha` null).
+  `squash_option` is `never`, 200 `merged` with no squash (`squash_commit_sha` null). That merge
+  request had one commit, so its null may come of either; what CE puts in `squash_commit_sha` for
+  a squash of one commit in a project that allows one is not confirmed.
 - Refusals: 401 "401 Unauthorized", 403 `insufficient_scope`, 404 "404 Project Not Found".
 
 ### Tests
