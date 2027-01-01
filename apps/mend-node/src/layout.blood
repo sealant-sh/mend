@@ -1,0 +1,211 @@
+namespace node
+
+// A workspace of several repositories (docs/blood-repositories.md): `/workspace/repo` is a plain
+// directory with each repository at `/workspace/repo/<name>`, and the agent starts in it. Started
+// there, the pinned agents load less of each repository than of the one they start in. So Mend
+// writes a note there, and links each repository's slash commands and skills up beside the
+// repositories, where the agents load them. What is here is pure: the note's text, and which links
+// to make from what the guest found. The node lists, and makes them, at each turn's start.
+
+/// The note's file in the workspace's top directory; `CLAUDE.md` is linked to it.
+pub const NOTE_FILE: str = "AGENTS.md"
+pub const NOTE_LINK: str = "CLAUDE.md"
+/// The most bytes of a skill's name, and of a command directory's, that are linked.
+pub const LINKED_NAME_MAX: u64 = 64
+
+/// One repository of the workspace, as the note tells the agent of it.
+@derive(Eq, Show)
+pub struct RepoNote {
+    /// Its directory, `/workspace/repo/<name>`: a repository's name, of `[a-z0-9._-]`.
+    pub name: str
+    /// The session's branch in it, and what that started from.
+    pub branch: str = ""
+    pub base: str = ""
+    /// The rules files it has at its top (`AGENTS.md`, `CLAUDE.md`), as they are named there.
+    pub rules: Vec<str> = []
+    /// It names MCP servers of its own (`.mcp.json`, `.codex/config.toml`), which are not started
+    /// in a workspace of several yet.
+    pub servers: bool = false
+}
+
+/// A name as the note shows it between backticks: a backtick in it is none.
+priv fn ticked(s: str) -> str { "`${s.replace("`", "'")}`" }
+
+/// The note: each repository, its branch and base, its rules to read before the first change in it,
+/// and the MCP servers it has that are not started yet; and that git runs inside a repository.
+/// Never a rules file's text, which would go stale.
+pub fn note_text(repos: Vec<RepoNote>) -> str {
+    let lines: Vec<str> = [
+        "# This workspace",
+        "",
+        "This project has several repositories. Each is a git repository of its own, in a directory here:",
+        "",
+    ]
+    for r in repos {
+        let from = if r.base.is_empty() { "" } else { ", from ${ticked(r.base)}" }
+        let on = if r.branch.is_empty() { "" } else { ": on branch ${ticked(r.branch)}$from" }
+        lines.push("- ${ticked("${r.name}/")}$on.")
+        if !r.rules.is_empty() {
+            let files: Vec<str> = []
+            for f in r.rules { files.push(ticked("${r.name}/$f")) }
+            lines.push("  Its rules are in ${std.text.join(files, " and ")}: read them before your first change in ${ticked("${r.name}/")}, and follow them there.")
+        }
+        if r.servers { lines.push("  ${r.name}'s MCP servers aren't started in a project with several repositories yet.") }
+    }
+    lines.push("")
+    lines.push("Run git commands inside a repository, never here: this directory is not one.")
+    lines.push("Each repository's slash commands and skills are linked here too, each link under the repository's name: a skill's as `<name>-<skill>`.")
+    lines.push("Mend writes this file, and it is part of no repository.")
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// What the guest found in a repository, to link up: its `.claude/commands` directory, or one of
+/// its skills (`.claude/skills/<name>` for Claude Code, `.agents/skills/<name>` for Codex).
+@derive(Eq, Show, Copy)
+pub enum FoundKind { Commands, ClaudeSkill, AgentsSkill }
+
+@derive(Eq, Show)
+pub struct Found {
+    pub kind: FoundKind
+    /// The repository's name.
+    pub repo: str
+    /// The skill's directory name, as it is there; "" for `Commands`.
+    pub name: str
+    /// Where it really is, every link on the way followed (`realpath`); "" when it leads nowhere.
+    pub real: str
+}
+
+/// A link to make: at `at`, to `to`.
+@derive(Eq, Show)
+pub struct Link {
+    pub at: str
+    pub to: str
+}
+
+/// Something found and not linked, and why, in words a person and the agent read.
+@derive(Eq, Show)
+pub struct Skipped {
+    pub repo: str
+    pub what: str
+    pub why: str
+}
+
+/// Whether `n` is a name a skill may be linked under: letters, digits, `.`, `_` and `-`, at most
+/// `LINKED_NAME_MAX` bytes, starting with a letter or a digit (never `-`, which a command reads as
+/// an option, nor `.`). A name with a line break, a slash or anything else is not.
+pub fn linkable_name(n: str) -> bool {
+    if n.is_empty() || n.len() > LINKED_NAME_MAX { return false }
+    for i in 0u64..n.len() {
+        let c = n.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+        if !ok { return false }
+    }
+    let c = n.byte(0)
+    c != '-' && c != '.'
+}
+
+/// Which links to make in the workspace's top directory `root`, from what the guest found in each
+/// of `repos` (their names): each repository's commands as `.claude/commands/<repo>`, and each
+/// skill as `.claude/skills/<repo>-<skill>` or `.agents/skills/<repo>-<skill>`. A link only ever
+/// leads into its own repository, by the path every link on the way resolves to: one that leads out
+/// of it, or nowhere, is skipped, and so is a name that is not `linkable_name`. Two that would be
+/// linked under one name are both skipped, as neither is the other's. Each link goes to the real
+/// path, so a link made in the repository later does not move it.
+pub fn link_plan(root: str, repos: Vec<str>, found: Vec<Found>) -> (Vec<Link>, Vec<Skipped>) {
+    let known: Map<str, bool> = Map.new()
+    for r in repos { known.insert(r.clone(), true) }
+    let links: Vec<Link> = []
+    let skipped: Vec<Skipped> = []
+    let at_of: Vec<str> = []
+    let ok: Vec<bool> = []
+    for f in found {
+        let what = match f.kind {
+            .Commands => "slash commands (.claude/commands)",
+            .ClaudeSkill => "skill ${shown_name(f.name)} (.claude/skills)",
+            .AgentsSkill => "skill ${shown_name(f.name)} (.agents/skills)",
+        }
+        if !known.contains(f.repo) || !linkable_name(f.repo) {
+            at_of.push("")
+            ok.push(false)
+            continue
+        }
+        let inside = "$root/${f.repo}/"
+        if f.real.is_empty() {
+            skipped.push(Skipped { repo: f.repo.clone(), what: what.clone(), why: "it leads nowhere" })
+            at_of.push("")
+            ok.push(false)
+            continue
+        }
+        if !f.real.starts_with(inside) {
+            skipped.push(Skipped { repo: f.repo.clone(), what: what.clone(), why: "it leads out of ${f.repo}, to ${shown_name(f.real)}" })
+            at_of.push("")
+            ok.push(false)
+            continue
+        }
+        if f.kind != FoundKind.Commands && !linkable_name(f.name) {
+            skipped.push(Skipped { repo: f.repo.clone(), what: what.clone(), why: "its name isn't one a skill is linked under: letters, digits, '.', '_' and '-', starting with a letter or a digit" })
+            at_of.push("")
+            ok.push(false)
+            continue
+        }
+        let at = match f.kind {
+            .Commands => "$root/.claude/commands/${f.repo}",
+            .ClaudeSkill => "$root/.claude/skills/${f.repo}-${f.name}",
+            .AgentsSkill => "$root/.agents/skills/${f.repo}-${f.name}",
+        }
+        at_of.push(at)
+        ok.push(true)
+    }
+    // Names two would share: neither is linked.
+    let count: Map<str, u64> = Map.new()
+    for i in 0u64..found.len() { if ok[i] { count.insert(at_of[i].clone(), (count.lookup(at_of[i]) ?? 0) + 1) } }
+    for i in 0u64..found.len() {
+        if !ok[i] { continue }
+        let f = found[i].clone()
+        if (count.lookup(at_of[i]) ?? 0) > 1 {
+            let base = at_of[i][root.len() + 1..].clone()
+            skipped.push(Skipped { repo: f.repo.clone(), what: "skill ${shown_name(f.name)}", why: "another repository's would be linked as $base too" })
+            continue
+        }
+        links.push(Link { at: at_of[i].clone(), to: f.real.clone() })
+    }
+    (links, skipped)
+}
+
+/// A name as words show it: a line break or another control character in it made visible.
+priv fn shown_name(s: str) -> str {
+    let out: Vec<u8> = []
+    let b = std.bytes.of_str(s)
+    let hex = "0123456789abcdef"
+    for c in b {
+        if c < 0x20 || c == 0x7f {
+            out.push('\\')
+            out.push('x')
+            out.push(hex.byte((c >> 4).to_u64()))
+            out.push(hex.byte((c & 0x0f).to_u64()))
+        } else { out.push(c) }
+    }
+    "'${std.text.from_utf8_lossy(out.view_of())}'"
+}
+
+/// What the guest's listing said, read: records of four fields, each ended by a NUL (the kind, the
+/// repository, the name, the real path), so a name may hold any byte but NUL. A record cut short
+/// at the end is left out.
+pub fn parse_found(bytes: [u8]) -> Vec<Found> {
+    let fields: Vec<str> = []
+    let start: u64 = 0
+    for i in 0u64..bytes.len() {
+        if bytes[i] == 0 {
+            fields.push(std.text.from_utf8_lossy(bytes[start..i]))
+            start = i + 1
+        }
+    }
+    let out: Vec<Found> = []
+    let k: u64 = 0
+    while k + 4 <= fields.len() {
+        let kind: Option<FoundKind> = match fields[k] { "commands" => .Some(FoundKind.Commands), "claude-skill" => .Some(FoundKind.ClaudeSkill), "agents-skill" => .Some(FoundKind.AgentsSkill), _ => .None }
+        if kind is .Some(kd) { out.push(Found { kind: kd, repo: fields[k + 1].clone(), name: fields[k + 2].clone(), real: fields[k + 3].clone() }) }
+        k += 4
+    }
+    out
+}

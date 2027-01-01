@@ -71,7 +71,7 @@ test "each repository there is gets a name from its address when migration 31 ru
 }
 
 @tag("db")
-test "a session of a project with a second repository reads its first, as it always did: the turn's, the change's, its old addresses and what a machine keeps" {
+test "a session of a project with a second repository reads its first where one repository is read (the turn's, the change's, its old addresses), and a machine keeps each" {
     provide { std.sys.Host } {
         let .Some(url) = test_database_url("first repository reads") else {
             assert database_unset()
@@ -84,6 +84,7 @@ test "a session of a project with a second repository reads its first, as it alw
                 let (_, carol, _, sid) = two_people()?
                 let pid = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
                 let first = sql"SELECT url FROM repositories WHERE project_id = $pid::uuid AND position = 1".scalar<str>()?
+                assert run_repositories(sid)?.is_empty()
                 sql"INSERT INTO repositories (project_id, url, position) VALUES ($pid::uuid, 'https://x.test/acme/second', 2)".exec()?
                 let second = sql"SELECT id::text FROM repositories WHERE project_id = $pid::uuid AND position = 2".scalar<str>()?
                 let rid = sql"SELECT id::text FROM repositories WHERE project_id = $pid::uuid AND position = 1".scalar<str>()?
@@ -97,11 +98,16 @@ test "a session of a project with a second repository reads its first, as it alw
                 let row = sql"${sql.frag(turn_select())} WHERE t.id = $tid::uuid".query_one<TurnRow>()?
                 assert row.repo == first && row.repo_was == "https://x.test/acme/was"
                 assert addresses_was(pid)? == ["https://x.test/acme/was"]
-                // What the machine the session runs on keeps.
+                // What the machine the session runs on keeps: every repository of the project, as each
+                // is brought in of its own (docs/blood-repositories.md).
                 sql"UPDATE sessions SET node_id = 'node-a' WHERE id = $sid::uuid".exec()?
                 let kept = kept_for_node("node-a")?
-                assert kept.len() == 1 && kept[0].repo == first
-                assert kept_for_nodes(["node-a"])?.all({ k => k.repo == first })
+                assert kept.len() == 2 && kept.any({ k => k.repo == first }) && kept.any({ k => k.repo == "https://x.test/acme/second" })
+                assert kept_for_nodes(["node-a"])?.len() == 2
+                // A turn of it names every repository, in order, with each one's earlier addresses.
+                let run = run_repositories(sid)?
+                assert run.len() == 2 && run[0].url == first && run[0].was == ["https://x.test/acme/was"]
+                assert run[1].url == "https://x.test/acme/second" && run[1].name == "second" && run[1].was == ["https://x.test/acme/second-was"]
             }
         }
         provide { tls.Disabled } { pool.close() }

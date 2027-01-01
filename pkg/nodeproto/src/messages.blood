@@ -18,11 +18,16 @@ namespace nodeproto
 /// its node (`ToNode.TerminalStop`, `ToServer.TerminalEnded`, `TermOut.Ended`, `Hello.terminals`):
 /// a node before it would stop a shell whenever its connection ended. 26: attaching to a running
 /// shell again (`Terminal.attach`, `TermOut.Replay`, `TermOut.Live`, `TermIn.Taken`): a node before it would start
-/// a second shell of the terminal's id, and refuse it.
-pub const VERSION: u8 = 26
+/// a second shell of the terminal's id, and refuse it. 27: every repository of the session's
+/// project (`Run.repos`), which a node before it would bring in only the first of
+/// (docs/blood-repositories.md).
+pub const VERSION: u8 = 27
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
+/// The most repositories a `Run` names: a project's most (`api.MAX_REPOSITORIES`). The server
+/// makes sessions of fewer (docs/blood-repositories.md, "Limits").
+pub const MAX_RUN_REPOS: u64 = 16
 
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
@@ -96,6 +101,15 @@ pub struct Question {
     pub header: str
     pub text: str
     pub options: Vec<str>
+}
+
+/// One repository of the session's project, for a turn: its directory's name, its address, and
+/// its earlier addresses, newest first (as `Run.repo_was` for the first).
+@derive(bind.Pack, Eq, Show)
+pub struct RunRepo {
+    pub name: str
+    pub url: str
+    pub was: Vec<str> = []
 }
 
 /// One answer to a question, by its id; or a variable's name and value.
@@ -218,8 +232,10 @@ pub enum ToNode {
     /// `repo_was`: the repository's earlier addresses, as they were kept, newest first. A
     /// workspace whose `origin` is one of them follows `repo`; any other `origin` is left alone.
     /// `project`: the session's project, whose repository `repo` is, for what the node may keep of
-    /// it (`Kept`); '' from a server that says none.
-    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64, agent: str, approvals: bool, trace: str = "", repo_was: Vec<str> = [], project: str = "" }
+    /// it (`Kept`); '' from a server that says none. `repos`: every repository of the project, in
+    /// its order, when it has more than one; `repo` and `repo_was` are still the first's, so a turn
+    /// of one reads as it always did.
+    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64, agent: str, approvals: bool, trace: str = "", repo_was: Vec<str> = [], project: str = "", repos: Vec<RunRepo> = [] }
     /// Stop this turn. A node that never had it records it as stopped, so it never runs it.
     Interrupt { session: str, turn: str }
     /// The server has every entry of the session's log up to `upto`.

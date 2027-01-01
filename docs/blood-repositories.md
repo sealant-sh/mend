@@ -38,7 +38,11 @@ The design was approved by the orchestrator on 2027-01-01, and is built in five 
 - **Git logins.** Each repository is served by the owner's login for its host. The bindings, the
   consent rule and the proxy already take every repository of a project.
 - **Limits.** 8 repositories a session to begin with. A project stored with 9 to 16 is told so when
-  a session is made, with what to do, never at the migration.
+  a session is made, with what to do, never at the migration (`session_repos_refusal`).
+- **Not offered until it is whole.** Until each repository's saves, checkpoints and landing are built
+  (PRs 3 to 5), a session of a project of several is refused as it is now, in words that say what
+  to do. A test makes one with `MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1`, which the server says at
+  its start, as it says each of its test hooks.
 - **A repository's own rules and settings.** The agent starts above the repositories, so it loads
   less of each than it does of the one repository it starts in today (below). So:
   - the note names each repository's rules file that is there (`AGENTS.md`, `CLAUDE.md`), and says
@@ -81,6 +85,16 @@ image, before any code for this was written.
 | Skills in the repository | `api`'s not listed at the start, but in what reached the model once it worked in `api` (the top's were listed) | `api`'s `.agents/skills` never (the top's loaded) |
 | MCP servers in the repository | `api/.mcp.json`'s never started (the top's connected) | `api/.codex/config.toml`'s never started (the top's did) |
 
+**Linked into the top**, as 2a does, the probe never tried; the `docker` test did (its first run,
+2 January 2027):
+
+- Claude Code 2.1.358 lists a repository's command and skill through their links at the start
+  (`api-check`, by the link's name), and reads a skill's own files through its link.
+- Codex 0.180.0 follows the link in the top's `.agents/skills` and lists the skill from its first
+  request by the skill's own name and its file: `ccheck: (file: r1/api-ccheck/SKILL.md)`, with
+  `r1` the top's `.agents/skills`. It lists no skill's description, its own bundled ones' neither:
+  the model reads a skill's file when it takes it.
+
 Seen and not explained: in the run where `/workspace/repo` was not trusted, Codex wrote to its
 standard error that project-local config, hooks and exec policies in `/workspace/repo/.codex` are
 disabled until the project is trusted, "but skills still load". It still started the MCP server
@@ -92,12 +106,13 @@ the commands and skills carried up. A new pinned version that changes any of tha
 
 ## Order
 
-1. **The data, read as before** (this PR, below).
-2. Bringing them in, with the layout, the note and the refusal by name, and each repository's
-   commands and skills carried up by link. The real Codex and Claude Code were first tried in a
-   directory that isn't a git repository (below), and a `docker` test holds it. It measures a
-   first and a second start with 2 and with 8 repositories.
-3. Saves and restore.
+1. **The data, read as before** (below).
+2. **2a: bringing them in, one after another** (below): the layout, the note, the refusal by name,
+   each repository's commands and skills carried up by link, and a first and a second start
+   measured at 1, 2 and 8. **2b**: one guest connection for each repository, side by side, only if
+   2a's numbers say the start is the network's and the forge's, not git's on one machine.
+3. Saves and restore, and each repository of a session following its new address
+   (`follow_origin`, which looks only at `REPO` itself today).
 3b. A repository's MCP servers, hooks and the rest of its settings, after a half page of its own.
 4. Checkpoints and diffs.
 5. `land` and `pull_request`, and the console. This includes its two reads of the first repository,
@@ -128,7 +143,7 @@ Migration 31 (`m0031_repository_names.blood`):
   - what a diff, a landing, a pull request and a tool call read of a session (`ChangeOf.repo`,
     `checkpoints.blood`);
   - the addresses the first repository had (`addresses.blood`);
-  - the packs a machine keeps (`kept.blood`).
+  - the packs a machine keeps (`kept.blood`), until PR 2a, where a machine keeps each repository.
 
   Before, these read the first repository three ways: `position = 1`, `min(position)` and
   `ORDER BY position LIMIT 1`. The view is a `NOT EXISTS` of a lower position, so Postgres folds it
@@ -139,4 +154,105 @@ Migration 31 (`m0031_repository_names.blood`):
 - **`checkpoints.repository`** and **`landings.repository`**: the position of the repository each is
   of, 1 for every one there is. Nothing reads them yet.
 
-Nothing else changes. A session still needs a project with exactly one repository.
+Nothing else changes. A session still needs a project with exactly one repository (until 2a, below, which refuses one of several in its own words).
+
+## 2a. As built: each repository brought in, one after another
+
+- **The turn.** `ToNode.Run.repos` (node protocol 27) names every repository of a project of
+  several, each its name, address and earlier addresses; `repo` and `repo_was` stay the first's. The
+  server reads them for each turn (`store.run_repositories`), and none for a project of one. The
+  node takes them with the session's first turn only, and keeps them (`SessionState.repos`,
+  `session_repos_after`): a session of one stays one whatever a later turn names, and a repository
+  added to the project later joins new sessions only.
+- **Who may make one.** `session_repos_refusal`: a project of one, as always; of 2 to 8 only where
+  `MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1` says, which the server says at its start, until PR 5;
+  of 9 to 16 never, in words that give the 8 and the command to make a project of fewer.
+- **A project of one** goes through `bring_code` into `REPO` as it always did: `KeepAt.at` is "",
+  so `dir_of` is `REPO`, and its time on the forge is its own 20 s.
+- **Several** (`bring_all`, apps/mend-node/src/several.blood):
+  - every name is checked on the node as one directory name of the store's shape, each once,
+    before anything: the node takes no path from the server;
+  - the top directory is cleared, and each repository comes into `REPO/<name>` through
+    `bring_code`, in the project's order, on the workspace's one connection. #2452's keeping and
+    bridge apply to each by its (project, address), and a machine keeps each repository of its
+    sessions' projects (`kept_for_node`);
+  - **a start loses at most 20 s on its forges in all** (`forge_left_after`, `forge_look_ms`): a
+    look at a repository's forge that did not end with the kept pack in (refused, timed out, failed
+    after) spends what it took; a look that brought it in spends nothing, and neither does a clone.
+    Each look gets at most its own 20 s, and at most what is left; once none is left the rest clone
+    as a first start does, fetched in the background after. A project of one has its own 20 s, as
+    it always had;
+  - **the first that fails ends the start by its name**: "docs couldn't be brought in: …", "web
+    couldn't be cloned: …". None after it is brought in, nothing half made of it stays, and what the
+    ones before it kept on this machine stays kept;
+  - then the note and the links.
+- **When the top is cleared.** Only by a start that brings code in: `brings_code(w, rec.base)`, while
+  the workspace's record (`WorkspaceRecord`, saved in the node's state) has no `base`. The start sets
+  `base` to the first repository's commit and saves the record as soon as `bring_all` returns,
+  before the workspace runs anything. So a workspace where any turn has run is never cleared: a
+  resume or a node started again brings nothing in. A start that ended between repositories, or
+  whose record could not be saved, has no `base`, and the next start clears it and does it whole.
+- **A stop between two repositories** ends the start there, as one in the middle of a clone does:
+  the workspace is stopped, and the next repository's first command into the guest fails.
+- **The links** are made again before every turn (`refresh_links`), as the agent's own user in the
+  guest. Mend keeps a list of the links it made (`REPO/.mend-links`), and takes away each only while
+  it is still that link. The list is the agent's to write too, so it is a hint only: no path in it is
+  taken but one in the three places (`.claude/commands`, `.claude/skills`, `.agents/skills` of the
+  top directory) with no `..` in it. Anything else at a link's place is the person's: it stays, and
+  the node says so. The note is written by a start alone, never over the person's edits.
+- **Tests.** Plain: `layout_tests` (the note, the plan and its hostile cases), `several_tests`,
+  `forge_keep_tests` (the one allowance), the codec's. In CI: `several_e2e_tests` (two repositories
+  in, the note and links, the person's files and links kept, the node started again bringing
+  nothing in, a failure by name and the clean next start, a stop between; and the one allowance on
+  a forge that stalls 25 s) and `several_docker_tests` (the pinned agents through the links).
+
+### Not built yet
+
+- **A repository's new address** (`follow_origin`, `repo_was`) is followed only for `REPO`
+  itself, so for a session of several it does nothing: PR 3, with each repository's saves and
+  restore, follows each by its own `was`.
+- **Two repositories with a skill of one `name:`.** Claude Code keeps them apart, each by its
+  link's name (`api-check`, `web-check`). Codex lists each by its own `name:`, so both show as one
+  name (`check`) with two files (`r1/api-check/SKILL.md`, `r1/web-check/SKILL.md`), and the model
+  must tell them apart by their paths. Not handled yet.
+- Saves and restore of each repository (PR 3), its MCP servers and settings (3b), checkpoints and
+  diffs (PR 4), `land`, `pull_request` and the console (PR 5). Sessions of several stay refused
+  until all of these are in.
+
+### Starts measured
+
+`several_measure_e2e_tests` (tagged `db` and `measure`), on a draft of its own never merged
+(#2467), on GitHub's runner: a project of 1, 2 and 8 repositories on the stand-in forge over HTTPS,
+each 30 MiB of history in files of random bytes, a first start (nothing kept) and a second (what
+the machine kept). The node's own records time each part; the test times the turn to its end.
+
+| Repositories, start | Workspace asked to agent ready | Of it, the code | Each repository | Note and links | Turn's end, with its checkpoint |
+| --- | --- | --- | --- | --- | --- |
+| 1, first | 2282 ms | 1912 ms | cloned in 1912 ms | none | 827 ms |
+| 1, second | 933 ms | 237 ms | kept, 237 ms | none | 650 ms |
+| 2, first | 4622 ms | 3873 ms | cloned in 1929 and 1944 ms | 10 ms | 2320 ms |
+| 2, second | 1623 ms | 484 ms | kept, 248 and 236 ms | 8 ms | 2327 ms |
+| 8, first | 17900 ms | 16773 ms | cloned in 1881 to 2212 ms | 20 ms | 5691 ms |
+| 8, second | 3890 ms | 1929 ms | kept, 229 to 265 ms | 16 ms | 5191 ms |
+
+A bare `git clone` of one of them inside the workspace just after took 1884 to 1922 ms. An earlier
+run on a faster runner had each clone at about 1.5 s, the same as a bare clone there, and each kept
+one at about 170 ms.
+
+What this says:
+
+- **A first start is the clones, one after another**: each costs what a bare clone costs, the
+  transfer from the forge, and 8 cost 8 times one. Nothing of several adds to it but the note and
+  links, 8 to 20 ms.
+- **A second start is already fast**: each repository from what the machine kept, about 240 ms,
+  most of it putting the pack into the guest.
+- **The turn's end** is the checkpoint: the guest saves the whole repository directory as a mark
+  before the turn ends (`mark_now`), 240 MiB at 8. It costs what a project of one with as much data
+  costs, and is not the start's.
+- The rest, the workspace's runtime (0.2 to 1.7 s), grew from round to round as the workspaces of
+  the rounds before stayed up and shipped their saves: it is the test's, not the number of
+  repositories'.
+- **The 20 s on the forge** counted from the start's beginning when these were measured, so the
+  clones of a start's new repositories spent it too: 8 first clones took 16.8 s here. It now counts
+  only what a look lost (above), so clones of new repositories leave the kept ones after them their
+  time.

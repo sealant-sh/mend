@@ -555,6 +555,10 @@ START = re.compile(r"spawn_io\(|\.abort\(\)|\bdocker run\b|docker\}' run|\"run\"
 START_GUARDS = ("may_not", "needs_server(", "needs_node(", "needs_lab(", "needs_site(", "needs_binaries(", "needs_node_kit(",
                 "needs_cli(", "needs_bin(", "docker_kit(", "kit(", "net_kit(", "net_kit_of(", "guest_bin(", "tools_bin(", "tools()", "saving(", "start_bg(",
                 "start_server(", "start_server_env(")
+# The server's sources, and the one file of them that may take the store's test database straight.
+SERVER_SRC = "apps/mend-server/src/"
+SERVER_DB_GUARD = "apps/mend-server/src/harness_tests.blood"
+SERVER_DB_DIRECT = re.compile(r"\bstore\.(test_database_url|database_unset)\(")
 # Test files that hold one child of their own and end it by its handle: no server, node or
 # container, and nothing that outlives the test. They need no switch.
 START_OWN = {
@@ -575,6 +579,24 @@ def starts():
         if START.search(text) and not any(g in text for g in START_GUARDS):
             line = next(i for i, t in enumerate(source_lines(rel), 1) if START.search(t))
             found.append(f"  {rel}:{line}: starts a process with no switch checked\n      {norm(source_lines(rel)[line - 1])}")
+    # The server's db tests take the test database through its own guard (`server_database_url`
+    # in harness_tests.blood), which holds them to the switch too: never the store's helpers
+    # straight, which any run may use.
+    db_found = []
+    for rel in kill_files():
+        if not rel.startswith(SERVER_SRC) or rel == SERVER_DB_GUARD or not rel.endswith(".blood"):
+            continue
+        for i, t in enumerate(source_lines(rel), 1):
+            if SERVER_DB_DIRECT.search(t):
+                db_found.append(f"  {rel}:{i}: the store's test database, past the server's guard\n      {norm(t)}")
+    if db_found:
+        raise Gate(f"starts: {len(db_found)} lines of the server take the test database past its guard:\n" + "\n".join(db_found) + """
+
+A db test of the server's takes its database as `server_database_url(name)`, and asserts
+`server_database_unset()` when it gets none (apps/mend-server/src/harness_tests.blood): they
+skip it, in words, in a run without MEND_TEST_MAY_KILL=1, as the server's rigs do. The store's
+own helpers (`store.test_database_url`, `store.database_unset`) are for its own tests, which may
+run anywhere.""")
     if found:
         raise Gate(f"starts: {len(found)} test files start processes a bare `blood test` would run:\n" + "\n".join(found) + """
 
@@ -589,7 +611,7 @@ Start it through a rig or kit that checks it (`needs_server`, `needs_node`, `doc
     }
 A test that holds one child of its own and ends it by its handle goes on START_OWN in
 tooling/gates/gates.py, with the reason.""")
-    say(f"starts: every test file that starts a process checks the switch, or holds one child of its own ({len(START_OWN)}).")
+    say(f"starts: every test file that starts a process checks the switch, or holds one child of its own ({len(START_OWN)}); the server's db tests take their database through its guard.")
 
 
 # --- ports -----------------------------------------------------------------------------------

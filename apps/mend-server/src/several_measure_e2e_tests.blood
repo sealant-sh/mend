@@ -1,0 +1,128 @@
+namespace mend.server
+
+// What a start of 1, 2 and 8 forge repositories costs, first and second (docs/blood-repositories.md,
+// "Starts measured"): each project's first start clones what nothing kept yet, its second comes from
+// what the machine kept. Each repository is 30 MiB of history in files of 10 MiB of random bytes.
+// It prints, and fails only when a start does not complete. Tagged `db` and `measure`, which no CI
+// job runs: it runs on a cut-down workflow of its own, a draft never merged.
+
+@tag("db")
+@tag("measure")
+@timeout(ms: 3_600_000)
+test "a first and a second start of 1, 2 and 8 forge repositories, timed" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a first and a second start of 1, 2 and 8 forge repositories, timed"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r0) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let f = match try start_lend_forge(r0, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r0)
+                fail e
+            },
+        }
+        let made: Option<()> = try {
+            for i in 1u64..9 { forge_repo(f.dir, "private/m$i", "for j in 1 2 3; do head -c 10M /dev/urandom > blob-$$j.bin; git add blob-$$j.bin; git commit -qm \"blob $$j\"; done")? }
+        }
+        let image = match try image_trusting(r0, f.ca) {
+            .Ok(x) if made is .Some(_) => x,
+            other => {
+                std.sys.Stdio.eprintln("the forge's repositories or image: ${std.text.show(other.err())}")
+                end_lend_forge(f)
+                end_rig(r0)
+                assert false
+                return
+            },
+        }
+        let rk = r0.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r0.db.clone(), db_url: r0.db_url.clone(), key: r0.key.clone(), dir: r0.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let started: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1"], server_log)?
+            let node = bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_BRIDGE_TOKENS=${rig_path(r, "bridge-tokens")}", "MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = started else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        let node_now = node
+        let report_lines: Vec<str> = []
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}/smart"
+            connect_test_login(port, r.key, "codex")?
+            let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, g.status == 201, "Ada connects her Git login: ${g.status} ${g.body}")
+            let log_now = node_log.clone()
+            for n in [1u64, 2, 8] {
+                // A project of several runs its stand-in agents from its first repository
+                // (`bg_node_several`): the node is started again for them, with a log of its own.
+                if n == 2 {
+                    kill_bg(node_now)
+                    log_now = rig_path(r, "node-several.log")
+                    node_now = bg_node_several(r, port, log_now, "m1", ["MEND_NODE_TEST_BRIDGE_TOKENS=${rig_path(r, "bridge-tokens")}", "MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+                    check(mut failures, wait_said(log_now, "this machine is", 1, 60_000), "the node for several is connected")
+                }
+                let urls: Vec<str> = []
+                for i in 1u64..(n + 1) { urls.push("$base/private/m$i.git") }
+                let p = several_project(port, r.key, "m$n", urls, mut failures)?
+                for round in ["first", "second"] {
+                    let from = (std.sys.Fs.read_text(log_now) ?? "").len()
+                    let sid = session_in(port, r.key, p, mut failures)?
+                    let t0 = std.sys.Clock.now()
+                    let (o, words) = several_turn(port, r.key, sid, mut failures)?
+                    let ms = (std.sys.Clock.now() - t0) / 1_000_000
+                    check(mut failures, o == "completed", "the $round start of $n completed: $o $words")
+                    let log = std.sys.Fs.read_text(log_now) ?? ""
+                    let lines: Vec<str> = []
+                    for l in log[from..log.len()].lines() { if l.contains("the repository's code came in") { lines.push(l.clone()) } }
+                    report_lines.push("several measure: $n repositories, $round start: $ms ms to the turn's end; each repository: ${std.text.join(lines.map({ l => cut_after(l, "came in, ") }), "; ")}")
+                    // What one bare clone of the first repository costs inside that workspace now.
+                    if round == "first" {
+                        let c0 = std.sys.Clock.now()
+                        let bare = try in_workspace(r, sid, "agent", "cd /tmp && rm -rf bare && GIT_LFS_SKIP_SMUDGE=1 git clone -q '${urls[0]}' bare && echo ok")
+                        report_lines.push("several measure: $n repositories: a bare clone of one inside the workspace just after: ${(std.sys.Clock.now() - c0) / 1_000_000} ms (${if bare is .Ok(b) && b.stdout.contains("ok") { "ok" } else { "failed" }})")
+                        check(mut failures, wait_said(log_now, kept_ready(p), n, 600_000), "the machine keeps all $n repositories of m$n")
+                    }
+                }
+            }
+        }
+        for l in report_lines { std.sys.Stdio.eprintln(l) }
+        check(mut failures, ran.is_some(), "ran without errors")
+        kill_bg(node_now)
+        kill_bg(srv)
+        end_lend_forge(f)
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("--- node\n${std.sys.Fs.read_text(node_log) ?? ""}---")
+        }
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        assert report(failures)
+    }
+}
+
+/// What follows `marker` in `line`, or the whole line.
+priv fn cut_after(line: str, marker: str) -> str {
+    match try line.find(marker) {
+        .Ok(i) => line[i + marker.len()..line.len()].clone(),
+        .Err(_) => line.clone(),
+    }
+}

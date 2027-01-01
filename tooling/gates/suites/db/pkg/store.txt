@@ -25,7 +25,7 @@ store.a landing the server ends while the node's word on its mark comes is ended
 store.a list pages newest first, and a feed from its cursor sends each change after it once, and a reply's pieces not at all
 store.a list's facts for each project are those one project's decision reads, in one query, a project gone left out
 store.a look takes no lock and leaves no mark on the rows it decides by
-store.a machine may keep the repository of each live session on it whose owner has access, and of nothing else
+store.a machine may keep the repositories of each live session on it whose owner has access, and of nothing else
 store.a mark or final save of the repository is a checkpoint from its register, needed until it is made, and only then
 store.a member following the feed is told nothing of another's private session running a whole turn
 store.a merge is asked by the session's owner alone, of the head they saw, once, while it is open
@@ -54,7 +54,7 @@ store.a restore's take is its last step: only while the heads it restored are th
 store.a session goes back to the node that still holds its worktree when the node it moved to never took it
 store.a session has changes never pushed when its latest checkpoint's files differ from its start and from what was last landed or exported, and never when it only asked questions
 store.a session is gone to those who saw it by its project when it is made private or deleted, and to no one else
-store.a session of a project with a second repository reads its first, as it always did: the turn's, the change's, its old addresses and what a machine keeps
+store.a session of a project with a second repository reads its first where one repository is read (the turn's, the change's, its old addresses), and a machine keeps each
 store.a session's events read in pages cut by bytes in the query: each once, in order, and one larger than a page alone
 store.a session's wait is written when its words change and only then, a hundred looks or two at once alike
 store.a shared project with another member's session is its creator's to delete no more, an owner's still, and never one that gained a session since it was shown

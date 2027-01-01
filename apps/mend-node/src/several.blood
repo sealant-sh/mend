@@ -1,0 +1,197 @@
+namespace node
+
+// A session of several repositories, on the node (docs/blood-repositories.md): each brought in
+// at `REPO/<name>`, one after another on the workspace's one connection; the note at `REPO`; and
+// each one's slash commands and skills linked up beside them, made again at each turn's start.
+// A project of one never comes here: its code is `REPO` itself, as it always was.
+
+/// The repositories' names, as the node takes them: each one plain directory name of the store's
+/// shape, each once. The node takes no path from the server.
+pub fn several_names_problem(repos: Vec<SessRepo>) -> str {
+    let seen: Vec<str> = []
+    for r in repos {
+        if !nodeproto.repo_name_ok(r.name) { return "a repository's name, '${r.name.replace("\n", "\\n")}', is not one directory name: nothing was brought in" }
+        if seen.contains(r.name) { return "two repositories are named ${r.name}: nothing was brought in" }
+        seen.push(r.name.clone())
+    }
+    ""
+}
+
+/// The repositories a session holds after a turn that names `repos`: what its first turn named,
+/// for good. `repo` is the session's repository before this turn, '' before its first. A session of
+/// one stays one whatever a later turn names, and one of several keeps the ones it was made with:
+/// a repository added to the project joins new sessions only. Pure.
+pub fn session_repos_after(repo: str, held: Vec<SessRepo>, repos: Vec<nodeproto.RunRepo>) -> Vec<SessRepo> {
+    if !repo.is_empty() { return held.clone() }
+    let out: Vec<SessRepo> = []
+    for r in repos { out.push(SessRepo { name: r.name.clone(), url: r.url.clone(), was: r.was.clone() }) }
+    out
+}
+
+/// What a start says when repository `name` (at `url`) could not be brought in, with why.
+pub fn several_failed_words(name: str, url: str, why: str) -> str {
+    "$name couldn't be ${if is_url(url) { "cloned" } else { "brought in" }}: $why"
+}
+
+/// Brings every repository of `w` into `REPO/<name>`, in the project's order, and returns the first
+/// one's commit, as a project of one returns its own. What the start may lose on its forges is
+/// one allowance for them all (`forge_left_after`): a look that brings the kept pack in, and every
+/// clone, spend none of it. The first that fails ends the start, by its name:
+/// none after it is brought in, and nothing half made of it stays (`bring_code`), while what the
+/// ones before it kept on this machine stays kept for the next start.
+pub fn bring_all(mut c: guesthost.Conn<runtime.Channel>, w: Want, scratch_root: str, keep: KeepAt) -> str needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+    let bad = several_names_problem(w.repos)
+    if !bad.is_empty() { fail broke(bad) }
+    // What a start cut short left: the top directory and every repository in it.
+    need(exec(mut c, w.user, clear_args(REPO, "/tmp"), "/", [])?, "clear $REPO")?
+    need(exec(mut c, w.user, ["mkdir", "-p", "--", REPO], "/", [])?, "mkdir $REPO")?
+    // What the start may lose on its forges, all its repositories together (`forge_left_after`).
+    let left = FORGE_START_MS
+    let first = ""
+    let i: u64 = 0
+    for r in w.repos {
+        if i > 0 { end_between_for_test(w, i) }
+        let k = keep.clone()
+        k.at = "$REPO/${r.name}"
+        let t0 = now_ms()
+        let got = try bring_code_within(mut c, w.user, r.url, scratch_root, k, mut left)
+        match move got {
+            .Ok(base) => {
+                if i == 0 { first = base.clone() }
+                std.Log.log(.Info, "node.start", "repository ${i + 1} of ${w.repos.len()}, ${r.name}, came in, in ${now_ms() - t0} ms", [.Str(telemetry.SESSION_ID, w.session), .Str(telemetry.STATE, "start.repository"), .Uint(telemetry.DURATION_MS, now_ms() - t0), .Uint(telemetry.COUNT, i + 1)])
+            },
+            .Err(b) => {
+                std.Log.log(.Warn, "node.start", "repository ${i + 1} of ${w.repos.len()}, ${r.name}, did not come in, and the start ends there: ${b.why}", [.Str(telemetry.SESSION_ID, w.session), .Str(telemetry.STATE, "start.repository"), .Str(telemetry.OUTCOME, "failed"), .Str(telemetry.ERROR_KIND, "start.repository"), .Str(telemetry.ERROR_PLACE, "node.several.bring_all")])
+                fail broke_with(several_failed_words(r.name, r.url, b.why), b.wait_ms)
+            },
+        }
+        i += 1
+    }
+    write_note(mut c, w)?
+    refresh_links(mut c, w.user, w.session, names_of(w.repos))
+    first
+}
+
+priv fn names_of(repos: Vec<SessRepo>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in repos { out.push(r.name.clone()) }
+    out
+}
+
+/// What the note reads of each repository in the guest: its branch, the rules files at its top, and
+/// whether it names MCP servers, one record a repository of five NUL-ended fields.
+priv const NOTE_LOOK: str = r#"cd "$0" || exit 0; for r in "$@"; do b=$(git -C "$r" rev-parse --abbrev-ref HEAD 2>/dev/null); a=; [ -f "$r/AGENTS.md" ] && a=1; l=; [ -f "$r/CLAUDE.md" ] && l=1; s=; { [ -f "$r/.mcp.json" ] || [ -f "$r/.codex/config.toml" ]; } && s=1; printf '%s\0%s\0%s\0%s\0%s\0' "$r" "$b" "$a" "$l" "$s"; done"#
+
+/// Writes the note's text ($1) at $2/$3, and links $4 to it.
+priv const NOTE_WRITE: str = r#"printf '%s' "$1" > "$2/$3" && ln -sfn "$3" "$2/$4""#
+
+/// The note, at `REPO/AGENTS.md`, with `CLAUDE.md` linked to it (`note_text`).
+priv fn write_note(mut c: guesthost.Conn<runtime.Channel>, w: Want) needs { std.sys.Clock, std.sys.Random } fails { Broke } {
+    let args: Vec<str> = ["sh", "-c", NOTE_LOOK, REPO]
+    for n in names_of(w.repos) { args.push(n.clone()) }
+    let look = exec(mut c, w.user, args, "/", [])?
+    need(look, "reading what each repository has for the note")?
+    let f: Vec<str> = []
+    let start: u64 = 0
+    let out = look.out
+    for i in 0u64..out.len() {
+        if out.byte(i) == 0 {
+            f.push(std.text.from_utf8_lossy(out.view_of()[start..i]))
+            start = i + 1
+        }
+    }
+    let notes: Vec<RepoNote> = []
+    let k: u64 = 0
+    while k + 5 <= f.len() {
+        let rules: Vec<str> = []
+        if f[k + 2] == "1" { rules.push(NOTE_FILE.clone()) }
+        if f[k + 3] == "1" { rules.push(NOTE_LINK.clone()) }
+        notes.push(RepoNote { name: f[k].clone(), branch: f[k + 1].clone(), rules, servers: f[k + 4] == "1" })
+        k += 5
+    }
+    let text = note_text(notes)
+    need(exec(mut c, w.user, ["sh", "-c", NOTE_WRITE, "mend-note", text, REPO, NOTE_FILE, NOTE_LINK], "/", [])?, "writing the note")?
+}
+
+/// What the links are made from, listed in the guest: each repository's `.claude/commands` and its
+/// skills, each with where it really is (`realpath`, "" for nowhere), as `parse_found` reads them.
+priv const LINKS_LOOK: str = r#"cd "$0" || exit 0; for r in "$@"; do d="$r/.claude/commands"; if [ -e "$d" ] || [ -L "$d" ]; then printf 'commands\0%s\0\0%s\0' "$r" "$(realpath -e -- "$d" 2>/dev/null)"; fi; for kind in claude-skill:.claude/skills agents-skill:.agents/skills; do k=${kind%%:*}; p=${kind#*:}; for s in "$r/$p"/* "$r/$p"/.[!.]*; do { [ -e "$s" ] || [ -L "$s" ]; } || continue; printf '%s\0%s\0%s\0%s\0' "$k" "$r" "${s##*/}" "$(realpath -e -- "$s" 2>/dev/null)"; done; done; done"#
+
+/// Takes away the links Mend made before, as its list (`$0/.mend-links`, at, then to, on lines)
+/// says them, each only while it is still that link. The list is the agent's to write too, so it is
+/// a hint only: the script runs as the agent's own user, takes away nothing but a link whose target
+/// is still the one listed, and no path but one in the three places of the top directory, with no
+/// `..` in it; then makes each of `pairs` (at, to …), its
+/// directory first, where nothing is: anything else at a link's place is the person's, and stays,
+/// said on standard output (`taken` and the path, each NUL-ended). The new list is written last.
+priv const LINKS_MAKE: str = r#"set -u; top="$0"; list="$top/.mend-links"; if [ -f "$list" ]; then while IFS= read -r at && IFS= read -r to; do case "$at" in *"/.."*|*"/./"*) continue;; "$top"/.claude/commands/*|"$top"/.claude/skills/*|"$top"/.agents/skills/*) ;; *) continue;; esac; if [ -L "$at" ] && [ "$(readlink -- "$at")" = "$to" ]; then rm -f -- "$at"; fi; done < "$list"; fi; : > "$list.new"; while [ $# -ge 2 ]; do at="$1"; to="$2"; shift 2; if [ -e "$at" ] || [ -L "$at" ]; then printf 'taken\0%s\0' "$at"; continue; fi; mkdir -p -- "${at%/*}" && ln -s -- "$to" "$at" && printf '%s
+%s
+' "$at" "$to" >> "$list.new"; done; mv -f -- "$list.new" "$list""#
+
+/// Each repository's commands and skills linked up beside them (`link_plan`): made again at each
+/// turn's start, so one added or removed since is right. One not linked is said, never silently
+/// left out. Nothing of it stops a turn: a workspace whose links could not be made goes on
+/// without them, saying so.
+pub fn refresh_links(mut c: guesthost.Conn<runtime.Channel>, user: str, session: str, names: Vec<str>) needs { std.Log, std.sys.Clock, std.sys.Random } {
+    let args: Vec<str> = ["sh", "-c", LINKS_LOOK, REPO]
+    for n in names { args.push(n.clone()) }
+    let look = try exec(mut c, user, args, "/", [])
+    let found = match look {
+        .Ok(r) => if r.ok() { parse_found(r.out.view_of()) } else {
+            std.Log.log(.Warn, "node.links", "the repositories' commands and skills could not be listed: ${r.why()}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "links.unlisted"), .Str(telemetry.ERROR_PLACE, "node.several.refresh_links")])
+            return
+        },
+        .Err(b) => {
+            std.Log.log(.Warn, "node.links", "the repositories' commands and skills could not be listed: ${b.why}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "links.unlisted"), .Str(telemetry.ERROR_PLACE, "node.several.refresh_links")])
+            return
+        },
+    }
+    let (links, skipped) = link_plan(REPO, names, found)
+    for s in skipped {
+        std.Log.log(.Warn, "node.links", "${s.repo}'s ${s.what} is not linked: ${s.why}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.STATE, "links.skipped")])
+    }
+    let make: Vec<str> = ["sh", "-c", LINKS_MAKE, REPO]
+    for l in links {
+        make.push(l.at.clone())
+        make.push(l.to.clone())
+    }
+    let made = try exec(mut c, user, make, "/", [])
+    let ok = made is .Ok(r) && r.ok()
+    // A link's place the person holds (a file, a directory, a link of their own): theirs stays.
+    let taken = match made { .Ok(r) => taken_of(r.out.view_of()), .Err(_) => [] }
+    for at in taken {
+        std.Log.log(.Warn, "node.links", "$at is the person's, so nothing of the repositories is linked there", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.STATE, "links.taken")])
+    }
+    let linked = if links.len() >= taken.len() { links.len() - taken.len() } else { 0 }
+    std.Log.log(if ok { .Info } else { .Warn }, "node.links", if ok { "linked $linked of the repositories' commands and skills, ${skipped.len() + taken.len()} not" } else { "the repositories' commands and skills could not be linked" }, [.Str(telemetry.SESSION_ID, session), .Uint(telemetry.COUNT, linked), .Str(telemetry.OUTCOME, if ok { "linked" } else { "failed" })])
+}
+
+/// The places `LINKS_MAKE` found the person's things at: each `taken` record's path.
+pub fn taken_of(out: [u8]) -> Vec<str> {
+    let fields: Vec<str> = []
+    let start: u64 = 0
+    for i in 0u64..out.len() {
+        if out[i] == 0 {
+            fields.push(std.text.from_utf8_lossy(out[start..i]))
+            start = i + 1
+        }
+    }
+    let paths: Vec<str> = []
+    let k: u64 = 0
+    while k + 2 <= fields.len() {
+        if fields[k] == "taken" { paths.push(fields[k + 1].clone()) }
+        k += 2
+    }
+    paths
+}
+
+/// For tests: `Want.end_in_start` of `between:PATH` stops the workspace before its second
+/// repository comes in, once (PATH written), as a stop that comes between two repositories.
+priv fn end_between_for_test(w: Want, i: u64) needs { std.Log, runtime.Runtime, std.sys.Fs } {
+    if i != 1 || !w.end_in_start.starts_with("between:") { return }
+    let path = w.end_in_start["between:".len()..].clone()
+    if std.sys.Fs.exists(path) ?? true { return }
+    if (try std.sys.Fs.write(path, std.bytes.of_str("${w.id}\n"))).is_err() { return }
+    std.Log.log(.Warn, "node.slot", "MEND_NODE_TEST_END_IN_START: stopping ${w.id} between its repositories")
+    let _ = try runtime.Runtime.stop(w.id, 0) // discard: the test then sees that the start ends there
+}

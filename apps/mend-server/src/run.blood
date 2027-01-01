@@ -605,6 +605,12 @@ pub fn serve(o: Options, q: telemetry.export.Queue, move watching: Option<std.sy
         let stand_in = (std.sys.Env.var("MEND_SERVER_TEST_TERMINALS") ?? "") == "1"
         Hub.set_stand_in(stand_in)
         if stand_in { std.Log.log(.Warn, "server", "MEND_SERVER_TEST_TERMINALS is set: a test's stand-in answers terminals, with no node, and refuses once a node connects. Never set it on a server people use") }
+        // For tests: sessions of a project of several repositories, which are not offered until
+        // each one's saves, checkpoints and landing are built (docs/blood-repositories.md). Said at
+        // start, as every test hook in a program people run is.
+        let several = (std.sys.Env.var(SEVERAL_ENV) ?? "") == "1"
+        Hub.set_several(several)
+        if several { std.Log.log(.Warn, "server", "$SEVERAL_ENV is set: sessions of a project of several repositories are made, though their saves, checkpoints and landing are not built yet. Never set it on a server people use") }
         std.Log.log(.Info, "server", "listening on http://${addr_text(o.listen_addr)}:${srv.port()}")
         // The lease connection is linear, so it reaches the engine's thread through a channel.
         let to_engine: std.sync.Channel<store.Control> = std.sync.Channel.new(1)
