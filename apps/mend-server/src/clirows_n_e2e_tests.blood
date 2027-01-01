@@ -98,6 +98,9 @@ test "cli rows N: each command that needs a turn, run as built" {
             check(mut failures, ansok, "49: mend answer takes the answer: $ansout$anserr")
             let done = wait_for_ms(120_000, { => !(std.sys.Fs.read_text("$bg.code") ?? "").is_empty() })
             check(mut failures, done && (std.sys.Fs.read_text("$bg.out") ?? "").contains("you chose blue"), "49: the agent had the answer: ${std.sys.Fs.read_text("$bg.out") ?? ""}")
+            // 53: a stop asked of a session whose turn is done, as JSON.
+            let (sjok2, sjout2, sjerr2) = at_run(at, "stop ${s.sid} --json", "")?
+            check(mut failures, sjok2 && !json_values(sjout2).is_empty(), "53: mend stop --json: $sjout2$sjerr2")
             // 53: a final save asked, and not waited for.
             let (svok, svout, sverr) = at_run(at, "stop ${s.sid} --save --no-wait", "")?
             check(mut failures, svok, "53: mend stop --save --no-wait returns at once with where the save is: $svout$sverr")

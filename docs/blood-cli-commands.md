@@ -109,7 +109,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `project share` | `--private` | | S | | cli rows S |
 | `project store` | `--json` | | S | object | cli rows S |
 | `project take-over` | | | S | | cli rows S |
-| `recover` | `--confirm` `--earlier` `--without` | `--json`: the recover suite reads what it chose through the API | N | object | a pack lost in the head |
+| `recover` | `--confirm` `--earlier` `--without` | `--json`: the recover suite reads what it chose through the API | N | object | a pack both the conversation and the repository name, lost |
 | `saves` | `--json` | | S | object | cli rows S |
 | `send` | `--json` | | N | lines | a person logs in, adds a project |
 | `server logs` | `-f` | | D | | mend server from nothing |
