@@ -79,10 +79,11 @@ priv fn on_refused(mut e: Engine, i: u64, session: str, hosts: Vec<nodeproto.Ref
     e.refused_said.insert(session.clone(), next)
     if say.is_empty() { return }
     let project = store.session_project_name(session)?
+    let restricted = store.session_network_mode(session)? == "restricted"
     let written: u64 = 0
     for s in say {
-        let words = api.refused_words(s.code, s.host, project, s.agent_own, s.detail)
-        let command = api.refused_command(s.code, s.host, project, s.agent_own, s.detail)
+        let words = api.refused_words(s.code, s.host, project, s.agent_own, s.detail, restricted)
+        let command = api.refused_command(s.code, s.host, project, s.agent_own, s.detail, restricted)
         if store.record_refused(session, node, turn, s.host, s.code, s.count, words, s.agent_own, command)? { written += 1 }
     }
     if written > 0 {

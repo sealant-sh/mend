@@ -375,6 +375,9 @@ test "a refusal is written into a session only by the node it is placed on, and 
                 // A session that is not there.
                 assert !record_refused("00000000-0000-4000-8000-000000000000", "n1", "", "pypi.org", "not_listed", 1, "x")?
                 assert session_project_name(sid)? != ""
+                // A project with no policy row is Standard; no session, no mode.
+                assert session_network_mode(sid)? == "standard"
+                assert session_network_mode("00000000-0000-4000-8000-000000000000")? == ""
                 // What the engine holds of refusals is kept for sessions still on a machine alone.
                 assert placed_sessions([sid.clone(), "00000000-0000-4000-8000-000000000000"])? == [sid.clone()]
                 assert placed_sessions([])?.is_empty()

@@ -29,9 +29,10 @@ pub fn agent_title(agent: str) -> str { if agent == "claude" { "Claude Code" } e
 
 /// What a person reads of a refusal of `code` for `host` ("" for a name that is not a host) in
 /// project `project`; `agent_own` names the agent that calls the host by itself, or is "", and
-/// `detail` is a move's new address (`repository_moved`), or "". A sentence alone: the command
-/// that helps, where one does, is `refused_command`'s, shown on its own line. `count` is never in it.
-pub fn refused_words(code: str, host: str, project: str, agent_own: str = "", detail: str = "") -> str {
+/// `detail` is a move's new address (`repository_moved`), or "", and `restricted` says the project's
+/// policy is Restricted. A sentence alone: the command that helps, where one does, is
+/// `refused_command`'s, shown on its own line. `count` is never in it.
+pub fn refused_words(code: str, host: str, project: str, agent_own: str = "", detail: str = "", restricted: bool = true) -> str {
     if code == "more" { return "more was refused in this turn than is said one by one" }
     if host.is_empty() { return "the workspace asked for a name that isn't a host name or an address" }
     // A host the agent calls by itself, for its own use: said as that, and still with what an owner
@@ -50,10 +51,15 @@ pub fn refused_words(code: str, host: str, project: str, agent_own: str = "", de
         } else {
             "a repository on $host needs a Git login, or doesn't exist: check its address, or connect a login for $host."
         },
+        // Under Standard git follows a move by itself, and no policy has anything to allow: what is
+        // true is that the project still has its old address.
         "repository_moved" => if detail.is_empty() {
-            "a repository on $host moved, to an address that can't be said here: check the project's address."
+            if restricted { "a repository on $host moved, to an address that can't be said here: check the project's address." }
+            else { "a repository on $host moved, to an address that can't be said here; this project still has its old one." }
+        } else if !restricted {
+            "the repository moved to $detail; this project still has its old one."
         } else {
-            "the repository moved to $detail. An owner can allow ${address_host(detail)} in the network policy until the project's address can be changed."
+            "the repository moved to $detail. An owner can allow its new address in the network policy until the project's address can be changed."
         },
         _ => "$host was refused",
     }
@@ -61,15 +67,28 @@ pub fn refused_words(code: str, host: str, project: str, agent_own: str = "", de
 
 /// The command that helps with a refusal `refused_words` says, as a person types it, or "" where
 /// none does.
-pub fn refused_command(code: str, host: str, project: str, agent_own: str = "", detail: str = "") -> str {
+pub fn refused_command(code: str, host: str, project: str, agent_own: str = "", detail: str = "", restricted: bool = true) -> str {
     if host.is_empty() { return "" }
     let _ = agent_own
     match code {
         "not_listed" => allow_command(project, host),
         "git_login_needed" => git_connect_command(host),
-        "repository_moved" => if detail.is_empty() { "" } else { allow_command(project, address_host(detail)) },
+        // The new repository's path alone, never its whole host: a rename on a forge is the same
+        // host with another path, and the host whole would open all of it.
+        "repository_moved" => if !restricted { "" } else { let rule = address_rule(detail); if rule.is_empty() { "" } else { allow_command(project, rule) } },
         _ => "",
     }
+}
+
+/// An `https://host[:port]/path` address as the one rule that opens that repository alone, as
+/// `mend project network <p> allow` takes it: `host[:port]/path/`, the trailing `/` so the prefix is
+/// that repository's and no other's; "" for anything else.
+pub fn address_rule(address: str) -> str {
+    if address_host(address).is_empty() { return "" }
+    let rest = address[8..address.len()].clone()
+    let slash: u64 = rest.find("/") ?? rest.len()
+    if slash + 1 >= rest.len() { return "" }
+    if rest.ends_with("/") { rest } else { "$rest/" }
 }
 
 /// The command that connects a Git login for `host`, where its name says the forge: `mend connect
