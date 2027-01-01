@@ -12,6 +12,11 @@ namespace capture.disk
 @timeout(ms: 900_000)
 test "a tree changed all the time while it is captured always restores, and is exact once the writers stop" {
     provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let barred = testkill.may_not_here()
+        if !barred.is_empty() {
+            std.test.skip(barred)
+            return
+        }
         let d = scratch("churn")?
         let root = "$d/root"
         let s = "$d/scratch"

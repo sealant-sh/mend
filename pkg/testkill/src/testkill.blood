@@ -7,6 +7,33 @@ namespace testkill
 //
 // `kill` reads the process's command line after pinning it with a pidfd, and signals through
 // that pidfd, so the process it checked is the one it signals, whatever its pid becomes.
+//
+// Nothing is signalled, and no test starts a server, a node or a container, unless the run was
+// started with `MEND_TEST_MAY_KILL=1` (`MAY_KILL`): CI sets it, and `gates.py run SUITE` sets it for
+// the suite it runs. A bare `blood test`, which runs every test of the workspace, never has it, so
+// a slip runs only what starts and stops nothing; each test that would is skipped at its start,
+// saying so (`may_not`), and CI fails a suite with a skipped test. `signal_child` alone needs no
+// switch: it ends a child the test holds by its handle, and refusing it would only leave it running.
+
+/// The variable that lets a run start and signal processes: `1` in the environment it started with.
+pub const MAY_KILL: str = "MEND_TEST_MAY_KILL"
+
+/// Why a run whose `MEND_TEST_MAY_KILL` is `value` may not start or signal processes, or "" when
+/// it may: for a test's start, with `std.sys.Env.var(testkill.MAY_KILL) ?? ""`.
+pub fn may_not(value: str) -> str {
+    if value == "1" { return "" }
+    "this run may not start or signal processes ($MAY_KILL is not 1): CI sets it, and `gates.py run SUITE` sets it for the suite it runs; a bare `blood test` never has it"
+}
+
+/// `may_not` of this process's environment as it started (`/proc/self/environ`): what `kill` and
+/// every other signal here is held to, whatever the test holds.
+pub fn may_not_here() -> str needs { std.sys.Fs } {
+    let environ: Option<Vec<u8>> = try std.sys.Fs.read("/proc/self/environ")
+    for e in strings((environ ?? []).view_of()) {
+        if e.starts_with("$MAY_KILL=") { return may_not(e["$MAY_KILL=".len()..].clone()) }
+    }
+    may_not("")
+}
 
 /// What a process must be before a test may signal it.
 @derive(Eq, Show)
@@ -137,7 +164,11 @@ priv fn mismatch(pid: u64, s: Seen, it: Its) -> str {
 
 /// Why process `pid` may not be signalled as `it`, or "" when it may: what `kill` checks, for a
 /// test to say before it acts.
-pub fn refusal(pid: u64, it: Its) -> str needs { std.sys.Fs, std.sys.Process } {
+pub fn refusal(pid: u64, it: Its) -> str needs { std.sys.Fs, std.sys.Process } { refusal_in(may_not_here(), pid, it) }
+
+/// `refusal` in a run whose switch says `barred` (`may_not`): that, before anything is looked at.
+pub fn refusal_in(barred: str, pid: u64, it: Its) -> str needs { std.sys.Fs, std.sys.Process } {
+    if !barred.is_empty() { return barred.clone() }
     if pid <= 1 { return "pid $pid is never a test's to signal" }
     let me = std.sys.Process.pid().to_u64()
     if pid == me { return "pid $pid is this test itself" }
@@ -176,6 +207,10 @@ pub fn kill(pid: u64, it: Its, sig: i32) -> str needs { linux.Sys, std.sys.Fs, s
 /// that ended and was reaped (`try_wait` and `wait_within` reap it) has given its pid back, and
 /// it may be another process's by now; one that ended and is not reaped yet is a zombie, whose
 /// pid no other process has, and `try_wait` reaps it here.
+///
+/// It is the one signal the switch does not hold back: a child the test holds is its own, and
+/// refusing to end it would only leave it running. What holds back is its start: no test starts one
+/// without the switch (`may_not`).
 pub fn signal_child(mut child: std.sys.IoChild, sig: i32) -> bool needs { std.sys.Process } {
     match try child.try_wait() {
         .Ok(.None) => (try std.sys.Process.kill(child.pid().to_u64(), sig)).is_ok(),
@@ -271,6 +306,7 @@ pub fn kill_unpinned(pid: u64, it: Its, sig: i32) -> str needs { std.sys.Fs, std
 /// called systemd, names `dir`, the test's own directory. A group has no pidfd: this is asked
 /// just before `kill -- -pgid`, and a group nothing of the test is in is never signalled.
 pub fn group_holds(pgid: u64, dir: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if !may_not_here().is_empty() { return false }
     if pgid <= 1 || !dir_refusal(dir).is_empty() { return false }
     let me = std.sys.Process.pid().to_u64()
     if seen(me) is .Some(own) && pgid == field(own, 5) { return false }

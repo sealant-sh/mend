@@ -8,7 +8,7 @@ namespace node
 // $MEND_NODE_NET_TEST_IMAGE, `unshare` and `nsenter` from util-linux, `nft`, `openssl` and
 // python3. Without them each test is reported as skipped, and CI fails on a skip.
 
-priv const SKIP_NET: str = "needs the microVM kit, MEND_NODE_NET_TEST_IMAGE, unshare, nsenter, nft, openssl and python3"
+priv const SKIP_NET: str = "needs the microVM kit, MEND_NODE_NET_TEST_IMAGE, unshare, nsenter, nft, openssl and python3, and a run that may start and signal processes (MEND_TEST_MAY_KILL=1: gates.py run sets it)"
 
 /// One rig: the host's namespace, the internet's, the stand-in servers and the node's state.
 priv struct Net {

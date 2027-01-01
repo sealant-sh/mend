@@ -856,6 +856,17 @@ def capped(want, test_timeout):
     return args
 
 
+# The switch that lets a test run start and signal processes (`pkg/testkill`, `MAY_KILL`). `run`
+# sets it for the suite it is named; a bare `blood test` never has it, so a slip that runs the whole
+# workspace starts and signals nothing, and each test that would is skipped, saying why.
+MAY_KILL = "MEND_TEST_MAY_KILL"
+
+
+def run_env(base=None):
+    """The environment `run` gives `blood test`: this one, with no verdict cache and the switch on."""
+    return dict(os.environ if base is None else base, BLOOD_NO_VERDICT_CACHE="1", **{MAY_KILL: "1"})
+
+
 def run(name, label=None, timeout=None, test_timeout=None):
     all_suites = suites()
     if name not in all_suites:
@@ -870,7 +881,7 @@ def run(name, label=None, timeout=None, test_timeout=None):
     json_path = out_dir / f"{label}.json"
     cmd = ["blood", *blood_flags(), "--json", "test", "--show-output", *s["args"]]
     caps = capped(want, test_timeout) if test_timeout else []
-    env = dict(os.environ, BLOOD_NO_VERDICT_CACHE="1")
+    env = run_env()
     say(f"suite {label}: {' '.join(cmd)}" + (f" (and {len(caps) // 2} tests held to {test_timeout} s each)" if caps else ""))
     cmd += caps
     say(f"  {len(want)} tests on its list; their results come at the end, from blood's JSON.")

@@ -85,6 +85,11 @@ priv fn http_reply(status: str, headers: str, body: str) -> str {
 }
 
 priv fn needs_cli(name: str) -> Option<str> needs { std.sys.Env, std.sys.Stdio } {
+    let barred = testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "")
+    if !barred.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" starts the CLI and stand-ins and stops them; $barred")
+        return .None
+    }
     let cli = std.sys.Env.var(CLI_BIN_ENV) ?? ""
     if cli.is_empty() {
         std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built CLI; set $CLI_BIN_ENV to it")

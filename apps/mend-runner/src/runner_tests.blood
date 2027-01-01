@@ -5,7 +5,7 @@ namespace runner
 // with `nft` ($MEND_NODE_NFT, or on PATH) and need user namespaces; they are tagged `vm`, so CI's
 // microVM job runs them, and are reported as skipped without them.
 
-priv const SKIP: str = "needs MEND_RUNNER_TEST_BIN, nft and unprivileged user namespaces"
+priv const SKIP: str = "needs MEND_RUNNER_TEST_BIN, nft and unprivileged user namespaces, and a run that may start and signal processes (MEND_TEST_MAY_KILL=1: gates.py run sets it)"
 
 priv fn sh(script: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let c = std.sys.command("sh")
@@ -15,6 +15,7 @@ priv fn sh(script: str) -> std.sys.Output needs { std.sys.Process } fails { std.
 }
 
 priv fn tools() -> Option<(str, str)> needs { std.sys.Env, std.sys.Process } {
+    if !testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "").is_empty() { return .None }
     let bin = std.sys.Env.var("MEND_RUNNER_TEST_BIN") ?? ""
     if bin.is_empty() { return .None }
     let set = std.sys.Env.var("MEND_NODE_NFT") ?? ""

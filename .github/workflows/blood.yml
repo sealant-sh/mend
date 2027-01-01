@@ -13,6 +13,12 @@ concurrency:
   group: blood-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
+# Tests that start servers, nodes or containers, or signal processes, run only with this set
+# (`pkg/testkill`): CI's runners are made for them. On a person's machine `gates.py run SUITE` sets it
+# for the suite named, and a bare `blood test` never has it.
+env:
+  MEND_TEST_MAY_KILL: "1"
+
 jobs:
   # The gates that need no test run: the lint baseline, pure packages, long sleeps, the Check job,
   # and each suite's list against what it selects, each shown failing on planted cases first.

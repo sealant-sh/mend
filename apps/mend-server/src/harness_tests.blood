@@ -8,6 +8,11 @@ pub const SERVER_BIN_ENV: str = "MEND_SERVER_BIN"
 
 /// The Postgres URL and the server binary, or `None` after saying on stderr that `name` was skipped.
 priv fn needs_server(name: str) -> Option<(str, str)> needs { std.sys.Env, std.sys.Stdio } {
+    let barred = testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "")
+    if !barred.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" starts a server and stops it; $barred")
+        return .None
+    }
     let .Some(url) = store.test_database_url(name) else { return .None }
     let bin = std.sys.Env.var(SERVER_BIN_ENV) ?? ""
     if bin.is_empty() {
@@ -19,7 +24,7 @@ priv fn needs_server(name: str) -> Option<(str, str)> needs { std.sys.Env, std.s
 
 /// Whether a test that runs the real server skipped because a variable it needs is unset.
 priv fn server_unset() -> bool needs { std.sys.Env } {
-    store.database_unset() || (std.sys.Env.var(SERVER_BIN_ENV) ?? "").is_empty()
+    !testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "").is_empty() || store.database_unset() || (std.sys.Env.var(SERVER_BIN_ENV) ?? "").is_empty()
 }
 
 /// `url` with its database name replaced by `name`.

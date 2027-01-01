@@ -2,6 +2,7 @@
 # cannot fail proves nothing. Run: python3 -I tooling/gates/test_gates.py
 import collections
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -189,6 +190,16 @@ priv fn bk_keeper(proxy: u64) needs { linux.Sys, std.sys.Fs } {
         self.put("web/e2e/rig.ts", "child.kill('SIGTERM');\n")
         self.put("pkg/testkill/src/testkill.blood", "fn f() { let _ = linux.Sys.pidfd_kill(fd, 9); let s = \"/proc/$p/stat\" }\n")
         gates.kills()
+
+
+class RunEnv(unittest.TestCase):
+    def test_a_suite_run_may_start_and_signal_processes_and_nothing_else_is_given_the_switch(self):
+        env = gates.run_env({"PATH": "/bin", "MEND_TEST_MAY_KILL": "0"})
+        self.assertEqual(env["MEND_TEST_MAY_KILL"], "1")
+        self.assertEqual(env["BLOOD_NO_VERDICT_CACHE"], "1")
+        self.assertEqual(env["PATH"], "/bin")
+        # The switch is the run's alone: gates.py never sets it in its own environment.
+        self.assertNotEqual(os.environ.get("MEND_TEST_MAY_KILL"), "1")
 
 
 class Ports(Tree):

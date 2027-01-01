@@ -215,6 +215,11 @@ why with `// discard:`, and a sleep of a second or more in a test says why with 
   step too (`saves`, `resume`, `removal`, `retention`, `recover`, `machines`, `systemd`), each run by a CI job of its
   own. A skipped test has proved nothing: say so, and make CI fail on it. `gates.py run` does, for every suite in CI.
 - Tests wait for a condition with a generous deadline (`pkg/wait`), never for a fixed short time.
+- No test starts a server, a node or a container, or signals any process, unless its run was started
+  with `MEND_TEST_MAY_KILL=1`: CI sets it, and `gates.py run SUITE` sets it for that suite. A bare
+  `blood test`, which runs the whole workspace even from inside `pkg/x`, skips each such test at its
+  start, saying why, and `testkill` refuses every signal; a test that starts processes checks
+  `testkill.may_not` first (its rig or kit does), and CI fails a suite with a skipped test.
 - A test kills only a process it started and holds as its child, or one it has checked is its own
   program in its own temp directory, or the one that started then: through `pkg/testkill`, which
   reads `/proc/<pid>/cmdline` and signals through a pidfd. Never a parent's pid, which for an

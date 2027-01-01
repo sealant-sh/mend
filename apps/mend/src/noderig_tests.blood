@@ -91,6 +91,11 @@ priv fn sh_out(script: str) -> std.sys.Output needs { std.sys.Process } fails { 
 
 /// What running a node needs, or `None` after saying on stderr that `name` was skipped.
 priv fn needs_node_kit(name: str) -> Option<NodeKit> needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    let barred = testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "")
+    if !barred.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" starts a node and its containers and stops them; $barred")
+        return .None
+    }
     let node = std.sys.Env.var(NODE_BIN_ENV) ?? ""
     let guest = std.sys.Env.var("MEND_GUEST") ?? ""
     let image = std.sys.Env.var("MEND_NODE_TEST_IMAGE") ?? ""
@@ -107,7 +112,7 @@ priv fn needs_node_kit(name: str) -> Option<NodeKit> needs { std.sys.Env, std.sy
 }
 
 priv fn node_kit_unset() -> bool needs { std.sys.Env } {
-    (std.sys.Env.var(NODE_BIN_ENV) ?? "").is_empty() || (std.sys.Env.var("MEND_GUEST") ?? "").is_empty() || (std.sys.Env.var("MEND_NODE_TEST_IMAGE") ?? "").is_empty()
+    !testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "").is_empty() || (std.sys.Env.var(NODE_BIN_ENV) ?? "").is_empty() || (std.sys.Env.var("MEND_GUEST") ?? "").is_empty() || (std.sys.Env.var("MEND_NODE_TEST_IMAGE") ?? "").is_empty()
 }
 
 /// A git repository named `web` with the stand-in, under `root`. Returns its path.

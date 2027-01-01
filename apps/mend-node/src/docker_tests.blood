@@ -23,6 +23,7 @@ priv struct Kit {
 }
 
 priv fn docker_kit() -> Option<Kit> needs { std.sys.Env, std.sys.Process } {
+    if !testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "").is_empty() { return .None }
     let bin = std.sys.Env.var("MEND_NODE_TEST_BIN") ?? ""
     let guest = std.sys.Env.var("MEND_GUEST") ?? ""
     let image = std.sys.Env.var("MEND_NODE_TEST_IMAGE") ?? ""
@@ -54,11 +55,11 @@ priv fn kit(runtime: str) -> Option<Kit> needs { std.sys.Env, std.sys.Process, s
     .Some(Kit { bin: k.bin, guest: k.guest, image: k.image, docker: k.docker, runtime: "vm", vm_env: env, marrow: !marrow.is_empty() })
 }
 
-priv const SKIP: str = "needs docker, MEND_NODE_TEST_BIN, MEND_GUEST and MEND_NODE_TEST_IMAGE"
+priv const SKIP: str = "needs docker, MEND_NODE_TEST_BIN, MEND_GUEST and MEND_NODE_TEST_IMAGE, and a run that may start and signal processes (MEND_TEST_MAY_KILL=1: gates.py run sets it)"
 
 /// The node's dial records at Debug, which a person's command says only when asked.
 priv const DIAL_DEBUG: str = "BLOOD_LOG=info,node.dial=debug"
-priv const SKIP_VM: str = "needs docker, /dev/kvm, MEND_NODE_TEST_BIN, MEND_GUEST, MEND_NODE_TEST_IMAGE, MEND_NODE_KERNEL and MEND_NODE_CLOUD_HYPERVISOR"
+priv const SKIP_VM: str = "needs docker, /dev/kvm, MEND_NODE_TEST_BIN, MEND_GUEST, MEND_NODE_TEST_IMAGE, MEND_NODE_KERNEL and MEND_NODE_CLOUD_HYPERVISOR, and a run that may start and signal processes (MEND_TEST_MAY_KILL=1: gates.py run sets it)"
 
 priv fn sh(script: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let c = std.sys.command("sh")

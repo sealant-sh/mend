@@ -67,6 +67,11 @@ priv fn status_within(path: str, ms: u64) -> Option<vmm.Exit> needs { std.sys.Fs
 @timeout(ms: 60_000)
 test "a monitor outlives its starter's process tree, and its keeper keeps how it ended" {
     provide { std.sys.Host, linux.Sys } {
+        let barred = testkill.may_not_here()
+        if !barred.is_empty() {
+            std.test.skip(barred)
+            return
+        }
         let dir = std.r#test.TempDir.with_prefix("vmm-ch-spawn")?
         let console = std.path.join(dir.path(), "console")
         let exit_file = std.path.join(dir.path(), "exit")
@@ -107,6 +112,11 @@ test "an API reply is read whole by its Content-Length, and only HTTP is a reply
 @timeout(ms: 60_000)
 test "a monitor that is dying is waited for, and one that lives and does not answer is silent" {
     provide { std.sys.Host, linux.Sys } {
+        let barred = testkill.may_not_here()
+        if !barred.is_empty() {
+            std.test.skip(barred)
+            return
+        }
         let dir = std.r#test.TempDir.with_prefix("vmm-ch-dying")?
         defer std.r#test.TempDir.close(move dir)?
         let m = vmm.Machine {
