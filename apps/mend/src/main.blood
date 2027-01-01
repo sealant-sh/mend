@@ -857,7 +857,13 @@ priv fn merge_pr(mut io: Io, at: Endpoint, wanted: str, method: str, pull: str, 
     // Only the head the person saw: given, or shown here and said yes to. The server refuses one
     // the branch is no longer at, so a push while the question stands merges nothing.
     let seen = if !head.is_empty() {
-        if p.head_sha.starts_with(head) { p.head_sha.clone() } else { head.clone() }
+        // Read just now, it is at another commit than the one given: moved, said here in the
+        // words the server says it in.
+        if !p.head_sha.starts_with(head) {
+            say("not merged: the branch moved since you looked: $num is at ${short_sha(p.head_sha)} now, not $head. See what is there now with mend pr $short --show, then merge again.")
+            return 1
+        }
+        p.head_sha.clone()
     } else if std.sys.Stdio.is_tty(0) {
         std.sys.Stdio.eprintln("mend: this merges $what. Type yes to merge it:")
         if typed_line().trim() != "yes" {
