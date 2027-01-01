@@ -357,6 +357,9 @@ test "a Git login lent to the workspace's proxy: a private clone holds no token,
             for l in fetched { check(mut failures, l.contains("auth=$basic"), "every fetch carried her login: $l") }
             let found = token_in_workspace(r, own_sid)?
             check(mut failures, found.is_empty(), "no part of her login is in the workspace: $found")
+            // Her own start's clone done, the node fetches her repository into what it keeps, in the
+            // background, with her login: legitimate, and done before Bob's part counts her login.
+            check(mut failures, wait_said(rig_path(r, "node.log"), kept_ready(own), 1, 300_000), "the background kept her own repository")
 
             // Bob makes a shared project naming the same private repository, and another naming one
             // that does not exist. Ada's sessions there wait for her answer, and say the same.
@@ -394,6 +397,13 @@ test "a Git login lent to the workspace's proxy: a private clone holds no token,
                 check(mut failures, !bob_words.contains(word), "nothing in what Bob reads says $word: $bob_words")
             }
             check(mut failures, forge_lines(f, "auth=$basic").len() == before, "her login was used for nothing of Bob's projects")
+            // Nor is anything of his projects fetched into what the machine keeps before she answers:
+            // her sessions there have no workspace, so no proxy, and nothing to fetch through.
+            let keep_of_bobs: Vec<str> = []
+            for l in (std.sys.Fs.read_text(rig_path(r, "node.log")) ?? "").lines() {
+                if l.contains("node.keep") && (l.contains("project $bobs") || l.contains("project $none")) { keep_of_bobs.push(json_field(l, "msg")) }
+            }
+            check(mut failures, keep_of_bobs.is_empty(), "the node said nothing of keeping Bob's projects before her answer: ${std.text.join(keep_of_bobs, " | ")}")
             let with_login = false
             for l in forge_lines(f, "/smart/private/none.git/") { if !l.contains("auth=-") { with_login = true } }
             check(mut failures, !with_login, "the missing repository was only ever looked at with no login")
