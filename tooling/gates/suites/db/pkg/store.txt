@@ -29,9 +29,9 @@ store.a node forgotten by the server's owner: what it held reads gone, its token
 store.a node's word on a mark that comes while another connection ends the landing does nothing, both ways
 store.a page back from a closed laptop is told only of sessions it could have seen; a project made private twice moves nothing the second time
 store.a person's stop settles the prompts queued before it, so the session does not start again by itself, and one sent after it runs
-store.a project is renamed by its creator or an owner who sees it, by key too, and the audit log holds no name
 store.a private project deleted by its creator loses its name with it
 store.a project is deleted with its sessions as shown, signed in, never around work not saved unless discarded, and its key goes with it
+store.a project is renamed by its creator or an owner who sees it, by key too, and the audit log holds no name
 store.a project's network policy is Standard at revision 0 until a row says otherwise, read only with its own grant
 store.a project's variables and secrets change at the revision read, by its creator or an owner, a secret never read back, each live session told
 store.a prompt, an interrupt, a stop and a new session under an operation id act once, and the id answers as they did
