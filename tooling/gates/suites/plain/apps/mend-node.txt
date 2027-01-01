@@ -16,6 +16,7 @@ node.a served workspace of another runtime is told how to keep its work, never t
 node.a slot waits only for this start's word on its own image, through a few failed tries
 node.a unit runs serve with each word quoted as systemd reads it
 node.a workspace that was here before this start is never made again, whatever its record says
+node.a workspace whose heads moved is made again only when nothing of the node's records keeps it, as the remover says
 node.a workspace with no lease is left as it is, and a lease's writers each change their own part
 node.after a restart the proxy is left as it is until both the login and the Git logins came again, in either order
 node.an acknowledgement of a session's forgotten log counts nothing of its new one as delivered

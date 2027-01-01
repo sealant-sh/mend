@@ -218,27 +218,56 @@ pub struct NeverHeldWhy {
     pub disagree: bool = false
 }
 
+/// What one of a node's records says: nothing there, no, yes, or a file that cannot be read.
+@derive(Eq, Show)
+pub enum RecordSays {
+    Nothing
+    No
+    Yes
+    Unreadable
+}
+
+/// Why the node's own records keep a workspace, "" when none does: its lease's file (`lease`),
+/// a base in its record (`based`), an agent started for its session (`started`). A record that
+/// cannot be read keeps it too, as it may say so.
+pub fn held_by_records(lease: bool, based: RecordSays, started: RecordSays) -> NeverHeldWhy {
+    if lease { return NeverHeldWhy { why: "it holds the worktree's lease here", kept: true, disagree: true } }
+    match based {
+        .Yes => return NeverHeldWhy { why: "its record says the session's code or saves are in it", kept: true, disagree: true },
+        .Unreadable => return NeverHeldWhy { why: "its record cannot be read", kept: true },
+        _ => {},
+    }
+    match started {
+        .Yes => return NeverHeldWhy { why: "an agent was started in it", kept: true },
+        .Unreadable => return NeverHeldWhy { why: "its session's record cannot be read", kept: true },
+        _ => {},
+    }
+    NeverHeldWhy {}
+}
+
 /// The node's own records first: its lease's file, a base in its record (a node cut off between
 /// the record and the lease's file holds the worktree with no lease's file), an agent started for
 /// the session, and records that read. Then the guest, when it runs, for the one thing the node
 /// cannot know: whether anything ran in it, or it keeps saves. A workspace that does not run
 /// changes no more, and the node's word is enough for it.
-priv fn never_held_why(root: str, ws: str, session: str, running: bool) -> NeverHeldWhy needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+///
+/// The one test of it: the remover asks it of a workspace the server says never held its
+/// worktree, and a start whose heads moved before its take asks it before it makes its
+/// workspace again (`slot.prepare`), so the two agree whichever comes first.
+pub fn never_held_why(root: str, ws: str, session: str, running: bool) -> NeverHeldWhy needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let dir = workspace_dir(root, ws)
-    if load_lease(dir).is_some() { return NeverHeldWhy { why: "it holds the worktree's lease here", kept: true, disagree: true } }
-    let rec = try load_workspace(dir)
-    match rec {
-        .Ok(.Some(r)) => if !r.base.is_empty() { return NeverHeldWhy { why: "its record says the session's code or saves are in it", kept: true, disagree: true } },
-        .Ok(.None) => {},
-        .Err(_) => return NeverHeldWhy { why: "its record cannot be read", kept: true },
+    let based = match try load_workspace(dir) {
+        .Ok(.Some(r)) => if r.base.is_empty() { RecordSays.No } else { RecordSays.Yes },
+        .Ok(.None) => RecordSays.Nothing,
+        .Err(_) => RecordSays.Unreadable,
     }
-    let st = try load_state(session_dir(root, session))
-    match st {
-        .Ok(.Some(x)) => if x.started { return NeverHeldWhy { why: "an agent was started in it", kept: true } },
-        .Ok(.None) => {},
-        .Err(_) => return NeverHeldWhy { why: "its session's record cannot be read", kept: true },
+    let started = match try load_state(session_dir(root, session)) {
+        .Ok(.Some(x)) => if x.started { RecordSays.Yes } else { RecordSays.No },
+        .Ok(.None) => RecordSays.Nothing,
+        .Err(_) => RecordSays.Unreadable,
     }
-    if !running { return NeverHeldWhy {} }
+    let on_records = held_by_records(load_lease(dir).is_some(), based, started)
+    if !on_records.why.is_empty() || !running { return on_records }
     let opened = try connect(ws, 10_000)
     match move opened {
         .Ok(c) => {
