@@ -77,6 +77,7 @@ pub enum Route {
     Departed
     /// Share a project with the organization, or make it private.
     ShareProject
+    RenameProject
     /// An owner takes over a private project of someone who left.
     TakeOver
     /// One's access keys in this organization.
@@ -166,7 +167,7 @@ pub enum Route {
 
 pub fn Route.all() -> Vec<Route> {
     [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings,
-     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
+     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .RenameProject, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
      .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit, .Record, .Change, .AskPullRequest, .PullRequests, .PullRequestPreview, .MergePullRequest, .NetworkPolicy, .SetNetwork, .ProjectEnv, .SetEnv]
 }
 
@@ -174,7 +175,7 @@ pub fn Route.all() -> Vec<Route> {
 pub fn Route.method(r: Route) -> str {
     match r {
         .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export | .Discard | .DeleteSession | .Recover | .Land => "POST",
-        .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable => "POST",
+        .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .RenameProject | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable => "POST",
         .AnswerRequest | .ConnectLogin | .RemoveLogin => "POST",
         .ChangeMachine | .EvictMachine | .MarkSession => "POST",
         .ConnectGitLogin | .RemoveGitLogin | .AnswerGit | .AskPullRequest | .MergePullRequest | .SetNetwork | .SetEnv => "POST",
@@ -221,6 +222,7 @@ pub fn Route.pattern(r: Route) -> str {
         .Audit => "/org/audit",
         .Departed => "/org/departed",
         .ShareProject => "/projects/{id}/share",
+        .RenameProject => "/projects/{id}/name",
         .TakeOver => "/projects/{id}/take-over",
         .ListKeys | .CreateKey => "/keys",
         .RevokeKey => "/keys/{id}/revoke",
@@ -298,6 +300,7 @@ pub fn Route.id(r: Route) -> u32 {
         .Audit => 37,
         .Departed => 38,
         .ShareProject => 39,
+        .RenameProject => 90,
         .TakeOver => 40,
         .ListKeys => 41,
         .CreateKey => 42,

@@ -171,3 +171,13 @@ test "a refusal of the followed turn, or of none, is said with its command; anot
     // A server before this field: the words, and no command.
     assert f.take(ev(4, "network.refused", r#"{"host":"y.test","code":"git_login_needed","count":1,"words":"w"}"#)) == Seen.NetRefused { words: "w", command: "", own: false }
 }
+
+test "a deleted session ends the follow, whichever turn is followed, once" {
+    let f = Follow { session_id: "s", turn_id: "t1", last_seq: 0 }
+    assert f.take(ev(1, "turn.text", r#"{"turn_id":"t1","text":"hel"}"#)) == Seen.Text { text: "hel" }
+    assert f.take(ev(2, "session.deleted", r#"{"by":"p1","lost":"its 2 turns"}"#)) == Seen.Deleted { lost: "its 2 turns" }
+    // Seen again after a reconnect: not twice.
+    assert f.take(ev(2, "session.deleted", r#"{"by":"p1"}"#)) == Seen.Old
+    assert deleted_text("") == "the session was deleted: there is nothing more to follow."
+    assert deleted_text("its 2 turns\nand\u{1b}[2J a save") == "the session was deleted, and with it its 2 turns and a save: there is nothing more to follow."
+}

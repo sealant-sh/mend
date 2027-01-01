@@ -1,0 +1,48 @@
+namespace store
+
+@tag("db")
+test "a project is renamed by its creator or an owner who sees it, by key too, and the audit log holds no name" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("project renames") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                // Ada is an owner; Carol a member, who made "web" (private) with a session in it.
+                let (ada, carol, _, _) = two_people()?
+                let mine = sql"SELECT id::text FROM projects WHERE owner_id = $carol::uuid".scalar<str>()?
+                // Its creator, by key: renamed, once; the same name again is unchanged.
+                let g = grant_as(carol, .RenameProject, mine)? ?? fail sql.Error.NotFound
+                assert rename_project(g, "web app")? == Renamed.Done
+                assert sql"SELECT name FROM projects WHERE id = $mine::uuid".scalar<str>()? == "web app"
+                assert rename_project(g, "web app")? == Renamed.Unchanged
+                // An owner who does not see a private project of Carol's gets no grant.
+                assert grant_as(ada, .RenameProject, mine)? is .None
+                // Ada's own project, shared: Carol sees it, and may not rename it; Ada may.
+                let theirs = p_create_project(ada, "api", ["/tmp/repo"])?.id
+                assert set_shared(grant_signed(ada, .ShareProject, theirs)? ?? fail sql.Error.NotFound, true)? == Visibility.Done
+                assert grant_as(carol, .RenameProject, theirs)? is .None
+                let by_ada = grant_as(ada, .RenameProject, theirs)? ?? fail sql.Error.NotFound
+                assert rename_project(by_ada, "api two")? == Renamed.Done
+                // Carol's shared project: an owner who sees it may rename it.
+                // (Shared as Carol chose when she made it: an owner shares only what they see.)
+                let _ = sql"UPDATE projects SET shared = true WHERE id = $mine::uuid".exec()?
+                let owner_sees = grant_as(ada, .RenameProject, mine)? ?? fail sql.Error.NotFound
+                assert rename_project(owner_sees, "web three")? == Renamed.Done
+                // A grant for another action renames nothing.
+                let other = grant_as(carol, .ReadProject, mine)? ?? fail sql.Error.NotFound
+                assert rename_project(other, "nope")? == Renamed.NotFound
+                // Audited each time, with no name in it.
+                assert sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'project.renamed'".scalar<i64>()? == 3
+                let named = sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'project.renamed' AND (detail::text LIKE '%web%' OR detail::text LIKE '%api%')".scalar<i64>()?
+                assert named == 0
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

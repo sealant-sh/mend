@@ -215,7 +215,9 @@ out.
 Each belongs to one organization. Its creator chooses private (the default) or shared when making
 it; after that an owner who sees it may change it. A project stays shared while someone other than
 its creator has a session in it, since making it private would hide their own work from them.
-Everyone who sees a project reads its sessions, their changes and records; only a session's owner
+Its name is changed by its creator, or by an owner who sees it, by key too (`mend project rename`,
+`POST /projects/{id}/name`): it changes what lists and pages show, and nothing else
+(docs/blood-projects.md). Everyone who sees a project reads its sessions, their changes and records; only a session's owner
 sends turns, stops it, lands, exports, discards or deletes it; an organization's owner may also stop
 any session of the organization, and is told only that it stops.
 
@@ -260,8 +262,8 @@ listed action is written somewhere. Rows keep the code they were written with. A
 `invitation.accepted`, `member.added`, `member.role_changed`, `member.removed`, `member.left`,
 `member.password_reset_issued`, `recovery.password_reset_issued`, `account.password_changed`,
 `account.disabled`, `access_key.created`, `access_key.revoked`, `project.visibility_changed`,
-`project.taken_over`, `project.network_changed` (its mode, how many hosts and the revisions, never a
-host), `project.env_changed` (a variable or a secret added, changed or removed: its name, its lane,
+`project.renamed` (no name, old or new), `project.taken_over`, `project.network_changed` (its
+mode, how many hosts and the revisions, never a host), `project.env_changed` (a variable or a secret added, changed or removed: its name, its lane,
 the revision it went from and to, never a value), `git_login.consented` (a person's answer about
 their own Git login for a project: its project, the answer and how many repositories, never a URL),
 `session.stopped_no_access`, and a machine's `machine.paired`, `machine.renamed`, `machine.drained`,

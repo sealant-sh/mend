@@ -1000,12 +1000,21 @@ priv fn detached(short: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
+/// What `mend` says when the session it follows is deleted: that, and what went with it as the
+/// server says, on one line.
+pub fn deleted_text(lost: str) -> str {
+    let what = clean_text(lost).replace("\r", " ").replace("\n", " ").trim()
+    if what.is_empty() { "the session was deleted: there is nothing more to follow." } else { "the session was deleted, and with it $what: there is nothing more to follow." }
+}
+
 /// How one connection of a follow ended.
 priv enum Leg {
     Settled { outcome: str, reason: str }
     Lost { why: str }
     /// An event this mend knows and cannot read: following stops before it.
     Broken { kind: str, why: str, seq: u64 }
+    /// The session was deleted while it was followed.
+    Deleted { lost: str }
 }
 
 /// Follows turn `f.turn_id` to its end, reconnecting after the last event seen whenever the
@@ -1056,6 +1065,12 @@ priv fn follow(mut io: Io, at: Endpoint, mut f: Follow, short: str, json: bool) 
                 if outcome == "completed" { return 0 }
                 let why = if reason.is_empty() { "" } else { ": ${clean_text(reason)}" }
                 if outcome == "interrupted" { say("the turn was interrupted$why.") } else { say("the turn failed$why.") }
+                return 1
+            },
+            .Deleted { lost } => {
+                out.clean.finish(mut std.bytes.Bytes.new())
+                out.end_line()
+                say(deleted_text(lost))
                 return 1
             },
             .Broken { kind, why, seq } => {
@@ -1128,6 +1143,7 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
                     say(if reason.contains("machine") { "waiting for a machine: ${clean_text(reason)}." } else { "waiting: ${clean_text(reason)}." })
                 },
                 .Settled { outcome, reason } => return .Settled { outcome: outcome.clone(), reason: reason.clone() },
+                .Deleted { lost } => return .Deleted { lost: lost.clone() },
                 .Item { item } => if !json {
                     let line = item_line(item)
                     if !line.is_empty() {

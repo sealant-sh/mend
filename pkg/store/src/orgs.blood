@@ -431,6 +431,28 @@ pub fn set_shared(g: access.Grant, shared: bool) -> Visibility needs { sql.Db } 
     })?
 }
 
+/// What a rename came to.
+@derive(Copy, Eq, Show)
+pub enum Renamed { Done, Unchanged, NotFound }
+
+/// Names project `g` is for (`RenameProject`) `name`, already checked and trimmed. Under the
+/// project's row: the summaries' trigger on its name moves every list that shows it. Audited with no
+/// name in it: the audit log holds no more of a project than it must.
+pub fn rename_project(g: access.Grant, name: str) -> Renamed needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.RenameProject { return Renamed.NotFound }
+    let id = g.subject()
+    let org = g.org()
+    let by = g.person()
+    sql.tx({ mut tx =>
+        let .Some(now) = tx.scalar_opt<str>(sql"SELECT name FROM projects WHERE id = $id::uuid FOR UPDATE")? else { return Renamed.NotFound }
+        if !hold(tx, g)? { return Renamed.NotFound }
+        if now == name { return Renamed.Unchanged }
+        let _ = tx.exec(sql"UPDATE projects SET name = $name WHERE id = $id::uuid")?
+        audit(tx, org, by, api.AuditAction.ProjectRenamed, id, sql"'{}'::jsonb")?
+        Renamed.Done
+    })?
+}
+
 @derive(sql.Row, Eq, Show)
 pub struct OrphanRow {
     pub id: str

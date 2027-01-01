@@ -51,6 +51,9 @@ export const createProject = (draft: ProjectDraft): Promise<Result<Project>> => 
 /** `POST /projects/{id}/share`: shared with the organization, or private to its creator. */
 export const shareProject = (id: string, shared: boolean): Promise<Result<Done>> => request("ShareProject", { id, body: { shared } });
 
+/** `POST /projects/{id}/name`: the project's new name, by its creator or an owner who sees it. */
+export const renameProject = (id: string, name: string): Promise<Result<Done>> => request("RenameProject", { id, body: { name } });
+
 /** `GET /projects/{id}/network`: the project's network policy, and how far it has reached its running workspaces. */
 export const getNetwork = (id: string): Promise<Result<NetworkPolicy>> => request("NetworkPolicy", { id });
 
