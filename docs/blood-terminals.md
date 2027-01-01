@@ -169,10 +169,14 @@ first is said to the viewer at once. A node that cannot start it says so on its 
 (`ToServer.TerminalRefused { session, id, why }`: the workspace is not here, or in another
 incarnation, or it runs 16 terminals already), and the viewer closes 1011 with those words. So does one
 that never dials within 30 s. **A reattach is checked** by the server: the id must be a terminal
-of this session, in the workspace's incarnation `inc`; any other is refused as missing. A viewer
-still connected is replaced, and the node's connection stays as it was. A **detached** one is
-attached to again (piece 3b): the `POST` makes a node ticket too, and the node is asked as for an
-open (`ToNode.Terminal { attach: true }`, nodeproto 26). The node takes it for a shell it holds,
+of this session, in the workspace's incarnation `inc`; any other is refused as missing. **One way
+to attach** (piece 3b): whether its viewer is still connected or it is detached, the `POST` makes a
+node ticket too, and the node is asked to dial again as for an open
+(`ToNode.Terminal { attach: true }`, nodeproto 26), so every attach gets its replay the first time.
+The viewer before stays until the new ticket is spent; it is then ended as replaced (4005), and its
+node connection goes with it. A viewer that never comes, or a node that refuses or never dials,
+changes nothing: the viewer before goes on, and a detached terminal stays detached, not ended.
+Only a stand-in's terminal, which has no node, is handed to the newer viewer as it is. The node takes it for a shell it holds,
 of that session and incarnation, that it is not stopping, even one whose record still says
 attached: the viewer before may have gone without the node knowing yet. The record goes one
 generation on, and the worker before, which may still take its dead connection for open, writes
@@ -187,9 +191,7 @@ escape sequence and no character is cut in two, and sends `Replay`, the modes, t
 100 ms later the viewer's, so a full-screen program sees a change and draws itself again (two
 SIGWINCHes at once may be seen as one, and ncurses and Node draw only on a change). A replaced
 worker stops nothing: it removes the record by its generation first, and stops the shell only if
-that took. A viewer that never comes, or a node that refuses or never
-dials, leaves the terminal detached, not ended; a ticket asked for while the terminal still had
-its viewer, spent once it had detached, opens nothing, and the client's one retry asks the node.
+that took.
 
 **Node to guest:** a guest connection of the node's own for each terminal (the guest takes 64
 clients), opened with `connect` as a slot's is, on one of the node's 16 terminal workers, so the

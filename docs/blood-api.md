@@ -281,5 +281,6 @@ A terminal is asked for, then opened (docs/blood-terminals.md). The wire is `pkg
   or a connection lost, only detaches it, and its shell runs on.
 - Each ending closes with its own code: 4000 `exit` (reason: its status), 4001 `idle`, 4002
   `stopped`, 4003 `moved`, 4004 `access`, 4005 `replaced` (one viewer at a time: a newer attach
-  takes it over). 1001 is the server stopping, and 1011 its own failure. The server pings every
+  takes it over once its own connection opens, with its replay the first time; until then, and if
+  it never opens, the viewer before goes on). 1001 is the server stopping, and 1011 its own failure. The server pings every
   25 s and lets go of a viewer it has not heard from in 60 s.

@@ -68,8 +68,6 @@ pub struct Fault {
 @derive(Eq, Show)
 pub struct Contract {
     pub caller: Caller
-    /// The name of the path's one parameter, `id`, or "".
-    pub path_id: str = ""
     pub query: Vec<Query> = []
     /// Request headers the route reads, beyond the credentials.
     pub headers: Vec<str> = []
@@ -105,7 +103,7 @@ priv fn join(parts: Vec<Vec<Fault>>) -> Vec<Fault> {
 /// A person's route on the session or thing `{id}`.
 priv fn on_id(move answers: Vec<Answer>, request: Request, more: Vec<Fault>) -> Contract {
     let faults = join([person_faults(), if request is .Json(_) { body_faults() } else { [] }, more.clone()])
-    Contract { caller: .Person, path_id: "id", request, answers, faults }
+    Contract { caller: .Person, request, answers, faults }
 }
 
 /// A person's route on no thing of its path.
@@ -207,7 +205,7 @@ priv fn route_contract(r: Route) -> Contract {
         .CreateKey => plain([ok(201, .Key)], .Json(.KeyDraft), []),
         .RevokeKey => on_id([ok(200, .Done)], .None, []),
         .StartApproval => Contract { caller: .Anyone, request: .Json(.ApprovalDraft), answers: [ok(201, .ApprovalStarted)], faults: join([body_faults(), [f(429, "too_many"), f(500, "internal"), f(503, "busy"), f(503, "unavailable")]]) },
-        .PollApproval => Contract { caller: .Anyone, path_id: "id", request: .Json(.PollDraft), answers: [ok(200, .ApprovalState)], faults: join([body_faults(), [f(404, "not_found"), f(429, "too_many"), f(500, "internal"), f(503, "unavailable")]]) },
+        .PollApproval => Contract { caller: .Anyone, request: .Json(.PollDraft), answers: [ok(200, .ApprovalState)], faults: join([body_faults(), [f(404, "not_found"), f(429, "too_many"), f(500, "internal"), f(503, "unavailable")]]) },
         .ApprovePage => Contract {
             caller: .Anyone,
             query: [Query { name: "code", required: true, kind: "string", description: "The code the machine shows." }],

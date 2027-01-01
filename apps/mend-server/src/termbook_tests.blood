@@ -429,16 +429,39 @@ test "a reattach its node refuses leaves the terminal detached, its shell runnin
     assert !c.holds("bbbbbbbbbbbbbbbb")
 }
 
-test "a viewer's ticket for a terminal that detached before it was spent opens nothing, and the next attach asks its node" {
+test "an attach over a viewer still connected asks its node to dial again, and the viewer there goes on until the new one comes" {
+    // Spent: the node is asked, the old viewer keeps its connection until then, and the new
+    // viewer waits for the node's new one.
     let b = TermBook {}
     open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
-    // Asked for while the old viewer was still there: a viewer's ticket only.
-    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000) == Rearm.Viewer
-    b.detached("aaaaaaaaaaaaaaaa", 5_000, 0, 0)
-    assert b.spend("s1", [8], [1, 2, 3], false, 6_000) is .None
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000) == Rearm.No
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    assert b.orders().len() == 1 && b.orders()[0].refused.is_empty()
+    assert b.spend("s1", [8], [1, 2, 3], false, 6_000) == .Some("aaaaaaaaaaaaaaaa")
+    assert b.spend_node("aaaaaaaaaaaaaaaa", "n1", [9], 6_100)
     assert b.holds("aaaaaaaaaaaaaaaa") && b.take_ends().is_empty()
-    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [7], 60_000, [9]) == Rearm.Node
-    assert b.spend("s1", [7], [1, 2, 3], false, 7_000) == .Some("aaaaaaaaaaaaaaaa")
+    // Never spent: the ticket lapses, and the viewer there goes on, nothing pending.
+    let c = TermBook {}
+    open_on_node(mut c, "bbbbbbbbbbbbbbbb", "s1")
+    assert c.rearm("bbbbbbbbbbbbbbbb", ann(), [1, 2, 3], false, [8], 30_000, [9]) == Rearm.Node
+    c.expire(31_000)
+    assert c.holds("bbbbbbbbbbbbbbbb") && c.take_ends().is_empty()
+    assert c.orders().len() == 1 && c.orders()[0].refused.is_empty() && c.orders()[0].end is .None
+    assert c.spend("s1", [8], [1, 2, 3], false, 31_500) is .None
+    // Refused by its node before the new viewer came: dropped, the viewer there untouched.
+    let d = TermBook {}
+    open_on_node(mut d, "cccccccccccccccc", "s1")
+    assert d.rearm("cccccccccccccccc", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    assert d.refused_by("cccccccccccccccc", "n1", "every one of this machine's terminal workers is busy: try again")
+    assert d.orders()[0].refused.is_empty() && d.holds("cccccccccccccccc")
+    assert d.spend("s1", [8], [1, 2, 3], false, 7_000) is .None
+    // Refused after it came: the new viewer is told.
+    let e = TermBook {}
+    open_on_node(mut e, "dddddddddddddddd", "s1")
+    assert e.rearm("dddddddddddddddd", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    assert e.spend("s1", [8], [1, 2, 3], false, 6_000) == .Some("dddddddddddddddd")
+    assert e.refused_by("dddddddddddddddd", "n1", "the terminal's shell is gone from this machine")
+    assert e.orders()[0].refused == "the terminal's shell is gone from this machine"
 }
 
 test "a viewer that goes after its node said the shell ended leaves nothing detached: the terminal ends in the node's word, with the relay's bytes" {

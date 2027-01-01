@@ -64,3 +64,13 @@ test "the terminal routes share one path, a ticket's POST and the owner's list" 
     assert Route.from_id(Route.OpenTerminal.id()) == .Some(Route.OpenTerminal)
     assert Route.from_id(Route.ListTerminals.id()) == .Some(Route.ListTerminals)
 }
+
+test "the document names each parameter of a path, the terminal's beside the session's" {
+    let doc = openapi().replace(" ", "").replace("\n", "")
+    let at = (try doc.find("\"operationId\":\"CloseTerminal\"")).ok() ?? 0
+    assert at != 0
+    let tail = doc[at..].clone()
+    let op = tail.split("\"responses\"")[0].clone()
+    assert op.contains("\"name\":\"id\",\"in\":\"path\"")
+    assert op.contains("\"name\":\"terminal\",\"in\":\"path\"")
+}

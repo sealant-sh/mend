@@ -66,9 +66,11 @@ priv fn operation(r: Route, c: Contract) -> std.json.Value {
     let op = obj()
     op.push("operationId", s(r.name()))
     let params: Vec<std.json.Value> = []
-    if !c.path_id.is_empty() {
+    // Each `{name}` of the path, as the pattern says it: a generated client fills every one.
+    for seg in r.pattern().split("/") {
+        if !(seg.starts_with("{") && seg.ends_with("}")) { continue }
         let p = obj()
-        p.push("name", s(c.path_id))
+        p.push("name", s(seg[1..seg.len() - 1].clone()))
         p.push("in", s("path"))
         p.push("required", yes())
         p.push("schema", s_schema("string"))

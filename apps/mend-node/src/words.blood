@@ -13,6 +13,10 @@ pub fn words() -> Vec<str> {
         "refused",
         "exit",
         "closed",
+        // The state of a shell no record names, as the node's first sweep finds it.
+        "exited",
+        "running",
+        "stopping",
         // A terminal's record that could not be written, and where.
         "fs.error",
         "node.terminal.stop",

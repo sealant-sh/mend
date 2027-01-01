@@ -344,7 +344,16 @@ pub fn sweep_terminals(root: str, first: bool, limit: u64, gap: u64, up: std.syn
                 // Looked up again now, not when the pass began: a terminal opened since has its
                 // record before its shell.
                 if load_term_record(root, p.name[5..].clone()) is .Some(_) { continue }
-                std.Log.log(.Info, "node.terminal", "a terminal's shell no record names was stopped: a node before this one left it", [.Str(telemetry.REASON, "lost")])
+                let id = p.name[5..].clone()
+                if p.state is .Exited { .. } {
+                    // Its shell ended and its record went, but the guest's list still had it: a
+                    // node stopped between the two. Nothing runs; it is only forgotten.
+                    std.Log.log(.Info, "node.terminal", "an ended terminal's shell no record names was forgotten", [.Str(telemetry.TERMINAL_ID, id), .Str(telemetry.STATE, "exited")])
+                    let _ = try cc.done(.Remove { name: p.name.clone() }) // discard: a shell not forgotten now is forgotten when the guest starts again
+                    continue
+                }
+                let state = if p.state is .Stopping { "stopping" } else { "running" }
+                std.Log.log(.Info, "node.terminal", "a terminal's shell no record names was stopped: a node before this one left it", [.Str(telemetry.TERMINAL_ID, id), .Str(telemetry.STATE, state), .Str(telemetry.REASON, "lost")])
                 let _ = stop_shells(mut cc, [p.name.clone()], true)
             }
         }

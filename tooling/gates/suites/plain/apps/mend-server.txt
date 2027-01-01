@@ -67,7 +67,6 @@ mend.server.a viewer the relay never took ends its terminal within the time it h
 mend.server.a viewer's end detaches when it went without closing, the server stops, or the line to its machine dropped
 mend.server.a viewer's frame the protocol does not allow closes it with the right code
 mend.server.a viewer's frames: bytes, a resize, a ping, and a partial frame left for later
-mend.server.a viewer's ticket for a terminal that detached before it was spent opens nothing, and the next attach asks its node
 mend.server.a wait is said in seconds, then in minutes
 mend.server.a whole build is read, and its page and files are served with their headers
 mend.server.a workspace's search names where the token is, says each canary it did not find, and refuses an agent that reads root's
@@ -82,6 +81,7 @@ mend.server.an agent that committed beside the last landing is joined with it, n
 mend.server.an agent's own host is said once in a session, not again in a later turn, while another host is said in each
 mend.server.an ask is bounded in bytes, the files shown going first, each cut said and its count kept
 mend.server.an ask of 50,000 files is made in seconds: what the push sends, the files a forge runs and the earlier paths
+mend.server.an attach over a viewer still connected asks its node to dial again, and the viewer there goes on until the new one comes
 mend.server.an export its node never sends ends in words a person can act on
 mend.server.an unborn HEAD commits the tree on nothing
 mend.server.anyone who sees a project reads its variables and the names of its secrets, and a shared one says who its secrets reach

@@ -636,8 +636,9 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
             ends.push(n)
         }
         let orders = Hub.terminal_orders()
-        // A viewer of a node terminal takes its node's connection once both are here; a newer
-        // viewer of the same terminal takes it from the one it replaces.
+        // A viewer of a node terminal takes its node's connection once both are here: an attach's
+        // own, which its node dialed again to replay the shell's recent output, never the one of
+        // the viewer it replaces, which goes with that viewer.
         for i in 0u64..vs.len() {
             if vs[i].node is .Some(_) || vs[i].replaced || vs[i].done { continue }
             let j = ends.len()
@@ -647,13 +648,6 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
                 let taken: Option<NodeEnd> = try ends.remove(j)
                 vs[i].node = taken
                 break
-            }
-            if vs[i].node is .None {
-                for k in 0u64..vs.len() {
-                    if k == i || vs[k].id != vs[i].id || !vs[k].replaced { continue }
-                    let moved = vs[k].node.take()
-                    vs[i].node = moved
-                }
             }
         }
         for i in 0u64..vs.len() {

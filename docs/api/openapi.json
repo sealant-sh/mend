@@ -11282,6 +11282,14 @@
             }
           },
           {
+            "name": "terminal",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "traceparent",
             "in": "header",
             "required": false,
