@@ -463,8 +463,10 @@ priv fn pack_refs_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: st
 /// of it already, and nothing else holds it: true once it is in; false when the start goes on to
 /// clone it as it always has, with `later` when a fetch in the background is to follow the clone.
 /// All it spends on the forge, the listing, the lock and the fetch of what is new, is within
-/// `FORGE_START_MS`; a lock another holds (the background's fetch) is not waited for.
-priv fn forge_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str, keep: KeepAt, mut later: bool) -> bool needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+/// `forge_look_ms(left_ms)`: its own `FORGE_START_MS`, or what the start has left to lose, the
+/// sooner. `look` says how it ended (`forge_left_after`). A lock another holds (the background's
+/// fetch) is not waited for.
+priv fn forge_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str, keep: KeepAt, left_ms: u64, mut later: bool, mut look: ForgeLook) -> bool needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     if keep.root.is_empty() || keep.workspace.is_empty() || forge_host_port(repo).is_none() { return false }
     if !kept_listed(kept_list(keep.root), keep.project, repo) { return false }
     let at = runtime.Runtime.proxy_at(keep.workspace)
@@ -475,14 +477,16 @@ priv fn forge_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, s
         later = true
         return false
     }
-    let deadline = forge_deadline(now_ms(), keep.forge_by_ms)
-    // The start's allowance is spent, on the repositories before this one: it clones as a first
-    // start does, and the background fetches it after.
-    if deadline == 0 {
-        std.Log.log(.Info, "node.keep", "the start's ${FORGE_START_MS / 1_000} s on the forge are spent: this repository is cloned as a first start clones it", [.Str(telemetry.STATE, "kept.spent")])
+    let allow = forge_look_ms(left_ms)
+    // The start lost all it may on the forges of the repositories before this one: it clones as
+    // a first start does, and the background fetches it after.
+    if allow == 0 {
+        std.Log.log(.Info, "node.keep", "the start already lost its ${FORGE_START_MS / 1_000} s on the forge: this repository is cloned as a first start clones it", [.Str(telemetry.STATE, "kept.spent")])
         later = true
         return false
     }
+    let t0 = now_ms()
+    let deadline = t0 + allow
     let lock = kept_lock(keep.root, keep.project, repo)
     if lock.is_none() {
         match move lock {
@@ -495,8 +499,17 @@ priv fn forge_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, s
     match ready {
         .Ready { r } => {
             let fresh: Option<KeptPack> = if r.fresh.is_empty() { .None } else { forge_fresh_pack(r.path, r.fresh) }
-            pack_refs_in(mut c, user, repo, r.path, r.refs, r.format, scratch_root, keep, move lock, true, fresh)?
-            true
+            let put = try pack_refs_in(mut c, user, repo, r.path, r.refs, r.format, scratch_root, keep, move lock, true, fresh)
+            match move put {
+                .Ok(_) => {
+                    look = .In { took_ms: now_ms() - t0 }
+                    true
+                },
+                .Err(b) => {
+                    look = .Lost { took_ms: now_ms() - t0 }
+                    fail b
+                },
+            }
         },
         other => {
             match move lock {
@@ -504,6 +517,7 @@ priv fn forge_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, s
                 .None => {},
             }
             later = other is .Later
+            look = .Lost { took_ms: now_ms() - t0 }
             false
         },
     }
@@ -548,23 +562,35 @@ pub struct KeepAt {
     /// The repository's directory in the workspace: `REPO` when "", a project of one as it always
     /// was; `/workspace/repo/<name>` for each of several (docs/blood-repositories.md).
     pub at: str = ""
-    /// When the whole start's time on the forge ends (ms since the epoch, as `now_ms`), shared by
-    /// every repository of it; 0 for one of its own (`FORGE_START_MS` from its own first look).
-    pub forge_by_ms: u64 = 0
 }
 
 /// The directory `keep` puts its repository in.
 pub fn dir_of(keep: KeepAt) -> str { if keep.at.is_empty() { REPO } else { keep.at.clone() } }
 
-/// When a start's look at a forge must end, from `now_ms`: `FORGE_START_MS` on, or sooner when the
-/// start's one allowance (`by_ms`, 0 for none) ends first. 0 when it has ended: the repository is
-/// cloned as a first start clones it, and fetched in the background after.
-pub fn forge_deadline(now_ms: u64, by_ms: u64) -> u64 {
-    let own = now_ms + FORGE_START_MS
-    if by_ms == 0 { return own }
-    if by_ms <= now_ms { return 0 }
-    if by_ms < own { by_ms } else { own }
+/// How a repository's look at its forge for a start ended (`forge_in`).
+pub enum ForgeLook {
+    /// None was made: nothing kept of it, no proxy, the lock another's, or the start lost all it
+    /// may. The repository is cloned, and a clone costs the allowance nothing.
+    None,
+    /// The kept pack came in, in `took_ms`: it costs nothing either.
+    In { took_ms: u64 },
+    /// It did not end with the kept pack in (refused, timed out, failed after): `took_ms` is lost.
+    Lost { took_ms: u64 },
 }
+
+/// What a start may still lose on its forges after `look`, from `left_ms`: a start of one
+/// repository or of several loses at most `FORGE_START_MS` in all. Pure.
+pub fn forge_left_after(left_ms: u64, look: ForgeLook) -> u64 {
+    match look {
+        .Lost { took_ms } => if took_ms >= left_ms { 0 } else { left_ms - took_ms },
+        _ => left_ms,
+    }
+}
+
+/// How long one look at a forge may take with `left_ms` left to lose: its own `FORGE_START_MS`,
+/// or what is left, the sooner. 0 when none is left: the repository is cloned as a first start
+/// clones it, and fetched in the background after. Pure.
+pub fn forge_look_ms(left_ms: u64) -> u64 { if left_ms < FORGE_START_MS { left_ms } else { FORGE_START_MS } }
 
 /// Removes what starts left in the node's scratch directory (`scratch_dir`): a node that died
 /// mid-start leaves a pack of a project's code there. Run when the node starts to serve, before
@@ -651,6 +677,13 @@ pub fn clear_args(repo: str, tmp: str) -> Vec<str> {
 /// returns the commit it starts from. A path on this machine goes in as a bundle of its branches.
 /// Run again after a crash, it starts over.
 pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str, keep: KeepAt = KeepAt {}) -> str needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+    let left = FORGE_START_MS
+    bring_code_within(mut c, user, repo, scratch_root, keep, mut left)?
+}
+
+/// `bring_code`, with `left_ms` what the start may still lose on its forges, shared by every
+/// repository of a start of several (`forge_left_after`), and less after this one's look.
+pub fn bring_code_within(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str, keep: KeepAt, mut left_ms: u64) -> str needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     // What a start cut short left goes with it: the repository, and a bundle a node before the
     // pack (#2423) left in /tmp when it died mid-stream, up to the repository's size.
     let dir = dir_of(keep)
@@ -663,7 +696,9 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, 
     // A forge's repository this machine keeps: the forge answers first, for this person, and what
     // it lists comes from the kept repository. Anything short of that, and the clone is as before.
     let later = false
-    let forged: Result<bool, Broke> = if is_url(repo) { try forge_in(mut c, user, repo, scratch_root, keep, mut later) } else { .Ok(false) }
+    let look: ForgeLook = .None
+    let forged: Result<bool, Broke> = if is_url(repo) { try forge_in(mut c, user, repo, scratch_root, keep, left_ms, mut later, mut look) } else { .Ok(false) }
+    left_ms = forge_left_after(left_ms, look)
     if forged is .Err(b) {
         std.Log.log(.Info, "node.keep", "the start did not take the repository from what this machine keeps, and clones it: ${b.why}", [.Str(telemetry.STATE, "kept.unused")])
         need(exec(mut c, user, clear_args(dir.clone(), "/tmp"), "/", [])?, "clear $dir")?

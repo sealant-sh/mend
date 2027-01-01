@@ -48,10 +48,11 @@ node.a repository's format is one a workspace takes, and a full disk of this mac
 node.a resize while typing leaves the input's reply to its input, so what is typed after still goes
 node.a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while
 node.a served workspace of another runtime is told how to keep its work, never to remove it
+node.a session's repositories are what its first turn named, for good: a session of one stays one when a later turn names two
 node.a set of refs is one text whatever order git lists them in, and another for any moved ref or HEAD
 node.a skill whose name has a line break or a leading dash is not linked, and says so with the break shown
 node.a slot waits only for this start's word on its own image, through a few failed tries
-node.a start of several repositories spends one 20 s on the forge in all, and once it is spent the rest clone as a first start does
+node.a start loses at most 20 s on its forges in all: a look that brings the kept pack in, and every clone, spend none of it
 node.a start spends its 20 s on the forge at most, and the background all of its own time
 node.a start's clearing removes the repository and a bundle a node before the pack left, and nothing else of the temp dir
 node.a stop's answer says whether the shell stopped, was gone, or may still run

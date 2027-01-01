@@ -340,7 +340,6 @@ pub fn ToNode.session(m: ToNode) -> str {
 /// A terminal's id: 16 lowercase hex characters.
 pub fn is_terminal_id(s: str) -> bool { s.len() == 16 && all_hex(s) }
 
-/// Lowercase hex, every byte.
 /// A repository's name as the store keeps it (`repositories_name_shape`): `[a-z0-9._-]`, from a
 /// letter or a digit, at most 64 bytes.
 pub fn repo_name_ok(s: str) -> bool {
@@ -353,6 +352,7 @@ pub fn repo_name_ok(s: str) -> bool {
     (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
 }
 
+/// Lowercase hex, every byte.
 priv fn all_hex(s: str) -> bool {
     for i in 0u64..s.len() {
         let b = s.byte(i)

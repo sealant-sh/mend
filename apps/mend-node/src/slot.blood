@@ -542,10 +542,9 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             std.sys.Fs.write_atomic(prompt_path(s.dir, turn), std.bytes.of_str(prompt).view_of()) catch { e => fail io("write", e) }
             log_entry(mut s, up, turn, .Taken, NO_SRC)?
             s.st.turns.push(TurnRec { turn: turn.clone(), held: "taken", outcome: "", stop: false, reason: "", codex: "", ask, trace: trace.clone() })
+            // Its repositories are what its first turn said, for good (`session_repos_after`).
+            s.st.repos = session_repos_after(s.st.repo, s.st.repos, repos)
             if s.st.repo.is_empty() { s.st.repo = repo.clone() }
-            if s.st.repos.is_empty() && !repos.is_empty() {
-                for r in repos { s.st.repos.push(SessRepo { name: r.name.clone(), url: r.url.clone(), was: r.was.clone() }) }
-            }
             if s.st.project.is_empty() && !project.is_empty() { s.st.project = project.clone() }
             // The project's repository has a new address that shares its history: the session
             // follows it only from one of its earlier ones (docs/blood-projects.md). Any other is
