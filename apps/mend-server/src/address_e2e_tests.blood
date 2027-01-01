@@ -137,8 +137,9 @@ test "a project's repository takes a new address only when it shares its history
             let (_, o2) = turn_text(read_until_settled(port, r.key, sid, t2, 300_000)?.view_of(), t2)
             check(mut failures, o2 == "completed", "the next turn completed: $o2")
             check(mut failures, origin_of(r, sid) == moved, "its workspace's origin follows the new address: ${origin_of(r, sid)}")
+            let fetched_at = stamp()
             let fetched = try in_workspace(r, sid, "agent", "GIT_TERMINAL_PROMPT=0 git -C /workspace/repo fetch --quiet origin 2>&1; echo status=$$?")
-            check(mut failures, fetched is .Ok(o) && o.stdout.contains("status=0"), "and fetches from it, Restricted: ${std.text.show(fetched)}")
+            check(mut failures, fetched is .Ok(o) && o.stdout.contains("status=0"), "and fetches from it, Restricted, at $fetched_at: ${std.text.show(fetched)}")
             // A session saved before it knew: stopped, saved, and started again, its workspace's
             // origin follows too.
             let stopped = call(port, "POST", "/sessions/$saved_sid/stop", r.key, "")?
@@ -149,8 +150,9 @@ test "a project's repository takes a new address only when it shares its history
             let (_, o3) = turn_text(read_until_settled(port, r.key, saved_sid, t3, 300_000)?.view_of(), t3)
             check(mut failures, o3 == "completed", "it starts again and its turn completes: $o3")
             check(mut failures, origin_of(r, saved_sid) == moved, "its origin, from before the change, follows the new address: ${origin_of(r, saved_sid)}")
+            let saved_at = stamp()
             let saved_fetch = try in_workspace(r, saved_sid, "agent", "GIT_TERMINAL_PROMPT=0 git -C /workspace/repo fetch --quiet origin 2>&1; echo status=$$?")
-            check(mut failures, saved_fetch is .Ok(o) && o.stdout.contains("status=0"), "and it fetches from it, Restricted: ${std.text.show(saved_fetch)}")
+            check(mut failures, saved_fetch is .Ok(o) && o.stdout.contains("status=0"), "and it fetches from it, Restricted, at $saved_at: ${std.text.show(saved_fetch)}")
             // No log holds either address.
             let slog = std.sys.Fs.read_text(server_log) ?? ""
             check(mut failures, !slog.contains("open/pub.git") && !slog.contains("open/other"), "the server's log holds no address")
@@ -169,17 +171,31 @@ test "a project's repository takes a new address only when it shares its history
     }
 }
 
-/// What the server and the node said of the Git bindings and the proxy, for a failure's report:
-/// their records of the set, by count and version, and no address.
-priv fn binding_lines(r: Rig) -> str needs { std.sys.Fs } {
-    let out: Vec<str> = []
+/// What the server, the node and each workspace's proxy said of the Git bindings, for a failure's
+/// report: their records of the sets, by count, version and each repository's tag, never a path;
+/// and the tags of the addresses the test used, to read them by.
+priv fn binding_lines(r: Rig) -> str needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<str> = ["tags: /smart/open/pub.git ${egress.repo_tag("/smart/open/pub.git")}, /smart/open/moved-on.git ${egress.repo_tag("/smart/open/moved-on.git")}, /open/pub.git ${egress.repo_tag("/open/pub.git")}, /smart/open/pubb.git ${egress.repo_tag("/smart/open/pubb.git")}"]
     for (who, file) in [("server", "server.log"), ("node", "node.log")] {
         let text = std.sys.Fs.read_text(rig_path(r, file)) ?? ""
         for l in text.split("\n") {
             if l.contains("Git binding") || l.contains("gitlend") || l.contains("proxy") || l.contains("origin") { out.push("$who: $l") }
         }
     }
+    let found = (try sh_run("find '${r.dir}' -name egress.log -type f 2>/dev/null")).ok()
+    if found is .Some(f) {
+        for path in f.stdout.split("\n") {
+            if path.trim().is_empty() { continue }
+            let text = std.sys.Fs.read_text(path.trim()) ?? ""
+            for l in text.split("\n") { if l.contains("egress.git") || l.contains("policy loaded") { out.push("proxy: $l") } }
+        }
+    }
     std.text.join(out, "\n")
+}
+
+/// The time now, as the records write it, for a report to place a step among them.
+priv fn stamp() -> str needs { std.sys.Process } {
+    ((try sh_run("date -u +%H:%M:%S.%N")).ok() ?? std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "" }).stdout.trim()
 }
 
 /// The events of `kind` in session `sid`'s record, once there is one, within `ms`.
@@ -270,8 +286,9 @@ test "a project made with a wrong address is corrected by mend, and the session 
             let (_, o2) = turn_text(read_until_settled(port, r.key, sid, t2, 300_000)?.view_of(), t2)
             check(mut failures, o2 == "completed", "the same session's next turn completes from the new address: $o2")
             check(mut failures, origin_of(r, sid) == right, "its workspace's origin is the new address: ${origin_of(r, sid)}")
+            let got_at = stamp()
             let got = try in_workspace(r, sid, "agent", "GIT_TERMINAL_PROMPT=0 git -C /workspace/repo fetch --quiet origin 2>&1; echo status=$$?")
-            check(mut failures, got is .Ok(o) && o.stdout.contains("status=0"), "and it fetches from it, Restricted: ${std.text.show(got)}")
+            check(mut failures, got is .Ok(o) && o.stdout.contains("status=0"), "and it fetches from it, Restricted, at $got_at: ${std.text.show(got)}")
         }
         check(mut failures, ran is .Some(_), "ran without I/O errors")
         kill_bg(node)

@@ -156,6 +156,30 @@ pub fn git_repo_key(path: str) -> str {
     if low.ends_with(".git") { low[0..low.len() - 4].clone() } else { low }
 }
 
+/// A repository path as a record may name it: the first eight hex digits of the SHA-256 of its
+/// `git_repo_key`. It tells two paths apart in a log, and says nothing of either.
+pub fn repo_tag(path: str) -> str {
+    let sum = std.crypto.sha256(std.bytes.of_str(git_repo_key(path)).view_of())
+    let head: Vec<u8> = []
+    for i in 0u64..4 { head.push(sum[i]) }
+    std.text.to_hex(head)
+}
+
+/// The tags of the repositories a policy's Git bindings name, in order: what a record says of them.
+pub fn Policy.git_tags(p: Policy) -> str {
+    let tags: Vec<str> = []
+    for g in p.git { for r in g.repos { tags.push(repo_tag(r)) } }
+    if tags.is_empty() { "none" } else { std.text.join(tags, ",") }
+}
+
+/// The tag of the repository a fetch's `target` asks for, or "" for a target that is no fetch.
+pub fn target_tag(target: str) -> str {
+    for end in ["/info/refs?service=git-upload-pack", "/git-upload-pack"] {
+        if target.ends_with(end) { return repo_tag(target[0..target.len() - end.len()].clone()) }
+    }
+    ""
+}
+
 /// `%XX` escapes decoded, bytes that are not one left as they are: what a server that decodes
 /// a target may read in it.
 priv fn percent_decoded(s: str) -> str {

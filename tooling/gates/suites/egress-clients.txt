@@ -21,6 +21,7 @@ egress.a push is refused in every form, to any repository of the host
 egress.a push to a bound host is refused on every port, and to other hosts goes as the policy says
 egress.a query the resolver builds parses as a client query
 egress.a reply round-trips through the resolver's reader and is truncated when too big
+egress.a repository's tag tells two paths apart, is the same for spellings a forge takes as one, and names neither
 egress.a request reads the same to the check and to the upstream
 egress.a revision never goes back, and a heartbeat must name one the proxy holds
 egress.a revoked host closes its connections in every mode

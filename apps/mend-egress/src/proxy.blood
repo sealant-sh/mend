@@ -280,7 +280,7 @@ priv fn mode(p: Proxy) -> egress.Mode {
 }
 
 /// A request head the explicit proxy read: CONNECT, or plain HTTP in absolute form.
-priv fn decide_explicit(mut p: Proxy, mut c: Conn, move req: egress.Request, now: u64) needs { std.sys.Net, ossl.Sys } {
+priv fn decide_explicit(mut p: Proxy, mut c: Conn, move req: egress.Request, now: u64) needs { std.Log, std.sys.Net, ossl.Sys } {
     let Some(pol) = p.control.policy else { return reply_and_close(mut c, 503, "not_initialized") }
     if req.method == "CONNECT" {
         let Some(a) = egress.split_authority(req.target) else { return reply_and_close(mut c, 400, "connect_needs_host_port") }
@@ -312,13 +312,16 @@ priv fn decide_explicit(mut p: Proxy, mut c: Conn, move req: egress.Request, now
 }
 
 /// A plain HTTP request the proxy relays once and closes after.
-priv fn plain_request(mut p: Proxy, mut c: Conn, move req: egress.Request, host: str, port: u16, by_address: Option<egress.Ip>, now: u64) needs { std.sys.Net, ossl.Sys } {
+priv fn plain_request(mut p: Proxy, mut c: Conn, move req: egress.Request, host: str, port: u16, by_address: Option<egress.Ip>, now: u64) needs { std.Log, std.sys.Net, ossl.Sys } {
     let Some(pol) = p.control.policy else { return reply_and_close(mut c, 503, "not_initialized") }
     c.host = host.clone()
     c.port = port
     if pol.denies(host) { return reply_and_close(mut c, 403, "revoked") }
     // Plain HTTP never carries a Git login, but a push is refused here too.
-    if pol.git_request(host, port, req.method, req.target) is .Refuse { code } { return reply_and_close(mut c, 403, code.text()) }
+    if pol.git_request(host, port, req.method, req.target) is .Refuse { code } {
+        git_refused(pol, code, req.target)
+        return reply_and_close(mut c, 403, code.text())
+    }
     if pol.mode == .Restricted {
         if !pol.restricted_allows(host, port) { return reply_and_close(mut c, 403, "not_allowed") }
         if !pol.request_allowed(host, port, req.method, req.path()) { return reply_and_close(mut c, 403, "method_or_path_not_allowed") }
@@ -338,7 +341,7 @@ priv fn plain_request(mut p: Proxy, mut c: Conn, move req: egress.Request, host:
 }
 
 /// A transparent HTTP connection's first head.
-priv fn decide_thttp(mut p: Proxy, mut c: Conn, move req: egress.Request, now: u64) needs { std.sys.Net, ossl.Sys } {
+priv fn decide_thttp(mut p: Proxy, mut c: Conn, move req: egress.Request, now: u64) needs { std.Log, std.sys.Net, ossl.Sys } {
     if !req.origin_form() { return reply_and_close(mut c, 400, "target_not_origin_form") }
     let Ok(h) = try req.host() else { return reply_and_close(mut c, 400, "bad_host") }
     let Some(dst) = c.dst else { return close(mut c, "no_destination") }
@@ -419,7 +422,7 @@ priv fn decide_ttcp(mut p: Proxy, mut c: Conn, now: u64) needs { std.sys.Net, os
 // ---------------------------------------------------------------------------------------------
 // Intercepted requests: the checks before a secret goes in.
 
-priv fn check_request(p: Proxy, c: Conn, mut req: egress.Request, now: u64) -> Result<Vec<str>, (u64, str)> {
+priv fn check_request(p: Proxy, c: Conn, mut req: egress.Request, now: u64) -> Result<Vec<str>, (u64, str)> needs { std.Log } {
     if !req.origin_form() { return .Err((400, "target_not_origin_form")) }
     let Ok(h) = try req.host() else { return .Err((400, "bad_host")) }
     // SNI, the CONNECT target and Host must name the same host.
@@ -436,7 +439,10 @@ priv fn check_request(p: Proxy, c: Conn, mut req: egress.Request, now: u64) -> R
     // A Git login goes on a fetch of a bound repository alone, set whole by the proxy; a push is
     // refused, since pushes go from the server.
     match pol.git_request(c.host, c.port, req.method, req.target) {
-        .Refuse { code } => return .Err((403, code.text())),
+        .Refuse { code } => {
+            git_refused(pol, code, req.target)
+            return .Err((403, code.text()))
+        },
         .Add { index } => {
             let g = pol.git[index]
             if admitted.contains(g.id) {
@@ -465,7 +471,7 @@ priv fn check_request(p: Proxy, c: Conn, mut req: egress.Request, now: u64) -> R
 }
 
 /// One step of an HTTP connection: the next request head, the bodies, the response head.
-priv fn http_step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { ossl.Sys } {
+priv fn http_step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.Log, ossl.Sys } {
     let moved = false
     if c.req == .Done && c.resp == .Done {
         if c.single || c.close_after {
@@ -1103,6 +1109,7 @@ priv fn load_policy(mut p: Proxy, mut c: Conn, body: str, now: u64) needs { std.
     let revision = pol.revision
     let mode_text = match pol.mode { .Standard => "standard", .Restricted => "restricted" }
     let has_ca = !pol.ca_cert.is_empty()
+    let git_tags = pol.git_tags()
     match try p.control.load(move pol, now) {
         .Err(why) => {
             if new_ca is .Some(ca) { ca.free() }
@@ -1126,7 +1133,7 @@ priv fn load_policy(mut p: Proxy, mut c: Conn, body: str, now: u64) needs { std.
     p.recent = Map.new()
     let closed = sweep(mut p, now)
     p.lease_was_ok = p.control.lease_ok(now)
-    std.Log.log(.Info, "egress.policy", "policy loaded", [.Str(telemetry.STATE, mode_text), .Uint(telemetry.REVISION, revision), .Uint(telemetry.CLOSED, closed)])
+    std.Log.log(.Info, "egress.policy", "policy loaded; its Git bindings name $git_tags", [.Str(telemetry.STATE, mode_text), .Uint(telemetry.REVISION, revision), .Uint(telemetry.CLOSED, closed)])
     json_reply(mut c, 200, "{\"ok\":true,\"revision\":$revision,\"closed\":$closed}")
 }
 
@@ -1410,4 +1417,10 @@ pub fn original_destination(fd: i32) -> Option<egress.Endpoint> needs { linux.Sy
     let ip = (b[0].to_u32() << 24) | (b[1].to_u32() << 16) | (b[2].to_u32() << 8) | b[3].to_u32()
     let port = (b[4].to_u16() << 8) | b[5].to_u16()
     .Some(egress.Endpoint { ip: .V4(ip), port })
+}
+
+/// A Git request refused, said by its code, the tag of the repository it asked for and the tags of
+/// those the policy's bindings name, at the policy's revision: never a path.
+priv fn git_refused(pol: egress.Policy, code: egress.GitRefusal, target: str) needs { std.Log } {
+    std.Log.log(.Info, "egress.git", "a Git request was refused (${code.text()}): it asked for ${egress.target_tag(target)}, and the bindings name ${pol.git_tags()}", [.Str(telemetry.OUTCOME, code.text()), .Uint(telemetry.REVISION, pol.revision)])
 }

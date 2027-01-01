@@ -306,3 +306,14 @@ test "a 401 to a fetch with no login says it needs a Git login, a 301 or 308 to 
     assert p.git_answer("other.test", 443, "GET", refs, 401, "") == Option.None
     assert p.git_answer("github.test", 8443, "GET", refs, 401, "") == Option.None
 }
+
+test "a repository's tag tells two paths apart, is the same for spellings a forge takes as one, and names neither" {
+    let a = repo_tag("/open/pub.git")
+    assert a.len() == 8
+    assert repo_tag("/Open/PUB") == a
+    assert repo_tag("/smart/open/pub.git") != a
+    assert !a.contains("pub") && !a.contains("open")
+    assert target_tag("/open/pub.git/info/refs?service=git-upload-pack") == a
+    assert target_tag("/open/pub.git/git-upload-pack") == a
+    assert target_tag("/open/pub.git/objects/info/packs") == ""
+}

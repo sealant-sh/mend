@@ -155,8 +155,12 @@ pub fn broker_all(mut s: Slot) -> bool needs { std.Log, runtime.Runtime, std.sys
     let any_git = !git.is_empty()
     runtime.Runtime.broker(s.st.workspace, secrets, git, version, .None)?
     let repos: u64 = 0
-    for g in git { repos += g.repos.len() }
-    std.Log.log(.Info, "node.drive", "session ${s.st.session}: the workspace's proxy was given ${git.len()} Git binding(s) for $repos repositories, of version ${git_version_held(s.git, any_git)}", [.Str(telemetry.SESSION_ID, s.st.session), .Uint(telemetry.COUNT, repos)])
+    let tags: Vec<str> = []
+    for g in git {
+        repos += g.repos.len()
+        for r in g.repos { tags.push(egress.repo_tag(r)) }
+    }
+    std.Log.log(.Info, "node.drive", "session ${s.st.session}: the workspace's proxy was given ${git.len()} Git binding(s) for $repos repositories (${std.text.join(tags, ",")}), of version ${git_version_held(s.git, any_git)}", [.Str(telemetry.SESSION_ID, s.st.session), .Uint(telemetry.COUNT, repos)])
     s.brokered_ms = now_ms()
     s.st.brokered = any_secret
     s.st.git_version = git_version_held(s.git, any_git)
@@ -192,8 +196,12 @@ pub fn sync_git(mut s: Slot) needs { std.Log, runtime.Runtime, std.sys.Clock, st
     if now_ms() < s.git_tried_ms + BROKER_AGAIN_MS { return }
     if s.git is .Some(g) {
         let repos: u64 = 0
-        for b in g.lends { repos += b.repos.len() }
-        std.Log.log(.Info, "node.drive", "session ${s.st.session}: the Git bindings of version ${g.version} are due at the proxy: ${g.lends.len()} binding(s) for $repos repositories; it holds version ${s.st.git_version}", [.Str(telemetry.SESSION_ID, s.st.session), .Int(telemetry.REVISION, g.version.to_i64()), .Uint(telemetry.COUNT, repos)])
+        let tags: Vec<str> = []
+        for b in g.lends {
+            repos += b.repos.len()
+            for r in b.repos { tags.push(egress.repo_tag(r)) }
+        }
+        std.Log.log(.Info, "node.drive", "session ${s.st.session}: the Git bindings of version ${g.version} are due at the proxy: ${g.lends.len()} binding(s) for $repos repositories (${std.text.join(tags, ",")}); it holds version ${s.st.git_version}", [.Str(telemetry.SESSION_ID, s.st.session), .Int(telemetry.REVISION, g.version.to_i64()), .Uint(telemetry.COUNT, repos)])
     }
     // Not until the agent's login the proxy holds has come again: it waits, with no back-off.
     if !lend_known(s.st.brokered, s.st.git_version, s.login.is_some(), s.git.is_some()) { return }
