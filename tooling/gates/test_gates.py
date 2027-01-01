@@ -347,6 +347,13 @@ test "quick" {
 
 
 class Judge(Tree):
+    def test_a_suites_shown_lines_come_from_every_test_passed_or_failed(self):
+        failed = choice("a.two", stderr="measured: a short connection 9 ms\nother\n")
+        failed["observation"]["stop"] = "Failed"
+        data = run_json([choice("a.one", stderr="measured: a short connection 7 ms\n"), failed])
+        self.assertEqual(gates.shown({"show": "^measured: a short"}, data), ["measured: a short connection 7 ms", "measured: a short connection 9 ms"])
+        self.assertEqual(gates.shown({}, data), [])
+
     def test_a_clean_run_of_exactly_its_list_passes(self):
         gates.judge("s", "s", run_json([choice("a.one"), choice("a.two")]), ["a.one", "a.two"])
 

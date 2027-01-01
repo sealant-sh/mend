@@ -911,7 +911,7 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, 
         runtime.NetAt { serial: a.serial, answered: true, on: h.loaded && h.revision == std.num.max(a.given, egress.node.REVISION) }
     }
 
-    fn connect(id: str) -> runtime.Channel fails { runtime.Error } {
+    fn connect(id: str, ms: u64) -> runtime.Channel fails { runtime.Error } {
         let .Some((rec, mon)) = find(config, id)? else { fail runtime.Error.Unknown { id: id.clone() } }
         if presence(config, rec, mon) != .Some(vmm.Presence.Running) { fail runtime.Error.NotRunning { id: id.clone() } }
         // Each reach of the guest also brings back a network whose runner or proxy is gone. One

@@ -664,7 +664,7 @@ priv fn fail_waiting(mut s: Slot, up: std.sync.Channel<Up>, why: str) needs { st
 
 /// Runs one session in slot `slot` until it leaves or the link closes. Returns false when the
 /// link closed.
-priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
+priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
     let idle_since = now_ms()
     let told_at: u64 = std.u64.MAX
     loop {
@@ -837,6 +837,10 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // workspace's own, and `prepare` is given the node's.
         if s.node_user.is_empty() { s.node_user = s.cfg.user.clone() }
         s.cfg.user = s.node_user.clone()
+        // With no turn to run (a changed login put in place), code not in yet stays out: a turn that
+        // comes meanwhile waits in the inbox, since nothing from here to `drive`'s `has_work`
+        // reads it, and the loop opens again for it with the code. Keep it so: a read of the inbox
+        // in between would run that turn on a workspace with no code.
         let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), user: s.node_user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true, code_later: !has_work(s) }
         let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
         start.end_with(if opened.is_ok() { .Ok } else { .Error }, [])
@@ -941,7 +945,7 @@ priv fn lock_waiting(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { Broke }
 /// A slot's thread: serves each session the link assigns to it, one at a time, until the link
 /// closes. A session that fails is reported with how many messages it took, and the messages
 /// still waiting for it here are left for the link to give again.
-pub fn run_slot(cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+pub fn run_slot(cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
     loop {
         let got = try inbox.recv()
         let .Ok(m) = got else {
@@ -989,7 +993,7 @@ pub fn lease_fenced(root: str, workspace: str) -> bool needs { std.sys.Fs } {
 
 /// Nothing of the session runs here any more: every turn not ended ends here, and the agent's
 /// process is paused, not ended, so the workspace stays as it is for the person.
-priv fn stand_down(mut s: Slot, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Broke } {
+priv fn stand_down(mut s: Slot, up: std.sync.Channel<Up>) needs { std.sys.Net, std.sys.Threads, std.sys.Poll, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Broke } {
     let why = if s.st.moved { "the session runs on another machine now" } else { "another workspace took over this session's work" }
     for i in 0..s.st.turns.len() {
         let t = s.st.turns[i].state()
@@ -1014,7 +1018,7 @@ priv fn stand_down(mut s: Slot, up: std.sync.Channel<Up>) needs { std.Log, runti
 /// The session's workspace here, running and ready for its agent. One this node has goes on with
 /// its lease. A new one comes back from the session's registered saves before anything runs in
 /// it, or, for a session that never saved anything, gets its code brought in.
-priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
+priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
     let ended: u64 = 0
     let moved: u64 = 0
     // Whether anything of this workspace was here before this start: one that was is never made
@@ -1150,7 +1154,7 @@ priv fn running(workspace: str) -> Running needs { runtime.Runtime } {
     }
 }
 
-priv fn prepare_once(cfg: Serve, session: str, workspace: str, move w: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
+priv fn prepare_once(cfg: Serve, session: str, workspace: str, move w: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
     let dir = workspace_dir(cfg.ctx.root, workspace)
     let parent = telemetry.passed_parent(w.trace)
     let rec = load_workspace(dir)?
@@ -1243,7 +1247,7 @@ pub fn not_saved_words(why: guestproto.SaveFault, detail: str, count: u64) -> st
 /// The stop the server asked for: every process of the workspace stopped and a final save of a
 /// still disk, recorded for the ship manager to tell the server. The lanes ship it; the server
 /// says `saved` once every chain's final capture is registered.
-priv fn final_save(mut s: Slot) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+priv fn final_save(mut s: Slot) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let ask = s.stop_ask
     let wask = s.stop_wask
     s.stop_ask = 0
@@ -1314,7 +1318,7 @@ priv fn final_save(mut s: Slot) needs { std.Log, runtime.Runtime, ossl.Sys, std.
 
 /// A landing's checkpoint: the repository saved as a mark now, and the server told which capture
 /// it is. A workspace that is stopped, gone or not this node's says why instead.
-priv fn mark_for_landing(s: Slot, ask: u64) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+priv fn mark_for_landing(s: Slot, ask: u64) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let dir = workspace_dir(s.cfg.ctx.root, s.st.workspace)
     let word = nodeproto.MarkedWord { session: s.st.session.clone(), ask }
     match load_lease(dir) {
@@ -1408,7 +1412,7 @@ pub fn mark_now(mut c: guesthost.Conn<runtime.Channel>) -> (u64, str) needs { st
 /// A no-op for ask `ask` of incarnation `inc`: delivered to the guest, so its next status closes
 /// it. For an incarnation this node has no workspace of, its word is that it has nothing of it and
 /// never will: recorded, so it is never made, and said by the remover.
-priv fn noop_ask(root: str, session: str, workspace: str, inc: u64, ask: u64) needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+priv fn noop_ask(root: str, session: str, workspace: str, inc: u64, ask: u64) needs { std.sys.Net, std.sys.Threads, std.sys.Poll, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let .Some(l) = load_ledger(root, workspace) else { return }
     // Anything of it here (its records, or a container or microVM the runtime has): not gone.
     let here = present(root, workspace)

@@ -49,6 +49,9 @@ test "only this owner's containers are read as workspaces" {
     assert parse_line("abc\trunning\tn1\tws-3\t\tx", "n1") is .Some(runtime.Workspace { open_network: true, .. })
     assert parse_line("abc\trunning\tn1\tws-3\tx", "n1") is .None
     assert parse_line("", "n1") is .None
+    // `docker inspect` says the pid of the container's first process too.
+    assert parse_line("abc\trunning\tn1\tws-3\tproxy\tx\t4242", "n1") is .Some(runtime.Workspace { pid: 4242, .. })
+    assert parse_line("abc\trunning\tn1\tws-3\tproxy\tx", "n1") is .Some(runtime.Workspace { pid: 0, .. })
 }
 
 test "workspace ids are only what a container name and label can hold" {

@@ -1,0 +1,264 @@
+namespace runtime.docker
+
+// The guest's way to its node through a socket in the directory the container has read-only at
+// `NET_DIR` (docs/blood-guest-socket.md). After the relay (`docker exec`) is up, the node listens on
+// a socket of this dial's own there, gives the guest its name and a word over the relay (`Dial`),
+// and lets in the one
+// connection that is the guest's own pid, with the container's root uid here, and that word. The
+// bytes then go over that socket; the relay stays, idle, as the way in. Anything else, and the
+// workspace stays on the relay: the way back is always there.
+
+/// The most a dial waits for the guest's answer, and then for its connection (`dial_budget`).
+pub const DIAL_MS: u64 = 3_000
+
+/// How long the word may take to come once a peer is let in by its pid and uid. The guest sends
+/// it as it connects; a peer that connects and says nothing costs the wait no more than this.
+pub const WORD_MS: u64 = 250
+
+/// The socket a container's guest dials for one dial named `name`, in the directory it has as
+/// `NET_DIR`: each dial its own, so two connects to one workspace at once never meet.
+pub fn dial_path(cfg: Config, id: str, name: str) -> str { std.path.join(net_dir(cfg, id), name) }
+
+/// A dial's own socket name (`guestproto.dial_name_ok`): 4 random bytes in hex after `n`. The name
+/// is no secret (the word is); it only keeps two dials at once apart, and one that is taken is
+/// drawn again (`dial_guest`).
+pub fn dial_name(random: [u8]) -> str {
+    let hex = ""
+    std.enc.push_hex(mut hex, random, std.num.min(random.len(), 4))
+    "n$hex"
+}
+
+/// Removes the dials' sockets a node that died left in each workspace's `NET_DIR` under
+/// `cfg.sockets`, by their pattern only (`guestproto.dial_name_ok`); the proxy's socket and
+/// anything else stays. Run when `serve` starts, under its lock. Says how many it removed.
+pub fn clear_dials(cfg: Config) -> u64 needs { std.sys.Fs } {
+    if cfg.sockets.is_empty() { return 0 }
+    let removed: u64 = 0
+    for w in std.sys.Fs.list(cfg.sockets) ?? [] {
+        let out = std.path.join(std.path.join(cfg.sockets, w.name), "out")
+        for e in std.sys.Fs.list(out) ?? [] {
+            if !guestproto.dial_name_ok(e.name) { continue }
+            if (try std.sys.Fs.remove(std.path.join(out, e.name))).is_ok() { removed += 1 }
+        }
+    }
+    removed
+}
+
+/// What `runtime.admit` expects of the guest, pid `pid` on this machine (what `connect`'s own
+/// inspect read): its uid_map says whose uid the container's root is here.
+priv fn expect_of(pid: i64) -> runtime.Expect needs { std.sys.Fs } {
+    let uid_map = if pid > 0 { std.sys.Fs.read_text("/proc/$pid/uid_map") ?? "" } else { "" }
+    runtime.Expect { guest_pid: pid, uid_map }
+}
+
+/// How long a dial may take of a connect's `ms`: at most a quarter each for the guest's answer
+/// and for its connection, so half of it is left for the caller's own call over the channel,
+/// on the socket or not.
+pub fn dial_budget(ms: u64) -> u64 { std.num.min(DIAL_MS, ms / 4) }
+
+/// How a workspace's dial ended, said once for each workspace and reason (`say_dial`).
+@derive(Copy, Eq, Show)
+pub enum DialEnd {
+    /// Its bytes go over the socket.
+    Socket
+    /// Connections that were not its guest's came, and were closed (said beside another end).
+    Refused
+    /// This node cannot tell its peers apart (`runtime.Admit.Unverifiable`).
+    Unverifiable
+    /// Its guest does not know `Dial`: one older than its node, which answers `Malformed`.
+    OldGuest
+    /// Its guest could not dial, or no answer came.
+    NoDial
+    /// Its guest dialled, and no connection that was its came in time.
+    NoConnection
+    /// The node could not listen, or draw a word.
+    NoSocket
+}
+
+/// The code each end is said with.
+pub fn DialEnd.code(e: DialEnd) -> str {
+    match e {
+        .Socket => "socket",
+        .Refused => "refused",
+        .Unverifiable => "unverifiable",
+        .OldGuest => "old_guest",
+        .NoDial => "no_dial",
+        .NoConnection => "no_connection",
+        .NoSocket => "no_socket",
+    }
+}
+
+/// What the guest's answer to `Dial` says of it: `None` when it dialled.
+pub fn dial_answer(asked: Result<guestproto.Reply, guesthost.Error>) -> Option<DialEnd> {
+    match asked {
+        .Ok(guestproto.Reply.Done) => .None,
+        .Ok(guestproto.Reply.Failed { error: guestproto.Error.Malformed { detail } }) if detail.starts_with("message at byte") => .Some(.OldGuest),
+        .Ok(guestproto.Reply.Failed { error: guestproto.Error.Version { .. } }) => .Some(.OldGuest),
+        _ => .Some(.NoDial),
+    }
+}
+
+/// What this node said of its workspaces' dials since it started (`mark_dial`): the Docker
+/// runtime's own memory, one `<id>.<end>` for each. A serving node's memory is exactly "since it
+/// started"; a command a person runs keeps its own, and writes nothing into the node's.
+pub struct DialMarks {
+    pub said: Vec<str> = []
+}
+
+/// The marks of workspace `id`, forgotten when it is removed.
+pub fn DialMarks.forget(mut m: DialMarks, id: str) {
+    let kept: Vec<str> = []
+    for s in m.said { if !s.starts_with("$id.") { kept.push(s.clone()) } }
+    m.said = kept
+}
+
+/// Marks that workspace `id`'s dial ended as `end`: whether that is the first time, when only it
+/// is said, and how many fallbacks there are since (every end but `Socket` and `Refused`).
+pub fn mark_dial(marks: view std.sync.Shared<std.sync.Mutex<DialMarks>>, id: str, end: DialEnd) -> (bool, u64) {
+    let key = "$id.${end.code()}"
+    std.sync.Shared.with_mutex(marks, { mut m =>
+        let first = !m.said.contains(key)
+        if first { m.said.push(key.clone()) }
+        let fallbacks: u64 = 0
+        for s in m.said { if !s.ends_with(".socket") && !s.ends_with(".refused") { fallbacks += 1 } }
+        (first, fallbacks)
+    })
+}
+
+/// Says once for each workspace and end that is not `Socket` (which its channel says once its
+/// threads run, `Channel.start_socket`): a loop that connects again and again never fills the
+/// node's log. A fallback is a Warn with how many this node has had since it started. Its keys are
+/// `pkg/telemetry/src/fields.blood`'s, which this package does not depend on.
+priv fn say_dial(marks: view std.sync.Shared<std.sync.Mutex<DialMarks>>, id: str, end: DialEnd, msg: str, quiet: bool = false) needs { std.Log } {
+    let (first, fallbacks) = mark_dial(marks, id, end)
+    if !first { return }
+    let said = if end == .Refused { msg.clone() } else { "$msg ($fallbacks fallback(s) on this node since it started)" }
+    std.Log.log(if quiet { .Debug } else { .Warn }, "node.dial", "workspace $id: $said", [.Str("workspace_id", id), .Str("reason", end.code()), .Uint("count", fallbacks)])
+}
+
+/// The word a peer sends first, within `WORD_MS`: `DIAL_WORD` bytes, or fewer when it sends fewer
+/// in time. Nothing else of the peer is read.
+priv fn read_word(fd: i32) -> std.bytes.Bytes needs { linux.Sys, std.sys.Clock } {
+    let got = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + WORD_MS * 1_000_000
+    while got.len() < guestproto.DIAL_WORD {
+        let now = std.sys.Clock.now()
+        if now >= deadline { break }
+        let n = linux.recv_some(fd, mut got, guestproto.DIAL_WORD - got.len(), (deadline - now) / 1_000_000 + 1)
+        if n.is_none() { break }
+    }
+    got
+}
+
+/// What came of a wait for the guest's connection.
+pub struct LetIn {
+    /// The guest's connection, -1 when none came.
+    pub fd: i32
+    /// Connections closed as not the guest's, and why the first was.
+    pub refused: u64
+    pub refused_why: str
+    /// Why this node cannot tell a peer's pid or uid, when it cannot: then no connection is let in.
+    pub unverifiable: str
+}
+
+/// Waits up to `ms` on `listener` for the connection that is the guest `e` describes and sends
+/// `word` first. Each other one is closed as it comes, its word read within `WORD_MS` only once
+/// its pid and uid are the guest's, and the wait goes on to its end; one this node cannot check
+/// ends it at once.
+pub fn let_in(listener: i32, word: [u8], e: runtime.Expect, ms: u64) -> LetIn needs { linux.Sys, std.sys.Clock } {
+    let admitted: i32 = -1
+    let refused: u64 = 0
+    let refused_why = ""
+    let unverifiable = ""
+    let deadline = std.sys.Clock.now() + ms * 1_000_000
+    while admitted < 0 && unverifiable.is_empty() && std.sys.Clock.now() < deadline {
+        let left = (deadline - std.sys.Clock.now()) / 1_000_000 + 1
+        let fd = linux.Sys.unix_accept(listener, std.num.min(left, 2_000_000).to_i32())
+        if fd < 0 { continue }
+        // Its pid and uid, before anything it sent is read.
+        let pid = linux.Sys.peer_pid(fd)
+        let uid = linux.Sys.peer_uid(fd)
+        let peer = runtime.Peer { pid: if pid > 0 { pid } else { 0 }, uid: if uid >= 0 && uid <= 4_294_967_295 { uid.to_u32() } else { 4_294_967_295 } }
+        match runtime.admit(peer, e) {
+            .Guest => {
+                let got = read_word(fd)
+                if runtime.word_ok(got.view_of(), word) {
+                    admitted = fd
+                } else {
+                    refused += 1
+                    if refused_why.is_empty() { refused_why = "its word was not the one given (${got.len()} bytes)" }
+                    let _ = linux.Sys.close(fd)
+                }
+            },
+            .Refused { why } => {
+                refused += 1
+                if refused_why.is_empty() { refused_why = why.clone() }
+                let _ = linux.Sys.close(fd)
+            },
+            .Unverifiable { why } => {
+                unverifiable = why.clone()
+                let _ = linux.Sys.close(fd)
+            },
+        }
+    }
+    LetIn { fd: admitted, refused, refused_why, unverifiable }
+}
+
+/// `relay`, moved over the guest's socket when the guest dials it and is let in; else `relay` as
+/// it was, the workspace staying on `docker exec`, which is said once for the workspace.
+pub fn dial_guest(cfg: Config, marks: view std.sync.Shared<std.sync.Mutex<DialMarks>>, id: str, pid: i64, move relay: runtime.Channel, ms: u64) -> runtime.Channel needs { std.Log, std.sys.Fs, std.sys.Clock, std.sys.Random, linux.Sys } {
+    let drawn = try std.sys.Random.bytes(guestproto.DIAL_WORD)
+    let word: Vec<u8> = drawn.ok() ?? []
+    // A name no other dial of this workspace has now: listening replaces a socket at its path.
+    let name = ""
+    for _ in 0..8 {
+        let r = try std.sys.Random.bytes(4)
+        let b: Vec<u8> = r.ok() ?? []
+        if b.len() != 4 { break }
+        let n = dial_name(b.view_of())
+        if !(std.sys.Fs.exists(dial_path(cfg, id, n)) ?? true) {
+            name = n
+            break
+        }
+    }
+    if word.len() != guestproto.DIAL_WORD || name.is_empty() {
+        say_dial(marks, id, .NoSocket, "its guest stays on docker exec: no word or name of its own could be drawn", cfg.dial_quiet)
+        return relay
+    }
+    let path = dial_path(cfg, id, name)
+    // Mode 0666: the container's root is another uid here in a remapped or rootless Docker; who
+    // is let in is decided by pid, uid and word, never by the file's mode. The name is this
+    // dial's own: no other dial's socket is replaced, and only this one is removed after.
+    let listener = linux.Sys.unix_listen(linux.cpath(path).view_of(), 0o666)
+    if listener < 0 {
+        say_dial(marks, id, .NoSocket, "its guest stays on docker exec: no socket at $path (errno ${-listener})", cfg.dial_quiet)
+        return relay
+    }
+    let c = guesthost.Conn.open(move relay)
+    let asked: Result<guestproto.Reply, guesthost.Error> = if word.len() == guestproto.DIAL_WORD { try c.call_within(.Dial { name: name.clone(), word: word.clone() }, dial_budget(ms)) } else { .Err(guesthost.Error.Garbled { why: "no word could be drawn" }) }
+    let relay = c.into_stream()
+    let undialled: Option<DialEnd> = if word.len() == guestproto.DIAL_WORD { dial_answer(asked) } else { .Some(DialEnd.NoSocket) }
+    let dialled = undialled.is_none()
+    let got = if dialled { let_in(listener, word.view_of(), expect_of(pid), dial_budget(ms)) } else { LetIn { fd: -1, refused: 0, refused_why: "", unverifiable: "" } }
+    let admitted = got.fd
+    let refused = got.refused
+    let refused_why = got.refused_why
+    let unverifiable = got.unverifiable
+    // Nothing answers there once the dial is over.
+    let _ = linux.Sys.close(listener)
+    let _ = try std.sys.Fs.remove(path) // discard: a socket left has this dial's name alone, so no other dial meets it, and serve clears it when it starts
+    if refused > 0 { say_dial(marks, id, .Refused, "refused $refused connection(s) on $path that were not its guest's, the first as $refused_why", cfg.dial_quiet) }
+    // Its threads are started by the caller (`Channel.start_socket`): a layer's method cannot
+    // start a thread that reaches the services it was given.
+    if admitted >= 0 {
+        // Said by the channel once its threads run (`Channel.start_socket`), the first time.
+        return runtime.Channel.with_pending(move relay, std.os.from_raw(admitted), id, mark_dial(marks, id, .Socket).0, cfg.dial_quiet)
+    }
+    let (end, why) = match undialled {
+        .Some(.OldGuest) => (DialEnd.OldGuest, "its guest is older than this node and does not dial (${std.text.show(asked)})"),
+        .Some(e) => (e, "its guest did not dial (${std.text.show(asked)})"),
+        .None => if !unverifiable.is_empty() { (DialEnd.Unverifiable, unverifiable) } else { (DialEnd.NoConnection, "no connection that was its guest's came within ${dial_budget(ms)} ms") },
+    }
+    say_dial(marks, id, end, "its guest stays on docker exec: $why", cfg.dial_quiet)
+    relay
+}

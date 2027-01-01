@@ -1001,7 +1001,7 @@ priv fn wait_login(mut s: Slot, inbox: std.sync.Channel<SlotMsg>, up: std.sync.C
 
 /// Drives the session's agent until it has been idle for `Serve.idle_ms`, or the session left.
 /// Returns false when the link closed.
-priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Broke } {
+priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Broke } {
     if s.st.doomed { lose_run(mut s, mut c, up, "its process was left in a state that cannot be known", true)? }
     loop {
         if withdraw_due(s) { withdraw_login(mut s, mut c, up)? }
@@ -1073,7 +1073,7 @@ priv const NET_LOOK_MS: u64 = 2_000
 priv const NET_LOGIN_WAIT_MS: u64 = 5_000
 
 /// Reads the agent's output and gives it inputs until the session is idle long enough.
-priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Broke, Lost } {
+priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Broke, Lost } {
     let idle_since = now_ms()
     let who = agent_name(agent_of(s.st))
     loop {

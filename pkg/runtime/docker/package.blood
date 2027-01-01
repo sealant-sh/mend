@@ -1,10 +1,13 @@
 Package {
     name: "runtime.docker"
     version: "0.1.0"
-    caps: [.Process, .Fs, .Clock]
+    caps: [.Process, .Fs, .Clock, .Net, .Scheduler]
+    test_caps: [.Process, .Fs, .Clock, .Net, .Scheduler, .Env, .Stdio]
+    test_deps: [Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }]
     deps: [
-        Dep { name: "runtime", caps: [.Process, .Fs, .Clock] }
+        Dep { name: "runtime", caps: [.Process, .Fs, .Clock, .Net, .Scheduler] }
         Dep { name: "guesthost", caps: [] }
+        Dep { name: "guestproto", caps: [] }
         Dep { name: "linux", caps: [], allow_ffi: true }
         Dep { name: "egress.node", caps: [.Fs, .Process, .Clock], allow_ffi: true }
     ]

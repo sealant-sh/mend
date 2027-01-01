@@ -876,7 +876,7 @@ pub fn read_token(path: str) -> std.Redacted<str> needs { std.sys.Fs, linux.Sys 
 priv const LOCK_WAIT_MS: u64 = 5_000
 priv const LOCK_TRY_MS: u64 = 100
 
-pub fn cmd_serve(given: Serve, server: str, token_file: str, q: telemetry.export.Queue, level: std.log.Level) -> u8 needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks, linux.Sys } fails { Broke } {
+pub fn cmd_serve(given: Serve, server: str, token_file: str, q: telemetry.export.Queue, level: std.log.Level) -> u8 needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks, linux.Sys } fails { Broke } {
     let server_ca = std.sys.Env.var("MEND_NODE_SERVER_CA_FILE") ?? ""
     let srv = parse_server(server, server_ca)?
     srv.hosts_file = std.sys.Env.var("MEND_NODE_TEST_HOSTS_FILE") ?? ""
@@ -915,6 +915,15 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str, q: telemetry.export
     // What a start of a node that died left on this machine (a pack of a project's code), before
     // anything is served.
     if clear_scratch(cfg.ctx.root) { std.Log.log(.Info, "node", "removed what earlier starts left in ${scratch_dir(cfg.ctx.root)}") }
+    // The dials' sockets a node that died left in its workspaces' directories, by their pattern
+    // only: each dial removes its own, so these are a killed node's, and none is dialled again.
+    if cfg.ctx.runtime == "docker" {
+        let d = try docker_config(cfg.ctx.root, cfg.ctx.node)
+        if d is .Ok(dc) {
+            let n = runtime.docker.clear_dials(dc)
+            if n > 0 { std.Log.log(.Info, "node", "removed $n dial socket(s) an earlier start left", [.Uint(telemetry.COUNT, n)]) }
+        }
+    }
     let node_id: str = cfg.ctx.node.clone()
     std.Log.log(.Info, "node", "node $node_id serving ${srv.origin}", [.Str(telemetry.NODE_ID, node_id)])
     // This start's word on its image, before any slot reads it: the file of an earlier start, an
@@ -970,7 +979,7 @@ pub fn addr_text(addr: u32) -> str {
 /// with the export layer in each task, Blood 0.0.28's lowering refuses `cmd_serve` ("BIR
 /// ownership rule UseUninit: reading from an uninitialized or already-moved slot") at the fork
 /// after its second loop of forks, in one scope or two. Undo once the compiler takes it.
-priv fn serve_slots(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve, srv: Server, token_file: str, slots: u64, lane_count: u64, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>, ship_stop: std.sync.Channel<u8>, remover_stop: std.sync.Channel<u8>, lane_inboxes: Vec<std.sync.Channel<LaneMsg>>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, linux.Sys } {
+priv fn serve_slots(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve, srv: Server, token_file: str, slots: u64, lane_count: u64, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>, ship_stop: std.sync.Channel<u8>, remover_stop: std.sync.Channel<u8>, lane_inboxes: Vec<std.sync.Channel<LaneMsg>>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, linux.Sys } {
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..slots {
@@ -1004,19 +1013,19 @@ priv fn serve_slots(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve,
 // the same layer builds around the server's forks. Each task has its own span tracker, so a span
 // that crosses tasks passes its context. Undo once the compiler takes the layer around `cmd_serve`.
 
-priv fn exported_lane(q: telemetry.export.Queue, level: std.log.Level, reach: Reach, root: str, lane: u64, inbox: std.sync.Channel<LaneMsg>, up: std.sync.Channel<LaneUp>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+priv fn exported_lane(q: telemetry.export.Queue, level: std.log.Level, reach: Reach, root: str, lane: u64, inbox: std.sync.Channel<LaneMsg>, up: std.sync.Channel<LaneUp>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
     provide { telemetry.export.Export(q, level) } { run_lane(reach, root, lane, inbox, up) }
 }
 
-priv fn exported_ship_manager(q: telemetry.export.Queue, level: std.log.Level, reach: Reach, root: str, lanes: Vec<std.sync.Channel<LaneMsg>>, up: std.sync.Channel<LaneUp>, stop: std.sync.Channel<u8>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+priv fn exported_ship_manager(q: telemetry.export.Queue, level: std.log.Level, reach: Reach, root: str, lanes: Vec<std.sync.Channel<LaneMsg>>, up: std.sync.Channel<LaneUp>, stop: std.sync.Channel<u8>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     provide { telemetry.export.Export(q, level) } { run_ship_manager(reach, root, lanes, up, stop) }
 }
 
-priv fn exported_remover(q: telemetry.export.Queue, level: std.log.Level, reach: Reach, root: str, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+priv fn exported_remover(q: telemetry.export.Queue, level: std.log.Level, reach: Reach, root: str, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
     provide { telemetry.export.Export(q, level) } { run_remover(reach, root, up, forgot, stop) }
 }
 
-priv fn exported_slot(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+priv fn exported_slot(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
     provide { telemetry.export.Export(q, level) } { run_slot(cfg, slot, inbox, up) }
 }
 

@@ -16,7 +16,8 @@
   },
   "docker": {
     "why": "mend-node alone, and mend server, in Docker",
-    "args": ["--tag", "docker", "--skip-tag", "net", "--skip-tag", "systemd"]
+    "args": ["--tag", "docker", "--skip-tag", "net", "--skip-tag", "systemd"],
+    "show": "^measured: a short connection"
   },
   "docker-net": {
     "why": "a Docker workspace's network",

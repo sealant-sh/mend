@@ -1,0 +1,201 @@
+namespace runtime.docker
+
+// The node's wait for its guest's connection, against connections this test makes: its own, as
+// the guest (its pid and uid are what it expects), and one of a child's, as another process of the
+// container with the right uid.
+
+/// This process's uid, as the kernel says it.
+priv fn own_uid() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let status = std.sys.Fs.read_text("/proc/self/status")?
+    for l in status.lines() {
+        if l.starts_with("Uid:") { return l.split_whitespace()[1].clone() }
+    }
+    "0"
+}
+
+/// What the node expects of the guest when the guest is this test.
+priv fn as_guest() -> runtime.Expect needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    runtime.Expect { guest_pid: std.sys.Process.pid().to_i64(), uid_map: "0 ${own_uid()?} 1\n" }
+}
+
+priv fn word() -> Vec<u8> {
+    let w: Vec<u8> = []
+    for i in 0..guestproto.DIAL_WORD { w.push((i * 11 + 5).to_u8()) }
+    w
+}
+
+/// A connection of this test's to `path`, which sends `say` first.
+priv fn dial(path: str, say: [u8]) -> i32 needs { linux.Sys, std.sys.Net } {
+    let fd = linux.Sys.unix_connect(linux.cpath(path).view_of())
+    if fd >= 0 && say.len() > 0 {
+        let f = std.os.from_raw(fd)
+        // What came is for the wait under test to read, or not.
+        let _ = try std.sys.Net.send(f, say)
+        let _ = std.os.into_raw(move f)
+    }
+    fd
+}
+
+/// Python's connection to `path` with `say` first, from a child of this test's: another pid with
+/// the same uid. It holds the connection until its standard input ends, and says when it is in.
+priv fn child_dial(path: str, say: [u8]) -> std.sys.IoChild needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let c = std.sys.command("python3")
+    c.args = ["-I", "-c", "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\ns.sendall(bytes.fromhex(sys.stdin.readline().strip()))\nprint('in', flush=True)\nsys.stdin.read()\n", path.clone()]
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?
+    let hex = ""
+    std.enc.push_hex(mut hex, say, say.len())
+    let told = try child.write_all(std.bytes.of_str("$hex\n").view_of())
+    if told is .Err(e) {
+        child.abort()
+        fail e
+    }
+    let got = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + 20_000_000_000
+    while !(got.to_str() ?? "").contains("in") && std.sys.Clock.now() < deadline {
+        let _ = try child.read_stdout_within(mut got, 1_000_000_000)
+    }
+    child
+}
+
+test "the guest's connection is let in after a silent one, a wrong word, a short one and another pid's, each closed as it came" {
+    provide { std.sys.Host, linux.Sys } {
+        let e_guest = as_guest()?
+        let tmp = std.r#test.TempDir.with_prefix("mend-dial-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = std.path.join(tmp.path(), "node.sock")
+        let listener = linux.Sys.unix_listen(linux.cpath(path).view_of(), 0o600)
+        assert listener >= 0
+        let w = word()
+        // Another process of the container's root, with the right word: refused by its pid.
+        let other = child_dial(path, w.view_of())?
+        let wrong: Vec<u8> = []
+        for _ in 0..guestproto.DIAL_WORD { wrong.push(0) }
+        let silent = dial(path, [])
+        let bad = dial(path, wrong.view_of())
+        let short = dial(path, w.view_range(0, 5))
+        let right = dial(path, w.view_of())
+        let t0 = std.sys.Clock.now()
+        let got = let_in(listener, w.view_of(), e_guest, 10_000)
+        let took = std.sys.Clock.now() - t0
+        assert got.fd >= 0 && got.unverifiable.is_empty()
+        assert got.refused == 4
+        // Two short waits for a word that never came whole (the silent one and the short one),
+        // and nothing more: never one connection's wait for the whole dial.
+        assert took < 2_000_000_000
+        // The one let in is the right one: what this test sends on it arrives there.
+        let f = std.os.from_raw(right)
+        let _ = try std.sys.Net.send(f, std.bytes.of_str("hello").view_of())
+        let _ = std.os.into_raw(move f)
+        let back = std.bytes.Bytes.new()
+        let _ = linux.recv_some(got.fd, mut back, 5, 5_000)
+        assert (back.to_str() ?? "") == "hello"
+        other.close_stdin()
+        let _ = try other.wait_within(10_000_000_000)
+        other.abort()
+        for fd in [silent, bad, short, right, got.fd, listener] { let _ = linux.Sys.close(fd) }
+    }
+}
+
+test "with only wrong connections the wait goes on to its end, and then none is let in" {
+    provide { std.sys.Host, linux.Sys } {
+        let e_guest = as_guest()?
+        let tmp = std.r#test.TempDir.with_prefix("mend-dial-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = std.path.join(tmp.path(), "node.sock")
+        let listener = linux.Sys.unix_listen(linux.cpath(path).view_of(), 0o600)
+        assert listener >= 0
+        let w = word()
+        let silent = dial(path, [])
+        let short = dial(path, w.view_range(0, 31))
+        let t0 = std.sys.Clock.now()
+        let got = let_in(listener, w.view_of(), e_guest, 1_500)
+        let took = std.sys.Clock.now() - t0
+        assert got.fd < 0 && got.refused == 2 && got.unverifiable.is_empty()
+        assert took >= 1_400_000_000 && took < 4_000_000_000
+        for fd in [silent, short, listener] { let _ = linux.Sys.close(fd) }
+    }
+}
+
+test "a node that cannot tell its peers apart lets none in and stops waiting at once" {
+    provide { std.sys.Host, linux.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-dial-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = std.path.join(tmp.path(), "node.sock")
+        let listener = linux.Sys.unix_listen(linux.cpath(path).view_of(), 0o600)
+        assert listener >= 0
+        let w = word()
+        let right = dial(path, w.view_of())
+        // The container's root unmapped here, as in a user namespace of the node's own.
+        let e = runtime.Expect { guest_pid: std.sys.Process.pid().to_i64(), uid_map: "0 4294967295 4294967295\n" }
+        let t0 = std.sys.Clock.now()
+        let got = let_in(listener, w.view_of(), e, 10_000)
+        assert got.fd < 0 && !got.unverifiable.is_empty() && got.refused == 0
+        assert std.sys.Clock.now() - t0 < 2_000_000_000
+        for fd in [right, listener] { let _ = linux.Sys.close(fd) }
+    }
+}
+
+test "a guest's answer to a dial says whether it dialled, is older than its node, or could not" {
+    assert dial_answer(.Ok(guestproto.Reply.Done)).is_none()
+    // What a guest that does not know `Dial` answers (`mend-guest`'s reply to a call it cannot
+    // decode), and one of another protocol.
+    assert dial_answer(.Ok(guestproto.Reply.Failed { error: guestproto.Error.Malformed { detail: "message at byte 12" } })) == .Some(DialEnd.OldGuest)
+    assert dial_answer(.Ok(guestproto.Reply.Failed { error: guestproto.Error.Version { version: 5 } })) == .Some(DialEnd.OldGuest)
+    // One that knows it and could not: no directory, a word of the wrong length, no answer.
+    assert dial_answer(.Ok(guestproto.Reply.Failed { error: guestproto.Error.Malformed { detail: "this guest has no node's directory to dial in" } })) == .Some(DialEnd.NoDial)
+    assert dial_answer(.Err(guesthost.Error.Timeout { what: "the reply to call 3" })) == .Some(DialEnd.NoDial)
+}
+
+test "each workspace's dial is said once for each way it ended, a fallback as a warning with the node's count since it started, and a removed one's forgotten" {
+    let marks: std.sync.Shared<std.sync.Mutex<DialMarks>> = std.sync.Shared.new_mutex<DialMarks>(DialMarks {})
+    defer std.sync.Shared.release_mutex(move marks)
+    let buf = log.Ring.Buffer.new(16)
+    defer buf.close()
+    provide { std.sys.Clock.Fixed, std.Log.Null, log.Ring(buf) } {
+        // Its channel says `socket` once the threads run: here it is only marked.
+        assert mark_dial(marks, "w1", .Socket) == (true, 0)
+        assert mark_dial(marks, "w1", .Socket) == (false, 0)
+        say_dial(marks, "w2", .Unverifiable, "stays")
+        say_dial(marks, "w2", .Unverifiable, "stays")
+        say_dial(marks, "w3", .Refused, "refused 2")
+        say_dial(marks, "w3", .OldGuest, "stays")
+    }
+    let got = buf.snapshot()
+    assert got.len() == 3
+    assert got[0].level == .Warn && got[0].target == "node.dial" && got[0].msg == "workspace w2: stays (1 fallback(s) on this node since it started)"
+    assert got[0].fields.any { f => f.key == "reason" && (f.value is .Str(v) && v == "unverifiable") }
+    // Refusals are said beside how the dial ended, and are no fallback of their own.
+    assert got[1].level == .Warn && got[1].msg == "workspace w3: refused 2"
+    assert got[2].msg == "workspace w3: stays (2 fallback(s) on this node since it started)"
+    assert got[2].fields.any { f => f.key == "count" && (f.value is .Uint(n) && n == 2) }
+    // A removed workspace is forgotten: said again, were it made again.
+    std.sync.Shared.with_mutex(marks, { mut m => m.forget("w3") })
+    assert mark_dial(marks, "w3", .OldGuest) == (true, 2)
+    assert mark_dial(marks, "w2", .Unverifiable) == (false, 2)
+}
+
+test "a dial's socket is a name of its own, and a start clears only the dials' sockets a node that died left" {
+    let one: Vec<u8> = [0, 1, 2, 0xff]
+    assert dial_name(one.view_of()) == "n000102ff"
+    assert guestproto.dial_name_ok(dial_name(one.view_of()))
+    // The longest directory the runtime takes still has room for a dial's socket, and for the
+    // name it is made under before it is moved into place (`.new`, `linux.Sys.unix_listen`).
+    let longest = Config { owner: "n1", sockets: "/${std.text.repeat("s", MAX_SOCKETS_PATH - 1)}" }
+    let made = dial_path(longest, std.text.repeat("a", runtime.MAX_ID), dial_name(one.view_of()))
+    assert made.len() + ".new".len() <= runtime.SOCKET_PATH
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-dial-clear-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let out = std.path.join(std.path.join(tmp.path(), "ab12"), "out")
+        std.sys.Fs.make_dir_all(out)?
+        for n in ["n0123abcd", "nfedcba98", "proxy.sock", "node.sock", "n0123ABCD"] {
+            std.sys.Fs.write(std.path.join(out, n), std.bytes.of_str("x"))?
+        }
+        let cfg = Config { owner: "n1", sockets: tmp.path() }
+        assert clear_dials(cfg) == 2
+        let left: Vec<str> = []
+        for e in std.sys.Fs.list(out)? { left.push(e.name.clone()) }
+        left.sort()
+        assert left == ["n0123ABCD", "node.sock", "proxy.sock"]
+    }
+}

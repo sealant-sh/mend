@@ -35,6 +35,12 @@ pub struct Config {
     pub sockets: str = ""
     /// How the workspaces' proxies run.
     pub egress: egress.node.Config = egress.node.Config { program: "", upstream_dns: "" }
+    /// Whether a guest's bytes go over the socket it dials in its `NET_DIR` (`dial_guest`), not
+    /// `docker exec`'s pipes. Off, every channel stays on `docker exec`.
+    pub guest_socket: bool = true
+    /// Whether each dial is said at Debug only (a command a person runs, whose output is theirs):
+    /// else a fallback is a Warn and a dial that worked Info, once each (`say_dial`).
+    pub dial_quiet: bool = false
 }
 
 /// The longest `Config.sockets`: the proxy's socket is made in `/<socket name>/out`.
@@ -110,9 +116,9 @@ pub fn create_args(owner: str, spec: runtime.Spec, net: str) -> Vec<str> {
 }
 
 /// `docker inspect`'s format: one line of tab-separated fields.
-pub const INSPECT_FORMAT: str = "{{.Id}}\t{{.State.Status}}\t{{index .Config.Labels \"sh.mend.owner\"}}\t{{index .Config.Labels \"sh.mend.workspace\"}}\t{{index .Config.Labels \"sh.mend.net\"}}\t{{index .Config.Labels \"sh.mend.image\"}}"
+pub const INSPECT_FORMAT: str = "{{.Id}}\t{{.State.Status}}\t{{index .Config.Labels \"sh.mend.owner\"}}\t{{index .Config.Labels \"sh.mend.workspace\"}}\t{{index .Config.Labels \"sh.mend.net\"}}\t{{index .Config.Labels \"sh.mend.image\"}}\t{{.State.Pid}}"
 
-/// `docker ps`'s format, the same fields.
+/// `docker ps`'s format, the same fields but the pid.
 pub const PS_FORMAT: str = "{{.ID}}\t{{.State}}\t{{.Label \"sh.mend.owner\"}}\t{{.Label \"sh.mend.workspace\"}}\t{{.Label \"sh.mend.net\"}}\t{{.Label \"sh.mend.image\"}}"
 
 priv fn state_of(status: str) -> runtime.State {
@@ -127,10 +133,10 @@ priv fn state_of(status: str) -> runtime.State {
 /// a container this owner made.
 pub fn parse_line(line: str, owner: str) -> Option<runtime.Workspace> {
     let f = line.trim().split("\t")
-    if f.len() != 6 || f[0].is_empty() { return .None }
+    if (f.len() != 6 && f.len() != 7) || f[0].is_empty() { return .None }
     if f[2] != owner || !runtime.valid_id(f[3]) { return .None }
     // Docker writes `<no value>` for a label a container does not have.
-    .Some(runtime.Workspace { id: f[3].clone(), owner: f[2].clone(), image: f[5].clone(), state: state_of(f[1]), handle: f[0].clone(), open_network: f[4] != "proxy" })
+    .Some(runtime.Workspace { id: f[3].clone(), owner: f[2].clone(), image: f[5].clone(), state: state_of(f[1]), handle: f[0].clone(), open_network: f[4] != "proxy", pid: if f.len() == 7 { (std.num.parse_u64(f[6]) ?? 0).to_i64() } else { 0 } })
 }
 
 priv fn failed(what: str, out: std.sys.Output) -> runtime.Error {
@@ -321,7 +327,10 @@ priv fn remove_network(cfg: Config, id: str) needs { std.sys.Fs, std.sys.Clock, 
 
 /// Docker's runtime, through the `docker` program. See the package README for why the program
 /// and not the Engine API.
-pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.sys.Process, std.sys.Fs, std.sys.Clock, linux.Sys } {
+pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.sys.Process, std.sys.Fs, std.sys.Clock, linux.Sys, std.sys.Random } {
+    // What was said of each workspace's dials since this runtime started (`mark_dial`).
+    let marks: std.sync.Shared<std.sync.Mutex<DialMarks>> = std.sync.Shared.new_mutex<DialMarks>(DialMarks {})
+
     fn ready(image: str) -> bool fails { runtime.Error } {
         if image.is_empty() || image.starts_with("-") { fail runtime.Error.Invalid { why: "image $image" } }
         ok(docker(config, ["image", "inspect", "--format", "{{.Id}}", image.clone()])?)
@@ -453,6 +462,8 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
             if !ok(out) && !out.stderr.contains("No such") { fail failed("rm", out) }
         }
         remove_network(config, id)?
+        // Nothing of a removed workspace is kept, in memory either.
+        std.sync.Shared.with_mutex(marks, { mut m => m.forget(id) })
     }
 
     /// Renews the proxy's lease, and starts again a proxy that is gone.
@@ -518,7 +529,7 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
         match end_of(config, w.handle) { .Some((e, said)) => egress.node.ended_words(e, said), .None => "" }
     }
 
-    fn connect(id: str) -> runtime.Channel fails { runtime.Error } {
+    fn connect(id: str, ms: u64) -> runtime.Channel fails { runtime.Error } {
         let w = ours(config, id)?
         if w.state != runtime.State.Running { fail runtime.Error.NotRunning { id: id.clone() } }
         // Each reach of the guest also brings back a proxy that is gone. One that cannot come
@@ -530,7 +541,11 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
         let cmd = std.sys.command(config.program)
         cmd.args = ["exec", "--interactive", "--user", "0:0", w.handle.clone(), GUEST_PATH, "connect", "--socket", GUEST_SOCKET]
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => fail runtime.Error.Failed { why: "cannot run ${config.program}: ${std.text.show(e.kind)}" } }
-        runtime.Channel.from_process(child)
+        let relay = runtime.Channel.from_process(child)
+        // Its bytes then go over the socket the guest dials, when it does and is let in; the
+        // relay stays, idle, as the way in and the way back.
+        if !config.guest_socket || w.open_network { return relay }
+        dial_guest(config, marks, id, w.pid, move relay, ms)
     }
 }
 

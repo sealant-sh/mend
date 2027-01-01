@@ -1,0 +1,435 @@
+namespace runtime
+
+// A channel moved over a socket: what is sent reaches the other end whole and in order, what the
+// other end sends comes back, and closing the channel ends the stream there. A socketpair stands
+// for the guest's dialled connection; `cat` stands for the relay that stays idle.
+
+/// A socketpair, one end a channel over `cat`'s relay, the other for the test to be the guest.
+priv fn socket_channel() -> (Channel, bool, std.os.Fd) needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Threads } fails { std.sys.IoError } {
+    let (ours, theirs) = std.sys.Unix.pair()?
+    let cmd = std.sys.command("cat")
+    let spawned = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
+    match move spawned {
+        .Ok(child) => {
+            let (c, moved) = Channel.over_socket(Channel.from_process(move child), move ours)
+            (c, moved, theirs)
+        },
+        .Err(e) => {
+            std.sys.Net.close_quiet(move ours)
+            std.sys.Net.close_quiet(move theirs)
+            fail e
+        },
+    }
+}
+
+priv fn read_all(fd: std.os.Fd, want: u64, ms: u64) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock } {
+    let got = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + ms * 1_000_000
+    while got.len() < want && std.sys.Clock.now() < deadline {
+        let n = try std.sys.Net.recv_upto(fd, mut got, want - got.len())
+        if n is .Ok(0) { break }
+    }
+    got
+}
+
+test "a channel over a socket carries both ways, in order and whole, and its close ends the stream" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let (c, moved, theirs) = socket_channel()?
+        assert moved && c.is_socket()
+        // 3 MiB in pieces, as a bundle goes: the far end reads it all, in order.
+        let piece: Vec<u8> = []
+        for i in 0..524_288u64 { piece.push((i % 251).to_u8()) }
+        let sent = try {
+            for _ in 0..6 { guesthost.Stream.send(mut c, piece.view_of())? }
+        }
+        assert sent.is_ok()
+        let far = read_all(theirs, 6 * 524_288, 30_000)
+        assert far.len() == 6 * 524_288
+        let ok = true
+        for k in 0..6u64 { if far.view_range(k * 524_288, (k + 1) * 524_288) != piece.view_of() { ok = false } }
+        assert ok
+        // What the far end sends comes back.
+        let told = try std.sys.Net.send(theirs, std.bytes.of_str("from the guest").view_of())
+        assert told.is_ok()
+        let back = std.bytes.Bytes.new()
+        let deadline = std.sys.Clock.now() + 10_000_000_000
+        while back.len() < 14 && std.sys.Clock.now() < deadline {
+            let _ = try guesthost.Stream.recv(mut c, mut back, 500)
+        }
+        assert (back.to_str() ?? "") == "from the guest"
+        // Closed: the far end reads the end of the stream.
+        Channel.close(move c)
+        let rest = std.bytes.Bytes.new()
+        let n = try std.sys.Net.recv_upto(theirs, mut rest, 16)
+        assert n is .Ok(0)
+        std.sys.Net.close_quiet(move theirs)
+    }
+}
+
+/// Sends from the far end, without blocking, until the socket takes no more or `limit` bytes
+/// went; what it sent.
+priv fn far_send_until_full(fd: std.os.Fd, limit: u64) -> u64 needs { std.sys.Net, std.sys.Clock } {
+    let piece: Vec<u8> = []
+    for i in 0..65_536u64 { piece.push((i % 253).to_u8()) }
+    let tx = std.bytes.Bytes.new()
+    tx.push_bytes(piece.view_of())
+    let quiet = try std.sys.Net.set_nonblocking(fd, true)
+    assert quiet.is_ok()
+    let sent: u64 = 0
+    let full_since: u64 = 0
+    while sent < limit {
+        let n = try std.sys.Net.send_from(fd, tx, sent % 65_536)
+        match n {
+            .Ok(k) if k > 0 => {
+                sent += k
+                full_since = 0
+            },
+            _ => {
+                // Full for half a second: the node, reading nothing, holds the guest back.
+                let now = std.sys.Clock.now()
+                if full_since == 0 { full_since = now } else if now - full_since > 500_000_000 { break }
+            },
+        }
+    }
+    let loud = try std.sys.Net.set_nonblocking(fd, false)
+    assert loud.is_ok()
+    sent
+}
+
+/// Reads from `c` until `want` bytes came, or the stream ended, or `ms` went by.
+priv fn node_read(mut c: Channel, want: u64, ms: u64) -> (u64, bool) needs { std.sys.Clock } {
+    let got: u64 = 0
+    let ended = false
+    let deadline = std.sys.Clock.now() + ms * 1_000_000
+    let buf = std.bytes.Bytes.new()
+    while got < want && std.sys.Clock.now() < deadline {
+        buf.clear()
+        let n = try guesthost.Stream.recv(mut c, mut buf, 200)
+        match n {
+            .Ok(k) => got += k,
+            .Err(_) => {
+                ended = true
+                break
+            },
+        }
+    }
+    (got, ended)
+}
+
+test "a guest that sends faster than the node reads is held back by the socket, and the node then reads it all" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let (c, moved, theirs) = socket_channel()?
+        assert moved
+        // The node reads nothing: the far end is stopped after the queue and the socket's buffer.
+        let sent = far_send_until_full(theirs, 256 * 1_048_576)
+        assert sent < 16 * 1_048_576
+        assert sent >= SOCKET_BACK_PIECES * 65_536
+        let (got, ended) = node_read(mut c, sent, 30_000)
+        assert got == sent && !ended
+        Channel.close(move c)
+        std.sys.Net.close_quiet(move theirs)
+    }
+}
+
+/// Sends `total` bytes into `c` in pieces of 256 KiB, saying after each how many went (`sent`).
+priv fn send_counted(move c: Channel, total: u64, move sent: std.sync.Sink<u64>) -> Channel {
+    let piece: Vec<u8> = []
+    for i in 0..262_144u64 { piece.push((i % 251).to_u8()) }
+    let n: u64 = 0
+    while n < total {
+        let s = try guesthost.Stream.send(mut c, piece.view_of())
+        if s.is_err() { break }
+        n += 262_144
+        let _ = sent.send(n)
+    }
+    std.sync.Sink.close(sent)
+    std.sync.Sink.release(move sent)
+    c
+}
+
+test "a node that sends faster than the guest reads waits on the socket, holding no more than its queue" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let (c, moved, theirs) = socket_channel()?
+        assert moved
+        // The node sends on a thread of its own. The far end reads nothing until the node has
+        // stopped getting further (no count for 200 ms: it waits on the socket) or got 16 MiB
+        // ahead, which only a queue without bound lets it. Then it reads a mebibyte at a time,
+        // and after each read looks again how far ahead the node got.
+        let total: u64 = 64 * 1_048_576
+        let counts: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+        let counts_tx = std.sync.Channel.sink(counts)
+        let sender = std.sys.Thread.spawn((c, total, counts_tx), std.sys.Thread.Options {}, { move a => send_counted(move a.0, a.1, move a.2) })
+        let t = match move sender {
+            .Ok(t) => t,
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = e
+                let (c2, _, tx) = arg
+                std.sync.Sink.release(move tx)
+                Channel.close(move c2)
+                std.sync.Channel.close_drain(move counts, { move _ => () })
+                std.sys.Net.close_quiet(move theirs)
+                assert false
+                return
+            },
+        }
+        let read: u64 = 0
+        let sent: u64 = 0
+        let ahead: u64 = 0
+        let quiet = false
+        while !quiet && sent < 16 * 1_048_576 {
+            match std.sync.Channel.recv_timeout(counts, 200_000_000) {
+                .Ok(n) => sent = n,
+                .Err(_) => quiet = true,
+            }
+        }
+        ahead = sent
+        while read < total {
+            let got = read_all(theirs, 1_048_576, 30_000).len()
+            if got == 0 { break }
+            read += got
+            loop {
+                match std.sync.Channel.try_recv(counts) {
+                    .Ok(n) => sent = n,
+                    .Err(_) => break,
+                }
+            }
+            if sent > read { ahead = std.num.max(ahead, sent - read) }
+        }
+        let c = std.sys.Thread.join(move t)
+        assert read == total
+        assert ahead < 8 * 1_048_576
+        Channel.close(move c)
+        std.sync.Channel.close_drain(move counts, { move _ => () })
+        std.sys.Net.close_quiet(move theirs)
+    }
+}
+
+test "a close ends a channel whose threads wait on the socket either way, and leaves no thread or descriptor" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        // Warm: a first channel's one-time costs are not counted as left behind.
+        let (w, _, wf) = socket_channel()?
+        Channel.close(move w)
+        std.sys.Net.close_quiet(move wf)
+        let fds = std.sys.Fs.list("/proc/self/fd")?.len()
+        let tasks = std.sys.Fs.list("/proc/self/task")?.len()
+        for round in 0..20u64 {
+            let (c, moved, theirs) = socket_channel()?
+            assert moved
+            if round % 2 == 0 {
+                // The writer waits on a socket the far end does not read.
+                let piece: Vec<u8> = []
+                for i in 0..1_048_576u64 { piece.push((i % 7).to_u8()) }
+                for _ in 0..4 {
+                    let s = try guesthost.Stream.send(mut c, piece.view_of())
+                    assert s.is_ok()
+                }
+            } else {
+                // The reader waits on a queue the node does not read.
+                let _ = far_send_until_full(theirs, 256 * 1_048_576)
+            }
+            let t0 = std.sys.Clock.now()
+            Channel.close(move c)
+            assert std.sys.Clock.now() - t0 < 5_000_000_000
+            std.sys.Net.close_quiet(move theirs)
+        }
+        assert std.sys.Fs.list("/proc/self/fd")?.len() == fds
+        assert std.sys.Fs.list("/proc/self/task")?.len() == tasks
+    }
+}
+
+test "what the guest sent just before it ended is read before the end, and its end is the channel's" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let (c, moved, theirs) = socket_channel()?
+        assert moved
+        let words: Vec<u8> = []
+        for i in 0..1_500_000u64 { words.push((i % 241).to_u8()) }
+        let last = std.bytes.Bytes.new()
+        last.push_bytes(words.view_of())
+        let told = try std.sys.Net.send(theirs, last.view_of())
+        assert told.is_ok()
+        // The guest ends at once, as a guest that dies does.
+        std.sys.Net.close_quiet(move theirs)
+        let (got, ended) = node_read(mut c, 1_500_001, 30_000)
+        assert got == 1_500_000 && ended
+        // Its next send fails too, as a relay's does once it ends.
+        let deadline = std.sys.Clock.now() + 10_000_000_000
+        let failed = false
+        while !failed && std.sys.Clock.now() < deadline {
+            let s = try guesthost.Stream.send(mut c, last.view_of())
+            if s.is_err() { failed = true }
+        }
+        assert failed
+        Channel.close(move c)
+    }
+}
+
+test "a caller's own limit holds while the socket's threads are stuck" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let (c, moved, theirs) = socket_channel()?
+        assert moved
+        // The writer stuck on a far end that reads nothing, and the guest silent.
+        let piece: Vec<u8> = []
+        for i in 0..1_048_576u64 { piece.push((i % 5).to_u8()) }
+        for _ in 0..4 {
+            let s = try guesthost.Stream.send(mut c, piece.view_of())
+            assert s.is_ok()
+        }
+        let into = std.bytes.Bytes.new()
+        let t0 = std.sys.Clock.now()
+        let n = try guesthost.Stream.recv(mut c, mut into, 300)
+        let took = std.sys.Clock.now() - t0
+        assert n is .Ok(0)
+        assert took >= 250_000_000 && took < 3_000_000_000
+        Channel.close(move c)
+        std.sys.Net.close_quiet(move theirs)
+    }
+}
+
+/// Reads `want` bytes from `fd` on a thread of its own, and says how many came.
+priv fn drain_far(raw: i32, want: u64) -> u64 needs { std.sys.Net, std.sys.Clock } {
+    let fd = std.os.from_raw(raw)
+    let got: u64 = 0
+    let buf = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + 120_000_000_000
+    while got < want && std.sys.Clock.now() < deadline {
+        buf.clear()
+        let n = try std.sys.Net.recv_upto(fd, mut buf, 262_144)
+        match n {
+            .Ok(0) => break,
+            .Ok(k) => got += k,
+            .Err(_) => break,
+        }
+    }
+    let _ = std.os.into_raw(move fd)
+    got
+}
+
+/// `drain_far` on a thread of its own; `None`, with the socket closed, when none could start.
+priv fn spawn_drain(raw: i32, want: u64) -> Option<std.sys.Thread<u64>> needs { std.sys.Net, std.sys.Clock, std.sys.Threads } {
+    match std.sys.Thread.spawn((raw, want), std.sys.Thread.Options {}, { move a => drain_far(a.0, a.1) }) {
+        .Ok(t) => .Some(t),
+        .Err(_) => {
+            std.sys.Net.close_quiet(std.os.from_raw(raw))
+            .None
+        },
+    }
+}
+
+/// Sends `total` bytes into `raw` on a thread of its own, then closes it.
+priv fn spawn_far_send(raw: i32, total: u64) -> Option<std.sys.Thread<u64>> needs { std.sys.Net, std.sys.Threads } {
+    let spawned = std.sys.Thread.spawn((raw, total), std.sys.Thread.Options {}, { move a =>
+        let fd = std.os.from_raw(a.0)
+        let p: Vec<u8> = []
+        for i in 0..262_144u64 { p.push((i % 251).to_u8()) }
+        let k: u64 = 0
+        while k < a.1 {
+            if (try std.sys.Net.send(fd, p.view_of())).is_err() { break }
+            k += 262_144
+        }
+        std.sys.Net.close_quiet(move fd)
+        k
+    })
+    match spawned {
+        .Ok(t) => .Some(t),
+        .Err(_) => {
+            std.sys.Net.close_quiet(std.os.from_raw(raw))
+            .None
+        },
+    }
+}
+
+/// 256 MiB in `ns`, as MiB a second.
+priv fn mib_per_s(ns: u64) -> u64 { 256_000_000_000 / std.num.max(ns / 1_000, 1) / 1_000 }
+
+@tag("measure")
+test "measured: 256 MiB each way over the channel's threads, against the socket alone" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let total: u64 = 256 * 1_048_576
+        let piece: Vec<u8> = []
+        for i in 0..262_144u64 { piece.push((i % 251).to_u8()) }
+        // The socket alone: this thread sends, another reads.
+        let (ours, theirs) = std.sys.Unix.pair()?
+        let .Some(t) = spawn_drain(std.os.into_raw(move theirs), total) else {
+            std.sys.Net.close_quiet(move ours)
+            assert false
+            return
+        }
+        let t0 = std.perf.now_ns()
+        let n: u64 = 0
+        while n < total {
+            let s = try std.sys.Net.send(ours, piece.view_of())
+            assert s.is_ok()
+            n += 262_144
+        }
+        let got = std.sys.Thread.join(move t)
+        let alone_ns = std.perf.now_ns() - t0
+        assert got == total
+        std.sys.Net.close_quiet(move ours)
+        // The channel over a socket: the node's sends go through its writer thread.
+        let (c, moved, far) = socket_channel()?
+        assert moved
+        let .Some(t2) = spawn_drain(std.os.into_raw(move far), total) else {
+            Channel.close(move c)
+            assert false
+            return
+        }
+        let t1 = std.perf.now_ns()
+        let m: u64 = 0
+        while m < total {
+            let s = try guesthost.Stream.send(mut c, piece.view_of())
+            assert s.is_ok()
+            m += 262_144
+        }
+        let got2 = std.sys.Thread.join(move t2)
+        let out_ns = std.perf.now_ns() - t1
+        assert got2 == total
+        Channel.close(move c)
+        // And back: the far end sends, the node's reader thread passes it on.
+        let (c3, moved3, far3) = socket_channel()?
+        assert moved3
+        let .Some(sender) = spawn_far_send(std.os.into_raw(move far3), total) else {
+            Channel.close(move c3)
+            assert false
+            return
+        }
+        let t3 = std.perf.now_ns()
+        let back: u64 = 0
+        let buf = std.bytes.Bytes.new()
+        while back < total {
+            buf.clear()
+            let r = try guesthost.Stream.recv(mut c3, mut buf, 5_000)
+            match r {
+                .Ok(k) => back += k,
+                .Err(_) => break,
+            }
+        }
+        let back_ns = std.perf.now_ns() - t3
+        let _ = std.sys.Thread.join(move sender)
+        assert back == total
+        Channel.close(move c3)
+        std.sys.Stdio.eprintln("measured: 256 MiB over the socket alone ${alone_ns / 1_000_000} ms (${mib_per_s(alone_ns)} MiB/s); through the writer thread ${out_ns / 1_000_000} ms (${mib_per_s(out_ns)} MiB/s); back through the reader thread ${back_ns / 1_000_000} ms (${mib_per_s(back_ns)} MiB/s)")
+    }
+}
+
+test "a socket let in and never started is closed with its channel, and the far end reads its end" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let fds = std.sys.Fs.list("/proc/self/fd")?.len()
+        let (ours, theirs) = std.sys.Unix.pair()?
+        let cmd = std.sys.command("cat")
+        let spawned = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
+        let .Ok(child) = spawned else {
+            std.sys.Net.close_quiet(move ours)
+            std.sys.Net.close_quiet(move theirs)
+            assert false
+            return
+        }
+        let c = Channel.with_pending(Channel.from_process(move child), move ours)
+        assert !c.is_socket()
+        Channel.close(move c)
+        let rest = std.bytes.Bytes.new()
+        let n = try std.sys.Net.recv_upto(theirs, mut rest, 16)
+        assert n is .Ok(0)
+        std.sys.Net.close_quiet(move theirs)
+        assert std.sys.Fs.list("/proc/self/fd")?.len() == fds
+    }
+}

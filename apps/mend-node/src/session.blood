@@ -26,16 +26,18 @@ pub fn show_runtime(e: runtime.Error) -> str {
 pub fn guest_failed(what: str, e: guesthost.Error) -> Broke { broke("$what: ${show_error(e)}") }
 
 /// Ends the connection and its relay.
-pub fn hang_up(move c: guesthost.Conn<runtime.Channel>) needs { std.sys.Process } {
+pub fn hang_up(move c: guesthost.Conn<runtime.Channel>) needs { std.sys.Net, std.sys.Process } {
     c.into_stream().close()
 }
 
 /// Connects to workspace `id`'s guest, waiting up to `ms` for it to answer: just after a launch
 /// it may not be listening yet.
-pub fn connect(id: str, ms: u64) -> guesthost.Conn<runtime.Channel> needs { runtime.Runtime, std.sys.Process, std.sys.Clock } fails { Broke } {
+pub fn connect(id: str, ms: u64) -> guesthost.Conn<runtime.Channel> needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Threads } fails { Broke } {
     let deadline = now_ms() + ms
     loop {
-        let ch = runtime.Runtime.connect(id) catch { e => fail broke("connect to $id: ${show_runtime(e)}") }
+        let relayed = runtime.Runtime.connect(id, std.num.max(deadline.saturating_sub(now_ms()), 1_000)) catch { e => fail broke("connect to $id: ${show_runtime(e)}") }
+        // The socket the guest dialled, when the runtime let one in: its threads start here.
+        let ch = runtime.Channel.start_socket(move relayed)
         let c = guesthost.Conn.open(ch)
         let h = try c.health(2_000)
         let why = match h {
@@ -146,7 +148,7 @@ pub fn pump(mut c: guesthost.Conn<runtime.Channel>, mut f: guesthost.Follow, mut
 }
 
 /// Replaces `c` with a new connection and attaches `f` again from where it got to.
-pub fn reattach(id: str, mut c: guesthost.Conn<runtime.Channel>, f: guesthost.Follow) -> guesthost.Attached needs { runtime.Runtime, std.sys.Process, std.sys.Clock } fails { Broke } {
+pub fn reattach(id: str, mut c: guesthost.Conn<runtime.Channel>, f: guesthost.Follow) -> guesthost.Attached needs { std.Log, std.sys.Net, std.sys.Threads, std.sys.Poll, runtime.Runtime, std.sys.Process, std.sys.Clock } fails { Broke } {
     let fresh = connect(id, 30_000)?
     let old = std.mem.replace(mut c, fresh)
     hang_up(old)

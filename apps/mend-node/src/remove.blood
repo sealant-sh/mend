@@ -117,7 +117,7 @@ priv fn present(root: str, ws: str) -> bool needs { runtime.Runtime, std.sys.Fs 
 }
 
 /// Acts on one removal the server issued.
-priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let sp = std.Log.span_at(.Info, "node.remove", .None, "removal")
     defer sp.end()
     let ws = a.workspace.clone()
@@ -267,7 +267,7 @@ pub fn held_by_records(lease: bool, based: RecordSays, started: RecordSays) -> N
 /// The one test of it: the remover asks it of a workspace the server says never held its
 /// worktree, and a start whose heads moved before its take asks it before it makes its
 /// workspace again (`slot.prepare`), so the two agree whichever comes first.
-pub fn never_held_why(root: str, ws: str, session: str, running: bool) -> NeverHeldWhy needs { runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+pub fn never_held_why(root: str, ws: str, session: str, running: bool) -> NeverHeldWhy needs { std.Log, std.sys.Net, std.sys.Threads, std.sys.Poll, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let (lease, based, started) = said_by_records(root, ws)
     let on_records = held_by_records(lease, based, started)
     if !on_records.why.is_empty() || !running { return on_records }
@@ -321,7 +321,7 @@ priv fn fence_one(reach: Reach, root: str, f: nodeproto.FenceAsk) needs { std.sy
 }
 
 /// The remover's thread: until `stop` closes.
-pub fn run_remover(reach: Reach, root: str, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+pub fn run_remover(reach: Reach, root: str, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
     catch_up(reach, root, up, forgot)
     loop {
         let got = stop.recv_timeout(REMOVER_MS * 1_000_000)

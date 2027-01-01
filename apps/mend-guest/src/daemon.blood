@@ -87,7 +87,22 @@ priv struct Proc {
     journal: Journal
     cur_fd: i32 = -1
     prev_fd: i32 = -1
+    /// `Write`s that came while the input was full, answered in order once each fits (`take_held`).
+    held: Vec<Held> = []
 }
+
+/// A `Write` the guest answers once its process has taken enough of its input for it to fit.
+priv struct Held {
+    client: u64
+    id: u64
+    data: Vec<u8>
+    /// When it came, in ms: after `guestproto.HELD_MS` it is answered `InputFull`, never written.
+    at: u64
+}
+
+/// `Write`s held for one process at once. One more is refused with `InputFull`, which a host
+/// answers by reading and asking again.
+pub const MAX_HELD: u64 = 4
 
 @derive(Copy)
 priv struct Att {
@@ -495,6 +510,37 @@ priv fn tick(mut g: Guest, now: u64) needs { Sys } {
     }
 }
 
+/// Answers each held `Write` that now fits, in order: its data goes in and it is `Done`. One whose
+/// process ended or closed its input is answered as a `Write` would be now; one whose client is
+/// gone is dropped unwritten, since its host never read an answer and sends it again. One held
+/// `HELD_MS` is answered `InputFull`, unwritten, before its host stops waiting for the answer, so
+/// no input goes in after its host took it for failed; the rest of that process's held ones go
+/// with it, in order, so none overtakes it.
+priv fn take_held(mut g: Guest, now: u64) needs { Sys } {
+    for pi in 0..g.procs.len() {
+        while !g.procs[pi].held.is_empty() {
+            let h = g.procs[pi].held[0].clone()
+            let ci = g.clients.find_index { c => c.key == h.client && !c.dead }
+            let answer: Option<guestproto.Reply> = if ci.is_none() {
+                .None
+            } else if g.procs[pi].exit is .Some(_) {
+                .Some(failed(.NotRunning))
+            } else if g.procs[pi].in_fd < 0 || g.procs[pi].close_input {
+                .Some(failed(.InputClosed))
+            } else if input_pending(g.procs[pi]) + h.data.len() > MAX_INPUT {
+                if now < h.at + guestproto.HELD_MS { break }
+                .Some(failed(.InputFull))
+            } else {
+                g.procs[pi].input.push_bytes(h.data.view_of())
+                flush_input(g.ep, mut g.procs[pi])
+                .Some(.Done)
+            }
+            let _ = try g.procs[pi].held.remove(0) // discard: the list is not empty, as the loop just looked
+            if answer is .Some(r) && ci is .Some(c) { send(mut g.clients[c], .Reply { id: h.id, reply: r.clone() }) }
+        }
+    }
+}
+
 /// How long the loop may sleep: until the next deadline, and never more than a second.
 priv fn timeout(g: Guest, now: u64) -> i32 {
     let due: u64 = now + 1_000
@@ -552,6 +598,7 @@ priv fn info(p: Proc) -> guestproto.Info {
 
 priv fn handle(mut g: Guest, ci: u64, id: u64, req: guestproto.Request, now: u64) -> Option<guestproto.Reply> needs { std.Log, Sys, std.sys.Fs, capture.disk.Sys, czstd.Sys } {
     match req {
+        .Dial { name, word } => return .Some(dial(mut g, name, word)),
         .Keep { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
         .Save { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
         .Thaw => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
@@ -576,6 +623,16 @@ priv fn handle(mut g: Guest, ci: u64, id: u64, req: guestproto.Request, now: u64
         .ToolDone { op, result } => {
             tool_done(mut g, op, result)
             return .Some(.Done)
+        },
+        .Write { name, data } => {
+            // Input the process has no room for yet is held, and answered once it fits: its
+            // host waits for the answer, never a fixed time before it asks again.
+            let .Some(i) = find_proc(g, name) else { return .Some(failed(.UnknownProcess)) }
+            if g.procs[i].exit is .None && g.procs[i].in_fd >= 0 && !g.procs[i].close_input && (!g.procs[i].held.is_empty() || input_pending(g.procs[i]) + data.len() > MAX_INPUT) {
+                if g.procs[i].held.len() >= MAX_HELD { return .Some(failed(.InputFull)) }
+                g.procs[i].held.push(Held { client: g.clients[ci].key, id, data: data.clone(), at: now })
+                return .None
+            }
         },
         _ => {},
     }
@@ -679,6 +736,30 @@ priv fn handle_process(mut g: Guest, ci: u64, req: guestproto.Request, now: u64)
         },
         _ => failed(.Malformed { detail: "request" }),
     }
+}
+
+/// `Dial`: connects out to the node's socket, sends `word`, and serves the protocol on that
+/// connection as on any client's. Only a guest with a proxy socket has the node's directory
+/// mounted, and only there is `DIAL_DIR`.
+priv fn dial(mut g: Guest, name: str, word: Vec<u8>) -> guestproto.Reply needs { std.Log, Sys } {
+    if !guestproto.dial_name_ok(name) { return failed(.Malformed { detail: "a dial's socket is n<8 hex digits>" }) }
+    if word.len() != guestproto.DIAL_WORD { return failed(.Malformed { detail: "a dial's word is ${guestproto.DIAL_WORD} bytes" }) }
+    if g.opts.forward_to.is_empty() || g.vsock { return failed(.Malformed { detail: "this guest has no node's directory to dial in" }) }
+    if g.clients.len() >= MAX_CLIENTS { return failed(.TooMany) }
+    let path = "${guestproto.DIAL_DIR}/$name"
+    let fd = Sys.connect_nb(cpath(path).view_of())
+    if fd < 0 { return failed(.System { errno: -fd }) }
+    // A new socket's buffer takes a word of 32 bytes whole.
+    let n = Sys.write(fd, word.view_of())
+    if n != word.len().to_i64() {
+        let _ = Sys.close(fd)
+        return failed(.System { errno: if n < 0 { (-n).to_i32() } else { 5 } })
+    }
+    let key = g.next_key
+    g.next_key += 1
+    g.clients.push(Client { key, fd, dec: wire.Decoder.new(FRAME_MAX), out: std.bytes.Bytes.new(), peer: 0 })
+    std.Log.log(.Info, "guest.daemon", "dialled the node at $path")
+    .Done
 }
 
 /// Reads what a client sent and answers each whole request. A client with too much unsent is
@@ -1013,6 +1094,7 @@ priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vso
         }
         let t = now()
         tick(mut g, t)
+        take_held(mut g, t)
         if g.shutdown is .None {
             let sp = spare(g)
             g.sv.tick(mut g.clients, t, sp)

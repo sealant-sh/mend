@@ -449,7 +449,7 @@ pub fn ship_one(reach: Reach, mut c: guesthost.Conn<runtime.Channel>, lease: Lea
 }
 
 /// How many captures workspace `id` holds queued that no chain registered.
-priv fn unsaved_of(id: str) -> u64 needs { runtime.Runtime, std.sys.Process, std.sys.Clock } {
+priv fn unsaved_of(id: str) -> u64 needs { std.Log, std.sys.Net, std.sys.Threads, std.sys.Poll, runtime.Runtime, std.sys.Process, std.sys.Clock } {
     let opened = try connect(id, 10_000)
     let .Ok(c) = opened else { return 0 }
     let conn = c
@@ -504,7 +504,7 @@ pub enum LaneUp {
 }
 
 /// A lane's thread: ships the workspace it is given until it is told to leave or the node stops.
-pub fn run_lane(reach: Reach, root: str, lane: u64, inbox: std.sync.Channel<LaneMsg>, up: std.sync.Channel<LaneUp>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+pub fn run_lane(reach: Reach, root: str, lane: u64, inbox: std.sync.Channel<LaneMsg>, up: std.sync.Channel<LaneUp>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
     loop {
         let got = try inbox.recv()
         let .Ok(m) = got else { return }
@@ -515,7 +515,7 @@ pub fn run_lane(reach: Reach, root: str, lane: u64, inbox: std.sync.Channel<Lane
 }
 
 /// Ships `workspace`'s captures of one kind until told to leave. Returns whether it was fenced.
-priv fn lane_ship(reach: Reach, root: str, workspace: str, bulk: bool, inbox: std.sync.Channel<LaneMsg>, up: std.sync.Channel<LaneUp>) -> bool needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+priv fn lane_ship(reach: Reach, root: str, workspace: str, bulk: bool, inbox: std.sync.Channel<LaneMsg>, up: std.sync.Channel<LaneUp>) -> bool needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let dir = workspace_dir(root, workspace)
     let backoff: u64 = 0
     let failing_since: u64 = 0
@@ -614,7 +614,7 @@ pub const STALL_MS: u64 = 120_000
 
 /// Keeps a lane on each kind of each leased workspace, tells the server what stops came to, and
 /// says when a stop's save has stalled. Runs until `stop` closes.
-pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<LaneMsg>>, up: std.sync.Channel<LaneUp>, stop: std.sync.Channel<u8>) needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+pub fn run_ship_manager(reach: Reach, root: str, lanes: Vec<std.sync.Channel<LaneMsg>>, up: std.sync.Channel<LaneUp>, stop: std.sync.Channel<u8>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     // Which (workspace, bulk) each lane ships, "" when free.
     let given: Vec<(str, bool)> = []
     for _ in 0..lanes.len() { given.push(("", false)) }
@@ -707,7 +707,7 @@ pub const STATUS_SILENT_MS: u64 = 30_000
 
 /// Asks workspace `ws`'s guest for a status, counted on its disk, and passes it to the server.
 /// Returns whether the guest answered.
-priv fn report_status(reach: Reach, root: str, ws: str, session: str, inc: u64) -> bool needs { runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+priv fn report_status(reach: Reach, root: str, ws: str, session: str, inc: u64) -> bool needs { std.Log, std.sys.Threads, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let opened = try connect(ws, 2_000)
     let .Ok(c) = opened else { return false }
     let conn = c

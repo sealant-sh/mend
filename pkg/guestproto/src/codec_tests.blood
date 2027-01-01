@@ -36,6 +36,7 @@ priv fn every_request() -> Vec<Request> {
         .Take { ask: 7, work: true },
         .Status,
         .Close { require_saved: true },
+        .Dial { name: "n0123abcd", word: [9u8; 32].to_vec() },
         .Restore { heads: [sample_head()], keep: sample_keep() },
         .ReadObject { space: .Packs, key: [7u8; 32].to_vec(), at: 3, len: 4096 },
         .PutObject { space: .Manifests, key: [8u8; 32].to_vec(), at: 0, data: [1, 2], last: true },
@@ -252,4 +253,28 @@ test "a head names a chain plainly and an id of 32 bytes" {
     assert !head_ok(Head { chain: "Repo", id: [1u8; 32].to_vec(), n: 1 })
     assert !head_ok(Head { chain: "../x", id: [1u8; 32].to_vec(), n: 1 })
     assert !head_ok(Head { chain: "", id: [1u8; 32].to_vec(), n: 1 })
+}
+
+test "a guest older than its node reads a dial as a call it does not know, and can answer it by its id" {
+    // A request after the last an older guest knows: `Dial`'s own tag, one past it, is what an
+    // older guest sees for `Dial`, the last it knows being `ToolDone`, at the same version (7).
+    let dial = encode_call(Call { id: 7, request: .Dial { name: "n0123abcd", word: [9u8; 32].to_vec() } })
+    let close = encode_call(Call { id: 7, request: .ToolDone { op: "", result: "" } })
+    let at: u64 = 0
+    while at < dial.len() && at < close.len() && dial[at] == close[at] { at += 1 }
+    assert at < dial.len() && at < close.len() && dial[at] == close[at] + 1
+    let unknown = dial.clone()
+    unknown[at] = dial[at] + 1
+    let decoded = try decode_call(unknown.view_of())
+    assert decoded is .Err(Bad { version: .None, .. })
+    // The guest answers `Malformed` under the call's id, so the node's call ends at once and the
+    // connection goes on (`mend-guest`'s `serve`).
+    assert call_id(unknown.view_of()) == .Some(7)
+}
+
+test "a dial's socket is named n and eight hex digits, and nothing else" {
+    assert dial_name_ok("n0123abcd")
+    for bad in ["", "n", "node.sock", "proxy.sock", "n0123ABCD", "n0123abc", "n0123abcde", "n0123abc/", "m0123abcd", "n../../et", "n0123abcd.new"] {
+        assert !dial_name_ok(bad)
+    }
 }

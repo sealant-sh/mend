@@ -60,6 +60,10 @@ priv fn container_only_its_proxy(r: Net) needs { std.sys.Env, std.sys.Process, s
     make_repo(repo.path())?
     let id = "dnet-a"
     start_ws(r, repo.path(), id, [])?
+    // A node in a user namespace of its own falls back on every dial; a person's command still
+    // says nothing of it: its output is the command's alone.
+    let plain = node_run(r, ["exec", id.clone(), "--", "echo", "x"])?
+    want(ok_out(plain) && plain.stdout == "x\n" && plain.stderr == "", "exec of echo x says x and nothing else, on the fallback: stdout '${plain.stdout}' stderr '${plain.stderr}'")?
     put_tool(r, id, "apps/mend-egress/testdata/sockclient.py")?
     let ca = std.sys.Fs.read_text("${r.dir}/internet-ca.pem")?
     let _ = guest(r, id, "agent", "cat > /tmp/inet.pem <<'EOF'\n${ca}EOF")?
