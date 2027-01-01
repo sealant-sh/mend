@@ -229,6 +229,9 @@ test "a discard is the owner's alone, on what was shown, audited, its asks fence
                 let c = step_turn(t.id, 0, .Claim)? ?? fail sql.Error.NotFound
                 let _ = step_turn(t.id, c.epoch, .Send)? ?? fail sql.Error.NotFound
                 assert p_discard(ada, sid, p.id, p.code)? == Discarded.Busy
+                // Busy whatever the code says: a turn saves as it goes, so a code soon goes out of
+                // date, and "it changed, look again" would only send the person round in a circle.
+                assert p_discard(ada, sid, p.id, "000000")? == Discarded.Busy
                 let _ = p_request_stop(ada, sid)?
                 let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'interrupted' WHERE session_id = $sid::uuid".exec()?
                 // A status that says what the last one said changes nothing it loses: the code holds.

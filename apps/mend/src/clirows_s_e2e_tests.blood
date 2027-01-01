@@ -152,6 +152,16 @@ priv fn brokered_of(body: str, name: str) -> str {
     "${s.delivery} ${s.placeholder} ${std.text.show(s.hosts)}"
 }
 
+/// Where secret `name` of a project's env `body` goes: its hosts and its ports, as the entry says
+/// them, "" without one. Read from the entry, never from the body's text, where a timestamp or an
+/// id can hold any short number.
+priv fn rule_of(body: str, name: str) -> str {
+    let v: Option<api.ProjectEnv> = try std.json.decode<api.ProjectEnv>(body)
+    let .Some(e) = v else { return "" }
+    let .Some(s) = e.secrets.find { x => x.name == name } else { return "" }
+    "hosts=${std.text.join(s.hosts, ",")} ports=${std.text.join(s.ports.map { p => "$p" }, ",")}"
+}
+
 /// The names of a project's `kind` (`variables` or `secrets`) in its env `body`, each between
 /// commas: ",A,B,".
 priv fn env_names(body: str, kind: str) -> str {
@@ -421,10 +431,10 @@ test "cli rows S: each command that needs only a server, run as built" {
             // reads no value; widened with --keep, refused with the way on; and its list line.
             let b1 = as(cli, ada, ["env", "set", "--project", "web", "ROWS_API_KEY", "--brokered", "--header", "Authorization", "--host", "api.rows.example,files.rows.example", "--port", "443,8443", "--method", "GET,POST", "--path", "/v1/"], "brokered-for-rows-0000\n")?
             let envb = api_get(root, port, ada_key, "/projects/$web_id/env")?
-            check(mut failures, ok(b1) && b1.err.contains("Given brokered") && b1.err.contains("as $$ROWS_API_KEY") && envb.contains("\"placeholder\":\"mend_sec_") && envb.contains("files.rows.example") && envb.contains("8443") && envb.contains("/v1/") && !envb.contains("brokered-for-rows"), "env set --brokered --header --host --port --method --path: $b1 / $envb")
+            check(mut failures, ok(b1) && b1.err.contains("Given brokered") && b1.err.contains("as $$ROWS_API_KEY") && envb.contains("\"placeholder\":\"mend_sec_") && rule_of(envb, "ROWS_API_KEY") == "hosts=api.rows.example,files.rows.example ports=443,8443" && envb.contains("/v1/") && !envb.contains("brokered-for-rows"), "env set --brokered --header --host --port --method --path: $b1 / $envb")
             let b2 = as(cli, ada, ["env", "set", "--project", "web", "ROWS_API_KEY", "--secret", "--brokered", "--header", "Authorization", "--host", "api.rows.example", "--method", "GET", "--path", "/v1/", "--keep"], "")?
             let envk = api_get(root, port, ada_key, "/projects/$web_id/env")?
-            check(mut failures, ok(b2) && b2.err.contains("keeping its value") && !envk.contains("files.rows.example") && !envk.contains("8443"), "env set --brokered --keep narrows where it goes: $b2 / $envk")
+            check(mut failures, ok(b2) && b2.err.contains("keeping its value") && rule_of(envk, "ROWS_API_KEY") == "hosts=api.rows.example ports=443", "env set --brokered --keep narrows where it goes: $b2 / ${rule_of(envk, "ROWS_API_KEY")} / $envk")
             let b3 = as(cli, ada, ["env", "set", "--project", "web", "ROWS_API_KEY", "--brokered", "--header", "Authorization", "--host", "api.rows.example,new.rows.example", "--keep"], "")?
             check(mut failures, !ok(b3) && b3.err.contains("new.rows.example") && b3.err.contains("without --keep") && !api_get(root, port, ada_key, "/projects/$web_id/env")?.contains("new.rows.example"), "env set --keep that widens is refused: $b3")
             // A Direct secret made Brokered: said what that does not undo.

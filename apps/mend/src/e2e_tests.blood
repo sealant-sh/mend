@@ -171,6 +171,23 @@ priv fn cli_env(config: str, reconnect_s: u64) -> Vec<str> {
     ["MEND_CONFIG_DIR=$config", "HOME=$config", "$RECONNECT_ENV=$reconnect_s"]
 }
 
+/// `cli_env`, with the file each run of the CLI notes its words in, in `config`
+/// (`rows_unrun_here`). Only a test that reads it sets it: the first of a name in an environment
+/// is the one taken, so a test that keeps its own log (cli rows S) would lose it to this one.
+priv fn cli_env_noted(config: str, reconnect_s: u64) -> Vec<str> {
+    let env = cli_env(config, reconnect_s)
+    env.push("MEND_TEST_ARGV_LOG=${std.path.join(config, "runs.log")}")
+    env
+}
+
+/// What the rows of docs/blood-cli-commands.md run by the test named `by` say it runs, and it did
+/// not: from the runs noted in `config`'s log. A log that is missing or empty says so.
+priv fn rows_unrun_here(by: str, config: str) -> Vec<str> needs { std.sys.Fs } {
+    let log = std.sys.Fs.read_text(std.path.join(config, "runs.log")) ?? ""
+    if log.trim().is_empty() { return ["${std.path.join(config, "runs.log")} is missing or empty: no run of the built CLI noted itself there"] }
+    clirows.unrun(repo_text("docs/blood-cli-commands.md"), by, log)
+}
+
 priv fn spawn_cli(bin: str, env: Vec<str>, args: Vec<str>, stdin: str) -> Cli needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(bin)
     cmd.args = args.clone()
@@ -369,7 +386,7 @@ test "a person logs in, adds a project, sends prompts and lists sessions, and er
         let w = new_world(url, server_bin, 20, "0.01")?
         let failures: Vec<str> = []
         let config = w.config.clone()
-        let env = cli_env(config, 60)
+        let env = cli_env_noted(config, 60)
         let srv = start_server(server_bin, w.db_url, 0, [])?
         let port = srv.port
         let node_pid: u64 = 0
@@ -446,6 +463,9 @@ test "a person logs in, adds a project, sends prompts and lists sessions, and er
         // With the server gone, the CLI says it cannot reach it.
         let gone = run_cli(cli, env, ["sessions"], "")?
         check(mut failures, gone.code == 3 && gone.err.contains("could not reach the server"), "a stopped server: $gone")
+        // What the table says this test runs, against what it ran.
+        let unrun = rows_unrun_here("a person logs in, adds a project", config)
+        check(mut failures, unrun.is_empty(), "every flag its rows of docs/blood-cli-commands.md say is run, it ran; not: ${std.text.join(unrun, ", ")}")
         end_world(w, url)?
         assert check_all(failures)
     }
@@ -466,7 +486,7 @@ test "a server killed in the middle of a reply and restarted: the turn goes on, 
         }
         let w = new_world(url, server_bin, 120, "0.05")?
         let failures: Vec<str> = []
-        let env = cli_env(w.config, 120)
+        let env = cli_env_noted(w.config, 120)
         let pace: Vec<str> = []
         // Restarted on the same port: one below the range the kernel hands outgoing connections,
         // which a test beside this one could be holding by then (`pkg/testport`).
@@ -524,6 +544,8 @@ test "a server killed in the middle of a reply and restarted: the turn goes on, 
         let log = end_server(move second, 15)?
         check(mut failures, after.is_ok(), "ran without I/O errors: ${std.text.show(after)}")
         check(mut failures, log.contains("recovered 1 open turns"), "the restarted server took the turn back: $log")
+        let unrun = rows_unrun_here("a server killed in the middle of a reply", w.config)
+        check(mut failures, unrun.is_empty(), "every flag its rows of docs/blood-cli-commands.md say is run, it ran; not: ${std.text.join(unrun, ", ")}")
         end_world(w, url)?
         assert check_all(failures)
     }

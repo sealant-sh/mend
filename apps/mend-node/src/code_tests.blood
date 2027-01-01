@@ -95,6 +95,22 @@ test "a SHA-256 repository goes in in its own format, as its bundle went before"
     }
 }
 
+test "a start's clearing removes the repository and a bundle a node before the pack left, and nothing else of the temp dir" {
+    provide { std.sys.Host } {
+        let d = bsh("mktemp -d \"$${TMPDIR:-/tmp}/mend-clear.XXXXXX\"")?
+        defer { let _ = bsh_ok("rm -rf '$d'") }
+        // As a workspace made before #2423 can hold one: a node that died mid-stream left its bundle.
+        let _ = bsh("mkdir -p '$d/repo/.git' '$d/tmp' && echo a > '$d/repo/a' && head -c 4096 /dev/zero > '$d/tmp/mend-code-0000aaaa0000.bundle' && echo kept > '$d/tmp/other' && echo kept > '$d/tmp/mend-code-notes.txt'")?
+        let a = clear_args("$d/repo", "$d/tmp")
+        let cmd = std.sys.command(a[0])
+        cmd.args = a[1..a.len()].to_vec()
+        let ran = std.sys.Process.run_status(cmd)?
+        assert ran.status == (std.sys.Exit.Code { code: 0 })
+        assert bsh("test -e '$d/repo' && echo left || echo gone")? == "gone"
+        assert bsh("ls -A '$d/tmp' | sort | tr '\\n' ' '")? == "mend-code-notes.txt other"
+    }
+}
+
 test "a repository's format is one a workspace takes, and a full disk of this machine is told apart" {
     assert format_args("/srv/repo") == ["-C", "/srv/repo", "rev-parse", "--show-object-format"]
     assert object_format("sha1\n") == .Ok("sha1") && object_format("sha256\n") == .Ok("sha256")
