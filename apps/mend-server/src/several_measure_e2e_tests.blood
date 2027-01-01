@@ -92,6 +92,7 @@ test "a first and a second start of 1, 2 and 8 forge repositories, timed" {
                     let ms = (std.sys.Clock.now() - t0) / 1_000_000
                     check(mut failures, o == "completed", "the $round start of $n completed: $o $words")
                     let log = std.sys.Fs.read_text(log_now) ?? ""
+                    report_lines.push("--- node records of the $round start of $n\n${log[from..log.len()]}---")
                     let lines: Vec<str> = []
                     for l in log[from..log.len()].lines() { if l.contains("the repository's code came in") { lines.push(l.clone()) } }
                     report_lines.push("several measure: $n repositories, $round start: $ms ms to the turn's end; each repository: ${std.text.join(lines.map({ l => cut_after(l, "came in, ") }), "; ")}")
