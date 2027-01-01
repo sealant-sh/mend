@@ -10,8 +10,9 @@ namespace mend.server
 /// The words a session waits with while its owner has not said whether their login may be used.
 /// They name the forge's host and nothing of the repository, so anyone else who reads the session
 /// learns nothing they did not know: no login was used to ask anything.
-pub fn git_consent_words(host: str) -> str {
-    "the prompt waits for your answer: may your Git login for $host be used for this project's repositories? Everyone who sees the project reads what the session holds. Say so with mend project git allow <project>, or mend project git without <project> to clone them with no login"
+pub fn git_consent_words(host: str, project: str) -> str {
+    let p = api.project_ref(project)
+    "the prompt waits for your answer: may your Git login for $host be used for this project's repositories? Everyone who sees the project reads what the session holds. Say so with ${api.git_answer_command("allow", p)}, or ${api.git_answer_command("without", p)} to clone them with no login"
 }
 
 pub const GIT_PROBE_WORDS: str = "the prompt waits while the server looks whether this project's repositories can be read with no login"
@@ -79,7 +80,7 @@ pub fn git_now(session_id: str) -> GitNow needs { sql.Db } fails { sql.Error } {
     }
     keys.sort()
     let key = std.text.join(keys, ",")
-    if !ask_host.is_empty() { return GitNow { lends, anon, key, reason: .Some(.GitConsent), words: git_consent_words(ask_host) } }
+    if !ask_host.is_empty() { return GitNow { lends, anon, key, reason: .Some(.GitConsent), words: git_consent_words(ask_host, g.project_id) } }
     if probe { return GitNow { lends, anon, key, reason: .Some(.GitProbe), words: GIT_PROBE_WORDS } }
     GitNow { lends, anon, key }
 }

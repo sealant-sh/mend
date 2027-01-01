@@ -89,7 +89,7 @@ test "a Restricted project's private repository with no login, and one that move
             if mv.get_cloned(0) is .Some(e) {
                 let read = api.read_event("network.refused", e.data)
                 let to = "https://forge.test:${f.https}/smart/open/app.git"
-                check(mut failures, read is .Known(.NetRefused(n)) && n.words == "the repository moved to $to. An owner can allow its new address in the network policy until the project's address can be changed." && n.command == "mend project network gitsays allow forge.test:${f.https}/smart/open/app.git/", "as moved, with where to and the owner's command for that repository alone: ${e.data}")
+                check(mut failures, read is .Known(.NetRefused(n)) && n.words == "the repository moved to $to. An owner can allow its new address in the network policy until the project's address can be changed." && n.command == "mend project network ${api.project_ref(pid)} allow forge.test:${f.https}/smart/open/app.git/", "as moved, with where to and the owner's command for that repository alone: ${e.data}")
             }
             // Neither goes in a log: the server's and the node's hold no repository path of it.
             let slog = std.sys.Fs.read_text(server_log) ?? ""

@@ -365,7 +365,7 @@ priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, p
 
 /// The words a session waits with when its owner has no usable login for its agent.
 priv fn no_login_words(agent: str) -> str {
-    if agent == "claude" { "the prompt waits for your Claude login: connect one with `mend connect claude`" } else { "the prompt waits for your Codex login: connect one with `mend connect codex`" }
+    if agent == "claude" { "the prompt waits for your Claude login: connect one with `${api.agent_connect_command("claude")}`" } else { "the prompt waits for your Codex login: connect one with `${api.agent_connect_command("codex")}`" }
 }
 
 /// Gives the node on channel `i` session `session_id`'s owner's login for its agent, when the

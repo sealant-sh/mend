@@ -57,9 +57,18 @@ pub fn short_ids(ids: Vec<str>) -> Vec<str> {
     out
 }
 
-/// The project that `wanted` names: its exact name, else its id or the start of it. With
-/// `wanted` empty, the only project there is.
+/// The project that `wanted` names: its exact name, else its id or the start of it; `id:` and an id
+/// or its start is an id alone, never a name, as the server's words print it (`api.project_ref`).
+/// With `wanted` empty, the only project there is.
 pub fn pick_project(projects: Vec<api.Project>, wanted: str) -> Pick {
+    if wanted.trim().starts_with("id:") {
+        let w = wanted.trim()
+        let rest: str = w[3..w.len()].clone()
+        if rest.is_empty() { return .Nothing }
+        let ids: Vec<str> = []
+        for p in projects { ids.push(p.id.clone()) }
+        return pick_id(ids, rest)
+    }
     if wanted.trim().is_empty() {
         if projects.len() == 1 { return .One { index: 0 } }
         if projects.is_empty() { return .Nothing }

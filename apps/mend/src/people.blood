@@ -227,6 +227,26 @@ priv fn expect<T: std.Json>(r: Reply, want: u16) -> T fails { Trouble } {
 
 priv fn put_json(body: str) needs { std.sys.Stdio } { out_text("${std.json.format_pretty(body) ?? body}\n") }
 
+/// The id of the project `wanted` names among those the person sees, or says why there is none.
+priv fn project_id_of(mut io: Io, at: Endpoint, wanted: str) -> str needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    if wanted.trim().is_empty() {
+        say("give the project: its name or id (mend project ls lists them).")
+        fail done(2)
+    }
+    let projects = list_projects(mut io, at)?
+    match pick_project(projects, wanted) {
+        .One { index } => projects.get_cloned(index).map({ move p => p.id.clone() }) ?? fail done(1),
+        .Nothing => {
+            say("no project is called ${clean_text(wanted)} or has an id starting with it. mend project ls lists them.")
+            fail done(2)
+        },
+        .Several { .. } => {
+            say("${clean_text(wanted)} names more than one project. Give its id.")
+            fail done(2)
+        },
+    }
+}
+
 priv fn need_id(a: Args, at: u64, what: str) -> str needs { std.sys.Stdio } fails { Done } {
     let .Some(id) = a.operands.get_cloned(at) else {
         say("give $what.")
@@ -478,7 +498,10 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
             0
         },
         "project" => {
-            let id = need_id(a, 0, "the project's id (mend project ls lists them)")?
+            // A project one sees is named as every project command names it (`pick_project`): by
+            // name, id, the start of one, or `id:` as the server's words print it. One to take over
+            // is one the person does not see, so it is named by its whole id.
+            let id = if sub == "take-over" { need_id(a, 0, "the project's id (mend org lists those you may take over)")? } else { project_id_of(mut io, at, a.operands.get_cloned(0) ?? "")? }
             if sub == "share" {
                 let shared = !a.switches.contains("--private")
                 let r = call(mut io, at, .Post, api.Route.ShareProject.path_for(id), std.json.encode(api.ShareDraft { shared }))?

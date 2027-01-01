@@ -95,10 +95,8 @@ pub fn address_rule(address: str) -> str {
 /// github` or `gitlab`, with `--host` for any but github.com and gitlab.com; "" for a host whose
 /// forge its name does not say.
 pub fn git_connect_command(host: str) -> str {
-    if host == "github.com" { return "mend connect github" }
-    if host == "gitlab.com" { return "mend connect gitlab" }
-    if host.contains("github") { return "mend connect github --host ${shell_word(host)}" }
-    if host.contains("gitlab") { return "mend connect gitlab --host ${shell_word(host)}" }
+    if host.contains("github") { return forge_connect_command("github", host) }
+    if host.contains("gitlab") { return forge_connect_command("gitlab", host) }
     ""
 }
 
