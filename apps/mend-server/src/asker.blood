@@ -104,14 +104,16 @@ pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: sto
         login = gl.account.clone()
         kind = match forge.Kind.parse(gl.forge) { .Some(k) => if k == forge.Kind.GitLab { tools.Forge.GitLab } else { tools.Forge.GitHub }, .None => tools.Forge.Unknown }
     }
-    // Whom the text that goes out notifies: a pull request's title and description, and every
-    // commit message the push sends (the agent's own; Mend's names no one).
-    let texts: Vec<str> = []
+    // Whom the text that goes out notifies: a pull request's description as the forge renders
+    // it, and its title and every commit message the push sends (the agent's own; Mend's names no
+    // one) read whole, as no Markdown document.
+    let markdown: Vec<str> = []
+    let plain: Vec<str> = []
     if pull is .Some(p) {
-        texts.push(p.title.clone())
-        texts.push(p.body.clone())
+        markdown.push(p.body.clone())
+        plain.push(p.title.clone())
     }
-    for m in pushed.messages { texts.push(m.clone()) }
+    for m in pushed.messages { plain.push(m.clone()) }
     let links: Vec<api.AskLink> = []
     if pull is .Some(p) {
         for t in [p.title.clone(), p.body.clone()] {
@@ -129,9 +131,9 @@ pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: sto
         base_default: if pull.is_some() { default_base.clone() } else { "" },
         title: match pull { .Some(p) => p.title.clone(), .None => "" },
         body: match pull { .Some(p) => p.body.clone(), .None => "" },
-        notifies: tools.notifies(texts, kind), links,
+        notifies: tools.notifies(markdown, kind, plain), links,
     }
-    let data = bounded_ask(ask)
+    let data = bounded_ask(bounded_lists(ask))
     let title = match pull {
         .Some(p) => "The agent wants to open a pull request from ${l.branch} into ${if p.base.is_empty() { if default_base.is_empty() { "the default branch" } else { default_base } } else { p.base }} of ${if c.repo.is_empty() { "the project's repository" } else { c.repo }}",
         .None => "The agent wants to push ${l.branch} to ${if c.repo.is_empty() { "the project's repository" } else { c.repo }}",
@@ -171,11 +173,43 @@ pub fn ask_lists(all: Vec<str>, runs: Vec<str>, files: Vec<api.ChangedFile>, pus
     (forge_runs, earlier, earlier_cut)
 }
 
-/// `ask` as JSON, at most `ASK_BYTES_MAX`: files shown last go first, then the forge-run files,
-/// each cut said (`cut`, `forge_runs_cut`), their true counts kept.
+/// How many of whom an ask notifies and of its links it holds, and how long each entry is at most:
+/// past them the ask says how many more there are (`notifies_count`, `links_count`).
+pub const ASK_NOTIFIED_SHOWN: u64 = 200
+pub const ASK_LINKS_SHOWN: u64 = 100
+pub const ASK_ENTRY_MAX: u64 = 200
+
+/// `s`, at most `ASK_ENTRY_MAX` bytes of it, a cut said with `…`.
+priv fn ask_entry(s: str) -> str {
+    if s.len() <= ASK_ENTRY_MAX { return s.clone() }
+    "${s[0..s.floor_char_boundary(ASK_ENTRY_MAX)]}…"
+}
+
+/// `ask` with whom it notifies and its links bounded, by count and by each entry's length, and
+/// their true counts kept: bounded first, so no file a forge runs is dropped to make room for them.
+pub fn bounded_lists(ask: api.PublishAsk) -> api.PublishAsk {
+    let a = ask.clone()
+    a.notifies_count = a.notifies.len()
+    a.links_count = a.links.len()
+    let n: Vec<str> = []
+    for x in a.notifies { if n.len() < ASK_NOTIFIED_SHOWN { n.push(ask_entry(x)) } }
+    a.notifies = n
+    let l: Vec<api.AskLink> = []
+    for x in a.links { if l.len() < ASK_LINKS_SHOWN { l.push(api.AskLink { words: ask_entry(x.words), address: ask_entry(x.address), image: x.image }) } }
+    a.links = l
+    a
+}
+
+/// `ask` as JSON, at most `ASK_BYTES_MAX`: whom it notifies and its links go first (`bounded_lists`
+/// bounds them already), then the files shown last, then the forge-run files, each cut said
+/// (`cut`, `forge_runs_cut`), their true counts kept.
 pub fn bounded_ask(ask: api.PublishAsk) -> str {
     let a = ask.clone()
     let text = std.json.encode(a)
+    while text.len() > ASK_BYTES_MAX && (!a.notifies.is_empty() || !a.links.is_empty()) {
+        if a.notifies.len() >= a.links.len() { let _ = try a.notifies.pop() } else { let _ = try a.links.pop() } // discard: said by `notifies_count` and `links_count`, which keep how many there were
+        text = std.json.encode(a)
+    }
     while text.len() > ASK_BYTES_MAX && !a.files.is_empty() {
         let drop = std.num.max(1, a.files.len() / 8)
         for _ in 0..drop { let _ = try a.files.pop() } // discard: the files the ask no longer holds, said by `cut` and `files_count`

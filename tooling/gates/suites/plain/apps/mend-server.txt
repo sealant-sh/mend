@@ -30,6 +30,7 @@ mend.server.a project's network policy shows as stored, and hosts that do not re
 mend.server.a project's secret opens only for its own project and name, under its own key
 mend.server.a push goes only to an address the guard allows, pinned to it, with the login in git's environment alone
 mend.server.a push to a URL is refused in words by a git older than 2.37, which would look the name up again
+mend.server.a pushed branch whose pull request is another, opened before this call, is said so: this call opened none and its text was not used
 mend.server.a pushed branch whose pull request the forge refused is half done: the branch is there, and the agent is told why there is no pull request
 mend.server.a pusher goes on past each landing it does nothing with, and stops at the first it pushes
 mend.server.a refusal is said once for each host and kind in a turn, again in the next, and outside a turn once until the next
@@ -111,3 +112,4 @@ mend.server.two servers whose key files lie in one directory refresh in director
 mend.server.what git and the forge said of a failed push keeps no part of the login, and a refusal the forge explains has its own words
 mend.server.what the agent left uncommitted is committed on its commits
 mend.server.what the person was shown holds, or says what changed between their yes and the push or the pull request: the login's account, the repository's address, exactly as the project keeps it
+mend.server.whom an ask notifies and its links are bounded first, their counts kept, so no file a forge runs is dropped to make room for them

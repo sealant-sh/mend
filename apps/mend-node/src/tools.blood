@@ -56,6 +56,16 @@ pub fn refused_words(heard: bool) -> str {
 /// Whether a post's 4xx is the server's refusal, not a wait to post again after (408, 429).
 pub fn refusal_status(status: u16) -> bool { status >= 400 && status < 500 && status != 408 && status != 429 }
 
+/// How many times a call whose token the server refused (403) is posted again before the agent
+/// is told it was refused: a server started again with another list of tools makes the session's
+/// token anew, and gives it to the node when the turn is told again, moments later; each post
+/// takes the token the node holds then.
+pub const TOKEN_REFUSED_TRIES: u64 = 6
+
+/// Whether a post the server answered `status`, after `tries` of them, is posted again rather
+/// than told to the agent as refused.
+pub fn post_again(status: u16, tries: u64) -> bool { !refusal_status(status) || (status == 403 && tries < TOKEN_REFUSED_TRIES) }
+
 /// The session's tools token and the tools it may call, as the server sent them: in memory only,
 /// never shown, as a login's files are; it goes out only in the body of a post.
 @derive(Eq, Show)
@@ -184,7 +194,7 @@ priv fn post_due(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, now: u64) 
                 }
             },
             .Err(a) => {
-                if refusal_status(a.status) {
+                if !post_again(a.status, r.tries) {
                     // The server's answer: it will not take the call. The agent is told so.
                     std.Log.log(.Warn, "node.tools", "session ${s.st.session}: the server refused a call of ${r.tool}: ${a.status}", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.ERROR_KIND, "refused"), .Str(telemetry.ERROR_PLACE, "node.tools.post")])
                     if r.state == "taken" {

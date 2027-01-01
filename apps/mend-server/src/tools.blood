@@ -62,6 +62,17 @@ pub fn landing_outcome(l: store.LandingRow) -> str {
     }
 }
 
+/// What the agent is told when its branch pushed, and the pull request the branch has is another
+/// one, there before this call's yes: this call's title and description were not used.
+pub fn pull_other_result(l: store.LandingRow, p: store.PullRow, repo: str) -> str {
+    let k = forge.kind_named(p.forge)
+    let noun = forge.noun(k)
+    let where_ = if repo.is_empty() { "the project's repository" } else { repo }
+    let which = if p.number > 0 { forge.numbered(k, p.number) } else { "one being made" }
+    let words = "Pushed ${l.branch} to $where_ (commit ${l.commit_id}). The branch has $noun $which already, opened before this call (${pull_words(p)})${if p.url.is_empty() { "" } else { ": ${p.url}" }}; this call's title and description were not used, and it opened none."
+    tools.call_result(words, false, "{\"branch\":${std.json.encode(l.branch)},\"commit\":${std.json.encode(l.commit_id)},\"pull_request\":{\"number\":${if p.number > 0 { p.number } else { 0 }},\"url\":${std.json.encode(p.url)},\"state\":${std.json.encode(p.state)}},\"opened\":false}")
+}
+
 /// The declined words, one for each way an ask ends without a yes.
 pub const DECLINED_BY_PERSON: str = "The person declined: nothing was pushed or opened."
 pub const DECLINED_NO_ANSWER: str = "Nobody answered in time: nothing was published."
@@ -113,8 +124,18 @@ priv fn where_it_stands(call: store.ToolCallRow, gone: bool, keep: Option<Keepin
         // A pull request's landing that pushed: the call's answer is the pull request's.
         if l.state == "pushed" && !l.pull_ask.is_empty() {
             let mine = store.pull_of_landing(l.id)?
-            let p: Option<store.PullRow> = if mine.is_some() { mine } else { store.live_pull_of(l.session_id, l.branch)? }
+            let live: Option<store.PullRow> = if mine.is_some() { mine } else { store.live_pull_of(l.session_id, l.branch)? }
+            // The ask met one live for the branch already (its row not made), and that one has
+            // merged or closed since: the branch's newest, whatever its state, with words that
+            // never say this call opened it.
+            let p: Option<store.PullRow> = if live.is_some() { live } else { store.newest_pull_of(l.session_id, l.branch)? }
             let .Some(pr) = p else { return tools_reply("waiting", "") }
+            if pr.landing_id != l.id {
+                let result = pull_other_result(l, pr, repo)
+                let _ = store.finish_tool_call(call.session_id, call.op, result, "there", pr.id)?
+                let after = store.tool_call(call.session_id, call.op)? ?? call
+                return tools_reply("done", after.result)
+            }
             if pr.state == "asked" { return tools_reply("waiting", "") }
             let result = pull_result(l, pr, repo)
             let _ = store.finish_tool_call(call.session_id, call.op, result, if pr.state == "refused" || pr.state == "failed" { "pushed_no_pull" } else { "opened" }, pr.id)?

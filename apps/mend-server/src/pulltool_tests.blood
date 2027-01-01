@@ -73,3 +73,30 @@ test "what the person was shown holds, or says what changed between their yes an
     assert LOGIN_CHANGED.contains("nothing was pushed") && REPOSITORY_CHANGED.contains("nothing was pushed")
     assert PULL_LOGIN_CHANGED.contains("no pull request was opened") && PULL_REPOSITORY_CHANGED.contains("no pull request was opened")
 }
+
+test "whom an ask notifies and its links are bounded first, their counts kept, so no file a forge runs is dropped to make room for them" {
+    let notified: Vec<str> = []
+    for i in 0u64..5_000 { notified.push("@someone-with-a-long-name-${i}-${"x".repeat(300)}") }
+    let links: Vec<api.AskLink> = []
+    for i in 0u64..2_000 { links.push(api.AskLink { words: "w$i", address: "https://example.com/${"p".repeat(400)}/$i" }) }
+    let runs: Vec<api.ChangedFile> = [api.ChangedFile { path: ".github/workflows/ci.yml", status: "changed", added: 1, removed: 0, binary: false }]
+    let a = api.PublishAsk { tool: "pull_request", landing: "l", branch: "mend/x", repository: "https://github.com/acme/app", login: "ada-gh", checkpoint: 1, commit: "c", saved_at: "", files: [], forge_runs: runs, forge_runs_count: 1, notifies: notified, links }
+    let b = bounded_lists(a)
+    assert b.notifies.len() == ASK_NOTIFIED_SHOWN && b.notifies_count == 5_000
+    assert b.links.len() == ASK_LINKS_SHOWN && b.links_count == 2_000
+    assert b.notifies.all({ n => n.len() <= ASK_ENTRY_MAX + 3 }) && b.notifies[0].ends_with("…")
+    assert b.links.all({ l => l.address.len() <= ASK_ENTRY_MAX + 3 })
+    let text = bounded_ask(b)
+    assert text.len() <= ASK_BYTES_MAX
+    let back: Option<api.PublishAsk> = (try std.json.decode<api.PublishAsk>(text)).ok()
+    // The file a forge runs is still named, and the counts still say how many there were.
+    assert back is .Some(x) && x.forge_runs.len() == 1 && x.notifies_count == 5_000 && x.links_count == 2_000
+}
+
+test "a pushed branch whose pull request is another, opened before this call, is said so: this call opened none and its text was not used" {
+    let other = a_pull("merged", 7)
+    other.landing_id = "another landing"
+    let r = pull_other_result(a_landing("pushed"), other, "github.com/acme/app")
+    assert r.contains("Pushed mend/fix-login") && r.contains("opened before this call") && r.contains("this call's title and description were not used, and it opened none")
+    assert r.contains("\"opened\":false") && !r.contains("opened pull request")
+}

@@ -178,6 +178,10 @@ pub struct PublishAsk {
     /// link of the title and description as its words and its real address.
     pub notifies: Vec<str> = []
     pub links: Vec<AskLink> = []
+    /// How many of each there are in all; more than the ask holds when it is bounded (at most
+    /// 200 notified and 100 links, each entry at most 200 bytes): "and N more".
+    pub notifies_count: u64 = 0
+    pub links_count: u64 = 0
 }
 
 /// A link in text an agent wrote: its words and where it really goes. An image's words are its

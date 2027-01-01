@@ -11925,6 +11925,17 @@
                         ],
                         "description": "A link in text an agent wrote: its words and where it really goes. An image's words are its\nalt text, and `image` is set."
                       }
+                    },
+                    "notifies_count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "default": 0,
+                      "description": "How many of each there are in all; more than the ask holds when it is bounded (at most\n200 notified and 100 links, each entry at most 200 bytes): \"and N more\"."
+                    },
+                    "links_count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "default": 0
                     }
                   },
                   "required": [
@@ -16394,6 +16405,17 @@
                       ],
                       "description": "A link in text an agent wrote: its words and where it really goes. An image's words are its\nalt text, and `image` is set."
                     }
+                  },
+                  "notifies_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0,
+                    "description": "How many of each there are in all; more than the ask holds when it is bounded (at most\n200 notified and 100 links, each entry at most 200 bytes): \"and N more\"."
+                  },
+                  "links_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0
                   }
                 },
                 "required": [

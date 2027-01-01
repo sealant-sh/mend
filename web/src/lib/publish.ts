@@ -17,6 +17,9 @@ export const yesWords = (p: PublishAsk): string => (opensPull(p) ? "Open it" : "
 /** A pull request into a branch that is not the repository's default, which the card marks. */
 export const baseNotDefault = (p: PublishAsk): boolean => opensPull(p) && (p.base ?? "") !== "" && (p.base_default ?? "") !== "" && p.base !== p.base_default;
 
+/** ", and N more" when a list the ask holds is cut (its count in all is more than it shows), or "". */
+export const moreWords = (count: number | undefined, shown: number): string => ((count ?? 0) > shown ? `, and ${((count ?? 0) - shown).toLocaleString("en")} more` : "");
+
 /** What the list of whom an ask would notify is called: a pull request's text and its commits, or a push's commits alone. */
 export const notifiesWords = (p: PublishAsk): string => (opensPull(p) ? "It would notify, or close:" : "Its commits' messages would notify, or close:");
 

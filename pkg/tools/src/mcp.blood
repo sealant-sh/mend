@@ -70,7 +70,7 @@ pub fn initialize_result(asked: str, version: str) -> str {
 }
 
 /// What the agent reads of the server as a whole.
-pub const INSTRUCTIONS: str = "Mend's own tools. land pushes the workspace's work, as it is now, to the project's repository as a branch, under the session owner's Git login, once they say yes."
+pub const INSTRUCTIONS: str = "Mend's own tools, each asking the session's owner first and waiting for their yes. land pushes the workspace's work, as it is now, to the project's repository as the branch mend/<name>, under the owner's Git login. pull_request does that and opens a pull request from the branch (a merge request on GitLab) with your title and description, exactly as you write them. Use land to share work as a branch, or to update the branch of a pull request already open; use pull_request when the work is ready for review. Calling pull_request again for a branch whose pull request is open changes nothing and answers with it."
 
 /// A tool's result, as `tools/call` answers: words for the agent, and whether it failed. A result
 /// that is not a failure may carry `structured`, JSON already.

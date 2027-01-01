@@ -7,6 +7,7 @@ node.a Brokered change seconds after another reaches the proxy at once; only a f
 node.a Git set put in the proxy is done at its own version, whatever the agent login's is
 node.a call that waited and was given up is forgotten, and one the guest still holds is kept
 node.a call waits only for one of its own turn under way, never for a call of a turn that has ended or that was given up
+node.a call whose token the server refused is posted again a few times, with the token the node holds then, before the agent is told
 node.a call's post carries the session's tools token as the server decodes it, and nothing the node shows has it
 node.a changed network policy waits a few seconds for the logins its proxy holds, then goes without them
 node.a child started while SIGTERM and SIGINT are watched blocks no signal, whichever way it starts

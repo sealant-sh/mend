@@ -58,6 +58,7 @@ pub fn publish_text(a: api.PublishAsk, short: str) -> str {
         if !a.links.is_empty() {
             lines.push("Its links go to:")
             for k in a.links { lines.push("  ${if k.image { "an image, " } else { "" }}\"${shown(k.words)}\" -> ${shown(k.address)}") }
+            if a.links_count > a.links.len() { lines.push("  and ${a.links_count - a.links.len()} more") }
         }
     } else {
         lines.push("The agent wants to push `${a.branch}` to $repo$under, with the change saved at ${saved_words(a.saved_at)} (commit `${short_commit(a.commit)}`).")
@@ -65,7 +66,8 @@ pub fn publish_text(a: api.PublishAsk, short: str) -> str {
     if !a.notifies.is_empty() {
         let who: Vec<str> = []
         for n in a.notifies { who.push(shown(n)) }
-        lines.push("${if a.tool == "pull_request" { "It" } else { "Its commits' messages" }} would notify, or close: ${std.text.join(who, ", ")}")
+        let more = if a.notifies_count > a.notifies.len() { ", and ${a.notifies_count - a.notifies.len()} more" } else { "" }
+        lines.push("${if a.tool == "pull_request" { "It" } else { "Its commits' messages" }} would notify, or close: ${std.text.join(who, ", ")}$more")
     }
     lines.push("If this repository runs checks on each push, this code runs there.")
     let n = if a.files_count > 0 { a.files_count } else { a.files.len() }

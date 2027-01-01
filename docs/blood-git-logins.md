@@ -437,7 +437,18 @@ by running them with no network:
 - **Whom it notifies** (`tools.notifies`, `tools.links_in`) is read from the title, the description and every commit message the push sends. The last is also true of `land`, whose ask lists them as its commits'.
   - When Mend writes the only commit (work the agent left uncommitted), its message names no one, and the list is what the title and description name.
   - The forge's kind decides the reading. GitLab adds `!12`, nested `group/sub/project#1`, `@group/sub/team`, closing words such as `Implements` and `Closing`, and a list after one keyword. A kind not known reads both ways.
-  - Leaving one out is worse than listing one too many, since the person says yes to this list. So only code that is surely code is left out: a fence that closes, a backtick span that closes. An unclosed fence, a stray backtick and HTML all count as text.
+  - Leaving one out is worse than listing one too many, since the person says yes to this list. So only code that is surely code is left out of the description:
+    - a backtick span that opens and closes on one line, its opener not after `\`, on a line with no `|` (a table's cells end before the span would) and no `<`;
+    - a fence from column 0 with a clean info string (for backticks, no backtick in it), closed by the next bare fence of its kind, with no `<` in the text before it (it may sit in an HTML block).
+
+    Anything else is text: a span across lines or paragraphs, a fence in a list item or an HTML block, one never closed.
+  - The title and each commit message are read whole, as no Markdown document: nothing of them is left out.
+  - Character references render as what they name, so each text is read a second time with them decoded (`&#64;ada`, `&commat;ada`, `&#x23;41`, `&num;41` …), and both readings are listed.
+  - A closing keyword closes across a line break or a tab too (`Fixes` on one line, `#41` on the next).
+  - The ask holds at most 200 of whom it notifies and 100 links, each at most 200 bytes, with their true counts (`notifies_count`, `links_count`). The console and `mend answer` say "and N more". They are bounded before anything else, so no file a forge runs is dropped to make room for them.
+  - The reader runs in time linear in the text: brackets, tags, fences and references are each matched in one pass, and a link's destination, a tag or a link's words is read at most so far (`LINK_SCAN_MAX`, `TAG_SCAN_MAX`). Past that it is not taken as one, and a bare address in it is still found. Its tests read the worst text of each kind, at a description's largest size, in well under a second.
+- **A call whose token the server refuses** (403) is posted again up to six times, with the token the node holds by then, before the agent is told it was refused. A server started again with another list of tools makes each session's tools token anew, and gives it to the node when the turn is told again, moments later.
+- **The agent reads of both tools** in the MCP server's instructions: `land` to share work as a branch, or to update the branch of an open pull request; `pull_request` when the work is ready for review.
 - **Audited.** Every call's end writes `agent.tool_called`, for `land` too. The row holds the tool, the outcome in a word of `store.TOOL_OUTCOMES`, the turn, and the landing and pull request by id. It never holds the title, the description or a forge's words. A turn writes at most 20 rows of its own; past them, one row of the turn (`more`) counts the rest.
 
 ## GitLab: merge requests from a landing, and merging them

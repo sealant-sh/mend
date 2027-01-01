@@ -13,7 +13,7 @@ import { Mark, MARKS_DRAWN_IN_LIST, Shown, ShownText } from "#/components/marked
 import type { Landed, PublishAsk, Request } from "#/lib/conversation.ts";
 import { shortCommit } from "#/lib/landing.ts";
 import { pathParts } from "#/lib/marks.ts";
-import { baseNotDefault, commitsWords, descriptionWords, saysNothingCame, filesCount, firstMarks, forgeRunsCount, forgeRunsWords, linksUnknownWords, noAnswerWords, notifiesWords, opensPull, publishOutcome, savedAt, yesWords } from "#/lib/publish.ts";
+import { baseNotDefault, moreWords, commitsWords, descriptionWords, saysNothingCame, filesCount, firstMarks, forgeRunsCount, forgeRunsWords, linksUnknownWords, noAnswerWords, notifiesWords, opensPull, publishOutcome, savedAt, yesWords } from "#/lib/publish.ts";
 import { failureWords, sentence, type Words } from "#/lib/words.ts";
 
 /**
@@ -330,6 +330,7 @@ function PublishCard({ sessionId, request, publish: p, landed, owner, ownerName,
               <ShownText text={n} limit={MARKS_DRAWN_IN_LIST} />
             </span>
           ))}
+          {moreWords(p.notifies_count, notifies.length)}
         </p>
       )}
       {pull ? (
@@ -357,6 +358,7 @@ function PublishCard({ sessionId, request, publish: p, landed, owner, ownerName,
                     </span>
                   </li>
                 ))}
+                {moreWords(p.links_count, links.length) === "" ? null : <li>{moreWords(p.links_count, links.length).replace(/^, /, "")}</li>}
               </ul>
             </div>
           )}

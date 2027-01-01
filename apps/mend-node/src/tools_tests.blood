@@ -100,3 +100,12 @@ test "the replay agents' scripts, land: included, are bash that parses" {
         assert replay_script("codex").contains("land:*|pr:*)") && replay_script("codex").contains("tool=pull_request") && replay_script("codex").contains("mcp_servers.mend")
     }
 }
+
+test "a call whose token the server refused is posted again a few times, with the token the node holds then, before the agent is told" {
+    // A server started again with another list of tools: its token for the session is new.
+    for tries in 0u64..TOKEN_REFUSED_TRIES { assert post_again(403, tries) }
+    assert !post_again(403, TOKEN_REFUSED_TRIES)
+    // Any other refusal is told at once; a wait or no answer is posted again.
+    assert !post_again(400, 0) && !post_again(404, 0) && !post_again(409, 0)
+    assert post_again(408, 9) && post_again(429, 9) && post_again(0, 9) && post_again(503, 9)
+}

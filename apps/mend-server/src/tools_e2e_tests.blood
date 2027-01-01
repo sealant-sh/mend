@@ -87,7 +87,10 @@ priv fn tools_token_of(hex: str, org: str, sid: str) -> str needs { ossl.Sys } {
     }
     let .Some(k) = login_key(master.view_of()) else { return "" }
     if org.is_empty() { return "" }
-    tools_token(k, org, sid, ["land"]).expose().to_owned()
+    // Over the server's own list: a tool added changes every token, and the tests' with it.
+    let tools: Vec<str> = []
+    for t in AGENT_TOOLS { tools.push(t.clone()) }
+    tools_token(k, org, sid, tools).expose().to_owned()
 }
 
 /// A post of a tool call, as a node makes it, with node token `node`.
