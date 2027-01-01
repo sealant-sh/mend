@@ -669,8 +669,11 @@ pub fn kept_queue_dir(root: str) -> str { std.path.join(keep_root(root), ".queue
 pub fn kept_enqueue(root: str, job: KeptJob) needs { std.Log, std.sys.Fs } {
     let dir = kept_queue_dir(root)
     if !kept_made(keep_root(root)) || !kept_made(dir) { return }
-    let _ = try std.sys.Fs.write_atomic(std.path.join(dir, "${job.project}-${kept_key(job.repo)}"), std.bytes.of_str(std.json.encode(job)).view_of()) // discard: without it the next start queues it again
+    // Said before the job's file is written: once it is, the background may take it and say it
+    // fetches, and the records keep the order things happened in.
     std.Log.log(.Info, "node.keep", "the repository of project ${job.project} is fetched into what this machine keeps in the background, now that its start's own clone is done", [.Str(telemetry.STATE, "kept.queued")])
+    let wrote = try std.sys.Fs.write_atomic(std.path.join(dir, "${job.project}-${kept_key(job.repo)}"), std.bytes.of_str(std.json.encode(job)).view_of())
+    if wrote.is_err() { std.Log.log(.Info, "node.keep", "the repository of project ${job.project} is not queued after all: its job could not be written in $dir; the next start queues it again", [.Str(telemetry.STATE, "kept.unmade")]) }
 }
 
 /// The next job queued, taken off the queue; a file that is not one is dropped.
@@ -716,14 +719,14 @@ pub fn kept_fetch_later(keep: KeepAt, repo: str) needs { std.Log, std.sys.Proces
     let prefix = low_prefix()
     let f = Fetching { watch: .Some(FetchWatch { cancel: image_cancel_path(keep.root), root: keep.root.clone(), project: keep.project.clone(), repo: repo.clone(), workspace: keep.workspace.clone() }), prefix: prefix.clone() }
     let got = forge_ready(keep, at, repo, f)
-    match got {
-        .Ready { r } => {
-            // The pack kept for this very set is there already: nothing to make.
-            if kept_pick(keep.root, keep.project, repo, kept_set(r.refs, r.format)).is_none() { kept_from_fetch(keep, repo, r, f) }
-        },
-        _ => {},
+    let kept: Option<u64> = match got {
+        // The pack kept for this very set is there already: nothing to make.
+        .Ready { r } => if kept_pick(keep.root, keep.project, repo, kept_set(r.refs, r.format)).is_none() { kept_from_fetch(keep, repo, r, f) } else { .None },
+        _ => .None,
     }
     l.release()
+    // Said once the pair's lock is free: from here a start takes what is kept, as the words say.
+    if kept is .Some(bytes) { std.Log.log(.Info, "node.keep", "the repository of project ${keep.project} is kept on this machine for its next start, fetched in the background", [.Str(telemetry.STATE, "kept.fetched_later"), .Uint(telemetry.BYTES, bytes)]) }
 }
 
 /// The pack of what the background fetched kept for its set: the one pack a first fetch brought,
@@ -731,8 +734,8 @@ pub fn kept_fetch_later(keep: KeepAt, repo: str) needs { std.Log, std.sys.Proces
 /// the pair (`kept_keep` looks again once it is in place), and the kept repository linked to it.
 /// Each reason it is not kept is said as itself. Only a pack too big, or a pair the list no longer
 /// names, takes the kept repository with it; a passing failure (the scratch, git, a disk short of
-/// room for the moment) leaves it for the next try.
-priv fn kept_from_fetch(keep: KeepAt, repo: str, r: ForgeReady, f: Fetching) needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, linux.Sys, runtime.Runtime } {
+/// room for the moment) leaves it for the next try. The size of the pack kept, or none.
+priv fn kept_from_fetch(keep: KeepAt, repo: str, r: ForgeReady, f: Fetching) -> Option<u64> needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, linux.Sys, runtime.Runtime } {
     let root = keep.root
     let project = keep.project
     let mk = std.sys.command("sh")
@@ -742,10 +745,11 @@ priv fn kept_from_fetch(keep: KeepAt, repo: str, r: ForgeReady, f: Fetching) nee
         .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) && !o.stdout.trim().is_empty() => o.stdout.trim(),
         _ => {
             std.Log.log(.Info, "node.keep", "the repository of project $project is not kept yet: no scratch directory could be made in ${scratch_dir(root)}; the next start tries again", [.Str(telemetry.STATE, "kept.unmade")])
-            return
+            return .None
         },
     }
     let why = ""
+    let kept: Option<u64> = .None
     let pack: Option<KeptPack> = .None
     if host_git(["init", "--bare", "-q", "--object-format=${r.format}", "--", scratch.clone()]).is_err() {
         why = "its scratch repository could not be made"
@@ -768,7 +772,7 @@ priv fn kept_from_fetch(keep: KeepAt, repo: str, r: ForgeReady, f: Fetching) nee
         let free = linux.disk_free(keep_root(root)) ?? 0
         if kept_keep(root, project, repo, kept_set(r.refs, r.format), scratch, p.name, p.sum, p.bytes, now) {
             kept_link_repo(root, project, repo, p.name)
-            std.Log.log(.Info, "node.keep", "the repository of project $project is kept on this machine for its next start, fetched in the background", [.Str(telemetry.STATE, "kept.fetched_later"), .Uint(telemetry.BYTES, p.bytes)])
+            kept = .Some(p.bytes)
         } else if !kept_fits(p.bytes, free) {
             // Too big for what this machine keeps (`kept_keep` said so): not fetched again for a day.
             kept_drop(root, project, kept_key(repo), "kept.too_big", "its pack is too big to keep, so its kept repository goes with it")
@@ -786,6 +790,7 @@ priv fn kept_from_fetch(keep: KeepAt, repo: str, r: ForgeReady, f: Fetching) nee
     let rm = std.sys.command("rm")
     rm.args = ["-rf", "--", scratch.clone()]
     let _ = try std.sys.Process.run_status(rm) // discard: a directory of the node's own state, 0700; what is left of it goes when the node next starts to serve
+    kept
 }
 
 /// A pack of the kept repository `bare` of exactly what `refs` reach, indexed into `scratch`, at

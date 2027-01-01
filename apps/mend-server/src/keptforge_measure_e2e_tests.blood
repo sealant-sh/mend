@@ -44,7 +44,6 @@ priv fn measure_bare(r: Rig, sid: str, url: str, dir: str, trace: str) -> u64 ne
 priv fn measure_start(r: Rig, f: LendForge, port: u16, node_log: str, base: str, path: str, label: str, keep: bool, mut failures: Vec<str>) -> u64 needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let warmed = sh_out("git -C '${f.dir}/smart/$path.git' pack-objects --all --stdout < /dev/null > /dev/null && echo warm")
     check(mut failures, warmed == "warm", "$label: the forge's repository is read once first")
-    let made_before = kept_now(node_log, KEPT_MADE)
     let cloned_before = kept_now(node_log, CLONED_MS)
     let mem_before = measure_memory()
     let p = project_on(port, r.key, "measure-$label", "$base/$path.git", mut failures)?
@@ -60,7 +59,7 @@ priv fn measure_start(r: Rig, f: LendForge, port: u16, node_log: str, base: str,
     let ws_trace = measure_trace(r, sid, "/tmp/bare-ws-trace")
     let _ = try in_workspace(r, sid, "agent", "rm -rf /tmp/bare /workspace/bare")
     std.sys.Stdio.eprintln("measured: $label (${if keep { "keeping" } else { "--no-keep" }}): the first start $ms ms; a bare clone after it into /tmp $tmp_ms ms, into /workspace $ws_ms ms\n    the start's clone: $start_trace\n    the bare one into /tmp: $tmp_trace\n    the bare one into /workspace: $ws_trace\n    memory before: $mem_before\n    memory after: $mem_after")
-    if keep { check(mut failures, wait_said(node_log, KEPT_MADE, made_before + 1, 1_200_000), "$label: the background kept it") }
+    if keep { check(mut failures, wait_said(node_log, kept_ready(p), 1, 1_200_000), "$label: the background kept it") }
     ms
 }
 
