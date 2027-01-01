@@ -240,7 +240,7 @@ priv fn probes(w: World, asker: Who) -> Vec<Probe> {
             .Some(action) => {
                 match action.kind() {
                     .Session => for s in w.sessions {
-                        out.push(Probe { route: r, method: method.clone(), path: r.path_for(s.id), body: body.clone(), target: .Some(access.Target.Session { org: s.org.clone(), creator: s.creator.clone(), shared: s.shared, owner: s.owner.clone() }) })
+                        out.push(Probe { route: r, method: method.clone(), path: r.path_for(s.id).replace("{terminal}", "0123456789abcdef"), body: body.clone(), target: .Some(access.Target.Session { org: s.org.clone(), creator: s.creator.clone(), shared: s.shared, owner: s.owner.clone() }) })
                     },
                     .Project => for p in w.projects {
                         let creator_member = true
@@ -350,7 +350,7 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .SessionMachines => .Some(.ReadSession),
         .ListSummaries | .SummaryFeed => .Some(.ListSessions),
         .MarkSession | .Record | .Change => .Some(.ReadSession),
-        .OpenTerminal | .ListTerminals => .Some(.OpenTerminal),
+        .OpenTerminal | .ListTerminals | .CloseTerminal => .Some(.OpenTerminal),
     }
 }
 

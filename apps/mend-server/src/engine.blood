@@ -130,6 +130,9 @@ priv fn new_link(raw: i32, node: str, addr: str, now: u64) -> Link {
 /// The engine's view of the turns it runs and of the nodes. Only the engine thread touches it.
 priv struct Engine {
     active: Map<str, Active>
+    /// Stops for terminals' shells, kept until their node has heard them: it said the terminal
+    /// ended, or a hello of its did not name it. One whose node was away is said at its hello.
+    term_stops: Vec<TermStop> = []
     /// What each session has said of its workspace's refusals (`refused.blood`).
     refused_said: Map<str, RefusedSaid> = Map.new()
     links: Vec<Link>
@@ -372,6 +375,7 @@ priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, p
             // It runs elsewhere now: nothing of this log is applied again, and the node pauses it.
             tell(mut e, i, .Ack { session: m.session.clone(), upto: m.last })
             tell(mut e, i, .Moved { session: m.session.clone() })
+            Hub.stop_session_terminals(m.session, "moved", now_ms())
             continue
         }
         // A session the server does not have is acknowledged as it is, so the node stops sending it.
@@ -446,13 +450,15 @@ priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: 
 /// them before it is saved and removed. Whether it is drained is read from the stop's own row (the
 /// engine's copy of the machines is up to a second old, and a drain made since would otherwise send
 /// the stop first and the withdrawal after it, at a workspace already saved), or the copy.
-priv fn stop_on(mut e: Engine, i: u64, a: store.AskRow, target: str, inc: u64, wask: u64) needs { std.Log, sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn stop_on(mut e: Engine, i: u64, a: store.AskRow, target: str, inc: u64, wask: u64) needs { std.Log, sql.Db, std.sys.Clock, Hub } fails { sql.Error } {
     if a.drained || machine_drained(e, target) {
         let agent = store.session_agent(a.session_id)? ?? "codex"
         withdraw_login(mut e, i, a.session_id, agent, "the machine it ran on is drained: the session goes on on another machine")?
         withdraw_git(mut e, i, a.session_id)?
     }
     tell(mut e, i, .Stop { session: a.session_id.clone(), ask: a.ask.to_u64(), inc, wask })
+    // Its terminals end with it, detached ones too: the node stops each before its freeze.
+    Hub.stop_session_terminals(a.session_id, "stopped", now_ms())
     e.links[i].stops.insert(a.session_id.clone(), a.ask)
 }
 
@@ -506,6 +512,7 @@ priv fn on_entries(mut e: Engine, i: u64, session_id: str, entries: Vec<nodeprot
     if a.elsewhere {
         tell(mut e, i, .Ack { session: session_id.clone(), upto: last })
         tell(mut e, i, .Moved { session: session_id.clone() })
+        Hub.stop_session_terminals(session_id, "moved", now_ms())
         return
     }
     if a.gap { fail Broke { why: "its log for session $session_id skipped from ${a.upto}" } }
@@ -562,9 +569,10 @@ priv fn on_know(mut e: Engine, i: u64, turn: str, known: bool) needs { sql.Db, H
 priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error, Broke } {
     if m.problem() is .Some(why) { fail Broke { why: "a message with a bad $why" } }
     match m {
-        .Hello { node, sessions, program, platform, slots, sentry, .. } => {
+        .Hello { node, sessions, program, platform, slots, sentry, terminals, .. } => {
             if e.links[i].hello { fail Broke { why: "a second hello" } }
             on_hello(mut e, i, node, sessions, program, platform, slots, sentry)?
+            adopt_terminals(mut e, i, terminals)?
         },
         .Room { memory_mib, disk_mib } => {
             if !e.links[i].hello { fail Broke { why: "its room before its hello" } }
@@ -601,11 +609,21 @@ priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log
             if !e.links[i].hello { fail Broke { why: "a refusal before its hello" } }
             on_refused(mut e, i, session, hosts, dropped)?
         },
-        .TerminalRefused { session, id, why } => {
-            // Only the node the terminal was asked of may refuse it.
+        .TerminalRefused { session, id, why, att } => {
+            // Only the node the terminal was asked of may refuse it, and only the attach it names.
             let node = e.links[i].node.clone()
-            if Hub.terminal_refused(id, node, why) {
+            if Hub.terminal_refused(id, node, att, why) {
                 std.Log.log(.Info, "server.terminal", "a machine could not open a terminal: $why", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.NODE_ID, node), .Str(telemetry.REASON, "refused")])
+            }
+        },
+        .TerminalEnded { session, id, why } => {
+            let node = e.links[i].node.clone()
+            // Its stop, if one was kept, is done.
+            e.term_stops.retain { t => !(t.id == id && t.node == node) }
+            match Hub.terminal_ended(id, node, why, now_ms()) {
+                .Closed => std.Log.log(.Info, "server.terminal", "a machine ended a terminal nobody was attached to", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.REASON, why)]),
+                .Noted => std.Log.log(.Debug, "server.terminal", "a machine said a terminal's end on its channel: its viewer is told by the terminal's own connection", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.REASON, why)]),
+                .NotMine => (),
             }
         },
         .Beat => {},
@@ -1185,6 +1203,12 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
         // channel now is refused at once.
         let asks = Hub.take_terminal_asks()
         if !asks.is_empty() { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { tell_terminals(mut e, asks) } }
+        // Stops for terminals' shells, each to its node, and kept until the node has heard it:
+        // one whose node has no channel now is said again at its next hello.
+        for t in Hub.take_terminal_stops() {
+            keep_term_stop(mut e, t)
+            if link_of(e, t.node) is .Some(i) { tell(mut e, i, .TerminalStop { session: t.session.clone(), id: t.id.clone(), why: t.why.clone() }) }
+        }
         // Each change of where error reports go reaches every node at once, and the operator's
         // page lists the nodes that would send nothing.
         let reports = Hub.reports()
@@ -1400,17 +1424,100 @@ priv fn was_of(lines: str) -> Vec<str> {
 /// no channel now, or whose variables cannot be read, is refused at once, in words.
 priv fn tell_terminals(mut e: Engine, asks: Vec<(str, nodeproto.ToNode)>) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Clock } {
     for (node, m) in asks {
-        let .Terminal { session, id, .. } = m else { continue }
+        let .Terminal { session, id, att, .. } = m else { continue }
         let .Some(i) = link_of(e, node) else {
-            let _ = Hub.terminal_refused(id, node, "the machine the workspace runs on is not connected now")
+            let _ = Hub.terminal_refused(id, node, att, "the machine the workspace runs on is not connected now")
             continue
         }
         let sent = try ensure_env(mut e, i, session)
         if sent is .Err(err) {
             std.Log.log(.Error, "server.terminal", "a terminal's project variables could not be read: database error ${std.text.show(err)}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.engine.tell_terminals")])
-            let _ = Hub.terminal_refused(id, node, "the server could not read the project's variables; try again")
+            let _ = Hub.terminal_refused(id, node, att, "the server could not read the project's variables; try again")
             continue
         }
         tell(mut e, i, m)
     }
+}
+
+/// Whether terminal `m`, which node `node` says it holds, may go on: the session still runs
+/// there, in that incarnation, and whoever opened the terminal (the server's own `terminal.opened`
+/// row, never the node's word) still owns the session. The terminal to keep, detached, or why not
+/// (`moved` or `access`), with who opened it when the server knows.
+pub fn terminal_may_go_on(m: nodeproto.TermMark, node: str, now: u64, wall: str) -> (Option<TermEntry>, str, Option<store.TermOpener>) needs { sql.Db } fails { sql.Error } {
+    let place = store.terminal_place_now(m.session)?
+    let here = place is .Some(p) && p.node == node && p.inc.to_u64() == m.inc
+    let opener = store.terminal_opener(m.id)?
+    let who: Option<access.Actor> = match opener {
+        .Some(o) if o.session == m.session && !o.person.is_empty() => store.actor_in(o.person, o.org)?,
+        _ => .None,
+    }
+    let allowed = match who {
+        .Some(a) => access.decide(a, access.Action.OpenTerminal, store.target_of(a, access.Action.OpenTerminal, m.session)?) == access.Verdict.Allow,
+        .None => false,
+    }
+    if !here { return (.None, "moved", opener) }
+    if !allowed { return (.None, "access", opener) }
+    let .Some(a) = who else { return (.None, "access", opener) }
+    let inc = match place { .Some(p) => p.inc, .None => 0 }
+    (.Some(TermEntry { id: m.id.clone(), session: m.session.clone(), who: a.clone(), cred: [], browser: false, node: node.clone(), inc, opened_ms: now, opened_at: wall.clone(), detached: true }), "", opener)
+}
+
+/// The terminals a node still holds, in its hello, decided again (`terminal_may_go_on`): each
+/// that may go on is kept, detached, in its places; any other is stopped on the node, and its
+/// end recorded.
+priv fn adopt_terminals(mut e: Engine, i: u64, marks: Vec<nodeproto.TermMark>) needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
+    let node = e.links[i].node.clone()
+    let named: Vec<str> = []
+    for m in marks { named.push(m.id.clone()) }
+    // A stop kept for this node: said again for a shell it still holds, and done for one it no
+    // longer does.
+    let (again, kept) = stops_at_hello(e.term_stops, node, named)
+    e.term_stops = kept
+    for t in again { tell(mut e, i, .TerminalStop { session: t.session.clone(), id: t.id.clone(), why: t.why.clone() }) }
+    // What the node took and no longer names ended there.
+    for id in Hub.terminals_unnamed(node, named, now_ms()) {
+        std.Log.log(.Info, "server.terminal", "a machine's hello did not name a terminal it held: its shell ended there", [.Str(telemetry.TERMINAL_ID, id), .Str(telemetry.NODE_ID, node), .Str(telemetry.REASON, "lost")])
+    }
+    for m in marks {
+        if Hub.terminal_holds(m.id) { continue }
+        let stopping = e.term_stops.find_index({ t => t.id == m.id && t.node == node }).is_some()
+        if stopping { continue }
+        let (keep, why, opener) = terminal_may_go_on(m, node, now_ms(), wall_text())?
+        if keep is .Some(entry) {
+            if Hub.adopt_terminal(entry) { std.Log.log(.Info, "server.terminal", "a machine's terminal was kept, detached, after the server started again", [.Str(telemetry.SESSION_ID, m.session), .Str(telemetry.TERMINAL_ID, m.id), .Str(telemetry.NODE_ID, node)]) }
+            continue
+        }
+        tell(mut e, i, .TerminalStop { session: m.session.clone(), id: m.id.clone(), why: why.clone() })
+        if opener is .Some(o) && !o.person.is_empty() {
+            store.terminals_closed([store.TermEnd { terminal: m.id.clone(), session: m.session.clone(), person: o.person.clone(), org: o.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: why.clone() }])?
+        }
+        std.Log.log(.Info, "server.terminal", "a machine's terminal may not go on: stopped", [.Str(telemetry.SESSION_ID, m.session), .Str(telemetry.TERMINAL_ID, m.id), .Str(telemetry.REASON, why)])
+    }
+}
+
+/// Keeps stop `t` until its node has heard it, once for each terminal and node.
+priv fn keep_term_stop(mut e: Engine, t: TermStop) {
+    for k in e.term_stops { if k.id == t.id && k.node == t.node { return } }
+    // Bounded as the nodes' terminals are: the oldest goes first.
+    if e.term_stops.len() >= TERM_STOPS_KEPT { let _: Option<TermStop> = try e.term_stops.remove(0) } // discard: the list is not empty, as the bound just said
+    e.term_stops.push(t.clone())
+}
+
+/// The most stops kept for nodes that have not heard them: far more than the terminals any
+/// machines of one server hold.
+pub const TERM_STOPS_KEPT: u64 = 4_096
+
+/// At node `node`'s hello, naming the terminals in `named`: the kept stops to say to it again (for
+/// shells it still holds), and the stops still kept after (those, and every other node's).
+pub fn stops_at_hello(stops: Vec<TermStop>, node: str, named: Vec<str>) -> (Vec<TermStop>, Vec<TermStop>) {
+    let again: Vec<TermStop> = []
+    let kept: Vec<TermStop> = []
+    for t in stops {
+        if t.node != node { kept.push(t.clone()); continue }
+        if named.contains(t.id) {
+            again.push(t.clone())
+            kept.push(t.clone())
+        }
+    }
+    (again, kept)
 }

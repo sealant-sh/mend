@@ -23,6 +23,10 @@ skill: what is quoted here is what each state must say, not its wording.
   shows the recent screen (below). After them the node stops it (HUP, then KILL after 5 s), and
   everything the shell started goes with it, a job run with nohup too. A shell that exits by
   itself (`exit`, Ctrl-D) leaves its background jobs running, as a terminal's shell does.
+  Closing the terminal on purpose (its close button; `exit` or Ctrl-D in it) ends the shell at
+  once: the console and `mend shell` send a close frame of 1000 for that, and any other close
+  detaches. A detached terminal counts toward the 4 until it ends, so the list shows it, with a
+  way to close it (`POST /sessions/{id}/terminals/{terminal}/close`).
 - **The workspace stopped or moved** ends every terminal of the session; the tab says why.
 - **The phone:** the same terminal at the phone's width, with a row of the keys a phone lacks
   (Esc, Tab, Ctrl, arrows); usable for a short command.
@@ -128,7 +132,8 @@ memory:
 **Frames.** Binary frames are the terminal's bytes, both ways. Text frames are one JSON object
 each: `{"t":"resize","rows":R,"cols":C}` from the viewer; from the server, `ended` (`why`: `exit`
 with its `status`, `idle`, `stopped`, `moved`, `access`, `replaced`) just before the close,
-`skipped` (`bytes`) exactly where output was cut, and `replay` (`bytes`) before a journal's tail.
+`skipped` (`bytes`) exactly where output was cut, `replay` (`bytes`) before a journal's tail, and
+`live` after it.
 A viewer's frames are masked and whole; anything else closes 1002, and one over 64 KiB 1009. Each
 ending closes with a code of its own, so the console says it in its own words: 4000 exit (the
 reason is its status), 4001 idle, 4002 stopped or saved, 4003 moved, 4004 access, 4005 replaced.
@@ -164,8 +169,43 @@ first is said to the viewer at once. A node that cannot start it says so on its 
 (`ToServer.TerminalRefused { session, id, why }`: the workspace is not here, or in another
 incarnation, or it runs 16 terminals already), and the viewer closes 1011 with those words. So does one
 that never dials within 30 s. **A reattach is checked** by the server: the id must be a terminal
-of this session, in the workspace's incarnation `inc`; any other is refused as missing. Until
-piece 3 a reattach takes the viewer's place only: the node's connection stays as it was.
+of this session, in the workspace's incarnation `inc`; any other is refused as missing. **One way
+to attach** (piece 3b): whether its viewer is still connected or it is detached, the `POST` makes a
+node ticket too, and the node is asked to dial again as for an open
+(`ToNode.Terminal { attach: true }`, nodeproto 26), so every attach gets its replay the first time.
+The attach is a record of its own beside the terminal's (`TermPend`: the viewer's ticket, the
+node's, until when, whether the node dialed), and changes nothing of it until its viewer spends
+the ticket. Each attach has a number (`att`, 1 for the open), which the node's connection carries
+from its ticket and its refusal says back (`TerminalRefused.att`), so the relay pairs a viewer only
+with its own attach's connection and the book takes nothing a connection of another says. The
+viewer before going, or ending, leaves an attach on its way alone: its ticket still opens, on a
+terminal now detached. An attach that lapses, that its node refuses, or whose connection is lost
+before its viewer comes, is dropped whole, its connection closed, and nothing else changes; a
+second attach asked for meanwhile replaces it the same way. Spending it makes it the terminal's:
+the viewer before is ended as replaced (4005), its node connection with it. A connection waiting
+for its viewer takes in at most 320 KiB, the replay and a little more, then is read no further
+until its viewer comes. On the node, an attach's worker takes the terminal's record only when the
+server says its viewer has the connection (`TermIn.Taken`), so one whose viewer never comes
+leaves the worker before it as it was. Only a stand-in's terminal, which has no node, is handed to
+the newer viewer as it is. `termbook_model_tests.blood` explores all of it in every order: the
+POST, the node dialing, refusing or losing either attach's connection, each new viewer spending,
+the viewer before going or closing with 1000, and time passing, with three planted bugs caught by
+name. The node takes it for a shell it holds,
+of that session and incarnation, that it is not stopping, even one whose record still says
+attached: the viewer before may have gone without the node knowing yet. The record goes one
+generation on, and the worker before, which may still take its dead connection for open, writes
+nothing more (`termrec_model_tests.blood` models two workers of one terminal). The new worker
+reads the guest's journal from its start to where it ends now and keeps the last 256 KiB, scanning
+what falls before for the private modes in force there (the alternate screen, the cursor, keys,
+bracketed paste, the mouse, the keypad: `replay.blood`), and for the resets that put them back
+(`ESC c`, and `CSI ! p` for the cursor, the keys and the keypad), as `reset` sends after a crashed
+program. It cuts the tail at the first line's start within its first 8 KiB, or else where no
+escape sequence and no character is cut in two, and sends `Replay`, the modes, the tail and
+`Live`. It then jiggles the shell's size, always: one row less (one more with a single row), and
+100 ms later the viewer's, so a full-screen program sees a change and draws itself again (two
+SIGWINCHes at once may be seen as one, and ncurses and Node draw only on a change). A replaced
+worker stops nothing: it removes the record by its generation first, and stops the shell only if
+that took.
 
 **Node to guest:** a guest connection of the node's own for each terminal (the guest takes 64
 clients), opened with `connect` as a slot's is, on one of the node's 16 terminal workers, so the
@@ -177,7 +217,7 @@ named `term-<id>`: `bash -l` when the image has bash, else `sh -l`, as the agent
 `PATH`, the language) with `TERM=xterm-256color`, and the project's variables, Direct secrets and
 Brokered placeholders the node holds for the session. The agent's own login is left out: it is
 the agent's; so is its `PAGER=cat`. The guest adds the workspace's proxy, so the network policy holds for it as for the
-agent. When the terminal ends the node stops the shell (TERM, then KILL after 5 s) and forgets it.
+agent. When the terminal ends the node stops the shell (HUP, then TERM and KILL after 5 s) and forgets it.
 The node finds its terminals in the guest's own list of processes by that name.
 
 **Limits.** Input: 64 KiB a frame, under the guest's 1 MiB queue. Output: 32 KiB a frame. A viewer
@@ -207,18 +247,48 @@ grew 37 MiB. With a terminal open and idle, the server's CPU was the same 0.4 % 
 
 | What | What happens |
 | :--- | :--- |
-| Nobody attached for 10 minutes | the node stops it, from the guest's list of `term-` processes: so it holds with the server and the node both started again |
+| Its owner closes it | a close frame of 1000 from its viewer, or `POST /sessions/{id}/terminals/{terminal}/close` for one attached or detached: the server stops its shell on its node (`ToNode.TerminalStop`) and records it closed |
+| Its viewer goes without closing it | a page closing (1001), a connection lost, or any close but 1000 only detaches it: its shell runs on, it stays in the list and counts toward the session's 4 |
+| Nobody attached for 10 minutes | the node's sweep stops it, from the terminal's record on the node's disk, and says so (`ToServer.TerminalEnded`): so it holds with the server and the node both started again. Time the machine slept or the node was down gives a fresh 10 minutes rather than counting |
 | No key typed for 12 hours | stopped, attached or not, and the tab says so |
-| The session stopped, or a final save | every terminal of the session is stopped before the save freezes the workspace |
+| The session stopped, or a final save | every terminal of the session is stopped before the save freezes the workspace. The server ends them when it tells the stop, so a message that overtakes the stop before its save begins finds the session going on and its terminals closed (SLNT-1812: end them on the stop's outcome) |
 | The session moved | its terminals end with the old workspace's agent |
-| The node started again | the shell keeps running (the guest owns it); the viewer reattaches when the node dials again |
+| The node started again | the shell keeps running (the guest owns it); the node names it in its hello (`Hello.terminals`), unattached, since no viewer's connection outlives it, and the server keeps it. A terminal the node had taken and its hello does not name ended there, whether its machine lost it or its end was said while the channel was down: it is recorded `lost`, and an attached one's viewer is told. A shell no record names, a node before it left, is stopped by the node's first sweep |
+| The line to its machine dropped | a machine asleep, a cut line: the viewer's connection ends, and the terminal is detached, not closed, so it stays in the list and the limits. Its owner may close it there, which frees its place at once; the stop waits for the node's next hello. Saying in the list that its machine is away is 3b's |
 | The server stopped | each viewer closes with 1001; once the relay and the feeder have both stopped, `terminal.closed` is written for each as `server_stopping`, and for each unused ticket as never connected |
 | The server died | nothing is written as it dies: the next server to hold the engine lease writes `terminal.closed` as `server_lost` for each terminal opened in the last two days that has none |
-| The server started again | the WebSocket drops; the page reconnects and reattaches by the terminal's id (piece 3: until then a terminal ends with its viewer) |
-| The owner removed, disabled, or their key revoked | checked each second, as event streams are (`recheck_streams`): closed, and the shell stopped |
+| The server started again | the WebSocket drops; the node names its terminals in its hello, and the server decides again for each: the session still runs there, in that incarnation, and whoever opened it (the server's own `terminal.opened` row, never the node's word) still owns it. It keeps those, detached, and stops the rest. A terminal it finds open in its audit and no node names within 15 minutes is recorded `server_lost` |
+| The owner removed, disabled, or their key revoked | checked each second, as event streams are (`recheck_streams`), for detached terminals too: closed, and the shell stopped on its node. Every stop is kept by the server until its node has heard it, by saying the terminal ended or by a hello that does not name it: a node away meanwhile is told at its hello, and a terminal closed while its node was away is never kept again |
 
 **Activity:** only an attached terminal with a key typed in the last hour touches the session's
-`active_at`, so a forgotten `top` does not keep a session from its idle stop.
+`active_at` (the feeder, once a minute), so a forgotten `top` does not keep a session from its
+idle stop.
+
+**On the node.** Each terminal has a record on the node's disk, written before its shell starts
+(no ticket, no variable; "last typed" at most once a minute). Its worker, a stop and the sweep each
+change it with one pure transition (`term_step`) taken whole under the records' lock, a no-op on a
+record that is gone; a model of the three interleaved (`termrec_model_tests.blood`) proves that a
+removed record never comes back, a detached one is never attached again, and a stop's word stays,
+and catches the sweep that wrote back a stale copy. Stops and the sweep run on a keeper of their
+own, beside the 16 terminals' workers, so a stop never waits for a terminal to end; one the
+keeper's queue has no room for waits in the link, never dropped. A stop that fails (no guest, or a
+refusal other than "not running") keeps the record, and the next sweep tries again, unless the
+workspace is known not to run. Whoever stops a shell attaches to it first, from its journal's end,
+since the guest says an exit only to a client attached to the process: so it hears the shell end
+at its hang-up and forgets it then, rather than waiting out the stop's 7 s. The leftover pass looks
+each shell's record up again just before it stops one; it visits only the workspaces the
+runtime's one list says run, and the stops that come meanwhile go between two of them. The sweep runs at the node's start,
+over every running workspace's list of processes, and every 30 s after, over the records only. It
+never starts, thaws or wakes a workspace: a guest that does not answer at once, a fenced one or a
+frozen one is left alone. Limits count shells, detached ones among them, on the node (16) and on
+the server (4 for a session), across either side starting again. A final save stops the session's
+terminals just before its freeze, in a function of its own, all at once and waited for once,
+attached ones too, so none is still ending when the freeze comes. What
+is typed goes to the guest a piece at a time, in order, without waiting on the shell: a piece
+refused for want of room goes again before the next, and while a megabyte waits the server's
+connection is read no more. A resize is sent without waiting for its answer, which would drop the
+answer to the input in flight. Input after the shell ended is dropped, and its exit is what the
+viewer is told.
 
 ## Is it saved?
 
@@ -263,9 +333,21 @@ Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
    exit's status, and the shells gone afterwards; the node tickets and refusals in the book; the
    shell's environment on the node. The policy refusing a host is not tested here: changing a
    policy needs a signed-in owner, and the shell's proxy is what the agent's is.
-3. **Lifecycle:** detach and reattach with the journal's last 256 KiB, each row of the table, the
-   limits, the audit rows, activity. Tests: each row, the slow viewer, a reattach of another
-   session's id refused. Two things it must cover that piece 2 leaves:
+3. **Lifecycle**, in two:
+   - **3a, the lifecycle on the node and every stop** (nodeproto 25): the node's records and
+     sweep, detaching, the stops (`TerminalStop`, `TerminalEnded`, `TermOut.Ended`), the hello's
+     terminals decided again, the close route and close code 1000, the limits counting shells,
+     the final save's stop, activity, input held in order, the guest connected before the server
+     is dialed.
+   - **3b, reattach with replay** (nodeproto 26): the `POST`'s `attach` dials the node again for
+     a running shell; the journal's last 256 KiB, cut at a line's start in its first 8 KiB or
+     outside any sequence and character, with the modes in force before it; `replay`, then
+     `live`, and the size jiggled 100 ms apart; a record's generation so the newer attach wins; reattach after the server and after
+     the node start again. Left for later: a node terminal's viewer 1 MiB behind is not yet reset
+     as the stand-in's is (SLNT-1811).
+
+   Tests: each row, the slow viewer, a reattach of another session's id refused. Two things it
+   must cover that piece 2 leaves:
    - A node that dies leaves its `term-` shells running in their guests with nobody attached:
      the node's sweep of the guest's list of processes, which the table's first row needs anyway,
      must stop them when it starts again.
@@ -274,6 +356,12 @@ Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
      that terminal meanwhile. It takes more than 1 MiB of unread paste, so it is rare; a write
      with a deadline, or one sent and not waited for, is the fix.
 4. **`mend shell`:** raw mode, resize, detach and attach, its row in `docs/blood-cli-commands.md`.
+   A replay's old output may hold questions to the terminal (`ESC[6n` where is the cursor,
+   `ESC[c` and `ESC[>c` what are you, `ESC]10;?` and `ESC]11;?` the colours), and the person's own
+   terminal answers them as if typed: a reply a shell then reads as a command line. So input that
+   is such an answer (`ESC[`…`R`, `ESC[?`…`c`, `ESC[>`…`c`, `ESC]`…`BEL`/`ST`) is dropped between
+   `replay` and `live`, and for the answers still on their way, for 200 ms after `live`; anything
+   else typed meanwhile goes as it is. The console does the same (4.2a).
 5. **The console** (4.2a): an emulator lazy-loaded outside the first page's budget, with the
    hostile-output rules, its words and pictures.
 6. **Starting a workspace for a terminal**, with its own half page first.

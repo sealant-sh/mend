@@ -13,12 +13,35 @@ priv fn tn_send(fd: std.os.Fd, line: str) needs { std.sys.Net } fails { std.sys.
 priv struct TnScreen {
     out: std.bytes.Bytes
     frames: Vec<str> = []
+    /// Where in `out` each of `frames` came.
+    at: Vec<u64> = []
 }
 
 priv fn TnScreen.new() -> TnScreen { TnScreen { out: std.bytes.Bytes.new() } }
 
 /// The shell's bytes as text, whatever they are.
 priv fn TnScreen.text(s: TnScreen) -> str { std.text.from_utf8_lossy(s.out.view_of()) }
+
+/// A viewer's screen for another file of this package's tests, whose methods it cannot call.
+priv fn tn_screen() -> TnScreen { TnScreen.new() }
+
+/// The frames other than the shell's bytes, labelled (`close:4002`), for another file's report.
+priv fn tn_frames(s: TnScreen) -> Vec<str> { s.frames.clone() }
+
+/// Where in the shell's bytes the first frame holding `label` came, or none.
+priv fn tn_at(s: TnScreen, label: str) -> Option<u64> {
+    for i in 0..s.frames.len() { if s.frames[i].contains(label) { return .Some(s.at[i]) } }
+    .None
+}
+
+/// The shell's text from where the frame holding `from` came to where the one holding `to` did
+/// (the end, with no `to`): "" when `from` never came.
+priv fn tn_between(s: TnScreen, from: str, to: str) -> str {
+    let .Some(a) = tn_at(s, from) else { return "" }
+    let b = if to.is_empty() { s.out.len() } else { tn_at(s, to) ?? s.out.len() }
+    if b < a { return "" }
+    std.text.from_utf8_lossy(s.out.view_range(a, b))
+}
 
 /// Reads frames until `want` is in the shell's text, or is one of the other frames (`close:4000`),
 /// within `ms`.
@@ -35,6 +58,7 @@ priv fn tn_until(fd: std.os.Fd, mut rx: Vec<u8>, mut s: TnScreen, want: str, ms:
             } else {
                 let line = ws_line(frame)
                 s.frames.push(line.clone())
+                s.at.push(s.out.len())
                 if line.contains(want) { return true }
             }
         }
@@ -89,6 +113,8 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
             let (fd, st, _, rest) = ws_open(port, sid, json_field(a.body, "ticket"), key_auth(r.key))?
             let rx = rest
             let sc = TnScreen.new()
+            let second_id = ""
+            let third_id = ""
             let talked = try {
                 check(mut failures, st == 101, "its WebSocket opens: $st")
                 // Each wait is for words the typed line does not hold, since the terminal echoes
@@ -126,6 +152,7 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
                 // A second terminal beside it.
                 let b = call(port, "POST", "/sessions/$sid/terminals", r.key, r#"{"rows":40,"cols":120}"#)?
                 check(mut failures, b.status == 201, "a second terminal: ${b.status} ${b.body}")
+                second_id = json_field(b.body, "terminal")
                 let (fd2, st2, _, rest2) = ws_open(port, sid, json_field(b.body, "ticket"), key_auth(r.key))?
                 let rx2 = rest2
                 let sc2 = TnScreen.new()
@@ -142,6 +169,7 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
                 let dialed = count_said(server_log, "a machine's connection for a terminal came")
                 let c = call(port, "POST", "/sessions/$sid/terminals", r.key, r#"{"rows":24,"cols":80}"#)?
                 check(mut failures, c.status == 201, "a third terminal: ${c.status} ${c.body}")
+                third_id = json_field(c.body, "terminal")
                 check(mut failures, wait_said(server_log, "a machine's connection for a terminal came", dialed + 1, 30_000), "its node dials before its viewer comes")
                 // wait: the node's connection waits alone a while, as it does for a viewer far away.
                 sleep_ms(2_000)
@@ -162,14 +190,17 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
             }
             std.sys.Net.close_quiet(move fd)
             talked?
-            // The shells are gone from the guest, and the agent's workspace goes on.
-            let deadline = now_ns() + 30_000_000_000
-            let left = "?"
-            while now_ns() < deadline && left != "0" {
-                let o = try in_workspace(r, sid, "agent", "ps -eo args | grep -c '[b]ash -l' || true")
-                left = match o { .Ok(x) => x.stdout.trim(), .Err(_) => "?" }
-                if left != "0" { sleep_ms(500) }
+            // The first shell exited; the second's and the late one's viewers went without a 1000,
+            // so those two are detached and their shells run on, as a person's do, until closed.
+            check(mut failures, tl_listed_until(port, r.key, sid, term, "absent", 30_000), "the shell that exited leaves the list")
+            check(mut failures, tl_listed_until(port, r.key, sid, second_id, "detached", 30_000) && tl_listed_until(port, r.key, sid, third_id, "detached", 30_000), "the two viewers that went leave their terminals detached")
+            check(mut failures, tn_shells_until(r, sid, "2", 30_000) == "2", "and their two shells run on")
+            for t in [second_id, third_id] {
+                let closed = call(port, "POST", "/sessions/$sid/terminals/$t/close", r.key, "")?
+                check(mut failures, closed.status == 200, "the close route ends $t: ${closed.status} ${closed.body}")
             }
+            // None is left in the guest, and the agent's workspace goes on.
+            let left = tn_shells_until(r, sid, "0", 30_000)
             check(mut failures, left == "0", "no terminal's shell is left in the workspace: $left")
             let t2 = prompt(port, r.key, sid, "second", mut failures)?
             let (_, o2) = turn_text(read_until_settled(port, r.key, sid, t2, 300_000)?.view_of(), t2)
@@ -208,9 +239,23 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
         check(mut failures, again.is_ok() && node2.is_ok(), "the node started again without I/O errors: ${std.text.show(again)}")
         if node2 is .Ok(n) { kill_bg(n) }
         kill_bg(srv)
-        if !failures.is_empty() { std.sys.Stdio.eprintln("node's last lines:\n${tn_tail(node_log, 60)}\nserver's last lines:\n${tn_tail(server_log, 60)}") }
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node's last lines:\n${tn_tail(node_log, 40)}\nthe node started again, its last lines:\n${tn_tail(rig_path(r, "node2.log"), 60)}\nserver's last lines:\n${tn_tail(server_log, 60)}") }
         assert report(failures)
     }
+}
+
+/// How many terminal shells run in session `sid`'s workspace, waiting up to `ms` for `want`: what
+/// `ps` says, or `ps-failed` when it cannot say, so a count never passes on nothing.
+priv fn tn_shells_until(r: Rig, sid: str, want: str, ms: u64) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let script = "out=$$(ps -eo args) || { echo ps-failed; exit 0; }; printf '%s\\n' \"$$out\" | grep -c '[b]ash -l' || true"
+    let deadline = now_ns() + ms * 1_000_000
+    let seen = "?"
+    while now_ns() < deadline {
+        seen = match try in_workspace(r, sid, "agent", script) { .Ok(x) => x.stdout.trim(), .Err(_) => "?" }
+        if seen == want || seen == "ps-failed" { return seen }
+        sleep_ms(500)
+    }
+    seen
 }
 
 /// The last `n` lines of the log at `path`, each cut to 300 bytes, for a report whose end is kept.

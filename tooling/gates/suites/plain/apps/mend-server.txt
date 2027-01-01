@@ -12,9 +12,12 @@ mend.server.a change by file: statuses, renames, binary files and counts, in git
 mend.server.a console that cannot be served says why, and its pages say how to fix it, at 503
 mend.server.a database URL gets another database name
 mend.server.a deleted project's repositories go by their names, another project's stay, and a directory that cannot be listed is not done
+mend.server.a detached terminal its owner closes frees its place at once, and its stop is for its node
+mend.server.a detached terminal on a node is attached to again with a ticket for its viewer and one for its node, and stays detached if either never comes
 mend.server.a failure's log is its last lines, saying how many were left out, each record in brief
 mend.server.a file the build does not have is 404 and never cached, whatever its name
 mend.server.a head that is not the commit the landing pushed is said, on either forge, and one that is says nothing
+mend.server.a hello ends every terminal its node had taken and no longer names, and none still being opened
 mend.server.a landing's name is a short lowercase one
 mend.server.a list of a change past its bound is refused in words, never shown as a change with no files
 mend.server.a manifest that names a path outside the build, or no index.html, is refused
@@ -23,6 +26,9 @@ mend.server.a node sends where its server says only as it can, and the operator'
 mend.server.a node that dials before its viewer keeps its terminal, and its connection lost first is said to the viewer
 mend.server.a node's refusal reaches the viewer, only from its own node and only before it dialed, and a node that never dials refuses it
 mend.server.a node's ticket opens its terminal's connection once, for the node the terminal was asked of
+mend.server.a node's word ends only its own terminals, and activity is an attached terminal typed in within the hour
+mend.server.a node's word is said to its viewer in its own words, never as a terminal the server lost
+mend.server.a node's word of a shell's end on its channel ends a terminal nobody is attached to, and only notes it for one a viewer has, which its relay ends once with its bytes
 mend.server.a part of an export's bundle is written only whole, within the bound, and with room left on the disk
 mend.server.a path that is not UTF-8 is shown, its bytes kept in hex, never dropped
 mend.server.a policy's hosts are checked as the proxy checks them, and kept normalized
@@ -34,6 +40,7 @@ mend.server.a push to a URL is refused in words by a git older than 2.37, which 
 mend.server.a pushed branch whose pull request is another, opened before this call, is said so: this call opened none and its text was not used
 mend.server.a pushed branch whose pull request the forge refused is half done: the branch is there, and the agent is told why there is no pull request
 mend.server.a pusher goes on past each landing it does nothing with, and stops at the first it pushes
+mend.server.a reattach its node refuses leaves the terminal detached, its shell running
 mend.server.a refusal is said once for each host and kind in a turn, again in the next, and outside a turn once until the next
 mend.server.a refusal of several changes names each at fault, and a name that is not one only by its place
 mend.server.a refused host is said in a person's words: what they typed, and never the proxy's own list
@@ -48,12 +55,17 @@ mend.server.a server's close frame holds its code and a reason cut to 123 bytes 
 mend.server.a session waiting on its machines' workspace image reads what is happening, by name, and that it goes on by itself
 mend.server.a session whose work is the commit it started from has nothing to land
 mend.server.a session's own machines are named to its owner alone; a colleague and the record get no name and no numbers
+mend.server.a stop kept for a node that was away is said again at its hello while it holds the shell, and is done when it does not
 mend.server.a stream is fed from its cursor, once, and a fill that read before a change keeps it behind
+mend.server.a terminal's attaches, in every order with its node, its viewers and time, end the viewer there only by a newer one or its own end, open every ticket spent in time, and leave nothing waiting
 mend.server.a ticket opens its terminal once, for its session and its credential, before it expires
 mend.server.a turn says at most its bound and then that more was refused, and the next turn says what is new again
 mend.server.a value is a person's own login only by the login's secret values, never by its endpoint or what else it holds
 mend.server.a viewer attaches again only to a connected terminal of the same session and incarnation, and a new ticket replaces its viewer
+mend.server.a viewer that goes after its node said the shell ended leaves nothing detached: the terminal ends in the node's word, with the relay's bytes
+mend.server.a viewer that goes without closing detaches a node's terminal, which stays in the list and the limits, and a stand-in's ends
 mend.server.a viewer the relay never took ends its terminal within the time it has, and an attach that never arrived leaves the viewer there
+mend.server.a viewer's end detaches when it went without closing, the server stops, or the line to its machine dropped
 mend.server.a viewer's frame the protocol does not allow closes it with the right code
 mend.server.a viewer's frames: bytes, a resize, a ping, and a partial frame left for later
 mend.server.a wait is said in seconds, then in minutes
@@ -70,6 +82,8 @@ mend.server.an agent that committed beside the last landing is joined with it, n
 mend.server.an agent's own host is said once in a session, not again in a later turn, while another host is said in each
 mend.server.an ask is bounded in bytes, the files shown going first, each cut said and its count kept
 mend.server.an ask of 50,000 files is made in seconds: what the push sends, the files a forge runs and the earlier paths
+mend.server.an attach on its way outlives the viewer there going, its own lost connection ends nobody, and one whose node dialed lapses with its connection
+mend.server.an attach over a viewer still connected asks its node to dial again, and the viewer there goes on until the new one comes
 mend.server.an export its node never sends ends in words a person can act on
 mend.server.an unborn HEAD commits the tree on nothing
 mend.server.anyone who sees a project reads its variables and the names of its secrets, and a shared one says who its secrets reach
@@ -81,6 +95,7 @@ mend.server.every code the server's sources send is one of its words
 mend.server.every kind of slot the hub counts has its bound, in the same order, and nothing else
 mend.server.every route asks what the walk's own table says it asks
 mend.server.every route the front serves has an id of its own: the API's, the node's, the captures' and the machines'
+mend.server.every stop reaches the terminal's node, a detached one's end is recorded at once, and an attached one's viewer is told
 mend.server.everything a push sends is searched: a key committed and removed, a PEM, a binary file, a login, and the names
 mend.server.git cut short at the bound is a cut list; output git does not write is refused
 mend.server.git's list of a real change past a small bound comes back as 413, not as no files
@@ -100,6 +115,9 @@ mend.server.the key the running server holds keeps every key derived from the ma
 mend.server.the list shows a session's connected terminals, newest first, with when a key last reached each
 mend.server.the listen address is an IPv4 literal and a port, and nothing else
 mend.server.the metrics page counts by route code, status class and outcome, never an id, and says the lease, the work at risk and how long requests took
+mend.server.the model catches a viewer's going that drops the attach on its way
+mend.server.the model catches an attach whose node dialed and that never lapses
+mend.server.the model catches an attach's lost connection that marks the terminal refused, which ends it when the viewer there goes
 mend.server.the pattern a test searches for the Git token with holds none of the token's forms, and matches each
 mend.server.the repositories cloned with no login are one binding for each host and port, each repository once
 mend.server.the smallest frames are taken at most a turn's worth at a time, the rest left whole for the next

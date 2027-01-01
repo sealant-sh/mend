@@ -1,0 +1,216 @@
+namespace node
+
+// What a viewer that attaches again is shown first (docs/blood-terminals.md, piece 3b): the tail of
+// the shell's journal, at most `REPLAY_MAX` bytes, cut where a terminal can start reading, with the
+// private modes in force at the cut said first. The tail holds only pieces of what a full-screen
+// program drew, and none of the modes it set long before (the alternate screen, the hidden
+// cursor, application keys, bracketed paste, the mouse): without them the screen a person sees is
+// wrong even after the program draws itself again. Pure: no emulator, only a scanner that knows
+// where an escape sequence begins and ends, and the modes it sets.
+
+/// The most of a journal's tail a reattach shows.
+pub const REPLAY_MAX: u64 = 262_144
+
+/// How far into the tail a line's start is looked for: a full-screen program, or a `\r` progress
+/// bar, may have its only line end near the end, and a cut there would show almost nothing.
+pub const REPLAY_LINE_WITHIN: u64 = 8_192
+
+/// The DEC private modes a replay restores, in the order they are said: the screen first, then
+/// what keys and the mouse send. 25 (the cursor shown) is on by default; every other is off.
+pub const REPLAY_MODES: [u64; 12] = [1049, 1047, 47, 25, 1, 66, 2004, 1000, 1002, 1003, 1006, 1015]
+
+@derive(Copy, Eq, Show)
+priv enum ScanState { Ground, Esc, EscInter, Csi, Osc, OscEsc, Str, StrEsc }
+
+/// Where a byte stream stands: inside which kind of escape sequence, and which modes it set.
+pub struct Scan {
+    priv state: ScanState = .Ground
+    /// A `CSI ?`, and the parameters of the CSI being read, at most 64 bytes of them.
+    priv private: bool = false
+    priv params: Vec<u8> = []
+    priv first: bool = false
+    /// Each of `REPLAY_MODES`, set or not.
+    priv modes: Vec<bool> = [false, false, false, true, false, false, false, false, false, false, false, false]
+    /// The application keypad (`ESC =`), reset by `ESC >`.
+    priv keypad: bool = false
+}
+
+pub fn Scan.new() -> Scan { Scan {} }
+
+/// Every mode as a terminal starts.
+priv fn Scan.defaults(mut s: Scan) {
+    for k in 0..REPLAY_MODES.len() { s.modes[k] = REPLAY_MODES[k] == 25 }
+    s.keypad = false
+}
+
+/// What a soft reset sets back: the cursor shown, normal cursor keys, the numeric keypad.
+priv fn Scan.soft_reset(mut s: Scan) {
+    for k in 0..REPLAY_MODES.len() {
+        let m = REPLAY_MODES[k]
+        if m == 25 { s.modes[k] = true }
+        if m == 1 || m == 66 { s.modes[k] = false }
+    }
+    s.keypad = false
+}
+
+/// Whether the stream stands outside every escape sequence.
+pub fn Scan.ground(s: Scan) -> bool { s.state == .Ground }
+
+priv fn Scan.set_modes(mut s: Scan, on: bool) {
+    let n: u64 = 0
+    let any = false
+    let i: u64 = 0
+    while i <= s.params.len() {
+        let b = if i < s.params.len() { s.params[i] } else { ';' }
+        if b >= '0' && b <= '9' {
+            n = std.num.min(n * 10 + (b - '0').to_u64(), 100_000)
+            any = true
+        } else if b == ';' {
+            if any { for k in 0..REPLAY_MODES.len() { if REPLAY_MODES[k] == n { s.modes[k] = on } } }
+            n = 0
+            any = false
+        }
+        i += 1
+    }
+}
+
+/// Takes one byte.
+pub fn Scan.take(mut s: Scan, b: u8) {
+    // CAN and SUB end any sequence; ESC starts a new one from anywhere but a string's end.
+    if b == 0x18 || b == 0x1a {
+        s.state = .Ground
+        return
+    }
+    match s.state {
+        .Ground => if b == 0x1b { s.state = .Esc },
+        .Esc => {
+            if b == '[' {
+                s.state = .Csi
+                s.private = false
+                s.params = []
+                s.first = true
+            } else if b == ']' { s.state = .Osc }
+            else if b == 'P' || b == 'X' || b == '^' || b == '_' { s.state = .Str }
+            else if b >= 0x20 && b <= 0x2f { s.state = .EscInter }
+            else if b == 0x1b { s.state = .Esc }
+            else {
+                if b == '=' { s.keypad = true }
+                if b == '>' { s.keypad = false }
+                // RIS, the terminal's whole reset, as `reset` sends after a program crashed.
+                if b == 'c' { s.defaults() }
+                s.state = .Ground
+            }
+        },
+        .EscInter => if b == 0x1b { s.state = .Esc } else if b < 0x20 || b > 0x2f { s.state = .Ground },
+        .Csi => {
+            if b == 0x1b {
+                s.state = .Esc
+            } else if b >= 0x40 && b <= 0x7e {
+                if s.private && (b == 'h' || b == 'l') { s.set_modes(b == 'h') }
+                // DECSTR, `CSI ! p`: the cursor shown, the keys and the keypad as they start.
+                if !s.private && b == 'p' && s.params.len() == 1 && s.params[0] == '!' { s.soft_reset() }
+                s.state = .Ground
+            } else {
+                if s.first && b == '?' { s.private = true }
+                else if s.params.len() < 64 { s.params.push(b) }
+                s.first = false
+            }
+        },
+        .Osc => if b == 0x07 { s.state = .Ground } else if b == 0x1b { s.state = .OscEsc },
+        .OscEsc => if b == '\\' { s.state = .Ground } else if b == 0x1b { s.state = .OscEsc } else { s.state = .Osc },
+        .Str => if b == 0x1b { s.state = .StrEsc },
+        .StrEsc => if b == '\\' { s.state = .Ground } else if b == 0x1b { s.state = .StrEsc } else { s.state = .Str },
+    }
+}
+
+/// The bytes that put a terminal in the modes this stream set, from a terminal in its defaults.
+pub fn Scan.restore(s: Scan) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for k in 0..REPLAY_MODES.len() {
+        let default = REPLAY_MODES[k] == 25
+        if s.modes[k] != default {
+            let seq = "\u{1b}[?${REPLAY_MODES[k]}${if s.modes[k] { "h" } else { "l" }}"
+            for b in std.bytes.of_str(seq).view_of() { out.push(b) }
+        }
+    }
+    if s.keypad { for b in std.bytes.of_str("\u{1b}=").view_of() { out.push(b) } }
+    out
+}
+
+/// Whether a byte is the second or later of a UTF-8 character.
+priv fn continuation(b: u8) -> bool { b >= 0x80 && b <= 0xbf }
+
+/// The last `max` bytes of a stream pushed to it, and what came before them scanned.
+pub struct Tail {
+    priv max: u64
+    /// The kept bytes are `buf[head..]`; `buf` is compacted once `head` passes `max`.
+    priv buf: Vec<u8> = []
+    priv head: u64 = 0
+    /// What fell out of the window, scanned.
+    priv scan: Scan = Scan.new()
+    /// Something was left out: dropped from the window, or lost before it (the guest's own limits).
+    priv cut: bool = false
+    /// How many bytes fell out of the window.
+    priv dropped: u64 = 0
+}
+
+pub fn Tail.new(max: u64) -> Tail { Tail { max: std.num.max(max, 1) } }
+
+/// Output that was lost before the window: the tail starts from a state nobody knows, and is cut
+/// as any other.
+pub fn Tail.lost(mut t: Tail) { t.cut = true }
+
+pub fn Tail.push(mut t: Tail, data: [u8]) {
+    for b in data { t.buf.push(b) }
+    let kept = t.buf.len() - t.head
+    if kept <= t.max { return }
+    let drop = kept - t.max
+    for i in t.head..t.head + drop { t.scan.take(t.buf[i]) }
+    t.head += drop
+    t.dropped += drop
+    t.cut = true
+    if t.head > t.max {
+        let rest = t.buf.len() - t.head
+        t.buf.copy_within(0, t.head, rest)
+        t.buf.truncate(rest)
+        t.head = 0
+    }
+}
+
+/// Where in `window` a terminal can start reading, given the scan of what came before it: just
+/// after the first line's end, within its first `REPLAY_LINE_WITHIN` bytes, that stands outside
+/// every escape sequence; else the first place outside every escape sequence and every
+/// character; else nowhere (its length).
+pub fn replay_start(before: Scan, window: [u8]) -> u64 {
+    let s = before.clone()
+    let first_safe: Option<u64> = .None
+    for i in 0..window.len() {
+        let b = window[i]
+        if s.ground() && !continuation(b) && first_safe is .None { first_safe = .Some(i) }
+        let was_ground = s.ground()
+        s.take(b)
+        if was_ground && b == '\n' && s.ground() && i < REPLAY_LINE_WITHIN {
+            let next = i + 1
+            if next == window.len() || !continuation(window[next]) { return next }
+        }
+    }
+    first_safe ?? window.len()
+}
+
+/// What the viewer is shown: the whole stream when nothing was left out; else the modes in force
+/// at the cut, then the tail from where a terminal can start reading.
+pub fn Tail.finish(t: Tail) -> Vec<u8> {
+    let (out, at) = t.cut_at()
+    for i in at - t.dropped + t.head..t.buf.len() { out.push(t.buf[i]) }
+    out
+}
+
+/// The modes to say first, and where in the stream pushed the tail starts.
+pub fn Tail.cut_at(t: Tail) -> (Vec<u8>, u64) {
+    if !t.cut { return ([], t.dropped) }
+    let window = t.buf[t.head..]
+    let start = replay_start(t.scan, window)
+    let s = t.scan.clone()
+    for i in 0..start { s.take(window[i]) }
+    (s.restore(), t.dropped + start)
+}

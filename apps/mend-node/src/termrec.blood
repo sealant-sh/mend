@@ -1,0 +1,205 @@
+namespace node
+
+// The terminals this machine runs, on its disk (docs/blood-terminals.md, piece 3): one record for
+// each, written before its shell starts and removed once the shell is gone, so the node owns a
+// terminal's life across its own restarts and the server's. A record holds no ticket and no
+// variable: only which terminal it is, whether a viewer is attached, and the times the sweep
+// decides by. The sweep (`sweep_step`) stops a terminal nobody attached for 10 minutes, or with no
+// key for 12 hours, attached or not; time the machine slept or the node was down gives a
+// terminal a fresh 10 minutes instead of counting.
+
+/// Nobody attached this long: the shell stops.
+pub const TERM_UNATTACHED_MS: u64 = 600_000
+/// No key this long, attached or not: the shell stops.
+pub const TERM_IDLE_MS: u64 = 43_200_000
+/// How often the sweep looks.
+pub const TERM_SWEEP_MS: u64 = 30_000
+/// A pass this long after the last one means the machine slept or the node was down.
+pub const TERM_GAP_MS: u64 = 3 * TERM_SWEEP_MS
+/// "Last typed" is written at most this often.
+pub const TERM_TYPED_EVERY_MS: u64 = 60_000
+
+@derive(std.Json, Eq, Show)
+pub struct TermRecord {
+    pub id: str
+    pub session: str
+    pub ws: str
+    pub inc: u64
+    /// The wall clock, in ms, when it opened and when a key last reached it.
+    pub opened_ms: u64
+    pub typed_ms: u64 = 0
+    /// A viewer's connection is open to it now.
+    pub attached: bool = false
+    /// How long nobody was attached, counted by the sweep's passes, and when the last pass was.
+    pub unattached_ms: u64 = 0
+    pub last_pass_ms: u64 = 0
+    /// Why it is being stopped, once it is: its worker tells the viewer this, not an exit.
+    @std.Json(omit_empty) pub stop_why: str = ""
+    /// Which worker's it is: 1 from its open, one more at each attach. A worker whose generation
+    /// is not the record's any more was replaced, and what it writes is not taken.
+    pub gen: u64 = 1
+}
+
+/// The wall clock, in ms.
+pub fn wall_ms() -> u64 needs { std.sys.Clock } {
+    let s = objstore.unix_now()
+    if s < 0 { 0 } else { s.to_u64() * 1_000 }
+}
+
+pub fn terminals_dir(root: str) -> str { std.path.join(root, "terminals") }
+
+priv fn term_record_path(root: str, id: str) -> str { std.path.join(terminals_dir(root), "$id.json") }
+
+priv fn save_term_record(root: str, r: TermRecord) needs { std.sys.Fs } fails { Broke } {
+    std.sys.Fs.make_dir_all(terminals_dir(root)) catch { e => fail io("make", e) }
+    std.sys.Fs.write_atomic(term_record_path(root, r.id), std.bytes.of_str(std.json.encode(r)).view_of()) catch { e => fail io("write", e) }
+}
+
+/// A change to one terminal's record, by whichever of its writers makes it: its worker, a stop,
+/// the sweep, or the serve's start. Each is applied whole under one lock (`term_change`).
+@derive(Eq, Show)
+pub enum TermChange {
+    /// The worker's, before its shell starts. A record that is there already stays as it is.
+    Open { rec: TermRecord }
+    /// The viewer of worker `gen` went, and its shell runs on.
+    Detach { gen: u64 }
+    /// A viewer attaches again: the record is attached, one generation on, whoever held it
+    /// before. Not one being stopped.
+    Attach
+    /// A key reached it, at `ms` on the wall clock.
+    Typed { ms: u64 }
+    /// Its shell is being stopped because `why`. The first word given is kept.
+    Stopping { why: str }
+    /// A pass of the sweep at `now`. One being stopped already is tried again.
+    Swept { now: u64, limit: u64, gap: u64 }
+    /// The node started again: no viewer is attached to anything.
+    Unattach
+    /// Its shell is gone, said by worker `gen`; 0 by a stop or the sweep, which any generation takes.
+    Remove { gen: u64 }
+}
+
+/// The one transition of a terminal's record, pure: the record after `c` (`None` for none), and
+/// why its shell must stop now, or "". A change to a record that is gone leaves it gone.
+pub fn term_step(cur: Option<TermRecord>, c: TermChange) -> (Option<TermRecord>, str) {
+    if c is .Open { rec } {
+        if cur is .Some(_) { return (cur.clone(), "") }
+        return (.Some(rec.clone()), "")
+    }
+    let .Some(r) = cur else { return (.None, "") }
+    let n = r.clone()
+    match c {
+        .Open { .. } => (.Some(n), ""),
+        .Detach { gen } => {
+            if gen != n.gen { return (.Some(n), "") }
+            n.attached = false
+            (.Some(n), "")
+        },
+        .Unattach => {
+            n.attached = false
+            (.Some(n), "")
+        },
+        .Attach => {
+            if !n.stop_why.is_empty() { return (.Some(n), "stopping") }
+            n.gen += 1
+            n.attached = true
+            (.Some(n), "")
+        },
+        .Typed { ms } => {
+            n.typed_ms = std.num.max(n.typed_ms, ms)
+            (.Some(n), "")
+        },
+        .Stopping { why } => {
+            if n.stop_why.is_empty() { n.stop_why = why.clone() }
+            (.Some(n), "")
+        },
+        .Swept { now, limit, gap } => {
+            if !n.stop_why.is_empty() {
+                let again = n.stop_why.clone()
+                return (.Some(n), again)
+            }
+            let (s, why) = sweep_step(n, now, limit, gap)
+            (.Some(s), why)
+        },
+        .Remove { gen } => if gen == 0 || gen == n.gen { (.None, "") } else { (.Some(n), "") },
+    }
+}
+
+priv fn terms_lock(root: str) -> str { std.path.join(root, "terminals.lock") }
+
+/// Applies `c` to the record of terminal `id` under the records' lock, and returns the record as
+/// it is after, and why its shell must stop (`term_step`).
+pub fn term_change(root: str, id: str, c: TermChange) -> (Option<TermRecord>, str) needs { std.sys.Fs } fails { Broke } {
+    std.sys.Fs.make_dir_all(terminals_dir(root)) catch { e => fail io("make", e) }
+    let lock = std.sys.Fs.lock_path(terms_lock(root)) catch { e => fail io("lock", e) }
+    let done: Result<(Option<TermRecord>, str), Broke> = try {
+        let cur = load_term_record(root, id)
+        let (next, why) = term_step(cur, c)
+        if next != cur {
+            match next {
+                .Some(r) => save_term_record(root, r)?,
+                .None => std.sys.Fs.remove(term_record_path(root, id)) catch { e => fail io("remove", e) },
+            }
+        }
+        (next, why)
+    }
+    std.sys.Fs.Lock.release(move lock)
+    done?
+}
+
+/// At the serve's start, before anything else touches them: every record unattached, since no
+/// viewer's connection outlives the node that held it.
+pub fn unattach_all(root: str) needs { std.sys.Fs, std.Log } {
+    for r in term_records(root) {
+        if !r.attached { continue }
+        let changed = try term_change(root, r.id, .Unattach)
+        if changed is .Err(b) { std.Log.log(.Warn, "node.terminal", "a terminal's record could not be marked unattached: ${b.why}", [.Str(telemetry.TERMINAL_ID, r.id), .Str(telemetry.ERROR_KIND, "fs.error"), .Str(telemetry.ERROR_PLACE, "node.terminal.unattach_all")]) }
+    }
+}
+
+pub fn load_term_record(root: str, id: str) -> Option<TermRecord> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(term_record_path(root, id))
+    let .Some(t) = text else { return .None }
+    (try std.json.decode<TermRecord>(t)).ok()
+}
+
+
+/// Every terminal's record on this machine. One that does not read is skipped: the sweep stops
+/// its shell as a leftover, since no record names it.
+pub fn term_records(root: str) -> Vec<TermRecord> needs { std.sys.Fs } {
+    let out: Vec<TermRecord> = []
+    let dir = terminals_dir(root)
+    let entries: Vec<std.sys.DirEntry> = (try std.sys.Fs.list(dir)).ok() ?? []
+    for e in entries {
+        if !e.name.ends_with(".json") { continue }
+        let text: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, e.name))
+        let .Some(t) = text else { continue }
+        let r: Option<TermRecord> = (try std.json.decode<TermRecord>(t)).ok()
+        if r is .Some(x) { out.push(x.clone()) }
+    }
+    out
+}
+
+/// One pass of the sweep over a record, at `now`: the record as it is after it, and why its
+/// shell must stop (`unattached` or `idle`), or "". A pass long after the last one (the machine
+/// slept, the node was down) or before it (the clock went back) starts the 10 minutes again.
+pub fn sweep_step(r: TermRecord, now: u64, unattached_max: u64 = TERM_UNATTACHED_MS, gap_ms: u64 = TERM_GAP_MS) -> (TermRecord, str) {
+    let n = r.clone()
+    let gap = n.last_pass_ms == 0 || now < n.last_pass_ms || now - n.last_pass_ms > gap_ms
+    if gap {
+        n.unattached_ms = 0
+    } else if !n.attached {
+        n.unattached_ms += now - n.last_pass_ms
+    } else {
+        n.unattached_ms = 0
+    }
+    n.last_pass_ms = now
+    let last = std.num.max(n.typed_ms, n.opened_ms)
+    if now >= last + TERM_IDLE_MS { return (n, "idle") }
+    if !n.attached && n.unattached_ms >= unattached_max { return (n, "unattached") }
+    (n, "")
+}
+
+/// For tests only: the sweep's period and the 10 minutes, shorter (`MEND_NODE_TEST_TERMINAL_SWEEP_MS`,
+/// `MEND_NODE_TEST_TERMINAL_UNATTACHED_MS`), so a suite sees a detached shell end.
+pub fn term_sweep_ms() -> u64 needs { std.sys.Env } { std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_TERMINAL_SWEEP_MS") ?? "") ?? TERM_SWEEP_MS }
+pub fn term_unattached_ms() -> u64 needs { std.sys.Env } { std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_TERMINAL_UNATTACHED_MS") ?? "") ?? TERM_UNATTACHED_MS }

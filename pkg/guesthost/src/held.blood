@@ -1,0 +1,72 @@
+namespace guesthost
+
+// Input for a process that may not be reading, sent without waiting and never lost: a terminal's
+// typing (docs/blood-terminals.md, piece 3). One piece is in flight at a time, so a piece the guest
+// refuses for want of room (`InputFull`) goes again before any after it, and the bytes arrive in
+// the order they were typed. Its caller goes on reading the process's output meanwhile, and gives
+// each reply it sees for `ids()` to `replied`.
+
+/// How long a piece the guest had no room for waits before it goes again.
+pub const HELD_RETRY_MS: u64 = 20
+
+pub struct HeldInput {
+    priv queue: Vec<u8> = []
+    /// The call in flight and how many of the queue's first bytes it carries.
+    priv flight: Option<(u64, u64)> = .None
+    priv retry_at: u64 = 0
+    /// The process is gone: what is typed after is dropped, and nothing more is sent.
+    priv gone: bool = false
+}
+
+pub fn HeldInput.new() -> HeldInput { HeldInput {} }
+
+/// Bytes waiting to reach the process, the piece in flight included.
+pub fn HeldInput.pending(h: HeldInput) -> u64 { h.queue.len() }
+
+pub fn HeldInput.push(mut h: HeldInput, data: [u8]) {
+    if h.gone { return }
+    for b in data { h.queue.push(b) }
+}
+
+/// Whether the process is gone, as a reply said: its exit is on its way.
+pub fn HeldInput.gone(h: HeldInput) -> bool { h.gone }
+
+/// The call whose reply the caller must hand back, if one is in flight.
+pub fn HeldInput.ids(h: HeldInput) -> Vec<u64> {
+    match h.flight { .Some((id, _)) => [id], .None => [] }
+}
+
+/// Sends the next piece when none is in flight and its retry is due.
+pub fn HeldInput.pump<S: ?Discard + Stream>(mut h: HeldInput, mut c: Conn<S>, name: str, now: u64) fails { Error } {
+    if h.gone || h.flight is .Some(_) || h.queue.is_empty() || now < h.retry_at { return }
+    let n = std.num.min(h.queue.len(), guestproto.MAX_FILE)
+    let id = c.send(.Write { name: name.clone(), data: h.queue[0..n].to_vec() })?
+    h.flight = .Some((id, n))
+}
+
+/// The reply to call `id`: the piece is taken, or goes again after a while, or the input cannot
+/// go on, and why in a person's words.
+pub fn HeldInput.replied(mut h: HeldInput, id: u64, reply: guestproto.Reply, now: u64) -> Result<(), str> {
+    let .Some((want, n)) = h.flight else { return .Ok(()) }
+    if id != want { return .Ok(()) }
+    h.flight = .None
+    match reply {
+        .Done => {
+            let rest = h.queue[n..].to_vec()
+            h.queue = rest
+            .Ok(())
+        },
+        .Failed { error: .InputFull } => {
+            h.retry_at = now + HELD_RETRY_MS
+            .Ok(())
+        },
+        // The process ended, or its input did: what waits is dropped, and its exit says the rest.
+        .Failed { error: .NotRunning } | .Failed { error: .InputClosed } | .Failed { error: .UnknownProcess } => {
+            h.gone = true
+            h.queue = []
+            .Ok(())
+        },
+        .Failed { error } => .Err("the guest refused the terminal's input: ${std.text.show(error)}"),
+        other => .Err("the guest answered the terminal's input with ${std.text.show(other)}"),
+    }
+}

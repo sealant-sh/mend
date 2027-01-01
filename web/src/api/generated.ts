@@ -3,7 +3,7 @@
 /* oxlint-disable */
 
 /** The API's revision: the SHA-256 of the document, as pkg/api/src/revision.blood says it. */
-export const API_REVISION = "21a28d3651decc3d1289e1b9ede38dd2ac1a5422e1dc322d1b3cebb3e22131e8";
+export const API_REVISION = "eb7b1bae672fd989b695245693c8aa33d9a5fed6e732cd6304f6f94532e275af";
 
 /** `GET /health`, which needs no key. `version` is the server's, and `node` the id of the node
  * whose channel is open, or empty when none is. `console` is what the server does with its web
@@ -7975,6 +7975,73 @@ export const OPERATIONS = {
     ]
    }
   }
+ },
+ "CloseTerminal": {
+  "id": "CloseTerminal",
+  "method": "POST",
+  "path": "/sessions/{id}/terminals/{terminal}/close",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   },
+   {
+    "name": "terminal",
+    "in": "path",
+    "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden",
+     "not_owner",
+     "origin"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found",
+     "no_terminal"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
  }
 } as const;
 
@@ -8107,6 +8174,7 @@ export interface Answers {
   readonly SetEnv: ProjectEnv;
   readonly OpenTerminal: TerminalTicket;
   readonly ListTerminals: TerminalList;
+  readonly CloseTerminal: Done;
 }
 
 /** Each event kind this version knows, and the schema of its data (`api.read_event`). */

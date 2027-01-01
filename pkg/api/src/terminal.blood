@@ -5,7 +5,7 @@ namespace api
 // /sessions/{id}/terminals`, which checks everything and answers a ticket; the ticket then opens
 // a WebSocket at `TERMINAL_PATH`, offered in `Sec-WebSocket-Protocol` beside `TERMINAL_PROTOCOL`.
 // Binary frames carry the terminal's bytes, both ways; text frames carry one JSON object each,
-// `{"t": …}`: `resize` from the client, `ended`, `skipped` and `replay` from the server.
+// `{"t": …}`: `resize` from the client, `ended`, `skipped`, `replay` and `live` from the server.
 
 /// The WebSocket's path: answered on the server's reactor, from memory alone.
 pub const TERMINAL_PATH: str = "/sessions/{id}/terminal"
@@ -121,6 +121,9 @@ pub fn skipped_frame(bytes: u64) -> str { "{\"t\":\"skipped\",\"bytes\":$bytes}"
 
 /// `{"t":"replay","bytes":N}`, before the journal's tail on an attach: the client resets first.
 pub fn replay_frame(bytes: u64) -> str { "{\"t\":\"replay\",\"bytes\":$bytes}" }
+
+/// `{"t":"live"}`, after a replay's tail: what follows is the shell's, as it comes.
+pub fn live_frame() -> str { "{\"t\":\"live\"}" }
 
 /// `{"t":"resize","rows":R,"cols":C}`, the client's.
 pub fn resize_frame(rows: u64, cols: u64) -> str { "{\"t\":\"resize\",\"rows\":$rows,\"cols\":$cols}" }

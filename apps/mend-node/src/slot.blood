@@ -89,6 +89,11 @@ pub enum Up {
     Release { session: str }
     /// From a terminal's worker: terminal `id` ended here, and its place is free.
     TermDone { id: str }
+    /// From a terminal's worker: terminal `id` of the session cannot start, and `why`, said on the
+    /// channel before the worker dials anything.
+    TermRefused { session: str, id: str, why: str, att: u64 = 1 }
+    /// From a terminal's worker or a slot: a detached terminal's shell was stopped (`why`).
+    TermEnded { session: str, id: str, why: str }
 }
 
 /// What every slot is told.
@@ -696,7 +701,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // sends the withdrawal and then the stop, and both are taken here together when the
         // agent was idle. The withdrawal's open runs first; the stop is saved on the next pass.
         if s.stop_ask > 0 && !withdraw_first(mut s) {
-            final_save(mut s)
+            final_save(mut s, up)
             continue
         }
         if !s.exports.is_empty() {
@@ -1381,7 +1386,7 @@ priv fn hold_final_save(cfg: Serve) needs { std.Log, std.sys.Fs, std.sys.Clock }
 /// The stop the server asked for: every process of the workspace stopped and a final save of a
 /// still disk, recorded for the ship manager to tell the server. The lanes ship it; the server
 /// says `saved` once every chain's final capture is registered.
-priv fn final_save(mut s: Slot) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+priv fn final_save(mut s: Slot, up: std.sync.Channel<Up>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let ask = s.stop_ask
     let wask = s.stop_wask
     s.stop_ask = 0
@@ -1425,6 +1430,7 @@ priv fn final_save(mut s: Slot) needs { std.sys.Threads, std.Log, runtime.Runtim
             .Ok(c) => {
                 let conn = c
                 if wask > 0 { let _ = deliver_ask(s.cfg.ctx.root, s.st.workspace, s.st.inc, wask, true, mut conn) }
+                stop_terminals_for_save(s.cfg.ctx.root, s.st.session, mut conn, up) // its terminals end before the freeze (docs/blood-terminals.md)
                 let got = try conn.save(true, ask, RESTORE_MS)
                 hang_up(conn)
                 if got is .Ok(_) { hold_final_save(s.cfg) }

@@ -56,6 +56,13 @@ priv fn feed_once() -> bool needs { sql.Db, Hub, std.sys.Clock } fails { sql.Err
 /// person removed or a project made private elsewhere ends its streams within this.
 pub const RECHECK_MS: u64 = 1_000
 
+/// How often sessions at work in a terminal are marked active.
+pub const TERM_ACTIVE_MS: u64 = 60_000
+
+/// How long after its start a server records as lost the terminals it finds open and no node
+/// said it holds: longer than a node takes to come back, and than a detached shell's 10 minutes.
+pub const TERM_LOST_AFTER_MS: u64 = 900_000
+
 /// Checks again that whoever opened each stream may still read its session, with the facts read
 /// now, and ends the streams of those who may not. One read for each credential and each session.
 pub fn recheck_streams() -> u64 needs { sql.Db, Hub } fails { sql.Error } {
@@ -87,6 +94,11 @@ pub fn recheck_streams() -> u64 needs { sql.Db, Hub } fails { sql.Error } {
 pub fn run_feeder(pool: sql.pg.Pool, handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let next_sweep = now_ms() + SWEEP_MS
     let next_recheck = now_ms() + RECHECK_MS
+    let next_active = now_ms() + TERM_ACTIVE_MS
+    // Terminals a server that died left open are recorded as lost once every node that holds
+    // one has had time to say so in its hello and have it kept.
+    let lost_at = now_ms() + TERM_LOST_AFTER_MS
+    let lost_done = false
     loop {
         if handle.is_done() { return }
         let now = now_ms()
@@ -110,6 +122,21 @@ pub fn run_feeder(pool: sql.pg.Pool, handle: http.ServerHandle) needs { std.Log,
         if now < next_recheck && Hub.terminal_unchecked() {
             let first = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try recheck_terminals() }
             if first is .Err(err) { std.Log.log(.Error, "server.feeder", "checking terminals' access failed: database error ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.feeder.run_feeder")]) }
+        }
+        if now >= next_active {
+            let touched = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.touch_active(Hub.terminal_active_sessions(now)) }
+            if touched is .Err(err) { std.Log.log(.Error, "server.feeder", "marking sessions at work in a terminal failed: database error ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.feeder.run_feeder")]) }
+            next_active = now + TERM_ACTIVE_MS
+        }
+        if !lost_done && now >= lost_at {
+            let lost = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.terminals_lost(Hub.terminal_ids()) }
+            match lost {
+                .Ok(k) => {
+                    lost_done = true
+                    if k > 0 { std.Log.log(.Info, "server.terminal", "recorded $k terminals a server that stopped without a word left open, and no machine holds", [.Uint(telemetry.COUNT, k)]) }
+                },
+                .Err(err) => std.Log.log(.Error, "server.terminal", "recording the terminals a stopped server left open failed: database error ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.feeder.run_feeder")]),
+            }
         }
         // A stream ended for access: its response ends when the reactor pulls it.
         if Hub.ended() { handle.wake() }

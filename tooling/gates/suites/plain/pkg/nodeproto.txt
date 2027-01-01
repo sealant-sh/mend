@@ -8,6 +8,7 @@ nodeproto.a project's Brokered secret names one header, its hosts, and its ports
 nodeproto.a project's variables and secrets name each once, hold no NUL, keep to the project's limits, and never show a value
 nodeproto.a refusal names a known kind, a host the proxy read, and something to say
 nodeproto.a terminal's messages carry its id, its size and a ticket that never shows, and refuse what they may not hold
+nodeproto.a terminal's stop and end say one of the words a terminal ends in
 nodeproto.a truncated, extended or other-version message is refused, never half read
 nodeproto.a turn's trace is a traceparent or nothing
 nodeproto.every message survives encoding and passes its own checks

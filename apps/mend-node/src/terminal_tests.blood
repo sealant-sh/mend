@@ -34,3 +34,102 @@ test "an agent, and the node's own commands, page nothing: the image's less woul
     let e = agent_env("agent", ["PAGER=more"])
     assert e[e.len() - 1] == "PAGER=more"
 }
+
+/// A guest in memory for a terminal's shells: it answers each call at once, and a `Stop` with the
+/// shell's exit after its reply, as `mend-guest` does for a shell that ends at the hang-up: to a
+/// client attached to that shell only, as the real one does.
+priv struct TermGuest {
+    inbox: wire.Decoder
+    out: std.bytes.Bytes
+    calls: Vec<guestproto.Request> = []
+    attached: Vec<str> = []
+}
+
+impl guesthost.Stream for TermGuest {
+    fn send(mut g: TermGuest, bytes: [u8]) fails { guesthost.Closed } {
+        g.inbox.push(bytes)
+        while (try g.inbox.next()).ok() is .Some(.Some(body)) {
+            let .Ok(call) = try guestproto.decode_call(body.view_of()) else { fail guesthost.Closed { why: "bad call" } }
+            g.calls.push(call.request.clone())
+            let reply: guestproto.Reply = if call.request is .Attach { from, .. } { .Attached { first: 0, next: from, dropped: 0 } } else { .Done }
+            wire.put(mut g.out, guestproto.encode_event(.Reply { id: call.id, reply }).view_of(), guesthost.FRAME_MAX) catch { _ => fail guesthost.Closed { why: "frame" } }
+            if call.request is .Attach { name, .. } { g.attached.push(name.clone()) }
+            if call.request is .Stop { name, .. } && g.attached.contains(name) {
+                wire.put(mut g.out, guestproto.encode_event(.Exited { name: name.clone(), seq: 0, exit: .Signal { signal: 1, core: false } }).view_of(), guesthost.FRAME_MAX) catch { _ => fail guesthost.Closed { why: "frame" } }
+            }
+        }
+    }
+    fn recv(mut g: TermGuest, mut into: std.bytes.Bytes, ms: u64) -> u64 fails { guesthost.Closed } {
+        let n = g.out.len()
+        into.push_bytes(g.out.view_of())
+        g.out.clear()
+        n
+    }
+}
+
+priv fn term_guest() -> guesthost.Conn<TermGuest> {
+    guesthost.Conn.open(TermGuest { inbox: wire.Decoder.new(guesthost.FRAME_MAX), out: std.bytes.Bytes.new() })
+}
+
+test "a resize while typing leaves the input's reply to its input, so what is typed after still goes" {
+    provide { std.sys.Host } {
+        let c = term_guest()
+        let held = guesthost.HeldInput.new()
+        let name = terminal_process("0123456789abcdef")
+        held.push(std.bytes.of_str("ls\r").view_of())
+        held.pump(mut c, name, 0)?
+        assert held.ids().len() == 1
+        // The keyboard of a phone opening is a resize, mid-word.
+        let (typed, ok) = term_in(mut c, mut held, name, .Resize { rows: 30, cols: 100 })
+        assert !typed && ok
+        let turns: u64 = 0
+        while held.pending() > 0 && turns < 20 {
+            turns += 1
+            let e = c.next_for_or_reply(name, 20, held.ids().view_of())?
+            if e is .Some(.Reply { id, reply }) { assert held.replied(id, reply, 0) is .Ok(()) }
+        }
+        assert held.pending() == 0 && held.ids().is_empty()
+        // And what is typed after goes too.
+        let (t2, ok2) = term_in(mut c, mut held, name, .Input { data: std.bytes.of_str("pwd\r") })
+        assert t2 && ok2
+        held.pump(mut c, name, 0)?
+        assert held.ids().len() == 1
+    }
+}
+
+test "the shells of a save's stop are stopped all at once, their exits heard, and waited for once" {
+    provide { std.sys.Host, std.Log.Null } {
+        let c = term_guest()
+        let t0 = std.sys.Clock.now()
+        let outcomes = stop_shells(mut c, ["term-a", "term-b", "term-c"], true)
+        let ms = (std.sys.Clock.now() - t0) / 1_000_000
+        assert outcomes == ["stopped", "stopped", "stopped"]
+        // Their exits came to this connection, so nothing waited out the 7 s.
+        assert ms < 2_000
+        let g = c.into_stream()
+        let order: Vec<str> = []
+        for r in g.calls {
+            match r {
+                .Stop { name, .. } => order.push("stop $name"),
+                .Remove { name } => order.push("remove $name"),
+                _ => (),
+            }
+        }
+        assert order == ["stop term-a", "stop term-b", "stop term-c", "remove term-a", "remove term-b", "remove term-c"]
+    }
+}
+
+test "a stop's answer says whether the shell stopped, was gone, or may still run" {
+    assert stop_outcome(.Ok(())) == "stopped"
+    assert stop_outcome(.Err(.Refused { error: .NotRunning })) == "gone"
+    assert stop_outcome(.Err(.Refused { error: .UnknownProcess })) == "gone"
+    assert stop_outcome(.Err(.Refused { error: .Frozen })) == "failed"
+    assert stop_outcome(.Err(.Timeout { what: "stop" })) == "failed"
+}
+
+test "a frame for the server that does not go detaches a terminal when the line broke, and ends it only for the node's own fault" {
+    assert put_end(.Sent) == ""
+    // The server gone, or the line reset, while a dev server prints: the shell runs on.
+    assert put_end(.Broken) == "closed"
+    assert put_end(.Unframed) == "failed"
+}

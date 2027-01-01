@@ -30,10 +30,18 @@ priv const RELAY_TOUCH_MS: u64 = 1_000
 /// until the next second, so one that sends as fast as it can takes no more of the thread.
 pub const RELAY_INPUT_PER_SECOND: u64 = 4_194_304
 
+/// The most a node connection waiting for its viewer takes in: an attach's replay, at most
+/// `nodeproto.REPLAY_MAX_BYTES`, its frames, and a little of what came live after it. Past it the
+/// connection is read no further, and TCP holds the node back, until its viewer comes or its attach
+/// is dropped.
+pub const RELAY_WAITING_MAX: u64 = 327_680
+
 /// A terminal's node connection: what the node sent, decoded as frames, and what goes to it.
 priv struct NodeEnd {
     raw: i32
     id: str
+    /// Which attach of its terminal it was dialed for (`TermEntry.att`).
+    att: u64
     dec: wire.Decoder = wire.Decoder.new(nodeproto.MAX_FRAME)
     out: std.bytes.Bytes = std.bytes.Bytes.new()
     sent: u64 = 0
@@ -45,9 +53,9 @@ priv struct NodeEnd {
 }
 
 /// Reads what the node sent into `n`'s decoder, at most a turn's worth, and not while it holds
-/// one already. `false` when the connection ended.
-priv fn NodeEnd.take_in(mut n: NodeEnd, now: u64) -> bool needs { std.sys.Net } {
-    if n.dec.buffered() >= RELAY_READ_PER_TURN { return true }
+/// `held` already. `false` when the connection ended.
+priv fn NodeEnd.take_in(mut n: NodeEnd, now: u64, held: u64 = RELAY_READ_PER_TURN) -> bool needs { std.sys.Net } {
+    if n.dec.buffered() >= held { return true }
     let buf = std.bytes.Bytes.new()
     let got = try relay_recv(n.raw, mut buf, RELAY_READ_PER_TURN)
     match got {
@@ -178,6 +186,9 @@ pub fn close_frame(code: u16, reason: str) -> std.bytes.Bytes {
 priv struct Viewer {
     raw: i32
     id: str
+    /// Which attach of its terminal it is (`TermEntry.att`): once the terminal's is another, a
+    /// newer viewer has it, and this one is replaced.
+    att: u64 = 1
     rx: Vec<u8> = []
     out: std.bytes.Bytes = std.bytes.Bytes.new()
     sent: u64 = 0
@@ -205,6 +216,11 @@ priv struct Viewer {
     /// The second its input is counted in, and how much it sent in it.
     input_ms: u64 = 0
     input_bytes: u64 = 0
+    /// It closed with 1000: on purpose, so its shell is stopped. Any other end only detaches it.
+    on_purpose: bool = false
+    /// What its node said on its channel of the shell's end, and when (`TermBook.ended_by`).
+    said: str = ""
+    said_ms: u64 = 0
 }
 
 priv fn relay_recv(raw: i32, mut into: std.bytes.Bytes, max: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
@@ -344,15 +360,46 @@ priv fn Viewer.from_node(mut v: Viewer, now: u64) -> bool needs { std.Log, std.s
                 std.Log.log(.Warn, "server.terminal", "a machine could not go on with a terminal: $why", [.Str(telemetry.TERMINAL_ID, v.id), .Str(telemetry.REASON, "failed")])
                 v.end(api.CLOSE_FAILED, why, .None, "failed", now)
             },
+            .Ended { why } => {
+                let e = api.Ended.of(why) ?? api.Ended.Stopped
+                v.end(e.close_code(), "the terminal ended: ${e.word()}", .Some((e, .None)), e.word(), now)
+            },
             .Beat => (),
+            // An attach: the viewer resets, takes the shell's recent output, then what is live.
+            .Replay { bytes } => v.text(api.replay_frame(bytes)),
+            .Live => v.text(api.live_frame()),
         }
     }
     v.node = .Some(move nn)
     if (!open || !there) && v.closing_ms == 0 {
+        // Its node said on its channel how the shell ended: that, not a line that went.
+        if !v.said.is_empty() {
+            v.end_as_said(now)
+            return true
+        }
         v.end(api.CLOSE_FAILED, if open { "the machine's connection for this terminal went silent" } else { "the machine's connection for this terminal ended" }, .None, "node_gone", now)
         return true
     }
     busy
+}
+
+/// How long a viewer waits for the shell's end on its node's own connection once the node said it
+/// on its channel: the connection's `Exited` carries the status, the channel's word does not.
+pub const RELAY_SAID_WAIT_MS: u64 = 3_000
+
+/// The close a node's word of a shell's end is said to a viewer as: its code, its reason, the
+/// `ended` frame, and the word its record keeps. `exit` has no status this way; `closed`, its owner's,
+/// is a normal close.
+pub fn said_close(word: str) -> (u16, str, Option<(api.Ended, Option<i64>)>, str) {
+    if word == "closed" { return (1000, "", .None, "closed") }
+    let e = api.Ended.of(word) ?? api.Ended.Stopped
+    let reason = if e == api.Ended.Exit { "the shell exited" } else { "the terminal ended: ${e.word()}" }
+    (e.close_code(), reason, .Some((e, .None)), e.word())
+}
+
+priv fn Viewer.end_as_said(mut v: Viewer, now: u64) {
+    let (code, reason, ended, why) = said_close(v.said)
+    v.end(code, reason, ended, why, now)
 }
 
 /// Ends the viewer: its last words as a text frame when it has them, then the close. Said once,
@@ -427,7 +474,7 @@ priv fn Viewer.read(mut v: Viewer, now: u64) -> bool needs { std.Log, Hub, std.s
                 v.bytes_in += bytes.len()
                 v.typed(bytes, now)
                 if !bytes.is_empty() && now >= v.touched_ms + RELAY_TOUCH_MS {
-                    Hub.terminal_touched(v.id, wall_text(), true)
+                    Hub.terminal_touched(v.id, wall_text(), true, now)
                     v.touched_ms = now
                 }
             },
@@ -436,8 +483,10 @@ priv fn Viewer.read(mut v: Viewer, now: u64) -> bool needs { std.Log, Hub, std.s
             .Ping { payload } => v.pong = .Some(payload.clone()),
             .Pong => (),
             .Close { code } => {
-                // Its close answered with its own code, as RFC 6455 asks.
+                // Its close answered with its own code, as RFC 6455 asks. 1000 is the person
+                // closing the terminal; any other (1001 for a page going away, or none) detaches it.
                 let c = if code == 1005 || code < 1000 { 1000 } else { code }
+                if code == 1000 { v.on_purpose = true }
                 v.end(c, "", .None, "closed", now)
             },
             .Bad { code, why } => {
@@ -486,10 +535,26 @@ priv fn Viewer.turn(mut v: Viewer, order: Option<TermOrder>, now: u64) -> bool n
     match order {
         .None => if !v.replaced { v.end(api.CLOSE_FAILED, "the server lost this terminal", .None, "failed", now) },
         .Some(o) => {
+            // A newer attach was spent: that viewer has the terminal, and this one goes, its node
+            // connection with it.
+            if o.att != v.att && !v.replaced {
+                v.replaced = true
+                v.end(api.Ended.Replaced.close_code(), "another viewer attached", .Some((api.Ended.Replaced, .None)), "replaced", now)
+            }
             v.checked = o.checked
             v.on_node = o.node
+            v.said = o.said.clone()
+            v.said_ms = o.said_ms
+            // Said on the channel and not on the terminal's own connection within its time: ended
+            // in the channel's word, never as a terminal the server lost.
+            if !v.said.is_empty() && v.closing_ms == 0 && !v.replaced && now >= v.said_ms + RELAY_SAID_WAIT_MS { v.end_as_said(now) }
             if o.end is .Some(e) && !v.replaced { v.end(e.close_code(), "the terminal ended: ${e.word()}", .Some((e, .None)), e.word(), now) }
             if !o.refused.is_empty() && !v.replaced { v.end(api.CLOSE_FAILED, o.refused, .None, "refused", now) }
+            if o.closed && !v.replaced && v.closing_ms == 0 {
+                // Its owner closed it elsewhere: a normal close, and its end is a close's.
+                v.on_purpose = true
+                v.end(1000, "the terminal was closed", .None, "closed", now)
+            }
         },
     }
     // Nothing is read or relayed until the feeder has decided again for this viewer.
@@ -555,20 +620,22 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
             for i in 0u64..vs.len() { vs[i].end(api.CLOSE_SERVER_STOPPING, "the server is stopping", .None, "server_stopping", now) }
         }
         // New viewers, each a terminal's; one attaching again replaces the one there.
-        while Hub.take_terminal_fd() is .Some((raw, id, early)) {
+        while Hub.take_terminal_fd() is .Some((raw, id, att, early)) {
             busy = true
             if stop_at != 0 || !relay_nonblocking(raw) {
                 std.sys.Net.close_quiet(std.os.from_raw(raw))
-                Hub.terminal_closed(id, now, 0, 0, if stop_at != 0 { "server_stopping" } else { "failed" })
+                Hub.terminal_closed(id, att, now, 0, 0, if stop_at != 0 { "server_stopping" } else { "failed" })
                 continue
             }
-            Hub.terminal_taken(id)
-            let v = Viewer { raw, id: id.clone(), rx: early.clone(), heard_ms: now, pinged_ms: now }
+            Hub.terminal_taken(id, att)
+            let v = Viewer { raw, id: id.clone(), att, rx: early.clone(), heard_ms: now, pinged_ms: now }
             for i in 0u64..vs.len() {
-                if vs[i].id != id || vs[i].replaced { continue }
+                if vs[i].id != id || vs[i].att > att { continue }
+                // The terminal's bytes go on counting; a stand-in's shell goes to the newer viewer.
                 v.shell = vs[i].shell.clone()
                 v.bytes_in = vs[i].bytes_in
                 v.bytes_out = vs[i].bytes_out
+                if vs[i].replaced { continue }
                 vs[i].replaced = true
                 vs[i].end(api.Ended.Replaced.close_code(), "another viewer attached", .Some((api.Ended.Replaced, .None)), "replaced", now)
             }
@@ -576,36 +643,33 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
             vs.push(v)
         }
         // Node connections, each a terminal's, kept until their viewer takes them.
-        while Hub.take_node_end() is .Some((raw, id, early)) {
+        while Hub.take_node_end() is .Some((raw, id, att, early)) {
             busy = true
             if stop_at != 0 || !relay_nonblocking(raw) {
                 std.sys.Net.close_quiet(std.os.from_raw(raw))
                 continue
             }
-            let n = NodeEnd { raw, id: id.clone(), since_ms: now, heard_ms: now, said_ms: now }
+            let n = NodeEnd { raw, id: id.clone(), att, since_ms: now, heard_ms: now, said_ms: now }
             n.dec.push(early.view_of())
             std.Log.log(.Info, "server.terminal", "a machine's connection for a terminal came", [.Str(telemetry.TERMINAL_ID, id)])
             ends.push(n)
         }
         let orders = Hub.terminal_orders()
-        // A viewer of a node terminal takes its node's connection once both are here; a newer
-        // viewer of the same terminal takes it from the one it replaces.
+        // A viewer of a node terminal takes its node's connection once both are here: its own
+        // attach's, which its node dialed for it, never the one of the viewer it replaces, which
+        // goes with that viewer. The node is told, so an attach's worker takes the terminal then.
         for i in 0u64..vs.len() {
             if vs[i].node is .Some(_) || vs[i].replaced || vs[i].done { continue }
             let j = ends.len()
             while j > 0 {
                 j -= 1
-                if ends[j].id != vs[i].id { continue }
+                if ends[j].id != vs[i].id || ends[j].att != vs[i].att { continue }
                 let taken: Option<NodeEnd> = try ends.remove(j)
-                vs[i].node = taken
+                let .Some(n) = move taken else { break }
+                let nn = n
+                let _ = nn.put(.Taken)
+                vs[i].node = .Some(move nn)
                 break
-            }
-            if vs[i].node is .None {
-                for k in 0u64..vs.len() {
-                    if k == i || vs[k].id != vs[i].id || !vs[k].replaced { continue }
-                    let moved = vs[k].node.take()
-                    vs[i].node = moved
-                }
             }
         }
         for i in 0u64..vs.len() {
@@ -613,20 +677,25 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
             for o in orders { if o.id == vs[i].id { order = .Some(o.clone()) } }
             if vs[i].turn(order, now) { busy = true }
         }
-        // A node connection waiting for its viewer is kept while its terminal lives, neither ended
-        // nor refused, and held to its beats: one that ends or goes silent first is told to the
-        // terminal at once, so its viewer is never left waiting.
+        // A node connection waiting for its viewer is kept while its attach is the terminal's,
+        // neither ended nor refused, or is on its way; and held to its beats: one that ends or goes
+        // silent first is told to the terminal at once, so no viewer is left waiting for it. What it
+        // takes in meanwhile is bounded, and a full one is the server not reading, not silence.
         let j = ends.len()
         while j > 0 {
             j -= 1
             let wanted = false
-            for o in orders { if o.id == ends[j].id && o.end is .None && o.refused.is_empty() { wanted = true } }
+            for o in orders {
+                if o.id != ends[j].id { continue }
+                if (o.att == ends[j].att && o.end is .None && o.refused.is_empty()) || o.pend == ends[j].att { wanted = true }
+            }
             if wanted && stop_at == 0 {
-                let open = ends[j].take_in(now)
+                let open = ends[j].take_in(now, RELAY_WAITING_MAX)
+                if ends[j].dec.buffered() >= RELAY_WAITING_MAX { ends[j].heard_ms = now }
                 let there = ends[j].beat(now)
                 let flushed = ends[j].flush()
                 if open && there && flushed { continue }
-                Hub.terminal_node_lost(ends[j].id, if open && flushed { "the machine's connection for this terminal went silent" } else { "the machine's connection for this terminal ended" })
+                Hub.terminal_node_lost(ends[j].id, ends[j].att, if open && flushed { "the machine's connection for this terminal went silent" } else { "the machine's connection for this terminal ended" })
             }
             std.sys.Net.close_quiet(std.os.from_raw(ends[j].raw))
             let _gone: Option<NodeEnd> = try ends.remove(j)
@@ -638,9 +707,18 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
             i -= 1
             if !vs[i].done && !(stop_at != 0 && now >= stop_at) { continue }
             std.sys.Net.close_quiet(std.os.from_raw(vs[i].raw))
-            // The node's connection goes with the terminal: its node stops the shell.
+            // The node's connection goes with the viewer; whether its shell does is the terminal's end.
             if vs[i].node is .Some(n) { std.sys.Net.close_quiet(std.os.from_raw(n.raw)) }
-            if !vs[i].replaced { Hub.terminal_closed(vs[i].id, now, vs[i].bytes_in, vs[i].bytes_out, if vs[i].why.is_empty() { "closed" } else { vs[i].why }) }
+            if !vs[i].replaced {
+                let why = if vs[i].why.is_empty() { "closed" } else { vs[i].why.clone() }
+                if vs[i].on_purpose {
+                    Hub.terminal_closed_on_purpose(vs[i].id, vs[i].att, now, vs[i].bytes_in, vs[i].bytes_out)
+                } else if vs[i].on_node && detaches(why) {
+                    Hub.terminal_detached(vs[i].id, vs[i].att, now, vs[i].bytes_in, vs[i].bytes_out)
+                } else {
+                    Hub.terminal_closed(vs[i].id, vs[i].att, now, vs[i].bytes_in, vs[i].bytes_out, why)
+                }
+            }
             let _gone: Option<Viewer> = try vs.remove(i)
         }
         if stop_at != 0 && vs.is_empty() {
@@ -650,3 +728,11 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
         if !busy { sleep_ms(if vs.is_empty() { 50 } else { 5 }) }
     }
 }
+
+/// Whether a viewer that ended for `why` only detaches its node terminal, whose shell runs on: it
+/// went without closing it (its connection dropped, a close other than 1000, silence), or the
+/// server is stopping. Any other end is the terminal's.
+/// Whether a viewer that ended `why` leaves its terminal detached, its shell running on its node:
+/// it went, the server is stopping, or the line to the node dropped (a machine asleep, a cut
+/// line). The node's next hello ends it if the node no longer holds it (`TermBook.unnamed`).
+pub fn detaches(why: str) -> bool { why == "closed" || why == "gone" || why == "server_stopping" || why == "node_gone" }

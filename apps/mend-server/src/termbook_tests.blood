@@ -22,7 +22,7 @@ test "a ticket opens its terminal once, for its session and its credential, befo
     // The right one opens it, once.
     let e = TermBook {}
     assert e.mint(entry("aaaaaaaaaaaaaaaa", "s1", [9], false)) is .Ok(())
-    assert e.spend("s1", [9], [1, 2, 3], false, 2_000) == .Some("aaaaaaaaaaaaaaaa")
+    assert e.spend("s1", [9], [1, 2, 3], false, 2_000) == .Some(("aaaaaaaaaaaaaaaa", 1))
     assert e.spend("s1", [9], [1, 2, 3], false, 2_000) == .None
     assert e.spend("s1", [], [1, 2, 3], false, 2_000) == .None
     // A ticket spent in vain frees its terminal's place, recorded as never connected.
@@ -39,7 +39,7 @@ test "a browser's ticket needs an Origin the server is reached at, and a key's d
     assert b.spend("s1", [9], [1, 2, 3], false, 2_000) == .None
     let c = TermBook {}
     assert c.mint(entry("aaaaaaaaaaaaaaaa", "s1", [9], true)) is .Ok(())
-    assert c.spend("s1", [9], [1, 2, 3], true, 2_000) == .Some("aaaaaaaaaaaaaaaa")
+    assert c.spend("s1", [9], [1, 2, 3], true, 2_000) == .Some(("aaaaaaaaaaaaaaaa", 1))
 }
 
 test "tickets count against a session's 4 and the server's 64, and one that expires frees its place and is recorded" {
@@ -48,8 +48,8 @@ test "tickets count against a session's 4 and the server's 64, and one that expi
     assert b.mint(entry("bbbbbbbbbbbbbbbb", "s1", [50], false)) == .Err(.Session)
     assert b.mint(entry("bbbbbbbbbbbbbbbb", "s2", [50], false)) is .Ok(())
     // One is opened; the others expire.
-    assert b.spend("s1", [0], [1, 2, 3], false, 2_000) == .Some("aaaaaaaaaaaaaaa0")
-    b.taken("aaaaaaaaaaaaaaa0")
+    assert b.spend("s1", [0], [1, 2, 3], false, 2_000) == .Some(("aaaaaaaaaaaaaaa0", 1))
+    b.taken("aaaaaaaaaaaaaaa0", 1)
     b.expire(40_000)
     let (mine, all) = b.counts("s1")
     assert mine == 1 && all == 1
@@ -71,13 +71,13 @@ test "a viewer attaches again only to a connected terminal of the same session a
     assert !b.attachable("s1", "aaaaaaaaaaaaaaaa", 2)
     assert !b.attachable("s1", "ffffffffffffffff", 1)
     let bob = access.Actor { person: "ann", org: "o1", role: .Member, credential: "web:w1" }
-    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [8], 60_000)
+    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [8], 60_000) == Rearm.Viewer
     // The new ticket is the new credential's; the old credential cannot spend it.
     assert b.spend("s1", [8], [1, 2, 3], true, 3_000) == .None
-    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [8], 60_000)
-    assert b.spend("s1", [8], [4], true, 3_000) == .Some("aaaaaaaaaaaaaaaa")
+    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [8], 60_000) == Rearm.Viewer
+    assert b.spend("s1", [8], [4], true, 3_000) == .Some(("aaaaaaaaaaaaaaaa", 1))
     // An expired ticket of a connected terminal only goes: the terminal stays.
-    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [7], 4_000)
+    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [7], 4_000) == Rearm.Viewer
     b.expire(5_000)
     assert b.attachable("s1", "aaaaaaaaaaaaaaaa", 1)
     assert b.take_ends().is_empty()
@@ -90,12 +90,12 @@ test "the feeder's answer lets bytes flow, or ends the terminal for access, and 
     assert b.spend("s1", [9], [1, 2, 3], false, 2_000) is .Some(_)
     assert b.viewers().len() == 1
     assert b.orders() == [TermOrder { id: "aaaaaaaaaaaaaaaa", checked: false, end: .None }]
-    b.decided("aaaaaaaaaaaaaaaa", true)
+    let _ = b.decided("aaaaaaaaaaaaaaaa", true, 0)
     assert b.orders() == [TermOrder { id: "aaaaaaaaaaaaaaaa", checked: true, end: .None }]
-    b.decided("aaaaaaaaaaaaaaaa", false)
+    let _ = b.decided("aaaaaaaaaaaaaaaa", false, 0)
     assert b.orders() == [TermOrder { id: "aaaaaaaaaaaaaaaa", checked: true, end: .Some(.Access) }]
     // Ending for access is final: a later yes does not undo it.
-    b.decided("aaaaaaaaaaaaaaaa", true)
+    let _ = b.decided("aaaaaaaaaaaaaaaa", true, 0)
     assert b.orders()[0].end == .Some(.Access)
     assert b.of_session("s1").is_empty()
     b.closed("aaaaaaaaaaaaaaaa", 11_500, 10, 20, "access")
@@ -142,8 +142,8 @@ test "a viewer the relay never took ends its terminal within the time it has, an
     let c = TermBook {}
     assert c.mint(entry("bbbbbbbbbbbbbbbb", "s1", [9], false)) is .Ok(())
     assert c.spend("s1", [9], [1, 2, 3], false, 2_000) is .Some(_)
-    c.taken("bbbbbbbbbbbbbbbb")
-    assert c.rearm("bbbbbbbbbbbbbbbb", ann(), [1, 2, 3], false, [8], 60_000)
+    c.taken("bbbbbbbbbbbbbbbb", 1)
+    assert c.rearm("bbbbbbbbbbbbbbbb", ann(), [1, 2, 3], false, [8], 60_000) == Rearm.Viewer
     assert c.spend("s1", [8], [1, 2, 3], false, 3_000) is .Some(_)
     c.expire(3_000 + TERM_TAKE_MS)
     assert c.counts("s1") == (1, 1) && c.take_ends().is_empty()
@@ -161,23 +161,23 @@ priv fn node_entry(id: str, session: str, ticket: Vec<u8>, node_ticket: Vec<u8>)
 test "a node's ticket opens its terminal's connection once, for the node the terminal was asked of" {
     let b = TermBook {}
     assert b.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
-    assert !b.spend_node("aaaaaaaaaaaaaaaa", "n2", [7], 2_000)
+    assert b.spend_node("aaaaaaaaaaaaaaaa", "n2", [7], 2_000) == 0
     // Spent by the wrong node: gone for the right one too.
-    assert !b.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000)
+    assert b.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000) == 0
     let c = TermBook {}
     assert c.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
-    assert !c.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 31_000)
+    assert c.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 31_000) == 0
     let d = TermBook {}
     assert d.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
-    assert !d.spend_node("aaaaaaaaaaaaaaaa", "n1", [6], 2_000)
+    assert d.spend_node("aaaaaaaaaaaaaaaa", "n1", [6], 2_000) == 0
     let e = TermBook {}
     assert e.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
-    assert e.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000)
-    assert !e.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000)
+    assert e.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000) == 1
+    assert e.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000) == 0
     // The stand-in's terminal has no node connection to open.
     let f = TermBook {}
     assert f.mint(entry("bbbbbbbbbbbbbbbb", "s1", [9], false)) is .Ok(())
-    assert !f.spend_node("bbbbbbbbbbbbbbbb", "", [], 2_000)
+    assert f.spend_node("bbbbbbbbbbbbbbbb", "", [], 2_000) == 0
     // The node dialed and no viewer yet: listed, so the relay keeps the node's connection.
     let orders = e.orders()
     assert orders.len() == 1 && orders[0].node
@@ -188,15 +188,15 @@ test "a node's ticket opens its terminal's connection once, for the node the ter
 test "a node's refusal reaches the viewer, only from its own node and only before it dialed, and a node that never dials refuses it" {
     let b = TermBook {}
     assert b.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
-    assert !b.refused_by("aaaaaaaaaaaaaaaa", "n2", "no")
-    assert b.refused_by("aaaaaaaaaaaaaaaa", "n1", "the session's workspace is not on this machine")
+    assert !b.refused_by("aaaaaaaaaaaaaaaa", "n2", 1, "no")
+    assert b.refused_by("aaaaaaaaaaaaaaaa", "n1", 1, "the session's workspace is not on this machine")
     assert b.spend("s1", [9], [1, 2, 3], false, 2_000) is .Some(_)
     assert b.orders()[0].refused == "the session's workspace is not on this machine"
-    assert !b.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000)
+    assert b.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000) == 0
     let c = TermBook {}
     assert c.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
-    assert c.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000)
-    assert !c.refused_by("aaaaaaaaaaaaaaaa", "n1", "late")
+    assert c.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000) == 1
+    assert !c.refused_by("aaaaaaaaaaaaaaaa", "n1", 1, "late")
     // Never dialed, no viewer: gone when its ticket is, recorded as refused.
     let d = TermBook {}
     assert d.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
@@ -208,7 +208,7 @@ test "a node's refusal reaches the viewer, only from its own node and only befor
     let e = TermBook {}
     assert e.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
     assert e.spend("s1", [9], [1, 2, 3], false, 2_000) is .Some(_)
-    e.taken("aaaaaaaaaaaaaaaa")
+    e.taken("aaaaaaaaaaaaaaaa", 1)
     e.expire(31_000)
     assert e.orders()[0].refused.contains("did not open")
 }
@@ -217,13 +217,305 @@ test "a node that dials before its viewer keeps its terminal, and its connection
     let b = TermBook {}
     assert b.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
     assert b.orders().is_empty()
-    assert b.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 1_500)
+    assert b.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 1_500) == 1
     // The node came first: listed, so the relay keeps its connection, with no viewer yet.
     assert b.orders().len() == 1 && b.orders()[0].node && b.orders()[0].end is .None
     b.expire(3_000)
     assert b.counts("s1") == (1, 1)
     // Its connection lost before the viewer came: the viewer is told when it comes.
-    b.node_lost("aaaaaaaaaaaaaaaa", "the machine's connection for this terminal ended")
+    b.node_lost("aaaaaaaaaaaaaaaa", 1, "the machine's connection for this terminal ended")
     assert b.spend("s1", [9], [1, 2, 3], false, 4_000) is .Some(_)
     assert b.orders()[0].refused == "the machine's connection for this terminal ended"
+}
+
+priv fn open_on_node(mut b: TermBook, id: str, session: str) {
+    let e = node_entry(id, session, [1], [2])
+    assert b.mint(e) is .Ok(())
+    assert b.spend(session, [1], [1, 2, 3], false, 2_000) is .Some(_)
+    assert b.spend_node(id, "n1", [2], 2_000) == 1
+    // The relay took its viewer.
+    b.taken(id, 1)
+}
+
+test "a viewer that goes without closing detaches a node's terminal, which stays in the list and the limits, and a stand-in's ends" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    b.detached("aaaaaaaaaaaaaaaa", 1, 5_000, 3, 4)
+    assert b.counts("s1") == (1, 1)
+    assert b.take_ends().is_empty()
+    let l = b.of_session("s1")
+    assert l.len() == 1 && !l[0].attached
+    // Nothing for the relay to do for it, and its access is still checked.
+    assert b.orders().is_empty()
+    assert b.viewers().len() == 1
+    let c = TermBook {}
+    assert c.mint(entry("bbbbbbbbbbbbbbbb", "s1", [1], false)) is .Ok(())
+    assert c.spend("s1", [1], [1, 2, 3], false, 2_000) is .Some(_)
+    c.detached("bbbbbbbbbbbbbbbb", 1, 5_000, 0, 0)
+    assert c.counts("s1") == (0, 0) && c.take_ends()[0].why == "closed"
+}
+
+test "every stop reaches the terminal's node, a detached one's end is recorded at once, and an attached one's viewer is told" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    open_on_node(mut b, "bbbbbbbbbbbbbbbb", "s1")
+    b.detached("bbbbbbbbbbbbbbbb", 1, 5_000, 0, 0)
+    let stops = b.stop_session("s1", "stopped", 6_000)
+    assert stops.len() == 2 && stops[0].node == "n1" && stops[0].why == "stopped"
+    // The detached one is recorded now; the attached one waits for its viewer's close.
+    let ends = b.take_ends()
+    assert ends.len() == 1 && ends[0].terminal == "bbbbbbbbbbbbbbbb" && ends[0].why == "stopped"
+    assert b.orders()[0].end == .Some(.Stopped)
+    // A close of an attached one closes its viewer as a close, not as an ending.
+    let c = TermBook {}
+    open_on_node(mut c, "cccccccccccccccc", "s2")
+    assert c.stop("cccccccccccccccc", "closed", 6_000) is .Some(_)
+    assert c.orders()[0].closed && c.orders()[0].end is .None
+    // Access ended for a detached one: stopped on its node, and recorded.
+    let d = TermBook {}
+    open_on_node(mut d, "dddddddddddddddd", "s3")
+    d.detached("dddddddddddddddd", 1, 5_000, 0, 0)
+    assert d.decided("dddddddddddddddd", false, 7_000) is .Some(_)
+    assert d.take_ends()[0].why == "access" && d.counts("s3") == (0, 0)
+}
+
+test "a node's word ends only its own terminals, and activity is an attached terminal typed in within the hour" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    b.detached("aaaaaaaaaaaaaaaa", 1, 5_000, 0, 0)
+    assert b.ended_by("aaaaaaaaaaaaaaaa", "n2", "unattached", 9_000) == NodeSaid.NotMine
+    assert b.ended_by("aaaaaaaaaaaaaaaa", "n1", "unattached", 9_000) == NodeSaid.Closed
+    assert b.take_ends()[0].why == "unattached" && !b.holds("aaaaaaaaaaaaaaaa")
+    let c = TermBook {}
+    open_on_node(mut c, "bbbbbbbbbbbbbbbb", "s2")
+    assert c.active_sessions(10_000).is_empty()
+    c.touched("bbbbbbbbbbbbbbbb", "2027-01-01T00:00:00Z", true, 10_000)
+    assert c.active_sessions(10_000 + 3_599_000) == ["s2"]
+    assert c.active_sessions(10_000 + 3_600_000).is_empty()
+}
+
+test "a viewer's end detaches when it went without closing, the server stops, or the line to its machine dropped" {
+    assert detaches("closed") && detaches("gone") && detaches("server_stopping") && detaches("node_gone")
+    assert !detaches("exit") && !detaches("access") && !detaches("protocol") && !detaches("refused")
+}
+
+test "a hello ends every terminal its node had taken and no longer names, and none still being opened" {
+    let b = TermBook {}
+    // Detached: its machine slept, or its end was said while the channel was down.
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    b.detached("aaaaaaaaaaaaaaaa", 1, 5_000, 0, 0)
+    // Attached, its node's connection still up as far as the server knows.
+    open_on_node(mut b, "bbbbbbbbbbbbbbbb", "s1")
+    // Named in the hello: it goes on.
+    open_on_node(mut b, "cccccccccccccccc", "s2")
+    b.detached("cccccccccccccccc", 1, 5_000, 0, 0)
+    // Still being opened: its node has not dialed, and may write its record only after.
+    assert b.mint(node_entry("dddddddddddddddd", "s2", [5], [6])) is .Ok(())
+    // Another node's.
+    let other = node_entry("eeeeeeeeeeeeeeee", "s3", [7], [8])
+    other.node = "n2"
+    other.detached = true
+    b.entries.push(other)
+    let ended = b.unnamed("n1", ["cccccccccccccccc"], 6_000)
+    assert ended == ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]
+    // The detached one's end is recorded now, as lost, and its place is free.
+    let ends = b.take_ends()
+    assert ends.len() == 1 && ends[0].terminal == "aaaaaaaaaaaaaaaa" && ends[0].why == "lost"
+    assert !b.holds("aaaaaaaaaaaaaaaa")
+    // The attached one's viewer is told.
+    let told = false
+    for o in b.orders() { if o.id == "bbbbbbbbbbbbbbbb" && o.refused == "the machine no longer has this terminal's shell" { told = true } }
+    assert told
+    assert b.holds("cccccccccccccccc") && b.holds("dddddddddddddddd") && b.holds("eeeeeeeeeeeeeeee")
+}
+
+test "a detached terminal its owner closes frees its place at once, and its stop is for its node" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    b.detached("aaaaaaaaaaaaaaaa", 1, 5_000, 0, 0)
+    let st = b.stop("aaaaaaaaaaaaaaaa", "closed", 6_000)
+    assert st == .Some(TermStop { node: "n1", session: "s1", id: "aaaaaaaaaaaaaaaa", why: "closed" })
+    assert b.counts("s1") == (0, 0) && b.of_session("s1").is_empty()
+}
+
+test "a stop kept for a node that was away is said again at its hello while it holds the shell, and is done when it does not" {
+    let a = TermStop { node: "n1", session: "s1", id: "aaaaaaaaaaaaaaaa", why: "closed" }
+    let b = TermStop { node: "n1", session: "s1", id: "bbbbbbbbbbbbbbbb", why: "access" }
+    let c = TermStop { node: "n2", session: "s2", id: "cccccccccccccccc", why: "moved" }
+    let (again, kept) = stops_at_hello([a.clone(), b, c.clone()], "n1", ["aaaaaaaaaaaaaaaa"])
+    assert again == [a.clone()]
+    assert kept == [a.clone(), c.clone()]
+}
+
+test "a node's word of a shell's end on its channel ends a terminal nobody is attached to, and only notes it for one a viewer has, which its relay ends once with its bytes" {
+    let b = TermBook {}
+    // Attached: the channel overtook the terminal's own connection.
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    assert b.ended_by("aaaaaaaaaaaaaaaa", "n1", "exit", 7_000) == NodeSaid.Noted
+    assert b.holds("aaaaaaaaaaaaaaaa") && b.take_ends().is_empty()
+    let o = b.orders()
+    assert o.len() == 1 && o[0].said == "exit" && o[0].said_ms == 7_000
+    // A second word keeps the first.
+    assert b.ended_by("aaaaaaaaaaaaaaaa", "n1", "stopped", 7_100) == NodeSaid.Noted
+    assert b.orders()[0].said == "exit"
+    // The relay then ends it, its bytes with it: one record.
+    b.closed("aaaaaaaaaaaaaaaa", 8_000, 12, 34, "exit")
+    let ends = b.take_ends()
+    assert ends.len() == 1 && ends[0].bytes_in == 12 && ends[0].bytes_out == 34 && ends[0].why == "exit"
+    // A viewer on its way, its ticket not spent: noted too.
+    let c = TermBook {}
+    assert c.mint(node_entry("bbbbbbbbbbbbbbbb", "s1", [1], [2])) is .Ok(())
+    assert c.spend_node("bbbbbbbbbbbbbbbb", "n1", [2], 2_000) == 1
+    assert c.ended_by("bbbbbbbbbbbbbbbb", "n1", "exit", 3_000) == NodeSaid.Noted
+    assert c.take_ends().is_empty()
+    // Detached: ended now.
+    let d = TermBook {}
+    open_on_node(mut d, "cccccccccccccccc", "s1")
+    d.detached("cccccccccccccccc", 1, 5_000, 0, 0)
+    assert d.ended_by("cccccccccccccccc", "n1", "unattached", 9_000) == NodeSaid.Closed
+    assert d.take_ends().len() == 1
+}
+
+test "a node's word is said to its viewer in its own words, never as a terminal the server lost" {
+    assert said_close("exit") == (4000, "the shell exited", .Some((api.Ended.Exit, .None)), "exit")
+    assert said_close("stopped").0 == 4002 && said_close("idle").0 == 4001 && said_close("access").0 == 4004
+    assert said_close("closed") == (1000, "", .None, "closed")
+    // A word a viewer has no ending for is a stop, not a failure.
+    assert said_close("unattached").0 == 4002
+}
+
+test "a detached terminal on a node is attached to again with a ticket for its viewer and one for its node, and stays detached if either never comes" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    b.detached("aaaaaaaaaaaaaaaa", 1, 5_000, 0, 0)
+    assert b.attachable("s1", "aaaaaaaaaaaaaaaa", 2)
+    // Another session's, another incarnation, or one no node holds: not attached to.
+    assert !b.attachable("s2", "aaaaaaaaaaaaaaaa", 2) && !b.attachable("s1", "aaaaaaaaaaaaaaaa", 3)
+    let c = TermBook {}
+    assert c.mint(entry("bbbbbbbbbbbbbbbb", "s1", [1], false)) is .Ok(())
+    assert !c.attachable("s1", "bbbbbbbbbbbbbbbb", 0)
+    // With no node ticket nothing is armed; with one, its node must dial again.
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000) == Rearm.No
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    // A wrong credential spends the ticket and ends nothing: it is still there, detached.
+    assert b.spend("s1", [8], [4, 4, 4], false, 6_000) is .None
+    assert b.holds("aaaaaaaaaaaaaaaa") && b.take_ends().is_empty() && b.of_session("s1").len() == 1
+    // Nobody spends the next one, and the node never dials: detached again, not ended.
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    b.expire(61_000)
+    assert b.holds("aaaaaaaaaaaaaaaa") && b.take_ends().is_empty()
+    assert b.of_session("s1").len() == 1 && !b.of_session("s1")[0].attached
+    // It comes: the viewer spends its ticket, the node its own, and it is attached.
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 90_000, [9]) == Rearm.Node
+    assert b.spend("s1", [8], [1, 2, 3], false, 62_000) == .Some(("aaaaaaaaaaaaaaaa", 4))
+    assert b.spend_node("aaaaaaaaaaaaaaaa", "n1", [9], 62_000) == 4
+    b.touched("aaaaaaaaaaaaaaaa", "", true, 62_000)
+    assert b.of_session("s1")[0].attached
+}
+
+test "a reattach its node refuses leaves the terminal detached, its shell running" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    b.detached("aaaaaaaaaaaaaaaa", 1, 5_000, 0, 0)
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    assert b.spend("s1", [8], [1, 2, 3], false, 6_000) == .Some(("aaaaaaaaaaaaaaaa", 2))
+    assert b.refused_by("aaaaaaaaaaaaaaaa", "n1", 2, "every one of this machine's terminal workers is busy: try again")
+    // The relay tells the viewer, and ends its connection as refused: the terminal is detached again.
+    b.closed("aaaaaaaaaaaaaaaa", 7_000, 0, 0, "refused")
+    assert b.holds("aaaaaaaaaaaaaaaa") && b.take_ends().is_empty()
+    assert b.attachable("s1", "aaaaaaaaaaaaaaaa", 2)
+    // One never attached to again is ended by a refusal, as before.
+    let c = TermBook {}
+    open_on_node(mut c, "bbbbbbbbbbbbbbbb", "s1")
+    c.closed("bbbbbbbbbbbbbbbb", 7_000, 0, 0, "refused")
+    assert !c.holds("bbbbbbbbbbbbbbbb")
+}
+
+test "an attach over a viewer still connected asks its node to dial again, and the viewer there goes on until the new one comes" {
+    // Spent: the node is asked, the old viewer keeps its connection until then, and the new
+    // viewer waits for the node's new one.
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000) == Rearm.No
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    assert b.orders().len() == 1 && b.orders()[0].refused.is_empty()
+    assert b.spend("s1", [8], [1, 2, 3], false, 6_000) == .Some(("aaaaaaaaaaaaaaaa", 2))
+    assert b.spend_node("aaaaaaaaaaaaaaaa", "n1", [9], 6_100) == 2
+    assert b.holds("aaaaaaaaaaaaaaaa") && b.take_ends().is_empty()
+    // Never spent: the ticket lapses, and the viewer there goes on, nothing pending.
+    let c = TermBook {}
+    open_on_node(mut c, "bbbbbbbbbbbbbbbb", "s1")
+    assert c.rearm("bbbbbbbbbbbbbbbb", ann(), [1, 2, 3], false, [8], 30_000, [9]) == Rearm.Node
+    c.expire(31_000)
+    assert c.holds("bbbbbbbbbbbbbbbb") && c.take_ends().is_empty()
+    assert c.orders().len() == 1 && c.orders()[0].refused.is_empty() && c.orders()[0].end is .None
+    assert c.spend("s1", [8], [1, 2, 3], false, 31_500) is .None
+    // Refused by its node before the new viewer came: dropped, the viewer there untouched.
+    let d = TermBook {}
+    open_on_node(mut d, "cccccccccccccccc", "s1")
+    assert d.rearm("cccccccccccccccc", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    assert d.refused_by("cccccccccccccccc", "n1", 2, "every one of this machine's terminal workers is busy: try again")
+    assert d.orders()[0].refused.is_empty() && d.holds("cccccccccccccccc")
+    assert d.spend("s1", [8], [1, 2, 3], false, 7_000) is .None
+    // Refused after it came: the new viewer is told.
+    let e = TermBook {}
+    open_on_node(mut e, "dddddddddddddddd", "s1")
+    assert e.rearm("dddddddddddddddd", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    assert e.spend("s1", [8], [1, 2, 3], false, 6_000) == .Some(("dddddddddddddddd", 2))
+    assert e.refused_by("dddddddddddddddd", "n1", 2, "the terminal's shell is gone from this machine")
+    assert e.orders()[0].refused == "the terminal's shell is gone from this machine"
+}
+
+test "a viewer that goes after its node said the shell ended leaves nothing detached: the terminal ends in the node's word, with the relay's bytes" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    // `exit` typed, the channel's word first, then the tab closed before the relay acted.
+    assert b.ended_by("aaaaaaaaaaaaaaaa", "n1", "exit", 7_000) == NodeSaid.Noted
+    b.detached("aaaaaaaaaaaaaaaa", 1, 7_050, 5, 9)
+    assert !b.holds("aaaaaaaaaaaaaaaa") && b.counts("s1") == (0, 0)
+    let ends = b.take_ends()
+    assert ends.len() == 1 && ends[0].why == "exit" && ends[0].bytes_in == 5 && ends[0].bytes_out == 9
+}
+
+test "an attach on its way outlives the viewer there going, its own lost connection ends nobody, and one whose node dialed lapses with its connection" {
+    // The viewer there goes between the POST and the new WebSocket: the new ticket still opens,
+    // on a terminal now detached, with the connection its node dialed for it.
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    assert b.spend_node("aaaaaaaaaaaaaaaa", "n1", [9], 5_000) == 2
+    b.detached("aaaaaaaaaaaaaaaa", 1, 5_100, 0, 0)
+    assert b.orders().len() == 1 && b.orders()[0].pend == 2
+    assert b.spend("s1", [8], [1, 2, 3], false, 5_200) == .Some(("aaaaaaaaaaaaaaaa", 2))
+    let o = b.orders()[0].clone()
+    assert o.att == 2 && o.pend == 0 && o.refused.is_empty()
+    // The replaced viewer's end, said after, is not the terminal's.
+    b.detached("aaaaaaaaaaaaaaaa", 1, 5_300, 0, 0)
+    b.viewer_closed("aaaaaaaaaaaaaaaa", 1, 5_300, 0, 0, "refused")
+    assert b.holds("aaaaaaaaaaaaaaaa") && b.entries[0].connected && b.take_ends().is_empty()
+    // The attach's connection lost before its viewer came: the attach goes, the viewer there
+    // stays, told nothing.
+    let c = TermBook {}
+    open_on_node(mut c, "bbbbbbbbbbbbbbbb", "s1")
+    assert c.rearm("bbbbbbbbbbbbbbbb", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    assert c.spend_node("bbbbbbbbbbbbbbbb", "n1", [9], 5_000) == 2
+    c.node_lost("bbbbbbbbbbbbbbbb", 2, "the machine's connection for this terminal ended")
+    assert c.orders()[0].refused.is_empty() && c.orders()[0].pend == 0 && c.orders()[0].att == 1
+    assert c.spend("s1", [8], [1, 2, 3], false, 6_000) is .None
+    // Its node dialed and its viewer never came: it lapses, and the relay's orders no longer
+    // keep its connection.
+    let d = TermBook {}
+    open_on_node(mut d, "cccccccccccccccc", "s1")
+    assert d.rearm("cccccccccccccccc", ann(), [1, 2, 3], false, [8], 30_000, [9]) == Rearm.Node
+    assert d.spend_node("cccccccccccccccc", "n1", [9], 5_000) == 2
+    d.expire(30_000)
+    assert d.orders()[0].pend == 0 && d.orders()[0].att == 1 && d.entries[0].pend is .None
+    // A refusal names its attach: one of an attach replaced by a newer one drops nothing.
+    let e = TermBook {}
+    open_on_node(mut e, "dddddddddddddddd", "s1")
+    assert e.rearm("dddddddddddddddd", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    assert e.rearm("dddddddddddddddd", ann(), [1, 2, 3], false, [7], 60_000, [6]) == Rearm.Node
+    assert !e.refused_by("dddddddddddddddd", "n1", 2, "busy")
+    assert e.orders()[0].pend == 3
+    assert e.spend("s1", [8], [1, 2, 3], false, 6_000) is .None
 }

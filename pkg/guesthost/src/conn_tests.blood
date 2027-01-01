@@ -173,3 +173,74 @@ test "a full queue stops the reading and drops nothing" {
         assert c.next_for("git", 1_000)? == .Some(out_of("git", 0))
     }
 }
+
+test "input held for a process that is not reading goes in order, a piece refused for room going again before the next" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        let f = Fake.new(64)
+        f.full = 3
+        f.noise = 2
+        let c = Conn.open(f)
+        let h = HeldInput {}
+        let typed: Vec<u8> = []
+        for i in 0u64..(guestproto.MAX_FILE * 2 + 10) { typed.push((i % 251).to_u8()) }
+        h.push(typed.view_of())
+        let now: u64 = 0
+        let outputs: u64 = 0
+        let turns: u64 = 0
+        while h.pending() > 0 && turns < 1_000 {
+            turns += 1
+            now += 25
+            h.pump(mut c, "p", now)?
+            let e = c.next_for_or_reply("noise", 5, h.ids().view_of())?
+            match e {
+                .Some(.Reply { id, reply }) => assert h.replied(id, reply, now) is .Ok(()),
+                .Some(.Output { .. }) => outputs += 1,
+                _ => (),
+            }
+        }
+        assert h.pending() == 0
+        // The output went on meanwhile, and every byte reached the guest in order, once.
+        assert outputs > 0
+        let back = c.into_stream()
+        let got: Vec<u8> = []
+        for r in back.calls { if r is .Write { data, .. } { for b in data { got.push(b) } } }
+        let refused: u64 = 3
+        let sent: u64 = 0
+        for r in back.calls { if r is .Write { .. } { sent += 1 } }
+        assert sent == 3 + refused
+        // The refused pieces were sent again: drop them to compare what was taken.
+        assert got.len() >= typed.len()
+        let taken: Vec<u8> = []
+        let i: u64 = 0
+        for r in back.calls {
+            if r is .Write { data, .. } {
+                i += 1
+                if i > refused { for b in data { taken.push(b) } }
+            }
+        }
+        assert taken == typed
+    }
+}
+
+test "input the guest refuses for another reason ends it in words" {
+    let h = HeldInput {}
+    h.push([1, 2, 3])
+    h.flight = .Some((7, 3))
+    let r = h.replied(7, .Failed { error: .System { errno: 5 } }, 0)
+    assert r is .Err(_)
+    assert h.replied(8, .Done, 0) is .Ok(())
+}
+
+test "input for a process that ended is dropped, and nothing more is sent, so its exit is what is said" {
+    for error in [guestproto.Error.NotRunning, guestproto.Error.InputClosed, guestproto.Error.UnknownProcess] {
+        let h = HeldInput {}
+        h.push([1, 2, 3])
+        h.flight = .Some((7, 3))
+        assert h.replied(7, .Failed { error: error.clone() }, 0) is .Ok(())
+        assert h.gone() && h.pending() == 0 && h.ids().is_empty()
+        // What is typed after the exit goes nowhere.
+        h.push([4, 5])
+        assert h.pending() == 0
+    }
+}

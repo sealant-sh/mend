@@ -27,6 +27,7 @@ api.every waiting code is its own, and each says who must act with a word the su
 api.no console page or file answers at an API route's path, or the other way round
 api.pairing codes: as shown, forgiving case and the dash, refusing look-alikes
 api.rows an older server wrote, without the fields added since, read with their defaults
+api.the document names each parameter of a path, the terminal's beside the session's
 api.the eleven schemas written by hand name what their structs encode, and require what their decodes require
 api.the matcher sees an overlap that is there
 api.the terminal routes share one path, a ticket's POST and the owner's list

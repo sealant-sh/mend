@@ -27,6 +27,8 @@ priv fn every_to_server() -> Vec<ToServer> {
         .NetworkAt { session: S, serial: 3 },
         .NetworkAt { session: S, serial: 0, why: "unreadable: network.json" },
         .TerminalRefused { session: S, id: "0123456789abcdef", why: "the session's workspace is not here" },
+        .TerminalEnded { session: S, id: "0123456789abcdef", why: "unattached" },
+        .Hello { version: VERSION, node: "n0a1b2c3d4e", sessions: [], program: "0.1.0-blood", platform: "linux/x86_64", slots: 4, terminals: [TermMark { session: S, id: "0123456789abcdef", inc: 2, attached: true }] },
         .Beat,
     ]
 }
@@ -63,6 +65,8 @@ priv fn every_to_node() -> Vec<ToNode> {
         .Terminal { session: S, id: "0123456789abcdef", inc: 2, rows: 24, cols: 80, ticket: TermTicket { value: T64 } },
         .Kept { kept: [] },
         .Kept { kept: [Kept { project: "0d4e61a2-53d6-4eaa-bb6f-9afad67cc378", repo: "/srv/src/app" }, Kept { project: "0d4e61a2-53d6-4eaa-bb6f-9afad67cc378", repo: "https://git.test/acme/app.git" }] },
+        .Terminal { session: S, id: "0123456789abcdef", inc: 2, rows: 24, cols: 80, ticket: TermTicket { value: T64 }, attach: true },
+        .TerminalStop { session: S, id: "0123456789abcdef", why: "access" },
         .Beat,
     ]
 }
@@ -303,13 +307,21 @@ test "a terminal's messages carry its id, its size and a ticket that never shows
     assert ToNode.Terminal { session: S, id: "0123456789abcdef", inc: 1, rows: 24, cols: 80, ticket: TermTicket { value: "short" } }.problem() == .Some("ticket")
     assert ToServer.TerminalRefused { session: S, id: "nope", why: "" }.problem() == .Some("terminal")
     // The terminal's own frames, both ways.
-    let ins: Vec<TermIn> = [.Input { data: [1, 2, 3] }, .Resize { rows: 30, cols: 100 }, .Beat]
+    let ins: Vec<TermIn> = [.Input { data: [1, 2, 3] }, .Resize { rows: 30, cols: 100 }, .Beat, .Taken]
     for m in ins { assert decode_term_in(encode_term_in(m).view_of())? == m && m.problem() is .None }
-    let outs: Vec<TermOut> = [.Output { data: [104, 105] }, .Exited { code: 3 }, .Exited { signal: 9 }, .Failed { why: "the guest is gone" }, .Beat]
+    let outs: Vec<TermOut> = [.Output { data: [104, 105] }, .Exited { code: 3 }, .Exited { signal: 9 }, .Failed { why: "the guest is gone" }, .Ended { why: "idle" }, .Beat, .Replay { bytes: 4_096 }, .Live]
     for m in outs { assert decode_term_out(encode_term_out(m).view_of())? == m && m.problem() is .None }
     let big: Vec<u8> = []
     for _ in 0u64..MAX_TERM_BYTES + 1 { big.push(0) }
     assert TermIn.Input { data: big.clone() }.problem() == .Some("input")
     assert TermOut.Output { data: big }.problem() == .Some("output")
     assert TermIn.Resize { rows: 0, cols: 80 }.problem() == .Some("size")
+    assert TermOut.Replay { bytes: REPLAY_MAX_BYTES + 1 }.problem() == .Some("replay")
+}
+
+test "a terminal's stop and end say one of the words a terminal ends in" {
+    assert ToNode.TerminalStop { session: S, id: "0123456789abcdef", why: "because" }.problem() == .Some("terminal")
+    assert ToServer.TerminalEnded { session: S, id: "0123456789abcdef", why: "" }.problem() == .Some("terminal")
+    assert TermOut.Ended { why: "bored" }.problem() == .Some("ended")
+    assert ToNode.TerminalStop { session: S, id: "0123456789abcdef", why: "closed" }.session() == S
 }

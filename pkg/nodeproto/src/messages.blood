@@ -14,7 +14,12 @@ namespace nodeproto
 /// `TERMINAL_PATH`), which a node before it would refuse the channel for.
 /// 21 (its place kept, the number 24): the repositories a node may keep (`ToNode.Kept`,
 /// `Run.project`), where a node before it would keep none (docs/blood-kept-packs.md).
-pub const VERSION: u8 = 24
+/// 25: a terminal's life on
+/// its node (`ToNode.TerminalStop`, `ToServer.TerminalEnded`, `TermOut.Ended`, `Hello.terminals`):
+/// a node before it would stop a shell whenever its connection ended. 26: attaching to a running
+/// shell again (`Terminal.attach`, `TermOut.Replay`, `TermOut.Live`, `TermIn.Taken`): a node before it would start
+/// a second shell of the terminal's id, and refuse it.
+pub const VERSION: u8 = 26
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
@@ -168,7 +173,7 @@ pub enum ToServer {
     /// `sentry`: where it can send error reports, `own` (a Sentry its operator named), `makers`
     /// (its program's built-in one only) or `off` (neither): what the operator's page lists of
     /// the nodes that would send nothing.
-    Hello { version: u8, node: str, sessions: Vec<Mark>, program: str, platform: str, slots: u64, sentry: str = "off" }
+    Hello { version: u8, node: str, sessions: Vec<Mark>, program: str, platform: str, slots: u64, sentry: str = "off", terminals: Vec<TermMark> = [] }
     /// What the machine has free for new sessions, in MiB: its memory available, and its disk
     /// where workspaces are kept. Its own word, sent every `ROOM_MS`.
     Room { memory_mib: u64, disk_mib: u64 }
@@ -190,7 +195,11 @@ pub enum ToServer {
     Refused { session: str, hosts: Vec<RefusedHost>, dropped: u64 = 0 }
     /// The node could not start terminal `id` of the session, and `why`, in a person's words: it
     /// dials no connection for it.
-    TerminalRefused { session: str, id: str, why: str }
+    /// `att`: which of the terminal's attaches, as `ToNode.Terminal` said it.
+    TerminalRefused { session: str, id: str, why: str, att: u64 = 1 }
+    /// Terminal `id` of the session ended on this machine with nobody attached (`why`: `unattached`,
+    /// `idle`, `stopped`, `exit`): its place is free.
+    TerminalEnded { session: str, id: str, why: str }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
@@ -275,12 +284,17 @@ pub enum ToNode {
     /// as the agent has them. The node dials `TERMINAL_PATH` with `ticket` (one use, 30 s) and
     /// relays the shell's bytes there; or says `TerminalRefused`. A workspace in another
     /// incarnation here is refused.
-    Terminal { session: str, id: str, inc: u64, rows: u64, cols: u64, ticket: TermTicket }
+    /// `att` numbers the terminal's attaches, 1 for its open: a refusal says which it refuses.
+    Terminal { session: str, id: str, inc: u64, rows: u64, cols: u64, ticket: TermTicket, attach: bool = false, att: u64 = 1 }
     /// The repositories this node may keep a copy of, whole (docs/blood-kept-packs.md): each
     /// project and repository address of a session on it whose owner has access. Sent after
     /// `Welcome` and at each change. The node drops every kept one not on it before it takes
     /// anything more; a node that heard none keeps and serves nothing kept.
     Kept { kept: Vec<Kept> }
+    /// Stop terminal `id`'s shell, attached or not, and forget it: `why` is `api.Ended`'s word
+    /// (`stopped`, `moved`, `access`) or `closed`, its owner's own. The way every shell is stopped
+    /// but by its node's sweep and its own exit.
+    TerminalStop { session: str, id: str, why: str }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
@@ -305,6 +319,18 @@ pub struct ToolsToken {
 
 /// The most tools one `Tools` names.
 pub const MAX_TOOLS: u64 = 8
+/// A terminal this machine runs, in its hello: the server decides again whether it may go on.
+@derive(bind.Pack, Eq, Show)
+pub struct TermMark {
+    pub session: str
+    pub id: str
+    pub inc: u64
+    pub attached: bool = false
+}
+
+/// The most terminals a hello names.
+pub const MAX_TERM_MARKS: u64 = 64
+
 /// A terminal's ticket for its node's connection: never shown.
 @derive(bind.Pack, Eq, Show)
 pub struct TermTicket {
@@ -319,6 +345,10 @@ pub enum TermIn {
     /// Nothing but that the server is there: sent when it sent nothing for `BEAT_MS`, and a node
     /// that heard nothing for `QUIET_MS` takes the connection for dead, as on the channel.
     Beat
+    /// The viewer this connection was dialed for has it: sent once, before anything it typed. An
+    /// attach's worker takes the terminal's record only then, so one whose viewer never comes
+    /// leaves the worker before it as it was.
+    Taken
 }
 
 /// From a node to the server, on a terminal's own connection: what the shell wrote, and how it
@@ -328,8 +358,16 @@ pub enum TermOut {
     Output { data: Vec<u8> }
     Exited { code: i64 = 0, signal: i64 = 0 }
     Failed { why: str }
+    /// The node stopped the shell itself: `why` is `idle` (no key for 12 hours) or `stopped` (the
+    /// session's final save), said to the viewer in those words.
+    Ended { why: str }
     /// Nothing but that the node is there, as `TermIn.Beat`.
     Beat
+    /// On an attach: the shell's recent output follows, `bytes` of it in `Output`, and the viewer
+    /// resets its screen first.
+    Replay { bytes: u64 }
+    /// On an attach: what came before was the replay, and what follows is the shell's, live.
+    Live
 }
 
 /// A variable of a project's, or a Direct secret's value: never shown, since one body carries
