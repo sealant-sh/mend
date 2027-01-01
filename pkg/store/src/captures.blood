@@ -554,12 +554,16 @@ pub fn ask_save_in(tx: sql.Tx, id: str) -> Option<i64> needs { sql.Db } fails { 
 pub struct AskRow {
     pub session_id: str
     pub ask: i64
+    /// The machine the session is on is drained (by its person, or being removed, which drains
+    /// it) or its owner left its organization: `drain_asks`'s condition, read with the stop, so a
+    /// drain's stop is never sent ahead of the login it withdraws.
+    pub drained: bool = false
 }
 
 /// Sessions whose stop is under way, newest first: at most 256. A save that is not saved waits
 /// for the person to ask again, which makes it `stopping`.
 pub fn open_saves() -> Vec<AskRow> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id::text AS session_id, save_ask AS ask FROM sessions WHERE save_state IN ('stopping', 'saving') AND save_ask > 0 ORDER BY save_asked_at DESC LIMIT 256".query_as<AskRow>()?
+    sql"SELECT s.id::text AS session_id, s.save_ask AS ask, coalesce(n.drained_at IS NOT NULL OR n.owner_left_at IS NOT NULL, false) AS drained FROM sessions s LEFT JOIN nodes n ON n.id::text = s.node_id AND n.revoked_at IS NULL WHERE s.save_state IN ('stopping', 'saving') AND s.save_ask > 0 ORDER BY s.save_asked_at DESC LIMIT 256".query_as<AskRow>()?
 }
 
 /// The session's save is back to live: a person gave it a new prompt.

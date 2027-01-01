@@ -213,3 +213,68 @@ test "a wait whose write fails is said at the next look, not taken for said" {
         assert words == store.NO_MACHINE_WORDS
     }
 }
+
+/// What channel `i` was told, in order: "withdrawn" (a login refused), "login", "git", "stop", or
+/// "other".
+priv fn told_kinds(e: Engine, i: u64) -> Vec<str> {
+    let d = wire.Decoder.new(nodeproto.MAX_FRAME)
+    d.push(e.links[i].out.view_of())
+    let kinds: Vec<str> = []
+    loop {
+        let got = try d.next()
+        let .Ok(.Some(f)) = got else { return kinds }
+        let m = try nodeproto.decode_to_node(f.view_of())
+        kinds.push(match m {
+            .Ok(.Login { refused, .. }) => if refused.is_empty() { "login" } else { "withdrawn" },
+            .Ok(.Git { .. }) => "git",
+            .Ok(.Stop { .. }) => "stop",
+            _ => "other",
+        })
+    }
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a drain's stop goes after its login's withdrawal, drained by the stop's own row though the engine's copy of the machines is older than the drain" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+        let .Some(url) = store.test_database_url("drain stop order") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new() }
+                for n in ["m1", "m2", "m3"] {
+                    let l = new_link(-1, n, "", now_ms())
+                    l.hello = true
+                    l.logins.insert("00000000-0000-4000-8000-00000000000${n[1..2]}", "3/ok")
+                    e.links.push(l)
+                }
+                // The copy says none is drained; m3's copy says it is.
+                e.machines.insert("m1", machine_row("m1", false))
+                e.machines.insert("m2", machine_row("m2", false))
+                e.machines.insert("m3", machine_row("m3", true))
+                // m1: drained since the copy was read. Its row says so, and the login goes first.
+                stop_on(mut e, 0, store.AskRow { session_id: "00000000-0000-4000-8000-000000000001", ask: 1, drained: true }, "m1", 0, 0)?
+                // m2: not drained: the stop alone, and the login stays lent.
+                stop_on(mut e, 1, store.AskRow { session_id: "00000000-0000-4000-8000-000000000002", ask: 1, drained: false }, "m2", 0, 0)?
+                // m3: the copy's word is kept too.
+                stop_on(mut e, 2, store.AskRow { session_id: "00000000-0000-4000-8000-000000000003", ask: 1, drained: false }, "m3", 0, 0)?
+                (told_kinds(e, 0), told_kinds(e, 1), told_kinds(e, 2), e.links[1].logins.lookup("00000000-0000-4000-8000-000000000002") ?? "")
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let (one, two, three, kept) = got?
+        if one != ["withdrawn", "stop"] || two != ["stop"] || three != ["withdrawn", "stop"] { std.sys.Stdio.eprintln("told: ${std.text.show(one)} ${std.text.show(two)} ${std.text.show(three)}") }
+        assert one == ["withdrawn", "stop"]
+        assert two == ["stop"]
+        assert three == ["withdrawn", "stop"]
+        assert kept == "3/ok"
+    }
+}

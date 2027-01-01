@@ -107,6 +107,8 @@ pub fn answer_machines(route: api.Route, g: access.Grant, req: http.Request) -> 
         .EvictMachine => {
             let .Some(m) = store.granted_machine(g)? else { return no(404, "not_found", "no such resource") }
             if !store.remove_machine(g)? { return no(404, "not_found", "no such resource") }
+            // The engine reads it drained now, not at its next reload of the machines.
+            Hub.tokens_changed()
             Hub.kick()
             let now = store.granted_machine(g)? ?? m
             reply(200, api.MachineChanged { machine: machine_of(now), said: "it is drained: each session it runs is saved, stopped and goes on elsewhere, its workspaces are removed, and then its token opens nothing; an hour from now it is cut off whatever is left, and what was not saved stays on it" })
@@ -123,11 +125,14 @@ pub fn answer_machines(route: api.Route, g: access.Grant, req: http.Request) -> 
                 },
                 "drain" => {
                     let _ = store.drain_machine(g, true)?
+                    // The engine reads it drained now, not at its next reload of the machines.
+                    Hub.tokens_changed()
                     "it takes no new session; each it runs is saved and stopped, and goes on on another machine at its next prompt"
                 },
                 "undrain" => {
                     if m.removing { return no(409, "removing", "it is being removed") }
                     let _ = store.drain_machine(g, false)?
+                    Hub.tokens_changed()
                     "it takes sessions again"
                 },
                 "limit" => {

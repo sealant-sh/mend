@@ -771,7 +771,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         }
         if !due { s.login_open_failed = 0 }
         let lease_now = load_lease(workspace_dir(s.cfg.ctx.root, s.st.workspace))
-        let step = idle_login_step(due, held_from(record_now(s.cfg, s.st.workspace), lease_now.is_some()), s.login_open_failed, now_ms() - std.num.min(s.login_open_failed_ms, now_ms()), final_saved(lease_now))
+        let step = idle_login_step(due, held_from(record_now(s.cfg, s.st.workspace), lease_now.is_some()), s.login_open_failed, now_ms() - std.num.min(s.login_open_failed_ms, now_ms()), final_saved(lease_now, s.stop_ask))
         let withdraw = step == IdleLogin.Open
         if withdraw { s.login_opening = version }
         // Its proxy alone, until it takes the login: tried again a while later when it does not,
@@ -1277,9 +1277,12 @@ pub fn not_saved_words(why: guestproto.SaveFault, detail: str, count: u64) -> st
 /// was live, or it was of another incarnation) is never overtaken: no turn can be ordered against it.
 pub fn overtakes(stop_ask: u64, stop_wask: u64, ask: u64) -> bool { stop_ask > 0 && stop_wask > 0 && ask > stop_wask }
 
-/// Whether a lease says its workspace's final save froze it: every process stopped for a stop.
-pub fn final_saved(lease: Option<LeaseFile>) -> bool {
-    match lease { .Some(l) => l.frozen && l.stop_ask > 0, .None => false }
+/// Whether a lease says its workspace's final save froze it: every process stopped for a stop, and
+/// for stop `pending` (or a later one) when one is pending. A workspace an earlier stop froze and
+/// nothing thawed since is not saved for a newer stop: opening it for a withdrawn login thaws it,
+/// and the newer stop's final save then comes after, and freezes it again.
+pub fn final_saved(lease: Option<LeaseFile>, pending: u64 = 0) -> bool {
+    match lease { .Some(l) => l.frozen && l.stop_ask > 0 && l.stop_ask >= pending, .None => false }
 }
 
 /// What a pending stop's final save is decided on: whether the slot's login is a withdrawn one,
@@ -1309,7 +1312,7 @@ priv fn stop_login(s: Slot) -> StopLogin needs { std.sys.Fs, std.sys.Clock } {
     let lease = load_lease(workspace_dir(s.cfg.ctx.root, s.st.workspace))
     let (withdrawn, version) = match s.login { .Some(l) => (!l.refused.is_empty(), l.version), .None => (false, 0u64) }
     let stale = login_stale(s)
-    let step = idle_login_step(withdrawn && stale && version != s.withdraw_tried, held_from(record_now(s.cfg, s.st.workspace), lease.is_some()), s.login_open_failed, now_ms() - std.num.min(s.login_open_failed_ms, now_ms()), final_saved(lease))
+    let step = idle_login_step(withdrawn && stale && version != s.withdraw_tried, held_from(record_now(s.cfg, s.st.workspace), lease.is_some()), s.login_open_failed, now_ms() - std.num.min(s.login_open_failed_ms, now_ms()), final_saved(lease, s.stop_ask))
     let here = !s.st.moved && !lease_fenced(s.cfg.ctx.root, s.st.workspace)
     StopLogin { here, withdrawn, stale, version, tried: s.withdraw_tried, step }
 }
