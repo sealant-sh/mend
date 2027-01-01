@@ -2,5 +2,6 @@
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 tools.an MCP line is a request with its id as it came, a notification, or an error JSON-RPC names
 tools.each character that hides what text is or where it goes is shown as its code point, in place
+tools.every case of the marks in the file web's tests read too is shown as it says
 tools.land's arguments are a name, or words that say what it takes
 tools.the files a forge runs are found broadly, whatever their case, and through a symlink either way

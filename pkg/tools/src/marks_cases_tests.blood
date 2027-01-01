@@ -1,0 +1,56 @@
+namespace tools
+
+// The marks' cases web's tests read too (testdata/marks.json): `mend answer` and the console's
+// card show the same text for the same bytes.
+
+@derive(std.Json)
+priv struct MarkCase {
+    case: str
+    hex: str
+    shown: str
+    hidden: bool
+}
+
+@derive(std.Json)
+priv struct MarkCases {
+    about: str
+    cases: Vec<MarkCase>
+}
+
+/// The cases file, from the workspace's root or the package's.
+priv fn mark_cases() -> MarkCases needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    for c in ["pkg/tools/testdata/marks.json", "testdata/marks.json"] {
+        if std.sys.Fs.exists(c) ?? false { return std.json.decode<MarkCases>(std.sys.Fs.read_text(c)?)? }
+    }
+    fail std.sys.IoError { kind: .NotFound, path: "pkg/tools/testdata/marks.json" }
+}
+
+priv fn unhex_case(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push(((nibble(s.byte(i)) << 4) | nibble(s.byte(i + 1))).to_u8())
+        i += 2
+    }
+    out
+}
+
+priv fn nibble(b: u8) -> u32 {
+    if b >= '0' && b <= '9' { (b - '0').to_u32() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 } else { (b - 'A').to_u32() + 10 }
+}
+
+test "every case of the marks in the file web's tests read too is shown as it says" {
+    provide { std.sys.Host } {
+        let all = mark_cases()?
+        assert all.cases.len() >= 12
+        let wrong: Vec<str> = []
+        for c in all.cases {
+            let bytes = unhex_case(c.hex)
+            let got = visible(bytes.view_of())
+            if got != c.shown { wrong.push("${c.case}: shown ${std.json.encode(got)}, not ${std.json.encode(c.shown)}") }
+            if has_hidden(bytes.view_of()) != c.hidden { wrong.push("${c.case}: hidden is ${!c.hidden}") }
+        }
+        for w in wrong { let _ = dbg(w.clone()) }
+        assert wrong.is_empty()
+    }
+}

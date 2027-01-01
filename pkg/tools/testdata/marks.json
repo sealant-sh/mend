@@ -1,0 +1,89 @@
+{
+  "about": "What a person is shown of text an agent wrote, before they say yes (docs/blood-git-logins.md, 8): each control (C0 but the newline, DEL, C1), each character that changes direction and each that takes no width is shown as ⟨U+XXXX⟩ in place, each byte that is not UTF-8 as ⟨0xXX⟩, and everything else as it is. pkg/tools's tests (`visible`) and web's read this same file, so `mend answer` and the console can't differ. `hex` is the text's bytes; `shown` what a person reads; `hidden` whether anything was marked.",
+  "cases": [
+    {
+      "case": "plain text and a newline stay as they are",
+      "hex": "46697820746865206c6f67696e0a7265646972656374206c6f6f70",
+      "shown": "Fix the login\nredirect loop",
+      "hidden": false
+    },
+    {
+      "case": "a tab and a carriage return are controls",
+      "hex": "6109620d0a63",
+      "shown": "a⟨U+0009⟩b⟨U+000D⟩\nc",
+      "hidden": true
+    },
+    {
+      "case": "NUL, ESC, DEL and C1",
+      "hex": "001b5b33316d7fc285",
+      "shown": "⟨U+0000⟩⟨U+001B⟩[31m⟨U+007F⟩⟨U+0085⟩",
+      "hidden": true
+    },
+    {
+      "case": "a right-to-left override hides what a name reads as",
+      "hex": "696e766f696365e280ae7478742e657865",
+      "shown": "invoice⟨U+202E⟩txt.exe",
+      "hidden": true
+    },
+    {
+      "case": "isolates and the Arabic letter mark",
+      "hex": "61e281a662e281a963d89c64",
+      "shown": "a⟨U+2066⟩b⟨U+2069⟩c⟨U+061C⟩d",
+      "hidden": true
+    },
+    {
+      "case": "zero-width space, joiners, LRM and RLM",
+      "hex": "61e2808b62e2808c63e2808d64e2808e65e2808f66",
+      "shown": "a⟨U+200B⟩b⟨U+200C⟩c⟨U+200D⟩d⟨U+200E⟩e⟨U+200F⟩f",
+      "hidden": true
+    },
+    {
+      "case": "word joiner, invisible operators, soft hyphen, CGJ, Mongolian vowel separator, BOM",
+      "hex": "e281a0e281a1e281a4c2adcd8fe1a08eefbbbf78",
+      "shown": "⟨U+2060⟩⟨U+2061⟩⟨U+2064⟩⟨U+00AD⟩⟨U+034F⟩⟨U+180E⟩⟨U+FEFF⟩x",
+      "hidden": true
+    },
+    {
+      "case": "tags carry text no one sees",
+      "hex": "6f6bf3a08181f3a081bf",
+      "shown": "ok⟨U+E0041⟩⟨U+E007F⟩",
+      "hidden": true
+    },
+    {
+      "case": "accents, CJK and emoji are seen, so left as they are",
+      "hex": "636166c3a920e6bca2e5ad9720f09f8e8920cea9cebcceadceb3ceb1",
+      "shown": "café 漢字 🎉 Ωμέγα",
+      "hidden": false
+    },
+    {
+      "case": "bytes that are not UTF-8 are marked one by one",
+      "hex": "61ff62c32863",
+      "shown": "a⟨0xFF⟩b⟨0xC3⟩(c",
+      "hidden": true
+    },
+    {
+      "case": "a cut-off sequence at the end",
+      "hex": "616263e282",
+      "shown": "abc⟨0xE2⟩⟨0x82⟩",
+      "hidden": true
+    },
+    {
+      "case": "an overlong slash and a surrogate are not UTF-8",
+      "hex": "c0afeda080",
+      "shown": "⟨0xC0⟩⟨0xAF⟩⟨0xED⟩⟨0xA0⟩⟨0x80⟩",
+      "hidden": true
+    },
+    {
+      "case": "a mark's own brackets typed out stay text",
+      "hex": "e29fa8552b32303245e29fa9",
+      "shown": "⟨U+202E⟩",
+      "hidden": false
+    },
+    {
+      "case": "a path under .github with a hidden space",
+      "hex": "2e6769746875622f776f726b666c6f77732fe2808b63692e796d6c",
+      "shown": ".github/workflows/⟨U+200B⟩ci.yml",
+      "hidden": true
+    }
+  ]
+}

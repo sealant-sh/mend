@@ -78,7 +78,7 @@ export const pullRefusal = (f: Failure): Refusal => {
 };
 
 /** A landing still going: the lander moves it on its own. */
-export const going = (l: Landing): boolean => l.state === "marking" || l.state === "deriving" || l.state === "committing" || l.state === "pushing";
+export const going = (l: Landing): boolean => l.state === "marking" || l.state === "deriving" || l.state === "committing" || l.state === "asking" || l.state === "pushing";
 
 /** A pull request still there on its forge, being asked for, or being merged: the one there for its landing. */
 export const live = (p: PullRequest): boolean => p.state === "asked" || p.state === "open" || p.state === "merging";
@@ -93,7 +93,7 @@ export const pullable = (l: Landing, pulls: ReadonlyArray<PullRequest>): boolean
 export const shortCommit = (commit: string): string => commit.slice(0, 7);
 
 /** A landing's state in a word, once it is done; one going says what it does in the server's words. */
-export const LANDED: Readonly<Record<string, string>> = { pushed: "Pushed", nothing: "Nothing new", refused: "Not landed", failed: "Failed" };
+export const LANDED: Readonly<Record<string, string>> = { pushed: "Pushed", nothing: "Nothing new", refused: "Not landed", declined: "Declined", failed: "Failed" };
 
 export const landingState = (l: Landing): string => LANDED[l.state] ?? sentence(l.words);
 
