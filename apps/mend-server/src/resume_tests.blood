@@ -593,6 +593,21 @@ test "a node cut off while its agent writes loses the session, ships nothing whe
             if !cli.is_empty() && a_ws is .Some(w) {
                 let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' MEND_TEST_ARGV_LOG='${rig_path(r, "runs.log")}' '$cli'"
                 let vols = volumes_of(r, s.sid)
+                // --node names the machine whose copy goes. One that holds no workspace of the
+                // session is refused, and so is node B, whose workspace is the live one: neither
+                // stale nor failed to save, it is no one's to discard.
+                let b_ws: Option<api.Workspace> = match try std.json.decode<api.Saves>(saves_body(port, r.key, s.sid)) {
+                    .Ok(sv) => sv.workspaces.find { x => x.node != w.node && x.label != "removed" && x.label != "discarded" },
+                    .Err(_) => .None,
+                }
+                let nowhere = sh_run("$at discard ${s.sid} $ws --node 00000000-0000-4000-8000-000000000000 </dev/null")?
+                check(mut failures, nowhere.status != (std.sys.Exit.Code { code: 0 }) && nowhere.status != (std.sys.Exit.Code { code: 5 }) && !nowhere.stderr.trim().is_empty(), "`mend discard --node` of a machine that holds none of the session's is refused in words: ${std.text.show(nowhere.status)} ${nowhere.stdout}${nowhere.stderr}")
+                if b_ws is .Some(bw) {
+                    let live = sh_run("$at discard ${s.sid} $ws --node ${bw.node} </dev/null")?
+                    check(mut failures, live.status != (std.sys.Exit.Code { code: 0 }) && live.status != (std.sys.Exit.Code { code: 5 }) && !live.stderr.trim().is_empty(), "`mend discard --node` of node B, whose workspace is live, is refused in words: ${std.text.show(live.status)} ${live.stdout}${live.stderr}")
+                } else {
+                    check(mut failures, false, "node B's live workspace is listed beside node A's: ${saves_body(port, r.key, s.sid)}")
+                }
                 let asked = sh_run("$at discard ${s.sid} $ws --node ${w.node} </dev/null")?
                 let code = ((asked.stdout.split("--confirm ").get_cloned(1) ?? "").split(" ").get_cloned(0) ?? "").trim()
                 // Exported: what it loses names the branch that has its work, never the saves the
@@ -609,6 +624,10 @@ test "a node cut off while its agent writes loses the session, ships nothing whe
                     if !gone { sleep_ms(1_000) }
                 }
                 check(mut failures, gone, "node A's workspace is removed, reads discarded, and is no longer stale: ${saves_body(port, r.key, s.sid)}")
+                // And no other: node B's workspace is as it was.
+                let after: Option<api.Saves> = try std.json.decode<api.Saves>(saves_body(port, r.key, s.sid))
+                let b_kept = after is .Some(sv) && b_ws is .Some(bw) && sv.workspaces.any { x => x.node == bw.node && x.label != "discarded" && x.label != "removed" }
+                check(mut failures, b_kept, "node B's workspace is not discarded with node A's: ${saves_body(port, r.key, s.sid)}")
                 let left = leftovers(r, rig_path(r, "state"), s.sid, vols)
                 check(mut failures, left.is_empty(), "node A holds nothing of it:\n$left")
             }
