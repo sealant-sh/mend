@@ -606,7 +606,7 @@ pub const MAIN_HELP: str = """
       mend checkpoints <session> [--json]
       mend land <session> [--as <name>] [--json] [--no-wait] [--pr [--base <branch>]]
       mend pr <session> [--base <branch>] [--title <title>] [--body <text>] [--list | --show | --merge]
-      mend server start [--boot] | stop | status | logs
+      mend server start [--boot] | stop | status | logs | password
       mend node pair <server url> | install | uninstall | rotate-token
       mend nodes [approve <code> | rename | drain | undrain | limit | remove | forget]
       mend session machines <session> [--json]
@@ -1015,7 +1015,7 @@ pub fn help_for(topic: str) -> Option<str> {
             is let finish first: land once it ends.
 
             """,
-        "server" | "server start" | "server stop" | "server status" | "server logs" => return .Some(SERVER_HELP),
+        "server" | "server start" | "server stop" | "server status" | "server logs" | "server password" => return .Some(SERVER_HELP),
         _ => return .None,
     }
     .Some("$body$EXIT_TEXT")
@@ -1027,6 +1027,7 @@ pub const SERVER_HELP: str = """
       mend server status
       mend server stop
       mend server logs [server|node|postgres] [-f]
+      mend server password [--login NAME] [--password-file FILE]
 
     mend server runs Mend on this machine: Postgres in a Docker container, mend-server, and a
     node that runs workspaces for it. They keep running after the terminal closes.
@@ -1049,6 +1050,11 @@ pub const SERVER_HELP: str = """
     stop    stops the node, the server and Postgres. Workspaces and data stay, and agents that
             are working keep working: the next start picks them up.
     logs    prints a part's log, the server's when none is named; -f follows it.
+    password  sets the password of this machine's Mend person, and with --login what they sign in
+            as: what a key may not do asks for them (mend keys add, mend invite, approving a
+            machine). It goes through the install's database, so it asks for no other proof. The
+            password is asked for without being shown, or is the first line of --password-file or
+            of standard input.
 
     Everything is kept in $$MEND_STATE_DIR, by default ~/.local/state/mend-blood: secrets in
     files only you can read, logs (each kept under 16 MiB), and the node's workspaces. The
