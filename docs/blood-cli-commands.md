@@ -49,7 +49,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `diff` | `--turn` | | N | | cli rows N |
 | `discard` | `--confirm` `--node` | `--json`: its answer is the one the removal test reads through the API | N | object | a workspace whose save cannot reach the store |
 | `env` | `--json` `--project` | | S | object | cli rows S |
-| `env load` | `--all-secret` `--project` `--secrets` `--yes` | | S | | cli rows S |
+| `env load` | `--all-secret` `--project` `--rename` `--secrets` `--skip` `--skip-unread` `--yes` | | S | | cli rows S |
 | `env rm` | `--project` | | S | | cli rows S |
 | `env set` | `--project` `--secret` `--variable` | | S | | cli rows S |
 | `export` | | `--json`: the resume test reads the branch from the repository; `--no-wait`: the export is waited for | N | object | a node cut off while its agent writes |
