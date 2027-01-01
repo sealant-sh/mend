@@ -1261,9 +1261,10 @@ pub fn not_saved_words(why: guestproto.SaveFault, detail: str, count: u64) -> st
 }
 
 /// Whether a turn of workspace ask `ask` overtakes stop `stop_ask`, pending with workspace ask
-/// `stop_wask` (0 when the stop asked nothing of this workspace): a stop not yet begun, and a turn
-/// the server opened after it. A turn opened before the stop was the stop's to end.
-pub fn overtakes(stop_ask: u64, stop_wask: u64, ask: u64) -> bool { stop_ask > 0 && ask > stop_wask }
+/// `stop_wask`: a stop not yet begun, and a turn the server opened after it. A turn opened before
+/// the stop was the stop's to end. A stop that asked nothing of this workspace (`stop_wask` 0: none
+/// was live, or it was of another incarnation) is never overtaken: no turn can be ordered against it.
+pub fn overtakes(stop_ask: u64, stop_wask: u64, ask: u64) -> bool { stop_ask > 0 && stop_wask > 0 && ask > stop_wask }
 
 /// The pending stop is overtaken by a newer turn: it is never made, and the server hears so
 /// (`overtaken`), once, from the lease, as it hears what any stop came to. Its workspace ask is

@@ -1,5 +1,15 @@
 namespace node
 
+test "an idle agent's wait ends for a stop only once no login change is due, as a drain needs" {
+    // A stop pending, nothing else: the save begins at once.
+    assert ends_idle_wait(false, true, false, false)
+    // A drain: the login withdrawn, then the stop. The withdrawal comes first.
+    assert !ends_idle_wait(false, true, true, false)
+    // A removal waiting, or the idle time up, ends it whatever else.
+    assert ends_idle_wait(true, false, true, false) && ends_idle_wait(false, false, false, true)
+    assert !ends_idle_wait(false, false, false, false)
+}
+
 test "a turn the server sent after a stop overtakes it, and one sent before it does not" {
     // A stop pending (ask 7 of the session, ask 12 of its workspace); a turn asked after it.
     assert overtakes(7, 12, 13)
@@ -7,8 +17,9 @@ test "a turn the server sent after a stop overtakes it, and one sent before it d
     assert !overtakes(7, 12, 12) && !overtakes(7, 12, 11)
     // No stop pending, or one begun (its ask cleared as its final save starts): nothing to overtake.
     assert !overtakes(0, 12, 13) && !overtakes(0, 0, 1)
-    // A stop that asked nothing of this workspace is overtaken by any turn of it.
-    assert overtakes(7, 0, 1)
+    // A stop that asked nothing of this workspace is never overtaken: no turn orders against it,
+    // and one sent again, with its first ask, must not end a stop that came after it.
+    assert !overtakes(7, 0, 1) && !overtakes(7, 0, 99)
 }
 
 test "a workspace follows its repository's new address only from one of its earlier ones" {

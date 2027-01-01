@@ -72,6 +72,13 @@ priv fn whole_session(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys
     }
     if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
     end_lab(l, machines, failures)
+    // What the drained laptop did of its stop, its login and its workspace, printed last and
+    // compact: a failure report keeps its tail, and these are what says why a drain did not end.
+    if !failures.is_empty() {
+        for m in machines {
+            if m.name == "laptop" { std.sys.Stdio.eprintln("the laptop said of its slot, login, saves and removal:\n${tail_of(said_lines(m.log, ["node.slot", "node.drive", "node.ship", "node.remove", "final save", "withdrawn", "overtaken", "removed", "removal"]), 30)}") }
+        }
+    }
     report(failures)
 }
 

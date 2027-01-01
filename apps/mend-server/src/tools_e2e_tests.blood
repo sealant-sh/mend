@@ -372,6 +372,32 @@ priv fn land_ends(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns
             check(mut failures, !told.contains("already under way"), "the new call was not refused for the one of the ended turn: $told")
             let _ = read_until_settled(s.port, s.r.key, s.sid, tn, 240_000)?
         }
+        // 2c. A call waits, the session is stopped, and a prompt that calls `land` comes at once:
+        // the stop is overtaken, or its save made first and thawed; either way the old ask ends
+        // with its turn and takes no answer, and only the new call is asked, for its own branch.
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'sto\\n' > sto.txt")?
+        let ts = prompt(s.port, s.r.key, s.sid, "land:fix-sto", mut failures)?
+        if ask_for(s, seen, "fix-sto", mut failures) is .Some((q, a)) {
+            seen.push(q.id.clone())
+            let stopped = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+            check(mut failures, stopped.status == 200 || stopped.status == 202, "the session with the call is stopped: ${stopped.status} ${stopped.body}")
+            let tn = prompt(s.port, s.r.key, s.sid, "land:fix-after", mut failures)?
+            let old = wait_over(s, a.landing, 240_000)
+            check(mut failures, old is .Some(l) && l.state == "declined" && l.why.contains("turn ended"), "the stopped turn's landing ends with it: ${std.text.show(old)}")
+            let late = answer_publish(s, q.id, "accept")?
+            check(mut failures, late.status == 409, "the old ask takes no answer once its turn is over: ${late.status} ${late.body}")
+            if ask_for(s, seen, "fix-after", mut failures) is .Some((q2, a2)) {
+                seen.push(q2.id.clone())
+                check(mut failures, a2.branch == "mend/fix-after" && a2.landing != a.landing, "the new prompt's call is asked on its own: ${std.text.show(a2)}")
+                let no = answer_publish(s, q2.id, "decline")?
+                check(mut failures, no.status == 200, "and its ask is answered: ${no.status} ${no.body}")
+            }
+            let (_, outcome) = turn_text(read_until_settled(s.port, s.r.key, s.sid, tn, 240_000)?.view_of(), tn)
+            check(mut failures, outcome == "completed", "the prompt after the stop completes: $outcome")
+            let after = in_workspace(s.r, s.sid, "agent", "true")?
+            check(mut failures, after.status == (std.sys.Exit.Code { code: 0 }), "the workspace runs a command after it: ${after.stderr}")
+            let _ = read_until_settled(s.port, s.r.key, s.sid, ts, 240_000)?
+        }
         // 3. A discard waits for an ask; a stop closes it, and nothing is pushed.
         let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'stop\\n' > stop.txt")?
         let t3 = prompt(s.port, s.r.key, s.sid, "land:fix-stop", mut failures)?

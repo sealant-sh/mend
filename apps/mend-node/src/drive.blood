@@ -1072,6 +1072,13 @@ priv const NET_LOOK_MS: u64 = 2_000
 /// How long a changed network policy waits for the logins its workspace's proxy holds.
 priv const NET_LOGIN_WAIT_MS: u64 = 5_000
 
+/// Whether an agent with nothing to do stops waiting now: its idle time is up, a removal waits for
+/// the workspace (`release`), or a stop is pending and no login change is due (`login_due`), which
+/// must reach the workspace before any final save.
+pub fn ends_idle_wait(release: bool, stop_pending: bool, login_due: bool, idle_up: bool) -> bool {
+    release || (stop_pending && !login_due) || idle_up
+}
+
 /// Reads the agent's output and gives it inputs until the session is idle long enough.
 priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Broke, Lost } {
     let idle_since = now_ms()
@@ -1086,11 +1093,13 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
             if ask > 0 { mark_live(s, mut c, ask) }
         }
         // A removal that waits for the workspace ends the agent's idle time at once: the
-        // session's work is saved and nothing is asked of it. So does a stop: the person pressed
-        // it, and a prompt that came meanwhile would find its save not yet begun, and overtake it.
+        // session's work is saved and nothing is asked of it. So does a stop, once no login change
+        // is due: a drain withdraws the session's login before it stops it, so that the workspace
+        // is emptied of it before it is saved (`advance` stops the agent for it, and `drive` takes
+        // it out), and a final save must never come first.
         if has_work(s) {
             idle_since = now_ms()
-        } else if s.release || s.stop_ask > 0 || now_ms() > idle_since + s.cfg.idle_ms {
+        } else if ends_idle_wait(s.release, s.stop_ask > 0, login_stale(s), now_ms() > idle_since + s.cfg.idle_ms) {
             return true
         }
         // A project's network policy reaches the proxy while the agent is up too, in a turn or
