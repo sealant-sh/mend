@@ -200,7 +200,7 @@ test "mend env load stores a file whole or not at all, in one change: a PEM key 
             let good = pe_file(r, "good.env", "APP_PORT=8080\nAPP_URL=https://$${HOST}/x\n")?
             let r3 = sh_run("$at env load '$good' --project loaded --yes")?
             check(mut failures, r3.status == (std.sys.Exit.Code { code: 0 }) && r3.stderr.contains("stored 3 in project loaded, at revision 2, as one change"), "the file is stored whole, as one change: ${r3.stdout}${r3.stderr}")
-            check(mut failures, r3.stdout.contains("SIGNING_KEY  a secret, given direct") && r3.stdout.contains("APP_URL  a variable: it holds a $$ that other tools would expand"), "the plan routes the key as a secret and says what is not expanded: ${r3.stdout}")
+            check(mut failures, r3.stdout.contains("SIGNING_KEY  a secret, given direct: its name looks like a secret's") && r3.stdout.contains("APP_URL  a variable; it holds a $$ that other tools would expand"), "the plan routes the key as a secret and says what is not expanded: ${r3.stdout}")
             check(mut failures, !r3.stdout.contains("MIIB") && !r3.stderr.contains("MIIB"), "the plan shows no value")
             let after = call(port, "GET", "/projects/$pid/env", r.key, "")?
             check(mut failures, after.body.contains("\"revision\":2,") && after.body.contains("\"SIGNING_KEY\"") && after.body.contains("\"APP_PORT\"") && !after.body.contains("AkBmadeup") && !after.body.contains("MIIB"), "the key is a secret, and no line of it a variable: ${after.body}")
