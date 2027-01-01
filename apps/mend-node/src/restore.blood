@@ -406,7 +406,7 @@ pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, s
     }
     let head = exec(mut c, cfg.user, ["git", "-C", REPO, "rev-parse", "HEAD"], "/", [])?
     let at = if head.ok() { (head.out.to_str() ?? "").trim() } else { "" }
-    let base = if !coded { "" } else if at.is_empty() { "HEAD" } else { at }
+    let base = if !coded { "" } else if at.is_empty() { RESTORED_NO_COMMIT } else { at }
     let l = LeaseFile { session: session.clone(), workspace: workspace.clone(), worktree: g.worktree.clone(), project: g.project.clone(), epoch: g.epoch, recipient: g.recipient.clone() }
     std.Log.log(.Info, "node.restore", "session $session: restored ${wanted.len()} chains under epoch ${g.epoch}: ${done.objects} objects, ${done.bytes / 1_048_576} MiB fetched in $fetch_ms ms (${done.skipped} already here), ${now_ms() - t0} ms in all", [.Str(telemetry.SESSION_ID, session)])
     say_restore(reach, session, workspace, "restored", .None)

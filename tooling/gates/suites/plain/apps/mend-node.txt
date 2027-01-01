@@ -71,6 +71,7 @@ node.a workspace follows its repository's new address only from one of its earli
 node.a workspace is saved for a pending stop only by that stop's final save or a later one, and for none pending by any
 node.a workspace opened with no turn to run brings no code in; a turn's start brings it into one with none, and none into one that holds it
 node.a workspace that was here before this start is never made again, whatever its record says
+node.a workspace whose code came back with no commit never tells the server HEAD as the commit it started from, which it refuses and drops the machine's connection for; a commit is told
 node.a workspace whose heads moved is made again only when nothing of the node's records keeps it, as the remover says
 node.a workspace with no lease is left as it is, and a lease's writers each change their own part
 node.a workspace's refs are the repository's branches and tags, set as git clone sets them, HEAD's branch its own

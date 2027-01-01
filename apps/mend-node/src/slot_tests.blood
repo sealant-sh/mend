@@ -79,3 +79,17 @@ test "a workspace follows its repository's new address only from one of its earl
     // As it was kept, exactly: not another spelling of it.
     assert !follows("https://git.test/acme/old.git", was)
 }
+
+test "a workspace whose code came back with no commit never tells the server HEAD as the commit it started from, which it refuses and drops the machine's connection for; a commit is told" {
+    assert !base_to_say(RESTORED_NO_COMMIT) && !base_to_say("")
+    assert base_to_say("0123456789abcdef0123456789abcdef01234567")
+    assert base_to_say("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    // What is told is what the server's codec takes, and nothing else.
+    for b in [RESTORED_NO_COMMIT, "", "0123456789abcdef0123456789abcdef01234567", "0123"] {
+        assert base_to_say(b) == (!b.is_empty() && nodeproto.commit_ok(b))
+        let body: nodeproto.Body = .Base { commit: b.clone() }
+        assert base_to_say(b) == (body.problem() is .None && !b.is_empty())
+    }
+    // It still has its code: no later start brings it in again.
+    assert !brings_code(Want { id: "w", image: "i", repo: "/a", user: "agent" }, RESTORED_NO_COMMIT)
+}
