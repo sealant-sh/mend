@@ -66,6 +66,8 @@ export interface Note {
   readonly words: string;
   /** Worth a person's attention (a stop, a refusal, work not saved), not only a fact. */
   readonly tone: "plain" | "warning";
+  /** A command that helps, shown on a line of its own to copy whole; "" for none. */
+  readonly command: string;
 }
 
 export type Entry = { readonly kind: "turn"; readonly id: string } | { readonly kind: "note"; readonly note: Note };
@@ -116,8 +118,8 @@ const withTurn = (c: Conversation, id: string, change: (t: Turn) => Turn): Conve
   return { ...c, turns };
 };
 
-const note = (c: Conversation, seq: number, kind: EventKind, words: string, tone: Note["tone"] = "plain"): Conversation =>
-  words === "" ? c : { ...c, entries: [...c.entries, { kind: "note", note: { seq, kind, words, tone } }] };
+const note = (c: Conversation, seq: number, kind: EventKind, words: string, tone: Note["tone"] = "plain", command = ""): Conversation =>
+  words === "" ? c : { ...c, entries: [...c.entries, { kind: "note", note: { seq, kind, words, tone, command } }] };
 
 const landingWords = (state: string, branch: string, reason: string): string => {
   switch (state) {
@@ -265,7 +267,8 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
       // What the workspace's proxy refused, in the server's words. An agent's own call is said
       // quietly: the agent goes on without it, and a person's own code may still need it.
       // As the server wrote them, with a full stop: they begin with a host, whose case is its own.
-      return note(c, e.seq, e.kind, /[.!?]$/.test(e.data.words) ? e.data.words : `${e.data.words}.`, e.data.agent_own === undefined || e.data.agent_own === "" ? "warning" : "plain");
+      // The command that helps, where one does, comes apart from the words, to copy whole.
+      return note(c, e.seq, e.kind, /[.!?]$/.test(e.data.words) ? e.data.words : `${e.data.words}.`, e.data.agent_own === undefined || e.data.agent_own === "" ? "warning" : "plain", e.data.command ?? "");
   }
 };
 
@@ -307,7 +310,7 @@ export const prepend = (older: Conversation, newer: Conversation): Conversation 
   const moved = newer.firstPlaced !== null && older.node !== null && older.node !== newer.firstPlaced.node ? newer.firstPlaced : null;
   // Where it fell among the newer page's entries, less those the older page already holds.
   const at = moved === null ? 0 : older.entries.length + newer.entries.slice(0, moved.at).filter((e) => e.kind !== "turn" || !seen.has(e.id)).length;
-  const movedNote: Entry | null = moved === null ? null : { kind: "note", note: { seq: moved.seq, kind: "workspace.placed", words: movedWords(moved.machine), tone: "plain" } };
+  const movedNote: Entry | null = moved === null ? null : { kind: "note", note: { seq: moved.seq, kind: "workspace.placed", words: movedWords(moved.machine), tone: "plain", command: "" } };
   const placedEntries = movedNote === null ? entries : [...entries.slice(0, at), movedNote, ...entries.slice(at)];
   let merged: Conversation = { entries: placedEntries, turns, waiting: newer.waiting, lastSeq: newer.lastSeq, node: newer.node ?? older.node, firstPlaced: older.firstPlaced ?? (older.node === null ? newer.firstPlaced : null), orphans: [], landingSeq: Math.max(older.landingSeq, newer.landingSeq), savesSeq: Math.max(older.savesSeq, newer.savesSeq) };
   for (const e of [...older.orphans, ...newer.orphans].sort((a, b) => a.seq - b.seq)) merged = foldOne(merged, e);

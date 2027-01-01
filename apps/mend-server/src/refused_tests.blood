@@ -48,3 +48,13 @@ test "a turn says at most its bound and then that more was refused, and the next
         st = next
     }
 }
+
+test "a move is said with its new address, and once in a turn however often its address changes" {
+    let mv = nodeproto.RefusedHost { host: "github.com", code: "repository_moved", count: 1, detail: "https://github.com/acme/new-app.git" }
+    let (a, s1) = refused_to_say(RefusedSaid {}, "t1", [mv, rh("github.com", "git_login_needed")])
+    assert said(a) == ["github.com|repository_moved", "github.com|git_login_needed"]
+    assert a[0].detail == "https://github.com/acme/new-app.git" && a[1].detail == ""
+    let again = nodeproto.RefusedHost { host: "github.com", code: "repository_moved", count: 2, detail: "https://github.com/acme/newer.git" }
+    let (b, _) = refused_to_say(s1, "t1", [again])
+    assert b.is_empty()
+}

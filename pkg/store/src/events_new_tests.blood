@@ -367,6 +367,11 @@ test "a refusal is written into a session only by the node it is placed on, and 
                 let data = last_data(sid, "network.refused")?
                 let read = api.read_event("network.refused", data)
                 assert read is .Known(.NetRefused(r)) && r.host == "pypi.org" && r.code == "not_listed" && r.count == 2 && r.words == "pypi.org is not on it"
+                // No command and no turn: neither is in its data.
+                assert !data.contains("command") && !data.contains("turn_id")
+                assert record_refused(sid, "n1", "", "pypi.org", "not_listed", 2, "pypi.org is not on it.", "", "mend project network web allow pypi.org")?
+                let with = last_data(sid, "network.refused")?
+                assert api.read_event("network.refused", with) is .Known(.NetRefused(c)) && c.command == "mend project network web allow pypi.org" && c.words == "pypi.org is not on it."
                 // A session that is not there.
                 assert !record_refused("00000000-0000-4000-8000-000000000000", "n1", "", "pypi.org", "not_listed", 1, "x")?
                 assert session_project_name(sid)? != ""

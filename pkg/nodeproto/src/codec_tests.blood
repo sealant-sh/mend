@@ -191,7 +191,18 @@ test "a refusal names a known kind, a host the proxy read, and something to say"
         RefusedHost { host: "pypi.org", code: "made_up", count: 1 },
         RefusedHost { host: "pypi.org", code: "not_listed", count: 0 },
         RefusedHost { host: "pypi.org", code: "not_listed", count: 1, agent_own: "someone" },
+        // A detail only on a move, and only a clean https address.
+        RefusedHost { host: "github.com", code: "not_listed", count: 1, detail: "https://github.com/a/b" },
+        RefusedHost { host: "github.com", code: "repository_moved", count: 1, detail: "http://github.com/a/b" },
+        RefusedHost { host: "github.com", code: "repository_moved", count: 1, detail: "https://github.com/a b" },
+        RefusedHost { host: "github.com", code: "repository_moved", count: 1, detail: "https://u:p@github.com/a/b" },
     ] { assert ToServer.Refused { session: S, hosts: [bad.clone()] }.problem() == .Some("refused") }
+    for good in [
+        RefusedHost { host: "github.com", code: "repository_moved", count: 1, detail: "https://github.com/acme/new-app.git" },
+        RefusedHost { host: "git.test", code: "repository_moved", count: 1, detail: "https://git.test:8443/smart/open/app.git" },
+        RefusedHost { host: "github.com", code: "repository_moved", count: 1 },
+        RefusedHost { host: "github.com", code: "git_login_needed", count: 1 },
+    ] { assert ToServer.Refused { session: S, hosts: [good.clone()] }.problem() == .None }
     let long = ""
     for _ in 0u64..254 { long.push("a") }
     assert ToServer.Refused { session: S, hosts: [RefusedHost { host: long, code: "not_listed", count: 1 }] }.problem() == .Some("refused")

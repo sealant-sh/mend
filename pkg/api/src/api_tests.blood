@@ -120,7 +120,8 @@ test "an SSH address of a repository is refused with the https address to use, a
 
 test "what a refusal says fits what was refused, names a command only where one helps, and never its count" {
     let listed = refused_words("not_listed", "pypi.org", "web")
-    assert listed == "pypi.org is not on this project's network policy. An owner can allow it: mend project network web allow pypi.org"
+    assert listed == "pypi.org is not on this project's network policy. An owner can allow it."
+    assert refused_command("not_listed", "pypi.org", "web") == "mend project network web allow pypi.org"
     // Never reachable: no command at all, which would not help.
     let never = refused_words("never_reachable", "169.254.169.254", "web")
     assert never.contains("can never be reached") && !never.contains("mend ")
@@ -129,14 +130,42 @@ test "what a refusal says fits what was refused, names a command only where one 
     assert !refused_words("path_not_listed", "api.example", "web").contains("mend ")
     // An agent's own host: said as that, still with what an owner can do.
     let own = refused_words("not_listed", "api.anthropic.com", "web", "claude")
-    assert own.starts_with("Claude Code itself calls api.anthropic.com") && own.contains("If your own code needs it") && own.contains("mend project network web allow api.anthropic.com")
+    assert own.starts_with("Claude Code itself calls api.anthropic.com") && own.contains("If your own code needs it") && !own.contains("mend ")
+    assert refused_command("not_listed", "api.anthropic.com", "web", "claude") == "mend project network web allow api.anthropic.com"
+    // A sentence never holds its command; only these codes name one.
+    for code in ["path_not_listed", "not_a_git_fetch", "git_push_refused", "never_reachable", "more"] { assert refused_command(code, "pypi.org", "web") == "" }
+    assert refused_command("not_listed", "", "web") == ""
     // A name that is not a host: never its bytes, whatever the code.
     assert refused_words("not_listed", "", "web") == "the workspace asked for a name that isn't a host name or an address"
     assert refused_words("more", "", "web").contains("more was refused")
-    for code in ["not_listed", "path_not_listed", "not_a_git_fetch", "git_push_refused", "never_reachable"] {
+    for code in ["not_listed", "path_not_listed", "not_a_git_fetch", "git_push_refused", "never_reachable", "git_login_needed", "repository_moved"] {
         assert !refused_words(code, "pypi.org", "web").contains("3 ")
     }
     // A project's name the shell would split is quoted.
     assert allow_command("my app", "pypi.org") == "mend project network 'my app' allow pypi.org"
     assert shell_word("it's") == "'it'\\''s'" && shell_word("web-2") == "web-2" && shell_word("") == "''"
+}
+
+test "a repository that needs a Git login, or moved, is said with what to do, and the command on its own" {
+    let login = refused_words("git_login_needed", "github.com", "web")
+    assert login == "a repository on github.com needs a Git login, or doesn't exist: check its address, or connect a login for github.com."
+    assert refused_command("git_login_needed", "github.com", "web") == "mend connect github"
+    assert refused_command("git_login_needed", "gitlab.com", "web") == "mend connect gitlab"
+    assert refused_command("git_login_needed", "gitlab.acme.test", "web") == "mend connect gitlab --host gitlab.acme.test"
+    assert refused_command("git_login_needed", "github.acme.test", "web") == "mend connect github --host github.acme.test"
+    // A host whose name does not say its forge: the words name the command, with no guess.
+    assert refused_command("git_login_needed", "git.acme.test", "web") == ""
+    assert refused_words("git_login_needed", "git.acme.test", "web").ends_with("with mend connect.")
+    let moved = refused_words("repository_moved", "github.com", "web", "", "https://github.com/acme/new-app.git")
+    assert moved == "the repository moved to https://github.com/acme/new-app.git. An owner can allow github.com in the network policy until the project's address can be changed."
+    assert refused_command("repository_moved", "github.com", "my app", "", "https://git.new.test:8443/acme/app") == "mend project network 'my app' allow git.new.test"
+    // A move said with no address: no command, and no address made up.
+    assert refused_words("repository_moved", "github.com", "web").contains("check the project's address")
+    assert refused_command("repository_moved", "github.com", "web") == ""
+    assert address_host("https://h.test/a") == "h.test" && address_host("https://h.test:8443/a") == "h.test" && address_host("https://[::1]:8443/a") == "[::1]" && address_host("http://h/a") == ""
+    // The event leaves the command out where there is none.
+    let e = NetworkRefused { host: "github.com", code: "never_reachable", count: 1, words: "x" }
+    assert !std.json.encode(e).contains("command")
+    let c = NetworkRefused { host: "pypi.org", code: "not_listed", count: 1, words: "x", command: "mend project network web allow pypi.org" }
+    assert std.json.encode(c).contains("\"command\":\"mend project network web allow pypi.org\"")
 }

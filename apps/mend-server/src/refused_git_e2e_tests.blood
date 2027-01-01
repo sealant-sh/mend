@@ -1,0 +1,109 @@
+namespace mend.server
+
+// What a session says when a repository of its Restricted project answers a fetch with no login
+// 401, or moved (docs/blood-git-logins.md, 6d): on the real server and node, against the stand-in
+// forge of `gitlend_e2e_tests.blood` (`forge.test`; `/smart/private/` answers 401 with no login,
+// `/smart/moved/` 301 to the same path under `/smart/open/`). No Git login is connected, so each
+// repository goes through a binding with no login. No token is put on a command line here: the
+// Git tests search every command line for `LEND_TOKEN`.
+
+@tag("db")
+@timeout(ms: 1_500_000)
+test "a Restricted project's private repository with no login, and one that moved, are said with what to do, the command on its own" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a Restricted project's private repository with no login, and one that moved, are said with what to do"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r0) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let started: Option<(LendForge, str)> = try {
+            let f = start_lend_forge(r0, forge_image)?
+            let image = image_trusting(r0, f.ca)?
+            (f, image)
+        }
+        let .Some((f, image)) = started else {
+            std.sys.Stdio.eprintln("the stand-in forge or its image did not start")
+            end_rig(r0)
+            assert false
+            return
+        }
+        let rk = r0.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r0.db.clone(), db_url: r0.db_url.clone(), key: r0.key.clone(), dir: r0.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let up: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], server_log)?
+            let node = bg_node_with(r, port, rig_path(r, "node.log"), [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = up else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}/smart"
+            connect_test_login(port, r.key, "codex")?
+            let me = call(port, "GET", "/auth/me", r.key, "")?
+            check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")
+            let origin = "http://127.0.0.1:$port"
+            let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            // Its public repository first, so the workspace is made; then the private one and the
+            // moved one, each with no login.
+            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"gitsays\",\"repositories\":[${std.json.encode("$base/open/pub.git")},${std.json.encode("$base/private/app.git")},${std.json.encode("$base/moved/app.git")}],\"shared\":true}")?
+            check(mut failures, p.status == 201, "the project: ${p.status} ${p.body}")
+            let pid = json_field(p.body, "id")
+            let shut = send(port, "POST", "/projects/$pid/network", "", cookie, origin, r#"{"mode":"restricted","hosts":[],"revision":0}"#)?
+            check(mut failures, shut.status == 200, "Restricted with nothing listed: ${shut.status} ${shut.body}")
+            let sid = session_in(port, r.key, pid, mut failures)?
+            let t = prompt(port, r.key, sid, "hello", mut failures)?
+            let (_, o) = turn_text(read_until_settled(port, r.key, sid, t, 300_000)?.view_of(), t)
+            std.sys.Stdio.eprintln("git says: the first turn settled as $o")
+            // The fetches again from inside, in case bringing the code stopped at the first.
+            let private = fetch_in(r, f, sid, "private/app", "")
+            let moved = fetch_in(r, f, sid, "moved/app", "")
+            check(mut failures, !private.ends_with("status=0"), "the private repository does not fetch with no login: $private")
+            check(mut failures, forge_lines(f, "/smart/private/app.git/info/refs").len() >= 1, "the forge answered the private repository")
+            check(mut failures, forge_lines(f, "/smart/moved/app.git/info/refs").len() >= 1, "the forge answered the moved repository")
+            let login = refusals_with(port, r.key, sid, "\"git_login_needed\"", 1, 120_000)
+            check(mut failures, login.len() == 1, "the 401 is said once: $login")
+            if login.get_cloned(0) is .Some(e) {
+                let read = api.read_event("network.refused", e.data)
+                check(mut failures, read is .Known(.NetRefused(n)) && n.host == "forge.test" && n.words == "a repository on forge.test needs a Git login, or doesn't exist: check its address, or connect a login for forge.test with mend connect." && n.command.is_empty(), "as needing a Git login, with no command for a forge its name does not say: ${e.data}")
+            }
+            let mv = refusals_with(port, r.key, sid, "\"repository_moved\"", 1, 120_000)
+            check(mut failures, mv.len() == 1, "the move is said once: $mv")
+            if mv.get_cloned(0) is .Some(e) {
+                let read = api.read_event("network.refused", e.data)
+                let to = "https://forge.test:${f.https}/smart/open/app.git"
+                check(mut failures, read is .Known(.NetRefused(n)) && n.words == "the repository moved to $to. An owner can allow forge.test in the network policy until the project's address can be changed." && n.command == "mend project network gitsays allow forge.test", "as moved, with where to and the owner's command on its own: ${e.data}")
+            }
+            // Neither goes in a log: the server's and the node's hold no repository path of it.
+            let slog = std.sys.Fs.read_text(server_log) ?? ""
+            let nlog = std.sys.Fs.read_text(rig_path(r, "node.log")) ?? ""
+            check(mut failures, !slog.contains("smart/open/app") && !nlog.contains("smart/open/app"), "no log holds where the repository moved")
+            std.sys.Stdio.eprintln("git says: private '$private', moved '$moved'")
+        }
+        check(mut failures, ran is .Some(_), "ran without I/O errors")
+        kill_bg(node)
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("the forge saw:\n${std.text.join(forge_lines(f, "/smart/"), "\n")}") }
+        end_lend_forge(f)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        end_rig(r)
+        assert report(failures)
+    }
+}

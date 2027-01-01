@@ -1056,7 +1056,7 @@ priv fn say_refused(mut s: Slot, up: std.sync.Channel<Up>) needs { runtime.Runti
     let batch: Vec<nodeproto.RefusedHost> = []
     let first = true
     for h in r.hosts {
-        batch.push(nodeproto.RefusedHost { host: h.host.clone(), code: h.code.clone(), count: h.count, agent_own: agent_own_of(agent_of(s.st), h.host, h.code) })
+        batch.push(nodeproto.RefusedHost { host: h.host.clone(), code: h.code.clone(), count: h.count, agent_own: agent_own_of(agent_of(s.st), h.host, h.code), detail: h.detail.clone() })
         if batch.len() == nodeproto.MAX_REFUSED_HOSTS {
             let _ = up.send(.Refused { session: s.st.session.clone(), hosts: batch.clone(), dropped: if first { dropped } else { 0 } })
             batch = []

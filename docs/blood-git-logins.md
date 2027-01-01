@@ -390,10 +390,24 @@ saying what happened.
   from a cursor (`GET /v1/refused?since=N`).
 - **The node relays it.** On the slot's own look (every 5 s, in `pump_run` as in its idle loop) it
   reads what is new (`runtime.refused`; a proxy that started again counts from 0, and is read
-  whole) and sends `ToServer.Refused` (nodeproto 14), at most 32 hosts a message. It marks a host
+  whole) and sends `ToServer.Refused` (nodeproto 15: a move's `detail`), at most 32 hosts a message. It marks a host
   the session's own agent calls by itself (`agent_own`, from `agent_hosts.blood`). A refusal may go
   unsaid across a node's or a proxy's restart.
-- **The server says it** as `network.refused` (`docs/blood-api.md`): once for each host and code in
+- **Two answers the proxy reads** (`Policy.git_answer`), which it does not refuse: they reach git
+  as they are, and are counted. A 401 to a fetch that went through a binding with no login is
+  `git_login_needed`: "a repository on <host> needs a Git login, or doesn't exist: check its
+  address, or connect a login for <host>.", with `mend connect github|gitlab` as its command where
+  the host's name says which. A 401 to a lent login is the server's to see, with the forge. A 301
+  or 308 to a bound repository's `info/refs` is `repository_moved`, its new address read from
+  `Location` by `moved_address`: only `https://`, no login in it, a host the parser reads, a path of
+  letters, digits and `-._~/` with git's `/info/refs` and the query taken off, at most 256 bytes,
+  or none. "the repository moved to <address>. An owner can allow <host> in the network policy
+  until the project's address can be changed.", with the owner's command; to be worded again when
+  a project's address can change (SLNT-1799). The address is in the session's record alone, as a
+  host is.
+- **The server says it** as `network.refused` (`docs/blood-api.md`), the sentence and its command
+  apart (`command`), so `mend` prints the command on a line of its own and the console shows it to
+  copy: once for each host and code in
   a turn, outside a turn once until the next, an agent's own host once in the session, and at
   most 20 in a turn, then one `more` for that turn, with no bound for the session: one that lives
   for weeks says a new refusal in each turn. Only the node the session is placed on writes it.
@@ -421,7 +435,11 @@ saying what happened.
   only the placed node writes (`pkg/store`, `db`); the table and the switch (`apps/mend-node`); and
   a rig test (`db`, CI only): a Restricted workspace's refused fetch said once with the owner's
   command, a metadata address said as never reachable with none, nothing more before the next
-  turn, and the host in neither the server's log nor the node's.
+  turn, and the host in neither the server's log nor the node's. For the two answers:
+  `git_answer` and `moved_address` with a row for each form (`pkg/egress`); the proxy against the
+  stand-in, a 401 and a 301 counted and a clone that works not (`apps/mend-egress`, `egress`); and
+  a rig test (`refused_git_e2e_tests`, `db`): a Restricted project's private repository and moved
+  one, each said once in its words, the command apart, and the new address in no log.
 
 ## PR 5: a pull request on GitHub from a landing
 

@@ -237,6 +237,21 @@ pub fn Policy.git_request(p: Policy, host: str, port: u16, method: str, target: 
     .Pass
 }
 
+/// What a response of `status` (with its `Location`) to a request the policy sends as a fetch of a
+/// bound repository says a person can act on, as a code and a detail for the tally (`Tally.note`):
+/// a 401 to a binding with no login is `git_login_needed` (the repository is private, or does not
+/// exist), and a 301 or 308 to its `info/refs` is `repository_moved`, with the new address as
+/// `moved_address` reads it. Anything else, and any request that is not such a fetch, is `None`.
+/// A 401 to a lent login is not one: the server checks its logins with their forge.
+pub fn Policy.git_answer(p: Policy, host: str, port: u16, method: str, target: str, status: u64, location: str) -> Option<(str, str)> {
+    let .Add { index } = p.git_request(host, port, method, target) else { return .None }
+    if status == 401 && p.git[index].authorization.is_empty() { return .Some(("git_login_needed", "")) }
+    if (status == 301 || status == 308) && method == "GET" && target.ends_with("/info/refs?service=git-upload-pack") {
+        return .Some(("repository_moved", moved_address(location, host, port)))
+    }
+    .None
+}
+
 /// Whether a brokered secret (not a Git binding) is bound to `host` on `port`.
 pub fn Policy.secret_bound(p: Policy, host: str, port: u16) -> bool {
     for s in p.secrets {

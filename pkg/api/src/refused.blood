@@ -28,22 +28,68 @@ pub fn shell_word(s: str) -> str {
 pub fn agent_title(agent: str) -> str { if agent == "claude" { "Claude Code" } else if agent == "codex" { "Codex" } else { agent.clone() } }
 
 /// What a person reads of a refusal of `code` for `host` ("" for a name that is not a host) in
-/// project `project`; `agent_own` names the agent that calls the host by itself, or is "". `count`
-/// is never in it.
-pub fn refused_words(code: str, host: str, project: str, agent_own: str = "") -> str {
+/// project `project`; `agent_own` names the agent that calls the host by itself, or is "", and
+/// `detail` is a move's new address (`repository_moved`), or "". A sentence alone: the command
+/// that helps, where one does, is `refused_command`'s, shown on its own line. `count` is never in it.
+pub fn refused_words(code: str, host: str, project: str, agent_own: str = "", detail: str = "") -> str {
     if code == "more" { return "more was refused in this turn than is said one by one" }
     if host.is_empty() { return "the workspace asked for a name that isn't a host name or an address" }
     // A host the agent calls by itself, for its own use: said as that, and still with what an owner
     // can do, since a person's own code may need the same host.
     if !agent_own.is_empty() && code == "not_listed" {
-        return "${agent_title(agent_own)} itself calls $host, for its own use: it is not on this project's network policy. If your own code needs it, an owner can allow it: ${allow_command(project, host)}"
+        return "${agent_title(agent_own)} itself calls $host, for its own use: it is not on this project's network policy. If your own code needs it, an owner can allow it."
     }
     match code {
-        "not_listed" => "$host is not on this project's network policy. An owner can allow it: ${allow_command(project, host)}",
+        "not_listed" => "$host is not on this project's network policy. An owner can allow it.",
         "path_not_listed" => "$host is on this project's network policy only for the paths it lists, and this was another",
         "not_a_git_fetch" => "only fetches of this project's own repositories reach $host",
         "git_push_refused" => "a push to $host goes from the server, never from the workspace: land the change with mend land",
         "never_reachable" => "$host can never be reached from a workspace: private, link-local, loopback and this machine's own addresses are closed to it, whatever the network policy says",
+        "git_login_needed" => if git_connect_command(host).is_empty() {
+            "a repository on $host needs a Git login, or doesn't exist: check its address, or connect a login for $host with mend connect."
+        } else {
+            "a repository on $host needs a Git login, or doesn't exist: check its address, or connect a login for $host."
+        },
+        "repository_moved" => if detail.is_empty() {
+            "a repository on $host moved, to an address that can't be said here: check the project's address."
+        } else {
+            "the repository moved to $detail. An owner can allow ${address_host(detail)} in the network policy until the project's address can be changed."
+        },
         _ => "$host was refused",
     }
+}
+
+/// The command that helps with a refusal `refused_words` says, as a person types it, or "" where
+/// none does.
+pub fn refused_command(code: str, host: str, project: str, agent_own: str = "", detail: str = "") -> str {
+    if host.is_empty() { return "" }
+    let _ = agent_own
+    match code {
+        "not_listed" => allow_command(project, host),
+        "git_login_needed" => git_connect_command(host),
+        "repository_moved" => if detail.is_empty() { "" } else { allow_command(project, address_host(detail)) },
+        _ => "",
+    }
+}
+
+/// The command that connects a Git login for `host`, where its name says the forge: `mend connect
+/// github` or `gitlab`, with `--host` for any but github.com and gitlab.com; "" for a host whose
+/// forge its name does not say.
+pub fn git_connect_command(host: str) -> str {
+    if host == "github.com" { return "mend connect github" }
+    if host == "gitlab.com" { return "mend connect gitlab" }
+    if host.contains("github") { return "mend connect github --host ${shell_word(host)}" }
+    if host.contains("gitlab") { return "mend connect gitlab --host ${shell_word(host)}" }
+    ""
+}
+
+/// The host of an `https://host[:port]/path` address, without its port; "" for anything else.
+pub fn address_host(address: str) -> str {
+    if !address.starts_with("https://") { return "" }
+    let rest = address[8..address.len()].clone()
+    let slash: u64 = rest.find("/") ?? rest.len()
+    let auth = rest[0..slash].clone()
+    if auth.starts_with("[") { let end: u64 = auth.find("]") ?? auth.len(); return auth[0..std.num.min(end + 1, auth.len())].clone() }
+    let colon: u64 = auth.find(":") ?? auth.len()
+    auth[0..colon].clone()
 }

@@ -14058,6 +14058,11 @@
       "NetworkRefused": {
         "type": "object",
         "properties": {
+          "turn_id": {
+            "type": "string",
+            "default": "",
+            "description": "The turn it was refused in, or \"\" outside one."
+          },
           "host": {
             "type": "string",
             "default": ""
@@ -14072,6 +14077,11 @@
           },
           "words": {
             "type": "string"
+          },
+          "command": {
+            "type": "string",
+            "default": "",
+            "description": "The command that helps, as a person types it, shown on its own line; left out where none\ndoes (`refused_command`)."
           },
           "agent_own": {
             "type": "string",
