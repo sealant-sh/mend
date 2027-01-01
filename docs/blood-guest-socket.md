@@ -133,5 +133,8 @@ A monitor that does not answer in time, or a guest not listening yet (just after
 reached through the relay as before, said at Debug (`reason` `no_direct`); `direct` at Debug says
 it went the direct way. Nothing needs to be let in: only the node's own user can open the
 monitor's socket, in its own directory. `MEND_NODE_GUEST_SOCKET=off` keeps every microVM on its
-relay too. What it saves is measured by the `vm` suite's `measured: a short connection to vm`,
-beside the Docker one.
+relay too. A short connection costs the same either way: measured on a CI runner (the `vm` suite's
+`measured: a short connection to vm`, ten each way, one after another), a median of 9 ms through
+the monitor's socket against 10 ms through the relay, the runs spreading from 4 to 23 ms. What the
+direct way gains is one process fewer for each connection, and no extra copy of its bytes through
+that process.
