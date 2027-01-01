@@ -102,9 +102,16 @@ test "cli rows N: each command that needs a turn, run as built" {
         check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         kill_bg(node)
         kill_bg(srv)
-        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(s.node_log) ?? ""}") }
+        // The checks first: a failed suite keeps only the last lines of a test's output.
+        let ok = report(failures)
+        if !ok {
+            let lines = (std.sys.Fs.read_text(s.node_log) ?? "").lines()
+            let from = if lines.len() > 40 { lines.len() - 40 } else { 0 }
+            std.sys.Stdio.eprintln("the node's last lines:\n${std.text.join(lines[from..].to_vec(), "\n")}")
+            report(failures)
+        }
         end_rig(s.r)
-        assert report(failures)
+        assert ok
     }
 }
 
