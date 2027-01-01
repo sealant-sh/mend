@@ -14,7 +14,7 @@ priv linear struct AccessRig {
 }
 
 /// Starts the server on a scratch database and builds the world. `None` when the test skipped.
-priv fn open_access_rig(name: str, extra: Vec<str>, mut failures: Vec<str>) -> Option<AccessRig> needs { ossl.Sys, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { std.sys.IoError, store.ControlError, sql.Error } {
+priv fn open_access_rig(name: str, extra: Vec<str>, mut failures: Vec<str>) -> Option<AccessRig> needs { ossl.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { std.sys.IoError, store.ControlError, sql.Error } {
     let .Some((url, bin)) = needs_server(name) else { return .None }
     let base = store.pg_config(url)?
     let db = store.scratch_name()?
@@ -45,7 +45,7 @@ priv fn open_access_rig(name: str, extra: Vec<str>, mut failures: Vec<str>) -> O
 }
 
 /// Stops the server, drops the database, and returns what the server wrote to stderr.
-priv fn close_access_rig(move r: AccessRig) -> str needs { std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.test.Asserts } {
+priv fn close_access_rig(move r: AccessRig) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.test.Asserts } {
     let AccessRig { base, db, pool, srv, w: _ } = move r
     let stopped = try stop_server(move srv)
     provide { tls.Disabled } { pool.close() }

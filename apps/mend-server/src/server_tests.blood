@@ -12,7 +12,7 @@ priv fn report(failures: Vec<str>) -> bool needs { std.sys.Stdio } {
     failures.is_empty()
 }
 
-priv fn kill_quiet(move s: Server) needs { std.sys.Process } { kill_server(move s) ?? () }
+priv fn kill_quiet(move s: Server) needs { std.sys.Process, std.sys.Fs } { kill_server(move s) ?? () }
 
 /// A project and a session for `key`. Returns the session id.
 priv fn new_session(port: u16, key: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
@@ -273,8 +273,9 @@ test "a server started while a dead one's lease is still being freed waits for i
         let held = provide { tls.Disabled } { try dead.simple_query("SELECT pg_advisory_lock(${store.ENGINE_LOCK_KEY})") }
         let failures: Vec<str> = []
         check(mut failures, held.is_ok(), "the lease was held")
+        let log = server_log_path(url_with_database(url, db))
         let spawned = try std.sys.spawn_io(server_command(bin, url_with_database(url, db), []), std.sys.SpawnOptions {
-            stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true,
+            stdin: .Null, stdout: .Null, stderr: .File { path: log.clone() }, own_group: false, reset_sigpipe: true,
         })
         let child = match move spawned {
             .Ok(c) => c,
@@ -283,14 +284,13 @@ test "a server started while a dead one's lease is still being freed waits for i
                 fail e
             },
         }
-        let log = std.bytes.Bytes.new()
-        let waits = try said_within(mut child, mut log, "waiting for the engine lease", 60_000)
+        let waits = try said_within(mut child, log, "waiting for the engine lease", 60_000)
         provide { tls.Disabled } { dead.close() }
-        check(mut failures, waits == .Ok(true), "it said it was waiting: ${std.bytes.to_str(log.view_of()) ?? ""}")
-        let port = try wait_for_port(mut child, mut log)
+        check(mut failures, waits == .Ok(true), "it said it was waiting: ${log_text(log)}")
+        let port = try wait_for_port(mut child, log)
         match port {
             .Ok(p) => {
-                let (_, said) = stop_server(Server { child: move child, port: p, log: move log })?
+                let (_, said) = stop_server(Server { child: move child, port: p, log: log.clone() })?
                 check(mut failures, said.contains("listening on"), "it started once the lease was free: $said")
             },
             .Err(_) => {

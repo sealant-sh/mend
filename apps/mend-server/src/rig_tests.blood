@@ -270,7 +270,7 @@ pub fn in_workspace(r: Rig, sid: str, user: str, script: str) -> std.sys.Output 
 
 /// Starts the server on `port`, or a free one for 0. A port a killed server just held may take a
 /// moment to free, so a failed bind is tried again for a while.
-priv fn start_server_on(bin: str, url: str, port: u16) -> Server needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn start_server_on(bin: str, url: str, port: u16) -> Server needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let deadline = now_ns() + 60_000_000_000
     loop {
         let started = try start_server(bin, url, ["--listen", "127.0.0.1:$port"])

@@ -38,9 +38,22 @@ priv fn now_ns() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
 priv struct Server {
     child: std.sys.IoChild
     port: u16
-    /// What it wrote to stderr so far.
-    log: std.bytes.Bytes
+    /// The file its stderr goes to, whole: a pipe nobody reads fills after about 64 KiB of
+    /// records, and the server then blocks on its next one, a server that "does not answer".
+    log: str
 }
+
+/// A file of its own for a server's stderr: named by its database and the moment it starts, so
+/// a restart never reads the port of the start before it.
+priv fn server_log_path(url: str) -> str needs { std.sys.Clock } {
+    let digest = std.crypto.sha256(std.bytes.of_str(url).view_of())
+    let hex: Vec<u8> = []
+    for i in 0u64..8 { hex.push(digest[i]) }
+    "/tmp/mend-test-server-${std.text.to_hex(hex)}-${now_ns()}.log"
+}
+
+/// What the server wrote to `log` so far.
+priv fn log_text(log: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(log) ?? "" }
 
 priv fn server_command(bin: str, url: str, extra: Vec<str>) -> std.sys.Command {
     let cmd = std.sys.command(bin)
@@ -58,12 +71,12 @@ priv fn server_command(bin: str, url: str, extra: Vec<str>) -> std.sys.Command {
     cmd
 }
 
-/// Reads the child's stderr until it says where it listens, and returns the port.
-priv fn wait_for_port(mut child: std.sys.IoChild, mut log: std.bytes.Bytes) -> u16 needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+/// Reads the child's stderr, in `log`, until it says where it listens, and returns the port.
+priv fn wait_for_port(mut child: std.sys.IoChild, log: str) -> u16 needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let deadline = now_ns() + 30_000_000_000
     let marker = "listening on http://127.0.0.1:"
     loop {
-        let text = std.bytes.to_str(log.view_of()) ?? ""
+        let text = log_text(log)
         if (try text.find(marker)) is .Ok(at) {
             let i = at + marker.len()
             let port: u64 = 0
@@ -77,27 +90,23 @@ priv fn wait_for_port(mut child: std.sys.IoChild, mut log: std.bytes.Bytes) -> u
             std.sys.Stdio.eprintln("mend-server did not start: $text")
             fail std.sys.IoError { kind: .TimedOut, path: "mend-server start" }
         }
-        // A quiet 100 ms fails with TimedOut. Only the deadline above ends the wait.
-        let _ = child.read_stderr_within(mut log, 100_000_000) catch {
-            std.sys.IoError { kind, path } => if kind is .TimedOut { 0u64 } else { fail std.sys.IoError { kind, path } }
-        }
+        // 100 ms, or less if it ends: only the deadline above ends the wait.
+        let _ = child.wait_within(100_000_000)?
     }
 }
 
-/// Reads the child's stderr into `log` until it says `marker`, for up to `ms`: whether it did.
-priv fn said_within(mut child: std.sys.IoChild, mut log: std.bytes.Bytes, marker: str, ms: u64) -> bool needs { std.sys.Clock } fails { std.sys.IoError } {
+/// Waits until the child's stderr, in `log`, says `marker`, for up to `ms`: whether it did.
+priv fn said_within(mut child: std.sys.IoChild, log: str, marker: str, ms: u64) -> bool needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let deadline = now_ns() + ms * 1_000_000
     loop {
-        if (std.bytes.to_str(log.view_of()) ?? "").contains(marker) { return true }
+        if log_text(log).contains(marker) { return true }
         if now_ns() > deadline || (child.try_wait()? is .Some(_)) { return false }
-        let _ = child.read_stderr_within(mut log, 100_000_000) catch {
-            std.sys.IoError { kind, path } => if kind is .TimedOut { 0u64 } else { fail std.sys.IoError { kind, path } }
-        }
+        let _ = child.wait_within(100_000_000)?
     }
 }
 
 /// Starts the server and waits for it to say where it listens.
-priv fn start_server(bin: str, url: str, extra: Vec<str>) -> Server needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn start_server(bin: str, url: str, extra: Vec<str>) -> Server needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     start_server_env(bin, url, extra, [])?
 }
 
@@ -111,16 +120,16 @@ priv fn env_with(more: Vec<str>) -> Vec<str> needs { std.sys.Env } {
 
 /// `start_server`, with the whole environment `env` (`NAME=value`) when it is not empty: see
 /// `env_with`.
-priv fn start_server_env(bin: str, url: str, extra: Vec<str>, env: Vec<str>) -> Server needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn start_server_env(bin: str, url: str, extra: Vec<str>, env: Vec<str>) -> Server needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let cmd = server_command(bin, url, extra)
     if !env.is_empty() { cmd.env = .Some(env.clone()) }
+    let log = server_log_path(url)
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
-        stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true,
+        stdin: .Null, stdout: .Null, stderr: .File { path: log.clone() }, own_group: false, reset_sigpipe: true,
     })?
-    let log = std.bytes.Bytes.new()
-    let waited = try wait_for_port(mut child, mut log)
+    let waited = try wait_for_port(mut child, log)
     match waited {
-        .Ok(port) => Server { child: move child, port, log: move log },
+        .Ok(port) => Server { child: move child, port, log },
         .Err(e) => {
             child.abort()
             fail e
@@ -129,29 +138,33 @@ priv fn start_server_env(bin: str, url: str, extra: Vec<str>, env: Vec<str>) -> 
 }
 
 /// Sends `signal` and waits for the server to end. Returns what it wrote to stderr.
-priv fn end_server(move s: Server, signal: i32) -> (std.sys.Exit, str) needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn end_server(move s: Server, signal: i32) -> (std.sys.Exit, str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let Server { child, port: _, log } = move s
     // It may have exited already, which is fine: close() reaps it either way.
     let _ = try std.sys.Process.kill(child.pid().to_u64(), signal)
     let out = child.close()?
-    let text = std.bytes.to_str(log.view_of()) ?? ""
-    (out.status, "$text${out.stderr}")
+    let text = log_text(log)
+    // A log left in /tmp costs the test nothing.
+    let _ = try std.sys.Fs.remove(log)
+    (out.status, text)
 }
 
 /// Waits up to `ms` for the server to exit by itself, killing it after that. Returns how it ended
 /// and its stderr.
-priv fn wait_server(move s: Server, ms: u64) -> (std.sys.Exit, str) needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn wait_server(move s: Server, ms: u64) -> (std.sys.Exit, str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let Server { child, port: _, log } = move s
     let waited = try child.wait_within(ms * 1_000_000)
     let ended = waited is .Ok(.Some(_))
     if !ended { let _ = try std.sys.Process.kill(child.pid().to_u64(), 9) }
     let out = child.close()?
-    let text = std.bytes.to_str(log.view_of()) ?? ""
+    let text = log_text(log)
+    // A log left in /tmp costs the test nothing.
+    let _ = try std.sys.Fs.remove(log)
     let status = match waited {
         .Ok(.Some(exit)) => exit,
         _ => out.status,
     }
-    (status, "$text${out.stderr}")
+    (status, text)
 }
 
 /// Ends every connection to database `db` that holds a server's lease, as an operator or a
@@ -170,11 +183,11 @@ priv fn end_lease_connection(base: pg.Config, db: str) -> u64 needs { std.sys.Ne
     n
 }
 
-priv fn kill_server(move s: Server) needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn kill_server(move s: Server) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let _ = end_server(move s, 9)?
 }
 
-priv fn stop_server(move s: Server) -> (std.sys.Exit, str) needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn stop_server(move s: Server) -> (std.sys.Exit, str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     end_server(move s, 15)?
 }
 
