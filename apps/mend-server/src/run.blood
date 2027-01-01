@@ -378,15 +378,25 @@ priv fn open_keeping(o: Options) -> std.Result<Option<Keeping>, str> needs { std
 
 /// Runs the server: migrations, the engine lease, recovery, then the API, the feeder and the
 /// engine until SIGINT or SIGTERM.
-pub fn serve(o: Options, q: telemetry.export.Queue) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
+/// Ends a signal watcher `serve` was given and will not use: a start that stops before serving.
+priv fn release_watching(move w: Option<std.sys.SignalWatcher>) needs { std.sys.Signals } {
+    match move w {
+        .Some(s) => s.close() ?? (),
+        .None => (),
+    }
+}
+
+pub fn serve(o: Options, q: telemetry.export.Queue, move watching: Option<std.sys.SignalWatcher>) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
     if o.database_url.expose().is_empty() {
         std.Log.log(.Error, "server", "no database URL: pass --database-url or set $DATABASE_ENV", [.Str(telemetry.ERROR_KIND, "config.missing"), .Str(telemetry.ERROR_PLACE, "server.serve")])
+        release_watching(move watching)
         return 2
     }
     let keep = match open_keeping(o) {
         .Ok(k) => k,
         .Err(why) => {
             std.Log.log(.Error, "server", why, [.Str(telemetry.ERROR_KIND, "config.store"), .Str(telemetry.ERROR_PLACE, "server.serve")])
+            release_watching(move watching)
             return 2
         },
     }
@@ -398,6 +408,7 @@ pub fn serve(o: Options, q: telemetry.export.Queue) -> u8 needs { std.Log, std.s
                 .Ok(m) => login_key(m.view_of()),
                 .Err(why) => {
                     std.Log.log(.Error, "server", why, [.Str(telemetry.ERROR_KIND, "config.store"), .Str(telemetry.ERROR_PLACE, "server.serve")])
+                    release_watching(move watching)
                     return 2
                 },
             }
@@ -431,6 +442,7 @@ pub fn serve(o: Options, q: telemetry.export.Queue) -> u8 needs { std.Log, std.s
                 .Answers => std.Log.log(.Info, "server", "keeping saves in s3: ${s3.endpoint}, bucket ${s3.bucket}"),
                 .Refused { why } => {
                     std.Log.log(.Warn, "server", "the S3 store cannot be used: $why")
+                    release_watching(move watching)
                     return 2
                 },
                 .Away { why } => std.Log.log(.Warn, "server", "keeping saves in s3, which does not answer yet: $why"),
@@ -439,12 +451,11 @@ pub fn serve(o: Options, q: telemetry.export.Queue) -> u8 needs { std.Log, std.s
             std.Log.log(.Info, "server", "keeping saves in ${o.store}")
         }
     }
-    // Before any thread starts, so every thread inherits the blocked signals and SIGTERM reaches
-    // the watcher instead of ending the process.
-    let watching = try std.sys.Signals.open([.Int, .Term])
+    // Opened in `main`, before any thread starts, so every thread inherits the blocked signals and
+    // SIGTERM reaches the watcher instead of ending the process.
     let signals = match move watching {
-        .Ok(w) => w,
-        .Err(_) => {
+        .Some(w) => w,
+        .None => {
             std.Log.log(.Error, "server", "cannot watch for signals", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.serve")])
             return 1
         },

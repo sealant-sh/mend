@@ -346,6 +346,10 @@ pub fn main() -> u8 {
         o.reports_host = c.own_host()
         o.makers_replaced = telemetry.export.makers_replaced(c)
         let q = telemetry.export.Queue.of(c)
+        // The server's SIGINT and SIGTERM are blocked before any thread starts, the export's
+        // worker among them: a thread that does not block them takes the signal and ends the
+        // process at once, with nothing queued sent and no defer run (docs/blood-error-reporting.md).
+        let watching: Option<std.sys.SignalWatcher> = if o.command is .Serve { (try std.sys.Signals.open([.Int, .Term])).ok() } else { .None }
         let code = provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()), telemetry.export.Export(q, c.min_level) } {
             // The worker sends what the queue holds; it never logs, so nothing it does comes back.
             scope {
@@ -355,7 +359,7 @@ pub fn main() -> u8 {
                     let _ = std.tasks.Task.join(move worker)
                     say_export_end(q)
                 }
-                command(o, q)
+                command(o, q, move watching)
             }
         }
         q.close()
@@ -364,10 +368,12 @@ pub fn main() -> u8 {
 }
 
 /// Runs the command `o` names.
-priv fn command(o: Options, q: telemetry.export.Queue) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
+priv fn command(o: Options, q: telemetry.export.Queue, move watching: Option<std.sys.SignalWatcher>) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
     if o.database_url_on_argv && api.holds_login(o.database_url.expose()) {
         std.Log.log(.Warn, "server", "the database URL on the command line holds its password, which any process on this machine can read there: give --database-url-file FILE (0600) or $DATABASE_ENV instead")
     }
+    if o.command is .Serve { return serve(o, q, move watching) }
+    release_watching(move watching)
     {
         match o.command {
             .Version => {
@@ -383,7 +389,8 @@ priv fn command(o: Options, q: telemetry.export.Queue) -> u8 needs { std.Log, st
             .ForgetNode { node, yes } => forget_node_command(o.database_url.expose().to_owned(), node, yes),
             .Store => store_command(o.database_url.expose().to_owned()),
             .SetPassword { person, login } => set_password_command(o.database_url.expose().to_owned(), person, o.secret_file, login),
-            .Serve => serve(o, q),
+            // Served above, with the watcher it was given.
+            .Serve => 0,
         }
     }
 }

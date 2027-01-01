@@ -256,7 +256,14 @@ test "error reports are off until the operator says yes, go at once to the one d
             .Ok(s) => {
                 let ran = try re_first(s.port, pool, key, own, makers, own_port, mut failures)
                 check(mut failures, ran.is_ok(), "first run ran without I/O errors: ${std.text.show(ran)}")
-                match try stop_server(move s) { .Ok((_, log)) => logs.push(log), .Err(_) => () }
+                match try stop_server(move s) {
+                    .Ok((exit, log)) => {
+                        // Ended by its own hand, not by the signal: what it had queued was sent first.
+                        check(mut failures, exit == (std.sys.Exit.Code { code: 0 }), "run ${logs.len() + 1} of the server ended ${std.text.show(exit)} on SIGTERM, not 0")
+                        logs.push(log)
+                    },
+                    .Err(_) => (),
+                }
             },
             .Err(e) => check(mut failures, false, "the first run started: ${std.text.show(e)}"),
         }
@@ -267,7 +274,14 @@ test "error reports are off until the operator says yes, go at once to the one d
                 let ran = try re_restarted(s.port, pool, key, pid, mut failures)
                 check(mut failures, ran.is_ok(), "the restart ran without I/O errors: ${std.text.show(ran)}")
                 // Stopped at once after its error: the error is still sent, as the switch is on.
-                match try stop_server(move s) { .Ok((_, log)) => logs.push(log), .Err(_) => () }
+                match try stop_server(move s) {
+                    .Ok((exit, log)) => {
+                        // Ended by its own hand, not by the signal: what it had queued was sent first.
+                        check(mut failures, exit == (std.sys.Exit.Code { code: 0 }), "run ${logs.len() + 1} of the server ended ${std.text.show(exit)} on SIGTERM, not 0")
+                        logs.push(log)
+                    },
+                    .Err(_) => (),
+                }
                 let got = re_wait_envelopes(own, 2, 30_000)
                 check(mut failures, got == 2 && re_connections(makers) == 0, "restarted and stopped at once after an error, the error reached the operator's Sentry and nothing the built-in: $got envelopes")
             },
@@ -278,7 +292,14 @@ test "error reports are off until the operator says yes, go at once to the one d
             .Ok(s) => {
                 let ran = try re_elsewhere(s.port, pool, key, pid, own, makers, mut failures)
                 check(mut failures, ran.is_ok(), "the run without a DSN ran without I/O errors: ${std.text.show(ran)}")
-                match try stop_server(move s) { .Ok((_, log)) => logs.push(log), .Err(_) => () }
+                match try stop_server(move s) {
+                    .Ok((exit, log)) => {
+                        // Ended by its own hand, not by the signal: what it had queued was sent first.
+                        check(mut failures, exit == (std.sys.Exit.Code { code: 0 }), "run ${logs.len() + 1} of the server ended ${std.text.show(exit)} on SIGTERM, not 0")
+                        logs.push(log)
+                    },
+                    .Err(_) => (),
+                }
             },
             .Err(e) => check(mut failures, false, "the run without a DSN started: ${std.text.show(e)}"),
         }
