@@ -67,6 +67,7 @@ mend.server.git's list of a real change past a small bound comes back as 413, no
 mend.server.health says the server's version and the node that is connected
 mend.server.one person has at most DIFF_EACH diffs made at once, and everyone together DIFF_SLOTS
 mend.server.readyz is ready only when the database answers and the lease is held
+mend.server.reports go on at start only to the destination the operator said yes to, and say why when they do not
 mend.server.seconds are written with the digits they hold
 mend.server.the agent's own commit is pushed as it is when it holds the whole change
 mend.server.the command line is read strictly

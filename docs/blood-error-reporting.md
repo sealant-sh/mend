@@ -21,7 +21,7 @@ Three destinations, worked out when the server starts:
 | neither, and the built-in one is empty | **none** |
 
 The built-in DSN is one constant in the program (`telemetry.export.MAKERS_DSN`), empty until
-Yiannis gives its value, in its own commit. No other DSN is in code, tests or docs. While it is
+Mend's owner gives its value, in its own commit. No other DSN is in code, tests or docs. While it is
 empty and none is named, the server has no destination, and the switch cannot go on: 409
 `no_sentry`, with words that say how to name one.
 
@@ -199,4 +199,4 @@ stays empty in every test.
    reports under it (a migration of its own, numbered when it lands).
 3. The nodes under it (a nodeproto version).
 4. The console section and the CLI's rows.
-5. The built-in DSN's value, when Yiannis gives it, in its own commit.
+5. The built-in DSN's value, when Mend's owner gives it, in its own commit.

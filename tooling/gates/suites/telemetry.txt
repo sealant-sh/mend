@@ -6,6 +6,7 @@ telemetry.export.a collector that answers 429 with Retry-After is not asked agai
 telemetry.export.a dead, refusing, slow, silent or frozen collector and Sentry leave a turn's latency and memory as they were
 telemetry.export.a failing export makes no new export, and logs nothing
 telemetry.export.an error repeated is sent once, then once more saying how many followed
+telemetry.export.errors queued while Sentry stalls are not sent once reports go off, though it recovers: only the one request on the wire may arrive
 telemetry.export.logs, spans, metrics and errors reach a collector and Sentry over TLS, and nothing planted does
 telemetry.export.promtool reads the exporter's counts as valid Prometheus text
 telemetry.export.the OpenTelemetry Collector takes every signal over TLS, and the count of what a flood dropped reaches it

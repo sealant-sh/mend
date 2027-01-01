@@ -38,7 +38,7 @@ pub fn start_reports(found: telemetry.export.ReportsTo, host: str) needs { std.L
 }
 
 /// Gives the export each change of where reports go, at once, until the server stops.
-pub fn run_reports(q: telemetry.export.Queue, handle: http.ServerHandle) needs { Hub, std.sys.Clock } {
+pub fn run_reports(q: telemetry.export.Queue, handle: http.ServerHandle) needs { Hub } {
     let given: u64 = 0
     loop {
         let r = Hub.reports()

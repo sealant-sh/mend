@@ -80,6 +80,7 @@ store.asks open before they are sent, a status closes what it covers, and a save
 store.checked packs, walked directories and project keys are kept by project
 store.deleting a session: its owner alone, on the code of what they were shown, its workspaces discarded on the ledger, and nothing of it left once they are removed
 store.eight prompts sent at once under one operation id make one turn, and every one is answered with it
+store.error reporting is off until the operator turns it on, from the revision they read
 store.events appended at once from many tasks get every sequence number once
 store.every column a summary reads moves its session's key in the feed when written, however the write is built
 store.machines: a node's word on its workspace image is kept, said only when it changed, and weighed for new sessions

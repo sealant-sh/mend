@@ -6,10 +6,13 @@ telemetry.export.a flood of records holds the queue's capacity, and every one dr
 telemetry.export.a planted secret held in std.Redacted does not show in a record, a config or its error
 telemetry.export.a queue that drops is said on standard error's way, once in its window, and again after it
 telemetry.export.a queue that loses nothing says nothing
+telemetry.export.a report to Mend's makers holds no id, port or pid, and no environment; codes and other numbers stay
 telemetry.export.a span's parent and trace are kept, and a remote parent is marked
 telemetry.export.a trace is kept or dropped whole, by its id, and an unsampled parent keeps nothing
 telemetry.export.an envelope is three lines: its header, the item's header with the event's length, the event
 telemetry.export.an idle program whose export lost records says so once, and then stays quiet until more are lost
 telemetry.export.below the least level nothing is queued, but an error always is
+telemetry.export.error reports are off until the program says where, and off, an error is not queued but counted withheld, while its record is
 telemetry.export.nothing lost is not said, and what was is said with its counts
 telemetry.export.what is queued holds no planted secret, prompt, path or name, in any encoding
+telemetry.export.where reports may go: the operator's own Sentry when one is named, else Mend's makers' when built in, else none
