@@ -512,12 +512,14 @@ test "cli rows S: each command that needs only a server, run as built" {
             json_same(cli, ada, ["sessions"], short, "54", mut failures)?
             // 76: a session made with no name took one from its first prompt; its owner renames it,
             // and no one else may.
-            check(mut failures, top_str(api_get(root, port, ada_key, "/sessions/$sid")?, "title") == "hello", "76: a session with no name is named by its first prompt: ${api_get(root, port, ada_key, "/sessions/$sid")?}")
+            // The session's answer nests it: `{"session":{"title":…},"turns":…}`.
+            let named = api_get(root, port, ada_key, "/sessions/$sid")?
+            check(mut failures, named.contains("\"session\":{") && named.contains("\"title\":\"hello\""), "76: a session with no name is named by its first prompt: $named")
             let rn1 = as(cli, ada, ["rename", short.clone(), "the", "login", "page"], "")?
             let rn2 = as(cli, ada, ["rename", short.clone(), "the login page"], "")?
             let rn3 = as(cli, bob, ["rename", short.clone(), "mine now"], "")?
-            let titled = top_str(api_get(root, port, ada_key, "/sessions/$sid")?, "title")
-            check(mut failures, ok(rn1) && rn1.out.contains("is now called") && ok(rn2) && rn2.out.contains("already called") && rn3.code != 0 && titled == "the login page", "76: mend rename: $rn1 / $rn2 / $rn3 / $titled")
+            let titled = api_get(root, port, ada_key, "/sessions/$sid")?
+            check(mut failures, ok(rn1) && rn1.err.contains("is now called the login page") && ok(rn2) && rn2.err.contains("already called") && rn3.code != 0 && titled.contains("\"title\":\"the login page\""), "76: mend rename: $rn1 / $rn2 / $rn3 / $titled")
             json_same(cli, ada, ["saves", short.clone()], "", "55", mut failures)?
             let cn = std.sys.command(server_bin)
             cn.args = ["create-node", "--name", "box", "--database-url", db_url.clone()]
