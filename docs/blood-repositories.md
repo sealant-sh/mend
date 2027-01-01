@@ -324,6 +324,12 @@ the machine, 2b, or two at a time, is worth building then.
 - **An export** of a stale workspace of several is refused (409 `several`). An export is for work
   that could not be saved, so it says only what is true: when the code was last saved, that
   anything done in the workspace since is only there, and that the workspace is left as it is.
+- **Measured** (`several_measure_e2e_tests`, "a save and a restore of a session of 8
+  repositories of 30 MiB, timed", on GitHub's runner, on a draft never merged, #2471): the first
+  turn, the 8 brought in and its mark saved, 10.0 s; a turn with a change in each repository, to
+  its end with its mark, 1.4 s; from that turn's start to everything shipped to the store, 7.6 s;
+  the restore on another machine, 3 chains, 480 MiB fetched in 2.0 s, 3.3 s in all; the turn
+  after the move, to its end, 34.3 s, about 30 s of it waiting for the first machine's lease.
 - **Not for several**: `mend-node run --from` (a person's restore of one workspace into another on
   the same machine) makes a workspace of one repository only, so it keeps its one rule.
 - **Tests.** Plain: `several_tests` (the restore's look read back from any bytes, its words, and
