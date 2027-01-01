@@ -132,7 +132,7 @@ priv fn start_server_env(bin: str, url: str, extra: Vec<str>, env: Vec<str>) -> 
 priv fn end_server(move s: Server, signal: i32) -> (std.sys.Exit, str) needs { std.sys.Process } fails { std.sys.IoError } {
     let Server { child, port: _, log } = move s
     // It may have exited already, which is fine: close() reaps it either way.
-    let _ = try std.sys.Process.kill(child.pid().to_u64(), signal)
+    let _ = testkill.signal_child(mut child, signal)
     let out = child.close()?
     let text = std.bytes.to_str(log.view_of()) ?? ""
     (out.status, "$text${out.stderr}")
@@ -144,7 +144,7 @@ priv fn wait_server(move s: Server, ms: u64) -> (std.sys.Exit, str) needs { std.
     let Server { child, port: _, log } = move s
     let waited = try child.wait_within(ms * 1_000_000)
     let ended = waited is .Ok(.Some(_))
-    if !ended { let _ = try std.sys.Process.kill(child.pid().to_u64(), 9) }
+    if !ended { let _ = testkill.signal_child(mut child, 9) }
     let out = child.close()?
     let text = std.bytes.to_str(log.view_of()) ?? ""
     let status = match waited {

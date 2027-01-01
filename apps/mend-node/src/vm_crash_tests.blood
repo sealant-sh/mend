@@ -37,7 +37,7 @@ priv fn crash_round(k: Kit, state: str, repo: str, id: str, round: u64, after_ms
     child.close_stdin()
     let out = std.bytes.Bytes.new()
     let r = try wait_and_kill(mut child, mut out, state, id, after_ms)
-    let _ = try std.sys.Process.kill(child.pid().to_u64(), 9)
+    let _ = testkill.signal_child(mut child, 9)
     let rest = try child.close()
     r?
     if rest is .Ok(o) { out.push_str(o.stdout) }

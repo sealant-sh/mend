@@ -172,6 +172,17 @@ pub fn kill(pid: u64, it: Its, sig: i32) -> str needs { linux.Sys, std.sys.Fs, s
     if sent == 0 { "" } else if sent == -3 { "gone" } else { "signal $sig to process $pid failed: errno ${-sent}" }
 }
 
+/// Sends `sig` to `child`, a child this test holds, only while it runs: whether it was sent. One
+/// that ended and was reaped (`try_wait` and `wait_within` reap it) has given its pid back, and
+/// it may be another process's by now; one that ended and is not reaped yet is a zombie, whose
+/// pid no other process has, and `try_wait` reaps it here.
+pub fn signal_child(mut child: std.sys.IoChild, sig: i32) -> bool needs { std.sys.Process } {
+    match try child.try_wait() {
+        .Ok(.None) => (try std.sys.Process.kill(child.pid().to_u64(), sig)).is_ok(),
+        _ => false,
+    }
+}
+
 /// `kill` for each of `pids`: the words for each one refused, as "pid: why".
 pub fn kill_each(pids: Vec<u64>, it: Its, sig: i32) -> Vec<str> needs { linux.Sys, std.sys.Fs, std.sys.Process } {
     let out: Vec<str> = []

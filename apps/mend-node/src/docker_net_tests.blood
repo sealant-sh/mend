@@ -360,7 +360,7 @@ priv fn d_killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) 
     let read = try read_lines(mut first, mut seen, 10)
     let killed = if read.is_ok() { try d_kill_some(r, id, which, first.pid().to_u64()) } else { read }
     if killed is .Err(e) {
-        let _ = try std.sys.Process.kill(first.pid().to_u64(), 9)
+        let _ = testkill.signal_child(mut first, 9)
         let _ = try first.close()
         fail e
     }

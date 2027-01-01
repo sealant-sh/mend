@@ -500,7 +500,7 @@ priv fn killed_round(r: Net, repo: str, id: str, which: Vec<str>, round: u64) ne
     let read = try read_lines(mut first, mut seen, 10)
     let killed = if read.is_ok() { try kill_some(r, id, which, first.pid().to_u64()) } else { read }
     if killed is .Err(e) {
-        let _ = try std.sys.Process.kill(first.pid().to_u64(), 9)
+        let _ = testkill.signal_child(mut first, 9)
         let _ = try first.close()
         fail e
     }
@@ -632,6 +632,10 @@ priv fn twenty(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys
     }
     let outs: Vec<str> = []
     let said: Vec<str> = []
+    // Each child's output is in a pipe, read only when its turn to close comes: one that writes
+    // more than a pipe holds (about 64 KiB) before then waits on it. A `mend-node run` of one
+    // curl writes far less, so at worst one waits its turn; a run that says more would need its
+    // output in a file (as the server harness's is), or all the pipes read at once.
     children.drain_with { move ch =>
         let o = ch.close() ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
         outs.push("${o.stdout.trim()}|${o.stderr.lines().filter { l => !l.starts_with("mend-node: ") }.len()}")

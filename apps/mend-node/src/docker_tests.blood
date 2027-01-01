@@ -184,11 +184,11 @@ priv fn killed_mid_output(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.
     let seen = std.bytes.Bytes.new()
     let reading = try read_lines(mut first, mut seen, 60)
     let running = try instances(k, state.path(), node_id_in(state.path()) ?? "", id)
-    let killed = try std.sys.Process.kill(first.pid().to_u64(), 9)
+    let killed = testkill.signal_child(mut first, 9)
     // What the first one wrote before it died is still in the pipe.
     let rest = first.close()?
     reading?
-    want(killed.is_ok(), "killed.is_ok()")?
+    want(killed, "killed")?
     want(rest.status == (std.sys.Exit.Signal { number: 9 }), "rest.status == (std.sys.Exit.Signal { number: 9 })")?
     seen.push_str(rest.stdout)
     let killed_at = count_lines(seen)
@@ -441,7 +441,7 @@ test "vm: a node killed while its microVM boots makes no second one, and the nex
         first.close_stdin()
         let monitor = std.path.join(std.path.join(std.path.join(std.path.join(state.path(), "vm"), "workspaces"), id), "monitor.json")
         let seen = appears(monitor, 120_000)
-        let _ = try std.sys.Process.kill(first.pid().to_u64(), 9)
+        let _ = testkill.signal_child(mut first, 9)
         let ended = first.close()?
         want(seen, "seen")?
         want(ended.status == (std.sys.Exit.Signal { number: 9 }), "ended.status == (std.sys.Exit.Signal { number: 9 })")?
