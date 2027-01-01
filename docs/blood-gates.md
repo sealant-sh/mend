@@ -64,6 +64,11 @@ Every `blood test` in CI goes through `gates.py run SUITE`. It runs
 - a test on the suite's list (`tooling/gates/suites/SUITE.txt`) that did not run, or one that ran
   and is not on it.
 
+On your own machine, run a suite the same way, `python3 -I tooling/gates/gates.py run SUITE`, or
+name what you want: `blood test -k NAME`. A bare `blood test` runs every test of the workspace, even
+from inside `pkg/x` or `apps/x`, whose directory does not narrow it: the suites that kill nodes,
+servers and proxies among them.
+
 The lists replace the hand-kept counts (`executed=5`). A count turned CI red when a test was added
 and nobody changed it. A name says which test vanished. `gates.py lists`, run by `static`, compares
 every list with what `blood test --list` selects, in a fraction of a second, so a list that is out of

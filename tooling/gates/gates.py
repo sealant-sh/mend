@@ -1036,7 +1036,7 @@ def main(argv):
     p = sub.add_parser("lists")
     p.add_argument("--update", action="store_true")
     p.add_argument("suite", nargs="*")
-    p = sub.add_parser("run")
+    p = sub.add_parser("run", help="run one suite as CI does; a bare `blood test` runs the whole workspace, even inside pkg/x")
     p.add_argument("suite")
     p.add_argument("--label")
     p.add_argument("--timeout", type=int, help="the whole run's limit, in seconds; a backstop that cannot name a test")

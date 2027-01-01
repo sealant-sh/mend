@@ -38,6 +38,8 @@ priv fn printed_commands() -> Vec<str> {
         api.forge_connect_command("github", "ghe.acme.test:8443"),
         api.forge_connect_command("gitlab", "gitlab.acme.test"),
         api.land_as_command("0b1e2f3a-4c5d-4e6f-8a9b-0c1d2e3f4a5b"),
+        api.discard_command("0b1e2f3a", "s-0b1e2f3a4c5d4e6f8a9b0c1d2e3f4a5b", "", "a1b2c3"),
+        api.discard_command("0b1e2f3a", "s-0b1e2f3a4c5d4e6f8a9b0c1d2e3f4a5b", "4aac1c64-b010-4c9c-847d-65a854943a42", "a1b2c3"),
         api.env_load_command(".env", p, [], false, ["MEND_ORIGIN"], ["OPENAI_API_KEY=MYAPP_OPENAI_API_KEY"], false),
         api.env_load_command("conf/app env.txt", p, ["MODE", "LEVEL"], true, ["A", "B"], ["OPENAI_API_KEY=MYAPP_OPENAI_API_KEY", "CLAUDE_X=MYAPP_CLAUDE_X"], true),
         api.env_load_command(".env", p, ["STRIPE_KEY"], false, [], [], false, ["DATABASE_URL", "REDIS_URL"], ["PUBLIC_KEY"]),
@@ -92,4 +94,15 @@ test "id: is an id alone: never a name, and ambiguous when two ids start alike" 
     assert pick_project(projects, "id:") == Pick.Nothing
     assert pick_project(projects, "id:ffffffff") == Pick.Nothing
     assert api.project_ref(TARGET) == "id:3f2a9c1e"
+}
+
+test "the discard command mend prints names the machine the person named, and reads back as that discard" {
+    let node = "4aac1c64-b010-4c9c-847d-65a854943a42"
+    let on = shell_words(api.discard_command("0b1e2f3a", "s-1", node, "a1b2c3"))
+    let parsed = try parse_args(on.view_of()[1..on.len()].to_vec())
+    assert parsed is .Ok(.Discard { session: "0b1e2f3a", workspace: "s-1", node: n, confirm: "a1b2c3", json: false }) && n == node
+    let off = shell_words(api.discard_command("0b1e2f3a", "s-1", "", "a1b2c3"))
+    assert !off.contains("--node")
+    let parsed2 = try parse_args(off.view_of()[1..off.len()].to_vec())
+    assert parsed2 is .Ok(.Discard { node: "", confirm: "a1b2c3", .. })
 }

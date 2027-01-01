@@ -1502,7 +1502,10 @@ priv fn discard(mut io: Io, at: Endpoint, wanted: str, workspace: str, node: str
         if !std.sys.Stdio.is_tty(0) || json {
             if json { out_text("${std.json.encode(shown)}\n") } else {
                 out_text("$lead\n")
-                out_text("nothing was discarded: run mend discard $short ${clean_text(shown.workspace)} --confirm ${clean_text(shown.code)} to discard it\n")
+                // The machine goes in whenever the person named one: a session with a copy on more
+                // than one needs it, and the command is pasted as it is.
+                let on = if node.is_empty() { "" } else { clean_text(shown.node) }
+                out_text("nothing was discarded: run ${api.discard_command(short, clean_text(shown.workspace), on, clean_text(shown.code))} to discard it\n")
             }
             return 5
         }

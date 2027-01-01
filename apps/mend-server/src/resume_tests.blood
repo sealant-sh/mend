@@ -633,8 +633,11 @@ test "a node cut off while its agent writes loses the session, ships nothing whe
                 // branch holds as lost.
                 let says = if exported.is_empty() { asked.stdout.contains("never reached Mend's store") } else { asked.stdout.contains("on the branch $exported of the project's repository") && !asked.stdout.contains("never reached Mend's store") }
                 check(mut failures, asked.status == (std.sys.Exit.Code { code: 5 }) && says, "`mend discard` says what is lost with the stale workspace: ${asked.stdout}${asked.stderr}")
-                let done = sh_run("$at discard ${s.sid} $ws --node ${w.node} --confirm $code </dev/null")?
-                check(mut failures, done.status == (std.sys.Exit.Code { code: 0 }), "the owner discards it: ${done.stdout}${done.stderr}")
+                // The command it printed, as a person pastes it: on two machines it names the one.
+                let printed = ((asked.stdout.split("nothing was discarded: run ").get_cloned(1) ?? "").split(" to discard it").get_cloned(0) ?? "").trim()
+                check(mut failures, printed.starts_with("mend discard ") && printed.contains("--node ${w.node}") && printed.contains("--confirm $code"), "the command it prints names node A's machine: $printed")
+                let done = sh_run("$at ${printed["mend ".len()..].clone()} </dev/null")?
+                check(mut failures, done.status == (std.sys.Exit.Code { code: 0 }), "the owner discards it by the printed command: $printed: ${done.stdout}${done.stderr}")
                 let deadline2 = now_ns() + 180_000_000_000
                 let gone = false
                 while !gone && now_ns() < deadline2 {
