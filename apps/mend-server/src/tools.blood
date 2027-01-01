@@ -156,7 +156,7 @@ priv fn finish_now(session: str, op: str, why: str) -> str needs { std.Log, sql.
 /// A landing an agent's call asked for, whose commit is made: asked of the person once, then moved
 /// on by the answer. Its turn over first, the person's no, nobody answering in time, or the same
 /// commit and name declined before in the turn: declined, and nothing pushed.
-pub fn step_asking(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+pub fn step_asking(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     match store.publish_request_of(l.id)? {
         .None => ask_publish(r, logins, c, l)?,
         .Some(q) => {
@@ -180,7 +180,7 @@ pub fn step_asking(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: sto
 /// Asks the person about landing `l`: what it would push, searched for secrets first, and the files
 /// a forge runs named. One the search finds a secret in, or that the person declined before in the
 /// turn, is refused without asking.
-priv fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+priv fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return end_asking(l, "failed", "its checkpoint is gone")? }
     if store.declined_in_turn(l.session_id, l.turn_id, l.branch, cp.tree_id)? { return end_asking(l, "refused", DECLINED_AGAIN)? }
     let ends = match move ask_ends(c, r, l.checkpoint_n)? {
@@ -282,5 +282,8 @@ priv fn search_publish(g: gitrepo.Git, logins: Option<LoginKey>, c: store.Change
     places.push(("the change", d.out.clone()))
     let m = gitrepo.run(gg, dir, ["log", "--format=%B", "--end-of-options", "$base..${l.commit_id}"], "", DIFF_MAX, [])
     if m.ok() { places.push(("a commit's message", m.out.clone())) }
-    tools.find_secrets(places, needles)
+    let found = tools.find_secrets(places, needles)
+    // What was searched and whether anything was found, never a value or whose.
+    std.Log.log(if found.is_empty() { .Info } else { .Warn }, "server.tools", "landing ${l.id}: searched for ${needles.len()} secrets and logins before asking: ${found.len()} found", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Uint(telemetry.COUNT, found.len()), .Str(telemetry.OUTCOME, if found.is_empty() { "clean" } else { "refused" })])
+    found
 }
