@@ -376,6 +376,13 @@ test "cli rows S: each command that needs only a server, run as built" {
             let er = as(cli, ada, ["env", "rm", "--project", "web", "APP_MODE"], "")?
             check(mut failures, ok(er) && !env_names(api_get(root, port, ada_key, "/projects/$web_id/env")?, "variables").contains(",APP_MODE,"), "env rm: $er")
             json_same(cli, ada, ["env", "--project", "web"], "LOAD_A", "env", mut failures)?
+            // A project renamed, read back by the API; the same name again is said unchanged; and
+            // back, since the rows after this name it.
+            let rn = as(cli, ada, ["project", "rename", "web", "web-renamed"], "")?
+            let after = api_get(root, port, ada_key, "/projects")?
+            let same = as(cli, ada, ["project", "rename", "web-renamed", "web-renamed"], "")?
+            let back = as(cli, ada, ["project", "rename", "web-renamed", "web"], "")?
+            check(mut failures, ok(rn) && rn.err.contains("renamed") && after.contains("\"web-renamed\"") && ok(same) && same.err.contains("it is called that already") && ok(back), "project rename, read back, and the same name again unchanged: $rn / $same / $back")
             // 37: Ada's answer about her Git login in Bob's project, for all and for one.
             let ga = as(cli, ada, ["project", "git", "allow", "bobs"], "")?
             let gw = as(cli, ada, ["project", "git", "without", "bobs", "--repository", "https://example.com/bob/app.git"], "")?

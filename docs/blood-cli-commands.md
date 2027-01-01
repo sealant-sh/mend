@@ -95,6 +95,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `project network` | `--json` | | S | indented | cli rows S |
 | `project network allow\|remove` | | | S | indented | cli rows S |
 | `project network set standard\|restricted` | | | S | indented | cli rows S |
+| `project rename` | | | S | | cli rows S |
 | `project share` | `--private` | | S | | cli rows S |
 | `project store` | `--json` | | S | object | cli rows S |
 | `project take-over` | | | S | | cli rows S |
