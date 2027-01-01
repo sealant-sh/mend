@@ -101,3 +101,68 @@ test "a microVM whose CPU the host refused once its guest reached the boot chann
     assert !boot_again("the guest closed the boot channel", 0)
     assert !boot_again(ended_early("many-5", "Exit.Failed { code: 1 }", "-- mend: starting many-5\nKernel panic\n"), 0)
 }
+
+/// A stand-in for a monitor's socket at `path`: it takes `CONNECT <port>` lines, closes the first
+/// `refuse` connections without a word (a guest not listening yet) and answers the next `OK 7`
+/// (or `answer` in its place), until `stop` is set. How many it took goes in `took`.
+priv fn fake_monitor(path: str, refuse: u64, answer: str, took: std.sync.Atomic<u64>, stop: std.sync.Atomic<u64>) needs { linux.Sys, std.sys.Clock } {
+    let fd = linux.Sys.unix_listen(linux.cpath(path).view_of(), 0o600)
+    if fd < 0 { return }
+    while stop.load(.Acquire) == 0 {
+        let c = linux.Sys.unix_accept(fd, 50)
+        if c < 0 { continue }
+        let line = std.bytes.Bytes.new()
+        let deadline = std.sys.Clock.now() + 2_000_000_000
+        while !(line.to_str() ?? "").contains("\n") && std.sys.Clock.now() < deadline {
+            if linux.recv_some(c, mut line, 64, 50) == .None { break }
+        }
+        let n = took.fetch_add(1, .AcqRel) + 1
+        if n > refuse { let _ = linux.Sys.send_all(c, std.bytes.of_str(answer).view_of(), 1_000) }
+        let _ = linux.Sys.close(c)
+    }
+    let _ = linux.Sys.close(fd)
+}
+
+/// `hybrid_open_within` against a fake monitor: whether it opened, how many connections the
+/// monitor took, and how long it took in ms.
+priv fn open_against(refuse: u64, answer: str, ms: u64) -> (bool, u64, u64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, linux.Sys } fails { std.sys.IoError } {
+    let tmp = std.r#test.TempDir.with_prefix("mend-vm-hybrid-")?
+    let path = "${tmp.path()}/vsock"
+    let took: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let stop: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let opened: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let spent: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let jobs: Vec<u64> = [0, 1]
+    std.tasks.par_for(jobs) { k =>
+        if k == 0 {
+            fake_monitor(path, refuse, answer, took, stop)
+        } else {
+            let deadline = std.sys.Clock.now() + 5_000_000_000
+            while !(std.sys.Fs.exists(path) ?? false) && std.sys.Clock.now() < deadline { std.sys.Clock.sleep(std.time.millis(1)) }
+            let t0 = std.sys.Clock.now()
+            let got = try hybrid_open_within(path, 1024, ms)
+            spent.store((std.sys.Clock.now() - t0) / 1_000_000, .Release)
+            if got is .Ok(fd) {
+                opened.store(1, .Release)
+                let _ = linux.Sys.close(fd)
+            }
+            stop.store(1, .Release)
+        }
+    }
+    tmp.close()?
+    (opened.load(.Acquire) == 1, took.load(.Acquire), spent.load(.Acquire))
+}
+
+test "a guest not listening yet is tried again within the direct way's time, and the relay is left for a guest that never listens" {
+    provide { std.sys.Host, std.tasks.PoolTasks, linux.Sys } {
+        // Refused twice, then taken: the third try opens it, well within the time.
+        let (ok, took, _) = open_against(2, "OK 7\n", 2_000)?
+        assert ok && took == 3
+        // Never taken: tried again until the time is spent, then given up for the relay.
+        let (never, tries, spent) = open_against(1_000_000, "OK 7\n", 500)?
+        assert !never && tries >= 5 && spent >= 400 && spent < 2_000
+        // A monitor that answers anything else is not tried again.
+        let (other, once, _) = open_against(0, "ERR no\n", 2_000)?
+        assert !other && once == 1
+    }
+}

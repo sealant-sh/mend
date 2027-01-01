@@ -1,5 +1,6 @@
 # The tests of pkg/runtime/vm that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+runtime.vm.a guest not listening yet is tried again within the direct way's time, and the relay is left for a guest that never listens
 runtime.vm.a machine boots the node's guest from a read-only boot disk, over a read-only image, with the data disk last and writable
 runtime.vm.a machine that keeps the node from user namespaces is refused with what to do
 runtime.vm.a microVM whose CPU the host refused before its guest came up is booted again, twice at most, and no other early end is

@@ -378,8 +378,17 @@ pub fn read_report(c: i32, deadline: u64) -> guestproto.Report needs { linux.Sys
     }
 }
 
+/// How often a `CONNECT` is tried again while nothing listens in the guest yet.
+pub const DIRECT_RETRY_MS: u64 = 15
+
+/// What the monitor says when nothing listens on the port in the guest yet: it closes the
+/// connection before any answer, Cloud Hypervisor and Marrow alike, once the guest's kernel
+/// refuses it (a RST).
+pub const NOT_LISTENING: str = "nothing listens on that port in the guest"
+
 /// Opens a byte stream to a guest's vsock `port` through the monitor's socket at `path`: Cloud
-/// Hypervisor takes `CONNECT <port>` and answers `OK <host port>` once the guest accepted.
+/// Hypervisor takes `CONNECT <port>` and answers `OK <host port>` once the guest accepted. One
+/// try.
 pub fn hybrid_open(path: str, port: u32, ms: u64) -> i32 needs { linux.Sys, std.sys.Clock } fails { runtime.Error } {
     let fd = linux.Sys.unix_connect(linux.cpath(path).view_of())
     if fd < 0 { fail failed("connect $path: errno ${-fd}") }
@@ -391,6 +400,23 @@ pub fn hybrid_open(path: str, port: u32, ms: u64) -> i32 needs { linux.Sys, std.
     fd
 }
 
+/// `hybrid_open`, tried again every `DIRECT_RETRY_MS` within `ms` while nothing listens in the
+/// guest yet: a guest that is starting takes the connection a few milliseconds later. A monitor
+/// that does not answer, or answers anything else, fails at once.
+pub fn hybrid_open_within(path: str, port: u32, ms: u64) -> i32 needs { linux.Sys, std.sys.Clock } fails { runtime.Error } {
+    let deadline = now_ms() + ms
+    loop {
+        let left = if deadline > now_ms() { deadline - now_ms() } else { 0 }
+        let got = try hybrid_open(path, port, std.num.max(left, 1))
+        let retry = now_ms() + DIRECT_RETRY_MS < deadline
+        match got {
+            .Ok(fd) => return fd,
+            .Err(runtime.Error.Failed { why }) if why == NOT_LISTENING && retry => std.sys.Clock.sleep(std.time.millis(DIRECT_RETRY_MS.to_i64())),
+            .Err(e) => fail e,
+        }
+    }
+}
+
 priv fn hybrid_hello(fd: i32, port: u32, ms: u64) needs { linux.Sys, std.sys.Clock } fails { runtime.Error } {
     let sent = linux.Sys.send_all(fd, std.bytes.of_str("CONNECT $port\n").view_of(), ms.to_i32())
     if sent < 0 { fail failed("CONNECT: errno ${-sent}") }
@@ -398,8 +424,9 @@ priv fn hybrid_hello(fd: i32, port: u32, ms: u64) needs { linux.Sys, std.sys.Clo
     let deadline = now_ms() + ms
     loop {
         if now_ms() >= deadline { fail failed("no answer to CONNECT") }
-        // A byte at a time: what follows the line is the guest's.
-        let .Some(n) = linux.recv_some(fd, mut line, 1, 50) else { fail failed("nothing listens on that port in the guest") }
+        // A byte at a time: what follows the line is the guest's. Closed before any of it: the
+        // guest refused the port; after part of it, a monitor broken off.
+        let .Some(n) = linux.recv_some(fd, mut line, 1, 50) else { fail failed(if line.is_empty() { NOT_LISTENING } else { "the monitor closed the connection part way through its answer to CONNECT" }) }
         if n == 0 { continue }
         if line.view_of()[line.len() - 1] == '\n' {
             line.truncate(line.len() - 1)
@@ -927,10 +954,11 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, 
         // The monitor's socket itself, its CONNECT answered within a quarter of the connect's
         // limit: no relay process, and its bytes moved by the channel's threads, which the caller
         // starts (`Channel.start_socket`: a layer's method cannot start a thread that reaches the
-        // services it was given). A guest not listening yet, or a monitor that does not answer,
-        // is reached through the relay as before.
+        // services it was given). A guest not listening yet is tried again within that quarter
+        // (the first connection after a boot is the slot's, for the session); one still not
+        // listening then, or a monitor that does not answer, is reached through the relay.
         if config.direct {
-            let opened = try hybrid_open(vsock_path(config, id), guestproto.CONTROL_PORT, std.num.min(DIRECT_MS, ms / 4))
+            let opened = try hybrid_open_within(vsock_path(config, id), guestproto.CONTROL_PORT, std.num.min(DIRECT_MS, ms / 4))
             match opened {
                 .Ok(fd) => {
                     std.Log.log(.Debug, "node.dial", "workspace $id: its guest is reached through its monitor's socket, with no relay", [.Str("workspace_id", id), .Str("reason", "direct")])
