@@ -1,0 +1,69 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- paragraph: No sessions yet. Start one with New session.
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "checkout" [level=1]
+  - region "Repository":
+    - heading "Repository" [level=2]
+    - paragraph: Repository
+    - text: /srv/repos/checkout
+    - paragraph: Added
+    - text: DAY
+  - region "Who sees it":
+    - heading "Who sees it" [level=2]
+    - paragraph: Shared with everyone in the organization
+    - text: Only the person who added it sees it and its sessions.
+    - switch "Shared with everyone in the organization"
+  - region "Network":
+    - heading "Network" [level=2]
+    - paragraph: Where its workspaces may connect.
+    - paragraph: Standard
+    - text: The public internet, never a private, metadata or host address.
+    - button "Change…"
+    - paragraph: Where it's in effect
+    - status:
+      - paragraph: No workspace of it runs now.
+    - paragraph: Last changed
+    - text: "Never: it's the Standard every project starts with."
+  - region "Variables and secrets":
+    - heading "Variables and secrets" [level=2]
+    - paragraph: What every session of this project gets in its workspace, besides its code. A change applies from each session's next message.
+    - button "Add a variable"
+    - button "Add a secret"
+    - button "Import a .env file…"
+    - heading "Variables · 2" [level=3]
+    - list "Variables":
+      - listitem:
+        - text: "FEATURE_FLAGS {\"regions\":[{\"name\":\"region-0\",\"endpoint\":\"https://r0.example.com/v1\",\"weight\":0},{\"name\":\"region-1\",\"endpoint\":\"https://r1.example.com/v1\",\"weight\":1},{\"name\":\"region-2\",\"endpoint\":\"https://r2.example.com/v1\",\"weight\":2},{\"name\":\"region-3\",\"endpoint\":\"https://r3.example.com/v1\",\"weight\":3},{\"name\":\"region-4\",\"endpoint\":\"https://r4.example.com/v1\",\"weight\":4},{\"name\":\"region-5\",\"endpoint\":\"https://r5.example.com/v1\",\"weight\":5},{\"name\":\"region-6\",\"endpoint\":\"https://r6.example.com/v1\",\"weight\":6},{\"name\":\"region-7\",\"endpoint\":\"https://r7.example.com/v1\",\"weight\":0},{\"name\":\"region-8\",\"endpoint\":\"https://r8.example.com/v1\",\"weight\":1},{\"name\":\"region-9\",\"endpoint\":\"https://r9.example.com/v1\",\"weight\":2},{\"name\":\"region-10\",\"endpoint\":\"https://r10.example.com/v1\",\"weight\":3},{\"name\":\"region-11\",\"endpoint\":\"https://r11.example.com/v1\",\"weight\":4},{\"name\":\"region-12\",\"endpoint\":\"https://r12.example.com/v1\",\"weight\":5},{\"name\":\"region-13\",\"endpoint\":\"https://r13.example.com/v1\",\"weight\":6},{\"name\":\"region-14\",\"endpoint\":\"https://r14.example.com/v1\",\"weight\":0},{\"name\":\"region-15\",\"endpoint\":\"https://r15.example.com/v1\",\"weight\":1},{\"name\":\"region-16\",\"endpoint\":\"https://r16.example.com/v1\",\"weight\":2},{\"name\":\"region-17\",\"endpoint\":\"https://r17.example.com/v1\",\"weight\":3},{\"name\":\"region-18\",\"endpoint\":\"https://r18.example.com/v1\",\"weight\":4},{\"name\":\"region-19\",\"endpoint\":\"https://r19.example.com/v1\",\"weight\":5},{\"name\":\"region-20\",\"endpoint\":\"https://r20.example.com/v1\",\"weight\":6},{\"name\":\"region-21\",\"endpoint\":\"https://r21.example.com/v1\",\"weight\":0},{\"name\":\"region-22\",\"endpoint\":\"https://r22.example.com/v1\",\"weight\":1},{\"name\":\"region-23\",\"endpoint\":\"https://r23.example.com/v1\",\"weight\":2},{\"name\":\"region-24\",\"endpoint\":\"https://r24.example.com/v1\",\"weight\":3},{\"name\":\"region-25\",\"endpoint\":\"https://r25.example.com/v1\",\"weight\":4},{\"name\":\"region-26\",\"endpoint\":\"https://r26.example.com/v1\",\"weight\":5},{\"name\":\"region-27\",\"endpoint\":\"https://r27.example.com/v1\",\"weight\":6},{\"name\":\"region-28\",\"endpoint\":\"https://r28.example.com/v1\",\"weight\":0},{\"name\":\"region-29\",\"endpoint\":\"https://r29.example.com/v1\",\"weight\":1},{\"name\":\"region-30\",\"endpoint\":\"https://r30.example.com/v1\",\"weight\":2},{\"name\":\"region-31\",\"endpoint\":\"https://r31.example.com/v1\",\"weight\":3},{\"name\":\"region-32\",\"endpoint\":\"https://r32.example.com/v1\",\"weight\":4},{\"name\":\"region-33\",\"endpoint\":\"https://r33.example.com/v1\",\"weight\":5},{\"name\":\"region-34\",\"endpoint\":\"https://r34.example.com/v1\",\"weight\":6},{\"name\":\"region-35\",\"endpoint\":\"https://r35.example.com/v1\",\"weight\":0},{\"name\":\"region-36\",\"endpoint\":\"https://r36.example.com/v1\",\"weight\":1},{\"name\":\"region-37\",\"endpoint\":\"https://r37.example.com/v1\",\"weight\":2},{\"name\":\"region-38\",\"endpoint\":\"https://r38.example.com/v1\",\"weight\":3},{\"name\":\"region-39\",\"endpoint\":\"https://r39.example.com/v1\",\"weight\":4},{\"name\":\"region-40\",\"endpoint\":\"https://r40.example.com/v1\",\"weight\":5},{\"name\":\"region-41\",\"endpoint\":\"https://r41.example.com/v1\",\"weight\":6},{\"name\":\"region-42\",\"endpoint\":\"https://r42.example.com/v1\",\"weight\":0},{\"name\":\"region-43\",\"endpoint\":\"https://r43.example.com/v1\",\"weight\":1},{\"name\":\"region-44\",\"endpoint\":\"https://r44.example.com/v1\",\"weight\":2},{\"name\":\"region-45\",\"endpoint\":\"https://r45.example.com/v1\",\"weight\":3},{\"name\":\"region-46\",\"endpoint\":\"https://r46.example.com/v1\",\"weight\":4},{\"name\":\"region-47\",\"endpoint\":\"https://r47.example.com/v1\",\"weight\":5},{\"name\":\"region-48\",\"endpoint\":\"https://r48.example.com/v1\",\"weight\":6},{\"name\":\"region-49\",\"endpoint\":\"https://r49.example.com/v1\",\"weight\":0},{\"name\":\"region-50\",\"endpoint\":\"https://r50.example.com/v1\",\"weight\":1},{\"name\":\"region-51\",\"endpoint\":\"https://r51.example.com/v1\",\"weight\":2},{\"name\":\"region-52\",\"endpoint\":\"https://r52.example.com/v1\",\"weight\":3},{\"name\":\"region-53\",\"endpoint\":\"https://r53.example.com/v1\",\"weight\":4},{\"name\":\"region-54\",\"endpoint\":\"https://r54.example.com/v1\",\"weight\":5},{\"name\":\"region-55\",\"endpoint\":\"https://r55.example.com/v1\",\"weight\":6},{\"name\":\"region-56\",\"endpoint\":\"https://r56.example.com/v1\",\"weight\":0},{\"name\":\"region-57\",\"endpoint\":\"https://r57.example.com/v1\",\"weight\":1},{\"name\":\"region-58\",\"endpoint\":\"https://r58.example.com/v1\",\"weight\":2},{\"name\":\"region-59\",\"endpoint\":\"https://r59.example.com/v1\",\"weight\":3}]}"
+        - button "Show all 4,313 characters"
+        - button "Change FEATURE_FLAGS…": Change…
+        - button "Remove FEATURE_FLAGS…": Remove…
+      - listitem:
+        - text: NODE_ENV development
+        - button "Change NODE_ENV…": Change…
+        - button "Remove NODE_ENV…": Remove…
+    - heading "Secrets" [level=3]
+    - paragraph: No one reads a secret back, here or in mend. Whoever runs a session's machine can read what the session is given.
+    - paragraph: "None yet: keys, tokens and passwords go here."

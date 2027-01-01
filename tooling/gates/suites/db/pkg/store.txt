@@ -61,6 +61,7 @@ store.a takeover racing registers and their copies: nothing lands under the old 
 store.a test database holding an event of a known kind no client can read fails as it is dropped
 store.a turn steps through its lease and a restart keeps a turn that was being sent
 store.a turn the server settles closes its requests, open and answered, and no answer waits behind ones whose turn is gone
+store.a variable moves to the secrets in one change, at one revision and never without either, and a secret never moves to the variables
 store.a waiting summary says who must act and why: an owner, the operator, a machine, the server, or a reason it does not know
 store.a workspace that never held its worktree is abandoned once the session is elsewhere, never placed on again until it is removed, and takes nothing
 store.a workspace that never held its worktree, which its node keeps for good, is asked no more until its owner discards it, and then goes

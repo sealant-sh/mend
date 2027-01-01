@@ -55,9 +55,14 @@ pub fn env_view(e: store.ProjectEnv) -> api.ProjectEnv {
     api.ProjectEnv { project: e.project.clone(), revision: if e.revision < 0 { 0 } else { e.revision.to_u64() }, variables, secrets, reach }
 }
 
-priv fn env_answer(g: access.Grant) -> http.Outcome needs { sql.Db } fails { sql.Error } {
+/// The answer of either route: the view, with whether the reader may change it (`may`, decided as
+/// a change is) and whether this server keeps secrets (`logins`: its master key).
+priv fn env_answer(g: access.Grant, may: bool, logins: Option<LoginKey>) -> http.Outcome needs { sql.Db } fails { sql.Error } {
     let .Some(e) = store.project_env(g)? else { return not_found() }
-    json_reply(200, env_view(e))
+    let v = env_view(e)
+    v.may_change = may
+    v.keeps_secrets = match logins { .Some(k) => k.env.len() == 32, .None => false }
+    json_reply(200, v)
 }
 
 /// Which of a person's own logins a value is, or holds.
@@ -127,6 +132,7 @@ priv fn env_change(d: api.EnvItem, g: access.Grant, logins: Option<LoginKey>) ->
     if !np.is_empty() { return .Err(.Fault(np)) }
     if d.remove { return .Ok(store.EnvChange { name, remove: true }) }
     let .Some(lane) = projectenv.lane_of(d.lane) else { return .Err(.Fault("a lane is variable or secret")) }
+    if d.moves && lane != projectenv.Lane.Secret { return .Err(.Fault("only a variable moves, to the secrets: a secret made a variable would show what was hidden")) }
     let value = d.value.expose()
     let vp = projectenv.value_problem(std.bytes.of_str(value).view_of())
     if !vp.is_empty() { return .Err(.Fault(vp)) }
@@ -149,7 +155,7 @@ priv fn env_change(d: api.EnvItem, g: access.Grant, logins: Option<LoginKey>) ->
                 .Ok(s) => s,
                 .Err(e) => return .Err(.Reply(error_reply(500, "internal", e.why))),
             }
-            .Ok(store.EnvChange { name, lane: "secret", sealed, delivery: delivery.code(), bytes })
+            .Ok(store.EnvChange { name, lane: "secret", sealed, delivery: delivery.code(), bytes, moves: d.moves })
         },
     }
 }
@@ -203,13 +209,13 @@ priv fn env_refusal(faults: Vec<store.EnvFault>) -> (str, str) {
 }
 
 /// `GET /projects/{id}/env` (`ReadEnv`) and `POST /projects/{id}/env` (`ChangeEnv`).
-pub fn answer_env(route: api.Route, req: http.Request, g: access.Grant, logins: Option<LoginKey>) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys } fails { sql.Error } {
+pub fn answer_env(route: api.Route, req: http.Request, g: access.Grant, logins: Option<LoginKey>, may: bool) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys } fails { sql.Error } {
     match route {
-        .ProjectEnv => env_answer(g)?,
+        .ProjectEnv => env_answer(g, may, logins.clone())?,
         .SetEnv => {
             let key: Vec<u8> = match logins { .Some(k) => k.env.clone(), .None => [] }
             let op = match move op_of_keyed(req, route, g.subject(), key.view_of()) { .Ok(o) => o, .Err(r) => return r }
-            match move op_step(g, op)? { .Act => (), .Refuse(r) => return r, .Again(_) => return env_answer(g)? }
+            match move op_step(g, op)? { .Act => (), .Refuse(r) => return r, .Again(_) => return env_answer(g, may, logins.clone())? }
             let d = match move read_body<api.EnvDraft>(req) { .Ok(d) => d, .Err(r) => return r }
             let expected = d.revision.to_i64()
             let changes = match move env_changes(d, g, logins)? { .Ok(c) => c, .Err(r) => return r }
@@ -222,12 +228,12 @@ pub fn answer_env(route: api.Route, req: http.Request, g: access.Grant, logins: 
                     for sid in said { Hub.changed(sid) }
                     std.Log.log(.Info, "server.env", "changed $n of a project's variables and secrets together ($removed removed), at revision $revision", [.Str(telemetry.PROJECT_ID, g.subject()), .Int(telemetry.REVISION, revision), .Uint(telemetry.COUNT, n), .Str(telemetry.OUTCOME, "set")])
                     Hub.kick()
-                    env_answer(g)?
+                    env_answer(g, may, logins.clone())?
                 },
                 .Stale { now } => error_reply(409, "stale", "the project's variables and secrets changed since they were read: they are at revision $now now; read them again, and decide again. Nothing was changed"),
                 .Refused { faults } => env_refused(faults),
                 .Over { why } => error_reply(409, "over", "nothing was changed: $why"),
-                .NotFound => match move op_step(g, op)? { .Again(_) => env_answer(g)?, _ => not_found() },
+                .NotFound => match move op_step(g, op)? { .Again(_) => env_answer(g, may, logins.clone())?, _ => not_found() },
             }
         },
         _ => not_found(),

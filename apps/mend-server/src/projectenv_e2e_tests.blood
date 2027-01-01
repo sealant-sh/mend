@@ -83,6 +83,7 @@ test "a project's variables and Direct secrets reach its agent from the next mes
             check(mut failures, stale.status == 409 && stale.body.contains("\"stale\""), "a change at a revision read before another is refused: ${stale.status} ${stale.body}")
             let read = call(port, "GET", "/projects/$pid/env", r.key, "")?
             check(mut failures, read.status == 200 && read.body.contains("\"APP_PORT\"") && read.body.contains("8080") && read.body.contains("\"APP_SECRET\"") && !read.body.contains(PE_SECRET), "anyone who sees it reads the variable and the secret's name, never its value: ${read.body}")
+            check(mut failures, read.body.contains("\"may_change\":true") && read.body.contains("\"keeps_secrets\":true"), "its creator may change them, and this server keeps secrets: ${read.body}")
             // The agents' own names are refused, with the way that works.
             let own = call(port, "POST", "/projects/$pid/env", r.key, "{\"changes\":[{\"name\":\"OPENAI_API_KEY\",\"lane\":\"secret\",\"value\":\"$PE_APP_KEY\"}],\"revision\":2}")?
             check(mut failures, own.status == 400 && own.body.contains("in place of its own login") && own.body.contains("MYAPP_OPENAI_API_KEY") && !own.body.contains(PE_APP_KEY), "OPENAI_API_KEY is refused with the way that works: ${own.status} ${own.body}")
@@ -128,6 +129,13 @@ test "a project's variables and Direct secrets reach its agent from the next mes
             let t4 = prompt(port, r.key, sid, "fourth", mut failures)?
             let (_, o4) = turn_text(read_until_settled(port, r.key, sid, t4, 300_000)?.view_of(), t4)
             check(mut failures, o4 == "completed" && !pe_agent_pids(r, sid).is_empty() && pe_agent_env(r, sid, "APP_PORT").is_empty(), "the agent of the next message holds it no more: ${pe_agent_env(r, sid, "APP_PORT")}")
+            // A variable moves to the secrets in one change; a secret never moves to the variables.
+            let dsn = call(port, "POST", "/projects/$pid/env", r.key, "{\"changes\":[{\"name\":\"APP_DSN\",\"value\":\"postgres://app:made-up-dsn-pw@db/app\"}],\"revision\":4}")?
+            check(mut failures, dsn.status == 200, "a variable with a password in its URL is set: ${dsn.status}")
+            let mv = call(port, "POST", "/projects/$pid/env", r.key, "{\"changes\":[{\"name\":\"APP_DSN\",\"lane\":\"secret\",\"value\":\"postgres://app:made-up-dsn-pw@db/app\",\"move\":true}],\"revision\":5}")?
+            check(mut failures, mv.status == 200 && mv.body.contains("\"revision\":6,") && !mv.body.contains("made-up-dsn-pw"), "it moves to the secrets at one revision, its value no longer read back: ${mv.status}")
+            let back = call(port, "POST", "/projects/$pid/env", r.key, r#"{"changes":[{"name":"APP_DSN","value":"x","move":true}],"revision":6}"#)?
+            check(mut failures, back.status == 400 && back.body.contains("only a variable moves, to the secrets"), "a secret is never moved to the variables: ${back.status} ${back.body}")
             // No secret in a log, nor in a file of the rig: the node keeps them in memory only.
             check(mut failures, !(std.sys.Fs.read_text(server_log) ?? "").contains(PE_SECRET), "the server's log holds no secret")
             check(mut failures, !(std.sys.Fs.read_text(node_log) ?? "").contains(PE_SECRET), "the node's log holds no secret")

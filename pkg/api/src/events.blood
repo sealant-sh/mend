@@ -271,7 +271,8 @@ pub struct NetworkRefused {
 }
 
 /// `project.env_changed`: the project's variables and secrets moved to `revision`, by `count`
-/// changes made together; with one, its `change` (`added`, `changed` or `removed`) of `name`.
+/// changes made together; with one, its `change` (`added`, `changed`, `moved` to the secrets, or
+/// `removed`) of `name`.
 /// `words` say how many and when it applies: from the session's next message, whose agent starts
 /// again first. Never a value.
 @derive(std.Json, std.JsonSchema, Eq, Show)

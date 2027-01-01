@@ -1,0 +1,81 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- paragraph: No sessions yet. Start one with New session.
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "checkout" [level=1]
+  - region "Repository":
+    - heading "Repository" [level=2]
+    - paragraph: Repository
+    - text: /srv/repos/checkout
+    - paragraph: Added
+    - text: DAY
+  - region "Who sees it":
+    - heading "Who sees it" [level=2]
+    - paragraph: Shared with everyone in the organization
+    - text: Everyone in the organization sees it and reads its sessions.
+    - switch "Shared with everyone in the organization" [checked]
+  - region "Network":
+    - heading "Network" [level=2]
+    - paragraph: Where its workspaces may connect.
+    - paragraph: Standard
+    - text: The public internet, never a private, metadata or host address.
+    - button "Change…"
+    - paragraph: Where it's in effect
+    - status:
+      - paragraph: No workspace of it runs now.
+    - paragraph: Last changed
+    - text: "Never: it's the Standard every project starts with."
+  - region "Variables and secrets":
+    - heading "Variables and secrets" [level=2]
+    - paragraph: What every session of this project gets in its workspace, besides its code. A change applies from each session's next message.
+    - button "Add a variable"
+    - button "Add a secret"
+    - button "Import a .env file…"
+    - heading "Variables · 3" [level=3]
+    - list "Variables":
+      - listitem:
+        - text: DATABASE_URL postgres://app@db.internal:5432/checkout Set by Ada Lovelace (ada) on DAY
+        - button "Change DATABASE_URL…": Change…
+        - button "Remove DATABASE_URL…": Remove…
+      - listitem:
+        - text: NODE_ENV development Set by Ada Lovelace (ada) on DAY
+        - button "Change NODE_ENV…": Change…
+        - button "Remove NODE_ENV…": Remove…
+      - listitem:
+        - text: "PUBLIC_URL https://checkout.example.com/${BRANCH} Set by Ada Lovelace (ada) on DAY"
+        - button "Change PUBLIC_URL…": Change…
+        - button "Remove PUBLIC_URL…": Remove…
+    - heading "Secrets · 2" [level=3]
+    - paragraph: No one reads a secret back, here or in mend. Whoever runs a session's machine can read what the session is given.
+    - paragraph: "This project is shared: its secrets reach every member's sessions in it, so a member can read them on their own machine when their session runs there, as can whoever runs the organization's machines."
+    - list "Secrets":
+      - listitem:
+        - text: "GITHUB_TOKEN Direct: in the environment of the agent and what it runs. Set by Ada Lovelace (ada) on DAY"
+        - button "Replace GITHUB_TOKEN…": Replace…
+        - button "Remove GITHUB_TOKEN…": Remove…
+      - listitem:
+        - text: "STRIPE_SECRET_KEY Direct: in the environment of the agent and what it runs. Set on DAY"
+        - button "Replace STRIPE_SECRET_KEY…": Replace…
+        - button "Remove STRIPE_SECRET_KEY…": Remove…

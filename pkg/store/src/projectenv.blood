@@ -58,6 +58,8 @@ pub struct EnvChange {
     pub bytes: i64 = 0
     /// Remove the entry, whichever lane it is in.
     pub remove: bool = false
+    /// A secret that replaces a variable of the same name, in the same change (`EnvItem.moves`).
+    pub moves: bool = false
 }
 
 /// One change of `set_env`'s that cannot be made, and why, in words that hold no value.
@@ -127,7 +129,7 @@ priv fn change_env(g: access.Grant, changes: Vec<EnvChange>, expected: i64, op: 
             let lane_now = held.find { h => h.name == c.name }
             match lane_now {
                 .None => if c.remove { faults.push(EnvFault { name: c.name.clone(), code: "absent", why: "the project has no variable or secret named ${c.name}" }) },
-                .Some(h) => if !c.remove && h.lane != c.lane { faults.push(EnvFault { name: c.name.clone(), code: "other_lane", why: "${c.name} is one of the project's ${h.lane}s: remove it first to make it a ${c.lane}" }) },
+                .Some(h) => if !c.remove && h.lane != c.lane && !(c.moves && h.lane == "variable" && c.lane == "secret") { faults.push(EnvFault { name: c.name.clone(), code: "other_lane", why: "${c.name} is one of the project's ${h.lane}s: remove it first to make it a ${c.lane}" }) },
             }
         }
         if !faults.is_empty() { return EnvMade { set: EnvSet.Refused { faults } } }
@@ -155,20 +157,30 @@ priv fn change_env(g: access.Grant, changes: Vec<EnvChange>, expected: i64, op: 
             if c.remove {
                 let _ = tx.exec(sql"DELETE FROM project_env WHERE project_id = $id::uuid AND name = $name")?
             } else if c.lane == "secret" {
-                let _ = tx.exec(sql"INSERT INTO project_env (project_id, name, lane, value, sealed, delivery, bytes, set_by, set_at) VALUES ($id::uuid, $name, 'secret', '', ${c.sealed}, ${c.delivery}, ${c.bytes}, $by::uuid, now()) ON CONFLICT (project_id, name) DO UPDATE SET sealed = EXCLUDED.sealed, delivery = EXCLUDED.delivery, bytes = EXCLUDED.bytes, set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at")?
+                let _ = tx.exec(sql"INSERT INTO project_env (project_id, name, lane, value, sealed, delivery, bytes, set_by, set_at) VALUES ($id::uuid, $name, 'secret', '', ${c.sealed}, ${c.delivery}, ${c.bytes}, $by::uuid, now()) ON CONFLICT (project_id, name) DO UPDATE SET lane = 'secret', value = '', sealed = EXCLUDED.sealed, delivery = EXCLUDED.delivery, bytes = EXCLUDED.bytes, set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at")?
             } else {
                 let _ = tx.exec(sql"INSERT INTO project_env (project_id, name, lane, value, delivery, bytes, set_by, set_at) VALUES ($id::uuid, $name, 'variable', ${c.value}, 'direct', ${c.bytes}, $by::uuid, now()) ON CONFLICT (project_id, name) DO UPDATE SET value = EXCLUDED.value, bytes = EXCLUDED.bytes, set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at")?
             }
-            let what = if c.remove { "removed" } else if lane_now is .Some(_) { "changed" } else { "added" }
-            audit(tx, org, by, api.AuditAction.ProjectEnvChanged, id, sql"jsonb_build_object('name', $name::text, 'lane', coalesce($lane_now::text, $lane::text), 'change', $what::text, 'from', $now::bigint, 'revision', $next::bigint)")?
+            let what = env_change_of(c, lane_now)
+            audit(tx, org, by, api.AuditAction.ProjectEnvChanged, id, sql"jsonb_build_object('name', $name::text, 'lane', $lane::text, 'change', $what::text, 'from', $now::bigint, 'revision', $next::bigint)")?
         }
         let _ = tx.exec(sql"UPDATE projects SET env_revision = $next WHERE id = $id::uuid")?
         let n = changes.len().to_i64()
         let one_name = if n == 1 { changes[0].name.clone() } else { "" }
-        let one_change = if n != 1 { "" } else if changes[0].remove { "removed" } else if (held.find { h => h.name == changes[0].name }) is .Some(_) { "changed" } else { "added" }
+        let one_change = if n != 1 { "" } else { env_change_of(changes[0], match (held.find { h => h.name == changes[0].name }) { .Some(h) => .Some(h.lane.clone()), .None => .None }) }
         keep_op(tx, by, op, "", sql"jsonb_build_object('revision', $next::bigint)")?
         EnvMade { set: EnvSet.Done { revision: next }, count: n, name: one_name, change: one_change }
     })?
+}
+
+/// What change `c` makes of a name held in `lane_now`: `added`, `changed`, `moved` (a variable's
+/// name set as a secret) or `removed`.
+priv fn env_change_of(c: EnvChange, lane_now: Option<str>) -> str {
+    if c.remove { return "removed" }
+    match lane_now {
+        .None => "added",
+        .Some(l) => if l != c.lane { "moved" } else { "changed" },
+    }
 }
 
 /// Says in each session of project `project_id` that is not deleted that its variables and secrets

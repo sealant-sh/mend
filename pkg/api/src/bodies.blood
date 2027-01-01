@@ -822,7 +822,11 @@ pub struct EnvDraft {
 
 /// One change of `EnvDraft`. `lane` is `variable` or `secret`; a secret's `delivery` is `direct`
 /// (the only one this version takes). `value` is held as a secret from the body on, a variable's
-/// too, since one body carries either; `remove` removes `name` whichever lane it is in.
+/// too, since one body carries either; `remove` removes `name` whichever lane it is in. `move`
+/// (`moves`) sets a secret over a variable of the same name, which it replaces in the same change,
+/// at one revision, never without either: someone who finds a password in a variable takes it out
+/// of everyone's sight. Without it a name in the other lane is refused (`other_lane`). Only a
+/// variable moves, to the secrets: a secret made a variable would show what was hidden.
 @derive(std.Json, Show)
 pub struct EnvItem {
     pub name: str
@@ -830,6 +834,7 @@ pub struct EnvItem {
     pub value: std.Redacted<str> = std.Redacted.new("")
     pub delivery: str = "direct"
     pub remove: bool = false
+    @std.Json(rename: "move") pub moves: bool = false
 }
 
 /// The most changes one `EnvDraft` holds: a project's whole limit, and as many removals.
@@ -850,7 +855,10 @@ pub struct EnvEntry {
 /// A project's variables and secrets at `revision`, which every change moves; 0 before the first.
 /// They apply to a session's agent from its next message. `reach`: who the secrets reach beyond the
 /// project's owner, in one sentence a client shows beside them: "" when the project is not shared
-/// or has no secrets.
+/// or has no secrets. `may_change`: whether the reader may change them, decided as a change is
+/// (`ChangeEnv`), so a client offers no change it would be refused. `keeps_secrets`: whether this
+/// server keeps secrets at all (it was started with its master key): without, only variables are
+/// set, and a client says so before anyone types a secret.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct ProjectEnv {
     pub project: str
@@ -858,4 +866,6 @@ pub struct ProjectEnv {
     pub variables: Vec<EnvEntry> = []
     pub secrets: Vec<EnvEntry> = []
     @std.Json(omit_empty) pub reach: str = ""
+    pub may_change: bool = false
+    pub keeps_secrets: bool = false
 }

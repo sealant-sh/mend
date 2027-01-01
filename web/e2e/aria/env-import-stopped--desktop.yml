@@ -1,0 +1,73 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- paragraph: No sessions yet. Start one with New session.
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "checkout" [level=1]
+  - region "Repository":
+    - heading "Repository" [level=2]
+    - paragraph: Repository
+    - text: /srv/repos/checkout
+    - paragraph: Added
+    - text: DAY
+  - region "Who sees it":
+    - heading "Who sees it" [level=2]
+    - paragraph: Shared with everyone in the organization
+    - text: Only the person who added it sees it and its sessions.
+    - switch "Shared with everyone in the organization"
+  - region "Network":
+    - heading "Network" [level=2]
+    - paragraph: Where its workspaces may connect.
+    - paragraph: Standard
+    - text: The public internet, never a private, metadata or host address.
+    - button "Change…"
+    - paragraph: Where it's in effect
+    - status:
+      - paragraph: No workspace of it runs now.
+    - paragraph: Last changed
+    - text: "Never: it's the Standard every project starts with."
+  - region "Variables and secrets":
+    - heading "Variables and secrets" [level=2]
+    - paragraph: What every session of this project gets in its workspace, besides its code. A change applies from each session's next message.
+    - region "What .env gives":
+      - heading "What .env gives" [level=3]
+      - paragraph: A name that looks like a secret's, or a value that is a URL with a password or a token in it, goes to the secrets; change any. Nothing is saved until you save the whole file, and nothing is left out unless you say so.
+      - list "Entries":
+        - listitem:
+          - text: PORT Line 1 · 8080 Where PORT goes
+          - combobox "Where PORT goes":
+            - option "Variable" [selected]
+            - option "Secret"
+      - paragraph: Lines it can't read
+      - list "Lines it can't read":
+        - listitem:
+          - paragraph: "Line 2: a \" that is not closed: nothing after it is read."
+      - status: "Line 2 opens a quote that never closes, so nothing after it was read: fix the file and choose it again."
+      - button "Save 1 entry" [disabled]
+      - button "Cancel"
+    - heading "Variables" [level=3]
+    - paragraph: "None yet: ports, modes, switches and public addresses go here."
+    - heading "Secrets" [level=3]
+    - paragraph: No one reads a secret back, here or in mend. Whoever runs a session's machine can read what the session is given.
+    - paragraph: "None yet: keys, tokens and passwords go here."

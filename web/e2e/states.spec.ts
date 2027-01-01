@@ -75,6 +75,21 @@ const aProject = async ({ server, ada }: Pick<Ctx, "server" | "ada">) => {
   return { op, id: made.body.id };
 };
 
+const AT = "2027-01-01T09:00:00Z";
+const REACH = "This project is shared: its secrets reach every member's sessions in it, so a member can read them on their own machine when their session runs there, as can whoever runs the organization's machines.";
+/** A .env file to import: a refused name, a password in a URL, a PEM key, and a line it can't read. */
+const IMPORT = "# the app's settings\nPORT=8080\nNODE_ENV=production\nDATABASE_URL=postgres://app:madeup@db:5432/app\nGITHUB_TOKEN=ghp_madeup\nSIGNING_KEY=\"-----BEGIN PRIVATE KEY-----\nMIIBmadeup\n-----END PRIVATE KEY-----\"\nOPENAI_API_KEY=sk-madeup\nthis line has no equals\n";
+
+/**
+ * A project's variables and secrets as a server keeping secrets answers them (the rig's keeps none),
+ * read by one who may change them unless `over` says not. A change still goes to the rig's server.
+ */
+const envAnswer = async (page: Page, id: string, over: Record<string, unknown>) =>
+  page.route(
+    (url) => url.pathname === `/projects/${id}/env`,
+    (r) => (r.request().method() === "GET" ? r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ project: id, revision: 7, variables: [], secrets: [], may_change: true, keeps_secrets: true, ...over }) }) : r.fallback()),
+  );
+
 /** On a phone, Inbox is home's page: its Running group opened, as the desk's was. */
 const openSidebar = async (page: Page) => {
   await expect(page.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible();
@@ -1006,6 +1021,200 @@ const STATES: ReadonlyArray<State> = [
       await form.getByLabel("Host", { exact: true }).fill("pypi.org");
       await form.getByRole("button", { name: "Add a host" }).click();
       await expect(form.getByRole("group", { name: "Host 2" })).toBeVisible();
+    },
+  },
+  {
+    name: "env-empty",
+    says: "A project's variables and secrets, before any, on a server that keeps no secrets: it says so in place of adding one",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      const env = page.getByRole("region", { name: "Variables and secrets" });
+      await expect(env).toContainText("This server keeps no secrets: only variables can be set.");
+      await expect(env.getByRole("button", { name: "Add a secret" })).toHaveCount(0);
+      await env.scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    name: "env-list",
+    says: "A shared project's variables, with their values, and its secrets, never theirs: how each is delivered, who set it, and who they reach",
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      expect((await op.post(`/projects/${id}/share`, { shared: true })).status).toBe(200);
+      const me = await personId(op, "ada");
+      await envAnswer(page, id, {
+        variables: [
+          { name: "DATABASE_URL", value: "postgres://app@db.internal:5432/checkout", set_by: me, set_at: AT },
+          { name: "NODE_ENV", value: "development", set_by: me, set_at: AT },
+          { name: "PUBLIC_URL", value: "https://checkout.example.com/${BRANCH}", set_by: me, set_at: AT },
+        ],
+        secrets: [
+          { name: "GITHUB_TOKEN", delivery: "direct", set_by: me, set_at: AT },
+          { name: "STRIPE_SECRET_KEY", delivery: "direct", set_by: "00000000-0000-4000-8000-0000000000c3", set_at: AT },
+        ],
+        reach: REACH,
+      });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await expect(page.getByRole("list", { name: "Secrets" })).toContainText("STRIPE_SECRET_KEY");
+      await page.getByRole("region", { name: "Variables and secrets" }).scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    name: "env-read-only",
+    says: "A member who may read a project's variables but not change them: no control offered, and who does change them",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await envAnswer(page, id, { may_change: false, variables: [{ name: "NODE_ENV", value: "development" }], secrets: [{ name: "GITHUB_TOKEN", delivery: "direct" }] });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      const env = page.getByRole("region", { name: "Variables and secrets" });
+      await expect(env).toContainText("Only the project's creator, or an owner of the organization, changes them.");
+      await expect(env.getByRole("button")).toHaveCount(0);
+      await env.scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    name: "env-long",
+    says: "A variable with a very long value: three lines of it, and a button that shows it whole",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      const long = `{"regions":[${Array.from({ length: 60 }, (_, i) => `{"name":"region-${i}","endpoint":"https://r${i}.example.com/v1","weight":${i % 7}}`).join(",")}]}`;
+      await envAnswer(page, id, { variables: [{ name: "FEATURE_FLAGS", value: long }, { name: "NODE_ENV", value: "development" }] });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      const list = page.getByRole("list", { name: "Variables" });
+      await expect(list.getByRole("button", { name: `Show all ${long.length.toLocaleString("en")} characters` })).toBeVisible();
+      await list.scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    name: "env-forty",
+    says: "A project with forty variables and secrets: a field finds one by name, and each list says how many it holds",
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      const me = await personId(op, "ada");
+      const names = ["API", "AUTH", "BILLING", "CACHE", "CDN", "DB", "EMAIL", "EVENTS", "FEATURE", "GEO", "IMAGES", "JOBS", "LOGS", "MAPS", "METRICS", "PAYMENTS", "QUEUE", "SEARCH", "SMS", "STORAGE"];
+      await envAnswer(page, id, {
+        variables: names.flatMap((n, i) => (i < 15 ? [{ name: `${n}_URL`, value: `https://${n.toLowerCase()}.internal.example.com`, set_by: me, set_at: AT }, { name: `${n}_TIMEOUT_MS`, value: String(1000 + i * 250), set_by: me, set_at: AT }] : [])),
+        secrets: names.slice(10).map((n) => ({ name: `${n}_TOKEN`, delivery: "direct", set_by: me, set_at: AT })),
+      });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await expect(page.getByRole("searchbox", { name: "Find a variable or secret" })).toBeVisible();
+      await expect(page.getByRole("list", { name: "Variables" }).getByRole("listitem")).toHaveCount(30);
+      await expect(page.getByRole("list", { name: "Secrets" }).getByRole("listitem")).toHaveCount(10);
+      await page.getByRole("region", { name: "Variables and secrets" }).scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    name: "env-add-variable",
+    says: "Adding a variable whose value is a URL with a password in it: it says so, and offers to make it a secret",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await envAnswer(page, id, {});
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Add a variable" }).click();
+      const form = page.getByRole("form", { name: "Add a variable" });
+      await form.getByLabel("Name", { exact: true }).fill("DATABASE_URL");
+      await form.getByLabel("Value", { exact: true }).fill("postgres://app:madeup@db.internal:5432/checkout");
+      await expect(form.getByRole("button", { name: "Make it a secret instead" })).toBeVisible();
+    },
+  },
+  {
+    name: "env-name-refused",
+    says: "A variable's name refused as it is saved, in red: one the agent reads, with a way that works",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Add a variable" }).click();
+      const form = page.getByRole("form", { name: "Add a variable" });
+      await form.getByLabel("Name", { exact: true }).fill("OPENAI_API_KEY");
+      await form.getByLabel("Value", { exact: true }).fill("https://api.example.com/${REGION}");
+      await form.getByRole("button", { name: "Save the variable" }).click();
+      await expect(form).toContainText("is read by the agent itself");
+    },
+  },
+  {
+    name: "env-add-secret",
+    says: "Adding a secret to a shared project: its value hidden as typed with a button to show it, how it's delivered, and who it reaches, said once",
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      expect((await op.post(`/projects/${id}/share`, { shared: true })).status).toBe(200);
+      await envAnswer(page, id, { secrets: [{ name: "GITHUB_TOKEN", delivery: "direct" }], reach: REACH });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Add a secret" }).click();
+      const form = page.getByRole("form", { name: "Add a secret" });
+      await form.getByLabel("Name", { exact: true }).fill("STRIPE_SECRET_KEY");
+      await form.getByLabel("Value", { exact: true }).fill("sk_test_madeup\nsecond line");
+      await expect(form.getByRole("button", { name: "Show" })).toHaveAttribute("aria-pressed", "false");
+      await expect(page.getByText(REACH)).toHaveCount(1);
+    },
+  },
+  {
+    name: "env-stale",
+    says: "A change the server refuses, in its words: someone changed them first, and nothing was saved",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await page.route(
+        (url) => url.pathname === `/projects/${id}/env`,
+        (r) => (r.request().method() === "POST" ? r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "stale", message: "the project's variables and secrets changed since they were read: they are at revision 4 now; read them again, and decide again. Nothing was changed" }) }) : r.fallback()),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Add a variable" }).click();
+      const form = page.getByRole("form", { name: "Add a variable" });
+      await form.getByLabel("Name", { exact: true }).fill("PORT");
+      await form.getByLabel("Value", { exact: true }).fill("8080");
+      await form.getByRole("button", { name: "Save the variable" }).click();
+      await expect(form.getByRole("alert")).toContainText("Someone changed them while you were.");
+    },
+  },
+  {
+    name: "env-import",
+    says: "Importing a .env file: where each entry goes and why, a name refused with the name it could be saved as, a line it can't read, and nothing saved until each has an answer",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await envAnswer(page, id, {});
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.locator('input[type="file"]').setInputFiles({ name: ".env", mimeType: "text/plain", buffer: Buffer.from(IMPORT) });
+      const plan = page.getByRole("region", { name: "What .env gives" });
+      await expect(plan).toContainText("2 entries or lines need an answer");
+      await expect(plan.getByRole("button", { name: "Save 5 entries" })).toBeDisabled();
+    },
+  },
+  {
+    name: "env-import-answered",
+    says: "The same import answered: the refused name saved as the one it suggests, the line left out, and the count of what will be saved",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await envAnswer(page, id, {});
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.locator('input[type="file"]').setInputFiles({ name: ".env", mimeType: "text/plain", buffer: Buffer.from(IMPORT) });
+      const plan = page.getByRole("region", { name: "What .env gives" });
+      await plan.getByRole("group", { name: "What to do with OPENAI_API_KEY" }).getByRole("button", { name: "Save it as MYAPP_OPENAI_API_KEY" }).click();
+      await plan.getByRole("group", { name: "What to do with line 10" }).getByRole("button", { name: "Leave it out" }).click();
+      await expect(plan.getByRole("button", { name: "Save 6 entries" })).toBeEnabled();
+    },
+  },
+  {
+    name: "env-import-stopped",
+    says: "An import with a quote that never closes: nothing after it was read, so the file can't be saved as it stands",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await envAnswer(page, id, {});
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.locator('input[type="file"]').setInputFiles({ name: ".env", mimeType: "text/plain", buffer: Buffer.from('PORT=8080\nSIGNING_KEY="-----BEGIN PRIVATE KEY-----\nMIIBmadeup\nNODE_ENV=production\n') });
+      const plan = page.getByRole("region", { name: "What .env gives" });
+      await expect(plan).toContainText("Line 2 opens a quote that never closes");
+      await expect(plan.getByRole("button", { name: "Save 1 entry" })).toBeDisabled();
     },
   },
   {

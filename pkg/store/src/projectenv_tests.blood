@@ -82,3 +82,55 @@ test "a project's variables and secrets change at the revision read, by its crea
         checked?
     }
 }
+
+@tag("db")
+test "a variable moves to the secrets in one change, at one revision and never without either, and a secret never moves to the variables" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("project env move") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, _) = two_people()?
+                let pid = p_create_project(ada, "env", ["/tmp/repo"])?.id
+                let share = grant_signed(ada, .ShareProject, pid)? ?? fail sql.Error.NotFound
+                assert set_shared(share, true)? == Visibility.Done
+                let sid = (p_create_session(carol, pid, "")? ?? fail sql.Error.NotFound).id
+                let g = grant_as(ada, .ChangeEnv, pid)? ?? fail sql.Error.NotFound
+                let read = grant_as(carol, .ReadEnv, pid)? ?? fail sql.Error.NotFound
+                assert set_env(g, [EnvChange { name: "DATABASE_URL", value: "postgres://app:made-up-pw@db/app", bytes: 44 }], 0)? is .Done { revision: 1, .. }
+                let sealed: Vec<u8> = [5, 6, 7, 8]
+                // Read at 1, then someone else's change: the move sent at 1 is refused on the
+                // revision, never applied to what its sender did not see; the variable stays as it was.
+                assert set_env(g, [EnvChange { name: "OTHER", value: "1", bytes: 6 }], 1)? is .Done { revision: 2, .. }
+                assert set_env(g, [EnvChange { name: "DATABASE_URL", lane: "secret", sealed: sealed.clone(), bytes: 44, moves: true }], 1)? == EnvSet.Stale { now: 2 }
+                assert (project_env(read)? ?? fail sql.Error.NotFound).rows.any({ r => r.name == "DATABASE_URL" && r.lane == "variable" && r.value == "postgres://app:made-up-pw@db/app" })
+                // Without the move, the other lane is refused; with it, the variable is a secret.
+                assert set_env(g, [EnvChange { name: "DATABASE_URL", lane: "secret", sealed: sealed.clone(), bytes: 44 }], 2)? is .Refused { faults } && faults.len() == 1 && faults[0].code == "other_lane"
+                assert set_env(g, [EnvChange { name: "DATABASE_URL", lane: "secret", sealed: sealed.clone(), bytes: 44, moves: true }], 2)? is .Done { revision: 3, .. }
+                let env = project_env(read)? ?? fail sql.Error.NotFound
+                assert env.revision == 3 && env.rows.len() == 2
+                assert env.rows.any({ r => r.name == "DATABASE_URL" && r.lane == "secret" && r.value == "" && r.delivery == "direct" })
+                // The variable's value is gone from the row, not only from the read.
+                let kept = sql"SELECT count(*)::bigint FROM project_env WHERE project_id = $pid::uuid AND value LIKE '%made-up-pw%'".scalar<i64>()?
+                assert kept == 0
+                let forn = session_env(sid)? ?? fail sql.Error.NotFound
+                assert forn.rows.any({ r => r.name == "DATABASE_URL" && r.sealed == .Some(sealed.clone()) && r.value == "" })
+                // Audited and told as moved, by name and lane, never a value.
+                let moved = sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'project.env_changed' AND subject = $pid AND detail->>'change' = 'moved' AND detail->>'lane' = 'secret' AND detail::text NOT LIKE '%made-up-pw%'".scalar<i64>()?
+                assert moved == 1
+                let told = sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'project.env_changed' AND data->>'change' = 'moved' AND data->>'name' = 'DATABASE_URL'".scalar<i64>()?
+                assert told == 1
+                // A secret never moves to the variables: the store refuses it as the other lane.
+                assert set_env(g, [EnvChange { name: "DATABASE_URL", value: "x", bytes: 13, moves: true }], 3)? is .Refused { faults } && faults.len() == 1 && faults[0].code == "other_lane"
+                assert (project_env(read)? ?? fail sql.Error.NotFound).revision == 3
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
