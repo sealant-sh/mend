@@ -240,8 +240,12 @@ pub fn cmd_install(unit: str, serve_args: Vec<str>) -> u8 needs { std.sys.Env, s
     let ctl = systemctl()
     let (reloaded, why) = run_tool(ctl, ["--user", "daemon-reload"])
     if !reloaded { fail broke("systemctl --user daemon-reload failed: $why. Is there a user systemd here (a login session, or lingering)?") }
-    let (enabled, why2) = run_tool(ctl, ["--user", "enable", "--now", "$unit.service"])
-    if !enabled { fail broke("systemctl --user enable --now $unit.service failed: $why2") }
+    let (enabled, why2) = run_tool(ctl, ["--user", "enable", "$unit.service"])
+    if !enabled { fail broke("systemctl --user enable $unit.service failed: $why2") }
+    // Restarted, not only started: run again on a machine already installed, with other flags
+    // (`-- --no-error-reports`), the service runs with them at once, not after the next reboot.
+    let (started, why3) = run_tool(ctl, ["--user", "restart", "$unit.service"])
+    if !started { fail broke("systemctl --user restart $unit.service failed: $why3") }
     out("installed $path and started it: see it with `systemctl --user status $unit` and `journalctl --user -u $unit`")
     out(linger_words(lingering()))
     0

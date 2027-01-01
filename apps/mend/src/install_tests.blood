@@ -59,6 +59,12 @@ test "mend node install and mend server start --boot run as a user's own service
         let unit = as_user(name, "ada", 1000, "cat ~/.config/systemd/user/mend-node.service; stat -c %a ~/.config/systemd/user/mend-node.service").1
         sd_check(mut failures, unit.contains("ExecStart=\"/opt/mend/mend-node\" \"serve\"") && unit.contains("Restart=always") && unit.ends_with("600"), "the unit runs serve and is the user's alone: $unit")
         sd_check(mut failures, as_user(name, "ada", 1000, "sleep 2; systemctl --user is-active mend-node").1 == "active", "the node's service runs")
+        // Installed again with a flag, the service runs with it at once: a machine's no to its
+        // error reports takes effect without a reboot.
+        let (aok, asaid) = as_user(name, "ada", 1000, "mend node install $serve --no-error-reports")
+        sd_check(mut failures, aok && asaid.contains("started it"), "install again, with --no-error-reports: $asaid")
+        let running = as_user(name, "ada", 1000, "sleep 2; p=$$(systemctl --user show -p MainPID --value mend-node); xargs -0 echo < /proc/$$p/cmdline").1
+        sd_check(mut failures, running.contains("--no-error-reports"), "the node's service runs with the new flag: $running")
         let (_, boot) = as_user(name, "ada", 1000, "mend server start --boot; systemctl --user is-enabled mend-server")
         sd_check(mut failures, boot.contains("enabled") && boot.contains("this user lingers, so the server starts at boot"), "mend server start --boot enables a service of the user's own: $boot")
         // bob neither lingers nor is logged in: there is no user systemd for him, and he is told.
