@@ -11,12 +11,15 @@ test "a discard says what is lost in a person's words: one time for every part, 
     let one = discard_words("second", [ps("repo", "31 Dec 14:05 UTC"), ps("home", "31 Dec 14:05 UTC")], 0, .None, false)
     assert one == "What this workspace on second did after its last save, at 31 Dec 14:05 UTC, is nowhere else: discarding it loses that for good. Any commits, branches or stashes made in it since go with it, as nothing pushed them anywhere Mend keeps. The session's saves, and its branch, stay as they are."
     let each = discard_words("second", [ps("bulk-linux-x86_64-gnu", "31 Dec 12:10 UTC"), ps("home", "31 Dec 13:50 UTC"), ps("repo", "31 Dec 14:05 UTC")], 0, .None, false)
-    assert each.starts_with("What this workspace on second did after each part's last save is nowhere else: the code was last saved at 31 Dec 14:05 UTC, the agent's home at 31 Dec 13:50 UTC, and the dependencies and build files at 31 Dec 12:10 UTC. Discarding it loses that for good.")
+    assert each == "What this workspace on second did after each part's last save is nowhere else: the code was last saved at 31 Dec 14:05 UTC, the agent's home at 31 Dec 13:50 UTC, and the dependencies and build files at 31 Dec 12:10 UTC. Discarding it loses that for good. Any commits, branches or stashes made in it since go with it, as nothing pushed them anywhere Mend keeps. The session's saves, and its branch, stay as they are."
+    // Saves on either side of a minute: each part's time, and a sentence of its own for the loss.
+    let split = discard_words("second", [ps("repo", "31 Dec 07:44 UTC"), ps("home", "31 Dec 07:45 UTC")], 0, .None, false)
+    assert split == "What this workspace on second did after each part's last save is nowhere else: the code was last saved at 31 Dec 07:44 UTC and the agent's home at 31 Dec 07:45 UTC. Discarding it loses that for good. Any commits, branches or stashes made in it since go with it, as nothing pushed them anywhere Mend keeps. The session's saves, and its branch, stay as they are."
     let home = discard_words("second", [ps("repo", "30 Dec 14:05 UTC")], 0, .None, false)
-    assert home.contains("the code was last saved at 30 Dec 14:05 UTC. The agent's home was never saved at all: all of it goes. Discarding it loses that for good.")
+    assert home == "What this workspace on second did after each part's last save is nowhere else: the code was last saved at 30 Dec 14:05 UTC. The agent's home was never saved at all: all of it goes. Discarding it loses that for good. Any commits, branches or stashes made in it since go with it, as nothing pushed them anywhere Mend keeps. The session's saves, and its branch, stay as they are."
     let none = discard_words("second", [], 0, .None, false)
     assert none == "Nothing this workspace on second did was ever saved: discarding it loses all of it for good, with any commits, branches or stashes made in it. The session's saves, and its branch, stay as they are."
-    for s in [one, each, home, none] { assert plain_words(s) }
+    for s in [one, each, split, home, none] { assert plain_words(s) }
 }
 
 test "a discard says the saves that never reached the store, what an export holds, and nothing when all is saved" {

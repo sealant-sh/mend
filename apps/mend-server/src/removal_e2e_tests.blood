@@ -340,6 +340,34 @@ priv fn store_away(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dn
     let ran = try {
         check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
         check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered once")
+        let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' MEND_TEST_ARGV_LOG='${rig_path(s.r, "runs.log")}' '$cli'"
+        let login = sh_run("printf '%s\\n' '${s.r.key}' | $at login http://127.0.0.1:${s.port}")?
+        check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "the CLI logs in")
+        // A turn runs in the workspace (a stand-in reply of 100 words, 0.2 s apart): its owner is
+        // told what a discard loses, but the discard itself is refused while the turn runs, by
+        // the route and by the CLI, in words, and the workspace is left as it was.
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf '0.2\\n' > codex-delay")?
+        let slow = prompt(s.port, s.r.key, s.sid, "slow", mut failures)?
+        let running = false
+        let deadline_r = now_ns() + 120_000_000_000
+        while !running && now_ns() < deadline_r {
+            let seen: Vec<Seen> = []
+            let _ = try read_stream(s.port, s.r.key, s.sid, .None, mut seen, 3_000, { x => x.any({ e => e.kind == "turn.text" && e.data.contains(slow) }) })
+            running = seen.any({ e => e.kind == "turn.text" && e.data.contains(slow) })
+        }
+        check(mut failures, running, "the slow turn runs")
+        let preview = call(s.port, "POST", "/sessions/${s.sid}/discard", s.r.key, "{}")?
+        let pcode = json_field(preview.body, "code")
+        check(mut failures, preview.status == 200 && pcode.len() == 6, "in the middle of a turn, its owner is told what a discard loses: ${preview.status} ${preview.body}")
+        let busy = call(s.port, "POST", "/sessions/${s.sid}/discard", s.r.key, "{\"confirm\": \"$pcode\"}")?
+        check(mut failures, busy.status == 409 && busy.body.contains("\"busy\"") && busy.body.contains("stop the session first (mend stop)"), "a discard in the middle of a turn is refused as busy: ${busy.status} ${busy.body}")
+        let cli_busy = sh_run("$at discard ${s.sid} --confirm $pcode </dev/null")?
+        check(mut failures, cli_busy.status != (std.sys.Exit.Code { code: 0 }) && cli_busy.stderr.contains("a turn of the session runs in that workspace") && cli_busy.stderr.contains("mend stop"), "`mend discard --confirm` in the middle of a turn says why nothing was discarded: ${std.text.show(cli_busy.status)} ${cli_busy.stdout}${cli_busy.stderr}")
+        let settled = read_until_settled(s.port, s.r.key, s.sid, slow, 180_000)?
+        check(mut failures, turn_text(settled.view_of(), slow).1 == "completed", "the turn runs on to its end through both")
+        let (discarded_early, bb) = wait_label(s, 1, "discarded", 1_000)
+        check(mut failures, !discarded_early, "and nothing was discarded: $bb")
+        let _ = in_workspace(s.r, s.sid, "agent", "rm -f /workspace/repo/codex-delay")?
         // The store goes away: every put is refused from now on.
         kill_bg(srv)
         s.server_env = ["MEND_SERVER_REMOVE_SAVED_AFTER_SECS=2", "MEND_SERVER_TEST_STORE_FAULTS=refuse*100000"]
@@ -357,19 +385,19 @@ priv fn store_away(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dn
         let theirs = call(s.port, "POST", "/sessions/${s.sid}/discard", bob, "{}")?
         check(mut failures, theirs.status == 404, "another person cannot discard: ${theirs.status} ${theirs.body}")
         // The owner, by the CLI with no terminal: told what is lost and a code, nothing discarded.
-        let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' MEND_TEST_ARGV_LOG='${rig_path(s.r, "runs.log")}' '$cli'"
-        let login = sh_run("printf '%s\\n' '${s.r.key}' | $at login http://127.0.0.1:${s.port}")?
-        check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "the CLI logs in")
         let shown = sh_run("$at saves ${s.sid}")?
         check(mut failures, shown.stdout.contains("not saved") && shown.stdout.contains("mend discard"), "`mend saves` says it is not saved and what can be done: ${shown.stdout}")
         let asked = sh_run("$at discard ${s.sid} </dev/null")?
-        check(mut failures, asked.status == (std.sys.Exit.Code { code: 5 }) && asked.stdout.contains("discarding it loses") && asked.stdout.contains("--confirm "), "`mend discard` without a terminal discards nothing and gives the code: ${asked.stdout}${asked.stderr}")
+        check(mut failures, asked.status == (std.sys.Exit.Code { code: 5 }) && (asked.stdout.contains("discarding it loses") || asked.stdout.contains("Discarding it loses")) && asked.stdout.contains("--confirm "), "`mend discard` without a terminal discards nothing and gives the code: ${asked.stdout}${asked.stderr}")
         let code = (asked.stdout.split("--confirm ").get_cloned(1) ?? "").split(" ").get_cloned(0) ?? ""
+        // The command it printed, as a person pastes it.
+        let printed = ((asked.stdout.split("nothing was discarded: run ").get_cloned(1) ?? "").split(" to discard it").get_cloned(0) ?? "").trim()
         let wrong = sh_run("$at discard ${s.sid} --confirm 000000 </dev/null")?
         check(mut failures, wrong.status != (std.sys.Exit.Code { code: 0 }), "a wrong code discards nothing: ${wrong.stdout}${wrong.stderr}")
         let vols = volumes_of(s.r, s.sid)
-        let done = sh_run("$at discard ${s.sid} --confirm ${code.trim()} </dev/null")?
-        check(mut failures, done.status == (std.sys.Exit.Code { code: 0 }) && done.stdout.contains("discarded"), "`mend discard --confirm` discards: ${done.stdout}${done.stderr}")
+        check(mut failures, printed.starts_with("mend discard ") && printed.contains("--confirm ${code.trim()}") && !printed.contains("--node"), "it prints the command that discards it, with no machine on one machine: $printed")
+        let done = sh_run("$at ${printed["mend ".len()..].clone()} </dev/null")?
+        check(mut failures, done.status == (std.sys.Exit.Code { code: 0 }) && done.stdout.contains("discarded"), "the printed command discards: $printed: ${done.stdout}${done.stderr}")
         let (gone, b2) = wait_label(s, 1, "discarded", 120_000)
         check(mut failures, gone && b2.contains("discarded_by"), "the workspace is removed, and reads discarded, with who: $b2")
         check(mut failures, leftovers(s.r, rig_path(s.r, "state"), s.sid, vols).is_empty(), "the machine holds nothing of it")

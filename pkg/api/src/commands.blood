@@ -61,6 +61,14 @@ pub fn delete_project_command(project: str, code: str, discard_unsaved: bool) ->
     "mend project delete ${shell_word(project)} --confirm ${shell_word(code)}$discard"
 }
 
+/// The command that discards workspace `workspace` of session `session` (the start of its id)
+/// with the code its preview showed, on machine `node` when it is not "": the one the person named,
+/// which a session with a copy on more than one machine needs. The CLI prints it.
+pub fn discard_command(session: str, workspace: str, node: str, code: str) -> str {
+    let on = if node.is_empty() { "" } else { " --node ${shell_word(node)}" }
+    "mend discard ${shell_word(session)} ${shell_word(workspace)}$on --confirm ${shell_word(code)}"
+}
+
 /// The command that lands session `session` (its id, or the start of it) under another name.
 pub fn land_as_command(session: str) -> str {
     let n = std.num.min(8, session.len())

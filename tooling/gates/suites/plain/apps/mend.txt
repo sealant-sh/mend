@@ -73,6 +73,7 @@ mend.text keeps every character while the sequences around it go, however it is 
 mend.the command a refusal names is the CLI's own, and allows that host in that project
 mend.the commands a Git login's and a move's refusals name are the CLI's own
 mend.the console is MEND_WEB_DIR, else mend-web next to mend when it holds a build, else none
+mend.the discard command mend prints names the machine the person named, and reads back as that discard
 mend.the keeper says how the server or the node ended: a trap, out of memory, a signal or a failure
 mend.the property catches a filter that starts afresh at each event
 mend.the server is given the console, and none when there is none
