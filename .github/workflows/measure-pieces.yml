@@ -62,6 +62,12 @@ jobs:
           socat UNIX-LISTEN:"$RUNNER_TEMP/h.sock",fork EXEC:'docker exec -i mend-bench /g connect --socket /tmp/g.sock' &
           sleep 1
           for p in 524288 524288 32768; do ./out/mend-guest-static bench --socket "$RUNNER_TEMP/h.sock" --mib 82 --piece $p; done
+          # The same relay over pipes, as the node has it, where socat's EXEC uses a socketpair.
+          socat UNIX-LISTEN:"$RUNNER_TEMP/p.sock",fork EXEC:'docker exec -i mend-bench /g connect --socket /tmp/g.sock',pipes &
+          sleep 1
+          for p in 524288 524288; do ./out/mend-guest-static bench --socket "$RUNNER_TEMP/p.sock" --mib 82 --piece $p; done
+          # The same relay, with docker's own attach: is it docker exec's stdin, or the pipe?
+          echo "pipe-max-size: $(cat /proc/sys/fs/pipe-max-size); docker $(docker version --format '{{.Client.Version}} / {{.Server.Version}}')"
           docker rm -f mend-bench
           # The node's own Conn, into a guest started with the workspace's own flags: to nothing,
           # and to a file on the container's disk, as a bundle goes.
