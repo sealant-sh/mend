@@ -531,6 +531,15 @@ pub fn stop(p: Place) needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Err
     let r = try stop_locked(p)
     std.sys.Fs.Lock.release(move lock)
     r?
+    // Its own socket goes with it: nothing answers there now. A proxy that died without a stop
+    // leaves it, and the next one replaces it at its start.
+    if !p.explicit_unix.is_empty() { remove_socket(p.explicit_unix) }
+}
+
+/// Removes the socket at `path`, and nothing that is not a socket.
+priv fn remove_socket(path: str) needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat(path)
+    if st is .Ok(m) && (m.mode.to_u32() & 0o170000) == 0o140000 { let _ = try std.sys.Fs.remove(path) } // discard: the next proxy replaces it at its start
 }
 
 priv fn stop_locked(p: Place) needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Error } {

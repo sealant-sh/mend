@@ -1,0 +1,180 @@
+namespace mend.server
+
+// What a microVM's starts do with what the machine keeps, end to end on a real microVM: a forge's
+// repository kept in the background through the proxy's own socket and taken by the next start,
+// a listing that hangs costing a start its 20 s and no more, and a repository on the machine's
+// own disk kept by its first start (docs/blood-kept-packs.md). Tagged `kept-vm`, which only the
+// `vm` job runs, with the node's workspaces on microVMs (`MEND_NODE_TEST_RUNTIME=vm`); the same
+// on Docker is keptforge_e2e_tests' and localclone_e2e_tests'. It reuses their forge, rig and
+// words.
+
+/// The forge's lines for `path` from line `from` of seen.log on.
+priv fn vm_forge_since(f: LendForge, path: str, from: u64) -> Vec<str> needs { std.sys.Fs } {
+    let all = forge_lines(f, path)
+    if from < all.len() { all[from..all.len()].to_vec() } else { [] }
+}
+
+/// How many of `lines` carry `cmd=<what>`, the git command of a POST (internet.py).
+priv fn vm_cmds(lines: Vec<str>, what: str) -> u64 {
+    let n = 0u64
+    for l in lines { if l.contains("cmd=$what") { n += 1 } }
+    n
+}
+
+/// What session `sid`'s repository says in its guest: HEAD, whether git fsck finds it whole, and
+/// its status but the stand-in agent's own file.
+priv fn vm_repo_said(r: Rig, sid: str) -> (str, str, str) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let head = vm_in(r, sid, "git -C /workspace/repo rev-parse HEAD")
+    let whole = vm_in(r, sid, "git -C /workspace/repo fsck --no-dangling >/dev/null 2>&1 && echo whole || echo broken")
+    let status = vm_in(r, sid, "git -C /workspace/repo status --porcelain --untracked-files=all | grep -v ' changes.txt$$' || true")
+    (head, whole, status)
+}
+
+/// What `script` prints in session `sid`'s guest, as its agent's user; "" when it could not run.
+priv fn vm_in(r: Rig, sid: str, script: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    match try in_workspace(r, sid, "agent", script) { .Ok(o) => o.stdout.trim(), .Err(_) => "" }
+}
+
+@tag("db")
+@tag("kept-vm")
+@timeout(ms: 1_500_000)
+test "on a microVM a forge's repository is kept in the background through the proxy's own socket and taken by the next start, a hung listing costs a start its 20 s, and a repository on the machine is kept by its first start" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "on a microVM a forge's repository is kept in the background through the proxy's own socket and taken by the next start, a hung listing costs a start its 20 s, and a repository on the machine is kept by its first start"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        // On Docker this proves nothing the Docker suites do not: it fails rather than passes.
+        if kit.runtime != "vm" {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" is for microVMs; set MEND_NODE_TEST_RUNTIME=vm, as CI's vm job does")
+            assert false
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let f = match try start_lend_forge(r, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r)
+                fail e
+            },
+        }
+        // A private repository of a few files and commits, and one on the machine's own disk.
+        let local = rig_path(r, "local")
+        let made: Option<()> = try {
+            forge_repo(f.dir, "private/vmkept", "for i in 1 2 3; do printf 'line %s\\n' $$i > f$$i.txt; git add -A; git commit -qm \"f $$i\"; done")?
+            std.sys.Fs.make_dir_all(local)?
+            make_repo(local, "normal", 3)?
+        }
+        let image = match try image_trusting(r, f.ca) {
+            .Ok(x) if made is .Some(_) => x,
+            other => {
+                std.sys.Stdio.eprintln("the forge's repository or image: ${std.text.show(other.err())} ${made.is_some()}")
+                end_lend_forge(f)
+                end_rig(r)
+                assert false
+                return
+            },
+        }
+        let rk = r.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r.db.clone(), db_url: r.db_url.clone(), key: r.key.clone(), dir: r.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let started: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
+            let node = bg_node_with(r, port, node_log, [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = started else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        let watched: Vec<(str, str)> = []
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}/smart"
+            let path = "/smart/private/vmkept.git/"
+            connect_test_login(port, r.key, "codex")?
+            let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, g.status == 201, "Ada connects her Git login: ${g.status} ${g.body}")
+            let forge_head = sh_out("git -C '${f.dir}/smart/private/vmkept.git' rev-parse main")
+
+            // Her first start clones as always; once that clone is done, the node fetches the
+            // repository into what it keeps, through the microVM proxy's own socket.
+            let p = project_on(port, r.key, "vmkept", "$base/private/vmkept.git", mut failures)?
+            watched.push(("the forge's repository", p.clone()))
+            let one = session_in(port, r.key, p, mut failures)?
+            check(mut failures, kept_first_turn(port, r.key, one, mut failures)? == "completed", "her first turn on a microVM completed")
+            check(mut failures, kept_now(node_log, CLONED_MS) == 1, "its first start cloned")
+            check(mut failures, wait_said(node_log, kept_ready(p), 1, 300_000), "the background kept it, through the proxy's own socket")
+            let (h1, w1, s1) = vm_repo_said(r, one)
+            check(mut failures, h1 == forge_head && w1 == "whole" && s1.is_empty(), "the first start's repository is at the forge's main, whole, and clean: $h1 $w1 '$s1'")
+
+            // The second start takes the kept pack: the forge is asked for the refs and nothing
+            // else, and the guest's repository is as whole as a clone.
+            let from = forge_lines(f, path).len()
+            let kept_ms_before = kept_now(node_log, KEPT_MS)
+            let two = session_in(port, r.key, p, mut failures)?
+            check(mut failures, kept_first_turn(port, r.key, two, mut failures)? == "completed", "her second turn completed")
+            check(mut failures, kept_now(node_log, kept_used(p)) == 1 && kept_now(node_log, KEPT_MS) == kept_ms_before + 1, "the second start's code came in from the pack kept on the machine")
+            let asked = vm_forge_since(f, path, from)
+            check(mut failures, vm_cmds(asked, "ls-refs") >= 1 && vm_cmds(asked, "fetch") == 0, "the forge was asked for the refs, and for no pack: ${std.text.join(asked, " | ")}")
+            let (h2, w2, s2) = vm_repo_said(r, two)
+            check(mut failures, h2 == forge_head && w2 == "whole" && s2.is_empty(), "the second start's repository is at the forge's main, whole, and clean: $h2 $w2 '$s2'")
+            let second_ms = kept_last_ms(node_log, KEPT_MS)
+
+            // A listing that hangs: the start spends its 20 s for the forge, then clones.
+            std.sys.Fs.write(std.path.join(f.dir, "smart-hang-once"), std.bytes.of_str("${path}info/refs 60\n"))?
+            let late_before = kept_now(node_log, OUT_OF_TIME)
+            let cloned_before = kept_now(node_log, CLONED_MS)
+            let hung = session_in(port, r.key, p, mut failures)?
+            check(mut failures, kept_first_turn(port, r.key, hung, mut failures)? == "completed", "her turn completed though the forge's listing hung")
+            let hung_ms = kept_last_ms(node_log, CLONED_MS)
+            check(mut failures, kept_now(node_log, OUT_OF_TIME) == late_before + 1 && kept_now(node_log, CLONED_MS) == cloned_before + 1, "the start said its time for the forge ran out, and cloned")
+            check(mut failures, hung_ms > 20_000 && hung_ms < 20_000 + 30_000, "it lost the 20 s and no more: $hung_ms ms")
+            let (h3, w3, s3) = vm_repo_said(r, hung)
+            check(mut failures, h3 == forge_head && w3 == "whole" && s3.is_empty(), "that start's repository is at the forge's main, whole, and clean: $h3 $w3 '$s3'")
+
+            // A repository on the machine's own disk: its first start's pack is kept, and the
+            // second start takes it.
+            let lp = project_on(port, r.key, "vmlocal", local, mut failures)?
+            watched.push(("the repository on the machine", lp.clone()))
+            let l1 = session_in(port, r.key, lp, mut failures)?
+            check(mut failures, kept_first_turn(port, r.key, l1, mut failures)? == "completed", "her first turn on the machine's repository completed")
+            let l2 = session_in(port, r.key, lp, mut failures)?
+            check(mut failures, kept_first_turn(port, r.key, l2, mut failures)? == "completed", "her second turn on it completed")
+            check(mut failures, kept_now(node_log, kept_used(lp)) == 1, "the second start on it came in from the pack kept on the machine")
+            let (hl, wl, sl) = vm_repo_said(r, l2)
+            let local_head = sh_out("git -C '$local' rev-parse HEAD")
+            check(mut failures, hl == local_head && wl == "whole" && sl.is_empty(), "its repository is at the machine's HEAD, whole, and clean: $hl $wl '$sl'")
+            std.sys.Stdio.eprintln("kept-vm: the first start cloned in ${kept_last_ms(node_log, CLONED_MS)} ms at most; the second came from what is kept in $second_ms ms; a hung listing's start cloned in $hung_ms ms")
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        kill_bg(node)
+        kill_bg(srv)
+        end_lend_forge(f)
+        let nlog = std.sys.Fs.read_text(node_log) ?? ""
+        check(mut failures, !nlog.contains(LEND_TOKEN) && !nlog.contains(lend_basic()), "the node's log holds no part of the login")
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln(kept_by_project(nlog, watched))
+            std.sys.Stdio.eprintln("--- server\n${std.sys.Fs.read_text(server_log) ?? ""}--- node\n${nlog}--- forge\n${std.sys.Fs.read_text(std.path.join(f.dir, "seen.log")) ?? ""}---")
+        }
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        assert report(failures)
+    }
+}

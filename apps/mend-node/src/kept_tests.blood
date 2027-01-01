@@ -253,6 +253,40 @@ test "a forge's kept repository takes the kept pack as its own, linked, counted 
     }
 }
 
+/// How many records in `buf` say a kept repository was dropped.
+priv fn kept_dropped_said(buf: log.Ring.Buffer) -> u64 {
+    buf.snapshot().filter({ r => r.target == "node.keep" && r.msg.starts_with("dropped the repository kept for project") }).len()
+}
+
+test "a forge's first keep takes the kept repository its fetch made and says nothing was dropped; a newer set's pack says it replaced one" {
+    let buf = log.Ring.Buffer.new(64)
+    defer buf.close()
+    provide { std.sys.Host, linux.Sys, std.Log.Null, log.Ring(buf) } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-kept-first-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path()
+        let repo = "https://git.test/acme/first.git"
+        let name = made_pack(root)?
+        let set = kept_set(refs_of("c1", [("c1", "refs/heads/main")]), "sha1")
+        let bytes = std.sys.Fs.stat(std.path.join(root, "scratch/objects/pack/pack-$name.pack"))?.len
+        let _ = kept_heard(root, [KeptPair { project: P1, repo: repo.clone() }], true)
+        // What the background's first fetch leaves before anything is kept: the kept repository
+        // alone in the pair's directory.
+        let bare = kept_repo(root, P1, repo)
+        sh_ok("git init -q --bare '$bare'")?
+        assert kept_keep(root, P1, repo, set, std.path.join(root, "scratch"), name, "sum-of-it", bytes, 1_000, 0)
+        assert kept_pick(root, P1, repo, set).is_some()
+        assert std.sys.Fs.exists(std.path.join(bare, "HEAD")) ?? false
+        assert kept_dropped_said(buf) == 0
+        // A pack for a newer set replaces the kept one, and says so, once.
+        sh_ok("set -e; git init -q --bare '$root/scratch2'; cd '$root/src'; git rev-list --objects HEAD | cut -d' ' -f1 | git pack-objects -q --stdout | git -C '$root/scratch2' index-pack --stdin")?
+        let set2 = kept_set(refs_of("c2", [("c2", "refs/heads/main")]), "sha1")
+        assert kept_keep(root, P1, repo, set2, std.path.join(root, "scratch2"), name, "sum-of-it", bytes, 2_000, 0)
+        assert kept_dropped_said(buf) == 1
+        assert std.sys.Fs.exists(std.path.join(bare, "HEAD")) ?? false
+    }
+}
+
 test "a forge's repository too big or too slow is not fetched again for a day (too big: or until the limit grows), and the sweep and forget-kept clear what says so" {
     provide { std.sys.Host, linux.Sys, std.Log.Null } {
         let tmp = std.r#test.TempDir.with_prefix("mend-kept-big-")?

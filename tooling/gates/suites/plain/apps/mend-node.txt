@@ -16,6 +16,7 @@ node.a failed preparation tries again further and further apart, at most ten min
 node.a fetch git refused object by object is told apart from one that failed otherwise, and git's words never keep a token
 node.a first fetch into an empty kept repository keeps one pack, holding exactly what the listed ids reach
 node.a first start on a fresh machine takes the pair's lock and keeps its pack, and a second start meanwhile goes unkept
+node.a forge's first keep takes the kept repository its fetch made and says nothing was dropped; a newer set's pack says it replaced one
 node.a forge's kept repository takes the kept pack as its own, linked, counted once, and goes on with a newer pack
 node.a forge's repository too big or too slow is not fetched again for a day (too big: or until the limit grows), and the sweep and forget-kept clear what says so
 node.a frame for the server that does not go detaches a terminal when the line broke, and ends it only for the node's own fault

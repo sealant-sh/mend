@@ -59,6 +59,7 @@ test "four at once on one workspace start one proxy, and none takes the one stil
             let stopped = try stop(p)
             if stopped is .Err(e) { failures.push("round $round: stop: ${e.why}") }
             if holds(p) { failures.push("round $round: the proxy let go of its lock") }
+            if std.sys.Fs.exists(p.explicit_unix) ?? false { failures.push("round $round: the proxy's own socket went with it") }
         }
         std.r#test.TempDir.close(move tmp)?
         // Each proxy after the first follows one this node stopped: said at Info, never an ending.

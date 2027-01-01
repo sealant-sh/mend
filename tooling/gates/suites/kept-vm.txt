@@ -1,0 +1,3 @@
+# The tests suite `kept-vm` runs: what the machine keeps, taken by a microVM's starts: a forge's repository through the proxy's own socket, and one on the machine's disk
+# Written by `gates.py lists --update kept-vm`; read by `gates.py run kept-vm`.
+mend.server.on a microVM a forge's repository is kept in the background through the proxy's own socket and taken by the next start, a hung listing costs a start its 20 s, and a repository on the machine is kept by its first start

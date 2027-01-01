@@ -105,8 +105,9 @@ test "a microVM whose CPU the host refused once its guest reached the boot chann
 /// A stand-in for a monitor's socket at `path`: it takes `CONNECT <port>` lines, closes the first
 /// `refuse` connections without a word (a guest not listening yet) and answers the next `OK 7`
 /// (or `answer` in its place), until `stop` is set. How many it took goes in `took`. It says in
-/// `listening` when it listens (1), or that it cannot (2): its path is there at `bind`, a moment
-/// before `listen`, and a connection in between is refused.
+/// `listening` when it listens (1), or that it cannot (2). `lx_unix_listen` binds at `<path>.new`
+/// and renames it into place only once it listens, so the path is never there before it listens,
+/// but for a path too long for `.new`; the test connects only once it is told, and rests on neither.
 priv fn fake_monitor(path: str, refuse: u64, answer: str, took: std.sync.Atomic<u64>, stop: std.sync.Atomic<u64>, listening: std.sync.Atomic<u64>) needs { linux.Sys, std.sys.Clock } {
     let fd = linux.Sys.unix_listen(linux.cpath(path).view_of(), 0o600)
     if fd < 0 {
@@ -176,5 +177,50 @@ test "a guest not listening yet is tried again within the direct way's time, and
         // A monitor that answers anything else is not tried again.
         let (other, once, _) = open_against(0, "ERR no\n", 2_000)?
         assert !other && once == 1
+    }
+}
+
+test "a microVM's proxy socket for the node's fetch is beside the socket directory, never in the monitor's jail, and fits where the socket directory fits" {
+    let c = cfg()
+    let id = "ws-1"
+    let dir = bridge_dir(c, id)
+    let sockets = socket_dir(c, id)
+    // A sibling of the socket directory, of its length, whose name no socket name has.
+    assert (std.path.parent(dir) ?? "a") == (std.path.parent(sockets) ?? "b") && dir != sockets && dir.len() == sockets.len()
+    assert dir.ends_with("p") && !"0123456789abcdef".contains(dir[dir.len() - 1..dir.len()])
+    assert bridge_socket(c, id).len() == vsock_path(c, id).len()
+    // Its proxy listens there.
+    assert egress_place(c, id).explicit_unix == bridge_socket(c, id)
+    // The monitor's file tree is its disks, its kernel, and the directories of its own sockets:
+    // none of them holds the bridge's socket.
+    let m = machine(c, rec(), "/s/vm/boot/guest-1.ext4", "/s/vm/images/sha256-ab.ext4")
+    let reach: Vec<str> = [m.kernel.clone(), std.path.parent(m.vsock_socket) ?? "/", std.path.parent(m.api_socket) ?? "/"]
+    for d in m.disks { reach.push(d.path.clone()) }
+    for r in reach { assert !bridge_socket(c, id).starts_with("$r/") && r != dir }
+    // What fits a socket directory fits it, with the room a listener needs to make its socket.
+    let longest = Config { owner: "n1", root: "/s/vm", sockets: "/${std.text.repeat("s", MAX_SOCKETS_PATH - 1)}", kernel: "/k/vmlinux", guest: "/g/mend-guest" }
+    assert bridge_dir(longest, id).len() + runtime.SOCKET_MAKING <= runtime.SOCKET_PATH
+}
+
+test "the directory of a microVM's proxy socket is made 0700, made so again when it was opened up, and refused when something else is there" {
+    provide { std.sys.Host, linux.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-vm-bridge-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let c = Config { owner: "n1", root: tmp.path(), sockets: tmp.path(), kernel: "/k/vmlinux", guest: "/g/mend-guest" }
+        let id = "ws-1"
+        bridge_dir_ready(c, id)?
+        let st = std.sys.Fs.stat(bridge_dir(c, id))?
+        let first = st.mode.to_u32() & 0o777
+        let chmod = std.sys.command("chmod")
+        chmod.args = ["0755", bridge_dir(c, id)]
+        let _ = std.sys.Process.run_status(chmod)?
+        bridge_dir_ready(c, id)?
+        let again = std.sys.Fs.stat(bridge_dir(c, id))?.mode.to_u32() & 0o777
+        // A file in its place is refused, never taken for it.
+        let other = "ws-2"
+        std.sys.Fs.write(bridge_dir(c, other), std.bytes.of_str("not a directory"))?
+        let refused = try bridge_dir_ready(c, other)
+        assert first == 0o700 && again == 0o700
+        assert refused is .Err(_)
     }
 }
