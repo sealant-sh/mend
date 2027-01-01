@@ -106,6 +106,10 @@ priv struct Link {
     network_at: Map<str, u64> = Map.new()
     /// Whether each session's workspace runs, as the node last said on this channel.
     network_running: Map<str, bool> = Map.new()
+    /// The project revision of the variables and secrets sent for each session on this channel, and
+    /// the version their Brokered secrets went at (`ToNode.Env`).
+    env: Map<str, i64> = Map.new()
+    env_version: Map<str, u64> = Map.new()
     /// The answers given on this channel, by session and request.
     answers: Set<str> = Set.new()
 }
@@ -879,7 +883,10 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
     }
     // A project's network policy reaches every workspace of it at once: what each channel holds is
     // compared with the projects' revisions now, and a policy is sent where they differ.
-    if logins_due { sweep_network(mut e)? }
+    if logins_due {
+        sweep_network(mut e)?
+        sweep_env(mut e)?
+    }
     let loads = Loads { of: Map.new(), read: false }
     let ids: Vec<str> = []
     for id in e.active.keys_view() { ids.push(id.clone()) }

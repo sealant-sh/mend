@@ -28,6 +28,9 @@ pub struct SecretDoc {
     pub ports: Vec<u64> = [443]
     pub methods: Vec<str> = []
     pub paths: Vec<str> = []
+    /// Whether a Restricted policy lets the workspace reach its hosts for it: an agent login's
+    /// provider, yes (the default); a project's Brokered secret, never: a secret never opens a host.
+    pub opens: bool = true
 }
 
 @derive(std.Json)
@@ -90,6 +93,8 @@ pub struct Secret {
     pub ports: Vec<u16>
     pub methods: Vec<str>
     pub paths: Vec<str>
+    /// Whether it opens its hosts under Restricted (`SecretDoc.opens`).
+    pub opens: bool = true
 }
 
 /// What the proxy enforces. It has no `Show`: it holds secret values and the CA key.
@@ -226,6 +231,49 @@ priv fn header_safe(s: str) -> bool {
     true
 }
 
+/// Where a project's Brokered secret goes (docs/blood-project-env.md), as the proxy will take it:
+/// one header (lowercase), its hosts (names, never addresses or wildcards), ports (443 when none
+/// are given), and the methods and path prefixes it may go with (any, when none are given).
+@derive(Eq, Show)
+pub struct BrokeredRule {
+    pub header: str
+    pub hosts: Vec<str>
+    pub ports: Vec<u16>
+    pub methods: Vec<str>
+    pub paths: Vec<str>
+}
+
+/// The most hosts, ports, methods and paths one Brokered secret names.
+pub const BROKERED_MAX: u64 = 16
+
+/// `header`, `hosts`, `ports`, `methods` and `paths` as a Brokered secret's rule, checked and
+/// normalized as the proxy compares them, or why not: the one check, here and on the server.
+pub fn brokered_rule(header: str, hosts: Vec<str>, ports: Vec<u64>, methods: Vec<str>, paths: Vec<str>) -> BrokeredRule fails { Invalid } {
+    let h = ascii_lower(header.trim())
+    if !is_token(h) { fail invalid("header: name the one header the secret goes in, such as authorization") }
+    if framing_header(h) { fail invalid("header: $h frames or routes a request, and no secret goes in it") }
+    if hosts.is_empty() { fail invalid("hosts: name each host the secret goes to") }
+    if hosts.len() > BROKERED_MAX || ports.len() > BROKERED_MAX || methods.len() > BROKERED_MAX || paths.len() > BROKERED_MAX { fail invalid("a secret names at most $BROKERED_MAX hosts, ports, methods and paths each") }
+    BrokeredRule {
+        header: h,
+        hosts: host_list("hosts", hosts, true)?,
+        ports: port_list("ports", if ports.is_empty() { [443] } else { ports.clone() })?,
+        methods: method_list("methods", methods)?,
+        paths: path_list("paths", paths)?,
+    }
+}
+
+/// Why `value` cannot be a Brokered secret's with `placeholder`, as `Policy.parse` would refuse the
+/// whole policy for it, and every other secret with it: "" when it can. One header line of 8 to
+/// 8,192 bytes, and neither it nor the placeholder inside the other.
+pub fn brokered_value_problem(value: str, placeholder: str) -> str {
+    if value.len() < 8 { return "a Brokered secret's value is at least 8 bytes" }
+    if value.len() > 8192 { return "a Brokered secret's value is at most 8,192 bytes: it goes in one header" }
+    if !header_safe(value) { return "a Brokered secret's value is one header line: no line breaks or control bytes" }
+    if value.contains(placeholder) || placeholder.contains(value) { return "a Brokered secret's value and its placeholder may not hold each other" }
+    ""
+}
+
 /// The rules `docs` allow, each host normalized as the proxy compares it, or why one is refused:
 /// the one check a policy's hosts pass, here and on the server that keeps them.
 pub fn allow_rules(docs: Vec<RuleDoc>) -> Vec<Rule> fails { Invalid } {
@@ -289,6 +337,7 @@ pub fn Policy.parse(doc: PolicyDoc) -> Policy fails { Invalid } {
             ports: port_list("secret $id", s.ports)?,
             methods: method_list("secret $id", s.methods)?,
             paths: path_list("secret $id", s.paths)?,
+            opens: s.opens,
         })
     }
     let taken: Vec<str> = []

@@ -88,3 +88,130 @@ test "a value is a person's own login only by the login's secret values, never b
     // An API key's refusal gives the way on.
     assert own_login_words("agent_key").contains("make a separate key for the app, so that each can be revoked on its own")
 }
+
+priv fn brokered_row(name: str, rule: str) -> store.EnvRow {
+    store.EnvRow { name: name.clone(), lane: "secret", value: "", delivery: "brokered", rule: rule.clone(), placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", set_by: "p", set_at: "2027-01-01T00:00:00Z" }
+}
+
+priv fn brokered_item(name: str, hosts: Vec<str>, methods: Vec<str>, keep: bool) -> api.EnvItem {
+    api.EnvItem { name: name.clone(), lane: "secret", delivery: "brokered", header: "Authorization", hosts: hosts.clone(), methods: methods.clone(), keep }
+}
+
+test "a Brokered secret keeps its placeholder, reaches only hosts the policy does, and keeps its value only while its rule narrows" {
+    let rule = "{\"header\":\"authorization\",\"hosts\":[\"api.example.com\",\"eu.api.example.com\"],\"ports\":[443],\"methods\":[\"GET\",\"POST\"],\"paths\":[]}"
+    let held = brokered_row("STRIPE_KEY", rule)
+    let fresh = "mend_sec_0123456789abcdefghijklmn"
+    // New: the fresh placeholder, and the rule as kept.
+    let made = route_secret(brokered_item("NEW_KEY", ["api.example.com"], [], false), projectenv.Delivery.Brokered, .None, .None, fresh)
+    assert made is .Ok(r) && r.placeholder == fresh && rule_of(r.rule) is .Some(doc) && doc.hosts == ["api.example.com"] && doc.ports == [443]
+    // Changed: the placeholder the workspace holds stays.
+    let again = route_secret(brokered_item("STRIPE_KEY", ["api.example.com"], ["GET"], false), projectenv.Delivery.Brokered, .Some(held.clone()), .None, fresh)
+    assert again is .Ok(r) && r.placeholder == "mend_sec_abcdefghijklmnopqrstuvwx"
+    // Narrowed, a host and a method taken away: the value is kept.
+    let narrowed = route_secret(brokered_item("STRIPE_KEY", ["api.example.com"], ["GET"], true), projectenv.Delivery.Brokered, .Some(held.clone()), .None, fresh)
+    assert narrowed is .Ok(_)
+    // Widened, a host added: it needs the value again.
+    let widened = route_secret(brokered_item("STRIPE_KEY", ["api.example.com", "files.example.com"], ["GET", "POST"], true), projectenv.Delivery.Brokered, .Some(held.clone()), .None, fresh)
+    assert widened is .Err(.Needed(why)) && why.contains("files.example.com") && why.contains("give STRIPE_KEY's value again")
+    // Made Direct, or kept with none held, or a Direct one kept: refused too.
+    let direct = api.EnvItem { name: "STRIPE_KEY", lane: "secret", delivery: "direct", keep: true }
+    assert route_secret(direct, projectenv.Delivery.Direct, .Some(held.clone()), .None, "") is .Err(.Needed(_))
+    assert route_secret(brokered_item("NEW_KEY", ["api.example.com"], [], true), projectenv.Delivery.Brokered, .None, .None, fresh) is .Err(.Fault(_))
+    let plain = env_row("PLAIN_KEY", "secret", "")
+    assert route_secret(brokered_item("PLAIN_KEY", ["api.example.com"], [], true), projectenv.Delivery.Brokered, .Some(plain), .None, fresh) is .Err(.Needed(w)) && w.contains("is Direct")
+    // A rule that is not one is a fault, said.
+    let wild = route_secret(brokered_item("NEW_KEY", ["*.example.com"], [], false), projectenv.Delivery.Brokered, .None, .None, fresh)
+    assert wild is .Err(.Fault(_))
+    // Under a Restricted policy, a host it does not reach is refused: a secret never opens a host.
+    let net = store.NetworkRow { project: "p1", mode: "restricted", hosts: "[{\"host\":\"api.example.com\",\"ports\":[443]}]", revision: 1, changed_by: "p", changed_at: "2027-01-01T00:00:00Z" }
+    assert route_secret(brokered_item("NEW_KEY", ["api.example.com"], [], false), projectenv.Delivery.Brokered, .None, .Some(net.clone()), fresh) is .Ok(_)
+    let off = route_secret(brokered_item("NEW_KEY", ["api.example.com", "other.example.com"], [], false), projectenv.Delivery.Brokered, .None, .Some(net.clone()), fresh)
+    assert off is .Err(.Fault(w)) && w.contains("never opens a host") && w.contains("other.example.com") && !w.contains("api.example.com,")
+    // Its view names the placeholder and the hosts the policy does not reach now, never a value.
+    let wide = brokered_row("STRIPE_KEY", rule)
+    let v = env_view(store.ProjectEnv { project: "p1", revision: 2, shared: false, rows: [wide] }, .Some(net))
+    assert v.secrets.len() == 1 && v.secrets[0].placeholder == "mend_sec_abcdefghijklmnopqrstuvwx" && v.secrets[0].header == "authorization"
+    assert v.secrets[0].unreached == ["eu.api.example.com"] && v.secrets[0].value.is_empty()
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "the env's sweep forgets a session the store no longer has, on every channel, and leaves one whose revision it holds" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+        let .Some(url) = store.test_database_url("env sweep forgets") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let gone = "00000000-0000-4000-8000-0000000000aa"
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?
+                let g = store.grant_as(ada.id, access.Action.CreateProject, "")? ?? fail sql.Error.NotFound
+                let p = store.create_project(g, "web", ["/r"], false)? ?? fail sql.Error.NotFound
+                let gs = store.grant_as(ada.id, access.Action.CreateSession, p.id)? ?? fail sql.Error.NotFound
+                let live = (store.create_session(gs, p.id, "")? ?? fail sql.Error.NotFound).id
+                let e = Engine { active: Map.new(), links: [], next_stops_ms: 0, seen: Map.new(), started_ms: now_ms(), waiting_said: Map.new() }
+                for node in ["m1", "m2"] {
+                    let l = new_link(-1, node, "", now_ms())
+                    l.hello = true
+                    // Both hold the live session at the project's revision now (0), and one that
+                    // was deleted since.
+                    l.env.insert(live.clone(), 0)
+                    l.env_version.insert(live.clone(), 7)
+                    l.env.insert(gone.clone(), 3)
+                    l.env_version.insert(gone.clone(), 8)
+                    e.links.push(l)
+                }
+                sweep_env(mut e)?
+                let kept = e.links.all({ l => l.env.lookup(live) == .Some(0) && l.env_version.lookup(live) == .Some(7) })
+                let forgot = e.links.all({ l => l.env.lookup(gone) is .None && l.env_version.lookup(gone) is .None })
+                (kept, forgot)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let (kept, forgot) = got?
+        assert kept
+        assert forgot
+    }
+}
+
+test "a secret's change with no delivery keeps how it is delivered now, its rule and placeholder too, and is Direct only for a name new to the secrets" {
+    let rule = "{\"header\":\"authorization\",\"hosts\":[\"api.stripe.com\"],\"ports\":[443],\"methods\":[\"GET\"],\"paths\":[\"/v1/\"]}"
+    let held = brokered_row("STRIPE_KEY", rule)
+    let fresh = "mend_sec_0123456789abcdefghijklmn"
+    // A new value alone, as `mend env set --secret`, `mend env load` and the console's Replace send
+    // it: it stays Brokered, where it went, with the placeholder the workspace holds.
+    let rotate = api.EnvItem { name: "STRIPE_KEY", lane: "secret", value: std.Redacted.new("sk_madeup_rotated_0001") }
+    let got = delivery_for(rotate, .Some(held.clone()))
+    assert got is .Ok((d, v)) && v == projectenv.Delivery.Brokered && d.header == "authorization" && d.hosts == ["api.stripe.com"] && d.methods == ["GET"] && d.paths == ["/v1/"]
+    let .Ok((kept, how)) = got else { assert false; return }
+    // And where it goes is unchanged, so no value is needed again: the route goes on to seal it.
+    assert route_secret(kept, how, .Some(held.clone()), .None, fresh) is .Ok(r) && r.placeholder == "mend_sec_abcdefghijklmnopqrstuvwx" && rule_of(r.rule) is .Some(doc) && doc.hosts == ["api.stripe.com"]
+    // With a rule given and no delivery, a Brokered secret takes it, still Brokered.
+    let moved = api.EnvItem { name: "STRIPE_KEY", lane: "secret", header: "Authorization", hosts: ["api.stripe.com", "files.stripe.com"] }
+    assert delivery_for(moved, .Some(held.clone())) is .Ok((d, v)) && v == projectenv.Delivery.Brokered && d.hosts == ["api.stripe.com", "files.stripe.com"]
+    // An explicit `direct` makes it Direct: the one way to put its value in the workspace.
+    let direct = api.EnvItem { name: "STRIPE_KEY", lane: "secret", delivery: "direct" }
+    assert delivery_for(direct, .Some(held.clone())) is .Ok((_, v)) && v == projectenv.Delivery.Direct
+    // A Direct secret, a name new to the secrets, and a variable moved to them: Direct.
+    let plain = env_row("PLAIN_KEY", "secret", "")
+    assert delivery_for(api.EnvItem { name: "PLAIN_KEY", lane: "secret" }, .Some(plain.clone())) is .Ok((_, v)) && v == projectenv.Delivery.Direct
+    assert delivery_for(api.EnvItem { name: "NEW_KEY", lane: "secret" }, .None) is .Ok((_, v)) && v == projectenv.Delivery.Direct
+    let variable = env_row("DATABASE_URL", "variable", "postgres://x")
+    assert delivery_for(api.EnvItem { name: "DATABASE_URL", lane: "secret", moves: true }, .Some(variable.clone())) is .Ok((_, v)) && v == projectenv.Delivery.Direct
+    // A variable moved straight to a Brokered secret, in one change: Brokered, with a new placeholder.
+    let straight = api.EnvItem { name: "DATABASE_URL", lane: "secret", delivery: "brokered", header: "Authorization", hosts: ["db.example.com"], moves: true }
+    let .Ok((sd, sv)) = delivery_for(straight, .Some(variable.clone())) else { assert false; return }
+    assert sv == projectenv.Delivery.Brokered && route_secret(sd, sv, .Some(variable), .None, fresh) is .Ok(r) && r.placeholder == fresh
+    // A rule with no Brokered delivery to go with is said, never taken as Direct.
+    assert delivery_for(api.EnvItem { name: "PLAIN_KEY", lane: "secret", hosts: ["a.example"] }, .Some(plain)) is .Err(.Fault(w)) && w.contains("PLAIN_KEY is Direct")
+    assert delivery_for(api.EnvItem { name: "NEW_KEY", lane: "secret", header: "Authorization" }, .None) is .Err(.Fault(_))
+    assert delivery_for(api.EnvItem { name: "STRIPE_KEY", lane: "secret", delivery: "direct", hosts: ["api.stripe.com"] }, .Some(held)) is .Err(.Fault(w2)) && w2.contains("goes nowhere else")
+    assert delivery_for(api.EnvItem { name: "X", lane: "secret", delivery: "sideways" }, .None) is .Err(.Fault(_))
+}

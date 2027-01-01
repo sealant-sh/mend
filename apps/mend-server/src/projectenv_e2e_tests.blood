@@ -15,11 +15,13 @@ priv const PE_APP_KEY: str = "sk-madeup-app-openai-key-9e2c7a"
 /// `fake-claude.sh`), in shell, for the scripts below.
 priv const PE_IS_AGENT: str = "is_agent() { tr '\\000' ' ' < /proc/$$1/cmdline 2>/dev/null | grep -qE 'fake-(code[x]|claud[e])[.]sh'; }; "
 
-/// The agent's own process, in shell: one running the stand-in's script whose parent does not. A
-/// child the script has just forked carries the same command line until it execs, so only the
-/// process it forked from is the agent's.
+/// The agent's own process, in shell: one running the stand-in's script that leads its own
+/// session. The guest starts each process with `setsid()` and execs the agent's argv in it (`bash
+/// /workspace/repo/fake-codex.sh`), so the agent's pid is its session's id; a child it forks keeps
+/// the session and the command line until it execs, and never leads it, even once its parent is
+/// gone and it is the guest's to reap. Its parent tells nothing then: an orphan's is the guest too.
 // kill: read inside the workspace's container, whose pids are its own, to tell the agent from its children; nothing is signalled
-priv const PE_OWN: str = "own() { for p in /proc/[0-9]*; do p=$${p#/proc/}; is_agent $$p || continue; up=$$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$$p/status 2>/dev/null); is_agent \"$$up\" && continue; echo $$p; done; }; "
+priv const PE_OWN: str = "own() { for p in /proc/[0-9]*; do p=$${p#/proc/}; is_agent $$p || continue; s=$$(sed 's/^.*) //' /proc/$$p/stat 2>/dev/null | cut -d' ' -f4); [ \"$$s\" = \"$$p\" ] && echo $$p; done; true; }; "
 
 /// `name`'s value in the environment of the workspace's agent's own process, as `pid value`;
 /// "" when it holds none, or no agent runs.
@@ -226,6 +228,209 @@ test "mend env load stores a file whole or not at all, in one change: a PEM key 
         check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         kill_bg(srv)
         end_rig(r)
+        assert report(failures)
+    }
+}
+
+/// A project's Brokered secret's values in the e2e: each long and unlike anything else, and each
+/// as a pattern that matches it and holds none of it whole, for a search run in the workspace.
+priv const PB_ONE: str = "sk_test_madeup_brokered_one_7c3e9a"
+priv const PB_TWO: str = "sk_test_madeup_brokered_two_4f81d2"
+priv const PB_PATTERN: str = "sk_test_madeup_brokered_(on[e]_7c3e9a|tw[o]_4f81d2)"
+
+/// What `curl` in session `sid`'s workspace got for `method url` with the header `header` (none
+/// when ""): the body, then `status=<code>`.
+priv fn pb_curl(r: Rig, sid: str, method: str, url: str, header: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let h = if header.is_empty() { "" } else { "-H '$header' " }
+    let script = "curl -sS --max-time 20 -X $method $h-w ' status=%{http_code}' '$url' 2>&1; true"
+    match try in_workspace(r, sid, "agent", script) { .Ok(o) => o.stdout.trim(), .Err(e) => "no answer: ${std.text.show(e.kind)}" }
+}
+
+/// The stand-in's `seen.log` line for `path` (its last), or "" when it saw none.
+priv fn pb_seen(f: LendForge, path: str) -> str needs { std.sys.Fs } {
+    let lines = forge_lines(f, " $path ")
+    lines.get_cloned(lines.len().saturating_sub(1)) ?? ""
+}
+
+@tag("db")
+@timeout(ms: 1_500_000)
+test "a project's Brokered secret: the workspace holds its placeholder, and the proxy puts its value in its header to its hosts alone, a new value at once" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a project's Brokered secret: the workspace holds its placeholder, and the proxy puts its value in its header to its hosts alone, a new value at once"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        // The stand-in internet's image: python3 and git. A run without it proves nothing.
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its stand-in host in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let f = match try start_lend_forge(r, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in host: ${std.text.show(e)}")
+                end_rig(r)
+                fail e
+            },
+        }
+        // api.test is the secret's host; forge.test, on the same address, another one.
+        let named = try std.sys.Fs.write(std.path.join(f.dir, "names.json"), std.bytes.of_str("{\"forge.test\": [\"${f.addr}\"], \"api.test\": [\"${f.addr}\"]}"))
+        check(mut failures, named.is_ok(), "api.test is named on the stand-in's DNS")
+        let image = match try image_trusting(r, f.ca) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in's image: ${std.text.show(e)}")
+                end_lend_forge(f)
+                end_rig(r)
+                fail e
+            },
+        }
+        let rk = r.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r.db.clone(), db_url: r.db_url.clone(), key: r.key.clone(), dir: r.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let started: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
+            let node = bg_node_with(r, port, node_log, [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = started else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        let ran: Option<()> = try {
+            let api = "https://api.test:${f.https}"
+            // The stand-in's plain HTTP port, neither 80 nor 443, which the rule names too.
+            let http = std.num.parse_u64(json_number(std.sys.Fs.read_text(std.path.join(f.dir, "ports.json")) ?? "", "http")) ?? 0
+            check(mut failures, http > 0, "the stand-in serves plain HTTP on a port of its own")
+            connect_test_login(port, r.key, "codex")?
+            let pid = project_on(port, r.key, "brokered", "https://forge.test:${f.https}/smart/open/pub.git", mut failures)?
+            let sid = session_in(port, r.key, pid, mut failures)?
+            let t1 = prompt(port, r.key, sid, "first", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
+            check(mut failures, o1 == "completed", "the first turn completed: $o1")
+            // The secret: in the Authorization header, to api.test on the stand-in's HTTPS and HTTP
+            // ports, for GET under /v1/ and at /echo only.
+            let rule = "\"header\":\"Authorization\",\"hosts\":[\"api.test\"],\"ports\":[${f.https},$http],\"methods\":[\"GET\"],\"paths\":[\"/v1/\",\"/echo\"]"
+            let set = call(port, "POST", "/projects/$pid/env", r.key, "{\"changes\":[{\"name\":\"APP_API_KEY\",\"lane\":\"secret\",\"delivery\":\"brokered\",\"value\":\"$PB_ONE\",$rule}],\"revision\":0}")?
+            let placeholder = json_field(set.body, "placeholder")
+            check(mut failures, set.status == 200 && placeholder.starts_with("mend_sec_") && placeholder.len() == 33 && !set.body.contains(PB_ONE), "the Brokered secret is set, its placeholder answered and never its value: ${set.status} ${set.body}")
+            // A host the policy would not reach is refused when it is saved: under Standard every
+            // public host is reached, so the refusal is seen under Restricted in the route's tests.
+            // The next message: the placeholder in the agent's environment, never the value.
+            let t2 = prompt(port, r.key, sid, "second", mut failures)?
+            let (_, o2) = turn_text(read_until_settled(port, r.key, sid, t2, 300_000)?.view_of(), t2)
+            check(mut failures, o2 == "completed", "the second turn completed: $o2")
+            let held = pe_agent_env(r, sid, "APP_API_KEY")
+            check(mut failures, !placeholder.is_empty() && held.ends_with(" $placeholder"), "the agent holds the placeholder as APP_API_KEY: $held")
+            let agent = pe_agent_pids(r, sid)
+            // In its header, to its host: the value goes out in place of the placeholder.
+            let one = pb_curl(r, sid, "GET", "$api/v1/one", "Authorization: Bearer $placeholder")
+            let seen_one = pb_seen(f, "/v1/one")
+            check(mut failures, one.ends_with("status=200") && seen_one.contains("host=api.test") && seen_one.contains("auth=Bearer $PB_ONE "), "the proxy puts the value in place of the placeholder in its header to its host: $one / $seen_one")
+            // In another header, to another host, or with no placeholder: it goes out as it is.
+            let two = pb_curl(r, sid, "GET", "$api/v1/two", "X-Other: $placeholder")
+            let seen_two = pb_seen(f, "/v1/two")
+            check(mut failures, two.ends_with("status=200") && seen_two.contains("x-other=$placeholder ") && seen_two.contains("auth=- ") && !seen_two.contains(PB_ONE), "a placeholder in another header goes out as it is: $two / $seen_two")
+            let other = pb_curl(r, sid, "GET", "https://forge.test:${f.https}/v1/three", "Authorization: Bearer $placeholder")
+            let seen_three = pb_seen(f, "/v1/three")
+            check(mut failures, other.ends_with("status=200") && seen_three.contains("host=forge.test") && seen_three.contains("auth=Bearer $placeholder ") && !seen_three.contains(PB_ONE), "to another host it goes out as it is: $other / $seen_three")
+            let own = pb_curl(r, sid, "GET", "$api/v1/four", "Authorization: Bearer the-workspace-own-token")
+            let seen_four = pb_seen(f, "/v1/four")
+            check(mut failures, own.ends_with("status=200") && seen_four.contains("auth=Bearer the-workspace-own-token ") && !seen_four.contains(PB_ONE), "a request without the placeholder goes out unchanged, with no secret added: $own / $seen_four")
+            // A host that echoes the header back in its response's head: the proxy puts the
+            // placeholder back before the workspace reads it, and the host got the value.
+            let echoed = match try in_workspace(r, sid, "agent", "curl -sS --max-time 20 -D - -o /dev/null -H 'Authorization: Bearer $placeholder' '$api/echo' 2>&1; true") { .Ok(o) => o.stdout, .Err(e) => "no answer: ${std.text.show(e.kind)}" }
+            let seen_echo = pb_seen(f, "/echo")
+            check(mut failures, echoed.contains("X-Echo: Bearer $placeholder") && !echoed.contains(PB_ONE) && seen_echo.contains("auth=Bearer $PB_ONE "), "an echo of the header comes back to the workspace as the placeholder: $echoed / $seen_echo")
+            // Plain HTTP, on a port the rule names: the proxy reads no TLS there, and puts in nothing.
+            let plain = pb_curl(r, sid, "GET", "http://api.test:$http/v1/plain", "Authorization: Bearer $placeholder")
+            let seen_plain = pb_seen(f, "/v1/plain")
+            check(mut failures, plain.ends_with("status=200") && seen_plain.starts_with("http ") && seen_plain.contains("auth=Bearer $placeholder ") && !seen_plain.contains(PB_ONE), "over plain HTTP it goes out with the placeholder, on a port the rule names: $plain / $seen_plain")
+            // A method or a path the secret does not allow: refused, never sent.
+            let posted = pb_curl(r, sid, "POST", "$api/v1/five", "Authorization: Bearer $placeholder")
+            check(mut failures, posted.contains("secret_scope") && posted.ends_with("status=403") && pb_seen(f, "/v1/five").is_empty(), "a method the secret does not allow is refused (403 secret_scope), and nothing sent: $posted / ${pb_seen(f, "/v1/five")}")
+            let admin = pb_curl(r, sid, "GET", "$api/admin/six", "Authorization: Bearer $placeholder")
+            check(mut failures, admin.contains("secret_scope") && admin.ends_with("status=403") && pb_seen(f, "/admin/six").is_empty(), "a path the secret does not allow is refused, and nothing sent: $admin")
+            // A new value, with nothing else changed: the running workspace sends it at once, with
+            // no message and its agent left as it was.
+            let changed = call(port, "POST", "/projects/$pid/env", r.key, "{\"changes\":[{\"name\":\"APP_API_KEY\",\"lane\":\"secret\",\"delivery\":\"brokered\",\"value\":\"$PB_TWO\",$rule}],\"revision\":1}")?
+            check(mut failures, changed.status == 200 && json_field(changed.body, "placeholder") == placeholder, "the new value is set, and the placeholder stays: ${changed.status} ${changed.body}")
+            let deadline = now_ns() + 60_000_000_000
+            let n: u64 = 0
+            let seen_new = ""
+            loop {
+                n += 1
+                let _ = pb_curl(r, sid, "GET", "$api/v1/new-$n", "Authorization: Bearer $placeholder")
+                seen_new = pb_seen(f, "/v1/new-$n")
+                if seen_new.contains("auth=Bearer $PB_TWO ") || now_ns() > deadline { break }
+                sleep_ms(500)
+            }
+            check(mut failures, seen_new.contains("auth=Bearer $PB_TWO "), "the new value goes out from the running workspace, with no message: $seen_new")
+            check(mut failures, !agent.is_empty() && pe_agent_pids(r, sid) == agent, "the agent was left as it was: ${pe_agent_pids(r, sid)} after $agent")
+            // Its next message keeps the agent too: what the agent's environment holds is the same.
+            let t3 = prompt(port, r.key, sid, "third", mut failures)?
+            let (_, o3) = turn_text(read_until_settled(port, r.key, sid, t3, 300_000)?.view_of(), t3)
+            check(mut failures, o3 == "completed" && !agent.is_empty() && pe_agent_pids(r, sid) == agent, "a new Brokered value starts no agent again at the next message: ${pe_agent_pids(r, sid)} after $agent")
+            // Neither value is anywhere in the workspace, as root or as the agent: files, command
+            // lines, environments.
+            // The same search finds what is there, or it proves nothing. Each user's search is held
+            // to what that user can see in the container, which drops every capability but SETUID,
+            // SETGID, KILL, DAC_OVERRIDE, CHOWN and FOWNER:
+            // - files: root reads every one (DAC_OVERRIDE), binary ones too (`-a`); each search finds
+            //   a canary file it writes, and any other file it names is a leak.
+            // - command lines: anyone reads every process's; each finds its own script's canary there.
+            // - environments: reading another user's `/proc/<pid>/environ` takes CAP_SYS_PTRACE, which
+            //   the workspace has not, so root's search covers root's processes, and it finds the
+            //   marker it exported in its own; the agent's covers the agent's, and it finds that
+            //   marker and the placeholder in the agent's own process.
+            // Between them, every file, command line and environment is searched by a search shown to
+            // find something there.
+            for user in ["root", "agent"] {
+                let canary = "mend-scan-canary-$user-8f2e61"
+                let script = "export MEND_SCAN_MARK='$canary'; c=$$(mktemp /tmp/mend-scan.XXXXXX) && printf '%s\\n' \"$$MEND_SCAN_MARK\" > \"$$c\"; echo \"canary: $$c\"; grep -rlaE --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev '$PB_PATTERN|mend-scan-canar[y]-$user-8f2e61' / 2>/dev/null | sed 's/^/file: /'; for p in /proc/[0-9]*; do tr '\\000' '\\n' < $$p/environ 2>/dev/null | sed 's/^/env: /'; tr '\\000' ' ' < $$p/cmdline 2>/dev/null | sed 's/^/cmd: /'; echo; done | grep -E '$PB_PATTERN|APP_API_KEY=mend_sec_|mend-scan-canar[y]-$user-8f2e61'; rm -f \"$$c\"; true"
+                let found = match try in_workspace(r, sid, user, script) { .Ok(o) => o.stdout.trim(), .Err(e) => "no answer: ${std.text.show(e.kind)}" }
+                let lines = found.lines()
+                let saw_file = lines.any({ l => l.starts_with("file: /tmp/mend-scan.") })
+                let saw_cmd = lines.any({ l => l.starts_with("cmd: ") && l.contains("MEND_SCAN_MARK='$canary'") })
+                let saw_env = lines.any({ l => l == "env: MEND_SCAN_MARK=$canary" })
+                let saw_placeholder = lines.any({ l => l == "env: APP_API_KEY=$placeholder" })
+                let sees = if user == "agent" { saw_file && saw_cmd && saw_env && saw_placeholder } else { saw_file && saw_cmd && saw_env }
+                let what = if user == "agent" { "its canary file, its command line, its own environment and the placeholder in the agent's" } else { "its canary file, its command line and its own environment" }
+                check(mut failures, sees, "as $user, the search finds what is there ($what), so finding no value means something: $found")
+                // A file that holds a value is named by its path alone: any but its own canary file is a
+                // leak, and so is any line with a value (`scan_leaks`, tested in scan_tests.blood).
+                let leaks = scan_leaks(lines, [PB_ONE, PB_TWO])
+                check(mut failures, leaks.is_empty(), "as $user, the workspace holds no Brokered value, in a file, a command line or an environment: ${std.text.join(leaks, " | ")}")
+            }
+            // Nor a log, nor a file of the rig or the node's state.
+            check(mut failures, !(std.sys.Fs.read_text(server_log) ?? "").contains("sk_test_madeup_brokered"), "the server's log holds no Brokered value")
+            check(mut failures, !(std.sys.Fs.read_text(node_log) ?? "").contains("sk_test_madeup_brokered"), "the node's log holds no Brokered value")
+            let files = tr_sh("grep -rlaE '$PB_PATTERN' '${r.dir}' 2>/dev/null | grep -v '/forge/seen.log$$'; true")
+            check(mut failures, files.trim().is_empty(), "no file of the rig or the node's state holds a Brokered value, but the stand-in's own record of what it got: $files")
+        }
+        check(mut failures, ran.is_some(), "ran without I/O errors")
+        kill_bg(node)
+        kill_bg(srv)
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}")
+            std.sys.Stdio.eprintln("the stand-in saw:\n${std.text.join(forge_lines(f, "/v1/"), "\n")}")
+        }
+        end_lend_forge(f)
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
         assert report(failures)
     }
 }

@@ -2,6 +2,8 @@
 # Written by `gates.py lists --update egress-clients`; read by `gates.py run egress-clients`.
 egress.TLS is read on every port a secret or a Git binding names, and a rule's only when it limits methods or paths under Restricted access
 egress.a 401 to a fetch with no login says it needs a Git login, a 301 or 308 to its info/refs says where it moved, and nothing else says either
+egress.a Brokered secret's rule is checked as the proxy takes it: one header, named hosts, ports, methods and paths
+egress.a Brokered secret's value is one the proxy takes: 8 bytes or more, one header line, apart from its placeholder
 egress.a ClientHello cut into small records reads the same, and every prefix wants more
 egress.a ClientHello gives its server name, normalized
 egress.a PROXY v2 header round-trips for IPv4 and IPv6 and leaves the rest
@@ -51,6 +53,7 @@ egress.no load, revocation, heartbeat or lapse leaves a revoked or lease-less se
 egress.node.Restricted access lists its hosts, a path makes the proxy see requests, and Standard lists none
 egress.node.a brokered secret goes on its own ports, 443 when it names none, and Restricted access opens those ports for it alone
 egress.node.a guest's or a runner's end is said as a proxy's is, and one the node stopped at Info
+egress.node.a project's Brokered secret goes with its methods and paths, and never opens its host under Restricted
 egress.node.a project's rules go to the proxy with their ports and paths at the node's revision, and a policy that cannot be read allows nothing
 egress.node.a proxy down for the first give and up for the next is started again and given the login; one that refuses, or stays down, fails in the give's own words
 egress.node.a proxy this node stopped is said at Info when the next starts, and one that ended on its own as an error

@@ -1,5 +1,30 @@
 namespace mend
 
+/// Where `mend env set --brokered` sends a secret: the proxy puts its value in `header` of
+/// requests to `hosts` on `ports` (443 when none), for `methods` and under `paths` (any when none).
+/// With `keep`, the value held is kept and none is read: the server refuses it unless the rule
+/// only narrows.
+@derive(Eq, Show)
+pub struct EnvRule {
+    pub brokered: bool = false
+    pub header: str = ""
+    pub hosts: Vec<str> = []
+    pub ports: Vec<u64> = []
+    pub methods: Vec<str> = []
+    pub paths: Vec<str> = []
+    pub keep: bool = false
+    /// `--direct`: make a secret Direct, a Brokered one too. Without it or `--brokered`, a secret is
+    /// delivered as it is now.
+    pub direct: bool = false
+}
+
+/// The comma-separated values of `flag`, each trimmed, the empty ones left out.
+priv fn comma_list(w: Words, flag: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in std.text.split(w.values.lookup(flag) ?? "", ",") { if !n.trim().is_empty() { out.push(n.trim()) } }
+    out
+}
+
 /// What the command line asks for.
 @derive(Eq, Show)
 pub enum Cmd {
@@ -46,12 +71,12 @@ pub enum Cmd {
     ProjectStore { project: str, json: bool }
     /// `mend env [--project P] [--json]`: a project's variables and secrets.
     Env { project: str, json: bool }
-    /// `mend env set [--project P] NAME=VALUE [--variable]`, or `NAME --secret [--move]`, whose
-    /// value is read apart, never from the command line. `moves`: over a variable of that name, in
-    /// one change.
-    EnvSet { project: str, name: str, value: str, secret: bool, variable: bool = false, moves: bool = false }
+    /// `mend env set [--project P] NAME=VALUE [--variable]`, or `NAME --secret [--move]`, `NAME
+    /// --brokered …` or `NAME --direct`, whose value is read apart, never from the command line.
+    /// `moves`: over a variable of that name, in one change; `rule`: how it is delivered.
+    EnvSet { project: str, name: str, value: str, secret: bool, variable: bool = false, moves: bool = false, rule: EnvRule = EnvRule {} }
     /// What `EnvSet` of a secret came to once its value was read, which goes beside it, redacted.
-    EnvSecretReady { project: str, name: str, moves: bool = false }
+    EnvSecretReady { project: str, name: str, moves: bool = false, rule: EnvRule = EnvRule {} }
     /// `mend env rm [--project P] NAME`.
     EnvRemove { project: str, name: str }
     /// `mend env load [--project P] [FILE] [--secrets A,B] [--variables A,B] [--all-secret]
@@ -153,7 +178,7 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
-        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" || flag == "--shared" || flag == "--skip-unread" || (flag == "--move" && topic == "env set") {
+        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" || flag == "--shared" || flag == "--skip-unread" || flag == "--brokered" || flag == "--keep" || flag == "--direct" || (flag == "--move" && topic == "env set") {
             if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
             w.switches.push(flag)
             continue
@@ -421,14 +446,25 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             let sub = args.get_cloned(1) ?? ""
             if sub == "set" {
                 let topic = "env set"
-                let w = words(args, 2, topic, ["--project", "--secret", "--variable", "--move"])?
+                let w = words(args, 2, topic, ["--project", "--secret", "--variable", "--move", "--brokered", "--direct", "--header", "--host", "--port", "--method", "--path", "--keep"])?
                 if w.help { return .Help { topic } }
                 let given = one(w, topic, "NAME=VALUE, or NAME with --secret")?
-                let secret = w.switches.contains("--secret")
+                let brokered = w.switches.contains("--brokered")
+                let direct = w.switches.contains("--direct")
+                if brokered && direct { fail usage("a secret is given direct or brokered, not both.", topic) }
+                let secret = w.switches.contains("--secret") || brokered || direct
                 let variable = w.switches.contains("--variable")
                 if secret && variable { fail usage("a name is a variable or a secret, not both.", topic) }
                 let moves = w.switches.contains("--move")
                 if moves && !secret { fail usage("--move moves a variable to the secrets: give it with NAME --secret.", topic) }
+                let rule = EnvRule { brokered, header: w.values.lookup("--header") ?? "", hosts: comma_list(w, "--host"), methods: comma_list(w, "--method"), paths: comma_list(w, "--path"), keep: w.switches.contains("--keep"), direct }
+                for p in comma_list(w, "--port") {
+                    let n = (try p.parse_u64()).ok() ?? fail usage("--port takes port numbers, such as 443,8443.", topic)
+                    rule.ports.push(n)
+                }
+                let ruled = !rule.header.is_empty() || !rule.hosts.is_empty() || !rule.ports.is_empty() || !rule.methods.is_empty() || !rule.paths.is_empty() || rule.keep
+                if ruled && !brokered { fail usage("--header, --host, --port, --method, --path and --keep go with --brokered.", topic) }
+                if brokered && (rule.header.is_empty() || rule.hosts.is_empty()) { fail usage("a Brokered secret names the header the proxy puts its value in and the hosts it goes to, such as --header Authorization --host api.example.com.", topic) }
                 let project = w.project ?? ""
                 let at: Option<u64> = match try given.find("=") { .Ok(at) => .Some(at), .Err(_) => .None }
                 return match at {
@@ -440,7 +476,7 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
                     },
                     .None => {
                         if !secret { fail usage("env set takes NAME=VALUE for a variable, or NAME --secret for a secret.", topic) }
-                        .EnvSet { project, name: given, value: "", secret: true, moves }
+                        .EnvSet { project, name: given, value: "", secret: true, moves, rule }
                     },
                 }
             }
@@ -841,6 +877,9 @@ pub fn help_for(topic: str) -> Option<str> {
         "env set" => """
             Usage: mend env set [--project <p>] NAME=VALUE [--variable]
                    mend env set [--project <p>] NAME --secret [--move]
+                   mend env set [--project <p>] NAME --brokered --header <h> --host <h,...>
+                                [--port <n,...>] [--method <m,...>] [--path <p,...>] [--keep] [--move]
+                   mend env set [--project <p>] NAME --direct [--move]
 
             Sets a variable, or a secret, whose value is read from standard input, or typed
             without being shown. A secret's value is never given on the command line, where the
@@ -857,6 +896,20 @@ pub fn help_for(topic: str) -> Option<str> {
             agent would use them in place of its login. Save your app's key under another name,
             MYAPP_OPENAI_API_KEY, and start the app with OPENAI_API_KEY="$$MYAPP_OPENAI_API_KEY"
             in front of its command.
+
+            A Brokered secret's value never enters the workspace. The workspace holds a
+            placeholder in its place, mend_sec_ and 24 letters and digits, under the secret's
+            name; the proxy puts the value in place of it in the header given, on requests to
+            the hosts given, on port 443 or the ports given, for the methods and under the paths
+            given, if any. Send it as the value would be sent: Authorization: Bearer $$NAME. It is
+            never set anywhere else, and a project's network policy must reach each host first.
+            A new value reaches running workspaces at once. --keep changes where a Brokered
+            secret goes and keeps its value, when the change takes a host, a port, a method or a
+            path away; one that adds any needs the value again.
+
+            A new value given with --secret, or by mend env load, keeps how the secret is
+            delivered: a Brokered one stays Brokered, where it goes. --direct makes a secret
+            Direct, a Brokered one too, which puts its value in the workspace.
 
             """,
         "env rm" => """

@@ -19,6 +19,7 @@ mend.server.a node without its image prepares it in the background, and a prompt
 mend.server.a person's key cannot open the node channel, and a node token gets 401 on the API
 mend.server.a person's request carries its trace to the node that runs its turn, kept by the server's choice, a stranger's is not taken, and one with none gets the server's own
 mend.server.a project made with a wrong address is corrected by mend, and the session that failed on it goes on from the new one
+mend.server.a project's Brokered secret: the workspace holds its placeholder, and the proxy puts its value in its header to its hosts alone, a new value at once
 mend.server.a project's network policy reaches its running workspace within seconds, is said to again after a dropped channel, is given again when its record turns unreadable, holds while the server is away and the node restarts, and only a signed-in owner changes it
 mend.server.a project's repository takes a new address only when it shares its history, through mend, and a running workspace's origin follows it
 mend.server.a project's variables and Direct secrets reach its agent from the next message, the agents' own names are refused with a way that works, and no secret is answered back or logged
@@ -50,6 +51,7 @@ mend.server.health answers at once while API requests wait on a locked table
 mend.server.mend env load stores a file whole or not at all, in one change: a PEM key whole as a secret, no line of it a variable, one event in each session
 mend.server.mend-server forget-node says what is lost, changes nothing without --yes, and with it the node's token opens nothing
 mend.server.no planted secret reaches a log, an export, /metrics, a process's command line or a file others may read
+mend.server.the env's sweep forgets a session the store no longer has, on every channel, and leaves one whose revision it holds
 mend.server.the metrics listener answers healthz, readyz once the lease is held, and metrics counting requests by route, on this machine only
 mend.server.the server, the node or both killed at random moments of a turn: every reply once, every prompt once, every turn settled
 mend.server.two sessions at once: one whose agent never answers does not hold up the other

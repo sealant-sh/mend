@@ -469,7 +469,7 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
         let w = ours(config, id)?
         if w.open_network { fail runtime.Error.Failed { why: "the container has Docker's own network, not a proxy of Mend's, so a login cannot be kept out of it; remove the workspace so it is made again" } }
         let mine: Vec<egress.node.Secret> = []
-        for s in secrets { mine.push(egress.node.Secret { placeholder: s.placeholder.clone(), value: s.value.clone(), headers: s.headers.clone(), hosts: s.hosts.clone(), ports: s.ports.clone() }) }
+        for s in secrets { mine.push(egress.node.Secret { placeholder: s.placeholder.clone(), value: s.value.clone(), headers: s.headers.clone(), hosts: s.hosts.clone(), ports: s.ports.clone(), methods: s.methods.clone(), paths: s.paths.clone(), opens: s.opens }) }
         // A proxy is started again only for a workspace that runs, by `tend`'s own check: one
         // started for a stopped or half-removed workspace would be one nothing stops.
         let running = w.state == runtime.State.Running

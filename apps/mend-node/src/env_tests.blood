@@ -4,7 +4,7 @@ namespace node
 // the slot before its turn, and a new revision starts the agent again before its next turn.
 
 priv fn env_now(revision: u64) -> EnvNow {
-    EnvNow { revision, vars: [nodeproto.EnvVar { name: "PORT", value: "8080" }, nodeproto.EnvVar { name: "STRIPE_KEY", value: "sk_test_madeup_node_0001" }] }
+    EnvNow { revision, vars: [nodeproto.EnvVar { name: "PORT", value: "8080" }, nodeproto.EnvVar { name: "STRIPE_KEY", value: "sk_test_madeup_node_0001" }], direct_revision: revision }
 }
 
 test "the agent starts with the project's variables and secrets, and starts again only for another revision" {
@@ -27,7 +27,7 @@ test "a project's variables and secrets wake no slot, go with the seat before th
         let inboxes: Vec<std.sync.Channel<SlotMsg>> = Vec.new_linear<std.sync.Channel<SlotMsg>>()
         inboxes.push_linear(std.sync.Channel.new(0))
         let sid = "0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
-        on_env(mut d, inboxes, sid, 2, move env_now(2).vars)
+        on_env(mut d, inboxes, sid, move env_now(2))
         seat_waiting(mut d, inboxes, 0)
         let first: Vec<SlotMsg> = []
         let _ = inboxes[0].drain(mut first)
@@ -38,10 +38,56 @@ test "a project's variables and secrets wake no slot, go with the seat before th
         let _ = inboxes[0].drain(mut seated)
         assert seated == [SlotMsg.Assign { session: sid.clone(), gen: 1 }, SlotMsg.Env { env: env_now(2) }, SlotMsg.Run { turn: "t1", prompt: "p", repo: "r", thread: "" }]
         // Seated, a new revision goes to its slot at once.
-        on_env(mut d, inboxes, sid, 3, move env_now(3).vars)
+        on_env(mut d, inboxes, sid, move env_now(3))
         let next: Vec<SlotMsg> = []
         let _ = inboxes[0].drain(mut next)
         assert next == [SlotMsg.Env { env: env_now(3) }]
         inboxes.drain_with { move c => std.sync.Channel.release(move c) }
     }
+}
+
+priv fn brokered_env(revision: u64, direct: u64, version: u64) -> EnvNow {
+    EnvNow {
+        revision, direct_revision: direct, version,
+        vars: [nodeproto.EnvVar { name: "STRIPE_KEY", value: "mend_sec_abcdefghijklmnopqrstuvwx" }],
+        brokered: [nodeproto.Brokered { placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", value: "sk_test_madeup_brokered_node", headers: ["authorization"], hosts: ["api.stripe.com"], ports: [443], methods: ["GET"], paths: ["/v1/"] }],
+    }
+}
+
+test "a project's Brokered secret joins the proxy's one set, never opening a host, and a new value leaves the agent as it is" {
+    let login = LoginNow { version: 5, files: [], env: [], args: [], brokered: [nodeproto.Brokered { placeholder: "sk-ant-oat01-mend-placeholder-01", value: "made-up-agent-secret", headers: ["authorization"], hosts: ["api.anthropic.com"] }], refused: "" }
+    let (secrets, _, version) = lend_from(.Some(login), .None, .Some(brokered_env(4, 3, 12)))
+    assert version == 12 && secrets.len() == 2
+    assert secrets[0].opens && secrets[0].hosts == ["api.anthropic.com"]
+    assert !secrets[1].opens && secrets[1].placeholder == "mend_sec_abcdefghijklmnopqrstuvwx" && secrets[1].methods == ["GET"] && secrets[1].paths == ["/v1/"]
+    // The agent's environment holds the placeholder, never the value.
+    let (vars, direct) = project_env(.Some(brokered_env(4, 3, 12)))
+    assert vars == ["STRIPE_KEY=mend_sec_abcdefghijklmnopqrstuvwx"] && direct == 3
+    // A new value at revision 5 is the proxy's: the agent, started at direct revision 3, goes on.
+    assert !env_due(.Some(brokered_env(5, 3, 13)), 3)
+    assert env_due(.Some(brokered_env(6, 6, 14)), 3)
+    // After a restart, a proxy that held the project's secrets is given a set only once they came.
+    assert !lend_known(false, 0, false, false, 12, false)
+    assert lend_known(false, 0, false, false, 12, true)
+    assert lend_known(false, 0, false, false, 0, false)
+    assert broker_plan(false, 0, .None, .None, 12, .None).is_none()
+    assert broker_plan(false, 0, .None, .None, 12, .Some(brokered_env(5, 3, 13))) is .Some(_)
+}
+
+test "a Brokered change seconds after another reaches the proxy at once; only a failed try of the same version waits" {
+    let again = BROKER_AGAIN_MS
+    // Version 12 given at t=1000; a corrected value at 13 a second later is due at once.
+    let took = tried(12, true, 1_000)
+    assert !env_try_due(.Some(brokered_env(4, 3, 12)), 12, took, 1_001)
+    assert env_try_due(.Some(brokered_env(5, 3, 13)), 12, took, 1_001)
+    // A removal of every Brokered secret right after is due too: the proxy still holds 13.
+    let gone = EnvNow { revision: 6, vars: [], direct_revision: 6, version: 14 }
+    assert env_try_due(.Some(gone.clone()), 13, tried(13, true, 2_000), 2_001)
+    assert !env_try_due(.Some(gone), 0, tried(14, true, 2_002), 2_003)
+    // A failed try of 13 waits its time before 13 is tried again, and 14 does not inherit the wait.
+    let failed = tried(13, false, 1_000)
+    assert !env_try_due(.Some(brokered_env(5, 3, 13)), 12, failed, 1_001)
+    assert !env_try_due(.Some(brokered_env(5, 3, 13)), 12, failed, 1_000 + again - 1)
+    assert env_try_due(.Some(brokered_env(5, 3, 13)), 12, failed, 1_000 + again)
+    assert env_try_due(.Some(brokered_env(6, 3, 14)), 12, failed, 1_001)
 }

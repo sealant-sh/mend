@@ -88,3 +88,50 @@ test "lanes and deliveries have codes of their own, and nothing else reads as on
     assert lane_of(Lane.Variable.code()) == .Some(.Variable) && lane_of(Lane.Secret.code()) == .Some(.Secret) && lane_of("env") is .None
     assert delivery_of(Delivery.Direct.code()) == .Some(.Direct) && delivery_of(Delivery.Brokered.code()) == .Some(.Brokered) && delivery_of("") is .None
 }
+
+priv fn reach(header: str, hosts: Vec<str>, ports: Vec<u64>) -> Reach { Reach { brokered: true, header: header.clone(), hosts: hosts.clone(), ports: ports.clone() } }
+
+test "where a secret goes may narrow with no value, and needs its value given again to go anywhere more" {
+    let was = reach("authorization", ["api.stripe.com", "files.stripe.com"], [443])
+    // Narrowing: a host, a port taken away; a method or a path limit added.
+    assert value_needed(was, reach("authorization", ["api.stripe.com"], [443])) == ""
+    let limited = reach("authorization", ["api.stripe.com"], [443])
+    limited.methods = ["GET"]
+    limited.paths = ["/v1/"]
+    assert value_needed(was, limited) == ""
+    // Anywhere more: another header, host or port, a limit taken away, or Direct.
+    assert value_needed(was, reach("x-api-key", ["api.stripe.com"], [443])) == "it would go in another header, x-api-key"
+    assert value_needed(was, reach("authorization", ["api.stripe.com", "evil.example"], [443])) == "it would go to another host, evil.example"
+    assert value_needed(was, reach("authorization", ["api.stripe.com"], [443, 8443])) == "it would go on another port, 8443"
+    let wider = reach("authorization", ["api.stripe.com"], [443])
+    assert value_needed(limited, wider) == "it would go with any method, not only GET"
+    let other_method = limited.clone()
+    other_method.methods = ["POST"]
+    assert value_needed(limited, other_method) == "it would go with another method, POST"
+    let any_path = limited.clone()
+    any_path.paths = []
+    assert value_needed(limited, any_path) == "it would go to any path, not only /v1/"
+    let other_path = limited.clone()
+    other_path.paths = ["/v1/", "/admin/"]
+    assert value_needed(limited, other_path) == "it would go to another path, /admin/"
+    assert value_needed(was, Reach { brokered: false }) == "making it Direct puts its value in the workspace"
+    // Direct to Brokered keeps it out of the workspace: less than before.
+    assert value_needed(Reach { brokered: false }, was) == ""
+    assert value_needed(Reach { brokered: false }, Reach { brokered: false }) == ""
+}
+
+test "a placeholder is mend_sec_ and 24 letters and digits, and nothing else reads as one" {
+    let r: Vec<u8> = [0, 1, 35, 36, 200, 255, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+    let ph = placeholder_of(r.view_of())
+    assert ph.len() == 33 && ph.starts_with("mend_sec_") && is_placeholder(ph)
+    assert ph == "mend_sec_ab9audhijklmnopqrstuvwxy"
+    assert !is_placeholder("mend_sec_short") && !is_placeholder("mend_sec_ABCDEFGHIJKLMNOPQRSTUVWX") && !is_placeholder("app_key_abcdefghijklmnopqrstuvwx")
+}
+
+test "a secret never opens a host: under Restricted, each of its hosts must be listed on each of its ports" {
+    assert unreached(["api.stripe.com"], [443], false, []).is_empty()
+    let allowed: Vec<Allowed> = [Allowed { host: "api.stripe.com" }, Allowed { host: "files.example", ports: [443, 8443] }]
+    assert unreached(["api.stripe.com", "files.example"], [443], true, allowed).is_empty()
+    assert unreached(["api.stripe.com", "evil.example"], [443], true, allowed) == ["evil.example"]
+    assert unreached(["api.stripe.com", "files.example"], [8443], true, allowed) == ["api.stripe.com"]
+}

@@ -1,6 +1,7 @@
 # The tests of apps/mend-node that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 node.Claude Code keeps its own traffic to itself under Restricted alone, and a person's own setting wins
+node.a Brokered change seconds after another reaches the proxy at once; only a failed try of the same version waits
 node.a Git set put in the proxy is done at its own version, whatever the agent login's is
 node.a changed network policy waits a few seconds for the logins its proxy holds, then goes without them
 node.a failed preparation tries again further and further apart, at most ten minutes
@@ -11,6 +12,7 @@ node.a new conversation id is a version 4 UUID
 node.a new state directory is for its owner alone
 node.a node keeps what is named, and forgets its own a day after it was last named, never before
 node.a node's own fetch the store did not give is asked for again within the same wait, and the person is told only after a second miss or 5 s
+node.a project's Brokered secret joins the proxy's one set, never opening a host, and a new value leaves the agent as it is
 node.a project's variables and secrets wake no slot, go with the seat before the turn, and reach a slot that has the session at once
 node.a prompt sent as its session gives its slot back is never lost, whatever the timing
 node.a proxy is given a new version at once, whatever came of the last; only a failed try of the same version waits

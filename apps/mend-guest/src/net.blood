@@ -3,7 +3,8 @@ namespace guest
 // The network of a guest in a microVM: eth0 with the address the host gave, a default route
 // through the host end, the host end as the resolver, IPv6 off, and the workspace CA trusted
 // beside the image's own roots. Every connection out goes to the workspace's proxy, so the CA is
-// what lets a program trust a host the proxy ends TLS for.
+// what lets a program trust a host the proxy ends TLS for. Java reads its own store, so each
+// JDK the image has gets the CA too, from its own keytool.
 
 /// The bundles images keep their roots in: Debian and Ubuntu, Fedora and RHEL, Alpine.
 pub const BUNDLES: [str; 3] = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"]
@@ -11,6 +12,14 @@ pub const BUNDLES: [str; 3] = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/t
 pub const CA_FILE: str = "/etc/mend/ca.pem"
 /// Where Debian's `update-ca-certificates` finds it again, should the image's roots be rebuilt.
 pub const CA_LOCAL: str = "/usr/local/share/ca-certificates/mend-workspace.crt"
+/// The directories JDKs are kept in, each JDK a directory of its own: Debian's and Red Hat's
+/// packages, Eclipse Temurin's images, the old `openjdk` images'. `$JAVA_HOME` is looked at too.
+pub const JDK_PARENTS: [str; 3] = ["/usr/lib/jvm", "/opt/java", "/usr/local"]
+/// Each JDK store the CA was added to, one line each (`<alias> <store>`), so a second boot adds
+/// nothing again.
+pub const JAVA_TRUSTED: str = "/etc/mend/java-trusted"
+/// How long one keytool may take, a JVM's start on a slow machine included.
+pub const KEYTOOL_MS: u64 = 120_000
 
 /// `a`, a dotted IPv4 address, as `struct in_addr` holds it in memory.
 pub fn ip_be(a: str) -> u32 {
@@ -54,6 +63,129 @@ pub fn trust_env(bundle: str) -> Vec<str> {
     ["NODE_EXTRA_CA_CERTS=$CA_FILE", "SSL_CERT_FILE=$bundle", "REQUESTS_CA_BUNDLE=$bundle", "PIP_CERT=$bundle"]
 }
 
+/// One JDK's own keytool and the store it trusts, resolved: Java reads its roots from that store
+/// alone, never from a system bundle.
+@derive(Eq, Show)
+pub struct JavaStore {
+    pub keytool: str
+    pub store: str
+}
+
+/// The name the workspace CA `pem` is kept under in a JDK store: one for each CA, so that a
+/// workspace restored with another one adds it beside the first.
+pub fn java_alias(pem: str) -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str(pem.trim()).view_of())
+    let hex: Vec<u8> = []
+    for i in 0u64..8 { hex.push(digest[i]) }
+    "mend-workspace-${std.text.to_hex(hex)}"
+}
+
+/// The keytool run that adds the CA at `ca_file` to `s.store` under `alias`, with the password
+/// every JDK's store ships with.
+pub fn keytool_argv(s: JavaStore, alias: str, ca_file: str) -> Vec<str> {
+    [s.keytool.clone(), "-importcert", "-noprompt", "-alias", alias.clone(), "-file", ca_file.clone(), "-keystore", s.store.clone(), "-storepass", "changeit"]
+}
+
+/// The keytool run that says whether `s.store` holds `alias` already: it exits 0 when it does.
+pub fn keytool_has_argv(s: JavaStore, alias: str) -> Vec<str> {
+    [s.keytool.clone(), "-list", "-alias", alias.clone(), "-keystore", s.store.clone(), "-storepass", "changeit"]
+}
+
+/// Whether `trusted`, `JAVA_TRUSTED`'s text, says the CA under `alias` is in `store` already.
+pub fn java_trusted(trusted: str, alias: str, store: str) -> bool {
+    for line in std.text.split(trusted, "\n") { if line == "$alias $store" { return true } }
+    false
+}
+
+/// Each JDK under `root` (`""` for the guest's own root): each directory of `JDK_PARENTS` and
+/// `java_home` that holds `bin/keytool` and `lib/security/cacerts`, its store resolved and each
+/// store once, as Debian's JDKs share one.
+pub fn java_stores(root: str, java_home: str) -> Vec<JavaStore> needs { std.sys.Fs } {
+    let homes: Vec<str> = []
+    if !java_home.is_empty() { homes.push("$root$java_home") }
+    for parent in JDK_PARENTS {
+        let under = "$root$parent"
+        let entries = (try std.sys.Fs.list(under)).ok() ?? []
+        for e in entries { homes.push(std.path.join(under, e.name)) }
+    }
+    let out: Vec<JavaStore> = []
+    for h in homes {
+        let keytool = std.path.join(h, "bin/keytool")
+        let cacerts = std.path.join(h, "lib/security/cacerts")
+        if !(std.sys.Fs.exists(keytool) ?? false) || !(std.sys.Fs.exists(cacerts) ?? false) { continue }
+        let store = std.sys.Fs.resolve(cacerts) ?? ""
+        if store.is_empty() || (out.find { s => s.store == store }) is .Some(_) { continue }
+        out.push(JavaStore { keytool, store })
+    }
+    out
+}
+
+/// Runs `argv` with nothing but a `PATH`, and waits up to `ms` for it to end: its exit code, or
+/// why it has none. One that takes longer is killed with its group.
+priv fn run_helper(argv: Vec<str>, ms: u64) -> Result<i32, str> needs { Sys } {
+    let argv_blob = std.bytes.Bytes.new()
+    for a in argv {
+        argv_blob.push_str(a)
+        argv_blob.push_byte(0)
+    }
+    let env_blob = std.bytes.Bytes.new()
+    env_blob.push_str("PATH=/usr/bin:/bin")
+    env_blob.push_byte(0)
+    let pid = Sys.spawn_helper(argv_blob.view_of(), env_blob.view_of())
+    if pid <= 0 { return .Err("cannot start it: errno ${-pid}") }
+    let out: [i32; 3] = [0; 3]
+    let waited: u64 = 0
+    loop {
+        let r = Sys.reap(mut out)
+        if r == pid { return if out[0] == 0 { .Ok(out[1]) } else { .Err("it ended on signal ${out[1]}") } }
+        if waited >= ms {
+            let _ = Sys.kill_group(pid, 9)
+            let _ = Sys.sleep_ms(50)
+            let _ = Sys.reap(mut out)
+            return .Err("it took longer than $ms ms and was stopped")
+        }
+        let _ = Sys.sleep_ms(50)
+        waited += 50
+    }
+}
+
+/// Adds the workspace CA at `ca_file` to each JDK store under `root`, with that JDK's own keytool,
+/// so that Java trusts a host the proxy ends TLS for. One it cannot add to is said, and stops
+/// nothing: every other program trusts the CA already. Returns the stores it is in.
+pub fn trust_java(root: str, pem: str, ca_file: str, java_home: str) -> Vec<str> needs { Sys, std.sys.Fs, std.Log } {
+    let stores = java_stores(root, java_home)
+    let done: Vec<str> = []
+    if stores.is_empty() { return done }
+    let alias = java_alias(pem)
+    let marks = "$root$JAVA_TRUSTED"
+    let trusted = (try std.sys.Fs.read_text(marks)).ok() ?? ""
+    for s in stores {
+        if java_trusted(trusted, alias, s.store) {
+            done.push(s.store.clone())
+            continue
+        }
+        // With the marks lost, the store may hold the alias already: an import of it again fails,
+        // which would be said as Java not trusting the hosts when it does.
+        if run_helper(keytool_has_argv(s, alias), KEYTOOL_MS) == .Ok(0) {
+            trusted.push("$alias ${s.store}\n")
+            done.push(s.store.clone())
+            std.Log.log(.Info, "guest.net", "the JDK store ${s.store} holds the workspace CA already")
+            continue
+        }
+        match run_helper(keytool_argv(s, alias, ca_file), KEYTOOL_MS) {
+            .Ok(0) => {
+                trusted.push("$alias ${s.store}\n")
+                done.push(s.store.clone())
+                std.Log.log(.Info, "guest.net", "added the workspace CA to the JDK store ${s.store}")
+            },
+            .Ok(code) => std.Log.log(.Warn, "guest.net", "could not add the workspace CA to the JDK store ${s.store}: keytool exited with $code, so Java does not trust the hosts the proxy reads", [.Str(telemetry.ERROR_PLACE, "guest.net.trust_java"), .Int(telemetry.EXIT_CODE, code.to_i64())]),
+            .Err(why) => std.Log.log(.Warn, "guest.net", "could not add the workspace CA to the JDK store ${s.store}: keytool: $why, so Java does not trust the hosts the proxy reads", [.Str(telemetry.ERROR_PLACE, "guest.net.trust_java")]),
+        }
+    }
+    let _ = try put_text(marks, trusted) // discard: without the marks, a second boot runs keytool again, and an alias there already is only refused
+    done
+}
+
 /// Writes `text` at `path` for every user of the workspace to read: mode 0644, in directories
 /// made 0755.
 priv fn put_text(path: str, text: str) needs { Sys, std.sys.Fs } fails { std.sys.IoError } {
@@ -70,7 +202,7 @@ priv fn put_text(path: str, text: str) needs { Sys, std.sys.Fs } fails { std.sys
 
 /// Brings up `n` in a guest that has pivoted into its root. Returns the variables for its
 /// processes, or why it could not.
-pub fn bring_up(n: guestproto.Net) -> Result<Vec<str>, str> needs { Sys, std.sys.Fs } {
+pub fn bring_up(n: guestproto.Net) -> Result<Vec<str>, str> needs { Sys, std.sys.Fs, std.sys.Env, std.Log } {
     let r = Sys.net_up(cpath("eth0").view_of(), ip_be(n.address), n.prefix, ip_be(n.gateway), n.mtu)
     if r < 0 { return .Err("cannot bring up eth0 at ${n.address}/${n.prefix}: errno ${-r}") }
     for p in ["/proc/sys/net/ipv6/conf/all/disable_ipv6", "/proc/sys/net/ipv6/conf/default/disable_ipv6", "/proc/sys/net/ipv6/conf/eth0/disable_ipv6"] {
@@ -84,7 +216,7 @@ pub fn bring_up(n: guestproto.Net) -> Result<Vec<str>, str> needs { Sys, std.sys
 
 /// Trusts the workspace CA `ca` beside the image's own roots. Returns the variables for the
 /// workspace's processes, or why it could not.
-pub fn trust_ca(ca: str) -> Result<Vec<str>, str> needs { Sys, std.sys.Fs } {
+pub fn trust_ca(ca: str) -> Result<Vec<str>, str> needs { Sys, std.sys.Fs, std.sys.Env, std.Log } {
     let have: Vec<Write> = []
     let seen: Vec<str> = []
     for b in BUNDLES {
@@ -104,6 +236,7 @@ pub fn trust_ca(ca: str) -> Result<Vec<str>, str> needs { Sys, std.sys.Fs } {
     let profile: str = ""
     for e in env { profile.push("export $e\n") }
     let _ = try put_text("/etc/profile.d/mend-ca.sh", profile)
+    let _ = trust_java("", ca, CA_FILE, std.sys.Env.var("JAVA_HOME") ?? "")
     .Ok(env)
 }
 
@@ -136,7 +269,7 @@ pub fn proxy_env() -> Vec<str> {
 
 /// Sets up a container's way out: the proxy variables, also for login shells, and the
 /// workspace CA at `ca_file` when there is one. Returns the variables for its processes.
-pub fn container_net(ca_file: str) -> Result<Vec<str>, str> needs { Sys, std.sys.Fs } {
+pub fn container_net(ca_file: str) -> Result<Vec<str>, str> needs { Sys, std.sys.Fs, std.sys.Env, std.Log } {
     let env = proxy_env()
     if !ca_file.is_empty() {
         let ca: Option<str> = try std.sys.Fs.read_text(ca_file)

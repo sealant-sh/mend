@@ -2,6 +2,8 @@
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 egress.TLS is read on every port a secret or a Git binding names, and a rule's only when it limits methods or paths under Restricted access
 egress.a 401 to a fetch with no login says it needs a Git login, a 301 or 308 to its info/refs says where it moved, and nothing else says either
+egress.a Brokered secret's rule is checked as the proxy takes it: one header, named hosts, ports, methods and paths
+egress.a Brokered secret's value is one the proxy takes: 8 bytes or more, one header line, apart from its placeholder
 egress.a ClientHello cut into small records reads the same, and every prefix wants more
 egress.a ClientHello gives its server name, normalized
 egress.a PROXY v2 header round-trips for IPv4 and IPv6 and leaves the rest

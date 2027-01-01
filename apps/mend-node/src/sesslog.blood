@@ -226,6 +226,9 @@ pub struct SessionState {
     /// The revision of the project's variables and secrets the current process started with: a
     /// turn that begins under another starts a new process first.
     pub env_revision: u64 = 0
+    /// The version of the project's Brokered secrets the workspace's proxy holds, 0 for none: a
+    /// node that starts again gives the proxy a new set only once they came again.
+    pub env_version: u64 = 0
     /// The login version the current process's files and proxy hold.
     pub login_version: u64 = 0
     /// The login's files in the agent's home, relative to it, as last written: a login the server

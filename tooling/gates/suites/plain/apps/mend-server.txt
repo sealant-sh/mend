@@ -1,5 +1,6 @@
 # The tests of apps/mend-server that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+mend.server.a Brokered secret keeps its placeholder, reaches only hosts the policy does, and keeps its value only while its rule narrows
 mend.server.a Git login opens only as its own row, person, forge and host, and under its own key
 mend.server.a budget is spent at its end and after, never before
 mend.server.a build larger than the bound is refused before it is all read
@@ -29,6 +30,8 @@ mend.server.a refusal of several changes names each at fault, and a name that is
 mend.server.a refused host is said in a person's words: what they typed, and never the proxy's own list
 mend.server.a request's status is counted by its class, and a tally keeps one row for each key
 mend.server.a route's code is its name in lower case, and every one is a word
+mend.server.a search's leaks: any file but its own canary, and any line that holds a value, never the pattern
+mend.server.a secret's change with no delivery keeps how it is delivered now, its rule and placeholder too, and is Direct only for a name new to the secrets
 mend.server.a sequence or turn number past i64's maximum is refused, never wrapped
 mend.server.a server that says it cannot listen stops the rig's wait at once, and one that listens is seen
 mend.server.a server with no console says how to give it one, at 404

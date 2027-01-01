@@ -4,8 +4,10 @@ namespace nodeproto
 /// removal on the basis `never_held`, which a node before it would act on as a discard, without
 /// its own checks. 16: `RefusedHost.detail`, a move's new address. 17: a project's variables and
 /// secrets (`ToNode.Env`), which a node before it would not give the agent. 18: `Run.repo_was`, the
-/// repository's earlier addresses, which a workspace's `origin` follows from.
-pub const VERSION: u8 = 18
+/// repository's earlier addresses, which a workspace's `origin` follows from. 19: a project's
+/// Brokered secrets in `ToNode.Env`, with the methods and paths a secret goes with, which a node
+/// before it would not give the proxy.
+pub const VERSION: u8 = 19
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
@@ -224,11 +226,15 @@ pub enum ToNode {
     /// 6b). `standard` or `restricted` with `hosts`. The node stores it before anything else and
     /// gives it to the workspace's proxy, and takes none at or behind the one it stored.
     Network { session: str, serial: u64, mode: str, hosts: Vec<NetHost> }
-    /// The session's project's variables and Direct secrets, whole, at the project's `revision`
-    /// (docs/blood-project-env.md): each goes in the environment the agent's process starts with,
-    /// and a new revision starts it again before its next turn. Sent before a turn's `Run` when the
-    /// channel holds another revision. The node keeps them in memory only.
-    Env { session: str, revision: u64, env: Vec<EnvVar> }
+    /// The session's project's variables and secrets, whole, at the project's `revision`
+    /// (docs/blood-project-env.md). `env` goes in the environment the agent's process starts with:
+    /// the variables, the Direct secrets, and each Brokered secret's placeholder. Another
+    /// `direct_revision` starts the agent again before its next turn. `brokered` goes to the
+    /// workspace's proxy at once, with the agent login's secrets and the Git logins, at the higher
+    /// of their versions and `version`, from the server's one sequence. Sent before each turn's
+    /// `Run`, and again at once for a workspace here when they change. The node keeps them in
+    /// memory only.
+    Env { session: str, revision: u64, env: Vec<EnvVar>, direct_revision: u64 = 0, brokered: Vec<Brokered> = [], version: u64 = 0 }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
@@ -311,4 +317,8 @@ pub struct Brokered {
     pub headers: Vec<str>
     pub hosts: Vec<str>
     pub ports: Vec<u64> = []
+    /// The methods and path prefixes it goes with: any when empty. A request with the placeholder
+    /// and another method or path is refused, never sent with it.
+    pub methods: Vec<str> = []
+    pub paths: Vec<str> = []
 }

@@ -1,0 +1,14 @@
+namespace store
+
+/// A project's Brokered secrets (docs/blood-project-env.md): where each goes, `rule` (its header,
+/// hosts, ports, methods and path prefixes, as `egress.brokered_rule` checked them), and the
+/// `placeholder` the workspace holds in its place, made once and kept while the secret stays
+/// Brokered. `env_direct_revision` moves only with what a workspace's agent holds in its
+/// environment: the variables, the Direct secrets, and a Brokered secret's placeholder coming or
+/// going. A Brokered secret's value changes in the proxy alone, and the agent is left as it is.
+pub const M0027_ENV_BROKERED: str = r#"
+ALTER TABLE project_env ADD COLUMN rule jsonb;
+ALTER TABLE project_env ADD COLUMN placeholder text NOT NULL DEFAULT '' CHECK (placeholder = '' OR placeholder ~ '^mend_sec_[a-z0-9]{24}$');
+ALTER TABLE project_env ADD CONSTRAINT project_env_brokered CHECK ((delivery = 'brokered') = (rule IS NOT NULL AND placeholder <> ''));
+ALTER TABLE projects ADD COLUMN env_direct_revision bigint NOT NULL DEFAULT 0 CHECK (env_direct_revision >= 0);
+"#

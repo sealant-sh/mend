@@ -1,6 +1,7 @@
 # The tests of pkg/store that suite `db` runs: the server on Postgres, with a node and Docker workspaces
 # Written by `gates.py lists --update db`; read by `gates.py run db`.
 store.GetSession reads the session, its turns and its requests in one snapshot: no turn shown is newer than the cursor
+store.a Brokered secret keeps its rule and placeholder, its value changes the proxy's alone, and where it goes narrows with its value kept
 store.a capture registered a day after its upload keeps its manifest, whenever the deletes of that upload come
 store.a cursor that is not one is refused, and another cluster's is stale
 store.a database migrated past what this program knows is refused, and an older one is migrated
@@ -61,6 +62,7 @@ store.a takeover racing registers and their copies: nothing lands under the old 
 store.a test database holding an event of a known kind no client can read fails as it is dropped
 store.a turn steps through its lease and a restart keeps a turn that was being sent
 store.a turn the server settles closes its requests, open and answered, and no answer waits behind ones whose turn is gone
+store.a variable moves straight to a Brokered secret in one change, its value gone from the row, and a Brokered one made Direct drops its rule and placeholder
 store.a variable moves to the secrets in one change, at one revision and never without either, and a secret never moves to the variables
 store.a waiting summary says who must act and why: an owner, the operator, a machine, the server, or a reason it does not know
 store.a workspace that never held its worktree is abandoned once the session is elsewhere, never placed on again until it is removed, and takes nothing

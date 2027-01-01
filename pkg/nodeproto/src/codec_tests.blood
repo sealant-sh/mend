@@ -53,6 +53,7 @@ priv fn every_to_node() -> Vec<ToNode> {
         .Network { session: S, serial: 4, mode: "restricted", hosts: [NetHost { host: "pypi.org" }, NetHost { host: "files.example", ports: [443, 8443], paths: ["/dist/"] }] },
         .Env { session: S, revision: 3, env: [EnvVar { name: "PORT", value: "8080" }, EnvVar { name: "STRIPE_KEY", value: "sk_test_madeup" }, EnvVar { name: "EMPTY", value: "" }] },
         .Env { session: S, revision: 0, env: [] },
+        .Env { session: S, revision: 4, env: [EnvVar { name: "STRIPE_KEY", value: "mend_sec_abcdefghijklmnopqrstuvwx" }], direct_revision: 3, brokered: [Brokered { placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", value: "sk_test_madeup_brokered", headers: ["authorization"], hosts: ["api.stripe.com"], ports: [443], methods: ["GET"], paths: ["/v1/"] }], version: 12 },
         .Beat,
     ]
 }
@@ -248,4 +249,19 @@ test "a Run's earlier addresses are bounded, none empty, and none the address it
     let many: Vec<str> = []
     for i in 0u64..(MAX_REPO_WAS + 1) { many.push("https://git.test/acme/old$i") }
     assert run_was(many).problem() == .Some("repo")
+}
+
+test "a project's Brokered secret names one header, its hosts, and its ports, methods and paths within bounds, and never shows its value" {
+    let b = Brokered { placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", value: "sk_test_madeup_brokered_0001", headers: ["authorization"], hosts: ["api.stripe.com"], methods: ["GET"], paths: ["/v1/"] }
+    assert !std.text.show(b).contains("sk_test_madeup")
+    assert ToNode.Env { session: S, revision: 1, env: [], brokered: [b.clone()], version: 3 }.problem() == .None
+    let bad: Vec<Brokered> = [
+        Brokered { placeholder: "short", value: "v", headers: ["authorization"], hosts: ["api.stripe.com"] },
+        Brokered { placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", value: "v", headers: [], hosts: ["api.stripe.com"] },
+        Brokered { placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", value: "v", headers: ["a", "b"], hosts: ["api.stripe.com"] },
+        Brokered { placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", value: "v", headers: ["authorization"], hosts: [] },
+        Brokered { placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", value: "v", headers: ["authorization"], hosts: ["h"], ports: [0] },
+        Brokered { placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", value: "v", headers: ["authorization"], hosts: ["h"], paths: ["v1"] },
+    ]
+    for x in bad { assert ToNode.Env { session: S, revision: 1, env: [], brokered: [x.clone()] }.problem() == .Some("env") }
 }

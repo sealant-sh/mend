@@ -113,6 +113,12 @@ pub struct Secret {
     pub hosts: Vec<str>
     /// 443 when it names none.
     pub ports: Vec<u64> = []
+    /// The methods and path prefixes it goes with: any when empty.
+    pub methods: Vec<str> = []
+    pub paths: Vec<str> = []
+    /// Whether a Restricted workspace reaches its hosts for it: an agent login's provider, yes; a
+    /// project's Brokered secret, never: a secret never opens a host, the policy does.
+    pub opens: bool = true
 }
 
 /// A Git login the workspace's proxy sets on fetches of `repos` on `host`:`port`. It has no

@@ -90,7 +90,7 @@ priv fn project_env(e: Option<EnvNow>) -> (Vec<str>, u64) {
     let .Some(x) = e else { return ([], 0) }
     let vars: Vec<str> = []
     for v in x.vars { vars.push("${v.name}=${v.value}") }
-    (vars, x.revision)
+    (vars, x.direct_revision)
 }
 
 /// Whether the project's variables and secrets changed since the agent's process started: a
@@ -101,17 +101,18 @@ pub fn env_changed(s: Slot) -> bool { env_due(s.env, s.st.env_revision) }
 /// agent's process started with.
 pub fn env_due(now: Option<EnvNow>, started: u64) -> bool {
     let .Some(x) = now else { return false }
-    x.revision != started
+    x.direct_revision != started
 }
 
 /// Everything the session's owner lends the workspace's proxy now, and the version it goes at:
 /// the agent login's secrets, while it can be used, and the Git logins. Both versions come from
 /// the server's one sequence, and every change has a version of its own, so the higher of the two
 /// rises with each change: the proxy takes the whole set each time, never a part of it.
-pub fn lend_of(s: Slot) -> (Vec<runtime.Secret>, Vec<runtime.GitLend>, u64) { lend_from(s.login, s.git) }
+pub fn lend_of(s: Slot) -> (Vec<runtime.Secret>, Vec<runtime.GitLend>, u64) { lend_from(s.login, s.git, s.env) }
 
-/// `lend_of`, from what the server sent last.
-pub fn lend_from(login: Option<LoginNow>, given: Option<GitNow>) -> (Vec<runtime.Secret>, Vec<runtime.GitLend>, u64) {
+/// `lend_of`, from what the server sent last: with the project's Brokered secrets, which go only
+/// where the project's network policy reaches (`opens: false`).
+pub fn lend_from(login: Option<LoginNow>, given: Option<GitNow>, env: Option<EnvNow> = .None) -> (Vec<runtime.Secret>, Vec<runtime.GitLend>, u64) {
     let secrets: Vec<runtime.Secret> = []
     let version: u64 = 0
     if login is .Some(l) {
@@ -125,7 +126,37 @@ pub fn lend_from(login: Option<LoginNow>, given: Option<GitNow>) -> (Vec<runtime
         version = std.num.max(version, g.version)
         for x in g.lends { git.push(runtime.GitLend { host: x.host.clone(), port: x.port, repos: x.repos.clone(), authorization: x.authorization.clone() }) }
     }
+    if env is .Some(e) {
+        version = std.num.max(version, e.version)
+        for b in e.brokered { secrets.push(runtime.Secret { placeholder: b.placeholder.clone(), value: b.value.clone(), headers: b.headers.clone(), hosts: b.hosts.clone(), ports: b.ports.clone(), methods: b.methods.clone(), paths: b.paths.clone(), opens: false }) }
+    }
     (secrets, git, version)
+}
+
+/// Whether the agent login's own secrets are among what `login` lends: the slot's `brokered`.
+priv fn login_lends(login: Option<LoginNow>) -> bool {
+    let .Some(l) = login else { return false }
+    l.refused.is_empty() && !l.brokered.is_empty()
+}
+
+/// Whether the project's Brokered secrets the proxy holds are not the ones the server sent last.
+pub fn env_broker_due(s: Slot) -> bool { env_held_stale(s.env, s.st.env_version) }
+
+/// Whether `env`, the Brokered secrets the server sent last, are not what the proxy holds
+/// (`held`, their version, 0 for none).
+pub fn env_held_stale(env: Option<EnvNow>, held: u64) -> bool {
+    let .Some(e) = env else { return false }
+    if e.brokered.is_empty() { return held != 0 }
+    e.version != held
+}
+
+/// Whether the Brokered secrets the server sent last are to be given to the proxy now: they are
+/// not what it holds, and the last try was of another version, or did not fail, or failed
+/// `BROKER_AGAIN_MS` ago. A change seconds after another goes at once, as Git's do.
+pub fn env_try_due(env: Option<EnvNow>, held: u64, t: Tried, now: u64) -> bool {
+    if !env_held_stale(env, held) { return false }
+    let want = match env { .Some(e) => e.version, .None => 0 }
+    t.due(want, now, BROKER_AGAIN_MS)
 }
 
 /// Whether this slot knows everything the workspace's proxy holds now, so a set it puts there
@@ -133,8 +164,8 @@ pub fn lend_from(login: Option<LoginNow>, given: Option<GitNow>) -> (Vec<runtime
 /// the agent login's secrets (`brokered`) or Git logins (`git_held`), but not what they are until
 /// the server sends them again (`has_login`, `has_git`): the proxy takes a set whole, so one put
 /// in place before both came would take the other out from under a running agent.
-pub fn lend_known(brokered: bool, git_held: u64, has_login: bool, has_git: bool) -> bool {
-    (!brokered || has_login) && (git_held == 0 || has_git)
+pub fn lend_known(brokered: bool, git_held: u64, has_login: bool, has_git: bool, env_held: u64 = 0, has_env: bool = false) -> bool {
+    (!brokered || has_login) && (git_held == 0 || has_git) && (env_held == 0 || has_env)
 }
 
 /// Gives the workspace's proxy everything the owner lends now (`lend_of`). Returns whether it did:
@@ -143,23 +174,25 @@ pub fn lend_known(brokered: bool, git_held: u64, has_login: bool, has_git: bool)
 /// and the server gives the rest again.
 /// What `broker_all` puts in the proxy, from the slot's record of what it holds (`brokered`,
 /// `git_held`) and what the server sent last: `None` when it must put nothing yet.
-pub fn broker_plan(brokered: bool, git_held: u64, login: Option<LoginNow>, given: Option<GitNow>) -> Option<(Vec<runtime.Secret>, Vec<runtime.GitLend>, u64)> {
+pub fn broker_plan(brokered: bool, git_held: u64, login: Option<LoginNow>, given: Option<GitNow>, env_held: u64 = 0, env: Option<EnvNow> = .None) -> Option<(Vec<runtime.Secret>, Vec<runtime.GitLend>, u64)> {
     let withdrawing = login is .Some(l) && !l.refused.is_empty()
-    if !withdrawing && !lend_known(brokered, git_held, login.is_some(), given.is_some()) { return .None }
-    .Some(lend_from(login, given))
+    if !withdrawing && !lend_known(brokered, git_held, login.is_some(), given.is_some(), env_held, env.is_some()) { return .None }
+    .Some(lend_from(login, given, env))
 }
 
 pub fn broker_all(mut s: Slot) -> bool needs { std.Log, runtime.Runtime, std.sys.Clock } fails { runtime.Error } {
-    let .Some((secrets, git, version)) = broker_plan(s.st.brokered, s.st.git_version, s.login, s.git) else { return false }
-    let any_secret = !secrets.is_empty()
+    let .Some((secrets, git, version)) = broker_plan(s.st.brokered, s.st.git_version, s.login, s.git, s.st.env_version, s.env) else { return false }
     let any_git = !git.is_empty()
     runtime.Runtime.broker(s.st.workspace, secrets, git, version, .None)?
     let repos: u64 = 0
     for g in git { repos += g.repos.len() }
     std.Log.log(.Info, "node.drive", "session ${s.st.session}: the workspace's proxy was given ${git.len()} Git binding(s) for $repos repositories, of version ${git_version_held(s.git, any_git)}", [.Str(telemetry.SESSION_ID, s.st.session), .Uint(telemetry.COUNT, repos)])
     s.brokered_ms = now_ms()
-    s.st.brokered = any_secret
+    // What the proxy holds of each part, so a restart waits for each it held: the agent's login,
+    // the Git lends, the project's Brokered secrets.
+    s.st.brokered = login_lends(s.login)
     s.st.git_version = git_version_held(s.git, any_git)
+    s.st.env_version = match s.env { .Some(e) => if e.brokered.is_empty() { 0 } else { e.version }, .None => 0 }
     true
 }
 
@@ -217,7 +250,7 @@ pub fn sync_git(mut s: Slot) needs { std.Log, runtime.Runtime, std.sys.Clock, st
         std.Log.log(.Info, "node.drive", "session ${s.st.session}: the Git bindings of version ${g.version} are due at the proxy: ${g.lends.len()} binding(s) for $repos repositories; it holds version ${s.st.git_version}", [.Str(telemetry.SESSION_ID, s.st.session), .Int(telemetry.REVISION, g.version.to_i64()), .Uint(telemetry.COUNT, repos)])
     }
     // Not until the agent's login the proxy holds has come again: it waits, with no back-off.
-    if !lend_known(s.st.brokered, s.st.git_version, s.login.is_some(), s.git.is_some()) { return }
+    if !lend_known(s.st.brokered, s.st.git_version, s.login.is_some(), s.git.is_some(), s.st.env_version, s.env.is_some()) { return }
     if (load_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace)) ?? .None) is .None { return }
     let at = now_ms()
     let done = try broker_all(mut s)
@@ -229,6 +262,29 @@ pub fn sync_git(mut s: Slot) needs { std.Log, runtime.Runtime, std.sys.Clock, st
             std.Log.log(.Info, "node.drive", "session ${s.st.session}: the workspace's proxy holds the Git logins of version ${s.st.git_version}", [.Str(telemetry.SESSION_ID, s.st.session), .Int(telemetry.REVISION, s.st.git_version.to_i64())])
         },
         .Err(e) => std.Log.log(.Warn, "node.drive", "session ${s.st.session}: the workspace's proxy did not take the Git logins yet: ${show_runtime(e)}", [.Str(telemetry.SESSION_ID, s.st.session)]),
+    }
+}
+
+/// Puts the project's Brokered secrets the server sent last in the workspace's proxy at once, with
+/// the rest of what it holds, when the workspace is here: a changed value, a secret added or
+/// removed, where one goes, reach a running turn too. Tried again in 15 s when the proxy cannot
+/// take them now.
+pub fn sync_env(mut s: Slot) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs } fails { Broke } {
+    if !env_try_due(s.env, s.st.env_version, s.env_tried, now_ms()) { return }
+    if !lend_known(s.st.brokered, s.st.git_version, s.login.is_some(), s.git.is_some(), s.st.env_version, s.env.is_some()) { return }
+    if (load_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace)) ?? .None) is .None { return }
+    let want = match s.env { .Some(e) => e.version, .None => 0 }
+    let at = now_ms()
+    let done = try broker_all(mut s)
+    s.env_tried = tried(want, done is .Ok(true), at)
+    match done {
+        .Ok(false) => {},
+        .Ok(true) => {
+            save(s)?
+            let n = match s.env { .Some(e) => e.brokered.len(), .None => 0 }
+            std.Log.log(.Info, "node.drive", "session ${s.st.session}: the workspace's proxy holds the project's $n Brokered secret(s), version ${s.st.env_version}", [.Str(telemetry.SESSION_ID, s.st.session), .Int(telemetry.REVISION, s.st.env_version.to_i64())])
+        },
+        .Err(e) => std.Log.log(.Warn, "node.drive", "session ${s.st.session}: the workspace's proxy did not take the project's Brokered secrets yet: ${show_runtime(e)}", [.Str(telemetry.SESSION_ID, s.st.session)]),
     }
 }
 
@@ -1094,7 +1150,7 @@ pub fn sync_network(mut s: Slot, up: std.sync.Channel<Up>) needs { std.Log, runt
     if !s.net.to_give() || !s.net_tried.due(n.serial, now_ms(), BROKER_AGAIN_MS) { return }
     // A workspace not launched yet is launched with it.
     if (load_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace)) ?? .None) is .None { return }
-    let plan = broker_plan(s.st.brokered, s.st.git_version, s.login, s.git)
+    let plan = broker_plan(s.st.brokered, s.st.git_version, s.login, s.git, s.st.env_version, s.env)
     // The logins its proxy holds come just before a policy on the same channel: a changed policy
     // waits for them a few seconds, so the running agent keeps its login, then goes without.
     if plan.is_none() && s.net_wait_ms == 0 { s.net_wait_ms = now_ms() }
@@ -1103,14 +1159,14 @@ pub fn sync_network(mut s: Slot, up: std.sync.Channel<Up>) needs { std.Log, runt
     let known = plan.is_some()
     let none: (Vec<runtime.Secret>, Vec<runtime.GitLend>, u64) = ([], [], 0)
     let (secrets, git, version) = match move plan { .Some(p) => p, .None => none }
-    let any_secret = !secrets.is_empty()
     let any_git = !git.is_empty()
     let gave = try runtime.Runtime.broker(s.st.workspace, secrets, git, version, .Some(n.access()))
     s.net_tried = tried(n.serial, gave.is_ok(), at)
     match gave {
         .Ok(_) => {
-            s.st.brokered = known && any_secret
+            s.st.brokered = known && login_lends(s.login)
             s.st.git_version = git_version_held(s.git, known && any_git)
+            s.st.env_version = if !known { 0 } else { match s.env { .Some(e) => if e.brokered.is_empty() { 0 } else { e.version }, .None => 0 } }
             if s.net.apply(.Proxied { revision: n.serial }) is .Some(h) { s.net = h }
             s.net_said = n.serial
             s.net_wait_ms = 0

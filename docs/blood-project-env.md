@@ -22,10 +22,9 @@ here a workspace lasts across turns and its saves carry its home.
     the workspace. The agent, and anything it runs, can read it.
   - **Brokered**: a placeholder (`mend_sec_` and 24 characters) as the variable. Mend never puts
     the value in the workspace: the workspace's proxy puts it in one header of the HTTPS requests to
-    the hosts the secret names, and nowhere else. The hosts named are trusted with it: one that
-    echoes a request's headers back (a debugging endpoint, a misbehaving API) hands the value to
-    the workspace, and the page says so where the hosts are set. It is the path the agents' API
-    keys take now (`nodeproto.Brokered`).
+    the hosts the secret names, and nowhere else. The hosts named are trusted with it: see "What
+    comes back" for what a host that echoes a request can hand the workspace. It is the path the
+    agents' API keys take now (`nodeproto.Brokered`).
 
 A Brokered secret names its **header** (`Authorization`), its **hosts** (exact names, no wildcards, no
 addresses), and optionally **ports**, **methods** and **path prefixes**.
@@ -41,10 +40,28 @@ addresses), and optionally **ports**, **methods** and **path prefixes**.
   is one sent to any other host.
 - A request that carries it but whose method or path the secret does not allow is refused (403
   `secret_scope`), never sent with the placeholder.
+- **Only where the proxy reads TLS**: a secret goes in only on an HTTPS request the proxy ends TLS
+  for, on a port the secret names. A request over plain HTTP, to `http://api.example.com` or on any
+  other port, the secret's ports too, goes out with the placeholder as it is: the proxy never puts a
+  value on a connection anyone on the way could read.
 - **Basic auth does not work**: the client base64-encodes `user:placeholder`, and no placeholder
   survives that. Neither does a value the client signs with (an AWS key pair, an HMAC), since the
   client computes with the placeholder. Such a secret is given Direct, or as a Git login where it
   is one.
+
+### What comes back
+
+- A response's head that holds the value exactly (a header echoed back, as a debugging endpoint's
+  `X-Echo` or a `Set-Cookie` made of it) comes back to the workspace with the placeholder in its
+  place (`apps/mend-egress/src/conn.blood`, `redactions`), and a chunked body's trailers are dropped
+  on a connection the proxy reads.
+- **The body is relayed as it is.** A host named in the rule that returns the value in a response's
+  body (an endpoint that echoes the request's headers as JSON, as `httpbin`'s `/headers` does), or
+  returns it changed in the head (encoded, base64 or percent-encoded, or split across headers), hands
+  the value to the workspace. Nothing the proxy could do to a body would catch every form (it may be
+  compressed, chunked, or the value cut across two reads), so the rule's hosts are exact names,
+  widening a rule needs the value again, and `mend env` says where each goes: name only hosts that
+  are the API the secret is for.
 
 ### How the proxy reads HTTPS (built, for the agents' keys and the Git logins)
 
@@ -60,11 +77,16 @@ addresses), and optionally **ports**, **methods** and **path prefixes**.
   and named for every process: `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`,
   `PIP_CERT` (also in `/etc/profile.d/mend-ca.sh`).
 - So curl, git, OpenSSL's programs, Python (`ssl` and `requests`), Node, Go (which reads the system
-  bundle and `SSL_CERT_FILE`), Ruby and Rust with the system's roots trust it. **Java does not**: it
-  reads its own keystore, which nothing adds the CA to. A Java program reaching a Brokered secret's
-  host fails its TLS handshake; adding the CA to the JDK's `cacerts` when the image has one is a
-  small addition of the Brokered PR's. A program that pins its own roots or a certificate does not
-  either, by design.
+  bundle and `SSL_CERT_FILE`), Ruby and Rust with the system's roots trust it. Java reads its own
+  store, so each JDK the image has gets the CA too (`mend-guest`'s `trust_java`): each directory of
+  `/usr/lib/jvm`, `/opt/java` and `/usr/local`, and `$JAVA_HOME`, that holds `bin/keytool` and
+  `lib/security/cacerts`, with that JDK's own keytool, each store once (Debian's JDKs share
+  `/etc/ssl/certs/java/cacerts`), under an alias of the CA's own (`mend-workspace-` and 16 hex of its
+  SHA-256), and marked in `/etc/mend/java-trusted` so a second boot runs no keytool. A store not
+  marked is asked first (`keytool -list -alias`), so one that holds the alias already, its marks
+  lost, is taken as trusted, not refused. A keytool that fails, or takes more than two minutes, is a
+  warning record, and stops nothing. A program that pins
+  its own roots or a certificate does not trust it, by design.
 
 ## Who may do what
 
@@ -236,7 +258,7 @@ their own machine, and the organization's owners' machines. The page says so bes
   all of them together. A secret on a server with no master key is 503 `no_logins`. `GET
   /projects/{id}/env` answers `{project, revision, variables, secrets, reach}`, and so does every
   change.
-- **Brokered is refused** until the second PR, in words.
+- **Brokered** came in the second PR: see "As built (the Brokered PR)".
 - **Who may change them**: the project's creator, or an owner who sees it (`ChangeEnv`), by key too:
   a person's own script sets its own project's variables.
 - **A value that is a login**: a value, of a variable or a secret, that is or holds one of the
@@ -347,6 +369,81 @@ their own machine, and the organization's owners' machines. The page says so bes
 - **The server's words** for the other lane name the way that works: "give move with the change to
   move it to the secrets in one change" for a variable, and "a secret never moves to the variables:
   that would show what was hidden" for a secret.
+
+## As built (the Brokered PR)
+
+- **The rule** (`egress.brokered_rule`, the proxy's own check, so the server never keeps one the
+  proxy refuses): one header, a token and not one that frames or routes a request (`host`,
+  `content-length` and the like), lower-cased; 1 to 16 hosts, exact names, no wildcard and no
+  address; ports 1 to 65535, 443 when none; methods, upper-cased, any when none; paths that
+  start with `/`, any when none. `pkg/projectenv`'s `Reach` is the same rule as the server keeps it.
+- **The placeholder** is `mend_sec_` and 24 of `[a-z0-9]` from the server's randomness
+  (`projectenv.placeholder_of`), made once when a secret becomes Brokered and kept while it stays
+  so: the workspace holds it, and a new value or a narrowed rule changes nothing there. A value the
+  proxy would refuse is refused first (`egress.brokered_value_problem`: shorter than 8 bytes, over
+  8192, not one header line, or inside its placeholder or holding it), since a policy the proxy
+  refuses takes every secret of the workspace's with it.
+- **Kept** (migration 27): `project_env.rule` (jsonb) and `placeholder`, with a check that a Brokered
+  row has both and no other has either; `projects.env_direct_revision`, moved only by a change of
+  what the agent's environment holds (a variable, a Direct secret, a Brokered one added, removed or
+  made Direct). The agent starts again when that revision moved, never for a new Brokered value.
+- **The API**: `EnvItem` takes `header`, `hosts`, `ports`, `methods`, `paths` and `keep`; `keep`
+  sends no value and keeps the one held, when the rule only narrows where it goes: a host, a port,
+  a method or a path taken away (`projectenv.value_needed`). One that adds any, another header, or
+  Direct is 409 `value_needed`, naming what it would add ("it would go to another host,
+  files.example.com"), so nobody sends a value on that they do not know. `EnvEntry` of a Brokered
+  secret answers its `placeholder`, the rule, and `unreached`: each host the project's policy does
+  not reach now.
+- **A secret never opens a host**: under Restricted, one whose host or port the policy does not
+  list is refused when saved ("an owner allows it in the policy first"), and the proxy never adds a
+  rule for it (`egress.Secret.opens` is false for a project's secret, as it is not for the agents'
+  logins, whose endpoints the node opens). If the policy later drops its host, `mend env` says it
+  goes nowhere there.
+- **To the node** (protocol 19): `ToNode.Env` carries `direct_revision`, `brokered` (with methods
+  and paths) and `version`, one of the server's sequence with the agent's logins and the Git lends,
+  since the node gives the proxy one set of all three (`lend_from`). The engine's sweep sends a
+  changed env at once to each workspace that holds an older one, so a new value, a removal or a
+  narrowed rule reaches the proxy in a running turn. After a restart the node waits for the env too
+  before it gives the proxy a set (`lend_known`).
+- **The CLI**: `mend env set NAME --brokered --header H --host H[,H] [--port N[,N]] [--method
+  M[,M]] [--path P[,P]] [--keep]`, the value from standard input or a terminal that does not show
+  it, none with `--keep`. It says the placeholder and where the value goes; `mend env` shows each
+  Brokered secret's rule, its placeholder and the hosts the policy does not reach.
+- **A new value keeps how a secret is delivered.** A secret's change with no `delivery` is
+  delivered as the secret is now, its rule and placeholder too (`delivery_for`), and is Direct only
+  for a name new to the secrets, a variable moved to them included. So a key is rotated by its value
+  alone, and nothing that gives a value the ordinary way puts a Brokered secret's value in the
+  workspace: `mend env set NAME --secret`, `mend env load` (whose plan says "a secret, as it is now: brokered") and the console's Replace and import send no delivery. `mend env set NAME --secret` over a
+  Brokered one answers that it stays brokered, and where it goes. An explicit `direct` is the one
+  way to make a Brokered secret Direct: `mend env set NAME --direct`, whose answer says "It was
+  brokered: its value is now in the workspace's environment, where the agent can read it, from each
+  session's next message." A header or hosts with no `brokered` to go with them are refused in
+  words, never taken as Direct.
+- **A variable moved straight to a Brokered secret** works in one change: `move` with `delivery:
+  brokered` and its rule makes the variable's row a Brokered secret in place, its value cleared,
+  with a new placeholder, and the agent's environment holds the placeholder from the next message.
+- **The console** sends no delivery from Replace and import, and a Brokered secret's row says where
+  it goes in the words `mend env` uses ("Brokered, as mend_sec_…, in the authorization header to
+  api.stripe.com, for GET and paths /v1/."), with each host the policy does not reach now; Replace
+  over one says it stays brokered. Setting a secret Brokered from the console is 4.2a's, later.
+- **A Direct secret made Brokered** says what that does not undo, as a variable made a secret does:
+  "Its value until now was in the workspace's environment, where the agent could read it and write
+  it to a file, and a running agent holds it until its next message. If that matters, change it
+  where it was issued, and save the new one." What the agent wrote of it is in its saves.
+- **A change seconds after another** reaches the proxy at once: the node keeps a `Tried` of the
+  env's version, as it does of the Git lends', and only a failed try of the same version waits its
+  15 s. The engine's sweep keeps a `Set` of the sessions it asks about, and forgets on every channel
+  a session the store no longer answers for.
+- **The e2e** (`projectenv_e2e_tests.blood`, the `db` suite, against the stand-in internet's
+  `api.test`): the agent holds the placeholder; `Bearer <value>` reaches the host in its header, and
+  the placeholder goes out as it is in another header and to another host; a request without it
+  goes out unchanged; an echo of the header in the response's head comes back as the placeholder;
+  over plain HTTP, on a port the rule names, the placeholder goes out as it is; a method and a path
+  the rule does not allow are 403 `secret_scope` and never sent; a new value goes out from the running workspace with no message and its agent left as it
+  was, and the next message keeps the agent too; neither value is in the workspace (files, command
+  lines, environments, as root and as the agent), a log or a file of the rig; that search finds, in
+  the same run, a canary file it writes and the placeholder in the agent's environment, so a search
+  that broke cannot pass. The secrets scan plants a Brokered one beside the Direct one.
 
 ## Settled
 

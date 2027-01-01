@@ -14,7 +14,7 @@ import { getEnv, setEnv } from "#/api/routes.ts";
 import { useFocusAfterChange } from "#/components/focus-back.ts";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { SettingSection } from "#/components/settings/settings-page.tsx";
-import { type Answer, deliveryWords, type EnvChange, type EnvEntry, envRefusal, expands, nameProblem, parseDotenv, planOf, secretWhy, settle, stopsReading, type Unread, valueProblem } from "#/lib/env.ts";
+import { type Answer, deliveryWords, reachWords, type EnvChange, type EnvEntry, envRefusal, expands, nameProblem, parseDotenv, planOf, secretWhy, settle, stopsReading, type Unread, valueProblem } from "#/lib/env.ts";
 import { who } from "#/lib/people.ts";
 import { failureOf, orgQuery, read } from "#/lib/queries.ts";
 import { day } from "#/lib/time.ts";
@@ -292,11 +292,13 @@ function SecretForm({ project, env, was, carried, onDone, onCancel }: { readonly
     // A variable made a secret: one change moves it, at one revision, never without either. Under
     // another name, the variable is removed in the same change.
     const moved = from !== "" && from === n;
-    const changes: EnvChange[] = [{ name: n, lane: "secret", value, delivery: "direct", ...(moved ? { move: true } : {}) }];
+    // No delivery: the server keeps how the secret is delivered now, so a Brokered one replaced
+    // stays Brokered, where it goes; a name new to the secrets is Direct.
+    const changes: EnvChange[] = [{ name: n, lane: "secret", value, ...(moved ? { move: true } : {}) }];
     if (from !== "" && !moved) changes.unshift({ name: from, remove: true });
     const f = await send(env, changes);
     setPending(false);
-    if (f === null) onDone(`${n} is saved as a secret. It applies from each session's next message, and is never shown again.`);
+    if (f === null) onDone(was?.delivery === "brokered" && was.name === n ? `${n}'s new value is saved. It stays brokered, ${reachWords(was)}, and reaches running workspaces at once. It is never shown again.` : `${n} is saved as a secret. It applies from each session's next message, and is never shown again.`);
     else setFailure(f);
   };
   const label = was === undefined ? (carried === undefined ? "Add a secret" : `Save ${carried.name === "" ? "it" : carried.name} as a secret`) : `Replace ${was.name}`;
@@ -595,7 +597,7 @@ function Secrets({ env, list, finding, setBy, project, may, keeps, reach, onRepl
       ) : (
         <ul aria-label="Secrets" className="grid">
           {list.map((s) => (
-            <EntryRow key={s.name} e={s} env={env} project={project} line={<span className="text-foreground-2">{deliveryWords(s.delivery)}</span>} meta={setBy(s)} edit={may && keeps ? { label: "Replace…", run: () => onReplace(s) } : null} may={may} onDone={onDone} />
+            <EntryRow key={s.name} e={s} env={env} project={project} line={<span className="text-foreground-2">{deliveryWords(s)}</span>} meta={setBy(s)} edit={may && keeps ? { label: "Replace…", run: () => onReplace(s) } : null} may={may} onDone={onDone} />
           ))}
         </ul>
       )}

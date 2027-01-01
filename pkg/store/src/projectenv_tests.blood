@@ -139,3 +139,97 @@ test "a variable moves to the secrets in one change, at one revision and never w
         checked?
     }
 }
+
+@tag("db")
+test "a Brokered secret keeps its rule and placeholder, its value changes the proxy's alone, and where it goes narrows with its value kept" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("project env brokered") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, _, _, _) = two_people()?
+                let pid = p_create_project(ada, "brokered", ["/tmp/repo"])?.id
+                let sid = (p_create_session(ada, pid, "")? ?? fail sql.Error.NotFound).id
+                let g = grant_as(ada, .ChangeEnv, pid)? ?? fail sql.Error.NotFound
+                let sealed: Vec<u8> = [1, 2, 3, 4]
+                let ph = "mend_sec_abcdefghijklmnopqrstuvwx"
+                let rule = "{\"header\":\"authorization\",\"hosts\":[\"api.stripe.com\",\"files.stripe.com\"],\"ports\":[443],\"methods\":[],\"paths\":[]}"
+                let add = EnvChange { name: "STRIPE_KEY", lane: "secret", sealed: sealed.clone(), delivery: "brokered", rule: rule.clone(), placeholder: ph.clone(), bytes: 30 }
+                assert set_env(g, [add], 0)? is .Done { revision: 1, .. }
+                let e1 = session_env(sid)? ?? fail sql.Error.NotFound
+                // Its placeholder comes into the agent's environment: the direct revision moves.
+                assert e1.revision == 1 && e1.direct_revision == 1
+                assert e1.rows.any({ r => r.name == "STRIPE_KEY" && r.delivery == "brokered" && r.placeholder == ph && r.rule.contains("api.stripe.com") && r.sealed == .Some(sealed.clone()) })
+                // A new value, still Brokered: the proxy's alone; the agent's environment is as it was.
+                let again: Vec<u8> = [5, 6, 7, 8]
+                assert set_env(g, [EnvChange { name: "STRIPE_KEY", lane: "secret", sealed: again.clone(), delivery: "brokered", rule: rule.clone(), placeholder: ph.clone(), bytes: 30 }], 1)? is .Done { revision: 2, .. }
+                let e2 = session_env(sid)? ?? fail sql.Error.NotFound
+                assert e2.revision == 2 && e2.direct_revision == 1
+                // Narrowed with its value kept: the sealed value stays, the rule changes.
+                let narrow = "{\"header\":\"authorization\",\"hosts\":[\"api.stripe.com\"],\"ports\":[443],\"methods\":[],\"paths\":[]}"
+                assert set_env(g, [EnvChange { name: "STRIPE_KEY", lane: "secret", delivery: "brokered", rule: narrow, keep_value: true }], 2)? is .Done { revision: 3, .. }
+                let e3 = session_env(sid)? ?? fail sql.Error.NotFound
+                assert e3.direct_revision == 1 && e3.rows.any({ r => r.name == "STRIPE_KEY" && r.sealed == .Some(again.clone()) && r.placeholder == ph && !r.rule.contains("files.stripe.com") })
+                // A person reads where it goes, never its value or its placeholder's secret.
+                let read = grant_as(ada, .ReadEnv, pid)? ?? fail sql.Error.NotFound
+                let v = project_env(read)? ?? fail sql.Error.NotFound
+                assert v.rows.any({ r => r.name == "STRIPE_KEY" && r.value == "" && r.rule.contains("api.stripe.com") })
+                // Keeping the value of one that is not Brokered, or of none: refused, named.
+                assert set_env(g, [EnvChange { name: "PORT", value: "1", bytes: 5 }], 3)? is .Done { revision: 4, .. }
+                let kept = set_env(g, [EnvChange { name: "PORT", lane: "variable", keep_value: true }, EnvChange { name: "NONE", lane: "secret", delivery: "brokered", keep_value: true }], 4)?
+                assert kept is .Refused { faults } && faults.len() == 2 && faults[0].code == "value_needed" && faults[1].code == "absent"
+                // Brokered to Direct: the value comes into the environment, so the direct revision moves.
+                assert set_env(g, [EnvChange { name: "STRIPE_KEY", lane: "secret", sealed: again.clone(), delivery: "direct", bytes: 30 }], 4)? is .Done { revision: 5, .. }
+                let e5 = session_env(sid)? ?? fail sql.Error.NotFound
+                assert e5.direct_revision == 5 && e5.rows.any({ r => r.name == "STRIPE_KEY" && r.delivery == "direct" && r.placeholder == "" && r.rule == "" })
+                // A Brokered row with no placeholder or no rule is refused by the table itself.
+                let bad = try sql"UPDATE project_env SET delivery = 'brokered' WHERE project_id = $pid::uuid AND name = 'STRIPE_KEY'".exec()
+                assert bad is .Err(_)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a variable moves straight to a Brokered secret in one change, its value gone from the row, and a Brokered one made Direct drops its rule and placeholder" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("project env move brokered") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, _, _, _) = two_people()?
+                let pid = p_create_project(ada, "moved", ["/tmp/repo"])?.id
+                let sid = (p_create_session(ada, pid, "")? ?? fail sql.Error.NotFound).id
+                let g = grant_as(ada, .ChangeEnv, pid)? ?? fail sql.Error.NotFound
+                assert set_env(g, [EnvChange { name: "DATABASE_URL", value: "postgres://app:made-up-move-pw@db/app", bytes: 50 }], 0)? is .Done { revision: 1, .. }
+                let sealed: Vec<u8> = [9, 9, 9, 9]
+                let ph = "mend_sec_zyxwvutsrqponmlkjihgfedc"
+                let rule = "{\"header\":\"authorization\",\"hosts\":[\"db.example.com\"],\"ports\":[443],\"methods\":[],\"paths\":[]}"
+                assert set_env(g, [EnvChange { name: "DATABASE_URL", lane: "secret", sealed: sealed.clone(), delivery: "brokered", rule: rule, placeholder: ph.clone(), bytes: 50, moves: true }], 1)? is .Done { revision: 2, .. }
+                let e = session_env(sid)? ?? fail sql.Error.NotFound
+                assert e.revision == 2 && e.direct_revision == 2
+                assert e.rows.len() == 1 && e.rows.any({ r => r.name == "DATABASE_URL" && r.lane == "secret" && r.delivery == "brokered" && r.placeholder == ph && r.rule.contains("db.example.com") && r.value == "" && r.sealed == .Some(sealed.clone()) })
+                let left = sql"SELECT count(*)::bigint FROM project_env WHERE project_id = $pid::uuid AND value LIKE '%made-up-move-pw%'".scalar<i64>()?
+                assert left == 0
+                // Made Direct: the rule and placeholder go, as the table's check asks.
+                assert set_env(g, [EnvChange { name: "DATABASE_URL", lane: "secret", sealed: sealed.clone(), delivery: "direct", bytes: 50 }], 2)? is .Done { revision: 3, .. }
+                let d = session_env(sid)? ?? fail sql.Error.NotFound
+                assert d.direct_revision == 3 && d.rows.any({ r => r.name == "DATABASE_URL" && r.delivery == "direct" && r.placeholder == "" && r.rule == "" })
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
