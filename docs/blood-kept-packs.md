@@ -216,12 +216,18 @@ The node's git now reads bytes a forge chose. It runs as the server's own git do
   `fetch.recurseSubmodules=false`), no LFS filters;
 - https alone (`protocol.allow=never`, `protocol.https.allow=always`), and no credential helper
   (`credential.helper=` empty): the proxy adds the login, git never holds one;
-- **TLS:** the fetch goes through that workspace's proxy, which terminates TLS for a named
-  repository with the certificate it makes from the workspace's own CA (the `ca.pem` in its egress
-  directory, the one the guest is given). That CA alone is passed, for this one command
-  (`-c http.sslCAInfo=<that file>`; no system store, since no system config is read).
-  `http.sslVerify` is never turned off: a certificate the proxy didn't make for that host fails the
-  fetch, and the start goes on unkept;
+- **TLS:** the fetch goes through that workspace's proxy, which terminates TLS for a repository it
+  holds a login for with the certificate it makes from the workspace's own CA (the `ca.pem` in its
+  egress directory, the one the guest is given), and passes a connection it holds no login for
+  through, so the forge's own certificate comes back (a public repository, a person with no Git
+  login). The node's git trusts both, and nothing else: one file made for each fetch, 0600 in the
+  node's own home, of that CA and the roots the proxy checks a forge's certificate against (its
+  `roots`, the machine's store unless `MEND_NODE_EGRESS_ROOTS` names another), given as
+  `http.sslCAInfo` and removed after. No system config is read. `http.sslVerify` is never turned
+  off: a certificate neither vouches for fails the fetch, and the start goes on unkept. Before
+  this, with the workspace's CA alone, a fetch the proxy passed through always failed its TLS: a
+  public repository used by someone with no Git login was never kept, and a refusal read as the
+  machine's TLS, not the forge's 401 (`keptforge_e2e_tests` now checks the 401 itself);
 - `transfer.fsckObjects=true`: a malformed object is refused before it is kept;
 - redirects never followed to another host (`http.followRedirects=false`). The proxy adds the login
   only for the named repository's own host, so a redirect elsewhere could never carry it anyway;

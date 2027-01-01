@@ -76,6 +76,26 @@ priv fn kept_window(log: str, from: u64) -> str needs { std.sys.Fs } {
     "${std.text.join(counts, ", ")}\n    ${std.text.join(said, "\n    ")}"
 }
 
+/// The forge's lines for requests under `path` that carried the login `basic`.
+priv fn kept_with(f: LendForge, path: str, basic: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for l in forge_lines(f, path) { if l.contains("auth=$basic") { out.push(l.clone()) } }
+    out
+}
+
+/// The last line of the node's log that holds `marker`, or "".
+priv fn kept_last_line(log: str, marker: str) -> str needs { std.sys.Fs } {
+    let last = ""
+    for l in (std.sys.Fs.read_text(log) ?? "").lines() { if l.contains(marker) { last = l.clone() } }
+    last
+}
+
+/// Whether the node's words say the forge refused it, in its own words, not that the machine's
+/// TLS could not check the forge: git's for a 401 with no way to ask for a password.
+priv fn kept_forge_refusal(said: str) -> bool {
+    !said.contains("certificate") && (said.contains("Authentication failed") || said.contains("could not read Username") || said.contains("401"))
+}
+
 /// The last of the ms the node's log gives after `marker`, or 0.
 priv fn kept_last_ms(log: str, marker: str) -> u64 needs { std.sys.Fs } {
     let all = ms_said(std.sys.Fs.read_text(log) ?? "", marker)
@@ -124,6 +144,7 @@ test "a forge's repository is kept on the machine as the forge lists it for each
         let made: Option<str> = try {
             forge_repo(f.dir, "private/kept", "git checkout -q -b pr; echo pr > pr.txt; git add pr.txt; git commit -qm pr; git checkout -q main")?
             forge_repo(f.dir, "open/shared", "true")?
+            forge_repo(f.dir, "open/pub2", "true")?
             // One a forge answers only after 45 s of silence, and one whose fetch is stopped half way.
             forge_repo(f.dir, "private/silent", "true")?
             forge_repo(f.dir, "private/slowstop", "true")?
@@ -232,15 +253,13 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             // today (in the first session's workspace, through its proxy, with her login), the
             // first start here, which clones as today and leaves the rest to the background, and the
             // second, from what is kept.
-            // Today's clone before each first start is timed in the latest workspace, one the idle
-            // stop has not reached.
-            let idle_ws = hung
             for (mib, path) in [(80u64, "private/m80"), (300u64, "private/m300")] {
                 let made_before = kept_now(node_log, KEPT_MADE)
                 let kept_before = kept_now(node_log, KEPT_MS)
-                // Today's clone just before the first start, in an idle workspace of the same node, as
-                // cold as the forge is for the first start; and again after, warm.
-                let today_before = kept_clone_ms(r, idle_ws, "$base/$path.git")
+                // The forge's files warm for the first start as for the clone after it: its own git
+                // reads the whole repository once first.
+                let warmed = sh_out("git -C '${f.dir}/smart/$path.git' pack-objects --all --stdout < /dev/null > /dev/null && echo warm")
+                check(mut failures, warmed == "warm", "the forge's $mib MiB repository is read once before its first start")
                 let p = project_on(port, r.key, "m$mib", "$base/$path.git", mut failures)?
                 let window_from = (std.sys.Fs.read_text(node_log) ?? "").len()
                 let one = session_in(port, r.key, p, mut failures)?
@@ -255,13 +274,11 @@ test "a forge's repository is kept on the machine as the forge lists it for each
                 let from_kept = kept_now(node_log, KEPT_MS) == kept_before + 1
                 let second_ms = kept_last_ms(node_log, KEPT_MS)
                 let today_ms = kept_clone_ms(r, one, "$base/$path.git")
-                idle_ws = one.clone()
-                check(mut failures, from_kept && today_ms > 0 && today_before > 0 && first_ms > 0, "the second start on $mib MiB came from what the machine keeps, and today's clone was timed: $from_kept $today_before $today_ms")
-                // The first start costs what today's clone costs, within a small margin of the
-                // slower of today's two.
-                let today_most = std.num.max(today_before, today_ms)
-                check(mut failures, first_ms <= today_most * 13 / 10 + 5_000, "the first start on $mib MiB is within a small margin of today's clone: $first_ms ms against $today_before ms before and $today_ms ms after")
-                std.sys.Stdio.eprintln("kept: a forge's $mib MiB: today's clone $today_before ms before and $today_ms ms after, the first start here $first_ms ms (cloned), the second $second_ms ms (kept)")
+                check(mut failures, from_kept && today_ms > 0 && first_ms > 0, "the second start on $mib MiB came from what the machine keeps, and today's clone was timed: $from_kept $today_ms")
+                // The first start costs what today's clone costs, within a small margin, the forge
+                // warm for both.
+                check(mut failures, first_ms <= today_ms * 13 / 10 + 5_000, "the first start on $mib MiB is within a small margin of today's clone: $first_ms ms against $today_ms ms")
+                std.sys.Stdio.eprintln("kept: a forge's $mib MiB, warm: today's clone $today_ms ms, the first start here $first_ms ms (cloned), the second $second_ms ms (kept)")
             }
 
             // A forge that says nothing for 45 s while it makes its pack is still fetched.
@@ -312,16 +329,34 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             let text = std.sys.Fs.read_text(node_log) ?? ""
             let refused_before = kept_said_count(text, FORGE_REFUSED)
             let kept_before = kept_said_count(text, FROM_KEPT)
-            let with_login = forge_lines(f, "auth=$basic").len()
+            let kept_path = "/smart/private/kept.git/"
+            let with_login = kept_with(f, kept_path, basic).len()
             let bobs = session_in(port, bob_key, kept_p, mut failures)?
             let bob_turn = prompt(port, bob_key, bobs, "hello", mut failures)?
             check(mut failures, kept_said_more(node_log, FORGE_REFUSED, refused_before, 180_000), "the forge refused to list her repository for Bob")
+            let bob_why = kept_last_line(node_log, FORGE_REFUSED)
+            check(mut failures, kept_forge_refusal(bob_why), "the forge itself refused him, not the machine's TLS: $bob_why")
             let _ = try read_until_settled(port, bob_key, bobs, bob_turn, 60_000)
             let after_bob = std.sys.Fs.read_text(node_log) ?? ""
             check(mut failures, kept_said_count(after_bob, FROM_KEPT) == kept_before, "Bob's session got nothing of the kept pack")
-            check(mut failures, forge_lines(f, "auth=$basic").len() == with_login, "her login was used for nothing of Bob's session")
+            // Strict: of the requests for the repository of his session, none with her login.
+            let since = kept_with(f, kept_path, basic)
+            check(mut failures, since.len() == with_login, "her login was used for nothing of Bob's session: ${std.text.join(since[with_login..since.len()].to_vec(), " | ")}")
             let bob_repo = try in_workspace(r, bobs, "agent", "test -e /workspace/repo/.git && echo there || echo absent")
             check(mut failures, !(bob_repo is .Ok(o) && o.stdout.trim() == "there"), "no repository is in Bob's workspace")
+
+            // A public repository of Bob's, who has no Git login: the proxy passes his fetch through,
+            // and the forge's own certificate comes back; kept in the background all the same, and
+            // used on his second start.
+            let pub_made = kept_now(node_log, KEPT_MADE)
+            let pub_kept = kept_now(node_log, FROM_KEPT)
+            let bob_pub = project_on(port, bob_key, "bob-pub", "$base/open/pub2.git", mut failures)?
+            let bp1 = session_in(port, bob_key, bob_pub, mut failures)?
+            check(mut failures, kept_first_turn(port, bob_key, bp1, mut failures)? == "completed", "his first turn on a public repository completed")
+            check(mut failures, wait_said(node_log, KEPT_MADE, pub_made + 1, 180_000), "the background kept his public repository, with no login")
+            let bp2 = session_in(port, bob_key, bob_pub, mut failures)?
+            check(mut failures, kept_first_turn(port, bob_key, bp2, mut failures)? == "completed", "his second turn on it completed")
+            check(mut failures, kept_now(node_log, FROM_KEPT) == pub_kept + 1, "his second start came from what the machine keeps")
 
             // A public repository kept for her, then her login removed and the repository made
             // private: the forge refuses her now, and what is kept goes to nobody it refuses.
@@ -343,6 +378,8 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             let s3 = session_in(port, r.key, shared_p, mut failures)?
             let s3_turn = prompt(port, r.key, s3, "hello", mut failures)?
             check(mut failures, kept_said_more(node_log, FORGE_REFUSED, refused3, 180_000), "the forge refused to list the repository made private")
+            let private_why = kept_last_line(node_log, FORGE_REFUSED)
+            check(mut failures, kept_forge_refusal(private_why), "the forge itself refused it, not the machine's TLS: $private_why")
             let _ = try read_until_settled(port, r.key, s3, s3_turn, 60_000)
             check(mut failures, kept_said_count(std.sys.Fs.read_text(node_log) ?? "", FROM_KEPT) == kept3, "the session the forge refused got nothing of the kept pack")
             let s3_repo = try in_workspace(r, s3, "agent", "test -e /workspace/repo/.git && echo there || echo absent")
