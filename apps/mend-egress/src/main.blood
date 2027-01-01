@@ -14,6 +14,7 @@ loads a policy over the admin socket (mode 0600, this user only):
   POST /v1/revoke     revoke hosts, secrets or every grant; closes their connections first
   POST /v1/heartbeat  renew the lease; without one for 120 s, secrets and Restricted access stop
   GET  /v1/health
+  GET  /v1/refused    what it refused, by host and kind, changed since ?since=N
 
 The config file names the listeners (explicit, transparent_http, transparent_https,
 transparent_tcp, dns), the upstream resolver and the roots upstream certificates must chain to.

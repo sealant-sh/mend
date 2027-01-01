@@ -247,6 +247,14 @@ priv fn exchange(fd: i32, method: str, route: str, body: str, ms: u64) -> Reply 
 /// The proxy's health, when one answers.
 pub fn health(p: Place) -> Option<Health> needs { linux.Sys, std.sys.Clock } { health_within(p, 2_000) }
 
+/// What the proxy refused since cursor `since` (`GET /v1/refused`), when it answers within `ms`.
+pub fn refused_within(p: Place, since: u64, ms: u64) -> Option<egress.RefusedDoc> needs { linux.Sys, std.sys.Clock } {
+    let r = try call(p.admin, "GET", "/v1/refused?since=$since", "", ms)
+    let .Ok(reply) = r else { return .None }
+    if reply.status != 200 { return .None }
+    (try std.json.decode<egress.RefusedDoc>(reply.body)).ok()
+}
+
 /// The proxy's health, when one answers within `ms`.
 pub fn health_within(p: Place, ms: u64) -> Option<Health> needs { linux.Sys, std.sys.Clock } {
     let r = try call(p.admin, "GET", "/v1/health", "", ms)

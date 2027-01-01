@@ -27,9 +27,11 @@ egress.a target read as a push, through escapes
 egress.absolute http targets split into an authority and an origin-form rest
 egress.addresses print in their short form and parse back
 egress.an IPv4-mapped address is judged as the IPv4 address it carries
+egress.an address no policy opens, refused as not on the list, is counted as never reachable, and a name or a public address as not listed
 egress.chunked bodies relay verbatim and stop at their end
 egress.cidrs parse, mask and normalize
 egress.compression pointers go backwards only and a loop is refused
+egress.each refusal is a kind a person acts on, and nothing else is counted
 egress.every address in a forwarded reply is found, and address hints refuse it
 egress.every refused range is refused, with its reason
 egress.every shape two parsers could read two ways is refused
@@ -69,6 +71,7 @@ egress.the model catches a lease timer that does not close connections
 egress.the model catches a reload that forgets the tombstones
 egress.the model catches a revision that goes back
 egress.the property catches a judge that does not normalize first
+egress.the tally counts each host and kind, keeps a host only as the parser reads it, is read from a cursor, and is bounded
 egress.the written forms of an IPv4 address parse to an address
 egress.tombstones in the document win over its grants
 egress.two bindings share a host when no repository is in both, and a fetch takes the one that names it

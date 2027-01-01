@@ -261,6 +261,11 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
       const placed = { ...c, savesSeq: e.seq, node: e.data.node, firstPlaced: c.node === null && c.firstPlaced === null ? { seq: e.seq, node: e.data.node, machine: e.data.machine ?? "", at: c.entries.length } : c.firstPlaced };
       return moved ? note(placed, e.seq, e.kind, movedWords(e.data.machine ?? "")) : placed;
     }
+    case "network.refused":
+      // What the workspace's proxy refused, in the server's words. An agent's own call is said
+      // quietly: the agent goes on without it, and a person's own code may still need it.
+      // As the server wrote them, with a full stop: they begin with a host, whose case is its own.
+      return note(c, e.seq, e.kind, /[.!?]$/.test(e.data.words) ? e.data.words : `${e.data.words}.`, e.data.agent_own === undefined || e.data.agent_own === "" ? "warning" : "plain");
   }
 };
 

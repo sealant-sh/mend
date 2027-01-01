@@ -117,3 +117,26 @@ test "an SSH address of a repository is refused with the https address to use, a
     }
     assert ProjectDraft { name: "web", repositories: ["https://github.com/o/r.git"] }.problem() == ""
 }
+
+test "what a refusal says fits what was refused, names a command only where one helps, and never its count" {
+    let listed = refused_words("not_listed", "pypi.org", "web")
+    assert listed == "pypi.org is not on this project's network policy. An owner can allow it: mend project network web allow pypi.org"
+    // Never reachable: no command at all, which would not help.
+    let never = refused_words("never_reachable", "169.254.169.254", "web")
+    assert never.contains("can never be reached") && !never.contains("mend ")
+    assert refused_words("not_a_git_fetch", "github.com", "web").contains("repositories")
+    assert refused_words("git_push_refused", "github.com", "web").contains("mend land")
+    assert !refused_words("path_not_listed", "api.example", "web").contains("mend ")
+    // An agent's own host: said as that, still with what an owner can do.
+    let own = refused_words("not_listed", "api.anthropic.com", "web", "claude")
+    assert own.starts_with("Claude Code itself calls api.anthropic.com") && own.contains("If your own code needs it") && own.contains("mend project network web allow api.anthropic.com")
+    // A name that is not a host: never its bytes, whatever the code.
+    assert refused_words("not_listed", "", "web") == "the workspace asked for a name that isn't a host name or an address"
+    assert refused_words("more", "", "web").contains("more was refused")
+    for code in ["not_listed", "path_not_listed", "not_a_git_fetch", "git_push_refused", "never_reachable"] {
+        assert !refused_words(code, "pypi.org", "web").contains("3 ")
+    }
+    // A project's name the shell would split is quoted.
+    assert allow_command("my app", "pypi.org") == "mend project network 'my app' allow pypi.org"
+    assert shell_word("it's") == "'it'\\''s'" && shell_word("web-2") == "web-2" && shell_word("") == "''"
+}

@@ -61,6 +61,8 @@ pub struct Proxy {
     pub conns: Vec<Conn> = []
     pub free: Vec<u64> = []
     pub live: u64 = 0
+    /// What this proxy refused, by host and kind, for its session to say (`GET /v1/refused`).
+    pub refused: egress.Tally = egress.Tally {}
     pub listeners: Vec<Listener> = []
     pub dns_udp: i32 = -1
     /// The DNS datagrams come from a workspace's namespace, and count only with its rules' mark.
@@ -156,6 +158,8 @@ priv fn finish(mut p: Proxy, mut c: Conn, i: u64, now: u64) needs { std.Log, std
         let host = if c.host.is_empty() { "-" } else { c.host.clone() }
         let decision = if c.decision == "pending" { "closed" } else { c.decision.clone() }
         let why = if c.reason.is_empty() { "done" } else { c.reason.clone() }
+        // A refusal is counted for the session, by the host the workspace named and its kind.
+        if decision == "deny" { p.refused.note(c.host, egress.counted_reason(why, c.host, p.addresses), now) }
         std.Log.log(.Info, "egress.conn", "conn", [.Str(telemetry.INGRESS, c.ingress.text()), .Str(telemetry.HOST, host), .Uint(telemetry.PORT, c.port.to_u64()), .Str(telemetry.IP, ip), .Str(telemetry.DECISION, decision), .Str(telemetry.REASON, why), .Uint(telemetry.UP_BYTES, c.client.bytes), .Uint(telemetry.DOWN_BYTES, c.up.bytes), .Uint(telemetry.DURATION_MS, now - c.opened)])
     }
     p.free.push(i)
@@ -1145,6 +1149,12 @@ priv fn admin_route(mut p: Proxy, mut c: Conn, req: egress.Request, body: str, n
         let ok = p.control.lease_ok(now)
         p.lease_was_ok = ok
         return json_reply(mut c, 200, "{\"ok\":true,\"lease_ok\":$ok,\"revision\":${p.control.gate.revision},\"closed\":$closed}")
+    }
+    if path == "/v1/refused" && req.method == "GET" {
+        // `?since=N`: the entries changed after the reader's cursor.
+        let q = req.target.find("?since=") ?? req.target.len()
+        let since = if q < req.target.len() { std.num.parse_u64(req.target[q + 7..req.target.len()]) ?? 0 } else { 0 }
+        return json_reply(mut c, 200, std.json.encode(p.refused.since(since)))
     }
     if path == "/v1/health" && req.method == "GET" {
         let loaded = p.control.policy.is_some()

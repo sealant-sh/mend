@@ -67,6 +67,8 @@ pub enum Up {
     /// The session's workspace's proxy is on the network policy at `serial` (0: none), or with
     /// `why`, cannot be given the one the slot holds.
     NetworkAt { session: str, serial: u64, why: str = "", running: bool = true }
+    /// What the session's workspace's proxy refused since the slot last said (`ToServer.Refused`).
+    Refused { session: str, hosts: Vec<nodeproto.RefusedHost>, dropped: u64 = 0 }
     /// The session has had nothing to do for `idle_ms`. `seen` counts the messages the slot took
     /// since its `Assign`; the link takes the slot back only when it sent no more than that.
     Idle { slot: u64, gen: u64, seen: u64 }
@@ -174,6 +176,11 @@ priv struct Slot {
     /// it; and since when a changed policy has waited for the logins its proxy holds.
     net_said: u64 = 0
     net_checked_ms: u64 = 0
+    /// When the slot last read its proxy's refusals, the proxy's cursor, and how many it had
+    /// counted as not fitting its tally.
+    net_refused_ms: u64 = 0
+    net_refused_seq: u64 = 0
+    net_refused_dropped: u64 = 0
     net_wait_ms: u64 = 0
     /// When the Git logins were last given to an idle workspace's proxy.
     git_tried_ms: u64 = 0

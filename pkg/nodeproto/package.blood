@@ -2,4 +2,5 @@ Package {
     name: "nodeproto"
     version: "0.1.0"
     caps: []
+    deps: [Dep { name: "egress", caps: [] }]
 }

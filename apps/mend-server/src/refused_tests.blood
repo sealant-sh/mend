@@ -1,0 +1,50 @@
+namespace mend.server
+
+priv fn rh(host: str, code: str) -> nodeproto.RefusedHost { nodeproto.RefusedHost { host: host.clone(), code: code.clone(), count: 3 } }
+
+priv fn said(xs: Vec<ToSay>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in xs { out.push("${x.host}|${x.code}") }
+    out
+}
+
+test "a refusal is said once for each host and kind in a turn, again in the next, and outside a turn once until the next" {
+    let (a, s1) = refused_to_say(RefusedSaid {}, "t1", [rh("pypi.org", "not_listed"), rh("pypi.org", "not_listed"), rh("pypi.org", "never_reachable")])
+    assert said(a) == ["pypi.org|not_listed", "pypi.org|never_reachable"]
+    // The agent keeps calling: nothing more in the same turn.
+    let (b, s2) = refused_to_say(s1, "t1", [rh("pypi.org", "not_listed")])
+    assert b.is_empty()
+    // The next turn says it again.
+    let (c, s3) = refused_to_say(s2, "t2", [rh("pypi.org", "not_listed")])
+    assert said(c) == ["pypi.org|not_listed"]
+    // Outside a turn: once, until the next turn.
+    let (d, s4) = refused_to_say(s3, "", [rh("files.example", "not_listed")])
+    let (e, _) = refused_to_say(s4, "", [rh("files.example", "not_listed")])
+    assert said(d) == ["files.example|not_listed"] && e.is_empty()
+}
+
+test "an agent's own host is said once in a session, not again in a later turn, while another host is said in each" {
+    let own = nodeproto.RefusedHost { host: "api.anthropic.com", code: "not_listed", count: 4, agent_own: "claude" }
+    let (a, s1) = refused_to_say(RefusedSaid {}, "t1", [own.clone(), rh("pypi.org", "not_listed")])
+    assert said(a) == ["api.anthropic.com|not_listed", "pypi.org|not_listed"] && a[0].agent_own == "claude"
+    let (b, _) = refused_to_say(s1, "t2", [own.clone(), rh("pypi.org", "not_listed")])
+    assert said(b) == ["pypi.org|not_listed"]
+}
+
+test "a turn says at most its bound and then that more was refused, and the next turn says what is new again" {
+    let many: Vec<nodeproto.RefusedHost> = []
+    for i in 0u64..(api.NETWORK_REFUSED_PER_TURN + 10) { many.push(rh("h$i.example", "not_listed")) }
+    let (a, s1) = refused_to_say(RefusedSaid {}, "t1", many)
+    assert a.len() == api.NETWORK_REFUSED_PER_TURN + 1
+    assert a[a.len() - 1].code == "more"
+    // Nothing more in that turn.
+    let (b, s2) = refused_to_say(s1, "t1", [rh("late.example", "not_listed")])
+    assert b.is_empty()
+    // A session that lives for weeks: a new turn says a new refusal, never one silence for good.
+    let st = s2
+    for i in 0u64..100 {
+        let (out, next) = refused_to_say(st, "turn-$i", [rh("new-$i.example", "not_listed")])
+        assert said(out) == ["new-$i.example|not_listed"]
+        st = next
+    }
+}

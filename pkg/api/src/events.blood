@@ -228,6 +228,28 @@ pub struct WorkspacePlaced {
     pub inc: i64 = 0
 }
 
+/// `network.refused`: the session's workspace's proxy refused `host` (as Mend's own parser reads
+/// it, lowercased; "" for a name that is not a host), of kind `code` (`not_listed`,
+/// `path_not_listed`, `not_a_git_fetch`, `git_push_refused`, `never_reachable`, or `more` for the
+/// last one a turn says), with `words` a person reads and acts on, and `count`, how many times the
+/// proxy refused it since it started. Said once for each host and kind in a turn (outside a turn,
+/// once until the next), at most `NETWORK_REFUSED_PER_TURN` in a turn, the last of them `more`.
+/// `count` is for a reader's own use and is never in `words`. `agent_own` names the agent (`claude`, `codex`) that calls the host by itself, for
+/// its own telemetry, feature flags or model list, as Mend measured it; such an event is said once
+/// in a session, and a reader may show it quietly. It is a mark, never a reason to leave a host
+/// out: a person's own code may need the same host.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct NetworkRefused {
+    pub host: str = ""
+    pub code: str
+    pub count: u64 = 0
+    pub words: str
+    @std.Json(omit_empty) pub agent_own: str = ""
+}
+
+/// The most `network.refused` events a turn says, and then one `more` for it.
+pub const NETWORK_REFUSED_PER_TURN: u64 = 20
+
 /// An event of a kind this version knows.
 @derive(Eq, Show)
 pub enum Event {
@@ -258,6 +280,7 @@ pub enum Event {
     PullChanged(PullRequestChanged)
     Placed(WorkspacePlaced)
     ExportMoved(ExportChanged)
+    NetRefused(NetworkRefused)
 }
 
 /// Every kind this version knows, in the order of `Event`.
@@ -298,10 +321,11 @@ pub enum EventKind {
     PullChanged
     Placed
     ExportMoved
+    NetRefused
 }
 
 pub fn EventKind.all() -> Vec<EventKind> {
-    [.Queued, .Running, .Text, .Stopping, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed, .ExportMoved]
+    [.Queued, .Running, .Text, .Stopping, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed, .ExportMoved, .NetRefused]
 }
 
 /// The kind as the record names it.
@@ -334,6 +358,7 @@ pub fn EventKind.name(k: EventKind) -> str {
         .PullChanged => "pull_request.changed",
         .ExportMoved => "export.changed",
         .Placed => "workspace.placed",
+        .NetRefused => "network.refused",
     }
 }
 
@@ -367,6 +392,7 @@ pub fn EventKind.schema(k: EventKind) -> std.json.Value {
         .PullChanged => std.JsonSchema.json_schema<PullRequestChanged>(),
         .ExportMoved => std.JsonSchema.json_schema<ExportChanged>(),
         .Placed => std.JsonSchema.json_schema<WorkspacePlaced>(),
+        .NetRefused => std.JsonSchema.json_schema<NetworkRefused>(),
     }
 }
 
@@ -400,6 +426,7 @@ pub fn EventKind.type_name(k: EventKind) -> str {
         .PullChanged => "PullRequestChanged",
         .ExportMoved => "ExportChanged",
         .Placed => "WorkspacePlaced",
+        .NetRefused => "NetworkRefused",
     }
 }
 
@@ -434,6 +461,7 @@ pub fn EventKind.read(k: EventKind, data: str) -> EventRead {
         .PullChanged => match try std.json.decode<PullRequestChanged>(data) { .Ok(v) => .Known(.PullChanged(v)), .Err(e) => broken(kind, e) },
         .ExportMoved => match try std.json.decode<ExportChanged>(data) { .Ok(v) => .Known(.ExportMoved(v)), .Err(e) => broken(kind, e) },
         .Placed => match try std.json.decode<WorkspacePlaced>(data) { .Ok(v) => .Known(.Placed(v)), .Err(e) => broken(kind, e) },
+        .NetRefused => match try std.json.decode<NetworkRefused>(data) { .Ok(v) => .Known(.NetRefused(v)), .Err(e) => broken(kind, e) },
     }
 }
 

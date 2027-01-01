@@ -630,7 +630,11 @@ priv fn start_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { s
         c.write_file("${home_of(s.cfg.user)}/$path", std.bytes.of_str(text).view_of(), 384, user) catch { e => fail Lost { why: "writing ${agent_name(which)}'s settings: ${show_error(e)}" } }
     }
     place_login(mut s, mut c)?
-    let (vars, env_hash) = login_env(s.login)
+    let (login_vars, env_hash) = login_env(s.login)
+    // Under Restricted, Claude Code keeps its own traffic to itself, which would be refused: at
+    // its next start after a policy changes. A person's own setting wins.
+    let restricted = match s.network { .Some(n) => n.restricted, .None => false }
+    let vars = quiet_env(which, restricted, login_vars)
     s.st.env_hash = env_hash
     save(s)?
     if s.cfg.replay {
@@ -988,6 +992,7 @@ pub fn sync_network(mut s: Slot, up: std.sync.Channel<Up>) needs { std.Log, runt
             std.Log.log(.Warn, "node.drive", "session ${s.st.session}: the workspace's proxy is no longer on its network policy (${if at.serial == 0 { "its record cannot be read" } else { "it started again" }}); giving it again", [.Str(telemetry.SESSION_ID, s.st.session)])
         }
     }
+    say_refused(mut s, up)
     let on = s.net.in_effect()
     if on > 0 && on != s.net_said {
         s.net_said = on
@@ -1034,3 +1039,31 @@ pub fn sync_network(mut s: Slot, up: std.sync.Channel<Up>) needs { std.Log, runt
 /// are not all known (`known`), for `NET_LOGIN_WAIT_MS` from `since_ms`, so a running agent keeps its
 /// login; then it goes without them, and they are given again when they come.
 pub fn net_waits(known: bool, since_ms: u64, now_ms: u64) -> bool { !known && now_ms < since_ms + NET_LOGIN_WAIT_MS }
+
+/// What the workspace's proxy refused since the slot last looked, said to the server
+/// (`ToServer.Refused`), at most `nodeproto.MAX_REFUSED_HOSTS` hosts a message. Read on the slot's
+/// own look, every `NET_CHECK_MS`, while its proxy is on a policy. The hosts go to the server, and
+/// never into a record of the node's.
+priv fn say_refused(mut s: Slot, up: std.sync.Channel<Up>) needs { runtime.Runtime, std.sys.Clock } {
+    if s.net.proxied == 0 || now_ms() < s.net_refused_ms + NET_CHECK_MS { return }
+    s.net_refused_ms = now_ms()
+    let r = runtime.Runtime.refused(s.st.workspace, s.net_refused_seq, NET_LOOK_MS)
+    s.net_refused_seq = r.seq
+    // A proxy that started again counts its dropped ones from 0.
+    let dropped = if r.dropped > s.net_refused_dropped { r.dropped - s.net_refused_dropped } else { 0 }
+    s.net_refused_dropped = r.dropped
+    if r.hosts.is_empty() && dropped == 0 { return }
+    let batch: Vec<nodeproto.RefusedHost> = []
+    let first = true
+    for h in r.hosts {
+        batch.push(nodeproto.RefusedHost { host: h.host.clone(), code: h.code.clone(), count: h.count, agent_own: agent_own_of(agent_of(s.st), h.host, h.code) })
+        if batch.len() == nodeproto.MAX_REFUSED_HOSTS {
+            let _ = up.send(.Refused { session: s.st.session.clone(), hosts: batch.clone(), dropped: if first { dropped } else { 0 } })
+            batch = []
+            first = false
+        }
+    }
+    if !batch.is_empty() || first {
+        let _ = up.send(.Refused { session: s.st.session.clone(), hosts: batch, dropped: if first { dropped } else { 0 } })
+    }
+}

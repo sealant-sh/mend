@@ -1,0 +1,26 @@
+namespace node
+
+test "a host the session's own agent calls by itself is marked as that, only when refused as not listed" {
+    assert agent_own_of("claude", "api.anthropic.com", "not_listed") == "claude"
+    assert agent_own_of("codex", "chatgpt.com", "not_listed") == "codex"
+    // Another agent's host is no mark: a Claude session's api.openai.com is the person's own.
+    assert agent_own_of("claude", "api.openai.com", "not_listed") == ""
+    // Only a host not on the list: never reachable, or a host that is not one, is no mark.
+    assert agent_own_of("claude", "api.anthropic.com", "never_reachable") == ""
+    assert agent_own_of("claude", "", "not_listed") == ""
+    // github.com is a forge a person fetches from: never marked.
+    assert agent_own_of("codex", "github.com", "not_listed") == ""
+    for h in agent_hosts() { assert h.agent == "claude" || h.agent == "codex" }
+    assert AGENT_HOSTS_MEASURED.contains("2.1.358") && AGENT_HOSTS_MEASURED.contains("0.180.0")
+}
+
+test "Claude Code keeps its own traffic to itself under Restricted alone, and a person's own setting wins" {
+    let quiet = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
+    assert quiet_env("claude", true, ["A=1"]) == ["A=1", quiet]
+    // Under Standard the agent goes as its maker ships it.
+    assert quiet_env("claude", false, ["A=1"]) == ["A=1"]
+    // Codex has no switch that changes what it calls under app-server.
+    assert quiet_env("codex", true, ["A=1"]) == ["A=1"]
+    // A person who set it keeps their value.
+    assert quiet_env("claude", true, ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=0"]) == ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=0"]
+}

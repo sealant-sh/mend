@@ -88,6 +88,18 @@ describe("a conversation folded from its record", () => {
     ]);
   });
 
+  it("says what the network policy refused in the server's words, and an agent's own call quietly", () => {
+    seq = 0;
+    const c = all([
+      ev("network.refused", { host: "pypi.org", code: "not_listed", count: 3, words: "pypi.org is not on this project's network policy. An owner can allow it: mend project network web allow pypi.org" }),
+      ev("network.refused", { host: "api.anthropic.com", code: "not_listed", count: 1, agent_own: "claude", words: "Claude Code itself calls api.anthropic.com, for its own use" }),
+    ]);
+    expect(c.entries.map((e) => (e.kind === "note" ? `${e.note.tone}: ${e.note.words}` : e.id))).toEqual([
+      "warning: pypi.org is not on this project's network policy. An owner can allow it: mend project network web allow pypi.org.",
+      "plain: Claude Code itself calls api.anthropic.com, for its own use.",
+    ]);
+  });
+
   it("leaves routine saves and checkpoints out, and says a move only when the machine is another, by its name", () => {
     seq = 0;
     const a = "0b1e2f3a-4c5d-4e6f-8a9b-0c1d2e3f4a5b";

@@ -41,6 +41,7 @@ test "an event of every kind, as each writer writes it today, reads" {
         ("pull_request.changed", "{\"pull_request\": \"p\", \"state\": \"open\", \"head\": \"mend/fix\", \"base\": \"main\", \"number\": 7, \"url\": \"https://github.com/o/r/pull/7\", \"reason\": \"open\"}"),
         ("workspace.placed", "{\"inc\": 1, \"node\": \"n1\", \"workspace\": \"w\"}"),
         ("export.changed", "{\"workspace\": \"w\", \"node\": \"n1\", \"state\": \"exported\", \"branch\": \"mend/export/s-1\", \"commit\": \"c\"}"),
+        ("network.refused", "{\"host\": \"pypi.org\", \"code\": \"not_listed\", \"count\": 3, \"words\": \"pypi.org is not on this project's network policy.\"}"),
     ]
     let kinds: Vec<str> = []
     for (kind, data) in rows {

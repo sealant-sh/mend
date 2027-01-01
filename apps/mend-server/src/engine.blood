@@ -115,11 +115,15 @@ priv fn new_link(raw: i32, node: str, addr: str, now: u64) -> Link {
 /// The engine's view of the turns it runs and of the nodes. Only the engine thread touches it.
 priv struct Engine {
     active: Map<str, Active>
+    /// What each session has said of its workspace's refusals (`refused.blood`).
+    refused_said: Map<str, RefusedSaid> = Map.new()
     links: Vec<Link>
     next_stops_ms: u64
     /// When every open ask whose purpose passed is told again: a guest that did not answer the
     /// first time may now.
     next_noops_ms: u64 = 0
+    /// When the sessions whose refusals are held are looked at again: a deleted one goes.
+    next_refused_ms: u64 = 0
     /// When this server last heard each node, in its own life, and since when it has listened: it
     /// started then, or stood still until then.
     seen: Map<str, u64>
@@ -553,6 +557,10 @@ priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log
             if !e.links[i].hello { fail Broke { why: "its network policy before its hello" } }
             on_network_at(mut e, i, session, serial, why, running)?
         },
+        .Refused { session, hosts, dropped } => {
+            if !e.links[i].hello { fail Broke { why: "a refusal before its hello" } }
+            on_refused(mut e, i, session, hosts, dropped)?
+        },
         .Beat => {},
     }
 }
@@ -669,6 +677,8 @@ priv fn placed(mut e: Engine, session_id: str, turn: str, current: str, mut load
             if !current.is_empty() { std.Log.log(.Info, "server.engine", "session $session_id moved from node $current to node $to: ${settled.len()} turns settled", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.NODE_ID, current)]) }
             for t in settled { let _ = e.active.remove(t) }
             let _ = e.waiting_said.remove(session_id)
+            // A session that left its machine says its refusals afresh where it goes.
+            let _ = e.refused_said.remove(session_id)
             loads.of.insert(to.clone(), (loads.of.lookup(to) ?? 0) + 1)
             Hub.changed(session_id)
             to
@@ -779,6 +789,11 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         if now_ms() >= e.next_noops_ms {
             e.next_noops_ms = now_ms() + NOOPS_AGAIN_MS
             for l in mut e.links { l.noops = Map.new() }
+        }
+        // What sessions said of their refusals is kept only for those still on a machine.
+        if now_ms() >= e.next_refused_ms {
+            e.next_refused_ms = now_ms() + REFUSED_PRUNE_MS
+            prune_refused(mut e)?
         }
         for d in move store.dead_asks()? {
             let .Some(i) = link_of(e, d.node_id) else { continue }

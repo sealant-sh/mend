@@ -1,7 +1,7 @@
 namespace nodeproto
 
 /// The message version. Server and node refuse each other's messages when it differs.
-pub const VERSION: u8 = 13
+pub const VERSION: u8 = 14
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
 pub const PATH: str = "/node/channel"
@@ -152,6 +152,11 @@ pub enum ToServer {
     /// in with every connection it no longer allows closed; or, with `why`, the node cannot give
     /// it the policy it holds, and why (`unreadable`, `refused`).
     NetworkAt { session: str, serial: u64, why: str = "", running: bool = true }
+    /// What the session's workspace's proxy refused since the node last said: each host (as the
+    /// proxy's own parser read it; "" for a name that is not a host) with its kind (`code`, one of
+    /// `egress.refusal_codes`), how many times, and whether the session's agent calls it by
+    /// itself; and how many did not fit its tally (docs/blood-git-logins.md, 6d).
+    Refused { session: str, hosts: Vec<RefusedHost>, dropped: u64 = 0 }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
@@ -221,6 +226,21 @@ pub struct NetHost {
     pub ports: Vec<u64> = [443]
     pub paths: Vec<str> = []
 }
+
+/// A host a workspace's proxy refused, of one kind, so many times since the last `Refused`.
+/// `agent_own` names the agent that calls it by itself (`"claude"`, `"codex"`), as the node's own
+/// table of what each agent calls says (`agent_hosts.blood`), or is "": a mark for the words and
+/// the console, never a reason to leave anything out.
+@derive(bind.Pack, Eq, Show)
+pub struct RefusedHost {
+    pub host: str = ""
+    pub code: str
+    pub count: u64 = 0
+    pub agent_own: str = ""
+}
+
+/// The most hosts one `Refused` names.
+pub const MAX_REFUSED_HOSTS: u64 = 32
 
 /// The most hosts a network policy lists.
 pub const MAX_NET_HOSTS: u64 = 256

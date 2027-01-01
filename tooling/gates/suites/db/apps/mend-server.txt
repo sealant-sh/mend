@@ -3,6 +3,7 @@
 mend.server.a Git login lent to the workspace's proxy: a private clone holds no token, someone else's project asks first and says nothing to others, a public one asks nothing, LFS is said, and a removed login is taken back
 mend.server.a Restricted project keeps its own repositories, fetched with no login and nothing more, while Standard and a listed host go as before
 mend.server.a collector that is slow, refuses, hangs, is frozen or is dead changes no turn of the real server and node, holds their memory to the queue's bound, and what is lost is counted and said
+mend.server.a host a Restricted workspace is refused is said once in its session, with what an owner can do only where one can, and in no log
 mend.server.a landing pushes with the person's Git login: pinned, never forced, once when cut off, asked first in another's project, refused in the forge's words, and no part of the login in any word
 mend.server.a machine whose image could not be prepared is passed over: a new session goes to the one whose image is ready, and the machines say which
 mend.server.a member's feed carries no byte of another's private session running a whole turn, and ends when they are removed

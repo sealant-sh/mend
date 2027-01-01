@@ -1,9 +1,11 @@
 # The tests of apps/mend-node that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+node.Claude Code keeps its own traffic to itself under Restricted alone, and a person's own setting wins
 node.a changed network policy waits a few seconds for the logins its proxy holds, then goes without them
 node.a failed preparation tries again further and further apart, at most ten minutes
 node.a guest that no longer has the process, or has it stopped already, counts as stopped
 node.a hello waits a quarter of a second for each proxy's word, three seconds for all, well inside the server's ten
+node.a host the session's own agent calls by itself is marked as that, only when refused as not listed
 node.a new conversation id is a version 4 UUID
 node.a new state directory is for its owner alone
 node.a node's own fetch the store did not give is asked for again within the same wait, and the person is told only after a second miss or 5 s

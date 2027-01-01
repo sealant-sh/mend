@@ -1,0 +1,102 @@
+namespace mend.server
+
+// A session's word of what its workspace's proxy refused (docs/blood-git-logins.md, 6d): the node
+// relays the proxy's tally (`ToServer.Refused`), and the session says each host and kind once in a
+// turn (outside a turn, once until the next), at most `api.NETWORK_REFUSED_PER_TURN` in a turn and
+// then that more was refused in it; an agent's own host once in the whole session. A session that
+// lives for weeks says a new refusal in each turn, never one silence for good. What is said is held
+// in memory, and dropped when the session goes; a server that starts again may say a host once
+// more.
+
+/// What a session has said of its refusals: in which turn, which `host|code` in it and how many,
+/// whether it said `more` in it, and the agent's own hosts said in the session.
+pub struct RefusedSaid {
+    pub turn: str = ""
+    pub said: Vec<str> = []
+    pub in_turn: u64 = 0
+    pub more: bool = false
+    /// The agent's own hosts said already: once in a session, never again in a later turn.
+    pub own: Vec<str> = []
+}
+
+/// One refusal to say: its host, its code, its count and whose own it is.
+@derive(Eq, Show)
+pub struct ToSay {
+    pub host: str = ""
+    pub code: str
+    pub count: u64 = 0
+    pub agent_own: str = ""
+}
+
+/// Which of `hosts` a session says now, in turn `turn` ("" outside one), having said `st`; with
+/// what it has said then. Pure. Past the turn's bound, one `more` for that turn, and nothing more
+/// in it.
+pub fn refused_to_say(st: RefusedSaid, turn: str, hosts: Vec<nodeproto.RefusedHost>) -> (Vec<ToSay>, RefusedSaid) {
+    let next = RefusedSaid { turn: st.turn.clone(), said: st.said.clone(), in_turn: st.in_turn, more: st.more, own: st.own.clone() }
+    if next.turn != turn {
+        next.turn = turn.clone()
+        next.said = []
+        next.in_turn = 0
+        next.more = false
+    }
+    let out: Vec<ToSay> = []
+    if next.more { return (out, next) }
+    for h in hosts {
+        let key = "${h.host}|${h.code}"
+        if next.said.contains(key) { continue }
+        // An agent's own host: once in the session.
+        if !h.agent_own.is_empty() && next.own.contains(key) { continue }
+        if next.in_turn >= api.NETWORK_REFUSED_PER_TURN {
+            next.more = true
+            out.push(ToSay { code: "more" })
+            break
+        }
+        if !h.agent_own.is_empty() { next.own.push(key.clone()) }
+        next.said.push(key)
+        next.in_turn += 1
+        out.push(ToSay { host: h.host.clone(), code: h.code.clone(), count: h.count, agent_own: h.agent_own.clone() })
+    }
+    (out, next)
+}
+
+/// The turn session `session` runs now, or "".
+priv fn running_turn_of(e: Engine, session: str) -> str {
+    for id in e.active.keys_view() {
+        if e.active.get_view(id) is .Some(a) && a.session_id == session { return id.clone() }
+    }
+    ""
+}
+
+/// The node on channel `i` says what session `session`'s workspace's proxy refused.
+priv fn on_refused(mut e: Engine, i: u64, session: str, hosts: Vec<nodeproto.RefusedHost>, dropped: u64) needs { std.Log, sql.Db, Hub } fails { sql.Error } {
+    let node = e.links[i].node.clone()
+    let st = e.refused_said.remove(session) ?? RefusedSaid {}
+    // `dropped`: the proxy's tally let an old entry go to keep a new one; nothing to say.
+    let _ = dropped
+    let (say, next) = refused_to_say(st, running_turn_of(e, session), hosts)
+    let turn = next.turn.clone()
+    e.refused_said.insert(session.clone(), next)
+    if say.is_empty() { return }
+    let project = store.session_project_name(session)?
+    let written: u64 = 0
+    for s in say {
+        if store.record_refused(session, node, turn, s.host, s.code, s.count, api.refused_words(s.code, s.host, project, s.agent_own), s.agent_own)? { written += 1 }
+    }
+    if written > 0 {
+        // A count and a kind, never a host: the session's record holds the hosts.
+        std.Log.log(.Info, "server.network", "a session said $written refusal(s) of its workspace's proxy", [.Str(telemetry.SESSION_ID, session), .Uint(telemetry.COUNT, written)])
+        Hub.changed(session)
+    }
+}
+
+/// How often the sessions whose refusals are held are looked at again.
+pub const REFUSED_PRUNE_MS: u64 = 600_000
+
+/// Drops what the engine holds of the refusals of sessions deleted or on no machine now.
+priv fn prune_refused(mut e: Engine) needs { sql.Db } fails { sql.Error } {
+    if e.refused_said.is_empty() { return }
+    let ids: Vec<str> = []
+    for id in e.refused_said.keys_view() { ids.push(id.clone()) }
+    let kept = store.placed_sessions(ids)?
+    for id in ids { if !kept.contains(id) { let _ = e.refused_said.remove(id) } }
+}
