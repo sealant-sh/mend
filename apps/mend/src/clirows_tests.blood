@@ -56,7 +56,8 @@ priv fn is_placeholder(t: str) -> bool {
     if t.is_empty() { return false }
     for i in 0u64..t.len() {
         let b = t.byte(i)
-        if !((b >= 'A' && b <= 'Z') || b == '.') { return false }
+        // NAME, FILE..., and NAME=VALUE: a name and its value, each a person's own.
+        if !((b >= 'A' && b <= 'Z') || b == '.' || b == '_' || b == '=') { return false }
     }
     true
 }

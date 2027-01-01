@@ -140,6 +140,16 @@ priv fn bare(w: str) -> str {
     w[from..to].clone()
 }
 
+/// The names of a project's `kind` (`variables` or `secrets`) in its env `body`, each between
+/// commas: ",A,B,".
+priv fn env_names(body: str, kind: str) -> str {
+    let decoded: Option<api.ProjectEnv> = (try std.json.decode<api.ProjectEnv>(body)).ok()
+    let .Some(e) = decoded else { return "" }
+    let names: Vec<str> = []
+    for x in (if kind == "secrets" { e.secrets } else { e.variables }) { names.push(x.name.clone()) }
+    ",${std.text.join(names, ",")},"
+}
+
 /// A top-level string `field` of the JSON object `body`, or "".
 priv fn top_str(body: str, field: str) -> str {
     let v = (try std.json.decode_value_bytes(std.bytes.of_str(body).view_of(), 64)).ok() ?? return ""
@@ -349,6 +359,23 @@ test "cli rows S: each command that needs only a server, run as built" {
             let sets: Vec<str> = ["project", "network", "web", "set", "standard"]
             for x in p { sets.push(x.clone()) }
             check(mut failures, ok(as(cli, ada, sets, "")?), "26: mend project network set standard")
+            // A project's variables and secrets: set, a secret from standard input and never
+            // shown, a .env file loaded whole, one removed, and the list, read back by the API.
+            let e1 = as(cli, ada, ["env", "set", "--project", "web", "APP_MODE=fast"], "")?
+            let e2 = as(cli, ada, ["env", "set", "--project", "web", "MY_TOKEN=plain-for-rows", "--variable"], "")?
+            let e3 = as(cli, ada, ["env", "set", "--project", "web", "MY_SECRET", "--secret"], "s3cret-for-rows-0000\n")?
+            let env1 = api_get(root, port, ada_key, "/projects/$web_id/env")?
+            check(mut failures, ok(e1) && ok(e2) && ok(e3) && env_names(env1, "variables").contains(",APP_MODE,") && env_names(env1, "variables").contains(",MY_TOKEN,") && env_names(env1, "secrets").contains(",MY_SECRET,") && !env1.contains("s3cret-for-rows"), "env set, --variable, and --secret from standard input, the secret never read back: $e1 / $e2 / $e3 / $env1")
+            let dotenv = std.path.join(root, "rows.env")
+            std.sys.Fs.write(dotenv, std.bytes.of_str("LOAD_A=1\nLOAD_B=two\n"))?
+            let l1 = as(cli, ada, ["env", "load", "--project", "web", dotenv.clone(), "--secrets", "LOAD_B", "--yes"], "")?
+            std.sys.Fs.write(dotenv, std.bytes.of_str("ALL_X=1\n"))?
+            let l2 = as(cli, ada, ["env", "load", "--project", "web", dotenv.clone(), "--all-secret", "--yes"], "")?
+            let env2 = api_get(root, port, ada_key, "/projects/$web_id/env")?
+            check(mut failures, ok(l1) && ok(l2) && env_names(env2, "variables").contains(",LOAD_A,") && env_names(env2, "secrets").contains(",LOAD_B,") && env_names(env2, "secrets").contains(",ALL_X,"), "env load --secrets, and --all-secret, --yes: $l1 / $l2 / $env2")
+            let er = as(cli, ada, ["env", "rm", "--project", "web", "APP_MODE"], "")?
+            check(mut failures, ok(er) && !env_names(api_get(root, port, ada_key, "/projects/$web_id/env")?, "variables").contains(",APP_MODE,"), "env rm: $er")
+            json_same(cli, ada, ["env", "--project", "web"], "LOAD_A", "env", mut failures)?
             // 37: Ada's answer about her Git login in Bob's project, for all and for one.
             let ga = as(cli, ada, ["project", "git", "allow", "bobs"], "")?
             let gw = as(cli, ada, ["project", "git", "without", "bobs", "--repository", "https://example.com/bob/app.git"], "")?
