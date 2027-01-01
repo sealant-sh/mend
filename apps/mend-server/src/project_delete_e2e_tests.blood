@@ -97,9 +97,24 @@ priv fn project_deleted(name: str) -> bool needs { linux.Sys, std.sys.Net, std.s
         check(mut failures, live == 0, "its workspace is removed: $live left")
         let objects = db_num_until(s.r, "SELECT count(*) FROM capture_objects WHERE project_id = '$pid'::uuid", 0, 300_000)
         check(mut failures, objects == 0, "the store holds nothing of it: $objects left")
+        // The store deletes each key twice, the second a day after the first, and the purge waits
+        // for both: here, once the first deletions are done, the second are made due now, as the
+        // rig cannot wait a day.
+        let firsts = db_num_until(s.r, "SELECT count(*) FROM store_trash WHERE project_id = '$pid'::uuid AND NOT again", 0, 300_000)
+        check(mut failures, firsts == 0, "the store's first deletions are done: $firsts left")
+        check(mut failures, db_run(s.r, "UPDATE store_trash SET due_at = now() WHERE project_id = '$pid'::uuid AND again"), "its second deletions are made due, in the test's database")
         let purged = db_num_until(s.r, "SELECT count(*) FROM projects WHERE id = '$pid'::uuid AND purged_at IS NOT NULL", 1, 300_000)
-        check(mut failures, purged == 1, "what is left of it is purged")
-        check(mut failures, db_num(s.r, "SELECT count(*) FROM repositories WHERE project_id = '$pid'::uuid") == 0, "its repositories' rows are gone")
+        let left = "packs ${db_num(s.r, "SELECT count(*) FROM capture_packs WHERE project_id = '$pid'::uuid")}, objects ${db_num(s.r, "SELECT count(*) FROM capture_objects WHERE project_id = '$pid'::uuid")}, first deletions ${db_num(s.r, "SELECT count(*) FROM store_trash WHERE project_id = '$pid'::uuid AND NOT again")}, second deletions ${db_num(s.r, "SELECT count(*) FROM store_trash WHERE project_id = '$pid'::uuid AND again")}, sessions not purged ${db_num(s.r, "SELECT count(*) FROM sessions WHERE project_id = '$pid'::uuid AND purged_at IS NULL")}"
+        check(mut failures, purged == 1, "what is left of it is purged; the store still held: $left")
+        // What a person is promised: nothing is left of it but its own row, a tombstone, and its
+        // sessions' own rows, in every table that names a project, those to come too.
+        let tables = db_text(s.r, "SELECT coalesce(string_agg(table_name::text, ',' ORDER BY table_name), '') FROM information_schema.columns WHERE column_name = 'project_id' AND table_schema = current_schema() AND table_name NOT IN ('sessions')")
+        check(mut failures, !tables.is_empty(), "the tables that name a project are read")
+        for t in tables.split(",") {
+            if t.is_empty() { continue }
+            let n = db_num(s.r, "SELECT count(*) FROM $t WHERE project_id = '$pid'::uuid")
+            check(mut failures, n == 0, "nothing of it is left in $t: $n rows")
+        }
         check(mut failures, db_num(s.r, "SELECT count(*) FROM project_keys WHERE project_id = '$pid'::uuid") == 0, "and no key was made for it again")
         check(mut failures, repos_on_disk(s.r, pid) == 0, "and no repository of it was made again")
         let server_said = std.sys.Fs.read_text(s.server_log) ?? ""

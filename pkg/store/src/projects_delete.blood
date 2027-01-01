@@ -188,13 +188,6 @@ pub fn project_key_gone(project_id: str) -> bool needs { sql.Db } fails { sql.Er
     sql"SELECT coalesce((SELECT deleted_at IS NOT NULL FROM projects WHERE id = $project_id::uuid), true)".scalar<bool>()?
 }
 
-/// Deleted projects whose sessions are all purged and that the store holds nothing of: what is left
-/// of them can go.
-pub fn projects_purge_due(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
-    let all = sql"SELECT coalesce(string_agg(id::text, ','), '') FROM (SELECT p.id FROM projects p WHERE p.deleted_at IS NOT NULL AND p.purged_at IS NULL AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.project_id = p.id AND s.purged_at IS NULL) AND NOT EXISTS (SELECT 1 FROM capture_objects o WHERE o.project_id = p.id) AND NOT EXISTS (SELECT 1 FROM capture_packs k WHERE k.project_id = p.id) AND NOT EXISTS (SELECT 1 FROM store_trash t WHERE t.project_id = p.id) ORDER BY p.deleted_at LIMIT $limit) q".scalar<str>()?
-    if all.is_empty() { [] } else { all.split(",") }
-}
-
 /// Deleted projects whose repositories on disk have not been removed yet: retention removes them
 /// at its first look after the deletion.
 pub fn projects_repos_due(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
@@ -208,19 +201,32 @@ pub fn project_repos_removed(id: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE projects SET repos_removed_at = now() WHERE id = $id::uuid AND deleted_at IS NOT NULL AND repos_removed_at IS NULL".exec()?
 }
 
-/// What is left of deleted project `id` goes, in one transaction: its repositories (and with them
-/// their consents and earlier addresses), its network policy, its checkpoint cache and the rows its
-/// store kept. Its row stays, a tombstone. Returns whether it went; the server removes its
-/// repositories on disk after.
+/// What of a deleted project may still be in the store, or be read from it: a session not purged,
+/// an object, a pack not in its final state (`gone`, or `lost`), or a deletion still to come (a
+/// key's first, or its second a day later). While any is left, the project is not purged.
+priv const PURGE_HELD: str = "EXISTS (SELECT 1 FROM sessions s WHERE s.project_id = p.id AND s.purged_at IS NULL) OR EXISTS (SELECT 1 FROM capture_objects o WHERE o.project_id = p.id) OR EXISTS (SELECT 1 FROM capture_packs k WHERE k.project_id = p.id AND k.state NOT IN ('gone', 'lost')) OR EXISTS (SELECT 1 FROM store_trash t WHERE t.project_id = p.id)"
+
+/// Deleted projects that nothing of is left in the store, nor may be: what is left of them can go.
+pub fn projects_purge_due(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let held = sql.frag(PURGE_HELD)
+    let all = sql"SELECT coalesce(string_agg(id::text, ','), '') FROM (SELECT p.id FROM projects p WHERE p.deleted_at IS NOT NULL AND p.purged_at IS NULL AND NOT (${held}) ORDER BY p.deleted_at LIMIT $limit) q".scalar<str>()?
+    if all.is_empty() { [] } else { all.split(",") }
+}
+
+/// What is left of deleted project `id` goes, in one transaction: every row keyed by the project but
+/// its own row (a tombstone) and its sessions' (kept as `purge_session` keeps them): its
+/// repositories with their consents, its network policy, variables and key, its checkpoint cache,
+/// and what its store kept of packs, directories, candidates and uploads. Returns whether it went;
+/// the server removes its repositories on disk before.
 pub fn purge_project(id: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
         let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM projects WHERE id = $id::uuid AND deleted_at IS NOT NULL AND purged_at IS NULL FOR UPDATE")? else { return false }
-        let left = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM sessions WHERE project_id = $id::uuid AND purged_at IS NULL)")?
-        if left { return false }
-        let _ = tx.exec(sql"DELETE FROM repositories WHERE project_id = $id::uuid")?
-        let _ = tx.exec(sql"DELETE FROM network_policies WHERE project_id = $id::uuid")?
-        let _ = tx.exec(sql"DELETE FROM checkpoint_cache WHERE project_id = $id::uuid")?
-        let _ = tx.exec(sql"DELETE FROM project_keys WHERE project_id = $id::uuid")?
+        let held = sql.frag(PURGE_HELD)
+        if tx.scalar<bool>(sql"SELECT ${held} FROM projects p WHERE p.id = $id::uuid")? { return false }
+        for t in ["git_consents", "repositories", "network_policies", "project_env", "project_keys", "checkpoint_cache", "capture_dirs", "pack_candidates", "capture_uploads", "capture_packs"] {
+            let table = sql.frag(t)
+            let _ = tx.exec(sql"DELETE FROM ${table} WHERE project_id = $id::uuid")?
+        }
         let _ = tx.exec(sql"UPDATE projects SET purged_at = now() WHERE id = $id::uuid")?
         true
     })?

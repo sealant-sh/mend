@@ -992,7 +992,7 @@ priv fn project_delete(mut io: Io, signed: Endpoint, a: Args, id: str) -> u8 nee
     }
     let d = expect<api.ProjectDeleted>(w, 200)?
     let with = if d.sessions == 0 { "" } else { " and its ${count_sessions(d.sessions)}" }
-    say("deleted $named$with. Its key and its secrets are gone, so what the store still holds of it cannot be read; the server's repositories of its code go at the server's next look, each workspace as its machine answers, and the store's saves after that")
+    say("deleted $named$with. Its key and its secrets are gone, so what the store still holds of it cannot be read; the server's repositories of its code go at the server's next look, each workspace as its machine answers, and the store deletes its saves after that, the last of them a day after the last machine answered")
     return 0
 }
 

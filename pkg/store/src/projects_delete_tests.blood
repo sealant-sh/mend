@@ -111,13 +111,34 @@ test "a project is deleted with its sessions as shown, signed in, never around w
                 assert !purge_project(p)?
                 assert projects_purge_due(10)?.is_empty()
                 let _ = sql"UPDATE workspaces SET removal = 'removed', basis = 'discarded' WHERE session_id IN (SELECT id FROM sessions WHERE project_id = $p::uuid)".exec()?
-                let _ = sql"UPDATE sessions SET purged_at = now() WHERE project_id = $p::uuid".exec()?
+                // Its sessions purge as any deleted session does.
+                for sid2 in sql"SELECT coalesce(string_agg(id::text, ','), '') FROM sessions WHERE project_id = $p::uuid".scalar<str>()?.split(",") {
+                    let _ = sql"DELETE FROM captures WHERE worktree_id IN (SELECT id FROM worktrees WHERE session_id = $sid2::uuid)".exec()?
+                    assert purge_session(sid2)?
+                }
+                // A pack the store still holds keeps the project back...
+                let _ = add_pack(p, pk(1), 1_000, [], 0)?
+                assert projects_purge_due(10)?.is_empty()
+                // ...and so does it where `trash_done` leaves it after the store's first deletion:
+                // its row `gone`, its objects and directories gone, its second deletion a day out.
+                let _ = sql"DELETE FROM capture_dirs WHERE project_id = $p::uuid".exec()?
                 let _ = sql"DELETE FROM capture_objects WHERE project_id = $p::uuid".exec()?
-                let _ = sql"DELETE FROM capture_packs WHERE project_id = $p::uuid".exec()?
+                let _ = sql"UPDATE capture_packs SET state = 'gone', seal = NULL, state_at = now() WHERE project_id = $p::uuid".exec()?
+                let _ = sql"DELETE FROM store_trash WHERE project_id = $p::uuid".exec()?
+                let _ = sql"INSERT INTO store_trash (project_id, space, key, again, due_at) VALUES ($p::uuid, 'packs', decode(repeat('aa', 32), 'hex'), true, now() + interval '1 day')".exec()?
+                assert projects_purge_due(10)?.is_empty()
+                assert !purge_project(p)?
+                // The second deletion done, as `trash_done` does it: nothing of it may come back.
                 let _ = sql"DELETE FROM store_trash WHERE project_id = $p::uuid".exec()?
                 assert projects_purge_due(10)? == [p.clone()]
                 assert purge_project(p)?
-                assert sql"SELECT count(*)::bigint FROM repositories WHERE project_id = $p::uuid".scalar<i64>()? == 0
+                // What is left: the project's own row, a tombstone, and its sessions' own rows.
+                let tables = sql"SELECT coalesce(string_agg(table_name::text, ',' ORDER BY table_name), '') FROM information_schema.columns WHERE column_name = 'project_id' AND table_schema = current_schema() AND table_name NOT IN ('sessions')".scalar<str>()?
+                for t in tables.split(",") {
+                    let table = sql.frag(t)
+                    let n = sql"SELECT count(*)::bigint FROM ${table} WHERE project_id = $p::uuid".scalar<i64>()?
+                    std.test.assert_eq(t, n, 0)
+                }
                 assert sql"SELECT purged_at IS NOT NULL FROM projects WHERE id = $p::uuid".scalar<bool>()?
             }
         }

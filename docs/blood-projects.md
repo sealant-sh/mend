@@ -176,9 +176,13 @@ still works but opens more than the change would.
   listed, or a repository that cannot be removed, is tried again at the next look. Sessions purge
   as they do now (`purge_due`, `purge_session`). Retention keeps nothing of a deleted session, so
   the store's objects are doomed under the project's guard and deleted twice, a day apart. When
-  the project has no session left to purge and no object in the store, a last step of
+  the project has no session left to purge, no object in the store, no pack but in its final state
+  (`gone` or `lost`), and no deletion still to come (each key is deleted twice, the second a day after
+  the first, so this is a day after its last machine answered at the soonest), a last step of
   retention's removes the repositories on disk once more, then its repositories' rows, consents
-  and policy, its checkpoint cache and what is left of its key.
+  and policy, its variables, its checkpoint cache, what is left of its key, and the store's rows of its
+  packs, directories, candidates and uploads: every row that names it but its own, a tombstone, and its
+  sessions' own rows.
 - **Its variables and secrets go at once** too, in the deletion's transaction
   (`drop_project_env`): no workspace is given them again, and no sealed secret of it is left.
 - **The sealed key goes at once,** in the deletion's transaction, so whatever the store still holds
