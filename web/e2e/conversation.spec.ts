@@ -108,6 +108,26 @@ test("what the agent writes in Markdown is drawn: lists, code, bold, and links t
   await expectAccessible(page);
 });
 
+test("a host the workspace's proxy refused is said in its words, with the command that helps to copy whole", async ({ page, server, ada, pg, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const { id } = await session(server, ada);
+  const command = "mend project network checkout allow pypi.org";
+  appendEvent(pg, server, id, "", "network.refused", { host: "pypi.org", code: "not_listed", count: 3, words: "pypi.org is not on this project's network policy. An owner can allow it.", command });
+  // One with no command that helps: its words alone.
+  appendEvent(pg, server, id, "", "network.refused", { host: "169.254.169.254", code: "never_reachable", count: 1, words: "169.254.169.254 is a metadata address, which no policy opens." });
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${id}`);
+  await expect(page.getByText("pypi.org is not on this project's network policy. An owner can allow it.")).toBeVisible();
+  await expect(page.getByText(command, { exact: true })).toBeVisible();
+  // The count is the server's own: never said.
+  await expect(page.getByText(/\b3 times\b|\(3\)/)).toHaveCount(0);
+  await expect(page.getByText("169.254.169.254 is a metadata address, which no policy opens.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy command" })).toHaveCount(1);
+  await page.getByRole("button", { name: "Copy command" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(command);
+  await expectAccessible(page);
+});
+
 test("a prompt still queued can be taken back before it is sent", async ({ page, server, ada }) => {
   const { op, id } = await session(server, ada);
   await prompted(op, id, "The wrong prompt");

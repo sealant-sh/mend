@@ -15,7 +15,17 @@ interface Watched {
   readonly violations: string[];
   /** Messages a test expects, as a failed load of a file an older build asks for. */
   allow(pattern: RegExp): void;
+  /**
+   * The test is over: the fixture begins its final stop of the server. The page outlives it, and
+   * a redraw may still ask for a file (a font first drawn now) that the gone server refuses. From
+   * here, a file refused for want of a server is no error of the console's. A stop the test makes
+   * itself comes before this, and is watched as all else.
+   */
+  end(): void;
 }
+
+/** A request that found no server to answer it: refused, cut, or given up when the server went. */
+const NO_SERVER = /net::ERR_(CONNECTION_REFUSED|CONNECTION_RESET|CONNECTION_CLOSED|EMPTY_RESPONSE|ABORTED)/;
 
 export interface Fixtures {
   /** Whether the test's server keeps logins (`--store-key-file`): set with `test.use`. */
@@ -43,7 +53,8 @@ const VIOLATIONS = `
   });
 `;
 
-export const watch = async (page: Page, watched: Watched): Promise<void> => {
+/** Watches `page` for what fails a test; `over` says, at each failure, whether the test has ended. */
+export const watch = async (page: Page, watched: Watched, over: () => boolean = () => false): Promise<void> => {
   await page.addInitScript(VIOLATIONS);
   page.on("pageerror", (e) => watched.errors.push(`page error: ${e.message}`));
   page.on("console", (m) => {
@@ -59,7 +70,10 @@ export const watch = async (page: Page, watched: Watched): Promise<void> => {
   });
   page.on("requestfailed", (r) => {
     const path = new URL(r.url()).pathname;
-    if (path.startsWith("/assets/")) watched.errors.push(`a file of the console failed to load: ${r.failure()?.errorText ?? "failed"} ${path}`);
+    const why = r.failure()?.errorText ?? "failed";
+    if (!path.startsWith("/assets/")) return;
+    if (over() && NO_SERVER.test(why)) return;
+    watched.errors.push(`a file of the console failed to load: ${why} ${path}`);
   });
 };
 
@@ -100,7 +114,8 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       await forge.stop();
     }
   },
-  server: async ({ pg, scratch, keepsLogins, keepsChanges, forge, page }, use, info) => {
+  // `watched` too: it is torn down after the server, so it still judges what the stop brought.
+  server: async ({ pg, scratch, keepsLogins, keepsChanges, forge, page, watched }, use, info) => {
     const db = pg.database(info.title.toLowerCase().slice(0, 30));
     // Before any stop, the page's files still loading finish, so no test fails on a font the stop refused.
     const settle = async () => {
@@ -114,6 +129,8 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       // server stops must not reach a test's route, whose `route.fetch` would then fail a test
       // that passed. Its routes go first, and a handler still running is let go.
       await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => undefined);
+      // The test is over: a file the gone server refuses from here is not the console's fault.
+      watched.end();
       await server.stop();
       if (info.status !== info.expectedStatus) await info.attach("server.log", { body: server.log(), contentType: "text/plain" });
     }
@@ -124,8 +141,16 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   watched: [
     async ({ page }, use) => {
       const allowed: RegExp[] = [];
-      const watched: Watched = { errors: [], violations: [], allow: (p) => allowed.push(p) };
-      await watch(page, watched);
+      let over = false;
+      const watched: Watched = {
+        errors: [],
+        violations: [],
+        allow: (p) => allowed.push(p),
+        end: () => {
+          over = true;
+        },
+      };
+      await watch(page, watched, () => over);
       await use(watched);
       const violations = await violationsOf(page);
       const errors = watched.errors.filter((e) => !allowed.some((p) => p.test(e)));

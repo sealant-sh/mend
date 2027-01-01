@@ -1,3 +1,4 @@
+import { CopyField } from "@mend/ui/components/copy-field";
 import { TraceRow, type TraceTone } from "@mend/ui/components/trace-row";
 import { Message, MessageContent } from "@mend/ui/components/ui/message";
 import { UserMessage } from "@mend/ui/components/user-message";
@@ -123,10 +124,11 @@ export function TurnView({ turn, of }: { readonly turn: Turn; readonly of: Of })
 export function NoteLine({ note }: { readonly note: Note }) {
   const words = <p className={cn("text-center text-meta", note.tone === "warning" ? "text-warning" : "text-foreground-2")}>{note.words}</p>;
   if (note.command === "") return words;
+  // The command that helps, whole, with one press to copy it: it is pasted as it is.
   return (
-    <div className="flex flex-col items-center gap-1">
+    <div className="flex flex-col items-center gap-1.5">
       {words}
-      <code className="select-all rounded bg-muted px-2 py-0.5 font-mono text-meta text-foreground">{note.command}</code>
+      <CopyField value={note.command} label="Copy command" className="w-full max-w-xl" />
     </div>
   );
 }

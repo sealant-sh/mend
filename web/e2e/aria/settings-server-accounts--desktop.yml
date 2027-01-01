@@ -1,0 +1,158 @@
+- list:
+  - listitem:
+    - link "Back to app":
+      - /url: /
+- text: Account
+- list:
+  - listitem:
+    - link "Account":
+      - /url: /settings/account
+  - listitem:
+    - link "Logins":
+      - /url: /settings/logins
+  - listitem:
+    - link "Access keys":
+      - /url: /settings/keys
+- text: Organization
+- list:
+  - listitem:
+    - link "People":
+      - /url: /settings/people
+  - listitem:
+    - link "Activity":
+      - /url: /settings/activity
+- text: Server
+- list:
+  - listitem:
+    - link "Organizations and accounts":
+      - /url: /settings/server
+- button "Ada Lovelace ada , account menu"
+- main:
+  - navigation "Breadcrumb":
+    - list:
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem: Server
+      - listitem: Organizations and accounts
+  - heading "Organizations and accounts" [level=1]
+  - paragraph: Only this server's operator
+  - paragraph: This server's organizations and accounts. You make an organization with its first owner's invitation, and can give any account a reset link; what an organization holds stays its own.
+  - region "Organizations":
+    - heading "Organizations" [level=2]
+    - paragraph: Each has its own people, projects and machines.
+    - button "Make an organization"
+    - paragraph: Ada Lovelace
+    - text: 1 member, 1 owner · 0 sessions open, no limit · made DAY
+    - button "Invite an owner of Ada Lovelace": Invite an owner
+    - button "Limit of Ada Lovelace…": Limit…
+  - region "Accounts":
+    - heading "Accounts" [level=2]
+    - paragraph: Everyone with an account on this server, in any organization or none.
+    - text: Find an account
+    - searchbox "Find an account"
+    - status: 28 accounts.
+    - paragraph: Ada Lovelace (ada), you
+    - text: In 3 organizations · this server's operator
+    - paragraph: Bea Example (bea)
+    - text: In 1 organization
+    - button "Reset link for Bea Example (bea)": Reset link
+    - button "Disable Bea Example (bea)…": Disable…
+    - paragraph: Cy Okafor (cy)
+    - text: In 1 organization
+    - button "Reset link for Cy Okafor (cy)": Reset link
+    - button "Disable Cy Okafor (cy)…": Disable…
+    - paragraph: Dana Nakamura (dana.contractor-2027)
+    - text: In 1 organization
+    - button "Reset link for Dana Nakamura (dana.contractor-2027)": Reset link
+    - button "Disable Dana Nakamura (dana.contractor-2027)…": Disable…
+    - paragraph: Emeka Fernández-Castillo (emeka)
+    - text: In 1 organization · disabled
+    - paragraph: Farah Ólafsdóttir (farah)
+    - text: In 3 organizations
+    - button "Reset link for Farah Ólafsdóttir (farah)": Reset link
+    - button "Disable Farah Ólafsdóttir (farah)…": Disable…
+    - paragraph: Gwen Van der Berg (gwen.contractor-2027)
+    - text: In 1 organization
+    - button "Reset link for Gwen Van der Berg (gwen.contractor-2027)": Reset link
+    - button "Disable Gwen Van der Berg (gwen.contractor-2027)…": Disable…
+    - paragraph: Hiro Kowalczyk-Wiśniewska (hiro)
+    - text: In no organization
+    - button "Reset link for Hiro Kowalczyk-Wiśniewska (hiro)": Reset link
+    - button "Disable Hiro Kowalczyk-Wiśniewska (hiro)…": Disable…
+    - paragraph: Ines Haddad (ines)
+    - text: In 1 organization
+    - button "Reset link for Ines Haddad (ines)": Reset link
+    - button "Disable Ines Haddad (ines)…": Disable…
+    - paragraph: Jonas Brennan (jonas.contractor-2027)
+    - text: In 1 organization
+    - button "Reset link for Jonas Brennan (jonas.contractor-2027)": Reset link
+    - button "Disable Jonas Brennan (jonas.contractor-2027)…": Disable…
+    - paragraph: Kalani Lovelace (kalani)
+    - text: In 3 organizations
+    - button "Reset link for Kalani Lovelace (kalani)": Reset link
+    - button "Disable Kalani Lovelace (kalani)…": Disable…
+    - paragraph: Lucía Example (lucia)
+    - text: In 1 organization
+    - button "Reset link for Lucía Example (lucia)": Reset link
+    - button "Disable Lucía Example (lucia)…": Disable…
+    - paragraph: Mateo Okafor (mateo.contractor-2027)
+    - text: In 1 organization
+    - button "Reset link for Mateo Okafor (mateo.contractor-2027)": Reset link
+    - button "Disable Mateo Okafor (mateo.contractor-2027)…": Disable…
+    - paragraph: Nadia Nakamura (nadia)
+    - text: In 1 organization · disabled
+    - paragraph: Oluwaseun Fernández-Castillo (oluwaseun)
+    - text: In no organization
+    - button "Reset link for Oluwaseun Fernández-Castillo (oluwaseun)": Reset link
+    - button "Disable Oluwaseun Fernández-Castillo (oluwaseun)…": Disable…
+    - paragraph: Priya Ólafsdóttir (priya.contractor-2027)
+    - text: In 3 organizations
+    - button "Reset link for Priya Ólafsdóttir (priya.contractor-2027)": Reset link
+    - button "Disable Priya Ólafsdóttir (priya.contractor-2027)…": Disable…
+    - paragraph: Quentin Van der Berg (quentin)
+    - text: In 1 organization
+    - button "Reset link for Quentin Van der Berg (quentin)": Reset link
+    - button "Disable Quentin Van der Berg (quentin)…": Disable…
+    - paragraph: Rosa Kowalczyk-Wiśniewska (rosa)
+    - text: In 1 organization
+    - button "Reset link for Rosa Kowalczyk-Wiśniewska (rosa)": Reset link
+    - button "Disable Rosa Kowalczyk-Wiśniewska (rosa)…": Disable…
+    - paragraph: Søren Haddad (soren.contractor-2027)
+    - text: In 1 organization
+    - button "Reset link for Søren Haddad (soren.contractor-2027)": Reset link
+    - button "Disable Søren Haddad (soren.contractor-2027)…": Disable…
+    - paragraph: Tanvi Brennan (tanvi)
+    - text: In 1 organization
+    - button "Reset link for Tanvi Brennan (tanvi)": Reset link
+    - button "Disable Tanvi Brennan (tanvi)…": Disable…
+    - paragraph: Umar Lovelace (umar)
+    - text: In 3 organizations
+    - button "Reset link for Umar Lovelace (umar)": Reset link
+    - button "Disable Umar Lovelace (umar)…": Disable…
+    - paragraph: Valentina Example (valentina.contractor-2027)
+    - text: In no organization
+    - button "Reset link for Valentina Example (valentina.contractor-2027)": Reset link
+    - button "Disable Valentina Example (valentina.contractor-2027)…": Disable…
+    - paragraph: Wei Okafor (wei)
+    - text: In 1 organization · disabled
+    - paragraph: Ximena Nakamura (ximena)
+    - text: In 1 organization
+    - button "Reset link for Ximena Nakamura (ximena)": Reset link
+    - button "Disable Ximena Nakamura (ximena)…": Disable…
+    - paragraph: Yusuf Fernández-Castillo (yusuf.contractor-2027)
+    - text: In 1 organization
+    - button "Reset link for Yusuf Fernández-Castillo (yusuf.contractor-2027)": Reset link
+    - button "Disable Yusuf Fernández-Castillo (yusuf.contractor-2027)…": Disable…
+    - paragraph: Zofia Ólafsdóttir (zofia)
+    - text: In 3 organizations
+    - button "Reset link for Zofia Ólafsdóttir (zofia)": Reset link
+    - button "Disable Zofia Ólafsdóttir (zofia)…": Disable…
+    - paragraph: Anneliese-Marguerite Van der Berg (anneliese-marguerite)
+    - text: In 1 organization
+    - button "Reset link for Anneliese-Marguerite Van der Berg (anneliese-marguerite)": Reset link
+    - button "Disable Anneliese-Marguerite Van der Berg (anneliese-marguerite)…": Disable…
+    - paragraph: Bartholomew Kowalczyk-Wiśniewska (bartholomew.contractor-2027)
+    - text: In 1 organization
+    - button "Reset link for Bartholomew Kowalczyk-Wiśniewska (bartholomew.contractor-2027)": Reset link
+    - button "Disable Bartholomew Kowalczyk-Wiśniewska (bartholomew.contractor-2027)…": Disable…

@@ -22,6 +22,12 @@
       - listitem:
         - link "Activity":
           - /url: /settings/activity
+  - region "Server":
+    - heading "Server" [level=2]
+    - list:
+      - listitem:
+        - link "Organizations and accounts":
+          - /url: /settings/server
   - button "Sign out"
   - navigation "Tabs":
     - link "Inbox":
