@@ -635,7 +635,7 @@ pub fn serve(o: Options, q: telemetry.export.Queue) -> u8 needs { std.Log, std.s
             let t_losses = fork { run_export_beat(q, handle) }
             // Where error reports go, read before anything is served, and given to the export at
             // once whenever the operator changes it (docs/blood-error-reporting.md).
-            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { start_reports(o.reports_found, o.reports_host) }
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { start_reports(o.reports_found, o.reports_host, o.makers_replaced) }
             let t_reports = fork { run_reports(q, handle) }
             let store_secret: Vec<u8> = match keep.clone() { .Some(k) => k.objects.token_secret.clone(), .None => [] }
             let served = run_front(move srv, wpool, signals, store_secret, console)

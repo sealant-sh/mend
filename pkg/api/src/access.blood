@@ -416,7 +416,7 @@ pub struct ReportsView { pub to: str }
 
 /// `GET /operator/error-reporting`, the operator's: where reports go (`to`), where the last yes was
 /// for (`agreed`) and where the server found they may go at start (`found`), with why they are off
-/// when they are (`why_off`: `never_on`, `changed_destination`, `none_found`, `unread`, or ""), the
+/// when they are (`why_off`: `never_on`, `switched_off`, `changed_destination`, `none_found`, `unread`, or ""), the
 /// operator's own Sentry's `host` when `found` is `own`, who changed it and when, its `revision`, and
 /// the export's counts since the server started, the last failure being a code. Never a DSN.
 @derive(std.Json, std.JsonSchema, Eq, Show)

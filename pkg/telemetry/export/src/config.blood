@@ -121,6 +121,12 @@ pub fn Config.from_env(service: str, version: str) -> Config needs { std.sys.Env
     Config.from_env_with(service, version, std.Redacted.new(""))?
 }
 
+/// Whether the makers' destination of `c` is a test's (`MEND_TEST_MAKERS_DSN`) in place of the
+/// built-in one: a program says so when it starts, with no value.
+pub fn makers_replaced(c: Config) -> bool needs { std.sys.Env } {
+    c.makers.is_some() && !(nonempty(std.sys.Env.var("MEND_TEST_MAKERS_DSN")) ?? "").is_empty()
+}
+
 /// `from_env`, with `file_dsn` the DSN a program read from its `--sentry-dsn-file` ("" for none):
 /// named both ways is refused, as is one that does not parse. With none named, the built-in one
 /// (`MAKERS_DSN`, or in a test `MEND_TEST_MAKERS_DSN`) is the makers' destination.

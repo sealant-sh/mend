@@ -96,6 +96,8 @@ pub struct Options {
     /// host: what the setting's yes must match (docs/blood-error-reporting.md).
     pub reports_found: telemetry.export.ReportsTo = .Off
     pub reports_host: str = ""
+    /// The built-in destination was replaced for a test (`MEND_TEST_MAKERS_DSN`): said at start.
+    pub makers_replaced: bool = false
     /// For `create-person` and `create-node`: the file the key or token is read from.
     pub secret_file: str = ""
     /// Where saves are kept: a directory, or `s3` for the bucket `MEND_S3_*` names. Empty: none.
@@ -342,6 +344,7 @@ pub fn main() -> u8 {
         o.sampler = telemetry.export.Sampler.of(c)
         o.reports_found = c.destination()
         o.reports_host = c.own_host()
+        o.makers_replaced = telemetry.export.makers_replaced(c)
         let q = telemetry.export.Queue.of(c)
         let code = provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()), telemetry.export.Export(q, c.min_level) } {
             // The worker sends what the queue holds; it never logs, so nothing it does comes back.

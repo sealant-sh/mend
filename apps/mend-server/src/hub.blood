@@ -109,10 +109,14 @@ priv struct HubState {
 pub struct Reports {
     /// Each change's number: the export has it once `reports_applied` reaches it.
     pub gen: u64 = 0
+    /// The setting's revision this says (`store.ErrorReporting.revision`), -1 before it was read:
+    /// `set_reports` takes none older than what it holds, so two changes answered out of order
+    /// leave what the later one said.
+    pub revision: i64 = -1
     pub found: telemetry.export.ReportsTo = .Off
     pub host: str = ""
     pub to: telemetry.export.ReportsTo = .Off
-    /// `never_on`, `changed_destination`, `none_found` or `unread`; "" while on.
+    /// `never_on`, `switched_off`, `changed_destination`, `none_found` or `unread`; "" while on.
     pub why_off: str = "unread"
 }
 
@@ -251,7 +255,8 @@ pub shareable service Hub {
     /// The export's last failed request, as a code; "" for none.
     fn export_last_failure() -> str
     /// Where error reports go from now on, with what the server found: a new generation, which
-    /// `run_reports` gives the export. Returns its generation.
+    /// `run_reports` gives the export, unless `r` says a revision older than the one held, which
+    /// changes nothing. Returns the generation in effect then.
     fn set_reports(r: Reports) -> u64
     /// What the server knows of its error reports now.
     fn reports() -> Reports
@@ -584,6 +589,7 @@ pub layer mend.server.Hub.Memory: Hub {
 
     fn set_reports(r: Reports) -> u64 {
         std.sync.Shared.with_mutex(st, { mut s =>
+            if r.revision < s.reports.revision { return s.reports.gen }
             let gen = s.reports.gen + 1
             s.reports = Reports { gen, ..r.clone() }
             gen

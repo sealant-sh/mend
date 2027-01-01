@@ -7612,7 +7612,7 @@
             ]
           },
           "503": {
-            "description": "Service Unavailable: unavailable",
+            "description": "Service Unavailable: unavailable, not_in_effect",
             "content": {
               "application/json": {
                 "schema": {
@@ -7621,7 +7621,8 @@
               }
             },
             "x-mend-codes": [
-              "unavailable"
+              "unavailable",
+              "not_in_effect"
             ]
           }
         },
@@ -13366,7 +13367,7 @@
           "found",
           "revision"
         ],
-        "description": "`GET /operator/error-reporting`, the operator's: where reports go (`to`), where the last yes was\nfor (`agreed`) and where the server found they may go at start (`found`), with why they are off\nwhen they are (`why_off`: `never_on`, `changed_destination`, `none_found`, `unread`, or \"\"), the\noperator's own Sentry's `host` when `found` is `own`, who changed it and when, its `revision`, and\nthe export's counts since the server started, the last failure being a code. Never a DSN."
+        "description": "`GET /operator/error-reporting`, the operator's: where reports go (`to`), where the last yes was\nfor (`agreed`) and where the server found they may go at start (`found`), with why they are off\nwhen they are (`why_off`: `never_on`, `switched_off`, `changed_destination`, `none_found`, `unread`, or \"\"), the\noperator's own Sentry's `host` when `found` is `own`, who changed it and when, its `revision`, and\nthe export's counts since the server started, the last failure being a code. Never a DSN."
       },
       "ReportsDraft": {
         "type": "object",

@@ -159,7 +159,7 @@ priv fn re_first(port: u16, pool: sql.pg.Pool, key: str, own: str, makers: str, 
     check(mut failures, got == 1 && keyed == 1, "on, the error reached the operator's Sentry with its key: $got envelopes, $keyed with the key")
     // Off again, at once: the next error is withheld and nothing more is sent.
     let off = re_set(port, cookie, false, "", 1)?
-    check(mut failures, off.status == 200 && json_field(off.body, "to") == "off", "off again: ${off.status} ${off.body}")
+    check(mut failures, off.status == 200 && json_field(off.body, "to") == "off" && json_field(off.body, "why_off") == "switched_off", "off again, as turned off: ${off.status} ${off.body}")
     let (_, before) = re_view(port, cookie)?
     let held = before.map({ move x => x.withheld }) ?? 0
     check(mut failures, re_fault(pool, port, key, pid)? == 500, "the third error is made")
@@ -171,14 +171,13 @@ priv fn re_first(port: u16, pool: sql.pg.Pool, key: str, own: str, makers: str, 
     check(mut failures, again.status == 200 && json_field(again.body, "to") == "own", "on again: ${again.status} ${again.body}")
 }
 
-/// After a restart with the same DSN: still on, and an error reaches the operator's Sentry.
-priv fn re_restarted(port: u16, pool: sql.pg.Pool, key: str, pid: str, own: str, makers: str, mut failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+/// After a restart with the same DSN: still on. An error is made, and the server is stopped at once
+/// after it (by the caller): what is queued under the yes is still sent.
+priv fn re_restarted(port: u16, pool: sql.pg.Pool, key: str, pid: str, mut failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { std.sys.IoError } {
     let cookie = sign_in_as(port, "http://127.0.0.1:$port", "ada", PASSWORD_ADA)?
     let (r, v) = re_view(port, cookie)?
     check(mut failures, v.map({ move x => x.to == "own" && x.agreed == "own" && x.why_off.is_empty() && x.revision == 3 }) ?? false, "restarted, reports are still on for the operator's Sentry: ${r.body}")
     check(mut failures, re_fault(pool, port, key, pid)? == 500, "the restart's error is made")
-    let got = re_wait_envelopes(own, 2, 30_000)
-    check(mut failures, got == 2 && re_connections(makers) == 0, "restarted, the error reached the operator's Sentry and nothing the built-in: $got envelopes")
 }
 
 /// After a restart with no DSN named: the server finds only the built-in, which no one said yes
@@ -253,9 +252,12 @@ test "error reports are off until the operator says yes, go at once to the one d
         // Restarted, the same DSN.
         match move try start_server_env(bin, db_url, ["--sentry-dsn-file", dsn_file.clone()], env.clone()) {
             .Ok(s) => {
-                let ran = try re_restarted(s.port, pool, key, pid, own, makers, mut failures)
+                let ran = try re_restarted(s.port, pool, key, pid, mut failures)
                 check(mut failures, ran.is_ok(), "the restart ran without I/O errors: ${std.text.show(ran)}")
+                // Stopped at once after its error: the error is still sent, as the switch is on.
                 match try stop_server(move s) { .Ok((_, log)) => logs.push(log), .Err(_) => () }
+                let got = re_wait_envelopes(own, 2, 30_000)
+                check(mut failures, got == 2 && re_connections(makers) == 0, "restarted and stopped at once after an error, the error reached the operator's Sentry and nothing the built-in: $got envelopes")
             },
             .Err(e) => check(mut failures, false, "the restart started: ${std.text.show(e)}"),
         }
@@ -270,6 +272,9 @@ test "error reports are off until the operator says yes, go at once to the one d
         }
         // What the server said, in all three runs: the switch's words, and no DSN's key.
         check(mut failures, logs.len() == 3, "all three runs ended and said what they said")
+        // Only the run whose built-in destination is the test's says it was replaced.
+        let replaced = logs.map({ l => l.contains("reports.makers_replaced") })
+        check(mut failures, replaced == [false, false, true], "the run with the test's built-in destination said it was replaced, and only it: ${std.text.show(replaced)}")
         let said = std.text.join(logs, "\n")
         check(mut failures, !said.contains(RE_OWN_KEY) && !said.contains(RE_MAKERS_KEY), "no DSN's key is in what the server said")
         check(mut failures, said.contains("reports.on") && said.contains("reports.off"), "the server said when reports went on and off")

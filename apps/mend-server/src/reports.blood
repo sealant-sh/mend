@@ -9,17 +9,24 @@ namespace mend.server
 /// operator's own Sentry's `host`) and the setting as it is kept: on only while the destination is
 /// the one the yes was for.
 pub fn reports_at_start(found: telemetry.export.ReportsTo, host: str, s: store.ErrorReporting) -> Reports {
-    let base = Reports { found, host: if found is .Own { host.clone() } else { "" } }
+    let base = Reports { found, host: if found is .Own { host.clone() } else { "" }, revision: s.revision }
     if found is .Off { return Reports { why_off: if s.on { "changed_destination" } else { "none_found" }, ..base } }
-    if !s.on { return Reports { why_off: "never_on", ..base } }
+    if !s.on { return Reports { why_off: off_why(s.revision), ..base } }
     let agreed = telemetry.export.ReportsTo.parse(s.agreed) ?? .Off
     if agreed != found || (found is .Own && s.host != host) { return Reports { why_off: "changed_destination", ..base } }
     Reports { to: found, why_off: "", ..base }
 }
 
+/// Why reports are off when their setting, at `revision`, says off: never turned on, or turned off.
+pub fn off_why(revision: i64) -> str { if revision > 0 { "switched_off" } else { "never_on" } }
+
 /// Reads the setting and says where reports go from now on. A setting that cannot be read leaves
-/// them off, and says so.
-pub fn start_reports(found: telemetry.export.ReportsTo, host: str) needs { std.Log, sql.Db, Hub } {
+/// them off, and says so. `replaced`: the built-in destination is a test's (`MEND_TEST_MAKERS_DSN`),
+/// said at once so that reports said to go to Mend's makers never go elsewhere without a word.
+pub fn start_reports(found: telemetry.export.ReportsTo, host: str, replaced: bool) needs { std.Log, sql.Db, Hub } {
+    if replaced {
+        std.Log.log(.Warn, "server.reports", "the built-in destination of error reports is replaced for a test (MEND_TEST_MAKERS_DSN): reports said to go to the people who make Mend go elsewhere", [.Str(telemetry.OUTCOME, "reports.makers_replaced")])
+    }
     let read = try store.error_reporting()
     let r = match read {
         .Ok(s) => {
@@ -37,7 +44,9 @@ pub fn start_reports(found: telemetry.export.ReportsTo, host: str) needs { std.L
     let _ = Hub.set_reports(r)
 }
 
-/// Gives the export each change of where reports go, at once, until the server stops.
+/// Gives the export each change of where reports go, at once, until the server stops. At a stop
+/// it leaves the export as it is: what is queued under a yes is still sent, within the worker's
+/// deadline, and those are often the reports of why it stopped.
 pub fn run_reports(q: telemetry.export.Queue, handle: http.ServerHandle) needs { Hub } {
     let given: u64 = 0
     loop {
@@ -47,11 +56,7 @@ pub fn run_reports(q: telemetry.export.Queue, handle: http.ServerHandle) needs {
             given = r.gen
             Hub.note_reports_applied(given)
         }
-        if handle.is_done() || handle.is_stopping() {
-            // Stopping: nothing more is reported.
-            q.set_reports(.Off)
-            return
-        }
+        if handle.is_done() || handle.is_stopping() { return }
         sleep_ms(REPORTS_TICK_MS)
     }
 }
@@ -81,16 +86,20 @@ pub fn answer_reports(route: api.Route, g: access.Grant, req: http.Request) -> h
         if d.to != now.found.name() { return error_reply(409, "changed", "the server now sends error reports elsewhere than what you were shown: look again, and say yes to where they go now") }
     }
     let to = if d.on { now.found.name() } else { "" }
-    match store.set_error_reporting(g, d.on, to, now.host, d.revision)? {
-        .Done { .. } => {},
+    let revision = match store.set_error_reporting(g, d.on, to, now.host, d.revision)? {
+        .Done { revision } => revision,
         .Changed => return error_reply(409, "changed", "error reporting was changed since you looked: look again"),
         .NotFound => return not_found(),
     }
-    let next = Reports { to: if d.on { now.found } else { .Off }, why_off: if d.on { "" } else { "never_on" }, ..now }
+    let next = Reports { to: if d.on { now.found } else { .Off }, why_off: if d.on { "" } else { off_why(revision) }, revision, ..now }
     let gen = Hub.set_reports(next)
     // Answered only once the export has it: from now on, nothing more leaves after an "off".
     let until = now_ms() + REPORTS_GIVEN_MS
     while Hub.reports_applied() < gen && now_ms() < until { sleep_ms(5) }
+    if Hub.reports_applied() < gen {
+        std.Log.log(.Error, "server.reports", "error reports were ${if d.on { "turned on" } else { "turned off" }}, and the export has not taken it in ${REPORTS_GIVEN_MS} ms", [.Str(telemetry.ERROR_KIND, "reports.not_in_effect"), .Str(telemetry.ERROR_PLACE, "server.reports.set")])
+        return error_reply(503, "not_in_effect", "the setting is kept, but the server has not put it in effect yet: look again in a moment")
+    }
     std.Log.log(.Info, "server.reports", if d.on { "error reports are on, to ${now.found.name()}" } else { "error reports are off" }, [.Str(telemetry.OUTCOME, if d.on { "reports.on" } else { "reports.off" }), .Str(telemetry.STATE, next.to.name())])
     json_reply(200, operator_view(Hub.reports(), store.error_reporting()?))
 }

@@ -229,7 +229,7 @@ priv fn route_contract(r: Route) -> Contract {
         .OperatorEnable => on_id([ok(200, .Done)], .None, [f(409, "operator"), f(409, "not_disabled")]),
         .ServerReports => plain([ok(200, .ReportsView)], .None, []),
         .OperatorReports => plain([ok(200, .OperatorReports)], .None, []),
-        .SetReports => plain([ok(200, .OperatorReports)], .Json(.ReportsDraft), [f(400, "invalid"), f(409, "changed"), f(409, "no_sentry")]),
+        .SetReports => plain([ok(200, .OperatorReports)], .Json(.ReportsDraft), [f(400, "invalid"), f(409, "changed"), f(409, "no_sentry"), f(503, "not_in_effect")]),
         .AnswerRequest => with_op(on_id([ok(200, .AnswerResult)], .Json(.AnswerDraft), [f(409, "not_waiting")])),
         .ListLogins => plain([ok(200, .LoginList)], .None, []),
         .ConnectLogin => plain([ok(201, .LoginView)], .Json(.LoginDraft), [f(400, "cannot_refresh"), f(503, "no_logins")]),
