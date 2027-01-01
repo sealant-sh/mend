@@ -101,6 +101,8 @@ priv struct HubState {
     /// export has been given (`run_reports`).
     reports: Reports = Reports {}
     reports_applied: u64 = 0
+    /// The connected nodes that would send nothing where reports may go (`engine.nodes_without`).
+    nodes_without: Vec<str> = []
 }
 
 /// What the server knows of its error reports: where they may go, as it started (`found`, and the
@@ -260,6 +262,9 @@ pub shareable service Hub {
     fn set_reports(r: Reports) -> u64
     /// What the server knows of its error reports now.
     fn reports() -> Reports
+    /// The connected nodes that would send no error report where they may go: only the engine says.
+    fn set_nodes_without(names: Vec<str>)
+    fn nodes_without() -> Vec<str>
     /// The export has been given generation `gen` (`run_reports`).
     fn note_reports_applied(gen: u64)
     /// The last generation the export has been given.
@@ -597,6 +602,10 @@ pub layer mend.server.Hub.Memory: Hub {
     }
 
     fn reports() -> Reports { std.sync.Shared.with_mutex(st, { mut s => s.reports.clone() }) }
+
+    fn set_nodes_without(names: Vec<str>) { std.sync.Shared.with_mutex(st, { mut s => s.nodes_without = names.clone() }) }
+
+    fn nodes_without() -> Vec<str> { std.sync.Shared.with_mutex(st, { mut s => s.nodes_without.clone() }) }
 
     fn note_reports_applied(gen: u64) { std.sync.Shared.with_mutex(st, { mut s => if gen > s.reports_applied { s.reports_applied = gen } }) }
 

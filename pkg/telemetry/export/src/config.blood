@@ -51,6 +51,19 @@ pub fn ReportsTo.parse(name: str) -> Option<ReportsTo> {
     match name { "off" => .Some(.Off), "makers" => .Some(.Makers), "own" => .Some(.Own), _ => .None }
 }
 
+/// Where a node sends its error reports when its server says `told`, and the node itself can send
+/// to `can` (its `Config.destination()`): a Sentry its own operator named takes them under either
+/// yes; the built-in one only under the makers'; under the operator's own, a node with none of its
+/// own sends nothing, and never to the built-in one (docs/blood-error-reporting.md, "Its nodes").
+pub fn ReportsTo.for_node(told: ReportsTo, can: ReportsTo) -> ReportsTo {
+    match (told, can) {
+        (.Off, _) => .Off,
+        (_, .Own) => .Own,
+        (.Makers, .Makers) => .Makers,
+        _ => .Off,
+    }
+}
+
 /// Sentry.
 pub struct Sentry {
     /// Where envelopes go: `https://host[:port]/api/<project>/envelope/`.

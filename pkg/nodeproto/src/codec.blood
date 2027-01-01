@@ -174,10 +174,14 @@ pub fn export_branch_ok(b: str) -> bool {
 
 /// What is wrong with a message from a node, if anything: an id of the wrong shape, too many
 /// entries, a body out of range, or positions that do not rise by one.
+/// Where error reports go, or may: `off`, `makers` or `own`.
+priv fn reports_word(w: str) -> bool { w == "off" || w == "makers" || w == "own" }
+
 pub fn ToServer.problem(m: ToServer) -> Option<str> {
     match m {
-        .Hello { node, sessions, program, platform, .. } => {
+        .Hello { node, sessions, program, platform, sentry, .. } => {
             if !id_ok(node) { return .Some("node") }
+            if !reports_word(sentry) { return .Some("sentry") }
             if program.len() > MAX_LABEL || platform.len() > MAX_LABEL { return .Some("label") }
             if sessions.len() > MAX_ENTRIES { return .Some("sessions") }
             for s in sessions { if !is_uuid(s.session) { return .Some("session") } }
@@ -218,6 +222,7 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
     match m {
         .Welcome { server, name, .. } => if server.len() > MAX_LABEL || name.len() > 200 { .Some("welcome") } else { .None },
         .Beat => .None,
+        .Reports { to } => if reports_word(to) { .None } else { .Some("reports") },
         .Run { session, turn, prompt, repo, thread, agent, trace, repo_was, .. } => {
             if repo_was.len() > MAX_REPO_WAS { return .Some("repo") }
             for w in repo_was { if w.is_empty() || w.len() > MAX_REPO || w == repo { return .Some("repo") } }
@@ -293,7 +298,7 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
 /// The session a message is about, or `""` for a welcome or a beat.
 pub fn ToNode.session(m: ToNode) -> str {
     match m {
-        .Welcome { .. } | .Beat => "",
+        .Welcome { .. } | .Beat | .Reports { .. } => "",
         .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } | .Answer { session, .. } | .Login { session, .. } | .Git { session, .. } | .Network { session, .. } | .Env { session, .. } => session.clone(),
     }
 }

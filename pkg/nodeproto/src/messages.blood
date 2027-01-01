@@ -6,8 +6,10 @@ namespace nodeproto
 /// secrets (`ToNode.Env`), which a node before it would not give the agent. 18: `Run.repo_was`, the
 /// repository's earlier addresses, which a workspace's `origin` follows from. 19: a project's
 /// Brokered secrets in `ToNode.Env`, with the methods and paths a secret goes with, which a node
-/// before it would not give the proxy.
-pub const VERSION: u8 = 19
+/// before it would not give the proxy. 20: the server's word on where error reports go
+/// (`ToNode.Reports`), and where a node can send them (`Hello.sentry`): a node before it sent to a
+/// Sentry of its own whatever its server said.
+pub const VERSION: u8 = 20
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
@@ -147,7 +149,10 @@ pub struct Mark {
 pub enum ToServer {
     /// The first message on a channel: who the node is and how far each of its logs goes, its
     /// program's version, its platform (`linux/x86_64`) and how many sessions it runs at once.
-    Hello { version: u8, node: str, sessions: Vec<Mark>, program: str, platform: str, slots: u64 }
+    /// `sentry`: where it can send error reports, `own` (a Sentry its operator named), `makers`
+    /// (its program's built-in one only) or `off` (neither): what the operator's page lists of
+    /// the nodes that would send nothing.
+    Hello { version: u8, node: str, sessions: Vec<Mark>, program: str, platform: str, slots: u64, sentry: str = "off" }
     /// What the machine has free for new sessions, in MiB: its memory available, and its disk
     /// where workspaces are kept. Its own word, sent every `ROOM_MS`.
     Room { memory_mib: u64, disk_mib: u64 }
@@ -235,6 +240,10 @@ pub enum ToNode {
     /// `Run`, and again at once for a workspace here when they change. The node keeps them in
     /// memory only.
     Env { session: str, revision: u64, env: Vec<EnvVar>, direct_revision: u64 = 0, brokered: Vec<Brokered> = [], version: u64 = 0 }
+    /// Where the node's error reports go from now on (docs/blood-error-reporting.md, "Its
+    /// nodes"): `off`, `makers` or `own`, the server's switch. Sent after `Welcome` and at each
+    /// change. A node is off until it is told, and off again once its channel is gone. Never a DSN.
+    Reports { to: str }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }

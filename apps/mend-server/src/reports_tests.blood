@@ -53,3 +53,26 @@ test "two changes of where reports go, given out of order, leave what the later 
         assert Hub.set_reports(Reports { found: .Own, to: .Off, why_off: "switched_off", revision: 3 }) > off
     }
 }
+
+test "a node sends where its server says only as it can, and the operator's page lists the nodes that would send nothing" {
+    // A node with a Sentry of its own sends there under either yes, and nothing when off.
+    assert telemetry.export.ReportsTo.for_node(.Own, .Own) is .Own
+    assert telemetry.export.ReportsTo.for_node(.Makers, .Own) is .Own
+    assert telemetry.export.ReportsTo.for_node(.Off, .Own) is .Off
+    // A node with only the built-in one sends there under the makers' yes alone: never under the
+    // operator's own.
+    assert telemetry.export.ReportsTo.for_node(.Makers, .Makers) is .Makers
+    assert telemetry.export.ReportsTo.for_node(.Own, .Makers) is .Off
+    assert telemetry.export.ReportsTo.for_node(.Off, .Makers) is .Off
+    // A node with neither sends nothing.
+    assert telemetry.export.ReportsTo.for_node(.Makers, .Off) is .Off
+    assert telemetry.export.ReportsTo.for_node(.Own, .Off) is .Off
+    // The page's list: under the operator's own, each node without one of its own, once, in order.
+    let links: Vec<(str, str)> = [("laptop", "own"), ("tower", "makers"), ("attic", "off"), ("tower", "makers")]
+    assert nodes_without(.Own, links) == ["attic", "tower"]
+    // Under the makers', only those with neither; with none found, none.
+    assert nodes_without(.Makers, links) == ["attic"]
+    assert nodes_without(.Off, links).is_empty()
+    // A word a node never says counts as none.
+    assert nodes_without(.Makers, [("odd", "elsewhere")]) == ["odd"]
+}

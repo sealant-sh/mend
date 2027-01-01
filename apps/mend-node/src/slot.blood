@@ -121,6 +121,9 @@ pub struct Serve {
     pub keep_every_ms: u64 = KEEP_EVERY_MS
     /// This `serve` start's id: what the node's word on its image (`image.json`) is written under.
     pub start: str = ""
+    /// `MEND_NODE_TEST_ERROR_MS`: a test's error record, said every so many ms, so a test can see
+    /// where error reports go (docs/blood-error-reporting.md). 0, as in use, says none.
+    pub test_error_ms: u64 = 0
     /// How long a session with nothing to do keeps its slot.
     pub idle_ms: u64 = IDLE_MS
     /// How many sessions run at once: the number of slots.

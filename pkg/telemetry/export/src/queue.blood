@@ -85,6 +85,8 @@ pub struct Queue {
     priv errors_wanted: bool
     /// Where error reports go now: off until the program says (`set_reports`).
     priv reports: std.sync.Shared<std.sync.Mutex<ReportsTo>>
+    /// Where they may go, as the configuration found: `Config.destination()`.
+    priv can: ReportsTo = .Off
     /// Whether anything is exported: when not, the queue takes nothing and counts nothing.
     priv on: bool
     /// Whether a collector is named (OTLP): without one, log records and spans are not queued or
@@ -115,7 +117,7 @@ pub fn Queue.new(capacity: u64, errors_wanted: bool, move words: telemetry.Vocab
 pub fn Queue.of(c: Config) -> Queue {
     let ws: Vec<str> = c.codes.clone()
     ws.push(c.service.clone())
-    Queue { on: c.enabled(), collected: c.otlp.is_some(), sample: otel.SampleRule.ratio(c.sample_ratio), ..Queue.new(c.capacity, c.sentry.is_some() || c.makers.is_some(), telemetry.Vocabulary.of(ws)) }
+    Queue { on: c.enabled(), collected: c.otlp.is_some(), sample: otel.SampleRule.ratio(c.sample_ratio), can: c.destination(), ..Queue.new(c.capacity, c.sentry.is_some() || c.makers.is_some(), telemetry.Vocabulary.of(ws)) }
 }
 
 pub fn Queue.capacity(q: Queue) -> u64 { q.cap }
@@ -128,6 +130,9 @@ pub fn Queue.last_error(q: Queue) -> str { std.sync.Shared.with_mutex<str, str>(
 
 /// Where error reports go now.
 pub fn Queue.reports(q: Queue) -> ReportsTo { std.sync.Shared.with_mutex<ReportsTo, ReportsTo>(q.reports) { mut r => r } }
+
+/// Where error reports may go, as the configuration the queue was made of found.
+pub fn Queue.can(q: Queue) -> ReportsTo { q.can }
 
 /// Sends error reports to `to` from now on, or none (`.Off`). Off, no error is queued, and the
 /// worker drops what is waiting before its next request (`worker.blood`).

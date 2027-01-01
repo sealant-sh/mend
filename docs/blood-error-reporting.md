@@ -122,10 +122,6 @@ request's `X-Sentry-Auth`: `mend-telemetry/0.1`). The page says so beside the sw
 
 ## Its nodes
 
-**Not yet so.** Until step 3 is in, a node does not follow the switch: one started with its own
-`SENTRY_DSN` sends its errors there whatever the switch says, and off does not stop it. It never
-sends to the built-in destination. Step 3 removes this paragraph.
-
 A node sends its own errors with its own DSN today. Under the switch, a node sends only while its
 server says so, and to the destination the server's yes was for:
 
@@ -136,6 +132,9 @@ server says so, and to the destination the server's yes was for:
 - **`own`:** the node uses its own DSN. A node without one sends nothing, and never the built-in one.
   The operator's page lists those nodes by name: "these machines have no Sentry of their own named,
   and send nothing".
+  A node's hello says where it can send (`Hello.sentry`: `own`, `makers` or `off`), never a DSN,
+  and the server lists the connected nodes that would send nothing where reports may go
+  (`nodes_without`).
 - The makers' rule for what a report holds is the node's too: with `makers`, its reports carry no
   ids, port or pid.
 - A node starts off, and stays off until told. A node of an older protocol is told nothing and
