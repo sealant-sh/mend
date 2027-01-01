@@ -253,10 +253,13 @@ their own machine, and the organization's owners' machines. The page says so bes
   stores one under another name (an agent's own `OPENAI_API_KEY` as `MYAPP_OPENAI_API_KEY`), and
   `--skip-unread` leaves out the lines not read, except after a quote that never closes, which no
   choice gets past. The plan lists what is skipped and renamed, and why each secret is one.
-- **A URL with a password in it is a secret**, whatever its name: a value holding
-  `scheme://user:pass@…` or `scheme://:pass@…`, percent-encoded or not, is routed to the secrets
-  (`projectenv.url_password`), and `mend env set NAME=VALUE` with one is refused as a name that looks
-  like a secret's is, unless `--variable`.
+- **A URL with a login in it is a secret**, whatever its name (`projectenv.url_credential`): a
+  password (`scheme://user:pass@…` or `scheme://:pass@…`, percent-encoded or not, and one holding a
+  `/`, `?` or `#` that was not encoded, when what follows the last colon before the cut is no port
+  and an @ comes after), or, for http and https, any user part, which is a token
+  (`https://ghp_…@github.com/o/r`). `mend env set NAME=VALUE` with one is refused as a name that
+  looks like a secret's is, unless `--variable`. When in doubt it is a secret: that costs a person
+  one `--variable`, and the other way round a password read by everyone who sees the project.
 - **The cases** of the `.env` reader and of the routing are one file, `pkg/projectenv/testdata/
   dotenv.json`, which `pkg/projectenv`'s tests and the console's read alike: `parse` cases (a file's
   text, the entries it gives, the lines it does not read, with why) and `route` cases (a name and a

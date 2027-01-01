@@ -213,6 +213,48 @@
       "value": "--db=mysql://root:toor@localhost/app --verbose",
       "lane": "secret",
       "why": "its value is a URL with a password in it"
+    },
+    {
+      "case": "a password with a / in it, not encoded",
+      "name": "DATABASE_URL",
+      "value": "postgres://app:pa/ss@db.internal/app",
+      "lane": "secret",
+      "why": "its value is a URL with a password in it"
+    },
+    {
+      "case": "a password with ? and # in it, not encoded",
+      "name": "CACHE_URL",
+      "value": "redis://:pa?ss#1@cache/0",
+      "lane": "secret",
+      "why": "its value is a URL with a password in it"
+    },
+    {
+      "case": "a token as the user of an https URL",
+      "name": "REPO_URL",
+      "value": "https://ghp_madeuptoken0000@github.com/o/r",
+      "lane": "secret",
+      "why": "its value is a URL with a token in it"
+    },
+    {
+      "case": "any user of an http URL",
+      "name": "HOOK_URL",
+      "value": "http://x-token@hooks.example/p",
+      "lane": "secret",
+      "why": "its value is a URL with a token in it"
+    },
+    {
+      "case": "a user with no password, not http",
+      "name": "SSH_URL",
+      "value": "ssh://git@github.com/o/r",
+      "lane": "variable",
+      "why": ""
+    },
+    {
+      "case": "an @ after a port, in the path",
+      "name": "PORTED_URL",
+      "value": "https://api.example.com:8443/u/a:b@c",
+      "lane": "variable",
+      "why": ""
     }
   ]
 }
