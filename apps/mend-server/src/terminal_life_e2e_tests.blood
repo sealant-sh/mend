@@ -69,6 +69,43 @@ priv fn tl_forgotten_ms(r: Rig, sid: str, term: str, from_ns: u64, ms: u64) -> u
 /// The `duration_ms` of the last line of `log` that says `msg`, or 0.
 priv fn tl_said_ms(log: str, msg: str) -> u64 needs { std.sys.Fs } { tl_said_u64(log, msg, "duration_ms") }
 
+/// The id of the terminal `mend shell` says it opened or attached to: the one in its line "a shell
+/// in session …, terminal <id>." or "attached to session …, terminal <id>.", not the first id it
+/// says, which may be a detached one it names. "" when there is none.
+priv fn tl_opened_id(said: str) -> str {
+    for l in said.lines() {
+        if !(l.contains("a shell in session") || l.contains("attached to session")) { continue }
+        let at = (try l.find(", terminal ")).ok() ?? l.len()
+        if at + 27 > l.len() { continue }
+        return l[at + 11..at + 27].clone()
+    }
+    ""
+}
+
+/// Why the node last stopped terminal `id`'s shell, by its record "a terminal's shell was stopped"
+/// in `log`; "" when it has not.
+priv fn tl_stopped_for(log: str, id: str) -> str needs { std.sys.Fs } {
+    let why = ""
+    for l in (std.sys.Fs.read_text(log) ?? "").lines() {
+        if !l.contains("a terminal's shell was stopped") || !l.contains("\"terminal_id\":\"$id\"") { continue }
+        let at = (try l.find("\"reason\":\"")).ok() ?? l.len()
+        if at >= l.len() { continue }
+        let rest = l[at + 10..].clone()
+        why = rest.split("\"")[0].clone()
+    }
+    why
+}
+
+/// Whether `cond` holds within `ms`.
+priv fn wait_true(cond: () -> bool, ms: u64) -> bool needs { std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if cond() { return true }
+        if now_ns() >= deadline { return false }
+        sleep_ms(200)
+    }
+}
+
 /// Whether file `path` says `want` within `ms`.
 priv fn tl_file_until(path: str, want: str, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let deadline = now_ns() + ms * 1_000_000
@@ -460,13 +497,17 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
                 check(mut failures, tl_file_until(std.path.join(shd, "done"), "0", 30_000), "~. ends mend shell, exiting 0: ${std.text.show(std.sys.Fs.read_text(std.path.join(shd, "done")) ?? "")}")
                 let said = std.sys.Fs.read_text(sh_out) ?? ""
                 check(mut failures, said.contains("detached from") && said.contains("--attach"), "and says how to come back: ${std.text.show(said)}")
-                let id_at = (try said.find("terminal ")).ok() ?? 0
-                let shell_term = if said.len() >= id_at + 25 { said[id_at + 9..id_at + 25].clone() } else { "" }
+                // Its own terminal, from the line that says what it opened; not a detached one it names.
+                let shell_term = tl_opened_id(said)
+                check(mut failures, api.is_terminal_id(shell_term) && shell_term != kept && shell_term != tp, "mend shell's own terminal is read from its opening line, and is neither kept nor tp: ${std.text.show(shell_term)}")
+                check(mut failures, said.contains("terminal $kept still runs, detached") || said.contains("terminals ") && said.contains(kept) && said.contains("still run, detached"), "and, opening, it named kept as still running detached: ${std.text.show(said)}")
                 check(mut failures, tl_listed_until(port, r.key, sid, shell_term, "detached", 30_000), "its terminal is left detached, its shell running: $shell_term")
                 let _ = call(port, "POST", "/sessions/$sid/terminals/$shell_term/close", r.key, "")?
             }
             // Nobody comes back: the node's sweep ends it, and the server frees its place.
             check(mut failures, tl_until(r, sid, kept, "gone", 90_000), "a terminal nobody attaches to ends")
+            // Ended by the node's sweep, for being unattached: nothing else closed it.
+            check(mut failures, wait_true({ => tl_stopped_for(rig_path(r, "node2.log"), kept) == "unattached" }, 30_000), "the node stopped it for being unattached: ${tl_stopped_for(rig_path(r, "node2.log"), kept)}")
             check(mut failures, tl_listed_until(port, r.key, sid, kept, "absent", 30_000), "and leaves the list")
             // A stop ends every terminal of the session, attached or detached.
             let (d, td, rest) = tl_open(port, r.key, sid)?
@@ -507,4 +548,11 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
         if !failures.is_empty() { std.sys.Stdio.eprintln("node's last lines:\n${tn_tail(rig_path(r, "node2.log"), 60)}\nserver's last lines:\n${tn_tail(rig_path(r, "server2.log"), 60)}") }
         assert report(failures)
     }
+}
+
+test "mend shell's own terminal is read from the line of what it opened, not from a detached one it names first" {
+    let said = "mend: terminal 8cd9fff0ba28c08a still runs, detached: mend shell s1 --attach 8cd9fff0ba28c08a comes back to it.\nmend: a shell in session s1, terminal c9f998b1e58f450a. exit or Ctrl-D ends it; ~. at a line's start detaches, ~? lists the escapes.\n"
+    assert tl_opened_id(said) == "c9f998b1e58f450a"
+    assert tl_opened_id("mend: attached to session s1, terminal 0123456789abcdef. exit …") == "0123456789abcdef"
+    assert tl_opened_id("mend: terminal 8cd9fff0ba28c08a still runs, detached") == ""
 }
