@@ -294,11 +294,14 @@ time, 22 s in place of 44 in Docker, 19 in place of 45 in a microVM.
     five starts each, sampled from outside every 200 ms) peaked at 22 to 27 MiB, in Docker and
     microVMs alike.
 
-  Between the first run and the later ones, this PR was rebased onto #2367, which changed the
-  node's restore, ship and slot code. Whether that is what changed it is not known yet: a run of
-  the first base is the next PR's. The e2e keeps the bound on every run in CI: the node's peak may
-  grow by less than 64 MiB over a clone of 300 MiB. It is seen to fail with a node that holds the
-  whole bundle (313 MiB).
+  - a run of the first run's own code, before the rebase onto #2367 (its commit 31e81fcaa on
+    ba07e832d), in the same order and count, peaked at 26 and 23 MiB in Docker and 27 and 22 MiB
+    in microVMs, the highest sample 24 and 28 MiB.
+
+  **Not reproduced, in three runs on two bases.** The first run's reading stands unexplained: no
+  code it ran makes it happen again. The e2e keeps the bound on every run in CI: the node's peak
+  may grow by less than 64 MiB over a clone of 300 MiB. It is seen to fail with a node that holds
+  the whole bundle (313 MiB).
 
 ### A forge's repository: not measured
 
