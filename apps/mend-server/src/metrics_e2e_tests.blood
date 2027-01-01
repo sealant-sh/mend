@@ -1,11 +1,11 @@
 namespace mend.server
 
-/// Reads more of the server's stderr until it says where `/metrics` answers; that port, or 0.
-priv fn scraper_port(mut s: Server) -> u16 needs { std.sys.Clock } {
+/// Reads the server's stderr, in its log, until it says where `/metrics` answers; that port, or 0.
+priv fn scraper_port(mut s: Server) -> u16 needs { std.sys.Clock, std.sys.Fs } {
     let marker = "answer on 127.0.0.1:"
     let deadline = now_ns() + 30_000_000_000
     loop {
-        let text = std.bytes.to_str(s.log.view_of()) ?? ""
+        let text = log_text(s.log)
         if (try text.find(marker)) is .Ok(at) {
             let i = at + marker.len()
             let port: u64 = 0
@@ -16,7 +16,7 @@ priv fn scraper_port(mut s: Server) -> u16 needs { std.sys.Clock } {
             return if port > 0 && port <= 65_535 { port.to_u16() } else { 0 }
         }
         if now_ns() > deadline { return 0 }
-        let _ = try s.child.read_stderr_within(mut s.log, 100_000_000)
+        let _ = try s.child.wait_within(100_000_000)
     }
 }
 
