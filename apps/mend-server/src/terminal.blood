@@ -28,6 +28,19 @@ priv fn random_hex(n: u64) -> str needs { std.sys.Random } {
     std.enc.hex_str(b.view_of())
 }
 
+/// Where session `id`'s terminal runs, the node and the workspace's incarnation, or the refusal.
+/// The stand-in is a test hook: it never answers a server a node reaches.
+pub fn terminal_where(g: access.Grant, id: str) -> Result<(str, i64), http.Outcome> needs { sql.Db, Hub } fails { sql.Error } {
+    if Hub.stand_in() {
+        if !Hub.links().is_empty() { return .Err(error_reply(503, "stand_in", "this server was started with MEND_SERVER_TEST_TERMINALS, a test hook, and a node has connected to it: the hook answers no terminal")) }
+        if !store.terminal_stand_in(g, id)? { return .Err(error_reply(409, "not_running", "the session's workspace is not running: send a message to start it")) }
+        return .Ok(("", 1))
+    }
+    let .Some(p) = store.terminal_place(g, id)? else { return .Err(error_reply(409, "not_running", "the session's workspace is not running: send a message to start it")) }
+    if !Hub.links().contains(p.node) { return .Err(error_reply(409, "not_running", "the machine the session's workspace runs on is not connected now")) }
+    .Err(error_reply(501, "not_built", "this server cannot reach a workspace's terminal yet: mend-node does not run terminals in this version"))
+}
+
 /// `POST` and `GET /sessions/{id}/terminals`: a ticket for a terminal, or the open ones.
 pub fn answer_terminals(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { std.Log, sql.Db, Hub, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let .Some(route) = api.Route.from_id(meta.route_id) else { return not_found() }
@@ -51,15 +64,9 @@ pub fn answer_terminals(meta: http.RequestMeta, req: http.Request) -> http.Outco
     }
     let problem = api.size_problem(draft.rows, draft.cols)
     if !problem.is_empty() { return error_reply(400, "size", problem) }
-    // Where it runs. The stand-in is a test hook: it never answers a server a node reaches.
-    let (node, inc) = if Hub.stand_in() {
-        if !Hub.links().is_empty() { return error_reply(503, "stand_in", "this server was started with MEND_SERVER_TEST_TERMINALS, a test hook, and a node has connected to it: the hook answers no terminal") }
-        if !store.terminal_stand_in(g, id)? { return error_reply(409, "not_running", "the session's workspace is not running: send a message to start it") }
-        ("", 1i64)
-    } else {
-        let .Some(p) = store.terminal_place(g, id)? else { return error_reply(409, "not_running", "the session's workspace is not running: send a message to start it") }
-        if !Hub.links().contains(p.node) { return error_reply(409, "not_running", "the machine the session's workspace runs on is not connected now") }
-        return error_reply(501, "not_built", "this server cannot reach a workspace's terminal yet: mend-node does not run terminals in this version")
+    let (node, inc) = match terminal_where(g, id)? {
+        .Ok(w) => w,
+        .Err(refusal) => return refusal,
     }
     let .Some((cred, browser)) = credential_of(req, Hub.web()) else { return unauthorized() }
     let ticket = random_hex(32)

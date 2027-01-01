@@ -84,3 +84,33 @@ test "a terminal's opening is recorded under its grant, and its end by the serve
         checked?
     }
 }
+
+@tag("db")
+test "the terminals a server that died left open are closed as lost at the next start, once" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("terminals lost") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let g = grant_as(ada, .OpenTerminal, sid)? ?? fail sql.Error.NotFound
+                assert terminal_opened(g, sid, "aaaaaaaaaaaaaaaa", 24, 80)?
+                assert terminal_opened(g, sid, "bbbbbbbbbbbbbbbb", 24, 80)?
+                terminals_closed([TermEnd { terminal: "bbbbbbbbbbbbbbbb", session: sid.clone(), person: ada.clone(), org: g.org(), secs: 1, bytes_in: 0, bytes_out: 0, why: "exit" }])?
+                assert terminals_lost()? == 1
+                assert terminals_lost()? == 0
+                let closed = audit_details("terminal.closed")?
+                assert closed.len() == 2
+                let lost: u64 = 0
+                for c in closed { if c.contains("aaaaaaaaaaaaaaaa") && c.contains("server_lost") { lost += 1 } }
+                assert lost == 1
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

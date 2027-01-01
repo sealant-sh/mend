@@ -68,3 +68,11 @@ pub fn terminals_closed(ends: Vec<TermEnd>) needs { sql.Db } fails { sql.Error }
         }
     })?
 }
+
+/// Writes `terminal.closed` as `server_lost` for every terminal opened in the last two days that
+/// has none: a server that died ended them with nothing written. Run by a server that holds the
+/// engine lease before it serves, when no terminal of its own is open yet. Returns how many.
+pub fn terminals_lost() -> u64 needs { sql.Db } fails { sql.Error } {
+    let n = sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) SELECT o.organization_id, o.actor_id, 'terminal.closed', o.subject, jsonb_build_object('terminal', o.detail->>'terminal', 'seconds', 0, 'bytes_in', 0, 'bytes_out', 0, 'why', 'server_lost') FROM audit_events o WHERE o.action = 'terminal.opened' AND o.at > now() - interval '2 days' AND NOT EXISTS (SELECT 1 FROM audit_events c WHERE c.action = 'terminal.closed' AND c.at >= o.at AND c.detail->>'terminal' = o.detail->>'terminal')".exec()?
+    if n < 0 { 0 } else { n.to_u64() }
+}

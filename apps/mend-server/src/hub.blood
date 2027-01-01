@@ -357,6 +357,8 @@ pub shareable service Hub {
     fn terminal_unchecked() -> bool
     fn terminal_orders() -> Vec<TermOrder>
     fn terminal_touched(id: str, wall: str, attached: bool)
+    /// The relay took terminal `id`'s viewer.
+    fn terminal_taken(id: str)
     fn terminal_closed(id: str, now_ms: u64, bytes_in: u64, bytes_out: u64, why: str)
     /// Frees expired tickets, and takes the ended terminals' records.
     fn terminal_ends(now_ms: u64) -> Vec<TermClosed>
@@ -1053,6 +1055,7 @@ pub layer mend.server.Hub.Memory: Hub {
     fn terminal_unchecked() -> bool { std.sync.Shared.with_mutex(st, { mut s => s.terms.unchecked() }) }
     fn terminal_orders() -> Vec<TermOrder> { std.sync.Shared.with_mutex(st, { mut s => s.terms.orders() }) }
     fn terminal_touched(id: str, wall: str, attached: bool) { std.sync.Shared.with_mutex(st, { mut s => s.terms.touched(id, wall, attached) }) }
+    fn terminal_taken(id: str) { std.sync.Shared.with_mutex(st, { mut s => s.terms.taken(id) }) }
     fn terminal_closed(id: str, now_ms: u64, bytes_in: u64, bytes_out: u64, why: str) {
         std.sync.Shared.with_mutex(st, { mut s => s.terms.closed(id, now_ms, bytes_in, bytes_out, why) })
     }

@@ -11,34 +11,34 @@ test "a viewer's frames: bytes, a resize, a ping, and a partial frame left for l
     for b in masked(9, [7]) { rx.push(b) }
     let tail = masked(2, text_of("echo").view_of())
     for i in 0u64..3 { rx.push(tail[i]) }
-    let got = viewer_frames(mut rx)
+    let got = viewer_frames(mut rx, 256)
     assert got == [.Input { bytes: text_of("ls\r") }, .Resize { rows: 40, cols: 100 }, .Ping { payload: [7] }]
     assert rx.len() == 3
     for i in 3u64..tail.len() { rx.push(tail[i]) }
-    assert viewer_frames(mut rx) == [.Input { bytes: text_of("echo") }]
+    assert viewer_frames(mut rx, 256) == [.Input { bytes: text_of("echo") }]
     assert rx.is_empty()
 }
 
 test "a viewer's frame the protocol does not allow closes it with the right code" {
     let unmasked = http.ws_encode_frame(true, 2, text_of("x").view_of(), .None).view_of().to_vec()
-    assert viewer_frames(mut unmasked) == [.Bad { code: api.CLOSE_PROTOCOL, why: "a client's frame must be masked" }]
+    assert viewer_frames(mut unmasked, 256) == [.Bad { code: api.CLOSE_PROTOCOL, why: "a client's frame must be masked" }]
     let fragment = http.ws_encode_frame(false, 2, text_of("x").view_of(), .Some([1, 2, 3, 4])).view_of().to_vec()
-    let got_fragment = viewer_frames(mut fragment)
+    let got_fragment = viewer_frames(mut fragment, 256)
     assert got_fragment.len() == 1 && got_fragment[0] is .Bad { code: api.CLOSE_PROTOCOL, .. }
     let big: Vec<u8> = []
     for _ in 0u64..api.TERMINAL_INPUT_MAX + 1 { big.push('a') }
     let large = masked(2, big.view_of())
-    let got_large = viewer_frames(mut large)
+    let got_large = viewer_frames(mut large, 256)
     assert got_large.len() == 1 && got_large[0] is .Bad { code: api.CLOSE_TOO_BIG, .. }
     let wrong = masked(1, text_of(r#"{"t":"resize","rows":0,"cols":80}"#).view_of())
-    let got_wrong = viewer_frames(mut wrong)
+    let got_wrong = viewer_frames(mut wrong, 256)
     assert got_wrong.len() == 1 && got_wrong[0] is .Bad { code: api.CLOSE_PROTOCOL, .. }
     // Nothing after a bad frame or a close is read.
     let two = masked(8, [3, 232])
     for b in masked(2, text_of("after").view_of()) { two.push(b) }
-    assert viewer_frames(mut two) == [.Close { code: 1000 }]
+    assert viewer_frames(mut two, 256) == [.Close { code: 1000 }]
     let bare = masked(8, [])
-    assert viewer_frames(mut bare) == [.Close { code: 1005 }]
+    assert viewer_frames(mut bare, 256) == [.Close { code: 1005 }]
 }
 
 test "a server's close frame holds its code and a reason cut to 123 bytes on a character" {
@@ -74,4 +74,21 @@ test "the stand-in echoes, answers a resize, and obeys its own lines" {
     assert a.len() == 1
     assert s.input(text_of("idle\r").view_of())[1] == .End { why: .Idle, status: .None }
     assert s.input(text_of(":end nowhere\r").view_of())[1] is .Bytes { .. }
+}
+
+test "the smallest frames are taken at most a turn's worth at a time, the rest left whole for the next" {
+    let rx: Vec<u8> = []
+    let one = masked(2, [])
+    for _ in 0u64..10_000 { for b in one { rx.push(b) } }
+    let total = rx.len()
+    let first = viewer_frames(mut rx, RELAY_FRAMES_PER_TURN)
+    assert first.len() == RELAY_FRAMES_PER_TURN
+    assert rx.len() == total - RELAY_FRAMES_PER_TURN * one.len()
+    let turns: u64 = 1
+    while !rx.is_empty() {
+        let got = viewer_frames(mut rx, RELAY_FRAMES_PER_TURN)
+        assert got.len() > 0
+        turns += 1
+    }
+    assert turns == (10_000 + RELAY_FRAMES_PER_TURN - 1) / RELAY_FRAMES_PER_TURN
 }

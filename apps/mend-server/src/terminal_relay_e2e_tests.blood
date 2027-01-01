@@ -1,0 +1,263 @@
+namespace mend.server
+
+// The relay's one thread, shared by every terminal, on a real mend-server with the test stand-in
+// (MEND_SERVER_TEST_TERMINALS): 32 viewers that never read beside one that echoes, a flood of the
+// smallest frames, pings that are never read, a key sent with the upgrade, a viewer whose
+// connection is gone before the relay has it, what the server's CPU does with a terminal idle,
+// and a server stopped with a terminal open. Its numbers are `access:` lines, which CI shows.
+
+/// Nanoseconds the process `pid`, a server this test started, has run on a CPU: every thread's.
+priv fn cpu_ns(pid: u64) -> u64 needs { std.sys.Fs } {
+    let total: u64 = 0
+    for t in (try std.sys.Fs.list("/proc/$pid/task")).ok() ?? [] {
+        let text = std.sys.Fs.read_text("/proc/$pid/task/${t.name}/schedstat") ?? ""
+        total += std.num.parse_u64(text.split(" ").get_cloned(0) ?? "") ?? 0
+    }
+    total
+}
+
+priv fn raw_send(raw: i32, bytes: Vec<u8>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(raw)
+    let sent = try std.sys.Net.send(fd, bytes.view_of())
+    let _ = std.os.into_raw(move fd)
+    sent?
+}
+
+priv fn raw_until(raw: i32, mut rx: Vec<u8>, mut lines: Vec<str>, want: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let fd = std.os.from_raw(raw)
+    let came = ws_until(fd, mut rx, mut lines, want, ms)
+    let _ = std.os.into_raw(move fd)
+    came
+}
+
+/// Pushes `bytes` again and again, as much as the socket takes, for `ms`: how many it took.
+priv fn raw_push(raw: i32, bytes: Vec<u8>, ms: u64) -> u64 needs { std.sys.Net, std.sys.Clock } {
+    let fd = std.os.from_raw(raw)
+    let tx = std.bytes.Bytes.new()
+    tx.push_bytes(bytes.view_of())
+    let deadline = now_ns() + ms * 1_000_000
+    let total: u64 = 0
+    let at: u64 = 0
+    while now_ns() < deadline {
+        let n = try std.sys.Net.send_from(fd, tx, at)
+        match n {
+            .Ok(k) => {
+                total += k
+                at += k
+                if at >= tx.len() { at = 0 }
+            },
+            .Err(_) => sleep_ms(2),
+        }
+    }
+    let _ = std.os.into_raw(move fd)
+    total
+}
+
+priv fn raw_close(raw: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
+
+/// A ticket for a terminal of `sid` by `key`, and its WebSocket opened: the raw connection, the
+/// terminal, and what came after the head. 0 for a connection that did not open.
+priv fn open_term(port: u16, sid: str, key: str, early: Vec<u8>) -> (i32, str, Vec<u8>) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let r = send(port, "POST", "/sessions/$sid/terminals", key, "", "", r#"{"rows":24,"cols":80}"#)?
+    if r.status != 201 { return (0, "", []) }
+    let (ticket, terminal) = ticket_of(r)
+    let (fd, st, _, rest) = ws_open_early(port, sid, ticket, key_auth(key), early)?
+    if st != 101 {
+        std.sys.Net.close_quiet(move fd)
+        return (0, terminal, [])
+    }
+    (std.os.into_raw(move fd), terminal, rest)
+}
+
+/// How long an echo on `raw` took, in ms, or 0 when it never came.
+priv fn echo_ms(raw: i32, mut rx: Vec<u8>, word: str) -> u64 needs { std.sys.Net, std.sys.Clock } {
+    let lines: Vec<str> = []
+    let at = now_ns()
+    if (try raw_send(raw, ws_input("$word\r"))).is_err() { return 0 }
+    if !raw_until(raw, mut rx, mut lines, "bin:$word", 20_000) { return 0 }
+    std.num.max(1, (now_ns() - at) / 1_000_000)
+}
+
+@tag("db")
+@tag("access")
+test "the relay's one thread: viewers that never read, the smallest frames and pings unread hold up no one, a key sent with the upgrade is echoed, and a stopped server records its terminals" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "the relay's one thread: viewers that never read, the smallest frames and pings unread hold up no one, a key sent with the upgrade is echoed, and a stopped server records its terminals"
+        let .Some((url, bin)) = needs_server(name) else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let failures: Vec<str> = []
+        let seeded: Option<(str, str)> = try seed_ada(bin, db_url, pool, mut failures)
+        let started: Result<Server, std.sys.IoError> = if seeded.is_some() { try start_server_env(bin, db_url, [], ["MEND_SERVER_TEST_TERMINALS=1"]) } else { .Err(std.sys.IoError { kind: .NotFound, path: "the world's first person" }) }
+        let srv = match move started {
+            .Ok(s) => s,
+            .Err(e) => {
+                provide { tls.Disabled } { pool.close() }
+                store.drop_scratch(base, db)?
+                fail e
+            },
+        }
+        let (ada_key, ada_id) = seeded ?? ("", "")
+        let pid = srv.child.pid().to_u64()
+        let left_open = ""
+        let ran = try {
+            let w = build_world(srv.port, ada_key, ada_id, mut failures)?
+            let p = w.port
+            let key = w.people[0].key.clone()
+            let project = ""
+            for t in w.projects { if t.creator == ada_id && t.shared { project = t.id.clone() } }
+            let sids: Vec<str> = []
+            for i in 0u64..10 {
+                let r = send(p, "POST", "/sessions", key, "", "", "{\"project_id\":\"$project\",\"title\":\"t$i\"}")?
+                sids.push(json_field(r.body, "id"))
+            }
+            check(mut failures, sids.len() == 10 && api.is_uuid(sids[9]), "ten sessions to open terminals in: ${std.text.show(sids)}")
+
+            // The server's CPU idle, then with one terminal open and idle.
+            // wait: the server settles after the world is built, before it is measured.
+            sleep_ms(1_000)
+            let c0 = cpu_ns(pid)
+            // wait: three seconds of an idle server, to measure what it costs.
+            sleep_ms(3_000)
+            let idle0 = (cpu_ns(pid) - c0) / 3_000_000
+            let (e, _, erest) = open_term(p, sids[0], key, [])?
+            check(mut failures, e != 0, "the echoing terminal opens")
+            let erx = erest
+            check(mut failures, echo_ms(e, mut erx, "hello") > 0, "the echoing terminal echoes")
+            let c1 = cpu_ns(pid)
+            // wait: three seconds of one idle terminal, to measure what the relay's loop costs.
+            sleep_ms(3_000)
+            let idle1 = (cpu_ns(pid) - c1) / 3_000_000
+            std.sys.Stdio.eprintln("access: the server's CPU over 3 s idle: ${idle0} per mille with no terminal, ${idle1} per mille with one open and idle")
+
+            // 32 viewers that never read, each sent far more than the limit.
+            let slow: Vec<i32> = []
+            let rss0 = rss_kib(pid)
+            for s in 1u64..9 {
+                for _ in 0u64..4 {
+                    let (raw, _, _) = open_term(p, sids[s], key, [])?
+                    if raw == 0 { failures.push("a slow viewer of session $s did not open"); continue }
+                    slow.push(raw)
+                    let _ = try raw_send(raw, ws_input(":emit 50000000\r")) // discard: a send that fails leaves that viewer idle, which the count below shows
+                }
+            }
+            check(mut failures, slow.len() == 32, "32 viewers that never read: ${slow.len()}")
+            // wait: the floods fill every socket and pass the relay's limit before the echo is timed.
+            sleep_ms(2_000)
+            let c2 = cpu_ns(pid)
+            let t2 = now_ns()
+            let worst: u64 = 0
+            for i in 0u64..20 {
+                let ms = echo_ms(e, mut erx, "a$i")
+                check(mut failures, ms > 0, "echo $i beside 32 floods came back")
+                worst = std.num.max(worst, ms)
+            }
+            let cpu_pct = (cpu_ns(pid) - c2) * 1_000 / std.num.max(1, now_ns() - t2)
+            let rss_grew = rss_kib(pid) - std.num.min(rss0, rss_kib(pid))
+            std.sys.Stdio.eprintln("access: beside 32 viewers that never read, the slowest of 20 echoes took $worst ms; the server's CPU $cpu_pct per mille meanwhile, its memory ${rss_grew / 1024} MiB more")
+            check(mut failures, worst < 2_000, "32 viewers that never read hold up no one: the slowest echo took $worst ms")
+            check(mut failures, rss_grew < 256 * 1024, "32 viewers behind hold at most their limit each: ${rss_grew / 1024} MiB more")
+            for raw in slow { raw_close(raw) }
+            // The closed ones leave: their sessions' places are free again.
+            let deadline = now_ns() + 20_000_000_000
+            let l = send(p, "GET", "/sessions/${sids[1]}/terminals", key, "", "", "")?
+            while now_ns() < deadline && l.body != r#"{"terminals":[]}"# {
+                sleep_ms(100)
+                l = send(p, "GET", "/sessions/${sids[1]}/terminals", key, "", "", "")?
+            }
+            check(mut failures, l.body == r#"{"terminals":[]}"#, "the slow viewers' terminals end with their connections: ${l.body}")
+
+            // The smallest frames, as fast as the socket takes them, beside the echo.
+            let (f, _, _) = open_term(p, sids[1], key, [])?
+            check(mut failures, f != 0, "the flooding terminal opens")
+            let tiny: Vec<u8> = []
+            let one = ws_masked(2, [])
+            for _ in 0u64..174_762 { for b in one { tiny.push(b) } }
+            let pushed: u64 = 0
+            let tworst: u64 = 0
+            for i in 0u64..10 {
+                pushed += raw_push(f, tiny, 300)
+                let ms = echo_ms(e, mut erx, "b$i")
+                check(mut failures, ms > 0, "echo $i beside a flood of the smallest frames came back")
+                tworst = std.num.max(tworst, ms)
+            }
+            std.sys.Stdio.eprintln("access: beside ${pushed / 1024} KiB of empty frames, the slowest of 10 echoes took $tworst ms")
+            check(mut failures, tworst < 2_000, "a flood of the smallest frames holds up no one: $tworst ms")
+            raw_close(f)
+
+            // Pings, never read: the server stops reading them, and its memory stays bounded.
+            let (g, _, _) = open_term(p, sids[2], key, [])?
+            check(mut failures, g != 0, "the pinging terminal opens")
+            let pings: Vec<u8> = []
+            let ping = ws_masked(9, std.bytes.of_str("p".repeat(125)).view_of())
+            for _ in 0u64..8_000 { for b in ping { pings.push(b) } }
+            let before = rss_kib(pid)
+            let taken = raw_push(g, pings, 3_000)
+            let grew = rss_kib(pid) - std.num.min(before, rss_kib(pid))
+            std.sys.Stdio.eprintln("access: pings never read: the server took ${taken / 1024} KiB of them in 3 s, its memory ${grew / 1024} MiB more")
+            // It goes on reading pings while the one pong it owes each turn is taken; once those
+            // pass the limit it reads no more. Either way its memory stays where it was.
+            check(mut failures, grew < 64 * 1024, "pings never read cost the server no memory: ${taken / 1024} KiB taken, ${grew / 1024} MiB more")
+            check(mut failures, echo_ms(e, mut erx, "c") > 0, "the echo goes on beside pings never read")
+            raw_close(g)
+
+            // A key sent in the same write as the upgrade is echoed, and nothing after it.
+            let (k, _, krest) = open_term(p, sids[3], key, ws_input("early\r"))?
+            check(mut failures, k != 0, "a terminal opened with a key sent early")
+            let krx = krest
+            let klines: Vec<str> = []
+            check(mut failures, raw_until(k, mut krx, mut klines, "bin:early", 10_000), "the early key is echoed: ${std.text.show(klines)}")
+            check(mut failures, !raw_until(k, mut krx, mut klines, "bin:", 1_000) && klines.len() == 1, "nothing follows the early key's echo: ${std.text.show(klines)}")
+            raw_close(k)
+
+            // A ticket spent by a connection that is gone at once: its place is free again.
+            let r = send(p, "POST", "/sessions/${sids[4]}/terminals", key, "", "", r#"{"rows":24,"cols":80}"#)?
+            let (gt, _) = ticket_of(r)
+            let gfd = connect(p)?
+            let _ = try std.sys.Net.send(gfd, std.bytes.of_str(ws_request(sids[4], gt, key_auth(key))).view_of()) // discard: the connection goes at once either way
+            std.sys.Net.close_quiet(move gfd)
+            for _ in 0u64..3 { let _ = send(p, "POST", "/sessions/${sids[4]}/terminals", key, "", "", r#"{"rows":24,"cols":80}"#)? }
+            let freed_at = now_ns()
+            let freed = false
+            while !freed && now_ns() < freed_at + 20_000_000_000 {
+                let again = send(p, "POST", "/sessions/${sids[4]}/terminals", key, "", "", r#"{"rows":24,"cols":80}"#)?
+                if again.status == 201 { freed = true } else { sleep_ms(200) }
+            }
+            std.sys.Stdio.eprintln("access: a ticket spent by a connection gone at once freed its place in ${(now_ns() - freed_at) / 1_000_000} ms")
+            check(mut failures, freed, "a ticket spent by a connection gone at once frees its place")
+            raw_close(e)
+
+            // A terminal left open as the server stops.
+            let (t, tid, _) = open_term(p, sids[5], key, [])?
+            check(mut failures, t != 0, "the terminal left open opens")
+            left_open = tid
+            raw_close(t)
+            let (t2fd, _, _) = open_term(p, sids[6], key, [])?
+            // Kept open across the stop: closed by the server, then here.
+            if t2fd == 0 { failures.push("the terminal kept across the stop did not open") }
+            left_open = "$left_open ${if t2fd == 0 { "" } else { "kept" }}"
+            let _ = t2fd
+        }
+        let stopped = try stop_server(move srv)
+        let _ = stopped
+        // Every terminal opened has its close: those the stop ended, and the tickets never used.
+        let unclosed = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+            (try sql"SELECT count(*) FROM audit_events o WHERE o.action = 'terminal.opened' AND NOT EXISTS (SELECT 1 FROM audit_events c WHERE c.action = 'terminal.closed' AND c.detail->>'terminal' = o.detail->>'terminal')".scalar<i64>()).ok() ?? -1
+        }
+        let stopping = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+            (try sql"SELECT count(*) FROM audit_events WHERE action = 'terminal.closed' AND detail->>'why' = 'server_stopping'".scalar<i64>()).ok() ?? -1
+        }
+        provide { tls.Disabled } { pool.close() }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran.err())}")
+        check(mut failures, unclosed == 0, "every terminal opened has its close after the stop: $unclosed have none")
+        check(mut failures, stopping >= 1, "the terminal open as the server stopped is recorded as server_stopping: $stopping ($left_open)")
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}

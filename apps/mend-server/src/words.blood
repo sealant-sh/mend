@@ -68,6 +68,8 @@ pub fn words() -> Vec<str> {
         "moved",
         "access",
         "replaced",
+        "lost",
+        "server_lost",
         "server.feeder.run_feeder",
         "login.unopened",
         "server.gitlend",

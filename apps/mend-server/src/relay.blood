@@ -1,20 +1,25 @@
 namespace mend.server
 
 // The relay thread: every terminal's WebSocket, after its 101 (docs/blood-terminals.md). One
-// thread, never waiting: sockets without blocking, as the engine's channels are, a bounded number
-// of bytes each turn of the loop for each viewer, so one that types a flood or never reads holds
-// up no one else. A viewer that falls `RELAY_LAG_MAX` behind loses only its own output, and is
-// told where (`skipped`). Nothing here asks the database: the feeder decides access again and the
-// relay reads its answer (`Hub.terminal_orders`). Until nodes run terminals (piece 2), the shell
-// at the other end is the stand-in's, for tests (standin.blood).
+// thread for all of them, never waiting: sockets without blocking, as the engine's channels are,
+// and a bounded amount of work each turn of the loop for each viewer, so one that types a flood,
+// sends the smallest frames it can, or never reads holds up no one else. A viewer that falls
+// `RELAY_LAG_MAX` behind is not read until it catches up (TCP holds it back), and loses only its
+// own output, told where (`skipped`). Viewers are changed in place and never copied. Nothing here
+// asks the database: the feeder decides access again and the relay reads its answer
+// (`Hub.terminal_orders`). Until nodes run terminals (piece 2), the shell at the other end is the
+// stand-in's, for tests (standin.blood).
 
-/// The most read from one viewer in one turn of the loop: one frame of the largest, and its head.
+/// The most read from one viewer in one turn of the loop, and the most of its bytes kept unread
+/// at once: one frame of the largest, and its head.
 pub const RELAY_READ_PER_TURN: u64 = 65_550
+/// The most of one viewer's frames acted on in one turn: the rest wait for the next.
+pub const RELAY_FRAMES_PER_TURN: u64 = 256
 /// The most of the shell's output queued for one viewer in one turn.
 pub const RELAY_OUT_PER_TURN: u64 = 32_768
-/// A viewer this far behind is given no more output until it reads: what it missed is skipped.
+/// A viewer this far behind is given no more output, and not read, until it catches up.
 pub const RELAY_LAG_MAX: u64 = 1_048_576
-/// A ping this often; a viewer not heard from for `RELAY_DEAD_MS` is gone.
+/// A ping this often; a viewer neither heard from nor taking bytes for `RELAY_DEAD_MS` is gone.
 pub const RELAY_PING_MS: u64 = 25_000
 pub const RELAY_DEAD_MS: u64 = 60_000
 /// How long a close waits for its frame to be read before the connection is cut.
@@ -35,45 +40,55 @@ pub enum Inbound {
     Bad { code: u16, why: str }
 }
 
-/// Takes every whole frame at the front of `rx`, leaving a partial one. A client's frames must be
-/// masked and whole (no fragments); a binary frame is at most `api.TERMINAL_INPUT_MAX`. Stops at
-/// the first close or bad frame.
-pub fn viewer_frames(mut rx: Vec<u8>) -> Vec<Inbound> {
+/// Takes at most `max` whole frames from the front of `rx`, decoding each where the last one
+/// ended and cutting `rx` once: a partial frame, and any past `max`, stay for later. A client's
+/// frames must be masked and whole (no fragments); a binary frame is at most
+/// `api.TERMINAL_INPUT_MAX`. Stops at the first close or bad frame.
+pub fn viewer_frames(mut rx: Vec<u8>, max: u64) -> Vec<Inbound> {
     let out: Vec<Inbound> = []
-    loop {
-        if rx.is_empty() { return out }
-        let d = http.ws_decode_frame(rx.view_of(), api.TERMINAL_INPUT_MAX)
+    let at: u64 = 0
+    let stop = false
+    while !stop && at < rx.len() && out.len() < max {
+        let d = http.ws_decode_frame(rx[at..], api.TERMINAL_INPUT_MAX)
         match d {
-            .Incomplete => return out,
-            .TooLarge { .. } => { out.push(.Bad { code: api.CLOSE_TOO_BIG, why: "a frame larger than ${api.TERMINAL_INPUT_MAX} bytes" }); return out },
-            .Malformed => { out.push(.Bad { code: api.CLOSE_PROTOCOL, why: "a frame that is not one" }); return out },
+            .Incomplete => stop = true,
+            .TooLarge { .. } => { out.push(.Bad { code: api.CLOSE_TOO_BIG, why: "a frame larger than ${api.TERMINAL_INPUT_MAX} bytes" }); stop = true },
+            .Malformed => { out.push(.Bad { code: api.CLOSE_PROTOCOL, why: "a frame that is not one" }); stop = true },
             .Frame { frame, consumed } => {
-                let rest = rx[consumed..].to_vec()
-                rx = rest
-                if !frame.masked { out.push(.Bad { code: api.CLOSE_PROTOCOL, why: "a client's frame must be masked" }); return out }
-                if !frame.fin || frame.opcode == 0 { out.push(.Bad { code: api.CLOSE_PROTOCOL, why: "a frame in fragments" }); return out }
-                match frame.opcode {
-                    2 => out.push(.Input { bytes: frame.payload.clone() }),
-                    1 => {
-                        let text = (std.text.from_utf8_slice(frame.payload.view_of()) ?? "").clone()
-                        match api.read_control(text) {
-                            .Ok(.Resize { rows, cols }) => out.push(.Resize { rows, cols }),
-                            .Err(why) => { out.push(.Bad { code: api.CLOSE_PROTOCOL, why: why.clone() }); return out },
-                        }
-                    },
-                    8 => {
-                        let p = frame.payload.clone()
-                        let code: u16 = if p.len() >= 2 { (p[0].to_u16() << 8) | p[1].to_u16() } else { 1005 }
-                        out.push(.Close { code })
-                        return out
-                    },
-                    9 => out.push(.Ping { payload: frame.payload.clone() }),
-                    10 => out.push(.Pong),
-                    _ => { out.push(.Bad { code: api.CLOSE_PROTOCOL, why: "an opcode the terminal does not use" }); return out },
+                at += consumed
+                if !frame.masked { out.push(.Bad { code: api.CLOSE_PROTOCOL, why: "a client's frame must be masked" }); stop = true }
+                else if !frame.fin || frame.opcode == 0 { out.push(.Bad { code: api.CLOSE_PROTOCOL, why: "a frame in fragments" }); stop = true }
+                else {
+                    match frame.opcode {
+                        2 => out.push(.Input { bytes: frame.payload.clone() }),
+                        1 => {
+                            let text = (std.text.from_utf8_slice(frame.payload.view_of()) ?? "").clone()
+                            match api.read_control(text) {
+                                .Ok(.Resize { rows, cols }) => out.push(.Resize { rows, cols }),
+                                .Err(why) => { out.push(.Bad { code: api.CLOSE_PROTOCOL, why: why.clone() }); stop = true },
+                            }
+                        },
+                        8 => {
+                            let p = frame.payload.clone()
+                            let code: u16 = if p.len() >= 2 { (p[0].to_u16() << 8) | p[1].to_u16() } else { 1005 }
+                            out.push(.Close { code })
+                            stop = true
+                        },
+                        9 => out.push(.Ping { payload: frame.payload.clone() }),
+                        10 => out.push(.Pong),
+                        _ => { out.push(.Bad { code: api.CLOSE_PROTOCOL, why: "an opcode the terminal does not use" }); stop = true },
+                    }
                 }
             },
         }
     }
+    // One cut for the whole turn: what was taken goes, once.
+    if at >= rx.len() { rx.clear() } else if at > 0 {
+        let rest = rx.len() - at
+        rx.copy_within(0, at, rest)
+        rx.truncate(rest)
+    }
+    out
 }
 
 /// A close frame of the server's: the code, and a reason cut to the 123 bytes a close holds.
@@ -99,6 +114,8 @@ priv struct Viewer {
     bytes_out: u64 = 0
     /// Output not sent since the viewer fell behind: said with `skipped` once it catches up.
     skipped: u64 = 0
+    /// The last ping's payload, not yet answered: at most one pong is owed.
+    pong: Option<Vec<u8>> = .None
     heard_ms: u64
     pinged_ms: u64
     touched_ms: u64 = 0
@@ -135,13 +152,15 @@ priv fn relay_nonblocking(raw: i32) -> bool needs { std.sys.Net } {
 
 priv fn Viewer.unsent(v: Viewer) -> u64 { v.out.len() - v.sent }
 
+priv fn Viewer.behind(v: Viewer) -> bool { v.unsent() > RELAY_LAG_MAX }
+
 priv fn Viewer.queue(mut v: Viewer, frame: std.bytes.Bytes) { v.out.push_bytes(frame.view_of()) }
 
 /// Terminal bytes for the viewer, in frames of at most `api.TERMINAL_OUTPUT_MAX`; skipped while
 /// it is too far behind.
 priv fn Viewer.bytes(mut v: Viewer, b: [u8]) {
     if b.is_empty() { return }
-    if v.unsent() > RELAY_LAG_MAX {
+    if v.behind() {
         v.skipped += b.len()
         return
     }
@@ -160,9 +179,10 @@ priv fn Viewer.bytes(mut v: Viewer, b: [u8]) {
 
 priv fn Viewer.text(mut v: Viewer, t: str) { v.queue(http.ws_encode_frame(true, 1, std.bytes.of_str(t).view_of(), .None)) }
 
-/// Ends the viewer: its last words as a text frame when it has them, then the close.
+/// Ends the viewer: its last words as a text frame when it has them, then the close. Said once,
+/// and small, whatever it had queued before.
 priv fn Viewer.end(mut v: Viewer, code: u16, reason: str, ended: Option<(api.Ended, Option<i64>)>, why: str, now: u64) {
-    if v.closing_ms != 0 { return }
+    if v.closing_ms != 0 || v.done { return }
     if ended is .Some((e, status)) { v.text(api.ended_frame(e, status)) }
     v.queue(close_frame(code, reason))
     v.closing_ms = now + RELAY_CLOSE_MS
@@ -179,36 +199,45 @@ priv fn Viewer.said(mut v: Viewer, outs: Vec<StandOut>, now: u64) {
     }
 }
 
-/// Reads what the viewer sent, at most `RELAY_READ_PER_TURN`, and acts on it. Returns whether
-/// anything was read.
+/// Reads what the viewer sent, at most `RELAY_READ_PER_TURN` kept, unless it is behind, and acts
+/// on at most `RELAY_FRAMES_PER_TURN` of its frames, the ones it sent with its upgrade first.
+/// Returns whether it did anything.
 priv fn Viewer.read(mut v: Viewer, now: u64) -> bool needs { std.Log, Hub, std.sys.Net, std.sys.Clock } {
-    let buf = std.bytes.Bytes.new()
-    let got = try relay_recv(v.raw, mut buf, RELAY_READ_PER_TURN)
-    let n = match got {
-        .Ok(0) => {
-            // It went without a close: the terminal ends with it, until piece 3 keeps it.
-            v.why = "closed"
-            v.done = true
-            return true
-        },
-        .Ok(k) => k,
-        .Err(err) => {
-            if err.kind is .WouldBlock { return false }
-            v.why = "closed"
-            v.done = true
-            return true
-        },
+    // Behind: not read, so TCP holds it back, and owed nothing more than it is.
+    if v.behind() { return false }
+    let busy = false
+    if v.rx.len() < RELAY_READ_PER_TURN {
+        let buf = std.bytes.Bytes.new()
+        let got = try relay_recv(v.raw, mut buf, RELAY_READ_PER_TURN - v.rx.len())
+        match got {
+            .Ok(0) => {
+                // It went without a close: the terminal ends with it, until piece 3 keeps it.
+                v.why = "closed"
+                v.done = true
+                return true
+            },
+            .Ok(_) => {
+                for b in buf.view_of() { v.rx.push(b) }
+                v.heard_ms = now
+                busy = true
+            },
+            .Err(err) => {
+                if !(err.kind is .WouldBlock) {
+                    v.why = "closed"
+                    v.done = true
+                    return true
+                }
+            },
+        }
     }
-    let _ = n
-    for b in buf.view_of() { v.rx.push(b) }
-    v.heard_ms = now
-    for f in viewer_frames(mut v.rx) {
+    if v.rx.is_empty() { return busy }
+    for f in viewer_frames(mut v.rx, RELAY_FRAMES_PER_TURN) {
         match f {
             .Input { bytes } => {
                 v.bytes_in += bytes.len()
                 let outs = v.shell.input(bytes.view_of())
                 v.said(outs, now)
-                if now >= v.touched_ms + RELAY_TOUCH_MS {
+                if !bytes.is_empty() && now >= v.touched_ms + RELAY_TOUCH_MS {
                     Hub.terminal_touched(v.id, wall_text(), true)
                     v.touched_ms = now
                 }
@@ -217,7 +246,8 @@ priv fn Viewer.read(mut v: Viewer, now: u64) -> bool needs { std.Log, Hub, std.s
                 let outs = v.shell.resize(rows, cols)
                 v.said(outs, now)
             },
-            .Ping { payload } => v.queue(http.ws_encode_frame(true, 10, payload.view_of(), .None)),
+            // Only the last ping is answered: a client that pings and never reads is owed one.
+            .Ping { payload } => v.pong = .Some(payload.clone()),
             .Pong => (),
             .Close { code } => {
                 // Its close answered with its own code, as RFC 6455 asks.
@@ -234,12 +264,16 @@ priv fn Viewer.read(mut v: Viewer, now: u64) -> bool needs { std.Log, Hub, std.s
 }
 
 /// Writes what the viewer's socket takes now. `false` when it broke.
-priv fn Viewer.flush(mut v: Viewer) -> bool needs { std.sys.Net } {
+priv fn Viewer.flush(mut v: Viewer, now: u64) -> bool needs { std.sys.Net } {
     while v.sent < v.out.len() {
         let n = try relay_send_from(v.raw, v.out, v.sent)
         match n {
             .Ok(0) => break,
-            .Ok(k) => v.sent += k,
+            .Ok(k) => {
+                v.sent += k
+                // Taking bytes is being there, whether or not it says anything.
+                v.heard_ms = now
+            },
             .Err(err) => {
                 if err.kind is .WouldBlock { break }
                 return false
@@ -256,6 +290,54 @@ priv fn Viewer.flush(mut v: Viewer) -> bool needs { std.sys.Net } {
         v.sent = 0
     }
     true
+}
+
+/// One turn for one viewer, in place: what the feeder said of it, what it sent, what its shell
+/// owes, a ping, and what its socket takes. Returns whether it did anything.
+priv fn Viewer.turn(mut v: Viewer, order: Option<TermOrder>, now: u64) -> bool needs { std.Log, Hub, std.sys.Net, std.sys.Clock } {
+    if v.done { return false }
+    let busy = false
+    match order {
+        .None => if !v.replaced { v.end(api.CLOSE_FAILED, "the server lost this terminal", .None, "failed", now) },
+        .Some(o) => {
+            v.checked = o.checked
+            if o.end is .Some(e) && !v.replaced { v.end(e.close_code(), "the terminal ended: ${e.word()}", .Some((e, .None)), e.word(), now) }
+        },
+    }
+    // Nothing is read or relayed until the feeder has decided again for this viewer.
+    if v.closing_ms == 0 && v.checked {
+        if v.read(now) { busy = true }
+        if v.closing_ms == 0 && !v.done && v.shell.owed > 0 {
+            if v.behind() {
+                // Behind: what it cannot take is skipped, and the stand-in does not wait.
+                let n = std.num.min(v.shell.owed, RELAY_OUT_PER_TURN)
+                v.shell.owed -= n
+                v.skipped += n
+            } else {
+                let chunk = v.shell.pull(RELAY_OUT_PER_TURN)
+                v.bytes(chunk.view_of())
+                busy = true
+            }
+        }
+        if v.pong is .Some(p) && !v.behind() {
+            v.queue(http.ws_encode_frame(true, 10, p.view_of(), .None))
+            v.pong = .None
+        }
+    }
+    if !v.done && v.closing_ms == 0 && now >= v.pinged_ms + RELAY_PING_MS {
+        if !v.behind() { v.queue(http.ws_encode_frame(true, 9, [], .None)) }
+        v.pinged_ms = now
+    }
+    if !v.done && v.closing_ms == 0 && now >= v.heard_ms + RELAY_DEAD_MS {
+        v.why = "gone"
+        v.done = true
+    }
+    if !v.done && !v.flush(now) {
+        if v.why.is_empty() { v.why = "closed" }
+        v.done = true
+    }
+    if v.closing_ms != 0 && (v.unsent() == 0 || now >= v.closing_ms) { v.done = true }
+    busy
 }
 
 /// Runs every terminal's WebSocket until the server stops, then closes each with
@@ -278,6 +360,7 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
                 Hub.terminal_closed(id, now, 0, 0, if stop_at != 0 { "server_stopping" } else { "failed" })
                 continue
             }
+            Hub.terminal_taken(id)
             let v = Viewer { raw, id: id.clone(), rx: early.clone(), heard_ms: now, pinged_ms: now }
             for i in 0u64..vs.len() {
                 if vs[i].id != id || vs[i].replaced { continue }
@@ -292,61 +375,21 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
         }
         let orders = Hub.terminal_orders()
         for i in 0u64..vs.len() {
-            let v = vs[i].clone()
-            if v.done { continue }
             let order: Option<TermOrder> = .None
-            for o in orders { if o.id == v.id { order = .Some(o.clone()) } }
-            match order {
-                .None => if !v.replaced { v.end(api.CLOSE_FAILED, "the server lost this terminal", .None, "failed", now) },
-                .Some(o) => {
-                    v.checked = o.checked
-                    if o.end is .Some(e) && !v.replaced { v.end(e.close_code(), "the terminal ended: ${e.word()}", .Some((e, .None)), e.word(), now) }
-                },
-            }
-            // Nothing is read or relayed until the feeder has decided again for this viewer.
-            if v.closing_ms == 0 && v.checked {
-                if v.read(now) { busy = true }
-                if v.closing_ms == 0 && !v.done && v.shell.owed > 0 && v.unsent() <= RELAY_LAG_MAX {
-                    let chunk = v.shell.pull(RELAY_OUT_PER_TURN)
-                    v.bytes(chunk.view_of())
-                    busy = true
-                } else if v.closing_ms == 0 && v.shell.owed > 0 {
-                    // Behind: what it cannot take is skipped, and the stand-in does not wait.
-                    let chunk = v.shell.pull(RELAY_OUT_PER_TURN)
-                    v.skipped += chunk.len()
-                }
-            }
-            if !v.done && v.closing_ms == 0 && now >= v.pinged_ms + RELAY_PING_MS {
-                v.queue(http.ws_encode_frame(true, 9, [], .None))
-                v.pinged_ms = now
-            }
-            if !v.done && v.closing_ms == 0 && now >= v.heard_ms + RELAY_DEAD_MS {
-                v.why = "gone"
-                v.done = true
-            }
-            if !v.done && !v.flush() {
-                if v.why.is_empty() { v.why = "closed" }
-                v.done = true
-            }
-            if v.closing_ms != 0 && (v.unsent() == 0 || now >= v.closing_ms) { v.done = true }
-            vs[i] = v
+            for o in orders { if o.id == vs[i].id { order = .Some(o.clone()) } }
+            if vs[i].turn(order, now) { busy = true }
         }
-        // The ended leave: their connection closed, and the terminal's end recorded unless a
-        // newer viewer has it.
-        let kept: Vec<Viewer> = []
-        for v in vs {
-            if !v.done { kept.push(v.clone()); continue }
-            std.sys.Net.close_quiet(std.os.from_raw(v.raw))
-            if !v.replaced { Hub.terminal_closed(v.id, now, v.bytes_in, v.bytes_out, if v.why.is_empty() { "closed" } else { v.why }) }
+        // The ended leave, by index: their connection closed, and the terminal's end recorded
+        // unless a newer viewer has it.
+        let i = vs.len()
+        while i > 0 {
+            i -= 1
+            if !vs[i].done && !(stop_at != 0 && now >= stop_at) { continue }
+            std.sys.Net.close_quiet(std.os.from_raw(vs[i].raw))
+            if !vs[i].replaced { Hub.terminal_closed(vs[i].id, now, vs[i].bytes_in, vs[i].bytes_out, if vs[i].why.is_empty() { "closed" } else { vs[i].why }) }
+            let _gone: Option<Viewer> = try vs.remove(i) // discard: `i` indexes a viewer just read, so the remove cannot fail
         }
-        vs = kept
-        if stop_at != 0 && (vs.is_empty() || now >= stop_at) {
-            for v in vs {
-                std.sys.Net.close_quiet(std.os.from_raw(v.raw))
-                if !v.replaced { Hub.terminal_closed(v.id, now, v.bytes_in, v.bytes_out, "server_stopping") }
-            }
-            return
-        }
+        if stop_at != 0 && vs.is_empty() { return }
         if !busy { sleep_ms(if vs.is_empty() { 50 } else { 5 }) }
     }
 }

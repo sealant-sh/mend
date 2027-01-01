@@ -72,3 +72,41 @@ test "measured: a feeder pass of access checks over 64 terminals beside 64 event
         assert n == 64 && checked == 64 && ended == 0
     }
 }
+
+@tag("db")
+@tag("access")
+test "the stand-in answers only while no node is connected, and a real server says where a workspace runs" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+        let .Some(url) = store.test_database_url("terminal where") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x61), "")?.id
+                let p = store.create_project(store.grant_as(ada, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["/tmp/none"], false)? ?? fail sql.Error.NotFound
+                let sid = (store.create_session(store.grant_as(ada, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "s")? ?? fail sql.Error.NotFound).id
+                let g = store.grant_as(ada, .OpenTerminal, sid)? ?? fail sql.Error.NotFound
+                let statuses: Vec<u16> = []
+                // Without the hook, a session placed nowhere does not run.
+                match terminal_where(g, sid)? { .Ok(_) => statuses.push(0), .Err(o) => statuses.push(outcome_status(o)) }
+                Hub.set_stand_in(true)
+                match terminal_where(g, sid)? { .Ok((node, inc)) => statuses.push(if node.is_empty() && inc == 1 { 200 } else { 1 }), .Err(o) => statuses.push(outcome_status(o)) }
+                // A node connected: the hook answers no terminal.
+                Hub.set_links(["n1"])
+                match terminal_where(g, sid)? { .Ok(_) => statuses.push(0), .Err(o) => statuses.push(outcome_status(o)) }
+                Hub.set_links([])
+                match terminal_where(g, sid)? { .Ok(_) => statuses.push(200), .Err(o) => statuses.push(outcome_status(o)) }
+                statuses
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        assert got? == [409, 200, 503, 200]
+    }
+}

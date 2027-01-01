@@ -49,6 +49,7 @@ test "tickets count against a session's 4 and the server's 64, and one that expi
     assert b.mint(entry("bbbbbbbbbbbbbbbb", "s2", [50], false)) is .Ok(())
     // One is opened; the others expire.
     assert b.spend("s1", [0], [1, 2, 3], false, 2_000) == .Some("aaaaaaaaaaaaaaa0")
+    b.taken("aaaaaaaaaaaaaaa0")
     b.expire(40_000)
     let (mine, all) = b.counts("s1")
     assert mine == 1 && all == 1
@@ -125,4 +126,25 @@ test "the list shows a session's connected terminals, newest first, with when a 
     let l = b.of_session("s1")
     assert l.len() == 2 && l[0].terminal == "bbbbbbbbbbbbbbbb" && l[1].terminal == "aaaaaaaaaaaaaaaa"
     assert l[1].last_key_at == "2027-01-01T00:01:00Z" && l[0].last_key_at == "" && l[0].attached
+}
+
+test "a viewer the relay never took ends its terminal within the time it has, and an attach that never arrived leaves the viewer there" {
+    let b = TermBook {}
+    assert b.mint(entry("aaaaaaaaaaaaaaaa", "s1", [9], false)) is .Ok(())
+    assert b.spend("s1", [9], [1, 2, 3], false, 2_000) is .Some(_)
+    b.expire(2_000 + TERM_TAKE_MS - 1)
+    assert b.counts("s1") == (1, 1)
+    b.expire(2_000 + TERM_TAKE_MS)
+    assert b.counts("s1") == (0, 0)
+    let ends = b.take_ends()
+    assert ends.len() == 1 && ends[0].why == "lost"
+    // Taken, then attached again by a viewer whose connection never reached the relay.
+    let c = TermBook {}
+    assert c.mint(entry("bbbbbbbbbbbbbbbb", "s1", [9], false)) is .Ok(())
+    assert c.spend("s1", [9], [1, 2, 3], false, 2_000) is .Some(_)
+    c.taken("bbbbbbbbbbbbbbbb")
+    assert c.rearm("bbbbbbbbbbbbbbbb", ann(), [1, 2, 3], false, [8], 60_000)
+    assert c.spend("s1", [8], [1, 2, 3], false, 3_000) is .Some(_)
+    c.expire(3_000 + TERM_TAKE_MS)
+    assert c.counts("s1") == (1, 1) && c.take_ends().is_empty()
 }

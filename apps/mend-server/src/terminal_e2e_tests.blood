@@ -28,11 +28,21 @@ priv fn ws_input(s: str) -> Vec<u8> { ws_masked(2, std.bytes.of_str(s).view_of()
 /// Opens a terminal's WebSocket with `ticket` and `auth` (headers, each ending in CRLF): the
 /// connection, the status, the head, and any bytes after it.
 priv fn ws_open(port: u16, session: str, ticket: str, auth: str) -> (std.os.Fd, u64, str, Vec<u8>) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    ws_open_early(port, session, ticket, auth, [])?
+}
+
+priv fn ws_request(session: str, ticket: str, auth: str) -> str {
+    "GET /sessions/$session/terminal HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: mend.terminal.v1, mend.ticket.$ticket\r\n$auth\r\n"
+}
+
+/// As `ws_open`, with `early` sent in the same write as the upgrade, as a client may.
+priv fn ws_open_early(port: u16, session: str, ticket: str, auth: str, early: Vec<u8>) -> (std.os.Fd, u64, str, Vec<u8>) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let fd = connect(port)?
-    let req = "GET /sessions/$session/terminal HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: mend.terminal.v1, mend.ticket.$ticket\r\n$auth\r\n"
+    let req = std.bytes.of_str(ws_request(session, ticket, auth))
+    for b in early { req.push(b) }
     let raw = std.bytes.Bytes.new()
     let read = try {
-        std.sys.Net.send(fd, std.bytes.of_str(req).view_of())?
+        std.sys.Net.send(fd, req.view_of())?
         let deadline = now_ns() + 20_000_000_000
         loop {
             let text = std.text.from_utf8_lossy(raw.view_of())

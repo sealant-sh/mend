@@ -7,6 +7,11 @@ namespace mend.server
 // (`checked`, `end`), and ended by the relay thread (`closed`), whose record the feeder writes. A
 // ticket that expires unused frees its place and is recorded as never connected (`expire`).
 
+/// How long the relay has to take a viewer's connection after its ticket was spent: past it, the
+/// connection was lost between the reactor and the relay, and a terminal with no viewer before
+/// ends, recorded as `lost`.
+pub const TERM_TAKE_MS: u64 = 5_000
+
 /// At most this many terminals on the server at once, tickets not yet used counted.
 pub const TERMINALS_ON_SERVER: u64 = 64
 
@@ -35,6 +40,10 @@ pub struct TermEntry {
     pub last_key_at: str = ""
     /// The feeder decided again for its viewer now, and it may: bytes may flow.
     pub checked: bool = false
+    /// When a ticket was last spent for it and the relay has not yet taken that viewer, or 0; and
+    /// whether the relay ever took one.
+    pub pending_ms: u64 = 0
+    pub taken: bool = false
     /// Why it must end, once the feeder or a newer ticket says so.
     pub end: Option<api.Ended> = .None
 }
@@ -146,17 +155,42 @@ pub fn TermBook.spend(mut b: TermBook, session: str, ticket: Vec<u8>, cred: Vec<
         e.connected = true
         e.attached = true
         e.checked = false
+        e.pending_ms = now_ms
         b.entries[i] = e.clone()
         return .Some(e.id.clone())
     }
     .None
 }
 
+/// The relay took the viewer of terminal `id`.
+pub fn TermBook.taken(mut b: TermBook, id: str) {
+    for i in 0u64..b.entries.len() {
+        if b.entries[i].id != id { continue }
+        let e = b.entries[i].clone()
+        e.pending_ms = 0
+        e.taken = true
+        b.entries[i] = e
+        return
+    }
+}
+
 /// Frees every ticket whose time is up at `now_ms`: a terminal never connected ends with it, and
-/// is recorded as never connected; a connected one only loses the ticket.
+/// is recorded as never connected; a connected one only loses the ticket. A viewer the relay
+/// did not take within `TERM_TAKE_MS` was lost on its way: a terminal that never had one ends,
+/// recorded as `lost`, and one that had goes on with its viewer.
 pub fn TermBook.expire(mut b: TermBook, now_ms: u64) {
     let kept: Vec<TermEntry> = []
     for e in b.entries {
+        if e.pending_ms != 0 && now_ms >= e.pending_ms + TERM_TAKE_MS {
+            if !e.taken {
+                b.push_end(TermClosed { terminal: e.id.clone(), session: e.session.clone(), person: e.who.person.clone(), org: e.who.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: "lost" })
+                continue
+            }
+            let k = e.clone()
+            k.pending_ms = 0
+            kept.push(k)
+            continue
+        }
         if e.ticket.is_empty() || now_ms < e.ticket_until_ms { kept.push(e.clone()); continue }
         if e.connected {
             let k = e.clone()
