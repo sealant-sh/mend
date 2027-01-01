@@ -791,3 +791,55 @@ test("narrowed with the cursor far right, a focus before xterm draws again shift
     });
   expect(at).toEqual({ html: 0, body: 0, terminal: 0, first: 8, down: 0 });
 });
+
+/** The console's one socket, the test's own: nothing said until the test says it, and what the console sends, in order. */
+const heldLine = async (page: Page, server: Server) => {
+  const line: { ws: WebSocketRoute | undefined; sent: string[] } = { ws: undefined, sent: [] };
+  await page.routeWebSocket(`${server.url.replace(/^http/, "ws")}/sessions/*/terminal`, (ws) => {
+    line.ws = ws;
+    ws.onMessage((m) => {
+      const s = typeof m === "string" ? m : m.toString("utf8");
+      if (!s.startsWith("{")) line.sent.push(s);
+    });
+  });
+  return line;
+};
+
+const openHeld = async (page: Page, server: Server, sid: string) => {
+  await page.goto(`${server.url}/s/${sid}`);
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await page.getByRole("button", { name: "Open a terminal" }).click();
+  await expect(page.getByRole("button", { name: "End Terminal 1" })).toBeVisible();
+  await expect(page.getByText("Opening the terminal…")).toHaveCount(0);
+};
+
+test("keys typed as a line comes back go in order: text before the attach's replay, and its Enter inside it", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const line = await heldLine(page, server);
+  await signIn(page, server, ada);
+  await openHeld(page, server, sid);
+  // The socket is open, and the replay comes only once the node has dialled back.
+  await typeIn(page, "abc");
+  await expect.poll(() => line.sent.join("")).toBe("abc");
+  line.ws?.send(JSON.stringify({ t: "replay", bytes: 11 }));
+  line.ws?.send(Buffer.from("prompt $ abc"));
+  await page.keyboard.press("Enter");
+  line.ws?.send(JSON.stringify({ t: "live" }));
+  await expect.poll(() => line.sent.join("")).toBe("abc\r");
+});
+
+test("text given by an input method during a replay is sent, as a phone's keyboard gives it", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const line = await heldLine(page, server);
+  await signIn(page, server, ada);
+  await openHeld(page, server, sid);
+  await shownFrame(page).locator(".xterm-helper-textarea").focus();
+  line.ws?.send(JSON.stringify({ t: "replay", bytes: 9 }));
+  line.ws?.send(Buffer.from("prompt $ "));
+  // A composition, committed: xterm gives its text after the events, with none under way.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "ë", selectionStart: 1, selectionEnd: 1 });
+  await cdp.send("Input.insertText", { text: "ëa" });
+  await expect.poll(() => line.sent.join("")).toBe("ëa");
+  line.ws?.send(JSON.stringify({ t: "live" }));
+});

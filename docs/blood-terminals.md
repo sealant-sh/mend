@@ -344,7 +344,8 @@ row some 70 px left on a phone.
     (a phone's arrow, by name), `theme` (plain colours, the 16 ANSI ones among them, and a font
     size), `focus`;
   - from the frame: `ready` and `size` (rows 1–500, cols 1–1,000), `themed`, `in` (keys, at most
-    64 KiB; a longer paste comes in pieces, never splitting a surrogate pair), `title` (200), `link`
+    64 KiB, and whether a person's event gave them; a longer paste comes in pieces, never
+    splitting a surrogate pair), `title` (200), `link`
     (an address, 2,048), `drawn` (bytes, and the epoch they came with), `copied`, `copy` (1 MiB),
     `leave`.
 - **Back-pressure.** A browser can't stop reading a WebSocket, so the server's 1 MiB cut for a slow
@@ -360,8 +361,13 @@ row some 70 px left on a phone.
   `reset()` leaves its write buffer to be drawn after).
 - **Old questions drawn again.** A replay may hold questions to the terminal (`ESC[6n`, `ESC[c`,
   colour queries), which xterm answers as if typed. From `replay` until the frame has drawn
-  everything before `live`, the console sends nothing the frame says was typed. It goes by the
-  frame's `drawn`, not by `live`'s arrival.
+  everything before `live` (by the frame's `drawn`, not `live`'s arrival), the console drops what
+  is both shaped, as a whole, like one of xterm 6.0.0's answers (cursor place, device attributes,
+  status, mode reports, window reports, colours, DECRQSS; `answerShaped` names the lines of
+  xterm's source) and not given by a person's key, paste, input or composition event (the frame
+  tags each `in` it gives while one is under way). Everything else is a person's and goes, in
+  order: keys typed as a line comes back (between the socket's `open` and the attach's `replay`,
+  and inside it), and a phone's or an input method's text, which xterm gives after its event.
 - **Copy, paste, links, titles.** Ctrl+Shift+C (⌘C) copies the selection, at most 1 MiB, with the
   browser's own copy in the frame (`execCommand("copy")` on the person's key), which needs no https:
   many people reach their own server over plain http, where the page has no `navigator.clipboard`.

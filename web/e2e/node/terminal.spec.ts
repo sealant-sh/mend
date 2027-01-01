@@ -42,7 +42,17 @@ const run = async (page: Page, line: string) => {
 /** A mark the shell prints once what came before it ran: `printf '%s-%s\n' a b` prints `a-b`, which the typed line doesn't hold. */
 const mark = async (page: Page, a: string, b: string) => {
   await run(page, `printf '%s-%s\\n' ${a} ${b}`);
-  await expect(rows(page)).toContainText(`${a}-${b}`);
+  try {
+    await expect(rows(page)).toContainText(`${a}-${b}`);
+  } catch (e) {
+    // It never came: whether one more Enter frees it says where the first one was lost.
+    await page.keyboard.press("Enter");
+    const freed = await expect(rows(page))
+      .toContainText(`${a}-${b}`, { timeout: 15_000 })
+      .then(() => true)
+      .catch(() => false);
+    throw new Error(`${a}-${b} never came after its Enter; one more Enter ${freed ? "freed it" : "did not free it"}`, { cause: e });
+  }
 };
 
 /**
@@ -117,6 +127,10 @@ const themed = async (page: Page, scheme: "light" | "dark") => {
       return r + g + bl > 382 ? "light" : "dark";
     })
     .toBe(scheme);
+  // The console's own colours too, once their transitions end: a picture taken while they change
+  // catches its controls part-way between the themes.
+  await page.waitForFunction((dark) => document.documentElement.classList.contains("dark") === dark, scheme === "dark");
+  await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
 };
 
 test("the console's terminal on a real shell: typed, read back, coloured, resized, a full-screen program run and left", async ({ page }) => {

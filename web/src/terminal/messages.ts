@@ -63,7 +63,8 @@ export type FromFrame =
   | { readonly t: "ready"; readonly rows: number; readonly cols: number }
   /** The theme is on: the frame may be shown, with no white flash. */
   | { readonly t: "themed" }
-  | { readonly t: "in"; readonly data: string }
+  /** Keys or a paste; `typed` when a key, paste, input or composition event was under way as xterm gave it. */
+  | { readonly t: "in"; readonly data: string; readonly typed: boolean }
   | { readonly t: "size"; readonly rows: number; readonly cols: number }
   | { readonly t: "title"; readonly text: string }
   | { readonly t: "link"; readonly url: string }
@@ -91,7 +92,7 @@ export const readFromFrame = (v: unknown): FromFrame | null => {
     case "copied":
       return { t: v["t"] };
     case "in":
-      return text(v["data"], MAX_KEYS) && v["data"] !== "" ? { t: "in", data: v["data"] } : null;
+      return text(v["data"], MAX_KEYS) && v["data"] !== "" ? { t: "in", data: v["data"], typed: v["typed"] === true } : null;
     case "title":
       return text(v["text"], MAX_TITLE) ? { t: "title", text: v["text"] } : null;
     case "link":
@@ -130,6 +131,42 @@ export const readToFrame = (v: unknown): ToFrame | null => {
       return null;
   }
 };
+
+/**
+ * The answers xterm 6.0.0 gives on its own to questions in the output, each as one `onData`:
+ * `src/common/InputHandler.ts` (device attributes, primary `ESC[?1;2c` and `ESC[?6c` at 1672–1674,
+ * secondary `ESC[>…c` at 1711–1719; mode reports `ESC[?m;v$y` and `ESC[m;v$y` at 2264; status
+ * `ESC[0n` at 2657; cursor place `ESC[r;cR` at 2663 and `ESC[?r;cR` at 2678; the window's size
+ * `ESC[8;r;ct` at 2856; DECRQSS `ESC P…ESC \` at 3418) and `src/browser/CoreBrowserTerminal.ts`
+ * (colours `ESC]n;rgb:…ESC \` at 217; the window in pixels `ESC[4;h;wt` and `ESC[6;h;wt` at 1310
+ * and 1315). Focus in and out (`ESC[I`, `ESC[O`) are a person's, not answers.
+ */
+const ESC = "\u001b";
+const BEL = "\u0007";
+/** The CSI answers, after their ESC: printable to their end. */
+const CSI_ANSWERS: ReadonlyArray<RegExp> = [/^\[\??\d+;\d+R$/, /^\[[?>][\d;]*c$/, /^\[\d*n$/, /^\[\??\d+;\d+\$y$/, /^\[\d+(;\d+)*t$/];
+
+/** Whether `data`, as a whole, is shaped like an answer xterm gives to a question in the output. */
+export const answerShaped = (data: string): boolean => {
+  if (!data.startsWith(ESC)) return false;
+  const rest = data.slice(1);
+  if (CSI_ANSWERS.some((re) => re.test(rest))) return true;
+  // A colour (OSC, `ESC ]`, to BEL or ST) or a status string (DCS, `ESC P`, to ST), with no other
+  // ESC or BEL inside.
+  const st = `${ESC}\\`;
+  const body = rest.endsWith(st) ? rest.slice(1, -2) : rest.endsWith(BEL) ? rest.slice(1, -1) : null;
+  if (body === null || body.includes(ESC) || body.includes(BEL)) return false;
+  return rest.startsWith("]") || (rest.startsWith("P") && rest.endsWith(st));
+};
+
+/**
+ * Whether what the frame says was typed is dropped while the terminal draws output again (a
+ * replay): only what no person's key, paste, input or composition gave and is shaped like an
+ * answer. Everything else is a person's and goes, in order; the tag decides only for a key that
+ * looks like an answer (Shift+F3 is `ESC[1;2R`). A phone's keyboard and an input method give xterm
+ * their text after the event, untagged, and are text.
+ */
+export const dropWhileQuiet = (data: string, typed: boolean): boolean => !typed && answerShaped(data);
 
 /** Only an address a person may be sent to: http or https, as written. */
 export const safeLink = (url: string): string | null => {

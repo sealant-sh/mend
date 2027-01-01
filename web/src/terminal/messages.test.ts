@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { arrowKeys, MAX_KEYS, MAX_OUTPUT, pieces, readFromFrame, readToFrame, safeLink } from "./messages.ts";
+import { answerShaped, arrowKeys, dropWhileQuiet, MAX_KEYS, MAX_OUTPUT, pieces, readFromFrame, readToFrame, safeLink } from "./messages.ts";
 
 /** What the console and the terminal's frame take from each other: these shapes only, each bounded. */
 
@@ -9,7 +9,8 @@ const colors = { background: "rgb(255, 255, 255)", foreground: "rgb(0, 0, 0)", c
 describe("what the console takes from the frame", () => {
   it("takes each shape, bounded", () => {
     expect(readFromFrame({ t: "ready", rows: 24, cols: 80 })).toEqual({ t: "ready", rows: 24, cols: 80 });
-    expect(readFromFrame({ t: "in", data: "ls\r" })).toEqual({ t: "in", data: "ls\r" });
+    expect(readFromFrame({ t: "in", data: "ls\r", typed: true })).toEqual({ t: "in", data: "ls\r", typed: true });
+    expect(readFromFrame({ t: "in", data: "ls\r" })).toEqual({ t: "in", data: "ls\r", typed: false });
     expect(readFromFrame({ t: "themed" })).toEqual({ t: "themed" });
     expect(readFromFrame({ t: "leave", back: true })).toEqual({ t: "leave", back: true });
     expect(readFromFrame({ t: "drawn", bytes: 10, epoch: 3 })).toEqual({ t: "drawn", bytes: 10, epoch: 3 });
@@ -70,5 +71,25 @@ describe("keys the frame sends", () => {
       expect(last >= 0xd800 && last <= 0xdbff, "a piece ends inside a pair").toBe(false);
     }
     expect(pieces("ls\r")).toEqual(["ls\r"]);
+  });
+});
+
+describe("what is dropped while the terminal draws output again", () => {
+  const E = "\u001b";
+  it("is each answer xterm gives, untagged", () => {
+    for (const a of [`${E}[12;40R`, `${E}[?12;40R`, `${E}[?1;2c`, `${E}[?6c`, `${E}[>0;276;0c`, `${E}[0n`, `${E}[?2004;1$y`, `${E}[20;2$y`, `${E}[8;24;80t`, `${E}[4;480;640t`, `${E}[6;17;8t`, `${E}]11;rgb:1818/1818/1b1b${E}\\`, `${E}]4;1;rgb:ffff/0000/0000\u0007`, `${E}P1$r0;1m${E}\\`]) {
+      expect(answerShaped(a), JSON.stringify(a)).toBe(true);
+      expect(dropWhileQuiet(a, false), JSON.stringify(a)).toBe(true);
+    }
+  });
+  it("never a person's: text, Enter, arrows, Ctrl+C, a paste, focus; nor Shift+F3 when a key gave it", () => {
+    for (const k of ["abc", "\r", `${E}[A`, `${E}OB`, "\u0003", `${E}[200~pasted\r${E}[201~`, `${E}[I`, `${E}[O`, "é", `${E}[1;2R${E}[1;2R`]) {
+      expect(dropWhileQuiet(k, false), JSON.stringify(k)).toBe(false);
+      expect(dropWhileQuiet(k, true), JSON.stringify(k)).toBe(false);
+    }
+    // Shift+F3 is shaped like a cursor report: kept because a key gave it.
+    expect(answerShaped(`${E}[1;2R`)).toBe(true);
+    expect(dropWhileQuiet(`${E}[1;2R`, true)).toBe(false);
+    expect(dropWhileQuiet(`${E}[1;2R`, false)).toBe(true);
   });
 });

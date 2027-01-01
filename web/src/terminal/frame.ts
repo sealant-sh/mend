@@ -40,9 +40,28 @@ const fitted = () => {
 };
 fitted();
 
+// Whether a person's key, paste, input or composition event is under way: xterm gives what it
+// reads from one inside the event's own handlers, as answers to questions in the output it gives
+// while it parses. Cleared on the next turn (a microtask would clear it before xterm's listener).
+let under = false;
+let clear: ReturnType<typeof setTimeout> | undefined;
+for (const type of ["keydown", "keypress", "paste", "beforeinput", "input", "compositionstart", "compositionupdate", "compositionend"]) {
+  window.addEventListener(
+    type,
+    () => {
+      under = true;
+      clearTimeout(clear);
+      clear = setTimeout(() => {
+        under = false;
+      }, 0);
+    },
+    true,
+  );
+}
+
 // Keys, and a paste of any length, in pieces the console takes whole.
 const typed = (d: string) => {
-  for (const data of pieces(d)) post({ t: "in", data });
+  for (const data of pieces(d)) post({ t: "in", data, typed: under });
 };
 term.onData(typed);
 term.onBinary(typed);
@@ -124,7 +143,8 @@ window.addEventListener("message", (e) => {
       term.write("\u001bc");
       return;
     case "key":
-      typed(arrowKeys(m.name, term.modes.applicationCursorKeysMode));
+      // A press on the console's row of keys: a person's.
+      for (const data of pieces(arrowKeys(m.name, term.modes.applicationCursorKeysMode))) post({ t: "in", data, typed: true });
       return;
     case "ended":
       term.options.disableStdin = true;

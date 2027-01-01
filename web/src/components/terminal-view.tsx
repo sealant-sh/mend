@@ -11,7 +11,7 @@ import { since } from "#/lib/time.ts";
 import { ansiFor, askTicket, Backlog, usefulTitle, CLOSE_LEFT, CLOSE_NORMAL, closeWords, drops, ENDED_WHILE_LOST, endedWords, GAVE_UP, type Give, INPUT_MAX, LOST, PER_SESSION, PROTOCOL, readControl, RECONNECT_MS, reconnectWait, socketUrl, STEADY_MS, TICKET_OFFER, type Why } from "#/lib/terminal.ts";
 import { useWide } from "#/lib/wide.ts";
 import { failureWords, type Words } from "#/lib/words.ts";
-import { type Arrow, type Colors, readFromFrame, safeLink, type ToFrame } from "#/terminal/messages.ts";
+import { type Arrow, type Colors, dropWhileQuiet, readFromFrame, safeLink, type ToFrame } from "#/terminal/messages.ts";
 
 /**
  * A session's terminals, in its workspace (docs/blood-terminals.md): the owner's alone. Each is a
@@ -749,7 +749,8 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
           return;
         case "in": {
           // The terminal answering questions in output drawn again (a replay): not the person's.
-          if (backlog.current.quiet) return;
+          // Only those: a person's keys, pasted or from a phone's keyboard, go in order.
+          if (backlog.current.quiet && dropWhileQuiet(m.data, m.typed)) return;
           let data = m.data;
           // Ctrl from the phone's row: the next key typed, as its control character, then off.
           if (ctrl.current && data.length === 1) {
