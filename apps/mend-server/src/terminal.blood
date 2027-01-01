@@ -38,7 +38,7 @@ pub fn terminal_where(g: access.Grant, id: str) -> Result<(str, i64), http.Outco
     }
     let .Some(p) = store.terminal_place(g, id)? else { return .Err(error_reply(409, "not_running", "the session's workspace is not running: send a message to start it")) }
     if !Hub.links().contains(p.node) { return .Err(error_reply(409, "not_running", "the machine the session's workspace runs on is not connected now")) }
-    .Err(error_reply(501, "not_built", "this server cannot reach a workspace's terminal yet: mend-node does not run terminals in this version"))
+    .Ok((p.node.clone(), p.inc))
 }
 
 /// `POST` and `GET /sessions/{id}/terminals`: a ticket for a terminal, or the open ones.
@@ -81,7 +81,11 @@ pub fn answer_terminals(meta: http.RequestMeta, req: http.Request) -> http.Outco
     }
     let terminal = random_hex(8)
     if terminal.is_empty() { return error_reply(503, "unavailable", "the server could not make a terminal; try again") }
-    let e = TermEntry { id: terminal.clone(), session: id.clone(), who: actor.clone(), cred, browser, node, inc, opened_ms: now_ms(), opened_at: wall_text(), ticket: key_hash(ticket), ticket_until_ms: until }
+    // A terminal on a node has a second ticket, for the node's own connection: the node is told it
+    // on its channel, and it opens nothing else.
+    let node_ticket = if node.is_empty() { "" } else { random_hex(32) }
+    if !node.is_empty() && node_ticket.is_empty() { return error_reply(503, "unavailable", "the server could not make a ticket; try again") }
+    let e = TermEntry { id: terminal.clone(), session: id.clone(), who: actor.clone(), cred, browser, node: node.clone(), inc, opened_ms: now_ms(), opened_at: wall_text(), ticket: key_hash(ticket), ticket_until_ms: until, node_ticket: if node.is_empty() { [] } else { key_hash(node_ticket) }, node_until_ms: if node.is_empty() { 0 } else { until } }
     match Hub.mint_terminal(e) {
         .Ok(()) => (),
         .Err(.Session) => return error_reply(409, "too_many", "the session has ${api.TERMINALS_PER_SESSION} terminals open already: close one first"),
@@ -101,7 +105,10 @@ pub fn answer_terminals(meta: http.RequestMeta, req: http.Request) -> http.Outco
             fail e
         },
     }
-    std.Log.log(.Info, "server.terminal", "terminal asked for", [.Str(telemetry.SESSION_ID, id), .Str(telemetry.TERMINAL_ID, terminal)])
+    if !node.is_empty() {
+        Hub.ask_node_terminal(node, nodeproto.ToNode.Terminal { session: id.clone(), id: terminal.clone(), inc: if inc < 0 { 0 } else { inc.to_u64() }, rows: draft.rows, cols: draft.cols, ticket: nodeproto.TermTicket { value: node_ticket } })
+    }
+    std.Log.log(.Info, "server.terminal", "terminal asked for", [.Str(telemetry.SESSION_ID, id), .Str(telemetry.TERMINAL_ID, terminal), .Str(telemetry.NODE_ID, node)])
     json_reply(201, api.TerminalTicket { terminal, ticket, expires_in: api.TICKET_SECONDS })
 }
 
@@ -191,5 +198,38 @@ pub fn record_terminal_ends(now: u64) needs { std.Log, sql.Db, Hub } fails { sql
     if wrote is .Err(e) {
         Hub.terminal_ends_back(ends)
         fail e
+    }
+}
+
+/// The router's id for a terminal's node connection.
+pub const NODE_TERMINAL_ROUTE: u32 = 125
+
+/// A terminal's node connection, on the reactor, from memory alone: a live node token, this
+/// server's message version, and the terminal's node ticket in `nodeproto.TERMINAL_HEADER`, spent
+/// once by the node the terminal was asked of. Refusals say no more than the node channel's do.
+pub fn node_terminal_upgrade(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { Hub, std.sys.Clock } {
+    let wanted = req.header("Upgrade") ?? ""
+    if !wanted.trim().eq_ignore_ascii_case(nodeproto.TERMINAL_PROTOCOL) { return error_reply(426, "upgrade_required", "send Upgrade: ${nodeproto.TERMINAL_PROTOCOL}") }
+    let .Some(token) = node_bearer(req.header("Authorization") ?? "") else { return error_reply(401, "unauthorized", "send Authorization: Bearer <node token>") }
+    let .Some(node) = Hub.node_for_token(key_hash(token)) else { return error_reply(401, "unauthorized", "send Authorization: Bearer <node token>") }
+    let v = std.num.parse_u64((req.header(nodeproto.VERSION_HEADER) ?? "").trim()) ?? 0
+    if v != nodeproto.VERSION.to_u64() { return error_reply(426, "version", "this terminal's connection speaks node protocol $v, and the server ${nodeproto.VERSION}") }
+    let said = (req.header(nodeproto.TERMINAL_HEADER) ?? "").trim()
+    let parts = said.split(" ")
+    let id = parts.get_cloned(0) ?? ""
+    let ticket = parts.get_cloned(1) ?? ""
+    if parts.len() != 2 || !nodeproto.is_terminal_id(id) || ticket.len() != 64 || !Hub.spend_node_ticket(id, node, key_hash(ticket), now_ms()) {
+        return error_reply(403, "ticket", "this terminal's ticket does not open it")
+    }
+    let made = try {
+        let h = http.ResponseHead.new(101).with_header("Connection", "Upgrade")?
+        h.with_header("Upgrade", nodeproto.TERMINAL_PROTOCOL)?
+    }
+    match move made {
+        .Ok(head) => {
+            Hub.note_node_terminal_upgrade(meta.conn_id.raw(), meta.request_id, id)
+            .Upgrade { head, flight: http.FlightId.new(1) }
+        },
+        .Err(_) => error_reply(500, "internal", "the server could not answer"),
     }
 }

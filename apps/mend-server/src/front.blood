@@ -107,6 +107,7 @@ pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Excha
         b.add_with_plan(.Get, nodeproto.PATH, NODE_ROUTE_ID, .Discard)?
         // A terminal's WebSocket: on the reactor, from memory (terminal.blood).
         b.add_with_plan(.Get, api.TERMINAL_PATH, TERMINAL_ROUTE, .Discard)?
+        b.add_with_plan(.Get, nodeproto.TERMINAL_PATH, NODE_TERMINAL_ROUTE, .Discard)?
         for (method, path, id, max) in capture_routes() {
             b.add_with_plan(method, path, id, .Worker { max_bytes: .Some(max) })?
         }
@@ -145,6 +146,7 @@ pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Excha
         if meta.route_id == api.Route.Health.id() { return json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node(), console: console_word(console) }) }
         if meta.route_id == NODE_ROUTE_ID { return node_upgrade(meta, req) }
         if meta.route_id == TERMINAL_ROUTE { return terminal_upgrade(meta, req) }
+        if meta.route_id == NODE_TERMINAL_ROUTE { return node_terminal_upgrade(meta, req) }
         if is_console_page(meta.route_id) { return .Reply(console_page(console, req)) }
         if meta.route_id == CONSOLE_ASSETS_ROUTE { return .Reply(console_asset(console, req)) }
         // Worker routes only land here when no worker lane is wired.
@@ -168,6 +170,17 @@ pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Excha
             let (fd, _rest) = detached.into_fd()
             let raw = std.os.into_raw(move fd)
             if !Hub.offer_terminal(raw, terminal, early) {
+                std.sys.Net.close_quiet(std.os.from_raw(raw))
+                Hub.terminal_closed(terminal, now_ms(), 0, 0, "failed")
+            }
+            return .None
+        }
+        // A terminal's node connection goes to the relay too, beside its viewer.
+        if Hub.take_node_terminal_upgrade(meta.conn_id.raw(), meta.request_id) is .Some(terminal) {
+            let early = detached.buffered_view().to_vec()
+            let (fd, _rest) = detached.into_fd()
+            let raw = std.os.into_raw(move fd)
+            if !Hub.offer_node_end(raw, terminal, early) {
                 std.sys.Net.close_quiet(std.os.from_raw(raw))
                 Hub.terminal_closed(terminal, now_ms(), 0, 0, "failed")
             }

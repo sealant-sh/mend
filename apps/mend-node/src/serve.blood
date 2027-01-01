@@ -123,6 +123,8 @@ priv struct Desk {
     /// Where this machine can send its error reports: its configuration's, or `.Off` when whoever
     /// runs it said no (`--no-error-reports`), whatever its server says.
     reports_can: telemetry.export.ReportsTo = .Off
+    /// The terminals this machine runs now, by id: at most `nodeproto.TERMINALS_ON_NODE`.
+    terminals: Vec<str> = []
 }
 
 priv fn book_of(mut d: Desk, session: str) -> Book {
@@ -402,7 +404,7 @@ priv fn known_on_disk(root: str, session: str, turn: str) -> bool needs { std.sy
 }
 
 /// Acts on one message from the server.
-priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, move m: nodeproto.ToNode) needs { std.Log, std.sys.Fs } fails { Broke } {
+priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, terms: std.sync.Channel<TermJob>, move m: nodeproto.ToNode) needs { std.Log, std.sys.Fs } fails { Broke } {
     if m.problem() is .Some(why) { fail broke("the server sent a message with a bad $why") }
     // A session the hello did not name is new to the server too: its log goes from the start.
     let sid = m.session()
@@ -413,6 +415,33 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
     }
     match move m {
         .Welcome { .. } | .Beat => {},
+        .Terminal { session, id, inc, rows, cols, ticket } => {
+            // Checked here, where the link thread never waits: the workspace is here, in that
+            // incarnation, and a worker is free. The worker does the rest.
+            let why = terminal_problem(d.root, session, inc)
+            let refused = if !why.is_empty() { why } else {
+                let ws = workspace_of(session)
+                let rec: Option<WorkspaceRecord> = load_workspace(workspace_dir(d.root, ws)) ?? .None
+                let user = match rec { .Some(r) => r.user.clone(), .None => "" }
+                let env = terminal_env(user, env_of(env_held(d, session)))
+                let job = TermJob { session: session.clone(), id: id.clone(), ws, user, rows, cols, ticket, env }
+                let full = "this machine has ${nodeproto.TERMINALS_ON_NODE} terminals open, its most: close one first"
+                // At most one each for the workers: none waits for a worker to be free.
+                if d.terminals.len() >= nodeproto.TERMINALS_ON_NODE { full } else {
+                    match std.sync.Channel.try_send(terms, move job) {
+                        .Ok(()) => {
+                            d.terminals.push(id.clone())
+                            ""
+                        },
+                        .Err(_) => full,
+                    }
+                }
+            }
+            if !refused.is_empty() {
+                std.Log.log(.Info, "node.terminal", "a terminal was refused: $refused", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.REASON, "refused")])
+                put(mut c, .TerminalRefused { session: session.clone(), id: id.clone(), why: refused })
+            }
+        },
         .Reports { to } => {
             let told = telemetry.export.ReportsTo.parse(to) ?? .Off
             let now = telemetry.export.ReportsTo.for_node(told, d.reports_can)
@@ -586,6 +615,11 @@ priv fn take_up(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut d: 
                 d.books.insert(session.clone(), mine)
             },
             .Know { session, turn, known } => d.answers.push(.Know { session, turn, known }),
+            .TermDone { id } => {
+                let kept: Vec<str> = []
+                for t in d.terminals { if t != id { kept.push(t.clone()) } }
+                d.terminals = kept
+            },
             .NetworkAt { session, serial, why, running } => d.answers.push(.NetworkAt { session, serial, why, running }),
             .Refused { session, hosts, dropped } => d.answers.push(.Refused { session, hosts, dropped }),
             .Idle { slot, gen, seen } => {
@@ -664,7 +698,7 @@ priv fn test_error(every: u64, mut next: u64) needs { std.Log, std.sys.Clock } {
 }
 
 /// Passes messages both ways on an open channel until it breaks, or every slot is gone.
-priv fn talk(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut backoff: u64, test_every: u64, mut test_next: u64) needs { std.Log, std.sys.Net, std.sys.Clock, std.sys.Fs, ossl.Sys, linux.Sys } fails { Broke } {
+priv fn talk(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, terms: std.sync.Channel<TermJob>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut backoff: u64, test_every: u64, mut test_next: u64) needs { std.Log, std.sys.Net, std.sys.Clock, std.sys.Fs, ossl.Sys, linux.Sys } fails { Broke } {
     loop {
         test_error(test_every, mut test_next)
         if gone_count(d) >= d.seats.len() { return }
@@ -713,7 +747,7 @@ priv fn talk(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: Vec<s
                     d.known_as = name.clone()
                 }
             }
-            on_server(q, mut c, mut d, inboxes, move m)?
+            on_server(q, mut c, mut d, inboxes, terms, move m)?
         }
         seat_waiting(mut d, inboxes, now_ms())
         send_entries(mut c, mut d)
@@ -725,7 +759,7 @@ priv fn talk(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: Vec<s
 }
 
 /// Runs the channel until the slots are gone: connects, says hello, and passes messages both ways.
-priv fn run_link(q: telemetry.export.Queue, cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { std.Log, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Poll, ossl.Sys, linux.Sys , runtime.Runtime} {
+priv fn run_link(q: telemetry.export.Queue, cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync.Channel<SlotMsg>>, terms: std.sync.Channel<TermJob>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { std.Log, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Poll, ossl.Sys, linux.Sys , runtime.Runtime} {
     let d = Desk { books: Map.new(), seats: [], line: [], answers: [], root: cfg.ctx.root.clone(), next_gen: 0, reports_can: if cfg.no_reports { .Off } else { q.can() } }
     if cfg.no_reports { std.Log.log(.Info, "node.reports", "this machine sends no error reports, whatever its server says (--no-error-reports)", [.Str(telemetry.OUTCOME, "reports.refused")]) }
     let said_last: str = ""
@@ -793,7 +827,7 @@ priv fn run_link(q: telemetry.export.Queue, cfg: Serve, srv: Server, token_file:
         }
         put(mut c, .Hello { version: nodeproto.VERSION, node: cfg.ctx.node.clone(), sessions: marks, program: VERSION, platform: platform_now(), slots: inboxes.len(), sentry: d.reports_can.name() })
         d.answers.clear()
-        let ended = try talk(q, mut c, mut d, inboxes, up, forgot, mut backoff, cfg.test_error_ms, mut test_next)
+        let ended = try talk(q, mut c, mut d, inboxes, terms, up, forgot, mut backoff, cfg.test_error_ms, mut test_next)
         close_chan(move c)
         // Cut off from its server, a node sends no report until the server says again: an "off"
         // said while it was away is never missed. A node that is ending leaves them as they are,
@@ -945,6 +979,7 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str, q: telemetry.export
     let ship_stop: std.sync.Channel<u8> = std.sync.Channel.new(0)
     let forgot: std.sync.Channel<str> = std.sync.Channel.new(16)
     let remover_stop: std.sync.Channel<u8> = std.sync.Channel.new(0)
+    let terms: std.sync.Channel<TermJob> = std.sync.Channel.new(nodeproto.TERMINALS_ON_NODE)
     scope {
         let lanes: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..lane_count {
@@ -952,14 +987,18 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str, q: telemetry.export
             lanes.push_linear(move t)
         }
         let manager = fork { exported_ship_manager(q, level, cfg.reach, cfg.ctx.root, lane_inboxes, lane_up, ship_stop) }
-        let remover = fork { exported_remover(q, level, cfg.reach, cfg.ctx.root, up, forgot, remover_stop) }
-        serve_slots(q, level, cfg, srv, token_file, slots, lane_count, inboxes, up, forgot, stop, ship_stop, remover_stop, lane_inboxes)
+        // The remover, and the terminals' workers beside it on that task (a fork more in this scope
+        // is refused by Blood 0.0.28's lowering, `UseUninit`, though `blood check` accepts it).
+        let remover = fork { exported_remover(q, level, cfg.reach, cfg.ctx.root, up, forgot, remover_stop, srv, token_file, terms) }
+        serve_slots(q, level, cfg, srv, token_file, slots, lane_count, inboxes, up, forgot, stop, ship_stop, remover_stop, lane_inboxes, terms)
+        std.sync.Channel.close(terms)
         std.tasks.Task.join_ok(move manager)
         std.tasks.Task.join_ok(move remover)
         lanes.drain_with { move t => std.tasks.Task.join_ok(move t) }
     }
     std.sync.Channel.release(move ship_stop)
     std.sync.Channel.release(move remover_stop)
+    std.sync.Channel.release(move terms)
     std.sync.Channel.release(move forgot)
     std.sync.Channel.release(move lane_up)
     lane_inboxes.drain_with { move c => std.sync.Channel.release(move c) }
@@ -979,7 +1018,7 @@ pub fn addr_text(addr: u32) -> str {
 /// with the export layer in each task, Blood 0.0.28's lowering refuses `cmd_serve` ("BIR
 /// ownership rule UseUninit: reading from an uninitialized or already-moved slot") at the fork
 /// after its second loop of forks, in one scope or two. Undo once the compiler takes it.
-priv fn serve_slots(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve, srv: Server, token_file: str, slots: u64, lane_count: u64, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>, ship_stop: std.sync.Channel<u8>, remover_stop: std.sync.Channel<u8>, lane_inboxes: Vec<std.sync.Channel<LaneMsg>>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, linux.Sys } {
+priv fn serve_slots(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve, srv: Server, token_file: str, slots: u64, lane_count: u64, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>, ship_stop: std.sync.Channel<u8>, remover_stop: std.sync.Channel<u8>, lane_inboxes: Vec<std.sync.Channel<LaneMsg>>, terms: std.sync.Channel<TermJob>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks, linux.Sys } {
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..slots {
@@ -992,7 +1031,7 @@ priv fn serve_slots(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve,
         // once this start's image is ready. (A fourth fork in this scope is refused by Blood
         // 0.0.28's lowering, `UseUninit`, though `blood check` accepts it.)
         let preparer = fork { exported_prepare(q, level, cfg, stop) }
-        provide { telemetry.export.Export(q, level) } { run_link(q, cfg, srv, token_file, inboxes, up, forgot) }
+        provide { telemetry.export.Export(q, level) } { run_link(q, cfg, srv, token_file, inboxes, terms, up, forgot) }
         for i in 0..slots { std.sync.Channel.close(inboxes[i]) }
         std.sync.Channel.close(stop)
         // A build under way ends now, not when it would have finished.
@@ -1021,8 +1060,27 @@ priv fn exported_ship_manager(q: telemetry.export.Queue, level: std.log.Level, r
     provide { telemetry.export.Export(q, level) } { run_ship_manager(reach, root, lanes, up, stop) }
 }
 
-priv fn exported_remover(q: telemetry.export.Queue, level: std.log.Level, reach: Reach, root: str, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    provide { telemetry.export.Export(q, level) } { run_remover(reach, root, up, forgot, stop) }
+priv fn exported_remover(q: telemetry.export.Queue, level: std.log.Level, reach: Reach, root: str, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, stop: std.sync.Channel<u8>, srv: Server, token_file: str, terms: std.sync.Channel<TermJob>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs, linux.Sys, std.tasks.Tasks } {
+    provide { telemetry.export.Export(q, level) } {
+        scope {
+            let r = fork { run_remover(reach, root, up, forgot, stop) }
+            // Terminals, each on a worker of its own, never the link's or a slot's.
+            run_terminal_workers(srv, token_file, terms, up)
+            std.tasks.Task.join_ok(move r)
+        }
+    }
+}
+
+/// `nodeproto.TERMINALS_ON_NODE` workers, each a terminal at a time, until the channel closes.
+priv fn run_terminal_workers(srv: Server, token_file: str, jobs: std.sync.Channel<TermJob>, up: std.sync.Channel<Up>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, linux.Sys, std.tasks.Tasks } {
+    scope {
+        let ws: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..nodeproto.TERMINALS_ON_NODE {
+            let t = fork { run_terminal_worker(srv, token_file, jobs, up) }
+            ws.push_linear(move t)
+        }
+        ws.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
 }
 
 priv fn exported_slot(q: telemetry.export.Queue, level: std.log.Level, cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
@@ -1034,6 +1092,13 @@ priv fn exported_prepare(q: telemetry.export.Queue, level: std.log.Level, cfg: S
         prepare_image_loop(cfg, stop)
         keep_images_loop(cfg, stop)
     }
+}
+
+/// The project's variables the link holds for `session`, read and never taken: `book_of` takes
+/// the session's book out of the desk, and one not put back loses the session's seat and
+/// everything it waits with, so its agent's next turn never reaches its slot.
+priv fn env_held(d: Desk, session: str) -> Option<SlotMsg> {
+    match d.books.lookup(session) { .Some(b) => b.env.clone(), .None => .None }
 }
 
 priv fn exported_tend(q: telemetry.export.Queue, level: std.log.Level, stop: std.sync.Channel<u8>, every: u64) needs { std.Log, runtime.Runtime, std.sys.Clock } {

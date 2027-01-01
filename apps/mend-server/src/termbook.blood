@@ -44,6 +44,13 @@ pub struct TermEntry {
     /// whether the relay ever took one.
     pub pending_ms: u64 = 0
     pub taken: bool = false
+    /// A terminal on a node: the hash of the ticket its node's connection spends, until when, and
+    /// whether that connection came. "" `node` is the stand-in's, which has none.
+    pub node_ticket: Vec<u8> = []
+    pub node_until_ms: u64 = 0
+    pub node_connected: bool = false
+    /// Why its node could not start it, in a person's words, once it said so: the viewer is told.
+    pub refused: str = ""
     /// Why it must end, once the feeder or a newer ticket says so.
     pub end: Option<api.Ended> = .None
 }
@@ -68,6 +75,10 @@ pub struct TermOrder {
     pub id: str
     pub checked: bool
     pub end: Option<api.Ended>
+    /// It runs on a node (its bytes come by the node's connection), not in the stand-in.
+    pub node: bool = false
+    /// Why its node could not start it: the viewer closes with these words.
+    pub refused: str = ""
 }
 
 @derive(Eq, Show)
@@ -162,6 +173,48 @@ pub fn TermBook.spend(mut b: TermBook, session: str, ticket: Vec<u8>, cred: Vec<
     .None
 }
 
+/// Spends the node's ticket of terminal `id`, for node `node`: once, before it expires, and only
+/// the node the terminal was asked of. Returns whether it opens the terminal's node connection.
+pub fn TermBook.spend_node(mut b: TermBook, id: str, node: str, ticket: Vec<u8>, now_ms: u64) -> bool {
+    for i in 0u64..b.entries.len() {
+        if b.entries[i].id != id { continue }
+        let e = b.entries[i].clone()
+        if e.node_ticket.is_empty() || e.node.is_empty() { return false }
+        let fits = e.node == node && std.crypto.ct_eq(e.node_ticket.view_of(), ticket.view_of()) && now_ms < e.node_until_ms && e.end is .None && e.refused.is_empty()
+        e.node_ticket = []
+        if fits { e.node_connected = true }
+        b.entries[i] = e
+        return fits
+    }
+    false
+}
+
+/// Node `node` could not start terminal `id`, and `why`. Another node's word is not taken.
+pub fn TermBook.refused_by(mut b: TermBook, id: str, node: str, why: str) -> bool {
+    for i in 0u64..b.entries.len() {
+        if b.entries[i].id != id { continue }
+        let e = b.entries[i].clone()
+        if e.node != node || e.node_connected { return false }
+        e.refused = if why.is_empty() { "the machine could not open the terminal" } else { why.clone() }
+        e.node_ticket = []
+        b.entries[i] = e
+        return true
+    }
+    false
+}
+
+/// The node's connection of terminal `id` ended, or went silent, before its viewer had it: the
+/// viewer is told, at once or when it comes.
+pub fn TermBook.node_lost(mut b: TermBook, id: str, why: str) {
+    for i in 0u64..b.entries.len() {
+        if b.entries[i].id != id { continue }
+        let e = b.entries[i].clone()
+        if e.refused.is_empty() { e.refused = why.clone() }
+        b.entries[i] = e
+        return
+    }
+}
+
 /// The relay took the viewer of terminal `id`.
 pub fn TermBook.taken(mut b: TermBook, id: str) {
     for i in 0u64..b.entries.len() {
@@ -181,6 +234,18 @@ pub fn TermBook.taken(mut b: TermBook, id: str) {
 pub fn TermBook.expire(mut b: TermBook, now_ms: u64) {
     let kept: Vec<TermEntry> = []
     for e in b.entries {
+        // A node that did not dial within its ticket's time: as if it had refused.
+        if !e.node.is_empty() && !e.node_connected && e.refused.is_empty() && e.node_until_ms != 0 && now_ms >= e.node_until_ms {
+            let k = e.clone()
+            k.refused = "the machine the workspace runs on did not open the terminal"
+            k.node_ticket = []
+            if !k.connected {
+                b.push_end(TermClosed { terminal: k.id.clone(), session: k.session.clone(), person: k.who.person.clone(), org: k.who.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: "refused" })
+                continue
+            }
+            kept.push(k)
+            continue
+        }
         if e.pending_ms != 0 && now_ms >= e.pending_ms + TERM_TAKE_MS {
             if !e.taken {
                 b.push_end(TermClosed { terminal: e.id.clone(), session: e.session.clone(), person: e.who.person.clone(), org: e.who.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: "lost" })
@@ -250,7 +315,9 @@ pub fn TermBook.unchecked(b: TermBook) -> bool {
 /// What the relay thread must do about each connected terminal.
 pub fn TermBook.orders(b: TermBook) -> Vec<TermOrder> {
     let out: Vec<TermOrder> = []
-    for e in b.entries { if e.connected { out.push(TermOrder { id: e.id.clone(), checked: e.checked, end: e.end }) } }
+    // A terminal whose node dialed before its viewer came is listed too: the relay keeps the
+    // node's connection while it lives.
+    for e in b.entries { if e.connected || e.node_connected { out.push(TermOrder { id: e.id.clone(), checked: e.checked, end: e.end, node: !e.node.is_empty(), refused: e.refused.clone() }) } }
     out
 }
 

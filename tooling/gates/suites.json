@@ -12,7 +12,7 @@
     "why": "the server on Postgres, with a node and Docker workspaces",
     "split": true,
     "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access", "--skip-tag", "agents", "--skip-tag", "machines", "--skip-tag", "gitexport", "--skip-tag", "restricted-move", "--skip-tag", "slowstore"],
-    "show": "^(collector|secrets|git token[^:]*): |^measured: a fixed piece"
+    "show": "^(collector|secrets|git token[^:]*|terminal): |^measured: a fixed piece"
   },
   "docker": {
     "why": "mend-node alone, and mend server, in Docker",

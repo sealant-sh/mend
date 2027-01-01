@@ -87,6 +87,8 @@ pub enum Up {
     /// From the remover: a removal waits for the workspace the session's slot holds. The slot is
     /// asked to offer itself back once it has nothing to do.
     Release { session: str }
+    /// From a terminal's worker: terminal `id` ended here, and its place is free.
+    TermDone { id: str }
 }
 
 /// What every slot is told.

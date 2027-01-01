@@ -213,6 +213,7 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
             .None
         },
         .Image { image, state, why } => if image.len() <= MAX_REPO && (state == "ready" || state == "preparing" || state == "failed") && why.len() <= MAX_REASON { .None } else { .Some("image") },
+        .TerminalRefused { session, id, why } => if is_uuid(session) && is_terminal_id(id) && why.len() <= MAX_REASON { .None } else { .Some("terminal") },
         .Beat | .Room { .. } => .None,
     }
 }
@@ -223,6 +224,12 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
         .Welcome { server, name, .. } => if server.len() > MAX_LABEL || name.len() > 200 { .Some("welcome") } else { .None },
         .Beat => .None,
         .Reports { to } => if reports_word(to) { .None } else { .Some("reports") },
+        .Terminal { session, id, inc, rows, cols, ticket } => {
+            if !is_uuid(session) || !is_terminal_id(id) || inc == 0 { return .Some("terminal") }
+            if rows == 0 || rows > 500 || cols == 0 || cols > 1_000 { return .Some("size") }
+            if ticket.value.len() != 64 || !all_hex(ticket.value) { return .Some("ticket") }
+            .None
+        },
         .Run { session, turn, prompt, repo, thread, agent, trace, repo_was, .. } => {
             if repo_was.len() > MAX_REPO_WAS { return .Some("repo") }
             for w in repo_was { if w.is_empty() || w.len() > MAX_REPO || w == repo { return .Some("repo") } }
@@ -305,5 +312,67 @@ pub fn ToNode.session(m: ToNode) -> str {
     match m {
         .Welcome { .. } | .Beat | .Reports { .. } => "",
         .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } | .Answer { session, .. } | .Login { session, .. } | .Git { session, .. } | .Network { session, .. } | .Env { session, .. } | .Tools { session, .. } => session.clone(),
+        .Terminal { session, .. } => session.clone(),
+    }
+}
+
+/// A terminal's id: 16 lowercase hex characters.
+pub fn is_terminal_id(s: str) -> bool { s.len() == 16 && all_hex(s) }
+
+/// Lowercase hex, every byte.
+priv fn all_hex(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+pub fn encode_term_in(m: TermIn) -> Vec<u8> {
+    let out: buf<u8> = std.buf.new<u8>()
+    header(mut out)
+    bind.Pack.pack(m, mut out)
+    bind.derive.vec_from_buf(move out)
+}
+
+pub fn decode_term_in(bytes: [u8]) -> TermIn fails { Bad } {
+    let r = open(bytes)?
+    try {
+        let m = bind.Pack.unpack<TermIn>(bytes, mut r)?
+        bind.finished(bytes, r)?
+        m
+    } catch { std.Malformed { at } => fail Bad { at, version: .None } }
+}
+
+pub fn encode_term_out(m: TermOut) -> Vec<u8> {
+    let out: buf<u8> = std.buf.new<u8>()
+    header(mut out)
+    bind.Pack.pack(m, mut out)
+    bind.derive.vec_from_buf(move out)
+}
+
+pub fn decode_term_out(bytes: [u8]) -> TermOut fails { Bad } {
+    let r = open(bytes)?
+    try {
+        let m = bind.Pack.unpack<TermOut>(bytes, mut r)?
+        bind.finished(bytes, r)?
+        m
+    } catch { std.Malformed { at } => fail Bad { at, version: .None } }
+}
+
+/// What is wrong with a terminal's frame either way, or none.
+pub fn TermIn.problem(m: TermIn) -> Option<str> {
+    match m {
+        .Input { data } => if data.len() <= MAX_TERM_BYTES { .None } else { .Some("input") },
+        .Resize { rows, cols } => if rows >= 1 && rows <= 500 && cols >= 1 && cols <= 1_000 { .None } else { .Some("size") },
+        .Beat => .None,
+    }
+}
+
+pub fn TermOut.problem(m: TermOut) -> Option<str> {
+    match m {
+        .Output { data } => if data.len() <= MAX_TERM_BYTES { .None } else { .Some("output") },
+        .Exited { .. } | .Beat => .None,
+        .Failed { why } => if why.len() <= MAX_REASON { .None } else { .Some("failed") },
     }
 }
