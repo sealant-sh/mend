@@ -48,6 +48,13 @@ priv fn cm_shape(kit: Kit, shape: str, n: u64, out: str, mut lines: Vec<str>, mu
     let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
     check(mut failures, wait_listening(server_log, port, 1, 60_000), "$label: the server listens")
     let node = try bg_node_with(r, port, node_log, [], ["MEND_NODE_VM_MEMORY_MIB=2048"])
+    // MEASURE (never merged): the node's memory every 200 ms, all along, until it is gone. It
+    // reads the node's /proc status and signals nothing.
+    let samples = rig_path(r, "mem.log")
+    let sampler: Option<Bg> = match node {
+        .Ok(b) => (try start_bg(["/bin/sh", "-c", "while [ -e /proc/${b.pid} ]; do echo \"$$(/bin/date +%H:%M:%S.%N | /usr/bin/cut -c1-12) $$(/bin/grep -E 'VmRSS|VmHWM' /proc/${b.pid}/status | /usr/bin/tr -s ' \\t\\n' ' ')\" >&2; /bin/sleep 0.2; done"], [], samples)).ok(),
+        .Err(_) => .None,
+    }
     let ran = try {
         for i in 0..n {
             let sid = session_on(port, r.key, repo, mut failures)?
@@ -68,6 +75,8 @@ priv fn cm_shape(kit: Kit, shape: str, n: u64, out: str, mut lines: Vec<str>, mu
         lines.push("$label: the node's peak memory ${peak_kib(b.pid) / 1024} MiB")
         kill_bg(b)
     }
+    if sampler is .Some(s) { kill_bg(s) }
+    if !out.is_empty() { let _ = sh_out("cp '$samples' '$out/$label-mem.log'") }
     kill_bg(srv)
     if !out.is_empty() { let _ = sh_out("mkdir -p '$out' && cp '$node_log' '$out/$label-node.log'") }
     end_rig(r)

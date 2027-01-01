@@ -66,9 +66,12 @@ jobs:
         run: |
           # The second run: where the node's memory goes, the new way, the random shape.
           echo new > /tmp/mend-measure-clone-way
-          MEND_MEASURE_N=2 MEND_MEASURE_CLONE_SHAPES=random MEND_MEASURE_OUT="$RUNNER_TEMP/measure" \
+          MEND_MEASURE_N=5 MEND_MEASURE_CLONE_SHAPES=random MEND_MEASURE_OUT="$RUNNER_TEMP/measure" \
             blood --frozen test --show-output --tag clonemeasure apps/mend-server 2>&1 | grep -E "^measured:|passed=|FAIL|fail" || true
-          grep -h "MEASURE mem\|came in in\|git cloned the bundle\|start.clone\|\"msg\":\"start\"" "$RUNNER_TEMP"/measure/*-node.log | sed -E 's/.*"ts":"([^"]*)".*"msg":"([^"]*)".*/\1 \2/' || true
+          echo "-- the node's memory, once a second (the third run: five starts, all along)"
+          awk 'NR % 5 == 1' "$RUNNER_TEMP"/measure/*-mem.log || true
+          echo "-- the node's starts, saves and ships"
+          grep -h 'came in in\|git cloned the bundle\|"msg":"start"\|node.ship\|node.save\|registered\|shipped\|upload' "$RUNNER_TEMP"/measure/*-node.log | sed -E 's/.*"ts":"([^"]*)".*"msg":"([^"]*)".*/\1 \2/' | cut -c1-220 || true
 
   vm:
     if: github.head_ref == 'blood-p4-measure-clone'
@@ -157,6 +160,9 @@ jobs:
         run: |
           # The second run: where the node's memory goes, the new way, the random shape.
           echo new > /tmp/mend-measure-clone-way
-          MEND_MEASURE_N=2 MEND_MEASURE_CLONE_SHAPES=random MEND_MEASURE_OUT="$RUNNER_TEMP/measure" \
+          MEND_MEASURE_N=5 MEND_MEASURE_CLONE_SHAPES=random MEND_MEASURE_OUT="$RUNNER_TEMP/measure" \
             blood --frozen test --show-output --tag clonemeasure apps/mend-server 2>&1 | grep -E "^measured:|passed=|FAIL|fail" || true
-          grep -h "MEASURE mem\|came in in\|git cloned the bundle\|start.clone\|\"msg\":\"start\"" "$RUNNER_TEMP"/measure/*-node.log | sed -E 's/.*"ts":"([^"]*)".*"msg":"([^"]*)".*/\1 \2/' || true
+          echo "-- the node's memory, once a second (the third run: five starts, all along)"
+          awk 'NR % 5 == 1' "$RUNNER_TEMP"/measure/*-mem.log || true
+          echo "-- the node's starts, saves and ships"
+          grep -h 'came in in\|git cloned the bundle\|"msg":"start"\|node.ship\|node.save\|registered\|shipped\|upload' "$RUNNER_TEMP"/measure/*-node.log | sed -E 's/.*"ts":"([^"]*)".*"msg":"([^"]*)".*/\1 \2/' | cut -c1-220 || true
