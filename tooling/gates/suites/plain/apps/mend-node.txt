@@ -18,6 +18,7 @@ node.a forge's repository too big or too slow is not fetched again for a day (to
 node.a guest that no longer has the process, or has it stopped already, counts as stopped
 node.a hello waits a quarter of a second for each proxy's word, three seconds for all, well inside the server's ten
 node.a host the session's own agent calls by itself is marked as that, only when refused as not listed
+node.a kept repository made and never fetched into counts as empty, so no start fetches it whole
 node.a kept repository's key is its address's own, and a list names it by project and address
 node.a new conversation id is a version 4 UUID
 node.a new state directory is for its owner alone
@@ -36,6 +37,7 @@ node.a restore page the server cannot give yet because its store is slow or does
 node.a served workspace of another runtime is told how to keep its work, never to remove it
 node.a set of refs is one text whatever order git lists them in, and another for any moved ref or HEAD
 node.a slot waits only for this start's word on its own image, through a few failed tries
+node.a start spends its 20 s on the forge at most, and the background all of its own time
 node.a start's clearing removes the repository and a bundle a node before the pack left, and nothing else of the temp dir
 node.a stop's final save waits for a withdrawn login only while the workspace still holds it and the login step would open it now
 node.a terminal reads the session's variables from its book and leaves the book where it was
@@ -73,6 +75,7 @@ node.of what a forge lists only HEAD, its branch, branches and tags count: a pul
 node.one that may still run, or whose runtime cannot say, is never made again
 node.only a ref that moved is fetched again, and a pair too big waits a day or a bigger limit
 node.only a workspace this start made, not running, with no base or no record, is made again
+node.only the node's own bridge and git, as its record names them, are ever taken for what its fetch left running
 node.records survive encoding, and a torn last record is left out
 node.request keys name the process that asked and the agent's own id, and nothing else
 node.room is made in what is kept together, least recently used first, and only a kept pack's own fault drops it
@@ -85,6 +88,7 @@ node.the names git index-pack and sha1sum give are read only when they are names
 node.the node's ledger admits incarnations and asks in rising order, and none after a removal
 node.the pack's git looks for no delta for a loose file of 8 MiB or more, reads its tips on its input and writes the pack on its output
 node.the replay agents' scripts, land: included, are bash that parses
+node.what a start queues for the background comes back once, one for each pair, and a record that names no process of ours ends none
 node.what the server's list no longer names, what is a day unused, and everything on forget-kept goes
 node.with every slot taken a session waits in line with its messages, and a failed one goes back
 node.with no turn to run, a changed login opens only a workspace held here; one not held here gets it in its proxy alone

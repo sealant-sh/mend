@@ -64,6 +64,9 @@ A UDP echo listens too, on the port ports.json calls "udp".
                     held once git has taken it, with DIR/smart-held written: a push cut off after
                     it landed. The file may name a path the push's must start with (one
                     repository's); empty, it holds every push.
+                    DIR/smart-delay (`PREFIX SECONDS` lines) holds each fetch's answer under
+                    PREFIX that long, as a forge still making its pack; DIR/smart-hang-once holds
+                    the next listing under PREFIX, once.
                     A repository whose path starts with a line of DIR/made-private (say
                     `/smart/open/pub.git/`) answers as a private one does: made private since.
 """
@@ -540,6 +543,23 @@ def smart_allowed(path, auth):
     return bool(user) and password == token
 
 
+async def hold(path, name, once):
+    at = os.path.join(DIR, name)
+    try:
+        with open(at) as f:
+            lines = [l.split() for l in f if l.strip()]
+    except OSError:
+        return
+    for i, l in enumerate(lines):
+        if len(l) == 2 and path.startswith(l[0]):
+            if once:
+                rest = lines[:i] + lines[i + 1:]
+                with open(at, "w") as f:
+                    f.write("".join(" ".join(x) + "\n" for x in rest))
+            await asyncio.sleep(float(l[1]))
+            return
+
+
 async def smart(writer, method, target, headers, body_in):
     path, _, query = target.partition("?")
     auth = headers.get("authorization", "")
@@ -551,6 +571,14 @@ async def smart(writer, method, target, headers, body_in):
                       f"Content-Length: {len(body)}\r\n\r\n").encode() + body)
         await writer.drain()
         return
+    # A forge still making its pack says nothing meanwhile: DIR/smart-delay's lines `PREFIX SECONDS`
+    # hold the answer to each fetch (POST .../git-upload-pack) whose path starts with PREFIX.
+    # DIR/smart-hang-once's do the same to the next listing (GET .../info/refs) of PREFIX alone,
+    # and the line goes.
+    if method == "POST" and path.endswith("/git-upload-pack"):
+        await hold(path, "smart-delay", False)
+    if method == "GET" and path.endswith("/info/refs"):
+        await hold(path, "smart-hang-once", True)
     pushing = "git-receive-pack" in path or "service=git-receive-pack" in query
     if pushing and path.startswith("/smart/private/echo.git/"):
         _, _, password = base64.b64decode(auth[6:]).decode().partition(":")

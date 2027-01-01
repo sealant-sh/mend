@@ -21,6 +21,21 @@ priv fn kept_said_count(text: str, marker: str) -> u64 {
 priv const FORGE_LISTED: str = "was listed and fetched into what this machine keeps"
 priv const FORGE_REFUSED: str = "the forge did not list it"
 priv const FROM_KEPT: str = "came in from the pack this machine kept for its refs"
+priv const KEPT_MADE: str = "kept the repository of project"
+priv const QUEUED: str = "is fetched into what this machine keeps in the background, now that its start's own clone is done"
+priv const FETCHING: str = "fetching the repository of project"
+priv const CLONED_MS: str = "the repository's code came in, cloned, in "
+priv const KEPT_MS: str = "the repository's code came in, from what this machine keeps, in "
+priv const OUT_OF_TIME: str = "the start's time for the forge ran out"
+
+/// How many times the node's log says `marker` now.
+priv fn kept_now(log: str, marker: str) -> u64 needs { std.sys.Fs } { kept_said_count(std.sys.Fs.read_text(log) ?? "", marker) }
+
+/// The last of the ms the node's log gives after `marker`, or 0.
+priv fn kept_last_ms(log: str, marker: str) -> u64 needs { std.sys.Fs } {
+    let all = ms_said(std.sys.Fs.read_text(log) ?? "", marker)
+    if all.is_empty() { 0 } else { all[all.len() - 1] }
+}
 
 /// A session's first turn, settled within 5 minutes: how it ended.
 priv fn kept_first_turn(port: u16, key: str, sid: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
@@ -34,7 +49,7 @@ priv fn kept_first_turn(port: u16, key: str, sid: str, mut failures: Vec<str>) -
 priv fn kept_said_more(log: str, marker: str, before: u64, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } { wait_said(log, marker, before + 1, ms) }
 
 @tag("db")
-@timeout(ms: 2_700_000)
+@timeout(ms: 3_600_000)
 test "a forge's repository is kept on the machine as the forge lists it for each person: a pull request's head never comes, a second session takes the kept pack, and one the forge refuses gets nothing of it" {
     provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let name = "a forge's repository is kept on the machine as the forge lists it for each person: a pull request's head never comes, a second session takes the kept pack, and one the forge refuses gets nothing of it"
@@ -64,6 +79,9 @@ test "a forge's repository is kept on the machine as the forge lists it for each
         let made: Option<str> = try {
             forge_repo(f.dir, "private/kept", "git checkout -q -b pr; echo pr > pr.txt; git add pr.txt; git commit -qm pr; git checkout -q main")?
             forge_repo(f.dir, "open/shared", "true")?
+            // One a forge answers only after 45 s of silence, and one whose fetch is stopped half way.
+            forge_repo(f.dir, "private/silent", "true")?
+            forge_repo(f.dir, "private/slowstop", "true")?
             // What a start costs: repositories of 80 and 300 MiB of history, in files of 10 MiB of
             // random bytes, as `localclone_e2e_tests` makes them.
             for (mib, path) in [(80u64, "private/m80"), (300u64, "private/m300")] {
@@ -114,13 +132,15 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
             check(mut failures, g.status == 201, "Ada connects her Git login: ${g.status} ${g.body}")
 
-            // Her project on a private repository: the forge lists it for her, the machine fetches
-            // what it lists into what it keeps, and the start takes it from there.
+            // Her project on a private repository: its first start clones it as it always has, and
+            // once that clone is done, the machine fetches what the forge lists for her into what
+            // it keeps, in the background.
             let kept_p = project_on(port, r.key, "kept", "$base/private/kept.git", mut failures)?
             let first = session_in(port, r.key, kept_p, mut failures)?
             check(mut failures, kept_first_turn(port, r.key, first, mut failures)? == "completed", "her first turn on the kept repository completed")
-            check(mut failures, wait_said(node_log, FORGE_LISTED, 1, 30_000), "the machine listed and fetched her repository into what it keeps")
-            check(mut failures, wait_said(node_log, "kept the repository of project", 1, 30_000), "the pack its start made is kept")
+            check(mut failures, kept_now(node_log, CLONED_MS) >= 1 && kept_now(node_log, QUEUED) >= 1, "its first start cloned it, and queued the fetch for the background")
+            check(mut failures, wait_said(node_log, FORGE_LISTED, 1, 180_000), "the machine listed and fetched her repository into what it keeps, in the background")
+            check(mut failures, wait_said(node_log, KEPT_MADE, 1, 180_000), "what it fetched is kept")
             for l in forge_lines(f, "/smart/private/kept.git/") { check(mut failures, l.contains("auth=$basic"), "every request for it carried her login: $l") }
             let log1 = try in_workspace(r, first, "agent", "git -C /workspace/repo log --oneline -1")
             check(mut failures, log1 is .Ok(o) && o.stdout.contains("init"), "the repository is in her workspace")
@@ -139,12 +159,22 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             let head_forge = sh_out("git -C '${f.dir}/smart/private/kept.git' rev-parse main")
             check(mut failures, head2 is .Ok(o) && o.stdout.contains(head_forge) && o.stdout.contains("whole"), "the second session's repository is whole, at the forge's main")
 
+            // A listing that hangs costs a start its 20 s for the forge at most: then it clones.
+            std.sys.Fs.write(std.path.join(f.dir, "smart-hang-once"), std.bytes.of_str("/smart/private/kept.git/info/refs 60\n"))?
+            let late_before = kept_now(node_log, OUT_OF_TIME)
+            let hung = session_in(port, r.key, kept_p, mut failures)?
+            check(mut failures, kept_first_turn(port, r.key, hung, mut failures)? == "completed", "her turn completed though the forge's listing hung")
+            let hung_ms = kept_last_ms(node_log, CLONED_MS)
+            check(mut failures, kept_now(node_log, OUT_OF_TIME) > late_before, "the start said its time for the forge ran out")
+            check(mut failures, hung_ms > 0 && hung_ms < 20_000 + 15_000, "the start lost 20 s to the hung listing at most, then cloned: $hung_ms ms")
+            std.sys.Stdio.eprintln("kept: a listing that hung: the start's code came in, cloned, in $hung_ms ms")
+
             // A repository whose objects git refuses is not kept, said once for its set of refs; its
             // sessions clone it as before.
             let bad_p = project_on(port, r.key, "bad", "$base/private/bad.git", mut failures)?
             let b1 = session_in(port, r.key, bad_p, mut failures)?
             check(mut failures, kept_first_turn(port, r.key, b1, mut failures)? == "completed", "her turn on the refused repository completed, cloned as before")
-            check(mut failures, wait_said(node_log, "git refused what the forge sent", 1, 30_000), "the machine says git refused what the forge sent")
+            check(mut failures, wait_said(node_log, "git refused what the forge sent", 1, 180_000), "the machine says git refused what the forge sent")
             let b2 = session_in(port, r.key, bad_p, mut failures)?
             check(mut failures, kept_first_turn(port, r.key, b2, mut failures)? == "completed", "her second turn on it completed")
             check(mut failures, kept_said_count(std.sys.Fs.read_text(node_log) ?? "", "git refused what the forge sent") == 1, "said once for that set of refs")
@@ -153,23 +183,60 @@ test "a forge's repository is kept on the machine as the forge lists it for each
 
             // What it costs and saves, against the stand-in forge: the clone as a start makes it
             // today (in the first session's workspace, through its proxy, with her login), the
-            // first start here, and the second.
+            // first start here, which clones as today and leaves the rest to the background, and the
+            // second, from what is kept.
             for (mib, path) in [(80u64, "private/m80"), (300u64, "private/m300")] {
-                let came = "the repository's code came in, from what this machine keeps, in "
-                let before = ms_said(std.sys.Fs.read_text(node_log) ?? "", came).len()
+                let made_before = kept_now(node_log, KEPT_MADE)
+                let kept_before = kept_now(node_log, KEPT_MS)
                 let p = project_on(port, r.key, "m$mib", "$base/$path.git", mut failures)?
                 let one = session_in(port, r.key, p, mut failures)?
                 check(mut failures, kept_first_turn(port, r.key, one, mut failures)? == "completed", "her first turn on $mib MiB completed")
+                let first_ms = kept_last_ms(node_log, CLONED_MS)
+                check(mut failures, wait_said(node_log, KEPT_MADE, made_before + 1, 1_200_000), "the background kept the $mib MiB repository")
                 let two = session_in(port, r.key, p, mut failures)?
                 check(mut failures, kept_first_turn(port, r.key, two, mut failures)? == "completed", "her second turn on $mib MiB completed")
+                let from_kept = kept_now(node_log, KEPT_MS) == kept_before + 1
+                let second_ms = kept_last_ms(node_log, KEPT_MS)
                 let today = try in_workspace(r, one, "agent", "t0=$$(date +%s%N); GIT_LFS_SKIP_SMUDGE=1 git clone -q '$base/$path.git' /tmp/today && t1=$$(date +%s%N) && echo $$(( (t1 - t0) / 1000000 )); rm -rf /tmp/today")
-                let today_ms = match today { .Ok(o) => o.stdout.trim(), .Err(_) => "" }
-                let all = ms_said(std.sys.Fs.read_text(node_log) ?? "", came)
-                check(mut failures, all.len() == before + 2 && !today_ms.is_empty(), "both starts on $mib MiB came from what the machine keeps, and today's clone was timed: ${all.len() - before} '$today_ms'")
-                if all.len() == before + 2 && !today_ms.is_empty() {
-                    std.sys.Stdio.eprintln("kept: a forge's $mib MiB: today's clone $today_ms ms, the first start here ${all[before]} ms, the second ${all[before + 1]} ms")
-                }
+                let today_ms = std.num.parse_u64(match today { .Ok(o) => o.stdout.trim(), .Err(_) => "" }) ?? 0
+                check(mut failures, from_kept && today_ms > 0 && first_ms > 0, "the second start on $mib MiB came from what the machine keeps, and today's clone was timed: $from_kept $today_ms")
+                // The first start costs what today's clone costs, within a small margin.
+                check(mut failures, first_ms <= today_ms * 13 / 10 + 5_000, "the first start on $mib MiB is within a small margin of today's clone: $first_ms ms against $today_ms ms")
+                std.sys.Stdio.eprintln("kept: a forge's $mib MiB: today's clone $today_ms ms, the first start here $first_ms ms (cloned), the second $second_ms ms (kept)")
             }
+
+            // A forge that says nothing for 45 s while it makes its pack is still fetched.
+            std.sys.Fs.write(std.path.join(f.dir, "smart-delay"), std.bytes.of_str("/smart/private/silent.git/ 45\n"))?
+            let silent_made = kept_now(node_log, KEPT_MADE)
+            let silent_p = project_on(port, r.key, "silent", "$base/private/silent.git", mut failures)?
+            let quiet = session_in(port, r.key, silent_p, mut failures)?
+            check(mut failures, kept_first_turn(port, r.key, quiet, mut failures)? == "completed", "her turn on the silent forge completed")
+            check(mut failures, wait_said(node_log, KEPT_MADE, silent_made + 1, 300_000), "the background kept what a forge silent for 45 s sent")
+            check(mut failures, kept_now(node_log, "its fetch ran out of time") == 0, "no fetch ran out of time")
+
+            // A workspace stopped while the background fetches it: the fetch ends, nothing of it
+            // runs on or stays, nothing is remembered against the forge, and the next start tries
+            // again.
+            std.sys.Fs.write(std.path.join(f.dir, "smart-delay"), std.bytes.of_str("/smart/private/slowstop.git/ 90\n"))?
+            let stop_p = project_on(port, r.key, "slowstop", "$base/private/slowstop.git", mut failures)?
+            let fetching_before = kept_now(node_log, FETCHING)
+            let ended_before = kept_now(node_log, "ended: the workspace's proxy is gone")
+            let queued_before = kept_now(node_log, QUEUED)
+            let doomed = session_in(port, r.key, stop_p, mut failures)?
+            check(mut failures, kept_first_turn(port, r.key, doomed, mut failures)? == "completed", "her turn on the slow repository completed")
+            check(mut failures, wait_said(node_log, FETCHING, fetching_before + 1, 60_000), "the background began to fetch it")
+            let stopped = call(port, "POST", "/sessions/$doomed/stop", r.key, "{}")?
+            check(mut failures, stopped.status == 200 || stopped.status == 202, "her session is stopped: ${stopped.status} ${stopped.body}")
+            check(mut failures, wait_said(node_log, "ended: the workspace's proxy is gone", ended_before + 1, 120_000), "the fetch ended with its workspace's proxy")
+            let stop_dir = std.path.join(rig_path(r, "state"), "keep/$stop_p")
+            let running = sh_out("grep -las -- '$stop_dir' /proc/[0-9]*/cmdline | wc -l")
+            check(mut failures, running == "0", "nothing of the fetch runs on: $running")
+            check(mut failures, !(std.sys.Fs.exists(std.path.join(rig_path(r, "state"), "keep/.fetching")) ?? true), "the node's record of the fetch is gone")
+            check(mut failures, sh_out("ls '$stop_dir' 2>/dev/null | grep -c '\\.slow$$\\|^\\.new-'") == "0", "nothing is remembered against the forge, and nothing half-made stays")
+            let _ = try std.sys.Fs.remove(std.path.join(f.dir, "smart-delay"))
+            let again = session_in(port, r.key, stop_p, mut failures)?
+            check(mut failures, kept_first_turn(port, r.key, again, mut failures)? == "completed", "her next turn on it completed")
+            check(mut failures, kept_now(node_log, QUEUED) >= queued_before + 2, "the next start queued the fetch again")
 
             // Bob, a member with no Git login of his own, in her shared project: the forge refuses
             // to list it for him, and nothing of what the machine keeps goes to him.
@@ -197,8 +264,10 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             // A public repository kept for her, then her login removed and the repository made
             // private: the forge refuses her now, and what is kept goes to nobody it refuses.
             let shared_p = project_on(port, r.key, "shared", "$base/open/shared.git", mut failures)?
+            let shared_made = kept_now(node_log, KEPT_MADE)
             let s1 = session_in(port, r.key, shared_p, mut failures)?
             check(mut failures, kept_first_turn(port, r.key, s1, mut failures)? == "completed", "her turn on the public repository completed")
+            check(mut failures, wait_said(node_log, KEPT_MADE, shared_made + 1, 180_000), "the background kept the public repository")
             let s2 = session_in(port, r.key, shared_p, mut failures)?
             let kept_public = kept_said_count(std.sys.Fs.read_text(node_log) ?? "", FROM_KEPT)
             check(mut failures, kept_first_turn(port, r.key, s2, mut failures)? == "completed", "her second turn on the public repository completed")
@@ -238,6 +307,10 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             check(mut failures, found.is_empty(), "a bridge token is in no file of the rig: $found")
         }
         if !failures.is_empty() {
+            // What the node said of what it keeps first: the whole logs after may be cut short.
+            let keep_lines: Vec<str> = []
+            for l in nlog.lines() { if l.contains("node.keep") || l.contains("start.code") { keep_lines.push(l.clone()) } }
+            std.sys.Stdio.eprintln("--- node.keep\n${std.text.join(keep_lines, "\n")}\n---")
             std.sys.Stdio.eprintln("--- server\n${log}--- node\n${nlog}--- forge\n${std.sys.Fs.read_text(std.path.join(f.dir, "seen.log")) ?? ""}---")
         }
         end_rig(r)

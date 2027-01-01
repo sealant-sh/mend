@@ -129,17 +129,28 @@ pub fn keep_images(cfg: Serve, now: u64) needs { std.Log, runtime.Runtime, std.s
     if wrote is .Err(e) { std.Log.log(.Warn, "node.keep", "cannot keep when each image was last named in ${named_path(cfg.ctx.root)}: ${std.text.show(e.kind)}") }
 }
 
-/// Looks every `KEEP_EVERY_MS`, and a minute after the start, until `stop` closes.
+/// How often the keeper looks for a fetch a start queued (forge_fetch.blood, `kept_enqueue`).
+pub const KEPT_FETCH_LOOK_MS: u64 = 2_000
+
+/// Looks every `KEEP_EVERY_MS`, and a minute after the start, until `stop` closes; and every
+/// `KEPT_FETCH_LOOK_MS` for a fetch in the background a start queued, one at a time on this machine.
 pub fn keep_images_loop(cfg: Serve, stop: std.sync.Channel<u8>) needs { linux.Sys, std.sys.Process, std.sys.Random, std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs } {
-    let wait = std.num.min(60_000u64, cfg.keep_every_ms)
+    let next_keep = now_ms() + std.num.min(60_000u64, cfg.keep_every_ms)
     loop {
-        match move stop.recv_timeout(wait * 1_000_000) {
+        match move stop.recv_timeout(KEPT_FETCH_LOOK_MS * 1_000_000) {
             .Err(.Timeout) => {},
             _ => return,
         }
+        // A repository a start cloned, fetched into what this machine keeps now that its own clone
+        // is done: one at a time, the node's own child, ended at its stop (docs/blood-kept-packs.md).
+        if !cfg.no_keep {
+            let next = kept_queue_next(cfg.ctx.root)
+            if next is .Some(job) { kept_fetch_later(KeepAt { root: cfg.ctx.root.clone(), project: job.project.clone(), guest: cfg.ctx.guest.clone(), path: cfg.ctx.path.clone(), workspace: job.workspace.clone(), tokens: cfg.test_bridge_tokens.clone() }, job.repo) }
+        }
+        if now_ms() < next_keep { continue }
         keep_images(cfg, now_ms())
         // And each repository kept a day unused (docs/blood-kept-packs.md), on the wall's clock.
         let _ = kept_sweep(cfg.ctx.root, objstore.unix_now().to_u64() * 1_000)
-        wait = cfg.keep_every_ms
+        next_keep = now_ms() + cfg.keep_every_ms
     }
 }
