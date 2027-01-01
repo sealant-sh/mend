@@ -7,8 +7,8 @@ namespace mend.server
 // `RELAY_LAG_MAX` behind is not read until it catches up (TCP holds it back), and loses only its
 // own output, told where (`skipped`). Viewers are changed in place and never copied. Nothing here
 // asks the database: the feeder decides access again and the relay reads its answer
-// (`Hub.terminal_orders`). Until nodes run terminals (piece 2), the shell at the other end is the
-// stand-in's, for tests (standin.blood).
+// (`Hub.terminal_orders`). The shell at the other end is the node's, over the terminal's own
+// connection (`nodeproto.TermIn`, `TermOut`), or for tests the stand-in's (standin.blood).
 
 /// The most read from one viewer in one turn of the loop, and the most of its bytes kept unread
 /// at once: one frame of the largest, and its head.
@@ -26,6 +26,46 @@ pub const RELAY_DEAD_MS: u64 = 60_000
 pub const RELAY_CLOSE_MS: u64 = 2_000
 /// How often a viewer's last key is told to `Hub`, for the list.
 priv const RELAY_TOUCH_MS: u64 = 1_000
+/// The most a viewer sends in one second, far more than any paste: past it, it is not read
+/// until the next second, so one that sends as fast as it can takes no more of the thread.
+pub const RELAY_INPUT_PER_SECOND: u64 = 4_194_304
+
+/// A terminal's node connection: what the node sent, decoded as frames, and what goes to it.
+priv struct NodeEnd {
+    raw: i32
+    id: str
+    dec: wire.Decoder = wire.Decoder.new(nodeproto.MAX_FRAME)
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    since_ms: u64
+}
+
+priv fn NodeEnd.unsent(n: NodeEnd) -> u64 { n.out.len() - n.sent }
+
+/// Queues `m` for the node. `false` when it cannot be framed.
+priv fn NodeEnd.put(mut n: NodeEnd, m: nodeproto.TermIn) -> bool {
+    (try wire.put(mut n.out, nodeproto.encode_term_in(m).view_of(), nodeproto.MAX_FRAME)).is_ok()
+}
+
+/// Writes what the node's socket takes now. `false` when it broke.
+priv fn NodeEnd.flush(mut n: NodeEnd) -> bool needs { std.sys.Net } {
+    while n.sent < n.out.len() {
+        let k = try relay_send_from(n.raw, n.out, n.sent)
+        match k {
+            .Ok(0) => break,
+            .Ok(m) => n.sent += m,
+            .Err(err) => {
+                if err.kind is .WouldBlock { break }
+                return false
+            },
+        }
+    }
+    if n.sent == n.out.len() {
+        n.out.clear()
+        n.sent = 0
+    }
+    true
+}
 
 /// What a viewer's frames ask, read without blocking and without the network (`viewer_frames`).
 @derive(Eq, Show)
@@ -127,6 +167,12 @@ priv struct Viewer {
     /// A newer viewer of the same terminal took over: this one's end is not the terminal's.
     replaced: bool = false
     done: bool = false
+    /// Its terminal runs on a node, whose connection this is once it came.
+    on_node: bool = false
+    node: Option<NodeEnd> = .None
+    /// The second its input is counted in, and how much it sent in it.
+    input_ms: u64 = 0
+    input_bytes: u64 = 0
 }
 
 priv fn relay_recv(raw: i32, mut into: std.bytes.Bytes, max: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
@@ -164,10 +210,7 @@ priv fn Viewer.bytes(mut v: Viewer, b: [u8]) {
         v.skipped += b.len()
         return
     }
-    if v.skipped > 0 {
-        v.queue(http.ws_encode_frame(true, 1, std.bytes.of_str(api.skipped_frame(v.skipped)).view_of(), .None))
-        v.skipped = 0
-    }
+    v.say_skipped()
     let at: u64 = 0
     while at < b.len() {
         let n = std.num.min(b.len() - at, api.TERMINAL_OUTPUT_MAX)
@@ -178,6 +221,104 @@ priv fn Viewer.bytes(mut v: Viewer, b: [u8]) {
 }
 
 priv fn Viewer.text(mut v: Viewer, t: str) { v.queue(http.ws_encode_frame(true, 1, std.bytes.of_str(t).view_of(), .None)) }
+
+/// Says what was skipped, once the viewer can take it: at once, so a screen that lost its last
+/// lines never looks whole.
+priv fn Viewer.say_skipped(mut v: Viewer) {
+    if v.skipped == 0 || v.behind() { return }
+    v.queue(http.ws_encode_frame(true, 1, std.bytes.of_str(api.skipped_frame(v.skipped)).view_of(), .None))
+    v.skipped = 0
+}
+
+/// What the viewer typed, to its shell: the node's, or the stand-in's.
+priv fn Viewer.typed(mut v: Viewer, bytes: Vec<u8>, now: u64) {
+    if v.on_node {
+        let held = v.node.take()
+        match move held {
+            .Some(n) => {
+                let nn = n
+                let put = nn.put(.Input { data: bytes.clone() })
+                v.node = .Some(move nn)
+                if !put { v.end(api.CLOSE_FAILED, "the server could not pass that on", .None, "failed", now) }
+            },
+            .None => (),
+        }
+        return
+    }
+    let outs = v.shell.input(bytes.view_of())
+    v.said(outs, now)
+}
+
+priv fn Viewer.resized(mut v: Viewer, rows: u64, cols: u64, now: u64) {
+    if v.on_node {
+        let held = v.node.take()
+        match move held {
+            .Some(n) => {
+                let nn = n
+                let _ = nn.put(.Resize { rows, cols })
+                v.node = .Some(move nn)
+            },
+            .None => (),
+        }
+        return
+    }
+    let outs = v.shell.resize(rows, cols)
+    v.said(outs, now)
+}
+
+/// Reads what the node sent for this terminal, at most a turn's worth, and gives it to the
+/// viewer. Returns whether anything came.
+priv fn Viewer.from_node(mut v: Viewer, now: u64) -> bool needs { std.Log, std.sys.Net } {
+    let held = v.node.take()
+    let .Some(nn) = move held else { return false }
+    let busy = false
+    let buf = std.bytes.Bytes.new()
+    let got = try relay_recv(nn.raw, mut buf, RELAY_READ_PER_TURN)
+    match got {
+        .Ok(0) => {
+            v.node = .Some(move nn)
+            v.end(api.CLOSE_FAILED, "the machine's connection for this terminal ended", .None, "node_gone", now)
+            return true
+        },
+        .Ok(_) => {
+            nn.dec.push(buf.view_of())
+            busy = true
+        },
+        .Err(err) => if !(err.kind is .WouldBlock) {
+            v.node = .Some(move nn)
+            v.end(api.CLOSE_FAILED, "the machine's connection for this terminal ended", .None, "node_gone", now)
+            return true
+        },
+    }
+    let frames: u64 = 0
+    while frames < RELAY_FRAMES_PER_TURN && v.closing_ms == 0 {
+        let next = try nn.dec.next()
+        let body = match move next {
+            .Ok(.Some(b)) => b,
+            .Ok(.None) => break,
+            .Err(_) => {
+                v.end(api.CLOSE_FAILED, "the machine sent a frame too large", .None, "failed", now)
+                break
+            },
+        }
+        frames += 1
+        let decoded = try nodeproto.decode_term_out(body.view_of())
+        match decoded {
+            .Ok(.Output { data }) => if data.len() <= nodeproto.MAX_TERM_BYTES { v.bytes(data.view_of()) },
+            .Ok(.Exited { code, signal }) => {
+                let status: i64 = if signal != 0 { 128 + signal } else { code }
+                v.end(api.Ended.Exit.close_code(), "the shell exited", .Some((api.Ended.Exit, .Some(status))), "exit", now)
+            },
+            .Ok(.Failed { why }) => {
+                std.Log.log(.Warn, "server.terminal", "a machine could not go on with a terminal: $why", [.Str(telemetry.TERMINAL_ID, v.id), .Str(telemetry.REASON, "failed")])
+                v.end(api.CLOSE_FAILED, why, .None, "failed", now)
+            },
+            .Err(_) => v.end(api.CLOSE_FAILED, "the machine sent a frame the server cannot read", .None, "failed", now),
+        }
+    }
+    v.node = .Some(move nn)
+    busy
+}
 
 /// Ends the viewer: its last words as a text frame when it has them, then the close. Said once,
 /// and small, whatever it had queued before.
@@ -203,8 +344,18 @@ priv fn Viewer.said(mut v: Viewer, outs: Vec<StandOut>, now: u64) {
 /// on at most `RELAY_FRAMES_PER_TURN` of its frames, the ones it sent with its upgrade first.
 /// Returns whether it did anything.
 priv fn Viewer.read(mut v: Viewer, now: u64) -> bool needs { std.Log, Hub, std.sys.Net, std.sys.Clock } {
-    // Behind: not read, so TCP holds it back, and owed nothing more than it is.
+    // Behind: not read, so TCP holds it back, and owed nothing more than it is. The same while
+    // its node has not taken what it typed, or while it has sent its second's worth.
     if v.behind() { return false }
+    if v.on_node {
+        let waiting = match v.node { .Some(n) => n.unsent() > RELAY_LAG_MAX, .None => true }
+        if waiting { return false }
+    }
+    if now >= v.input_ms + 1_000 {
+        v.input_ms = now
+        v.input_bytes = 0
+    }
+    if v.input_bytes >= RELAY_INPUT_PER_SECOND { return false }
     let busy = false
     if v.rx.len() < RELAY_READ_PER_TURN {
         let buf = std.bytes.Bytes.new()
@@ -216,9 +367,10 @@ priv fn Viewer.read(mut v: Viewer, now: u64) -> bool needs { std.Log, Hub, std.s
                 v.done = true
                 return true
             },
-            .Ok(_) => {
+            .Ok(k) => {
                 for b in buf.view_of() { v.rx.push(b) }
                 v.heard_ms = now
+                v.input_bytes += k
                 busy = true
             },
             .Err(err) => {
@@ -235,17 +387,13 @@ priv fn Viewer.read(mut v: Viewer, now: u64) -> bool needs { std.Log, Hub, std.s
         match f {
             .Input { bytes } => {
                 v.bytes_in += bytes.len()
-                let outs = v.shell.input(bytes.view_of())
-                v.said(outs, now)
+                v.typed(bytes, now)
                 if !bytes.is_empty() && now >= v.touched_ms + RELAY_TOUCH_MS {
                     Hub.terminal_touched(v.id, wall_text(), true)
                     v.touched_ms = now
                 }
             },
-            .Resize { rows, cols } => {
-                let outs = v.shell.resize(rows, cols)
-                v.said(outs, now)
-            },
+            .Resize { rows, cols } => v.resized(rows, cols, now),
             // Only the last ping is answered: a client that pings and never reads is owed one.
             .Ping { payload } => v.pong = .Some(payload.clone()),
             .Pong => (),
@@ -301,12 +449,15 @@ priv fn Viewer.turn(mut v: Viewer, order: Option<TermOrder>, now: u64) -> bool n
         .None => if !v.replaced { v.end(api.CLOSE_FAILED, "the server lost this terminal", .None, "failed", now) },
         .Some(o) => {
             v.checked = o.checked
+            v.on_node = o.node
             if o.end is .Some(e) && !v.replaced { v.end(e.close_code(), "the terminal ended: ${e.word()}", .Some((e, .None)), e.word(), now) }
+            if !o.refused.is_empty() && !v.replaced { v.end(api.CLOSE_FAILED, o.refused, .None, "refused", now) }
         },
     }
     // Nothing is read or relayed until the feeder has decided again for this viewer.
     if v.closing_ms == 0 && v.checked {
-        if v.read(now) { busy = true }
+        if v.on_node && v.from_node(now) { busy = true }
+        if v.closing_ms == 0 && v.read(now) { busy = true }
         if v.closing_ms == 0 && !v.done && v.shell.owed > 0 {
             if v.behind() {
                 // Behind: what it cannot take is skipped, and the stand-in does not wait.
@@ -323,6 +474,17 @@ priv fn Viewer.turn(mut v: Viewer, order: Option<TermOrder>, now: u64) -> bool n
             v.queue(http.ws_encode_frame(true, 10, p.view_of(), .None))
             v.pong = .None
         }
+        v.say_skipped()
+    }
+    let held = v.node.take()
+    match move held {
+        .Some(n) => {
+            let nn = n
+            let ok = nn.flush()
+            v.node = .Some(move nn)
+            if !ok && v.closing_ms == 0 { v.end(api.CLOSE_FAILED, "the machine's connection for this terminal ended", .None, "node_gone", now) }
+        },
+        .None => (),
     }
     if !v.done && v.closing_ms == 0 && now >= v.pinged_ms + RELAY_PING_MS {
         if !v.behind() { v.queue(http.ws_encode_frame(true, 9, [], .None)) }
@@ -344,6 +506,8 @@ priv fn Viewer.turn(mut v: Viewer, order: Option<TermOrder>, now: u64) -> bool n
 /// `api.CLOSE_SERVER_STOPPING`.
 pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, std.sys.Clock } {
     let vs: Vec<Viewer> = []
+    // Node connections whose viewer has not come yet.
+    let ends: Vec<NodeEnd> = []
     let stop_at: u64 = 0
     loop {
         let now = now_ms()
@@ -373,11 +537,53 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
             std.Log.log(.Info, "server.terminal", "a viewer attached", [.Str(telemetry.TERMINAL_ID, id)])
             vs.push(v)
         }
+        // Node connections, each a terminal's, kept until their viewer takes them.
+        while Hub.take_node_end() is .Some((raw, id, early)) {
+            busy = true
+            if stop_at != 0 || !relay_nonblocking(raw) {
+                std.sys.Net.close_quiet(std.os.from_raw(raw))
+                continue
+            }
+            let n = NodeEnd { raw, id: id.clone(), since_ms: now }
+            n.dec.push(early.view_of())
+            std.Log.log(.Info, "server.terminal", "a machine's connection for a terminal came", [.Str(telemetry.TERMINAL_ID, id)])
+            ends.push(n)
+        }
         let orders = Hub.terminal_orders()
+        // A viewer of a node terminal takes its node's connection once both are here; a newer
+        // viewer of the same terminal takes it from the one it replaces.
+        for i in 0u64..vs.len() {
+            if vs[i].node is .Some(_) || vs[i].replaced || vs[i].done { continue }
+            let j = ends.len()
+            while j > 0 {
+                j -= 1
+                if ends[j].id != vs[i].id { continue }
+                let taken: Option<NodeEnd> = try ends.remove(j)
+                vs[i].node = taken
+                break
+            }
+            if vs[i].node is .None {
+                for k in 0u64..vs.len() {
+                    if k == i || vs[k].id != vs[i].id || !vs[k].replaced { continue }
+                    let moved = vs[k].node.take()
+                    vs[i].node = moved
+                }
+            }
+        }
         for i in 0u64..vs.len() {
             let order: Option<TermOrder> = .None
             for o in orders { if o.id == vs[i].id { order = .Some(o.clone()) } }
             if vs[i].turn(order, now) { busy = true }
+        }
+        // A node connection no terminal wants any more, or whose viewer never came, goes.
+        let j = ends.len()
+        while j > 0 {
+            j -= 1
+            let wanted = false
+            for o in orders { if o.id == ends[j].id && o.end is .None && o.refused.is_empty() { wanted = true } }
+            if wanted && now < ends[j].since_ms + TERM_TAKE_MS + api.TICKET_SECONDS * 1_000 && stop_at == 0 { continue }
+            std.sys.Net.close_quiet(std.os.from_raw(ends[j].raw))
+            let _gone: Option<NodeEnd> = try ends.remove(j)
         }
         // The ended leave, by index: their connection closed, and the terminal's end recorded
         // unless a newer viewer has it.
@@ -386,10 +592,15 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
             i -= 1
             if !vs[i].done && !(stop_at != 0 && now >= stop_at) { continue }
             std.sys.Net.close_quiet(std.os.from_raw(vs[i].raw))
+            // The node's connection goes with the terminal: its node stops the shell.
+            if vs[i].node is .Some(n) { std.sys.Net.close_quiet(std.os.from_raw(n.raw)) }
             if !vs[i].replaced { Hub.terminal_closed(vs[i].id, now, vs[i].bytes_in, vs[i].bytes_out, if vs[i].why.is_empty() { "closed" } else { vs[i].why }) }
             let _gone: Option<Viewer> = try vs.remove(i)
         }
-        if stop_at != 0 && vs.is_empty() { return }
+        if stop_at != 0 && vs.is_empty() {
+            for n in ends { std.sys.Net.close_quiet(std.os.from_raw(n.raw)) }
+            return
+        }
         if !busy { sleep_ms(if vs.is_empty() { 50 } else { 5 }) }
     }
 }

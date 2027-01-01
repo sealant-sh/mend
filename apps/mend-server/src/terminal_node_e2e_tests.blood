@@ -1,0 +1,113 @@
+namespace mend.server
+
+// A terminal in a real Docker workspace, through the server and the node (docs/blood-terminals.md,
+// piece 2): a shell on a PTY of the size asked, in the repository, as the agent's user, with the
+// project's variables and the workspace's proxy; typing echoed, a resize, a second terminal
+// beside it, the journal unreadable by the agent's user, and the shell's exit status. It starts
+// containers, so CI runs it.
+
+priv fn tn_send(fd: std.os.Fd, line: str) needs { std.sys.Net } fails { std.sys.IoError } { ws_send(fd, ws_input(line))? }
+
+@tag("db")
+@timeout(ms: 900_000)
+test "a terminal in a Docker workspace is a shell on its own PTY in the repository, as the agent's user with the project's variables, resized, beside a second one, and its exit is said" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a terminal in a Docker workspace is a shell on its own PTY in the repository, as the agent's user with the project's variables, resized, beside a second one, and its exit is said"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], [])
+        let ran = try {
+            connect_test_login(port, r.key, test_agent())?
+            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"term\",\"repositories\":[${std.json.encode(repo)}]}")?
+            let pid = json_field(p.body, "id")
+            let v = call(port, "POST", "/projects/$pid/env", r.key, r#"{"changes":[{"name":"APP_PORT","value":"8080"}],"revision":0}"#)?
+            check(mut failures, v.status == 200, "the project's variable is set: ${v.status} ${v.body}")
+            let s = call(port, "POST", "/sessions", r.key, "{\"project_id\":\"$pid\",\"agent\":\"${test_agent()}\"}")?
+            let sid = json_field(s.body, "id")
+            // Before any turn the workspace does not run.
+            let early = call(port, "POST", "/sessions/$sid/terminals", r.key, r#"{"rows":24,"cols":80}"#)?
+            check(mut failures, early.status == 409 && early.body.contains("\"not_running\""), "no terminal before the workspace runs: ${early.status} ${early.body}")
+            let t1 = prompt(port, r.key, sid, "first", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
+            check(mut failures, o1 == "completed", "the first turn completed: $o1")
+
+            let a = call(port, "POST", "/sessions/$sid/terminals", r.key, r#"{"rows":24,"cols":80}"#)?
+            check(mut failures, a.status == 201, "a terminal in the running workspace: ${a.status} ${a.body}")
+            let term = json_field(a.body, "terminal")
+            let (fd, st, _, rest) = ws_open(port, sid, json_field(a.body, "ticket"), key_auth(r.key))?
+            let rx = rest
+            let lines: Vec<str> = []
+            let talked = try {
+                check(mut failures, st == 101, "its WebSocket opens: $st")
+                tn_send(fd, "stty size; tty; pwd; id -un; echo \"port=$$APP_PORT term=$$TERM proxy=$${HTTPS_PROXY:+set}\"\r")?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "proxy=", 60_000), "the shell answers: ${std.text.show(lines)}")
+                let all = std.text.join(lines, "")
+                check(mut failures, all.contains("24 80"), "its PTY is the size asked: $all")
+                check(mut failures, all.contains("/dev/pts/"), "it is on a terminal of its own: $all")
+                check(mut failures, all.contains("/workspace/repo"), "it opens in the repository: $all")
+                check(mut failures, all.contains("\nagent") || all.contains("\r\nagent"), "it runs as the agent's user: $all")
+                check(mut failures, all.contains("port=8080") && all.contains("term=xterm-256color") && all.contains("proxy=set"), "it has the project's variable, a terminal's TERM and the workspace's proxy: $all")
+                // A resize reaches the PTY.
+                ws_send(fd, ws_masked(1, std.bytes.of_str(api.resize_frame(30, 100)).view_of()))?
+                tn_send(fd, "stty size\r")?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "30 100", 30_000), "a resize reaches its PTY: ${std.text.show(lines)}")
+                // The journal of what it showed is the guest's, not the agent's user's.
+                tn_send(fd, "cat /var/lib/mend-guest/journal/term-$term.0 2>&1 | head -c 120; echo; echo journal-done\r")?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "journal-done", 30_000), "the journal's read answers")
+                let j = std.text.join(lines, "")
+                check(mut failures, j.contains("Permission denied") || j.contains("No such file"), "the agent's user cannot read the guest's journal: $j")
+                // A second terminal beside it.
+                let b = call(port, "POST", "/sessions/$sid/terminals", r.key, r#"{"rows":40,"cols":120}"#)?
+                check(mut failures, b.status == 201, "a second terminal: ${b.status} ${b.body}")
+                let (fd2, st2, _, rest2) = ws_open(port, sid, json_field(b.body, "ticket"), key_auth(r.key))?
+                let rx2 = rest2
+                let lines2: Vec<str> = []
+                let second = try {
+                    check(mut failures, st2 == 101, "the second opens: $st2")
+                    tn_send(fd2, "stty size; echo second-done\r")?
+                    check(mut failures, ws_until(fd2, mut rx2, mut lines2, "second-done", 60_000) && std.text.join(lines2, "").contains("40 120"), "the second is a shell of its own, at its own size: ${std.text.show(lines2)}")
+                    let l = call(port, "GET", "/sessions/$sid/terminals", r.key, "")?
+                    check(mut failures, l.body.contains(term) && l.body.contains(json_field(b.body, "terminal")), "both are listed: ${l.body}")
+                }
+                std.sys.Net.close_quiet(move fd2)
+                second?
+                // Its exit is said, with its status.
+                tn_send(fd, "exit 3\r")?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "close:4000", 30_000), "the shell's exit closes with 4000: ${std.text.show(lines)}")
+                check(mut failures, lines.contains("text:${api.ended_frame(.Exit, .Some(3))}"), "with its status: ${std.text.show(lines)}")
+            }
+            std.sys.Net.close_quiet(move fd)
+            talked?
+            // The shells are gone from the guest, and the agent's workspace goes on.
+            let deadline = now_ns() + 30_000_000_000
+            let left = "?"
+            while now_ns() < deadline && left != "0" {
+                let o = try in_workspace(r, sid, "agent", "ps -eo args | grep -c '[b]ash -l' || true")
+                left = match o { .Ok(x) => x.stdout.trim(), .Err(_) => "?" }
+                if left != "0" { sleep_ms(500) }
+            }
+            check(mut failures, left == "0", "no terminal's shell is left in the workspace: $left")
+            let t2 = prompt(port, r.key, sid, "second", mut failures)?
+            let (_, o2) = turn_text(read_until_settled(port, r.key, sid, t2, 300_000)?.view_of(), t2)
+            check(mut failures, o2 == "completed", "the agent's next turn completes beside its terminals: $o2")
+            check(mut failures, wait_said(node_log, "terminal started", 2, 10_000), "the node says each terminal started")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}\nserver said:\n${std.sys.Fs.read_text(server_log) ?? ""}") }
+        assert report(failures)
+    }
+}

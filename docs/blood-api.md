@@ -259,8 +259,7 @@ A terminal is asked for, then opened (docs/blood-terminals.md). The wire is `pkg
   (someone who reads the session; anyone else is `404 not_found`, as every session route answers),
   `403 origin` (a request of another site with the sign-in), `404 no_terminal` (an `attach` that
   names no open terminal of this session and incarnation), `409 not_running`, `409 too_many` (4 for
-  a session, 64 on the server, unused tickets counted), `400 size`. Until nodes run terminals it is
-  `501 not_built` where a workspace runs. A server started with the test hook
+  a session, 64 on the server, unused tickets counted), `400 size`. A server started with the test hook
   `MEND_SERVER_TEST_TERMINALS` answers with a stand-in shell and no node, and refuses with
   `503 stand_in` once a node connects.
 - `GET /sessions/{id}/terminals` lists the open terminals, newest first: `terminal`, `attached`,

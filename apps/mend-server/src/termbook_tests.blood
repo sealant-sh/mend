@@ -148,3 +148,66 @@ test "a viewer the relay never took ends its terminal within the time it has, an
     c.expire(3_000 + TERM_TAKE_MS)
     assert c.counts("s1") == (1, 1) && c.take_ends().is_empty()
 }
+
+priv fn node_entry(id: str, session: str, ticket: Vec<u8>, node_ticket: Vec<u8>) -> TermEntry {
+    let e = entry(id, session, ticket, false)
+    e.node = "n1"
+    e.inc = 2
+    e.node_ticket = node_ticket.clone()
+    e.node_until_ms = 31_000
+    e
+}
+
+test "a node's ticket opens its terminal's connection once, for the node the terminal was asked of" {
+    let b = TermBook {}
+    assert b.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
+    assert !b.spend_node("aaaaaaaaaaaaaaaa", "n2", [7], 2_000)
+    // Spent by the wrong node: gone for the right one too.
+    assert !b.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000)
+    let c = TermBook {}
+    assert c.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
+    assert !c.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 31_000)
+    let d = TermBook {}
+    assert d.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
+    assert !d.spend_node("aaaaaaaaaaaaaaaa", "n1", [6], 2_000)
+    let e = TermBook {}
+    assert e.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
+    assert e.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000)
+    assert !e.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000)
+    // The stand-in's terminal has no node connection to open.
+    let f = TermBook {}
+    assert f.mint(entry("bbbbbbbbbbbbbbbb", "s1", [9], false)) is .Ok(())
+    assert !f.spend_node("bbbbbbbbbbbbbbbb", "", [], 2_000)
+    let orders = e.orders()
+    assert orders.is_empty()
+    assert e.spend("s1", [9], [1, 2, 3], false, 2_000) is .Some(_)
+    assert e.orders()[0].node && e.orders()[0].refused == ""
+}
+
+test "a node's refusal reaches the viewer, only from its own node and only before it dialed, and a node that never dials refuses it" {
+    let b = TermBook {}
+    assert b.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
+    assert !b.refused_by("aaaaaaaaaaaaaaaa", "n2", "no")
+    assert b.refused_by("aaaaaaaaaaaaaaaa", "n1", "the session's workspace is not on this machine")
+    assert b.spend("s1", [9], [1, 2, 3], false, 2_000) is .Some(_)
+    assert b.orders()[0].refused == "the session's workspace is not on this machine"
+    assert !b.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000)
+    let c = TermBook {}
+    assert c.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
+    assert c.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 2_000)
+    assert !c.refused_by("aaaaaaaaaaaaaaaa", "n1", "late")
+    // Never dialed, no viewer: gone when its ticket is, recorded as refused.
+    let d = TermBook {}
+    assert d.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
+    d.expire(31_000)
+    assert d.counts("s1") == (0, 0)
+    let ends = d.take_ends()
+    assert ends.len() == 1 && ends[0].why == "refused"
+    // Never dialed, with a viewer: the viewer is told, and the relay ends it.
+    let e = TermBook {}
+    assert e.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
+    assert e.spend("s1", [9], [1, 2, 3], false, 2_000) is .Some(_)
+    e.taken("aaaaaaaaaaaaaaaa")
+    e.expire(31_000)
+    assert e.orders()[0].refused.contains("did not open")
+}

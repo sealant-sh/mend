@@ -9,8 +9,10 @@ namespace nodeproto
 /// before it would not give the proxy. 20: the server's word on where error reports go
 /// (`ToNode.Reports`), and where a node can send them (`Hello.sentry`): a node before it sent to a
 /// Sentry of its own whatever its server said. 22 (21 is other work's): the agent's tools
-/// (`ToNode.Tools`, `POST /node/tools`), which a node before it would not give the agent.
-pub const VERSION: u8 = 22
+/// (`ToNode.Tools`, `POST /node/tools`), which a node before it would not give the agent. 23: a
+/// terminal (`ToNode.Terminal`, `ToServer.TerminalRefused`, and the terminal's own connection at
+/// `TERMINAL_PATH`), which a node before it would refuse the channel for.
+pub const VERSION: u8 = 23
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
@@ -25,6 +27,17 @@ pub const PROTOCOL: str = "mend-node"
 pub const VERSION_HEADER: str = "Mend-Node-Protocol"
 pub const PROGRAM_HEADER: str = "Mend-Node-Version"
 pub const SERVER_HEADER: str = "Mend-Server-Version"
+/// The path a node opens a terminal's own connection on (docs/blood-terminals.md), with its
+/// token and the terminal's ticket in `TERMINAL_HEADER` (`<terminal> <ticket>`), and the protocol
+/// it asks to switch to there. What goes on it is `TermIn` and `TermOut`, in frames as the channel's.
+pub const TERMINAL_PATH: str = "/node/terminal"
+pub const TERMINAL_PROTOCOL: str = "mend-terminal"
+pub const TERMINAL_HEADER: str = "Mend-Terminal"
+/// The most terminals a node runs at once.
+pub const TERMINALS_ON_NODE: u64 = 16
+/// The most bytes of a terminal's one frame either way.
+pub const MAX_TERM_BYTES: u64 = 65_536
+
 /// How often a node says how much memory and disk it has free.
 pub const ROOM_MS: u64 = 30_000
 /// The longest program version or platform a node gives.
@@ -173,6 +186,9 @@ pub enum ToServer {
     /// `egress.refusal_codes`), how many times, and whether the session's agent calls it by
     /// itself; and how many did not fit its tally (docs/blood-git-logins.md, 6d).
     Refused { session: str, hosts: Vec<RefusedHost>, dropped: u64 = 0 }
+    /// The node could not start terminal `id` of the session, and `why`, in a person's words: it
+    /// dials no connection for it.
+    TerminalRefused { session: str, id: str, why: str }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
@@ -250,6 +266,12 @@ pub enum ToNode {
     /// workspace. Sent before each turn's `Run`. The node keeps it in memory only. Empty `tools`
     /// takes them back.
     Tools { session: str, token: ToolsToken, tools: Vec<str> }
+    /// Open terminal `id` in the session's workspace, in its incarnation `inc`, `rows` by `cols`:
+    /// a shell in the repository, as the agent's user, with the project's variables and secrets
+    /// as the agent has them. The node dials `TERMINAL_PATH` with `ticket` (one use, 30 s) and
+    /// relays the shell's bytes there; or says `TerminalRefused`. A workspace in another
+    /// incarnation here is refused.
+    Terminal { session: str, id: str, inc: u64, rows: u64, cols: u64, ticket: TermTicket }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
@@ -262,6 +284,27 @@ pub struct ToolsToken {
 
 /// The most tools one `Tools` names.
 pub const MAX_TOOLS: u64 = 8
+/// A terminal's ticket for its node's connection: never shown.
+@derive(bind.Pack, Eq, Show)
+pub struct TermTicket {
+    @std.Show(show: hidden) pub value: str
+}
+
+/// From the server to a node, on a terminal's own connection: what its viewer typed, and its size.
+@derive(bind.Pack, Eq, Show)
+pub enum TermIn {
+    Input { data: Vec<u8> }
+    Resize { rows: u64, cols: u64 }
+}
+
+/// From a node to the server, on a terminal's own connection: what the shell wrote, and how it
+/// ended: its exit code, a signal's number, or, with `failed`, why the node could not go on.
+@derive(bind.Pack, Eq, Show)
+pub enum TermOut {
+    Output { data: Vec<u8> }
+    Exited { code: i64 = 0, signal: i64 = 0 }
+    Failed { why: str }
+}
 
 /// A variable of a project's, or a Direct secret's value: never shown, since one body carries
 /// either.

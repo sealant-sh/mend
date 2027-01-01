@@ -11136,19 +11136,6 @@
               "internal"
             ]
           },
-          "501": {
-            "description": "Status 501: not_built",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "x-mend-codes": [
-              "not_built"
-            ]
-          },
           "503": {
             "description": "Service Unavailable: unavailable, stand_in",
             "content": {

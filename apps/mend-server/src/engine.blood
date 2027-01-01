@@ -574,6 +574,13 @@ priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log
             if !e.links[i].hello { fail Broke { why: "a refusal before its hello" } }
             on_refused(mut e, i, session, hosts, dropped)?
         },
+        .TerminalRefused { session, id, why } => {
+            // Only the node the terminal was asked of may refuse it.
+            let node = e.links[i].node.clone()
+            if Hub.terminal_refused(id, node, why) {
+                std.Log.log(.Info, "server.terminal", "a machine could not open a terminal: $why", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.NODE_ID, node), .Str(telemetry.REASON, "refused")])
+            }
+        },
         .Beat => {},
     }
 }
@@ -1109,6 +1116,14 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
             Hub.set_links(ids_now.clone())
             shown = connected
             shown_ids = ids_now
+        }
+        // Terminals asked for since the last turn, each told to its node; one whose node has no
+        // channel now is refused at once.
+        for (node, m) in Hub.take_terminal_asks() {
+            match link_of(e, node) {
+                .Some(i) => tell(mut e, i, m),
+                .None => if m is .Terminal { id, .. } { let _ = Hub.terminal_refused(id, node, "the machine the workspace runs on is not connected now") },
+            }
         }
         // Each change of where error reports go reaches every node at once, and the operator's
         // page lists the nodes that would send nothing.

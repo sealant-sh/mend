@@ -1,0 +1,14 @@
+namespace node
+
+test "a terminal's shell has the agent's environment with a terminal's TERM, the project's variables, and never the agent's login" {
+    let env = terminal_env("agent", ["FOO=bar", "TERM=vt100"])
+    assert env.contains("HOME=/home/agent") && env.contains("USER=agent") && env.contains("FOO=bar")
+    let terms: Vec<str> = []
+    for v in env { if v.starts_with("TERM=") { terms.push(v.clone()) } }
+    assert terms == ["TERM=xterm-256color"]
+    assert env_of(.None).is_empty()
+    let m: SlotMsg = .Env { env: EnvNow { revision: 3, vars: [nodeproto.EnvVar { name: "API", value: "v" }] } }
+    assert env_of(.Some(m)) == ["API=v"]
+    assert terminal_process("0123456789abcdef") == "term-0123456789abcdef"
+    assert terminal_argv()[0] == "/bin/sh"
+}

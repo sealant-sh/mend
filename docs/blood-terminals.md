@@ -140,18 +140,31 @@ toolchain gave `http.websocket_accept_key("dGhlIHNhbXBsZSBub25jZQ==")` as RFC 64
 the server takes the socket over as it does `/node/channel`, and frames it with those.
 
 **Server to node:** not over the node's one channel. The engine is one thread, and `Entries` go to
-the database on it; a busy terminal there would hold up every turn. The server tells the node on
-its channel (`ToNode.Terminal { id, session, inc, rows, cols, ticket, attach }`, nodeproto 23), and
-the node dials back a connection of its own, `/node/terminal`, with its token and that ticket (one
-use, 30 s). The server pairs it with the WebSocket and copies both ways on the relay thread (below);
-TCP holds each side back. A node that cannot start it says so
-(`ToServer.TerminalRefused { id, why }`). **A reattach is checked** by the server and the node
-both: the id must be a terminal of this session, in the workspace's incarnation `inc`; any other
-is refused as missing.
+the database on it; a busy terminal there would hold up every turn. The `POST` makes a second
+ticket, the node's, and the engine tells the node on its channel
+(`ToNode.Terminal { session, id, inc, rows, cols, ticket }`, nodeproto 23). The node dials back a
+connection of its own, `/node/terminal`, with its token, its protocol version and
+`Mend-Terminal: <id> <ticket>`. The reactor answers it from memory, as it does a viewer's: the
+node the terminal was asked of, once, within 30 s. The server pairs it with the WebSocket and
+copies both ways on the relay thread (below); TCP holds each side back. On it go frames as on the
+channel: `TermIn` (`Input`, `Resize`) to the node, and `TermOut` (`Output`, `Exited` with its code
+or signal, `Failed` with why) back. A node that cannot start it says so on its channel
+(`ToServer.TerminalRefused { session, id, why }`: the workspace is not here, or in another
+incarnation, or its 16 workers are busy), and the viewer closes 1011 with those words. So does one
+that never dials within 30 s. **A reattach is checked** by the server: the id must be a terminal
+of this session, in the workspace's incarnation `inc`; any other is refused as missing. Until
+piece 3 a reattach takes the viewer's place only: the node's connection stays as it was.
 
 **Node to guest:** a guest connection of the node's own for each terminal (the guest takes 64
-clients), so the session's slot and its turns never wait on one. The shell is a guest process named
-`term-<id>`; the node finds its terminals in the guest's own list of processes by that name.
+clients), opened with `connect` as a slot's is, on one of the node's 16 terminal workers, so the
+session's slot, its turns and the node's channel never wait on one. The shell is a guest process
+named `term-<id>`: `bash -l` when the image has bash, else `sh -l`, as the agent's user, in
+`/workspace/repo`, on a PTY of the size asked. Its environment is the agent's (`HOME`, `PATH`,
+the language) with `TERM=xterm-256color`, and the project's variables, Direct secrets and
+Brokered placeholders the node holds for the session. The agent's own login is left out: it is
+the agent's. The guest adds the workspace's proxy, so the network policy holds for it as for the
+agent. When the terminal ends the node stops the shell (TERM, then KILL after 5 s) and forgets it.
+The node finds its terminals in the guest's own list of processes by that name.
 
 **Limits.** Input: 64 KiB a frame, under the guest's 1 MiB queue. Output: 32 KiB a frame. A viewer
 that falls 1 MiB behind is not given what it missed: the server drops what is queued, resets the
@@ -165,7 +178,10 @@ one to its node), refused in words past them.
 **One relay thread carries every terminal,** not a thread for each. It never waits: its sockets
 do not block, as the engine's channels do not, and it never asks the database (the feeder decides
 access, above). Each turn of its loop does a bounded amount for each viewer: at most 64 KiB read,
-at most 256 frames acted on, and at most 32 KiB of output queued. A viewer 1 MiB behind is not
+at most 256 frames acted on, at most 32 KiB of output queued, and at most 4 MiB a second from
+each viewer, more than any paste: past it, that viewer is not read until the next second. What
+a viewer lost while behind is said (`skipped`) as soon as it catches up, not only when more
+output comes, so a screen whose last lines were cut never looks whole. A viewer 1 MiB behind is not
 read at all until it catches up, so TCP holds it back, and it owes at most one pong. So one that
 types a flood, sends the smallest frames it can, pings without reading or never reads at all
 holds up nobody else, and the server's memory for it stays bounded. Viewers are changed in place
@@ -220,15 +236,19 @@ Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
    actions, the `POST` with every refusal's code and the list, the tickets, the upgrade with the
    credential and `Origin` checks, the frames and close codes, and the one relay thread, against
    the test hook `MEND_SERVER_TEST_TERMINALS`: a stand-in shell with no node, which refuses once
-   a node connects. Where a real workspace runs, the `POST` answers 501 `not_built` until piece 2.
+   a node connects.
    Tests: the access table and walk, plain frame and ticket tests, the access suite's refusals (a
    cross-site Origin, a reader, an organization's owner, no credential; a spent ticket, another
    session's, another credential's, a missing Origin), the relay beside viewers that never read,
    the smallest frames and pings never read, and the records of a stopped and a dead server.
-2. **Node and guest:** nodeproto 23, `/node/terminal`, the node's guest connection, the shell's
-   user, environment (puts back `blood-project-env.md`'s terminal sentence) and size, the relay.
-   Tests: a Docker workspace running `stty size`, `tty`, input echoed, a resize, a second terminal,
-   the policy refusing a host.
+2. **Node and guest** (built on #2440): nodeproto 23, `/node/terminal`, the node's terminal
+   workers and their guest connections, the shell's user, environment and size, the relay's node
+   side, a viewer's input budget, and `skipped` said at once. Tests: a Docker workspace (CI only)
+   running `stty size`, `tty`, `pwd` and `id -un`, the project's variable and the proxy in the
+   shell's environment, a resize, a second terminal, the journal refused to the agent's user, an
+   exit's status, and the shells gone afterwards; the node tickets and refusals in the book; the
+   shell's environment on the node. The policy refusing a host is not tested here: changing a
+   policy needs a signed-in owner, and the shell's proxy is what the agent's is.
 3. **Lifecycle:** detach and reattach with the journal's last 256 KiB, each row of the table, the
    limits, the audit rows, activity. Tests: each row, the slow viewer, a reattach of another
    session's id refused.

@@ -41,6 +41,7 @@ mend.server.a session's wait is one record for each change of reason and one eve
 mend.server.a stopped workspace with unsaved work whose record cannot be read is left as it is, and its work is still there
 mend.server.a stream of large events, cut by bytes into batches, gets each one once, in order, and one larger than a batch whole
 mend.server.a stream that reconnects while events commit gets each one once, in order
+mend.server.a terminal in a Docker workspace is a shell on its own PTY in the repository, as the agent's user with the project's variables, resized, beside a second one, and its exit is said
 mend.server.a wait whose write fails is said at the next look, not taken for said
 mend.server.a workspace that ends each time it starts fails the turn with how the last one ended, and leaves one workspace
 mend.server.a workspace that ends while it starts is started again, and the first turn completes

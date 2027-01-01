@@ -2,6 +2,7 @@ namespace nodeproto
 
 priv const S: str = "0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
 priv const T: str = "1b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
+priv const T64: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 priv fn every_to_server() -> Vec<ToServer> {
     [
@@ -25,6 +26,7 @@ priv fn every_to_server() -> Vec<ToServer> {
         .Know { session: S, turn: T, known: false },
         .NetworkAt { session: S, serial: 3 },
         .NetworkAt { session: S, serial: 0, why: "unreadable: network.json" },
+        .TerminalRefused { session: S, id: "0123456789abcdef", why: "the session's workspace is not here" },
         .Beat,
     ]
 }
@@ -58,6 +60,7 @@ priv fn every_to_node() -> Vec<ToNode> {
         .Reports { to: "off" },
         .Reports { to: "makers" },
         .Reports { to: "own" },
+        .Terminal { session: S, id: "0123456789abcdef", inc: 2, rows: 24, cols: 80, ticket: TermTicket { value: T64 } },
         .Beat,
     ]
 }
@@ -273,4 +276,26 @@ test "a project's Brokered secret names one header, its hosts, and its ports, me
         Brokered { placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", value: "v", headers: ["authorization"], hosts: ["h"], paths: ["v1"] },
     ]
     for x in bad { assert ToNode.Env { session: S, revision: 1, env: [], brokered: [x.clone()] }.problem() == .Some("env") }
+}
+
+test "a terminal's messages carry its id, its size and a ticket that never shows, and refuse what they may not hold" {
+    let ok = ToNode.Terminal { session: S, id: "0123456789abcdef", inc: 1, rows: 24, cols: 80, ticket: TermTicket { value: T64 } }
+    assert ok.problem() is .None && ok.session() == S
+    assert !std.text.show(ok).contains(T64)
+    assert ToNode.Terminal { session: S, id: "0123456789ABCDEF", inc: 1, rows: 24, cols: 80, ticket: TermTicket { value: T64 } }.problem() == .Some("terminal")
+    assert ToNode.Terminal { session: S, id: "0123456789abcdef", inc: 0, rows: 24, cols: 80, ticket: TermTicket { value: T64 } }.problem() == .Some("terminal")
+    assert ToNode.Terminal { session: S, id: "0123456789abcdef", inc: 1, rows: 0, cols: 80, ticket: TermTicket { value: T64 } }.problem() == .Some("size")
+    assert ToNode.Terminal { session: S, id: "0123456789abcdef", inc: 1, rows: 24, cols: 1_001, ticket: TermTicket { value: T64 } }.problem() == .Some("size")
+    assert ToNode.Terminal { session: S, id: "0123456789abcdef", inc: 1, rows: 24, cols: 80, ticket: TermTicket { value: "short" } }.problem() == .Some("ticket")
+    assert ToServer.TerminalRefused { session: S, id: "nope", why: "" }.problem() == .Some("terminal")
+    // The terminal's own frames, both ways.
+    let ins: Vec<TermIn> = [.Input { data: [1, 2, 3] }, .Resize { rows: 30, cols: 100 }]
+    for m in ins { assert decode_term_in(encode_term_in(m).view_of())? == m && m.problem() is .None }
+    let outs: Vec<TermOut> = [.Output { data: [104, 105] }, .Exited { code: 3 }, .Exited { signal: 9 }, .Failed { why: "the guest is gone" }]
+    for m in outs { assert decode_term_out(encode_term_out(m).view_of())? == m && m.problem() is .None }
+    let big: Vec<u8> = []
+    for _ in 0u64..MAX_TERM_BYTES + 1 { big.push(0) }
+    assert TermIn.Input { data: big.clone() }.problem() == .Some("input")
+    assert TermOut.Output { data: big }.problem() == .Some("output")
+    assert TermIn.Resize { rows: 0, cols: 80 }.problem() == .Some("size")
 }
