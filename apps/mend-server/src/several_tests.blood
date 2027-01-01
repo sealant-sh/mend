@@ -1,0 +1,15 @@
+namespace mend.server
+
+test "a session is made of a project of one repository, of several only where the test variable says, and never of more than 8, each refusal saying what to do" {
+    assert session_repos_refusal(1, false).is_empty() && session_repos_refusal(1, true).is_empty()
+    assert session_repos_refusal(0, true).contains("has none")
+    let two = session_repos_refusal(2, false)
+    assert two.contains("isn't offered yet") && two.contains("this project has 2") && two.contains("mend project add")
+    assert session_repos_refusal(2, true).is_empty() && session_repos_refusal(8, true).is_empty()
+    for n in [9i64, 16] {
+        for several in [false, true] {
+            let words = session_repos_refusal(n, several)
+            assert words.contains("this project has $n repositories") && words.contains("at most 8") && words.contains("mend project add")
+        }
+    }
+}

@@ -524,9 +524,8 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             let op = match move op_of(req, route, draft.project_id) { .Ok(o) => o, .Err(r) => return r }
             match move op_step(g, op.clone())? { .Act => (), .Refuse(r) => return r, .Again(m) => return session_again(actor, m)? }
             let .Some(repos) = store.project_repository_count(g, draft.project_id)? else { return not_found() }
-            if repos != 1 {
-                return error_reply(400, "invalid", "a session needs a project with exactly one repository for now, and this project has $repos")
-            }
+            let refused = session_repos_refusal(repos, Hub.several())
+            if !refused.is_empty() { return error_reply(400, "invalid", refused) }
             let .Some(made) = store.create_session(g, draft.project_id, draft.title, draft.agent, draft.approvals, op.clone())? else {
                 // Another request under the same id may have made it first.
                 match move op_step(g, op)? { .Again(m) => return session_again(actor, m)?, _ => return not_found() }

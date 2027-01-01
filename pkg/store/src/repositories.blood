@@ -1,0 +1,22 @@
+namespace store
+
+// A project's repositories as a turn needs them (docs/blood-repositories.md).
+
+@derive(sql.Row)
+priv struct RunRepoRow {
+    name: str
+    url: str
+    was: str
+}
+
+/// Every repository of session `session_id`'s project, in its order, with its name and its earlier
+/// addresses (newest first), for a turn: none for a project of one, whose turn names it as `repo`
+/// alone, as it always did.
+pub fn run_repositories(session_id: str) -> Vec<nodeproto.RunRepo> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(session_id) { return [] }
+    let rows = sql"SELECT r.name, r.url, coalesce((SELECT string_agg(a.url, E'\\n' ORDER BY a.until DESC) FROM repository_addresses a WHERE a.repository_id = r.id), '') AS was FROM sessions s JOIN repositories r ON r.project_id = s.project_id WHERE s.id = $session_id::uuid ORDER BY r.position".query_as<RunRepoRow>()?
+    if rows.len() < 2 { return [] }
+    let out: Vec<nodeproto.RunRepo> = []
+    for r in rows { out.push(nodeproto.RunRepo { name: r.name.clone(), url: r.url.clone(), was: if r.was.is_empty() { [] } else { r.was.split("\n") } }) }
+    out
+}
