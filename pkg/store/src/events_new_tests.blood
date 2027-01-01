@@ -374,7 +374,7 @@ test "a refusal is written into a session only by the node it is placed on, and 
                 assert api.read_event("network.refused", with) is .Known(.NetRefused(c)) && c.command == "mend project network web allow pypi.org" && c.words == "pypi.org is not on it."
                 // A session that is not there.
                 assert !record_refused("00000000-0000-4000-8000-000000000000", "n1", "", "pypi.org", "not_listed", 1, "x")?
-                assert session_project_name(sid)? != ""
+                assert api.is_uuid(session_project_id(sid)?)
                 // A project with no policy row is Standard; no session, no mode.
                 assert session_network_mode(sid)? == "standard"
                 assert session_network_mode("00000000-0000-4000-8000-000000000000")? == ""

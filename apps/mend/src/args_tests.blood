@@ -164,3 +164,12 @@ test "a pull request is shown before it is asked, and merged by --merge with its
     assert parsed(["pr", "abc", "--merge", "--method", "rebase_merge"])? == Cmd.Pr { session: "abc", json: false, merge: true, method: "rebase_merge" }
     assert refused(["pr", "abc", "--merge", "--method", "fast"]).contains("fast_forward, rebase_merge or squash on GitLab")
 }
+
+test "project share, take-over and network reach the access commands, before project's own" {
+    assert parsed(["project", "share", "web"])? is .Access { .. }
+    assert parsed(["project", "take-over", "web"])? is .Access { .. }
+    assert parsed(["project", "network", "web"])? is .Access { .. }
+    assert parsed(["project", "network", "id:3f2a9c1e", "allow", "pypi.org"])? is .Access { .. }
+    // project's own are as they were.
+    assert parsed(["project", "git", "allow", "web"])? is .ProjectGit { .. }
+}

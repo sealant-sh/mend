@@ -78,7 +78,9 @@ priv fn on_refused(mut e: Engine, i: u64, session: str, hosts: Vec<nodeproto.Ref
     let turn = next.turn.clone()
     e.refused_said.insert(session.clone(), next)
     if say.is_empty() { return }
-    let project = store.session_project_name(session)?
+    // Named by its id, as the CLI reads it: a name is neither unique nor fixed, and the words stay
+    // in the session's record.
+    let project = api.project_ref(store.session_project_id(session)?)
     let restricted = store.session_network_mode(session)? == "restricted"
     let written: u64 = 0
     for s in say {

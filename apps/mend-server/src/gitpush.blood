@@ -34,11 +34,13 @@ pub fn push_decision(person: str, session: str, repo: str) -> PushDecision needs
     let plan = forge.push_plan(forge.PushFacts { has_login: login.is_some(), own_naming: own, consent })
     let target = u.text()
     let project = clean_words(f.project_name)
+    // Each command names the project by its id, as the CLI reads it (`api.project_ref`).
+    let allow = api.git_answer_command("allow", api.project_ref(f.project_id), target)
     let (words, code) = match plan {
         .Push => ("", ""),
-        .NeedsLogin => ("landing to $target pushes with your own Git login for ${u.authority()}, and you have none that works: connect one (mend connect github --host ${u.authority()}, or gitlab), then land again", "git_login"),
-        .Ask => ("landing to $target pushes with your Git login, in project $project, which you did not make: say it may with mend project git allow $project --repository $target, then land again", "git_consent"),
-        .Without => ("you said your Git login is not used for $target in project $project, and nothing is pushed without one: mend project git allow $project --repository $target changes that", "git_without"),
+        .NeedsLogin => ("landing to $target pushes with your own Git login for ${u.authority()}, and you have none that works: connect one (${api.forge_connect_command("github", u.authority())}, or gitlab), then land again", "git_login"),
+        .Ask => ("landing to $target pushes with your Git login, in project $project, which you did not make: say it may with $allow, then land again", "git_consent"),
+        .Without => ("you said your Git login is not used for $target in project $project, and nothing is pushed without one: $allow changes that", "git_without"),
     }
     PushDecision { plan, url: .Some(u), login, words, code }
 }

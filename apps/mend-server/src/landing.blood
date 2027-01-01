@@ -391,7 +391,7 @@ priv fn push_landing(r: Repos, cfg: LandCfg, logins: Option<LoginKey>, c: store.
     let (to, why) = if there { ("pushed", "") } else {
         match gitrepo.push(r.git, target, dir, refname, l.branch, login) {
             .Pushed => ("pushed", ""),
-            .Diverged { why } => ("refused", "${l.branch} in the project's repository has commits this landing does not have, and is never forced: land under another name (mend land ${l.session_id[0..8]} --as NAME). git: ${forge.scrub(why, [])}"),
+            .Diverged { why } => ("refused", "${l.branch} in the project's repository has commits this landing does not have, and is never forced: land under another name (${api.land_as_command(l.session_id)}). git: ${forge.scrub(why, [])}"),
             .Refused { why } => ("refused", why.clone()),
             .Failed { why } => if !by_url { ("failed", why.clone()) } else if gitrepo.branch_at(r.git, target, l.branch, login) == l.commit_id { ("pushed", "") } else { push_failed_words(why, l.branch) },
         }

@@ -33,7 +33,9 @@ mend.bytes that are not UTF-8 become one replacement character each
 mend.connect and logins take a forge, and its host
 mend.escape sequences, controls and carriage returns are removed
 mend.every command reads its flags and operands
+mend.every command the server's words give parses as mend reads it, and names the project by its id, whatever the names
 mend.following a turn shows each event once, and only that turn's
+mend.id: is an id alone: never a name, and ambiguous when two ids start alike
 mend.items, usage, requests and answers of the followed turn are seen, and a kind no version knows is shown
 mend.mend project network reads hosts as a person names them, and changes the policy it read
 mend.mend project network says Standard as every project starts, and Restricted with each host
@@ -43,6 +45,7 @@ mend.only plain http to this machine is taken as a server
 mend.plain text, newlines, tabs and Unicode pass through
 mend.private files are written whole with mode 0600, and a secret once made is kept
 mend.project git takes an answer, a project and perhaps one repository
+mend.project share, take-over and network reach the access commands, before project's own
 mend.random bytes in random pieces come out safe and the same as in one piece
 mend.reconnecting waits longer each time and gives up after the deadline
 mend.short ids are eight characters unless another id shares them

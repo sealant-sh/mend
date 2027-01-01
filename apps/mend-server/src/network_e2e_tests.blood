@@ -307,7 +307,7 @@ test "a host a Restricted workspace is refused is said once in its session, with
             let listed = refusals_with(port, r.key, sid, "\"host\": \"pypi.org\"", 1, 60_000)
             check(mut failures, listed.len() == 1, "the refused host is said, once: ${listed.len()}")
             let first = listed.get_cloned(0) ?? Seen { seq: 0, kind: "", data: "" }
-            check(mut failures, first.data.contains("\"code\": \"not_listed\"") && first.data.contains("\"command\": \"mend project network net allow pypi.org\"") && first.data.contains("An owner can allow it.\""), "as not listed, the owner's command on its own: ${first.data}")
+            check(mut failures, first.data.contains("\"code\": \"not_listed\"") && first.data.contains("\"command\": \"mend project network id:") && first.data.contains(" allow pypi.org\"") && first.data.contains("An owner can allow it.\""), "as not listed, the owner's command on its own: ${first.data}")
             let meta = refusals_with(port, r.key, sid, "169.254.169.254", 1, 30_000)
             let m0 = meta.get_cloned(0) ?? Seen { seq: 0, kind: "", data: "" }
             check(mut failures, m0.data.contains("never_reachable") && !m0.data.contains("mend project"), "a metadata address is said as never reachable, with no command: ${m0.data}")

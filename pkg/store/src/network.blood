@@ -107,9 +107,10 @@ pub fn record_refused(session_id: str, node: str, turn_id: str, host: str, code:
     })?
 }
 
-/// The name of session `session_id`'s project, or "" for none.
-pub fn session_project_name(session_id: str) -> str needs { sql.Db } fails { sql.Error } {
-    sql"SELECT p.name FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $session_id::uuid".scalar_opt<str>()? ?? ""
+/// The id of session `session_id`'s project, or "" for none: what a printed command names it by
+/// (`api.project_ref`), since a name is neither unique nor fixed.
+pub fn session_project_id(session_id: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT s.project_id::text FROM sessions s WHERE s.id = $session_id::uuid".scalar_opt<str>()? ?? ""
 }
 
 /// The network mode of session `session_id`'s project: `standard` where it has no policy row, "" for

@@ -58,3 +58,11 @@ test "a move is said with its new address, and once in a turn however often its 
     let (b, _) = refused_to_say(s1, "t1", [again])
     assert b.is_empty()
 }
+
+test "the words a session waits with for a Git answer give the commands as mend reads them, the project by its id" {
+    let id = "3f2a9c1e-0b1d-4c2e-8f3a-5d6e7f8a9b0c"
+    let words = git_consent_words("github.com", id)
+    assert words.contains(api.git_answer_command("allow", "id:3f2a9c1e"))
+    assert words.contains(api.git_answer_command("without", "id:3f2a9c1e"))
+    assert !words.contains("<project>")
+}
