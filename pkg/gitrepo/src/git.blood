@@ -21,6 +21,10 @@ pub struct Git {
     /// repositories, false on a person's, where git keeps the server process's own umask so a
     /// repository shared by a group stays readable to it.
     pub private: bool = true
+    /// The most bytes any one file git writes may grow to, 0 for no bound: git has no flag for
+    /// it, so it runs under `ulimit -f` (`RLIMIT_FSIZE`), and a write past it fails (`EFBIG`), which
+    /// `Ran.file_too_large` reads. A fetch writes its pack as one file, so this bounds it.
+    pub file_limit_bytes: u64 = 0
 }
 
 @derive(Eq, Show)
@@ -32,6 +36,10 @@ pub struct Ran {
 }
 
 pub fn Ran.ok(r: Ran) -> bool { r.code == 0 }
+
+/// Whether git stopped because a file it wrote reached `Git.file_limit_bytes`: SIGXFSZ (153 from
+/// bash), or its own words for EFBIG.
+pub fn Ran.file_too_large(r: Ran) -> bool { r.code == 153 || r.err.contains("File too large") || r.err.contains("file size limit") }
 
 /// git's last words, for a person: its stderr's last line that says something.
 pub fn Ran.why(r: Ran) -> str {
@@ -69,7 +77,9 @@ pub fn run(g: Git, dir: str, args: [str], input: str, max_out: u64, extra_env: [
     // shell's reading of them. `head` stops reading one byte past the bound, and git ends on the
     // broken pipe.
     let mask = if g.private { "umask 077; " } else { "" }
-    let script = "${mask}set -o pipefail; in=$$1; out=$$2; max=$$3; secs=$$4; shift 4; [ -n \"$$in\" ] || in=/dev/null; timeout -s KILL \"$$secs\" \"$$@\" < \"$$in\" | head -c \"$$max\" > \"$$out\"; s=(\"$${PIPESTATUS[@]}\"); exit \"$${s[0]}\""
+    // In 512-byte blocks, as bash's `ulimit -f` counts.
+    let limit = if g.file_limit_bytes == 0 { "" } else { "ulimit -f ${std.num.max(1, g.file_limit_bytes / 512)}; " }
+    let script = "${mask}${limit}set -o pipefail; in=$$1; out=$$2; max=$$3; secs=$$4; shift 4; [ -n \"$$in\" ] || in=/dev/null; timeout -s KILL \"$$secs\" \"$$@\" < \"$$in\" | head -c \"$$max\" > \"$$out\"; s=(\"$${PIPESTATUS[@]}\"); exit \"$${s[0]}\""
     let secs = std.num.max(1, (g.timeout_ms + 999) / 1_000)
     let all: Vec<str> = ["-c", script, "mend-git", input.clone(), out_file.clone(), "${max_out + 1}", "$secs", g.program.clone(), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "protocol.file.allow=always", "-C", dir.clone()]
     for a in args { all.push(a.clone()) }

@@ -1,6 +1,8 @@
 # The tests of pkg/gitdata that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 gitdata.a pattern made to take exponential time is cut off by its budget
-gitdata.fuzz: no bytes make a ref, config, index, ignore, attributes, loose or pack parser trap
+gitdata.an advertisement gives each ref's id and name, peeled ones too, and an empty repository none
+gitdata.an advertisement that is not one is refused whole
+gitdata.fuzz: no bytes make a ref, advertisement, config, index, ignore, attributes, loose or pack parser trap
 gitdata.line endings convert as git's convert.c converts them
 gitdata.names fsck refuses, in every spelling git checks

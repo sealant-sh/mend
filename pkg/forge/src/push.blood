@@ -96,6 +96,17 @@ pub fn push_config(url: RepoUrl, auth: str, ips: Vec<str>, ca_file: str) -> Vec<
     out
 }
 
+/// What the server's git is set with to fetch from `url` for a check of its history: the push's
+/// own pins (no redirect, no credential helper, no proxy, the address resolved once), with a login
+/// only when `auth` is not "".
+pub fn fetch_config(url: RepoUrl, auth: str, ips: Vec<str>, ca_file: str) -> Vec<(str, str)> {
+    let all = push_config(url, auth, ips, ca_file)
+    if !auth.is_empty() { return all }
+    let out: Vec<(str, str)> = []
+    for (k, v) in all { if !k.ends_with(".extraHeader") { out.push((k.clone(), v.clone())) } }
+    out
+}
+
 /// `config` as git's environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_VALUE_n`),
 /// never its arguments, which any user of the machine may read; and only HTTPS.
 pub fn config_env(config: Vec<(str, str)>) -> Vec<str> {

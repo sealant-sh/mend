@@ -235,3 +235,17 @@ test "a refusal names a known kind, a host the proxy read, and something to say"
     assert ToServer.Refused { session: S, hosts: many }.problem() == .Some("refused")
     assert ToServer.Refused { session: "not-a-session", hosts: [ok.clone()] }.problem() == .Some("refused")
 }
+
+priv fn run_was(was: Vec<str>) -> ToNode {
+    ToNode.Run { session: "00000000-0000-4000-8000-000000000001", turn: "00000000-0000-4000-8000-000000000002", prompt: "hi", repo: "https://git.test/acme/new", thread: "", inc: 0, ask: 0, agent: "codex", approvals: false, repo_was: was.clone() }
+}
+
+test "a Run's earlier addresses are bounded, none empty, and none the address it gives" {
+    assert run_was([]).problem() == .None
+    assert run_was(["https://git.test/acme/old", "https://git.test/acme/older"]).problem() == .None
+    assert run_was([""]).problem() == .Some("repo")
+    assert run_was(["https://git.test/acme/new"]).problem() == .Some("repo")
+    let many: Vec<str> = []
+    for i in 0u64..(MAX_REPO_WAS + 1) { many.push("https://git.test/acme/old$i") }
+    assert run_was(many).problem() == .Some("repo")
+}

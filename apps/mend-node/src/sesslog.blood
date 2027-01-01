@@ -181,6 +181,9 @@ pub struct SessionState {
     pub session: str
     pub workspace: str
     pub repo: str
+    /// The repository's earlier addresses, as the server last said them (`Run.repo_was`): a
+    /// workspace whose `origin` is one of them follows `repo`.
+    pub repo_was: Vec<str> = []
     /// Codex's thread, once it said which. Each later process resumes it.
     pub thread: str
     /// The current `codex app-server` process in the guest, or "".

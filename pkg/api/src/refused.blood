@@ -33,6 +33,8 @@ pub fn agent_title(agent: str) -> str { if agent == "claude" { "Claude Code" } e
 /// policy is Restricted. A sentence alone: the command that helps, where one does, is
 /// `refused_command`'s, shown on its own line. `count` is never in it.
 pub fn refused_words(code: str, host: str, project: str, agent_own: str = "", detail: str = "", restricted: bool = true) -> str {
+    // Every code's words are the same in both modes now; the mode stays for one that is not.
+    let _ = restricted
     if code == "more" { return "more was refused in this turn than is said one by one" }
     if host.is_empty() { return "the workspace asked for a name that isn't a host name or an address" }
     // A host the agent calls by itself, for its own use: said as that, and still with what an owner
@@ -51,15 +53,11 @@ pub fn refused_words(code: str, host: str, project: str, agent_own: str = "", de
         } else {
             "a repository on $host needs a Git login, or doesn't exist: check its address, or connect a login for $host."
         },
-        // Under Standard git follows a move by itself, and no policy has anything to allow: what is
-        // true is that the project still has its old address.
+        // In both modes the project's address can be changed to the new one now (docs/blood-projects.md).
         "repository_moved" => if detail.is_empty() {
-            if restricted { "a repository on $host moved, to an address that can't be said here: check the project's address." }
-            else { "a repository on $host moved, to an address that can't be said here; this project still has its old one." }
-        } else if !restricted {
-            "the repository moved to $detail; this project still has its old one."
+            "a repository on $host moved, to an address that can't be said here: check the project's address."
         } else {
-            "the repository moved to $detail. An owner can allow its new address in the network policy until the project's address can be changed."
+            "the repository moved to $detail. The project's creator or an owner can change its address to it."
         },
         _ => "$host was refused",
     }
@@ -68,14 +66,14 @@ pub fn refused_words(code: str, host: str, project: str, agent_own: str = "", de
 /// The command that helps with a refusal `refused_words` says, as a person types it, or "" where
 /// none does.
 pub fn refused_command(code: str, host: str, project: str, agent_own: str = "", detail: str = "", restricted: bool = true) -> str {
+    let _ = restricted
     if host.is_empty() { return "" }
     let _ = agent_own
     match code {
         "not_listed" => allow_command(project, host),
         "git_login_needed" => git_connect_command(host),
-        // The new repository's path alone, never its whole host: a rename on a forge is the same
-        // host with another path, and the host whole would open all of it.
-        "repository_moved" => if !restricted { "" } else { let rule = address_rule(detail); if rule.is_empty() { "" } else { allow_command(project, rule) } },
+        // The project's new address, in both modes: no rule in the policy opens more than that.
+        "repository_moved" => if detail.is_empty() { "" } else { address_command(project, detail) },
         _ => "",
     }
 }

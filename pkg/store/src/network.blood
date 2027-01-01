@@ -119,6 +119,13 @@ pub fn session_network_mode(session_id: str) -> str needs { sql.Db } fails { sql
     sql"SELECT coalesce(n.mode, 'standard') FROM sessions s JOIN projects p ON p.id = s.project_id LEFT JOIN network_policies n ON n.project_id = p.id WHERE s.id = $session_id::uuid".scalar_opt<str>()? ?? ""
 }
 
+/// Project `project_id`'s network policy's hosts as kept (jsonb text), "[]" for none: for what a
+/// change of a repository's address names of it, with no grant, after that change's own.
+pub fn network_hosts_of(project_id: str) -> str needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(project_id) { return "[]" }
+    sql"SELECT coalesce((SELECT hosts::text FROM network_policies WHERE project_id = $project_id::uuid), '[]')".scalar<str>()?
+}
+
 /// Which of `ids` are sessions that still exist and are on a machine.
 pub fn placed_sessions(ids: Vec<str>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
     if ids.is_empty() { return [] }

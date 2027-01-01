@@ -15,6 +15,8 @@ pub struct TurnRow {
     pub created_at: str
     /// The session's repository, which the node brings into the workspace.
     pub repo: str
+    /// Its earlier addresses, as kept, newest first, one to a line.
+    pub repo_was: str = ""
     /// The node the session runs on, '' before it has one, and the agent's id for its
     /// conversation, '' before it has one.
     pub node: str = ""
@@ -32,7 +34,7 @@ pub struct TurnRow {
 
 priv fn turn_select() -> str {
     let created = iso("t.created_at")
-    "SELECT t.id::text AS id, t.session_id::text AS session_id, t.ordinal::bigint AS ordinal, t.prompt, t.phase, t.outcome, t.epoch, t.held, t.stop, t.first_seq, $created AS created_at, coalesce((SELECT r.url FROM sessions s JOIN repositories r ON r.project_id = s.project_id WHERE s.id = t.session_id ORDER BY r.position LIMIT 1), '') AS repo, coalesce((SELECT s.node_id FROM sessions s WHERE s.id = t.session_id), '') AS node, coalesce((SELECT s.agent_thread FROM sessions s WHERE s.id = t.session_id), '') AS thread, coalesce((SELECT s.agent FROM sessions s WHERE s.id = t.session_id), 'codex') AS agent, coalesce((SELECT s.approvals FROM sessions s WHERE s.id = t.session_id), false) AS approvals, coalesce((SELECT s.owner_id::text FROM sessions s WHERE s.id = t.session_id), '') AS owner, t.trace, greatest(0, (extract(epoch FROM clock_timestamp() - t.created_at) * 1000))::bigint AS queued_ms FROM turns t"
+    "SELECT t.id::text AS id, t.session_id::text AS session_id, t.ordinal::bigint AS ordinal, t.prompt, t.phase, t.outcome, t.epoch, t.held, t.stop, t.first_seq, $created AS created_at, coalesce((SELECT r.url FROM sessions s JOIN repositories r ON r.project_id = s.project_id WHERE s.id = t.session_id ORDER BY r.position LIMIT 1), '') AS repo, coalesce((SELECT string_agg(a.url, E'\\n' ORDER BY a.until DESC) FROM sessions s JOIN repositories r ON r.project_id = s.project_id AND r.position = 1 JOIN repository_addresses a ON a.repository_id = r.id WHERE s.id = t.session_id), '') AS repo_was, coalesce((SELECT s.node_id FROM sessions s WHERE s.id = t.session_id), '') AS node, coalesce((SELECT s.agent_thread FROM sessions s WHERE s.id = t.session_id), '') AS thread, coalesce((SELECT s.agent FROM sessions s WHERE s.id = t.session_id), 'codex') AS agent, coalesce((SELECT s.approvals FROM sessions s WHERE s.id = t.session_id), false) AS approvals, coalesce((SELECT s.owner_id::text FROM sessions s WHERE s.id = t.session_id), '') AS owner, t.trace, greatest(0, (extract(epoch FROM clock_timestamp() - t.created_at) * 1000))::bigint AS queued_ms FROM turns t"
 }
 
 pub fn outcome_name(o: session.Outcome) -> str {

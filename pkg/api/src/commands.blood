@@ -44,6 +44,10 @@ pub fn forge_connect_command(forge: str, host: str) -> str {
     "mend connect $forge --host ${shell_word(host)}"
 }
 
+/// The command that gives project `project` (a `project_ref`)'s repository the address `url`: one
+/// that shares its history, as the server checks (docs/blood-projects.md).
+pub fn address_command(project: str, url: str) -> str { "mend project address ${shell_word(project)} ${shell_word(url)}" }
+
 /// The command that lands session `session` (its id, or the start of it) under another name.
 pub fn land_as_command(session: str) -> str {
     let n = std.num.min(8, session.len())

@@ -11,7 +11,7 @@ pub const ACCESS_COMMANDS: str = " whoami keys org invite invitations join membe
 
 pub fn is_access_command(first: str, second: str) -> bool {
     if first.is_empty() || first.contains(" ") { return false }
-    if first == "project" { return second == "share" || second == "rename" || second == "take-over" || second == "network" }
+    if first == "project" { return second == "share" || second == "rename" || second == "address" || second == "take-over" || second == "network" }
     ACCESS_COMMANDS.contains(" $first ")
 }
 
@@ -39,6 +39,7 @@ pub const ACCESS_HELP: str = """
       mend departed [--json]                         what people who left still have here
       mend project share <project> [--private]
       mend project rename <project> <name>           what lists and pages call it; nothing else changes
+      mend project address <project> <url> [--repository N]  its repository's new address, sharing its history
       mend project network <project> [--json]        what its workspaces may reach, and how far
                                                      a change has reached them
       mend project network <project> set standard|restricted [HOST...]
@@ -70,7 +71,7 @@ priv struct Args {
 
 priv fn parse_words(args: Vec<str>, from: u64) -> Args needs { std.sys.Stdio } fails { Done } {
     let a = Args { operands: [], flags: Map.new(), switches: Set.new() }
-    let valued: Vec<str> = ["--days", "--note", "--name", "--login", "--password-file", "--after", "--key-name"]
+    let valued: Vec<str> = ["--days", "--note", "--name", "--login", "--password-file", "--after", "--key-name", "--repository"]
     let i = from
     while i < args.len() {
         let w = args.get_cloned(i) ?? ""
@@ -318,7 +319,7 @@ pub fn access_command(words: Vec<str>, at: Option<Endpoint>) -> u8 needs { std.s
 priv fn access_in(mut io: Io, words: Vec<str>, saved: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Done } {
     let first = words.get_cloned(0) ?? ""
     let second = words.get_cloned(1) ?? ""
-    let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "rename", "take-over", "network", "orgs", "people", "org", "disable", "enable"]
+    let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "rename", "address", "take-over", "network", "orgs", "people", "org", "disable", "enable"]
     let sub = if subs.contains(second) { second.clone() } else { "" }
     let a = parse_words(words, if sub.is_empty() { 1 } else { 2 })?
     if a.switches.contains("--help") {
@@ -552,6 +553,29 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
                 }
                 let d = expect<api.Done>(r, 200)?
                 say(if d.result == "unchanged" { "it is called that already." } else { "renamed: lists and pages show the new name. Commands that name it by id: work as before." })
+                return 0
+            }
+            if sub == "address" {
+                let .Some(url) = a.operands.get_cloned(1) else {
+                    say("give the repository's new address: mend project address <project> <url>.")
+                    return 2
+                }
+                let n = std.num.parse_u64(a.flags.lookup("--repository") ?? "1") ?? 0
+                let w = act(mut io, at, a, mut secrets, .Post, api.Route.ChangeAddress.path_for(id), std.json.encode(api.AddressDraft { url, repository: n }))?
+                if w.status == 404 {
+                    say("the project has no repository $n, or you may not change it: mend project ls lists what it has.")
+                    return 2
+                }
+                if w.status == 400 || w.status == 409 || w.status == 503 {
+                    let m = std.json.decode<api.ErrorBody>(w.body) ?? api.ErrorBody { error: "", message: "the change was refused" }
+                    say(clean_text(m.message))
+                    return if w.status == 409 || w.status == 400 { 2 } else { 1 }
+                }
+                let d = expect<api.AddressAnswer>(w, 200)?
+                if json { put_json(w.body) } else if d.result == "unchanged" { say("it has that address already.") } else {
+                    say("the project's repository is at its new address now. Its sessions fetch and push there, and each person's Git consent is asked again.")
+                    for c in d.commands { std.sys.Stdio.eprintln("  a rule of the network policy is for that host; it only opens more now: ${clean_text(c)}") }
+                }
                 return 0
             }
             if sub == "share" {

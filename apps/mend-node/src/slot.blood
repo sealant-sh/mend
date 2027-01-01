@@ -30,7 +30,7 @@ priv const UNCERTAIN_WRITE: str = "the node stopped while it was writing to the 
 pub enum SlotMsg {
     /// Serve `session`. `gen` numbers the assignment, and the slot names it in what it says.
     Assign { session: str, gen: u64 }
-    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false, trace: str = "" }
+    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false, trace: str = "", repo_was: Vec<str> = [] }
     /// The person's answer to request `request`.
     Answer { request: str, decision: str, keys: Vec<str>, values: Vec<str> }
     /// The session owner's login for its agent, newest first.
@@ -465,7 +465,7 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             s.release = true
             return
         },
-        .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace } => {
+        .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace, repo_was } => {
             // The server gives this node a turn: the session runs here again.
             if s.st.moved {
                 s.st.moved = false
@@ -491,6 +491,11 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             log_entry(mut s, up, turn, .Taken, NO_SRC)?
             s.st.turns.push(TurnRec { turn: turn.clone(), held: "taken", outcome: "", stop: false, reason: "", codex: "", ask, trace: trace.clone() })
             if s.st.repo.is_empty() { s.st.repo = repo.clone() }
+            // The project's repository has a new address that shares its history: the session
+            // follows it only from one of its earlier ones (docs/blood-projects.md). Any other is
+            // a repository the session never had, and it keeps its own.
+            if s.st.repo != repo && follows(s.st.repo, repo_was) { s.st.repo = repo.clone() }
+            if s.st.repo_was != repo_was { s.st.repo_was = repo_was.clone() }
             if admitted && inc > 0 { s.st.inc = inc }
             save(s)?
             if !admitted {
@@ -803,7 +808,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // workspace's own, and `prepare` is given the node's.
         if s.node_user.is_empty() { s.node_user = s.cfg.user.clone() }
         s.cfg.user = s.node_user.clone()
-        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.node_user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true }
+        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), user: s.node_user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true }
         let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
         start.end_with(if opened.is_ok() { .Ok } else { .Error }, [])
         match move opened {
@@ -1482,3 +1487,7 @@ priv fn launched_with(mut s: Slot, up: std.sync.Channel<Up>, serial: u64) {
     s.net_said = serial
     let _ = up.send(.NetworkAt { session: s.st.session.clone(), serial })
 }
+
+/// Whether a workspace that holds `had` (its repository, or its `origin`) follows a repository whose
+/// earlier addresses are `was`: only from one of them, as it was kept.
+pub fn follows(had: str, was: Vec<str>) -> bool { !had.is_empty() && was.contains(had) }

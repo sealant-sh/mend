@@ -23,6 +23,7 @@ forge.a repository's URL in the one form it is matched in, or none for what cann
 forge.a repository's owner and name come from its URL, and nothing deeper
 forge.a squash GitLab merged without one is said so only when the project, read again, no longer allows one
 forge.a token is 8 to 4,096 visible characters, and only its last four are ever shown
+forge.an address changes when nothing depends on the old one, or when it shares a known commit, and only then
 forge.an answer is read for whose the token is, its scopes and when it lapses, or as no word on it
 forge.git's words keep no part of a login: the token, its Basic form, its base64, or whatever follows Authorization:
 forge.making a merge request: made, open already, no such base, or refused
@@ -35,3 +36,4 @@ forge.the merge method is the one named when the repository allows it, or its on
 forge.the proxy's header is Basic with the user each forge takes for a token
 forge.the repository's answer gives its default branch and the ways it may be merged
 forge.the requests name the repository, the branch and the base, encoded, and carry the login in its header alone
+forge.what could not be shown is refused, in words that say what, and never called the same repository

@@ -40,6 +40,7 @@ priv fn printed_commands() -> Vec<str> {
         api.land_as_command("0b1e2f3a-4c5d-4e6f-8a9b-0c1d2e3f4a5b"),
         api.env_load_command(".env", p, [], false, ["MEND_ORIGIN"], ["OPENAI_API_KEY=MYAPP_OPENAI_API_KEY"], false),
         api.env_load_command("conf/app env.txt", p, ["MODE", "LEVEL"], true, ["A", "B"], ["OPENAI_API_KEY=MYAPP_OPENAI_API_KEY", "CLAUDE_X=MYAPP_CLAUDE_X"], true),
+        api.address_command(p, "https://github.com/acme/new-app.git"),
     ]
     out
 }

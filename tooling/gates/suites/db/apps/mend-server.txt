@@ -18,6 +18,7 @@ mend.server.a person's key cannot open the node channel, and a node token gets 4
 mend.server.a person's request carries its trace to the node that runs its turn, kept by the server's choice, a stranger's is not taken, and one with none gets the server's own
 mend.server.a project's network policy reaches its running workspace within seconds, is said to again after a dropped channel, is given again when its record turns unreadable, holds while the server is away and the node restarts, and only a signed-in owner changes it
 mend.server.a project's variables and Direct secrets reach its agent from the next message, the agents' own names are refused with a way that works, and no secret is answered back or logged
+mend.server.a project's repository takes a new address only when it shares its history, through mend, and a running workspace's origin follows it
 mend.server.a prompt waits for a machine, runs on the node, and the next one reaches the same Codex thread
 mend.server.a pull request is merged by the session's owner alone, with the words shown before it was asked, the head they saw, a method never guessed, and never past its ten minutes
 mend.server.a pull request on GitHub from a landing: made once with the commit's words, an open one found again, a closed one never taken, and merged when GitHub says so

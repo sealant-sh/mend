@@ -84,23 +84,12 @@ test "the commands a Git login's and a move's refusals name are the CLI's own" {
         let parsed = try parse_args(argv.view_of()[1..argv.len()].to_vec())
         std.test.assert_eq(command, parsed is .Ok(.Connect { .. }), true)
     }
-    // A move opens the new repository's path alone, on its own port, never the whole host.
-    let read = api.NetworkPolicy { project: "p1", mode: "restricted", revision: 3 }
-    let rows: Vec<(str, str, u64, str)> = [
-        ("https://github.com/acme/new-app.git", "github.com", 443, "/acme/new-app.git/"),
-        ("https://git.new.test:8443/acme/app", "git.new.test", 8443, "/acme/app/"),
-    ]
-    for (address, host, port, path) in rows {
-        let moved = api.refused_command("repository_moved", "github.com", "my app", "", address)
-        let argv = shell_words(moved)
-        std.test.assert_eq(moved, argv.get_cloned(3) ?? "", "my app")
-        let rest = argv.view_of()[3..argv.len()].to_vec()
-        let draft = network_change(read, rest.get_cloned(1) ?? "", rest).ok() ?? api.NetworkDraft { mode: "", revision: 0 }
-        let want_host = host.clone()
-        let want_path = path.clone()
-        let opened = draft.hosts.any({ h => h.host == want_host && h.ports == [port] && h.paths == [want_path.clone()] })
-        std.test.assert_eq(moved, opened, true)
-    }
+    // A move's command gives the project its new address: an access command, as mend reads it.
+    let moved = api.refused_command("repository_moved", "github.com", "id:3f2a9c1e", "", "https://git.new.test:8443/acme/app")
+    let argv = shell_words(moved)
+    std.test.assert_eq(moved, argv.view_of()[0..3].to_vec(), ["mend", "project", "address"])
+    std.test.assert_eq(moved, argv.get_cloned(4) ?? "", "https://git.new.test:8443/acme/app")
+    assert is_access_command(argv.get_cloned(1) ?? "", argv.get_cloned(2) ?? "")
 }
 
 test "a refusal is said in the server's words, with its command alone on the next line" {

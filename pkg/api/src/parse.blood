@@ -71,13 +71,19 @@ pub fn ProjectDraft.problem(d: ProjectDraft) -> str {
     if !n.is_empty() { return n }
     if d.repositories.len() > MAX_REPOSITORIES { return "more than $MAX_REPOSITORIES repositories" }
     for url in d.repositories {
-        if url.trim().is_empty() { return "a repository URL is empty" }
-        if url.len() > MAX_URL_BYTES { return "a repository URL is longer than $MAX_URL_BYTES bytes" }
-        if holds_login(url) { return "a repository URL holds a login (a token or password before its @): give it without one, and connect a Git login for its host instead" }
-        let ssh = ssh_problem(url.trim())
-        if !ssh.is_empty() { return ssh }
+        let p = url_problem(url)
+        if !p.is_empty() { return p }
     }
     ""
+}
+
+/// Why `url` cannot be a repository's address, or "": as a new project's are checked, and a new
+/// address for one (`AddressDraft`).
+pub fn url_problem(url: str) -> str {
+    if url.trim().is_empty() { return "a repository URL is empty" }
+    if url.len() > MAX_URL_BYTES { return "a repository URL is longer than $MAX_URL_BYTES bytes" }
+    if holds_login(url) { return "a repository URL holds a login (a token or password before its @): give it without one, and connect a Git login for its host instead" }
+    ssh_problem(url.trim())
 }
 
 /// The host and path of an SSH address of a repository, or `None` when `url` is not one:

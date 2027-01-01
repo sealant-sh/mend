@@ -218,7 +218,9 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
     match m {
         .Welcome { server, name, .. } => if server.len() > MAX_LABEL || name.len() > 200 { .Some("welcome") } else { .None },
         .Beat => .None,
-        .Run { session, turn, prompt, repo, thread, agent, trace, .. } => {
+        .Run { session, turn, prompt, repo, thread, agent, trace, repo_was, .. } => {
+            if repo_was.len() > MAX_REPO_WAS { return .Some("repo") }
+            for w in repo_was { if w.is_empty() || w.len() > MAX_REPO || w == repo { return .Some("repo") } }
             if !is_uuid(session) || !is_uuid(turn) { return .Some("id") }
             // A `traceparent` is 55 characters, and parses; '' is none.
             if !trace.is_empty() && (trace.len() != 55 || std.log.SpanContext.parse_traceparent(std.bytes.of_str(trace).view_of()) is .None) { return .Some("trace") }

@@ -52,6 +52,8 @@ pub enum Body {
     Departed
     ShareDraft
     RenameDraft
+    AddressDraft
+    AddressAnswer
     KeyList
     KeyDraft
     Key
@@ -96,7 +98,7 @@ pub enum Body {
 }
 
 pub fn Body.all() -> Vec<Body> {
-    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .RenameDraft, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .PullRequestPreview, .MergeWay, .MergeDraft, .NetworkPolicy, .NetworkDraft, .ProjectEnv, .EnvDraft, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .RecordPage, .ChangeList, .ErrorBody]
+    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .RenameDraft, .AddressDraft, .AddressAnswer, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .PullRequestPreview, .MergeWay, .MergeDraft, .NetworkPolicy, .NetworkDraft, .ProjectEnv, .EnvDraft, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .RecordPage, .ChangeList, .ErrorBody]
 }
 
 /// The body's name, as the API document's `components.schemas` holds it.
@@ -149,6 +151,8 @@ pub fn Body.name(b: Body) -> str {
         .Departed => "Departed",
         .ShareDraft => "ShareDraft",
         .RenameDraft => "RenameDraft",
+        .AddressDraft => "AddressDraft",
+        .AddressAnswer => "AddressAnswer",
         .KeyList => "KeyList",
         .KeyDraft => "KeyDraft",
         .Key => "Key",
@@ -243,6 +247,8 @@ pub fn Body.schema(b: Body) -> std.json.Value {
         .Departed => std.JsonSchema.json_schema<Departed>(),
         .ShareDraft => std.JsonSchema.json_schema<ShareDraft>(),
         .RenameDraft => std.JsonSchema.json_schema<RenameDraft>(),
+        .AddressDraft => std.JsonSchema.json_schema<AddressDraft>(),
+        .AddressAnswer => std.JsonSchema.json_schema<AddressAnswer>(),
         .KeyList => std.JsonSchema.json_schema<KeyList>(),
         .KeyDraft => std.JsonSchema.json_schema<KeyDraft>(),
         .Key => std.JsonSchema.json_schema<Key>(),
@@ -339,6 +345,8 @@ pub fn Body.reads(b: Body, text: str) -> bool {
         .Departed => reads_as<Departed>(text),
         .ShareDraft => reads_as<ShareDraft>(text),
         .RenameDraft => reads_as<RenameDraft>(text),
+        .AddressDraft => reads_as<AddressDraft>(text),
+        .AddressAnswer => reads_as<AddressAnswer>(text),
         .KeyList => reads_as<KeyList>(text),
         .KeyDraft => reads_as<KeyDraft>(text),
         .Key => reads_as<Key>(text),

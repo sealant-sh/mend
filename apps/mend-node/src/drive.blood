@@ -543,7 +543,7 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
 }
 
 /// Gives the process an input: the start of turn `turn`, a stop of it, or an answer.
-priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, input: InputRec) needs { std.Log, std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
+priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, input: InputRec) needs { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Broke, Lost } {
     // Replayed, an input's writes were all taken before: one that would go out now is a turn
     // reaching the agent a second time.
     if !r.live && r.asked >= s.st.writes { fail Lost { why: "the replay of the agent's conversation does not match what was sent" } }
@@ -565,6 +565,11 @@ priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, in
         return
     }
     let prompt = std.sys.Fs.read_text(prompt_path(s.dir, input.turn)) catch { _ => fail Lost { why: "the prompt of turn ${input.turn} is not on this node" } }
+    // A repository given a new address since this workspace started: its origin follows before the
+    // turn, from one of the earlier addresses only (`follow_origin`).
+    if r.live && !s.st.repo_was.is_empty() && is_url(s.st.repo) {
+        follow_origin(mut c, Want { id: s.st.workspace.clone(), image: "", repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), user: s.node_user.clone(), session: s.st.session.clone() })
+    }
     // Under the trace the server queued the turn under: the hop of a request from the CLI to the agent.
     let trace = match find(s.st, input.turn) { .Some(i) => s.st.turns[i].trace.clone(), .None => "" }
     // The giving of the turn to the agent, a few milliseconds: not the turn, which runs on after.
@@ -788,7 +793,7 @@ priv fn give_answers(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Chan
 
 /// What the session should do next with a ready process: start the next turn, stop one, or give
 /// an answer.
-priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
+priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Broke, Lost } {
     // A login withdrawn while the agent runs stops it at once; the drive loop then takes the
     // login out of the workspace.
     if withdraw_due(s) && s.login is .Some(l) { fail Lost { why: "the login it ran on was withdrawn: ${l.refused}" } }
@@ -972,7 +977,7 @@ priv const NET_LOOK_MS: u64 = 2_000
 priv const NET_LOGIN_WAIT_MS: u64 = 5_000
 
 /// Reads the agent's output and gives it inputs until the session is idle long enough.
-priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Broke, Lost } {
+priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Broke, Lost } {
     let idle_since = now_ms()
     let who = agent_name(agent_of(s.st))
     loop {

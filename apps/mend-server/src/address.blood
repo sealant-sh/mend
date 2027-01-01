@@ -1,0 +1,209 @@
+namespace mend.server
+
+// A project's repository at a new address that shares its history (docs/blood-projects.md,
+// SLNT-1799). The check is made first, with no database transaction and no lock held, and only
+// then is the change written, under the project's row, if the address is still the one checked
+// (`store.change_address`, 409 `moved` otherwise).
+//
+// The check, cheapest first (`forge.history_of`): nothing to check when the project knows no commit
+// of its repository; else the new address's advertisement, read through the address guard, with
+// the asker's own Git login for that host alone (never a redirect followed with it); else a
+// commits-only fetch of every branch into a bare repository made for the check and deleted on every
+// way out, bounded in bytes (`Git.file_limit_bytes`) and time, and one `cat-file --batch-check` of
+// the known commits that fetches nothing to answer (`GIT_NO_LAZY_FETCH`). Nothing of it touches the
+// project's own repository on the server.
+
+/// The most bytes the check's fetch may write to any one file (its pack), and how long it may take.
+pub const PROBE_FETCH_BYTES: u64 = 268_435_456
+pub const PROBE_FETCH_MS: u64 = 120_000
+/// The prefix of the check's throwaway repositories in the server's git scratch, and how old one is
+/// before a later check takes it for a leftover of a server that stopped in the middle.
+pub const PROBE_DIR_PREFIX: str = "address-check-"
+pub const PROBE_LEFTOVER_MS: u64 = 600_000
+
+/// `POST /projects/{id}/address`.
+pub fn answer_address(req: http.Request, keep: Option<Keeping>, logins: Option<LoginKey>) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process } fails { sql.Error } {
+    let actor = match move person_of(req, "POST")? { .Ok(a) => a, .Err(r) => return r }
+    let id = req.param(0) ?? ""
+    if !api.is_uuid(id) { return not_found() }
+    let g = match move gate(actor, access.Action.ChangeRepository, id)? {
+        .Ok(g) => g,
+        .Err(refused) => return refused,
+    }
+    let draft = match move read_body<api.AddressDraft>(req) {
+        .Ok(d) => d,
+        .Err(refusal) => return refusal,
+    }
+    let problem = draft.problem()
+    if !problem.is_empty() { return error_reply(400, "invalid", problem) }
+    let url = draft.url.trim()
+    let .Some(new_u) = forge.repo_url(url) else { return error_reply(400, "invalid", "a repository's new address is reached over https://: give it as https://host/path") }
+    let n = draft.repository.to_i64()
+    let .Some(facts) = store.address_facts(g, n)? else { return not_found() }
+    let old_u = forge.repo_url(facts.url)
+    if old_u is .Some(o) && o.text() == new_u.text() { return json_reply(200, api.AddressAnswer { result: "unchanged" }) }
+    if facts.url == url { return json_reply(200, api.AddressAnswer { result: "unchanged" }) }
+    // The check, with nothing held.
+    let person = g.person()
+    let checked = if facts.known.is_empty() { forge.History.Unneeded } else {
+        let .Some(k) = logins else { return error_reply(503, "no_logins", "this server keeps no logins, and reaches no forge to check an address with: start it with --store-key-file") }
+        if !Hub.forge_begin(person, FORGE_SLOTS) { return error_reply(503, "busy", "the server is checking an address or a Git login of yours already, or others' at the limit; try again in a second") }
+        defer { Hub.forge_end(person) }
+        let git: Option<gitrepo.Git> = match keep {
+            .Some(kp) => match kp.repos { .Some(r) => .Some(r.git.clone()), .None => Option<gitrepo.Git>.None },
+            .None => Option<gitrepo.Git>.None,
+        }
+        check_history(k, git, person, new_u, facts.known.clone())
+    }
+    match checked {
+        .Refused { code, words } => {
+            std.Log.log(.Info, "server.address", "a project's repository was not given a new address: $code", [.Str(telemetry.OUTCOME, code)])
+            return error_reply(409, code, words)
+        },
+        _ => {},
+    }
+    let host_changed = match old_u { .Some(o) => o.authority() != new_u.authority(), .None => true }
+    match store.change_address(g, n, facts.url, url, host_changed)? {
+        .Done => {
+            std.Log.log(.Info, "server.address", "a project's repository has a new address (host ${if host_changed { "changed" } else { "kept" }})", [.Str(telemetry.OUTCOME, "changed")])
+            let (rules, commands) = covering_rules(id, old_u, new_u)?
+            // Each of its sessions says so, after the change, one at a time.
+            let words = "the project's repository is at ${clean_words(url)} now, an address that shares its history. A workspace whose origin was the old address follows it, and each person is asked again whether their Git login may be used for it."
+            for sid in store.say_repository_changed(id, url, words)? { Hub.changed(sid) }
+            json_reply(200, api.AddressAnswer { result: "changed", rules, commands })
+        },
+        .Unchanged => json_reply(200, api.AddressAnswer { result: "unchanged" }),
+        .Moved => error_reply(409, "moved", "the repository's address changed while this was checked: look at it again, and ask again"),
+        .Landing => error_reply(409, "landing", "a landing of this project is pushing: wait for it to end (mend land shows it), then ask again"),
+        .NotFound => not_found(),
+    }
+}
+
+/// The rules of project `id`'s policy whose host is the old address's or the new one's, as
+/// `mend project network … allow` takes them, with the command that removes each.
+priv fn covering_rules(id: str, old_u: Option<forge.RepoUrl>, new_u: forge.RepoUrl) -> (Vec<api.NetworkHost>, Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let hosts = std.json.decode<Vec<api.NetworkHost>>(store.network_hosts_of(id)?) ?? []
+    let names: Vec<str> = [new_u.host.clone()]
+    if old_u is .Some(o) { names.push(o.host.clone()) }
+    let rules: Vec<api.NetworkHost> = []
+    let commands: Vec<str> = []
+    for h in hosts {
+        if names.contains(egress.ascii_lower(h.host)) {
+            commands.push("mend project network ${api.shell_word(api.project_ref(id))} remove ${api.shell_word(h.host)}")
+            rules.push(h.clone())
+        }
+    }
+    (rules, commands)
+}
+
+/// The check of whether `u` shares history with commits `known`, as `person` may look: through the
+/// guard, with their login for `u`'s host alone.
+priv fn check_history(k: LoginKey, git: Option<gitrepo.Git>, person: str, u: forge.RepoUrl, known: Vec<str>) -> forge.History needs { std.Log, sql.Db, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let facts = forge.HistoryFacts { known: known.clone() }
+    let auth = login_auth(k, person, u)
+    facts.tips = advertised(k.forges, u, auth)
+    if facts.wants_probe() {
+        facts.probe = match git {
+            .Some(gg) => probe_history(k.forges, gg, u, auth, known),
+            .None => .Failed,
+        }
+    }
+    forge.history_of(facts, u.text())
+}
+
+/// The `Authorization` value of `person`'s Git login for `u`'s host, or "" for none (or one that
+/// cannot be opened: the look goes with no login, and says what it could not read).
+priv fn login_auth(k: LoginKey, person: str, u: forge.RepoUrl) -> std.Redacted<str> needs { std.Log, sql.Db, ossl.Sys } {
+    let row = (try store.git_login_at(person, u.authority())).ok() ?? .None
+    let .Some(r) = row else { return std.Redacted.new("") }
+    let opened = try open_git_login(k, r)
+    match move opened {
+        .Ok(t) => std.Redacted.new(forge.basic_auth(forge.Kind.parse(r.forge) ?? .GitHub, t.expose())),
+        .Err(e) => {
+            std.Log.log(.Warn, "server.address", "a Git login cannot be opened, so the address is looked at with none: ${e.why}", [.Str(telemetry.ERROR_KIND, "login.unopened"), .Str(telemetry.ERROR_PLACE, "server.address.login")])
+            std.Redacted.new("")
+        },
+    }
+}
+
+/// What `u`'s advertisement says, read through the guard with `auth` (or none), no redirect taken.
+priv fn advertised(f: Forges, u: forge.RepoUrl, auth: std.Redacted<str>) -> forge.Tips needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let Ok(at) = try objstore.parse_url("${u.text()}/info/refs?service=git-upload-pack") else { return .Unreached }
+    at.dial = forge_dial(f)
+    let headers: Vec<(str, str)> = [("User-Agent", "git/2.0 (mend)")]
+    if !auth.expose().is_empty() { headers.push(("Authorization", auth.expose().to_owned())) }
+    let none: Vec<u8> = []
+    let got = try objstore.fetch("GET", at, headers, none.view_of(), gitdata.ADVERT_MAX, FORGE_MS)
+    let .Ok(r) = got else { return .Unreached }
+    if r.status == 401 || r.status == 403 || r.status == 404 { return .NotReadable }
+    let kind = egress.ascii_lower(r.header("Content-Type") ?? "")
+    if r.status != 200 || !kind.contains("application/x-git-upload-pack-advertisement") { return .Unreached }
+    // The id's length says the repository's object format.
+    let algo = if std.text.from_utf8_lossy(r.body.view_of()).contains("object-format=sha256") { gitdata.Algo.Sha256 } else { gitdata.Algo.Sha1 }
+    match try gitdata.parse_advertisement(r.body.view_of(), algo) {
+        .Ok(refs) => {
+            let ids: Vec<str> = []
+            for x in refs { if !ids.contains(x.oid) { ids.push(x.oid.clone()) } }
+            .Seen { ids }
+        },
+        .Err(_) => .Unreached,
+    }
+}
+
+/// Fetches every branch of `u`, commits only, into a bare repository made for it, and says which
+/// of `known` it then holds. The repository goes on every way out; one left by a server that
+/// stopped in the middle goes at a later check.
+priv fn probe_history(f: Forges, git: gitrepo.Git, u: forge.RepoUrl, auth: std.Redacted<str>, known: Vec<str>) -> forge.Probe needs { std.Log, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    sweep_probe_dirs(git.scratch)
+    // The address, resolved once through the guard; git is pinned to it, and follows no redirect.
+    let found = try objstore.resolve(u.host, forge_dial(f), now_ms() + 5_000)
+    let .Ok(ips) = found else { return .Failed }
+    let open: Vec<str> = []
+    let through = f.let_through.contains(u.host) || f.let_through.contains(u.authority())
+    for ip in ips {
+        if through { open.push(ip.text()) } else if (egress.Addresses {}).verdict(ip) is .Allow(a) { open.push(a.text()) }
+    }
+    if open.is_empty() { return .Failed }
+    let tag = gitdata.hex(((try std.sys.Random.bytes(6)).ok() ?? [0, 0, 0, 0, 0, 0]).view_of())
+    let dir = std.path.join(git.scratch, "$PROBE_DIR_PREFIX${now_ms()}-$tag")
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    let sha256 = known.any({ k => k.len() == 64 })
+    let g = git
+    g.timeout_ms = PROBE_FETCH_MS
+    g.file_limit_bytes = PROBE_FETCH_BYTES
+    let made = try std.sys.Fs.create_dir_mode(dir, 0o700)
+    if made.is_err() { return .Failed }
+    let init = gitrepo.run(g, dir, ["init", "--quiet", "--bare", if sha256 { "--object-format=sha256" } else { "--object-format=sha1" }], "", 65_536, [])
+    if !init.ok() { return .Failed }
+    let env = forge.config_env(forge.fetch_config(u, auth.expose(), open, f.ca_file))
+    let fetched = gitrepo.run(g, dir, ["fetch", "--quiet", "--no-tags", "--filter=tree:0", "--", u.text(), "+refs/heads/*:refs/heads/*"], "", 65_536, env.view_of())
+    if fetched.file_too_large() || fetched.code == -1 { return .TooLarge }
+    if !fetched.ok() {
+        std.Log.log(.Info, "server.address", "the check's fetch failed: ${forge.scrub(fetched.why(), [])}", [.Str(telemetry.ERROR_KIND, "forge.fetch"), .Str(telemetry.ERROR_PLACE, "server.address.probe")])
+        return .Failed
+    }
+    let asked = std.text.join(known, "\n")
+    let have = gitrepo.run(g, dir, ["cat-file", "--batch-check"], "$asked\n", 4_194_304, ["GIT_NO_LAZY_FETCH=1"])
+    if !have.ok() { return .Failed }
+    let held: Vec<str> = []
+    for line in std.text.from_utf8_lossy(have.out.view_of()).lines() {
+        let parts = line.split(" ")
+        if parts.len() >= 2 && parts[1] == "commit" { held.push(parts[0].clone()) }
+    }
+    .Holds { ids: held }
+}
+
+/// Removes the check's repositories older than `PROBE_LEFTOVER_MS` from `scratch`: each by its
+/// exact name, from a listing, never by a pattern a shell expands.
+priv fn sweep_probe_dirs(scratch: str) needs { std.sys.Fs, std.sys.Clock } {
+    let names = (try std.sys.Fs.list(scratch)).ok() ?? []
+    let cut = now_ms().saturating_sub(PROBE_LEFTOVER_MS)
+    for e in names {
+        let name = e.name.clone()
+        if !name.starts_with(PROBE_DIR_PREFIX) { continue }
+        let rest = name[PROBE_DIR_PREFIX.len()..name.len()].clone()
+        let dash: u64 = rest.find("-") ?? rest.len()
+        let made = std.text.parse_u64(rest[0..dash]) ?? 0
+        if made > 0 && made < cut { let _ = try std.sys.Fs.remove_tree(std.path.join(scratch, name)) } // discard: one not removed now is tried again at the next check
+    }
+}
