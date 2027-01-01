@@ -1,6 +1,7 @@
 // The Linux calls mend-guest makes, behind `guest.Sys`. Each returns a value or -errno, never
 // sets state Blood has to read back, and allocates nothing after fork.
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -320,6 +321,45 @@ int32_t mg_reap(int32_t *out, size_t out_len) {
 int32_t mg_kill_group(int32_t pgid, int32_t sig) {
     if (pgid <= 1) return -EINVAL;
     return kill(-pgid, sig) < 0 ? neg() : 0;
+}
+
+// The process group in the foreground of the terminal whose master is `fd`, as a terminal that
+// closes would signal it.
+int32_t mg_foreground(int32_t fd) {
+    pid_t g = tcgetpgrp(fd);
+    return g < 0 ? neg() : (int32_t)g;
+}
+
+// Signals every process of session `sid` whatever its group: a shell's jobs, a program started
+// with nohup. Returns how many it signalled.
+int32_t mg_kill_session(int32_t sid, int32_t sig) {
+    if (sid <= 1) return -EINVAL;
+    DIR *d = opendir("/proc");
+    if (!d) return neg();
+    int32_t n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        char *end;
+        long pid = strtol(e->d_name, &end, 10);
+        if (*end != 0 || pid <= 1) continue;
+        char path[64], buf[512];
+        snprintf(path, sizeof path, "/proc/%ld/stat", pid);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        ssize_t got = read(fd, buf, sizeof buf - 1);
+        close(fd);
+        if (got <= 0) continue;
+        buf[got] = 0;
+        // The name may hold any bytes, ")" among them: the fields follow the last one.
+        char *r = strrchr(buf, ')');
+        if (!r) continue;
+        char state;
+        int ppid, pgrp, session;
+        if (sscanf(r + 1, " %c %d %d %d", &state, &ppid, &pgrp, &session) != 4) continue;
+        if (session == sid && kill((pid_t)pid, sig) == 0) n++;
+    }
+    closedir(d);
+    return n;
 }
 
 int32_t mg_resize(int32_t fd, uint16_t rows, uint16_t cols) {

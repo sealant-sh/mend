@@ -116,7 +116,9 @@ pub enum Request {
     CloseInput { name: str }
     Resize { name: str, size: Size }
     Signal { name: str, signal: Signal }
-    /// `Term` to the group, then `Kill` after `grace_ms` if anything in it is left.
+    /// `Term` to the group, then `Kill` after `grace_ms` if anything in it is left. A process on a
+    /// terminal is hung up first (`Hup` to the group in the terminal's foreground and to its own),
+    /// and its `Kill` reaches its whole session: its jobs and what it started with nohup.
     Stop { name: str, grace_ms: u32 }
     List
     /// Streams the process's output from sequence `from`, then its exit. A caller that saw

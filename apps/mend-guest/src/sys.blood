@@ -8,6 +8,8 @@ pub extern service Sys {
     fn reap(mut out: [i32]) -> i32 = "mg_reap"
     fn kill_group(pgid: i32, sig: i32) -> i32 = "mg_kill_group"
     fn resize(fd: i32, rows: u16, cols: u16) -> i32 = "mg_resize"
+    fn foreground(fd: i32) -> i32 = "mg_foreground"
+    fn kill_session(sid: i32, sig: i32) -> i32 = "mg_kill_session"
     fn read(fd: i32, mut buf: [u8]) -> i64 = "mg_read"
     fn write(fd: i32, buf: [u8]) -> i64 = "mg_write"
     fn pread(fd: i32, mut buf: [u8], off: i64) -> i64 = "mg_pread"
@@ -82,6 +84,7 @@ pub const EPIPE: i64 = 32
 pub const ESRCH: i64 = 3
 pub const EINVAL: i64 = 22
 
+pub const SIGHUP: i32 = 1
 pub const SIGKILL: i32 = 9
 pub const SIGCONT: i32 = 18
 pub const SIGSTOP: i32 = 19
