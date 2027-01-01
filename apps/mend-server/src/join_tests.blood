@@ -191,14 +191,17 @@ priv fn kill_proxy(r: Rig, proxy: bool, keeper: bool) -> bool needs { linux.Sys,
     let proxy_it = testkill.Its { programs: ["mend-egress"], dir: rig_path(r, "state") }
     // A proxy may be between two: one whose keeper was killed lives until its next log write
     // fails, and the node starts the next. It is waited for a while, never taken as absent at once.
-    let deadline = now_ns() + 15_000_000_000
+    // The node starts a dead proxy again at its next reach of the guest or at its tending, once
+    // every `TEND_MS` (30 s); a turn reaches nothing new (the slot's connection lasts the session),
+    // so it is waited for one tending and more: 45 s.
+    let deadline = now_ns() + 45_000_000_000
     let found = testkill.pids_of(proxy_it)
     while found.is_empty() && now_ns() < deadline {
         sleep_ms(100)
         found = testkill.pids_of(proxy_it)
     }
     let .Some(p) = found.get_cloned(0) else {
-        let _ = dbg("kill_proxy found no proxy in 15 s: ${proxies_seen(proxy_it)}")
+        let _ = dbg("kill_proxy found no proxy in 45 s: ${proxies_seen(proxy_it)}")
         return false
     }
     // Its keeper wrote its own pid beside the proxy's config: never its parent, which for an
