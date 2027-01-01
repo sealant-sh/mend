@@ -28,6 +28,18 @@ const machineRow = (pg: Postgres, server: Server, m: { readonly name: string; re
        'linux/amd64', '0.1.0-blood', 4, ${m.seen === null ? "NULL" : `now() - interval '${m.seen}'`}, ${m.drained === true ? "now()" : "NULL"}`,
   );
 
+/** A session of Ada's, in a project of her own. */
+const sessionOf = async (op: Awaited<ReturnType<typeof signInAs>>): Promise<string> => {
+  const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
+  return (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
+};
+
+/** Session `sid` placed on machine `name`, with a workspace there not removed yet, as a machine that ran it leaves one. */
+const workspaceOn = (pg: Postgres, server: Server, sid: string, name: string) => {
+  pg.sql(server.db, `UPDATE sessions SET node_id = (SELECT id::text FROM nodes WHERE name = '${name}') WHERE id = '${sid}'`);
+  pg.sql(server.db, `INSERT INTO workspaces (session_id, node_id, name, inc) SELECT '${sid}', id::text, 'ws-${name}', 1 FROM nodes WHERE name = '${name}'`);
+};
+
 const item = (page: Page, name: string) => page.getByRole("listitem").filter({ has: page.getByRole("heading", { name, exact: true }) });
 
 test("with no machine, the page is the way in: what a machine is for, the one command, and what happens after", async ({ page, server, ada }) => {
@@ -88,6 +100,8 @@ test("rename, drain, undrain, sessions at once, remove and forget, each on the r
   await studio.getByLabel("Sessions it runs at once").fill("2");
   await studio.getByRole("button", { name: "Save" }).click();
   await expect(studio).toContainText("Runs 0 of the 2 sessions it runs at once.");
+  // A workspace on it, not removed yet: its removal waits for it, so "Being removed" stays.
+  workspaceOn(pg, server, await sessionOf(op), "studio");
   // Remove: what it does, in a dialog, and no word to type.
   await studio.getByRole("button", { name: "Remove…" }).click();
   const remove = page.getByRole("alertdialog", { name: "Remove studio?" });
@@ -106,8 +120,29 @@ test("rename, drain, undrain, sessions at once, remove and forget, each on the r
   await forget.getByRole("button", { name: "Forget old-box" }).click();
   await expect(forget).toHaveCount(0);
   await expect(item(page, "old-box")).toHaveCount(0);
-  // The machine is gone: focus is on the page it was on.
+  // The machine is gone: the page says so, and focus is on the page it was on.
+  await expect(page.getByRole("status").filter({ hasText: "old-box was forgotten." })).toBeVisible();
   await expect(page.locator("main")).toBeFocused();
+});
+
+test("an empty machine removed goes at once: the page says so, and focus is on the page", async ({ page, server, ada, pg }) => {
+  const op = await signInAs(server, ada);
+  const me = await personId(op, ada.login);
+  machineRow(pg, server, { name: "spare", owner: me, seen: "2 minutes" });
+  machineRow(pg, server, { name: "mac-mini", owner: me, seen: "2 minutes" });
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/m`);
+  const spare = item(page, "spare");
+  await spare.getByRole("button", { name: "Remove…" }).click();
+  const remove = page.getByRole("alertdialog", { name: "Remove spare?" });
+  await remove.getByRole("button", { name: "Remove spare" }).click();
+  // The dialog gone, the list is the page's again (an open dialog hides it from the count below).
+  await expect(remove).toHaveCount(0);
+  // Nothing on it: it goes as soon as the server's next pass sees it empty, whichever read shows it.
+  await expect(page.getByRole("heading", { name: "spare", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: "spare was removed." })).toBeVisible();
+  await expect(page.locator("main")).toBeFocused();
+  await expect(item(page, "mac-mini")).toBeVisible();
 });
 
 const json = (r: Route, body: unknown) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
