@@ -64,11 +64,11 @@ jobs:
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
         run: |
-          for way in old new pack; do
-            echo "$way" > /tmp/mend-measure-clone-way
-            echo "== $way"
-            blood --frozen test --show-output --tag clonemeasure apps/mend-server 2>&1 | grep -E "^measured:|passed=|FAIL|fail" | sed "s/^/$way /" || true
-          done
+          # The second run: where the node's memory goes, the new way, the random shape.
+          echo new > /tmp/mend-measure-clone-way
+          MEND_MEASURE_N=2 MEND_MEASURE_CLONE_SHAPES=random MEND_MEASURE_OUT="$RUNNER_TEMP/measure" \
+            blood --frozen test --show-output --tag clonemeasure apps/mend-server 2>&1 | grep -E "^measured:|passed=|FAIL|fail" || true
+          grep -h "MEASURE mem\|came in in\|git cloned the bundle\|start.clone\|\"msg\":\"start\"" "$RUNNER_TEMP"/measure/*-node.log | sed -E 's/.*"ts":"([^"]*)".*"msg":"([^"]*)".*/\1 \2/' || true
 
   vm:
     if: github.head_ref == 'blood-p4-measure-clone'
@@ -155,8 +155,8 @@ jobs:
           MEND_NODE_MKE2FS: ${{ runner.temp }}/vm/e2fsprogs/mke2fs
           MEND_RUNNER_TEST_BIN: ${{ github.workspace }}/out/mend-runner
         run: |
-          for way in old new pack; do
-            echo "$way" > /tmp/mend-measure-clone-way
-            echo "== $way"
-            blood --frozen test --show-output --tag clonemeasure apps/mend-server 2>&1 | grep -E "^measured:|passed=|FAIL|fail" | sed "s/^/$way /" || true
-          done
+          # The second run: where the node's memory goes, the new way, the random shape.
+          echo new > /tmp/mend-measure-clone-way
+          MEND_MEASURE_N=2 MEND_MEASURE_CLONE_SHAPES=random MEND_MEASURE_OUT="$RUNNER_TEMP/measure" \
+            blood --frozen test --show-output --tag clonemeasure apps/mend-server 2>&1 | grep -E "^measured:|passed=|FAIL|fail" || true
+          grep -h "MEASURE mem\|came in in\|git cloned the bundle\|start.clone\|\"msg\":\"start\"" "$RUNNER_TEMP"/measure/*-node.log | sed -E 's/.*"ts":"([^"]*)".*"msg":"([^"]*)".*/\1 \2/' || true
