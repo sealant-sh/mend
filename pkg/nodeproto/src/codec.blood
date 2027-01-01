@@ -240,8 +240,18 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
             .None
         },
         .TerminalStop { session, id, why } => if is_uuid(session) && is_terminal_id(id) && term_word(why) { .None } else { .Some("terminal") },
-        .Run { session, turn, prompt, repo, thread, agent, trace, repo_was, project, .. } => {
+        .Run { session, turn, prompt, repo, thread, agent, trace, repo_was, project, repos, .. } => {
             if !project.is_empty() && !is_uuid(project) { return .Some("project") }
+            if repos.len() > MAX_RUN_REPOS || repos.len() == 1 { return .Some("repos") }
+            let names: Vec<str> = []
+            for r in repos {
+                if !repo_name_ok(r.name) || names.contains(r.name) { return .Some("repos") }
+                names.push(r.name.clone())
+                if r.url.is_empty() || r.url.len() > MAX_REPO || r.was.len() > MAX_REPO_WAS { return .Some("repos") }
+                for w in r.was { if w.is_empty() || w.len() > MAX_REPO || w == r.url { return .Some("repos") } }
+            }
+            // The first of several is the one `repo` names.
+            if !repos.is_empty() && repos[0].url != repo { return .Some("repos") }
             if repo_was.len() > MAX_REPO_WAS { return .Some("repo") }
             for w in repo_was { if w.is_empty() || w.len() > MAX_REPO || w == repo { return .Some("repo") } }
             if !is_uuid(session) || !is_uuid(turn) { return .Some("id") }
@@ -331,6 +341,18 @@ pub fn ToNode.session(m: ToNode) -> str {
 pub fn is_terminal_id(s: str) -> bool { s.len() == 16 && all_hex(s) }
 
 /// Lowercase hex, every byte.
+/// A repository's name as the store keeps it (`repositories_name_shape`): `[a-z0-9._-]`, from a
+/// letter or a digit, at most 64 bytes.
+pub fn repo_name_ok(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') { return false }
+    }
+    let c = s.byte(0)
+    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+}
+
 priv fn all_hex(s: str) -> bool {
     for i in 0u64..s.len() {
         let b = s.byte(i)
