@@ -6,6 +6,10 @@ test "a terminal's shell has the agent's environment with a terminal's TERM, the
     let terms: Vec<str> = []
     for v in env { if v.starts_with("TERM=") { terms.push(v.clone()) } }
     assert terms == ["TERM=xterm-256color"]
+    // A person pages: the agent's `PAGER=cat` stays the agent's.
+    for v in env { assert !v.starts_with("PAGER=") && !v.starts_with("GIT_PAGER=") }
+    // Unless the project says how.
+    assert terminal_env("agent", ["PAGER=more"]).contains("PAGER=more")
     assert env_of(.None).is_empty()
     let m: SlotMsg = .Env { env: EnvNow { revision: 3, vars: [nodeproto.EnvVar { name: "API", value: "v" }] } }
     assert env_of(.Some(m)) == ["API=v"]
@@ -19,4 +23,14 @@ test "a terminal's output is taken only while the server's connection keeps up, 
     assert output_wait_ms(10_000, 0) == 20
     assert output_wait_ms(10_000, 9_500) == 5
     assert output_wait_ms(10_000, 8_999) == 20
+}
+
+test "an agent, and the node's own commands, page nothing: the image's less would wait for a key" {
+    let env = agent_env("agent", ["FOO=bar"])
+    assert env.contains("PAGER=cat") && env.contains("GIT_PAGER=cat") && env.contains("TERM=dumb")
+    assert env.contains("HOME=/home/agent") && env.contains("FOO=bar")
+    assert agent_env("root", []).contains("HOME=/root")
+    // What the project says comes after, as before.
+    let e = agent_env("agent", ["PAGER=more"])
+    assert e[e.len() - 1] == "PAGER=more"
 }

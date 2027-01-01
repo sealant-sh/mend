@@ -26,12 +26,14 @@ pub struct TermJob {
     pub env: Vec<str>
 }
 
-/// The shell's environment: the agent's (its user's home, `PATH`, the language), a terminal's
-/// `TERM`, and the project's variables, Direct secrets and Brokered placeholders, as the agent
-/// gets them (docs/blood-project-env.md). Not the agent's login: that is the agent's alone.
+/// The shell's environment: the workspace's (its user's home, `PATH`, the language), the project's
+/// variables, Direct secrets and Brokered placeholders, as the agent gets them
+/// (docs/blood-project-env.md), and a terminal's `TERM`. Not the agent's login: that is the
+/// agent's alone. Nor its `PAGER=cat`: a person at a terminal pages with `less`, unless the
+/// project says otherwise.
 pub fn terminal_env(user: str, project: Vec<str>) -> Vec<str> {
-    let out: Vec<str> = []
-    for v in agent_env(user, project) {
+    let out = workspace_env(user)
+    for v in project {
         if v.starts_with("TERM=") { continue }
         out.push(v.clone())
     }

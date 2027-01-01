@@ -56,10 +56,18 @@ pub fn connect(id: str, ms: u64) -> guesthost.Conn<runtime.Channel> needs { std.
     }
 }
 
-/// The environment a process gets in the workspace.
-pub fn agent_env(user: str, extra: Vec<str>) -> Vec<str> {
+/// What every process in the workspace gets: its user's home and names, `PATH` and the language.
+pub fn workspace_env(user: str) -> Vec<str> {
     let home = if user == "root" { "/root" } else { "/home/$user" }
-    let env: Vec<str> = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=$home", "USER=$user", "LOGNAME=$user", "LANG=C.UTF-8", "TERM=dumb"]
+    ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=$home", "USER=$user", "LOGNAME=$user", "LANG=C.UTF-8"]
+}
+
+/// What an agent and the node's own commands get in the workspace, then `extra`: no terminal to
+/// speak of, and no pager. The image has `less`, and a command an agent runs on a terminal of its
+/// own (`git log`, `man`) would wait in it for a key nobody presses; `cat` pages nothing.
+pub fn agent_env(user: str, extra: Vec<str>) -> Vec<str> {
+    let env = workspace_env(user)
+    for e in ["TERM=dumb", "PAGER=cat", "GIT_PAGER=cat"] { env.push(e.clone()) }
     for e in extra { env.push(e.clone()) }
     env
 }

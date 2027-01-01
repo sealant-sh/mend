@@ -114,6 +114,8 @@ test "a project's variables and Direct secrets reach its agent from the next mes
             check(mut failures, !again.is_empty() && again != before, "the agent started again for its next message: $again after $before")
             check(mut failures, pe_agent_env(r, sid, "APP_PORT").ends_with(" 8080"), "the new agent holds the variable: ${pe_agent_env(r, sid, "APP_PORT")}")
             check(mut failures, pe_agent_env(r, sid, "APP_SECRET").ends_with(" $PE_SECRET"), "and the Direct secret")
+            // It pages nothing: the image's less would wait for a key in a command on its own terminal.
+            check(mut failures, pe_agent_env(r, sid, "GIT_PAGER").ends_with(" cat") && pe_agent_env(r, sid, "PAGER").ends_with(" cat"), "the agent pages with cat: ${pe_agent_env(r, sid, "GIT_PAGER")} ${pe_agent_env(r, sid, "PAGER")}")
             check(mut failures, wait_said(node_log, "the project's variables and secrets changed; the agent starts again with them", 1, 10_000), "the node said why the agent started again")
             // The way the refusal gives: the agent keeps its own login, and the app, started as the
             // words say, reads its own key.
