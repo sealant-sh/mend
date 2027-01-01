@@ -68,6 +68,10 @@ test "an open for a withdrawn login that did not take it out is made again after
     assert idle_login_step(true, true, 1, 60_000) == IdleLogin.Open
     // Not held: its proxy alone, whatever the opens before.
     assert idle_login_step(true, false, 3, 0) == IdleLogin.ProxyOnly
+    // A workspace its final save froze is never opened for a login: its proxy alone, and the
+    // files go with the workspace, whose removal waits for that save.
+    assert idle_login_step(true, true, 0, 0, true) == IdleLogin.ProxyOnly
+    assert idle_login_step(false, true, 0, 0, true) == IdleLogin.Nothing
     assert after_login_open(false, true) == LoginOpen.Done && after_login_open(false, false) == LoginOpen.Done
     assert after_login_open(true, true) == LoginOpen.Again
     assert after_login_open(true, false) == LoginOpen.GiveUp

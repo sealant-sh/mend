@@ -60,6 +60,7 @@ store.a stop and a prompt at the same time: the prompt is stopped only when it c
 store.a stop asked again while its first final save ships is saved once every chain lands
 store.a stop asks the final save and stops the open turn at once, so a prompt sent just after it is not stopped by it
 store.a stop is saved by its own final captures, wherever a rebuild puts them, and never by an earlier stop's
+store.a stop under way says whether its session's machine is drained: by its person, being removed, or its owner gone, and never for a live or revoked one
 store.a stop's save is saved only once every head the final save named is on its chain
 store.a stop's save, a checkpoint, a landing and a workspace are on the record once each, in the server's own words
 store.a summary reads no content: no event, prompt, reply, diff, request text or reason

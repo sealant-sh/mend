@@ -200,7 +200,12 @@ session's owner's, lent only to the machine the session runs on, while it runs t
 session leaves a machine (drained by its person, removed, its owner gone from the organization,
 or moved while the machine was away) the engine takes the login back over the machine's channel
 before anything else of it: a Codex subscription's copy is blanked and any other login leaves the
-workspace's proxy (`ensure_login`, `withdraw_login`). A drained machine is lent none. A machine
+workspace's proxy (`ensure_login`, `withdraw_login`). A drain's stop goes after that withdrawal on
+the channel, so the workspace is emptied of the login before its final save: whether the machine
+is drained is read from the stop's own row (`open_saves`), since the engine's list of machines is
+reloaded only once a second, and at once after a drain, an undrain or a removal (`stop_on`). A
+workspace already saved is never opened again for a login, so a stop sent first would leave it
+in. A drained machine is lent none. A machine
 that never connects again is never told, and keeps what it held, as it keeps its unsaved work:
 the pairing words say so. Tested with a machine drained while it holds a login, one removed while
 connected, and a laptop woken within the hour after its owner left.

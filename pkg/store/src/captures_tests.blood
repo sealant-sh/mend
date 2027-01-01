@@ -439,3 +439,51 @@ test "a stop asked again while its first final save ships is saved once every ch
         checked?
     }
 }
+
+/// Whether session `sid`'s stop under way says its machine is drained; none when it has none.
+priv fn drained_now(sid: str) -> Option<bool> needs { sql.Db } fails { sql.Error } {
+    for a in move open_saves()? { if a.session_id == sid { return .Some(a.drained) } }
+    .None
+}
+
+@tag("db")
+test "a stop under way says whether its session's machine is drained: by its person, being removed, or its owner gone, and never for a live or revoked one" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("open saves drained") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let node = create_node("laptop", key_of(90))?.id
+                let _ = sql"UPDATE sessions SET node_id = $node WHERE id = $sid::uuid".exec()?
+                let _ = p_ask_save(ada, sid)? ?? fail sql.Error.NotFound
+                // On a machine that takes work, or on none: not drained.
+                assert drained_now(sid)? == .Some(false)
+                // Drained by its person (`drain_machine`).
+                let _ = sql"UPDATE nodes SET drained_at = now() WHERE id = $node::uuid".exec()?
+                assert drained_now(sid)? == .Some(true)
+                let _ = sql"UPDATE nodes SET drained_at = NULL WHERE id = $node::uuid".exec()?
+                assert drained_now(sid)? == .Some(false)
+                // Being removed (`remove_machine` drains it as it marks it).
+                let _ = sql"UPDATE nodes SET removing_at = now(), drained_at = now() WHERE id = $node::uuid".exec()?
+                assert drained_now(sid)? == .Some(true)
+                let _ = sql"UPDATE nodes SET removing_at = NULL, drained_at = NULL WHERE id = $node::uuid".exec()?
+                // Its owner left its organization (`note_owners_left`).
+                let _ = sql"UPDATE nodes SET owner_left_at = now() WHERE id = $node::uuid".exec()?
+                assert drained_now(sid)? == .Some(true)
+                // A machine revoked, whose channel is closed: the stop is not the drain's.
+                let _ = sql"UPDATE nodes SET revoked_at = now() WHERE id = $node::uuid".exec()?
+                assert drained_now(sid)? == .Some(false)
+                // A session on no machine.
+                let _ = sql"UPDATE sessions SET node_id = '' WHERE id = $sid::uuid".exec()?
+                assert drained_now(sid)? == .Some(false)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

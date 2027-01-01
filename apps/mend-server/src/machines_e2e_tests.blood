@@ -71,8 +71,75 @@ priv fn whole_session(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys
         check(mut failures, after.contains("it runs on box") && after.contains("laptop: it is drained"), "the session says where it runs and why not the laptop: $after")
     }
     if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    // What the drained laptop and the server did of its stop, its login and its workspace, read
+    // before the lab is ended (which takes its files), and printed last and compact: a failure
+    // report keeps its tail.
+    let drain_words = if failures.is_empty() { "" } else { drained_said(l, machines) }
     end_lab(l, machines, failures)
+    if !drain_words.is_empty() { std.sys.Stdio.eprintln(drain_words) }
     report(failures)
+}
+
+/// A drain once the session's agent has been idle past its wait, the ordinary case: the withdrawal
+/// and the stop then reach an idle slot together. The login goes out of the workspace before its
+/// final save, the workspace is removed, and the next prompt goes on on the other machine.
+priv fn idle_drain(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, ossl.Sys, std.test.Asserts } {
+    let .Some((kit, lk)) = needs_lab(name, true) else { return lab_unset(true) }
+    let failures: Vec<str> = []
+    let .Some(l) = start_lab(kit, lk) else { return false }
+    let machines: Vec<Machine> = []
+    let ran = try {
+        // The laptop's agent waits 2 s idle, not 30: it is down well before the drain.
+        let laptop = machine(l, "laptop", true)
+        laptop.env = ["MEND_NODE_TEST_IDLE_MS=2000"]
+        if !pair_as(l, laptop, l.cookie, "mine", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair" } }
+        laptop = serve_machine(l, laptop, [])?
+        machines.push(laptop.clone())
+        check(mut failures, wait_machine(l, "laptop", "connected", 30_000), "the laptop is connected: ${machine_json(l, "laptop")}")
+        let repo = rig_path(l.r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 10)?
+        let sid = session_on(l.port, l.r.key, repo, mut failures)?
+        let t1 = prompt(l.port, l.r.key, sid, "one", mut failures)?
+        let seen = read_until_settled(l.port, l.r.key, sid, t1, 180_000)?
+        let (_, outcome) = turn_text(seen.view_of(), t1)
+        check(mut failures, outcome == "completed", "the turn ran on the laptop: $outcome")
+        check(mut failures, wait_chains(l.port, l.r.key, sid, 3, 120_000), "the session's saves are registered: ${saves_body(l.port, l.r.key, sid)}")
+        sleep_ms(8_000) // wait: past the laptop's 2 s idle wait, so its agent is down and its slot idle when the drain comes; nothing marks that moment
+        let box = machine(l, "box", false)
+        if !pair_as(l, box, l.cookie, "organization", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair box" } }
+        box = serve_machine(l, box, [])?
+        machines.push(box.clone())
+        let (dc, dout, derr) = cli(l, ["nodes", "drain", "laptop"])
+        check(mut failures, dc == 0, "drain: $dc $dout $derr")
+        let gone_deadline = now_ns() + 180_000_000_000
+        while !containers_of(l, laptop).is_empty() && now_ns() < gone_deadline { sleep_ms(500) }
+        check(mut failures, containers_of(l, laptop).is_empty(), "the idle laptop's workspace is removed")
+        // The login out first, then the final save: the save holds no login.
+        let said = std.sys.Fs.read_text(laptop.log) ?? ""
+        let out_at: Option<u64> = try said.find("session $sid: the login was withdrawn and taken out of its workspace")
+        let saved_at: Option<u64> = try said.find("session $sid: the final save of stop ")
+        check(mut failures, out_at is .Some(o) && saved_at is .Some(v) && o < v, "the login went out of the workspace before its final save: withdrawn at ${std.text.show(out_at)}, saved at ${std.text.show(saved_at)}")
+        let t2 = prompt(l.port, l.r.key, sid, "recall", mut failures)?
+        let seen2 = read_until_settled(l.port, l.r.key, sid, t2, 240_000)?
+        let (text2, outcome2) = turn_text(seen2.view_of(), t2)
+        check(mut failures, text2.contains("history: one") && outcome2 == "completed", "the session went on on the other machine with its conversation: $outcome2, $text2")
+    }
+    if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    let drain_words = if failures.is_empty() { "" } else { drained_said(l, machines) }
+    end_lab(l, machines, failures)
+    if !drain_words.is_empty() { std.sys.Stdio.eprintln(drain_words) }
+    report(failures)
+}
+
+/// What the laptop and the server said of a drain: the laptop's slot, drive, ship and removal lines
+/// and the engine's login lines, compact, the last of each.
+priv fn drained_said(l: Lab, machines: Vec<Machine>) -> str needs { std.sys.Fs } {
+    let out = "the server said of logins and stops:\n${tail_of(said_lines(l.server_log, ["login withdrawn", "no login to withdraw", "stopped", "final save"]), 12)}"
+    for m in machines {
+        if m.name == "laptop" { out.push("\nthe laptop said of its slot, login, saves and removal:\n${tail_of(said_lines(m.log, ["node.slot", "node.drive", "node.ship", "node.remove", "final save", "withdrawn", "overtaken", "pending", "removed", "removal"]), 30)}") }
+    }
+    out
 }
 
 priv fn linux_mode(path: str) -> str needs { std.sys.Process } {
@@ -85,5 +152,14 @@ priv fn linux_mode(path: str) -> str needs { std.sys.Process } {
 test "a laptop with a network of its own pairs through Caddy, runs a session with its saves, lands it, and when drained its session restores on another machine and its workspace goes" {
     provide { linux.Sys, std.sys.Host, ossl.Sys } {
         assert whole_session("a laptop with a network of its own pairs through Caddy, runs a session with its saves, lands it, and when drained its session restores on another machine and its workspace goes")
+    }
+}
+
+@tag("db")
+@tag("machines")
+@timeout(ms: 1_200_000)
+test "a machine drained once its session's agent went idle takes the login out before the final save, and its workspace goes" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        assert idle_drain("a machine drained once its session's agent went idle takes the login out before the final save, and its workspace goes")
     }
 }

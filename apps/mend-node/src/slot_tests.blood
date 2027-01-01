@@ -1,5 +1,62 @@
 namespace node
 
+/// A lease whose final save of stop `ask` froze its workspace.
+priv fn frozen_by(ask: u64) -> Option<LeaseFile> { .Some(LeaseFile { session: "s", workspace: "w", worktree: "t", project: "p", epoch: 1, recipient: "", stop_ask: ask, frozen: true }) }
+
+test "a workspace is saved for a pending stop only by that stop's final save or a later one, and for none pending by any" {
+    // No stop pending (the login step after a final save): any final save that froze it.
+    assert final_saved(frozen_by(3))
+    assert final_saved(frozen_by(3), 0)
+    // Stop 3 pending, and its save made (a node started again after it): saved.
+    assert final_saved(frozen_by(3), 3)
+    // Stop 5 pending, the workspace frozen by stop 3 and never thawed: not saved for stop 5, so a
+    // withdrawn login is taken out first and stop 5's save comes after it.
+    assert !final_saved(frozen_by(3), 5)
+    // Thawed, or never stopped: not saved.
+    assert !final_saved(.Some(LeaseFile { session: "s", workspace: "w", worktree: "t", project: "p", epoch: 1, recipient: "", stop_ask: 3, frozen: false }), 0)
+    assert !final_saved(.None, 0)
+}
+
+test "a stop's final save waits for a withdrawn login only while the workspace still holds it and the login step would open it now" {
+    // An idle session drained: the withdrawal and the stop taken together, the login still in the
+    // workspace, the workspace held and not yet saved. The login goes first.
+    assert withdraw_first_of(StopLogin { here: true, withdrawn: true, stale: true, version: 9, tried: 0, step: IdleLogin.Open })
+    // The agent up when drained: `advance` stopped it and `drive` took the login out before the
+    // stop was looked at, so nothing of it is left. The save now.
+    assert !withdraw_first_of(StopLogin { here: true, withdrawn: true, stale: false, version: 9, tried: 0, step: IdleLogin.Nothing })
+    // Its final save made first (the other order): never opened again for it, only its proxy.
+    assert !withdraw_first_of(StopLogin { here: true, withdrawn: true, stale: true, version: 9, tried: 0, step: IdleLogin.ProxyOnly })
+    // Paused after failed opens, tried at this version, or a login not withdrawn: the save now.
+    assert !withdraw_first_of(StopLogin { here: true, withdrawn: true, stale: true, version: 9, tried: 0, step: IdleLogin.Nothing })
+    assert !withdraw_first_of(StopLogin { here: true, withdrawn: true, stale: true, version: 9, tried: 9, step: IdleLogin.Open })
+    assert !withdraw_first_of(StopLogin { here: true, withdrawn: false, stale: true, version: 9, tried: 0, step: IdleLogin.Open })
+    // Moved to another machine, or its worktree fenced: never opened here again, so the save now,
+    // whatever the login step says.
+    assert !withdraw_first_of(StopLogin { here: false, withdrawn: true, stale: true, version: 9, tried: 0, step: IdleLogin.Open })
+}
+
+test "an idle agent's wait ends for a stop only once no login change is due, as a drain needs" {
+    // A stop pending, nothing else: the save begins at once.
+    assert ends_idle_wait(false, true, false, false)
+    // A drain: the login withdrawn, then the stop. The withdrawal comes first.
+    assert !ends_idle_wait(false, true, true, false)
+    // A removal waiting, or the idle time up, ends it whatever else.
+    assert ends_idle_wait(true, false, true, false) && ends_idle_wait(false, false, false, true)
+    assert !ends_idle_wait(false, false, false, false)
+}
+
+test "a turn the server sent after a stop overtakes it, and one sent before it does not" {
+    // A stop pending (ask 7 of the session, ask 12 of its workspace); a turn asked after it.
+    assert overtakes(7, 12, 13)
+    // A turn opened before the stop, or the stop itself again: the stop stands.
+    assert !overtakes(7, 12, 12) && !overtakes(7, 12, 11)
+    // No stop pending, or one begun (its ask cleared as its final save starts): nothing to overtake.
+    assert !overtakes(0, 12, 13) && !overtakes(0, 0, 1)
+    // A stop that asked nothing of this workspace is never overtaken: no turn orders against it,
+    // and one sent again, with its first ask, must not end a stop that came after it.
+    assert !overtakes(7, 0, 1) && !overtakes(7, 0, 99)
+}
+
 test "a workspace follows its repository's new address only from one of its earlier ones" {
     let was: Vec<str> = ["https://git.test/acme/old", "https://git.test/acme/older"]
     assert follows("https://git.test/acme/old", was)

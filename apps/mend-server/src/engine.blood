@@ -441,6 +441,21 @@ priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: 
     (usable, words, if usable { .None } else { .Some(.LoginRefused) })
 }
 
+/// Tells channel `i` to stop session `a.session_id` at stop `a.ask`. A drained machine gives back
+/// the session's login and Git logins first, in the channel's order, so the workspace is emptied of
+/// them before it is saved and removed. Whether it is drained is read from the stop's own row (the
+/// engine's copy of the machines is up to a second old, and a drain made since would otherwise send
+/// the stop first and the withdrawal after it, at a workspace already saved), or the copy.
+priv fn stop_on(mut e: Engine, i: u64, a: store.AskRow, target: str, inc: u64, wask: u64) needs { std.Log, sql.Db, std.sys.Clock } fails { sql.Error } {
+    if a.drained || machine_drained(e, target) {
+        let agent = store.session_agent(a.session_id)? ?? "codex"
+        withdraw_login(mut e, i, a.session_id, agent, "the machine it ran on is drained: the session goes on on another machine")?
+        withdraw_git(mut e, i, a.session_id)?
+    }
+    tell(mut e, i, .Stop { session: a.session_id.clone(), ask: a.ask.to_u64(), inc, wask })
+    e.links[i].stops.insert(a.session_id.clone(), a.ask)
+}
+
 /// Whether machine `node` takes no new work: drained by its person, being removed, or its owner
 /// left its organization.
 priv fn machine_drained(e: Engine, node: str) -> bool {
@@ -452,7 +467,11 @@ priv fn machine_drained(e: Engine, node: str) -> bool {
 /// the workspace's proxy. Nothing when it holds none.
 priv fn withdraw_login(mut e: Engine, i: u64, session_id: str, agent: str, why: str) needs { std.Log, sql.Db, std.sys.Clock } fails { sql.Error } {
     let held = e.links[i].logins.lookup(session_id) ?? "none"
-    if held == "none" || held == "replay" { return }
+    if held == "none" || held == "replay" {
+        std.Log.log(.Info, "server.engine", "session $session_id: no login to withdraw from node ${e.links[i].node} (it holds ${held})", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.NODE_ID, e.links[i].node)])
+        return
+    }
+    std.Log.log(.Info, "server.engine", "session $session_id: its login withdrawn from node ${e.links[i].node}: $why", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.NODE_ID, e.links[i].node)])
     tell(mut e, i, .Login { session: session_id.clone(), agent: agent.clone(), version: store.next_login_version()?, files: [], env: [], args: [], brokered: [], refused: why.clone() })
     e.links[i].logins.insert(session_id.clone(), "none")
 }
@@ -785,15 +804,7 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
                     _ => continue,
                 },
             }
-            // A drained machine gives back the session's login before it is told to stop: in
-            // the channel's order, so the workspace is emptied of it before it is saved and removed.
-            if machine_drained(e, target) {
-                let agent = store.session_agent(a.session_id)? ?? "codex"
-                withdraw_login(mut e, i, a.session_id, agent, "the machine it ran on is drained: the session goes on on another machine")?
-                withdraw_git(mut e, i, a.session_id)?
-            }
-            tell(mut e, i, .Stop { session: a.session_id.clone(), ask: a.ask.to_u64(), inc, wask })
-            e.links[i].stops.insert(a.session_id.clone(), a.ask)
+            stop_on(mut e, i, a, target, inc, wask)?
         }
         drain_stops()?
         for x in move store.open_exports()? {

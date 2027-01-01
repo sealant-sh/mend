@@ -3,6 +3,9 @@
 node_modules/
 dist/
 /out/
+# What a bare `blood build` writes beside its package.
+/apps/mend-node/node
+/apps/mend-server/server
 .env
 .env.local
 __pycache__/

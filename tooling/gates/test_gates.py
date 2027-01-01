@@ -4,6 +4,7 @@ import collections
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -238,6 +239,37 @@ class Ports(Tree):
         # Big numbers that are not ports are not this gate's.
         self.put("tooling/x.sh", "#!/bin/sh\nMEND_SAVES_OUTAGE_MS=60000 read 65536\n")
         gates.ports()
+
+
+class Binaries(Tree):
+    def git(self, *args):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        subprocess.run(["git", "-C", str(self.root), *args], env=env, check=True, capture_output=True)
+
+    def test_a_tracked_program_or_big_file_fails_and_an_ignored_or_allowed_one_passes(self):
+        self.git("init", "-q")
+        self.put("apps/a/src/main.blood", "fn main() {}\n")
+        self.git("add", "-A")
+        gates.binaries()
+        # A program built beside its package and staged: refused, as Mach-O is.
+        (self.root / "apps/a/a").write_bytes(b"\x7fELF\x02\x01\x01" + bytes(64))
+        (self.root / "apps/a/a-mac").write_bytes(b"\xcf\xfa\xed\xfe" + bytes(64))
+        self.git("add", "-A")
+        self.fails(gates.binaries, says=("apps/a/a: a compiled program", "apps/a/a-mac: a compiled program", "git rm --cached"))
+        # Out of the index and ignored: passes, though the file is still on disk.
+        self.git("rm", "-q", "--cached", "apps/a/a", "apps/a/a-mac")
+        self.put(".gitignore", "/apps/a/a\n/apps/a/a-mac\n")
+        self.git("add", "-A")
+        gates.binaries()
+        # A big file of text: refused unless it is on the list.
+        self.put("docs/big.json", "x" * (gates.BIG_BYTES + 1))
+        self.git("add", "-A")
+        self.fails(gates.binaries, says=("docs/big.json:", "BIG_ALLOWED"))
+        gates.BIG_ALLOWED = {"docs/big.json": "the test's own"}
+        try:
+            gates.binaries()
+        finally:
+            gates.BIG_ALLOWED = {}
 
 
 class Purity(Tree):

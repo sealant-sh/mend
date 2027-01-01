@@ -243,6 +243,15 @@ above 32768 in the workflow or the tooling (a host's `:port`, `--port`, `-p`, `P
 stand-in's port), unless the line above says why with `# port:`. The stand-ins are on 29000,
 29001 and 29100.
 
+## No programs in the tree
+
+A bare `blood build` writes its program beside its package (`apps/mend-node/node`), and a
+`git add -A` after it once committed two of them, 16 MB, to a branch of this public repository.
+`gates.py binaries` fails on any tracked or staged file that is a compiled program (ELF or
+Mach-O, by its first bytes), and on any over 2 MiB that `BIG_ALLOWED` in `gates.py` does not name
+with a reason. Take such a file out of the index and out of the commit that added it, and ignore
+it; build with `-o out/NAME`, which is ignored already.
+
 ## Models that prove more
 
 The `verify` models of `pkg/session`, `pkg/capture` and `pkg/removal` now name what they prove:

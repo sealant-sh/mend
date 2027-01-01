@@ -7,6 +7,7 @@
 #   python3 -I tooling/gates/gates.py purity            caps: [] packages hold no C and need no host
 #   python3 -I tooling/gates/gates.py waits [--update]  a sleep of a second or more says `// wait:`
 #   python3 -I tooling/gates/gates.py workflow          the Check job needs every other job
+#   python3 -I tooling/gates/gates.py binaries          no compiled program, nor a big file, is tracked
 #   python3 -I tooling/gates/gates.py lists [--update] [SUITE...]
 #                                                       each suite's committed list is what it selects
 #   python3 -I tooling/gates/gates.py run SUITE [--label NAME] [--timeout SEC]
@@ -498,6 +499,48 @@ must stay (inside a container or a microVM, whose pids are its own; a script's o
     say(f"kills: every signal in tests is through testkill, to a held child, or says why; {marked} with `{KILL}`.")
 
 
+# --- binaries --------------------------------------------------------------------------------
+
+# The first bytes of a compiled program: ELF, Mach-O (32 and 64 bits, either order) and a fat
+# Mach-O.
+BINARY_MAGIC = (b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+# No tracked file is bigger than this unless it is on BIG_ALLOWED, by its path and a reason.
+BIG_BYTES = 2 * 1024 * 1024
+BIG_ALLOWED = {}
+
+
+def tracked():
+    """The paths git tracks in ROOT, the index's included: a file staged is a file committed next."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], env=env, check=True, capture_output=True).stdout
+    return [p.decode("utf-8", "surrogateescape") for p in out.split(b"\0") if p]
+
+
+def binaries():
+    """No tracked file is a compiled program, and none is over BIG_BYTES unless BIG_ALLOWED names
+    it: the repository is public, and a program built here (`blood build` writes one beside its
+    package) has no place in its history."""
+    found = []
+    for rel in tracked():
+        p = ROOT / rel
+        if p.is_symlink() or not p.is_file():
+            continue
+        with open(p, "rb") as f:
+            head = f.read(4)
+        size = p.stat().st_size
+        if head.startswith(BINARY_MAGIC):
+            found.append(f"  {rel}: a compiled program ({size} bytes)")
+        elif size > BIG_BYTES and rel not in BIG_ALLOWED:
+            found.append(f"  {rel}: {size} bytes, over {BIG_BYTES}")
+    if found:
+        raise Gate(
+            f"binaries: {len(found)} tracked files that are programs or too big:\n" + "\n".join(found) + """
+
+Take each out of the index and out of the commit that added it (amend it, or drop the file from
+that commit), then keep it out: `git rm --cached PATH`, and a line in `.gitignore`. A program is
+built in CI, never committed; build one with `-o out/NAME`, which is ignored. A big file that must
+be in the tree goes on BIG_ALLOWED in tooling/gates/gates.py, with the reason.""")
+    say(f"binaries: no tracked file is a program or over {BIG_BYTES} bytes.")
 # --- starts ----------------------------------------------------------------------------------
 
 # A test file that starts a process or a container itself names where the switch is checked
@@ -1076,7 +1119,7 @@ def indent(text):
 
 def static():
     failed = []
-    for step in (lint, purity, waits, kills, starts, ports, workflow, lists):
+    for step in (lint, purity, waits, kills, binaries, starts, ports, workflow, lists):
         try:
             step()
         except Gate as g:
@@ -1098,6 +1141,7 @@ def main(argv):
     sub.add_parser("workflow")
     sub.add_parser("kills")
     sub.add_parser("ports")
+    sub.add_parser("binaries")
     sub.add_parser("starts")
     p = sub.add_parser("needs")
     p.add_argument("needs_json", nargs="?")
@@ -1129,6 +1173,8 @@ def main(argv):
             workflow()
         elif a.cmd == "kills":
             kills()
+        elif a.cmd == "binaries":
+            binaries()
         elif a.cmd == "starts":
             starts()
         elif a.cmd == "ports":
