@@ -31,6 +31,22 @@ priv const OUT_OF_TIME: str = "the start's time for the forge ran out"
 /// How many times the node's log says `marker` now.
 priv fn kept_now(log: str, marker: str) -> u64 needs { std.sys.Fs } { kept_said_count(std.sys.Fs.read_text(log) ?? "", marker) }
 
+/// Every process whose command line names `path`, read from `/proc` by this test's own code: no
+/// shell or grep of its own is there to name it too.
+priv fn kept_naming(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let needle = std.bytes.of_str(path)
+    for e in std.sys.Fs.list("/proc") ?? [] {
+        let pid: Option<u64> = try std.num.parse_u64(e.name)
+        if pid.is_none() { continue }
+        let line: Vec<u8> = std.sys.Fs.read("/proc/${e.name}/cmdline") ?? []
+        if std.bytes.find(line.view_of(), 0, line.len(), needle.view_of()) < line.len() {
+            out.push("${e.name}: ${std.text.from_utf8_lossy(line.view_of()).replace("\u{0}", " ")}")
+        }
+    }
+    out
+}
+
 /// The last of the ms the node's log gives after `marker`, or 0.
 priv fn kept_last_ms(log: str, marker: str) -> u64 needs { std.sys.Fs } {
     let all = ms_said(std.sys.Fs.read_text(log) ?? "", marker)
@@ -229,8 +245,8 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             check(mut failures, stopped.status == 200 || stopped.status == 202, "her session is stopped: ${stopped.status} ${stopped.body}")
             check(mut failures, wait_said(node_log, "ended: the workspace's proxy is gone", ended_before + 1, 120_000), "the fetch ended with its workspace's proxy")
             let stop_dir = std.path.join(rig_path(r, "state"), "keep/$stop_p")
-            let running = sh_out("grep -las -- '$stop_dir' /proc/[0-9]*/cmdline | wc -l")
-            check(mut failures, running == "0", "nothing of the fetch runs on: $running")
+            let running = kept_naming(stop_dir)
+            check(mut failures, running.is_empty(), "nothing of the fetch runs on: $running")
             check(mut failures, !(std.sys.Fs.exists(std.path.join(rig_path(r, "state"), "keep/.fetching")) ?? true), "the node's record of the fetch is gone")
             check(mut failures, sh_out("ls '$stop_dir' 2>/dev/null | grep -c '\\.slow$$\\|^\\.new-'") == "0", "nothing is remembered against the forge, and nothing half-made stays")
             let _ = try std.sys.Fs.remove(std.path.join(f.dir, "smart-delay"))
