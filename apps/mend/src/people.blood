@@ -971,10 +971,12 @@ priv fn project_delete(mut io: Io, signed: Endpoint, a: Args, id: str) -> u8 nee
     let shown = call(mut io, signed, .Get, api.Route.ProjectDeletion.path_for(id), "")?
     let p = expect<api.ProjectDeletion>(shown, 200)?
     let ref = api.project_ref(id)
+    // By its name, with its ref after it: one of two projects alike is seen to be the right one.
+    let named = if p.name.trim().is_empty() { "project $ref" } else { "project \u{201c}${clean_text(p.name.trim())}\u{201d} ($ref)" }
     let code = a.flags.lookup("--confirm") ?? ""
     if code.is_empty() {
-        say("deleting project $ref loses ${clean_text(p.lost)}")
-        for o in p.others { say("  ${clean_text(o.name)} has ${o.sessions} session(s) in it, which go with it") }
+        say("deleting $named loses ${clean_text(p.lost)}")
+        for o in p.others { say("  ${clean_text(o.name)} has ${count_sessions(o.sessions)} in it, which go with it") }
         for u in p.unsaved { say("  not saved, and lost unless its session is stopped first: ${clean_text(u)}") }
         if !p.busy.is_empty() { say("it cannot be deleted now: ${clean_text(p.busy)}") }
         say("nothing was deleted: run ${api.delete_project_command(ref, p.code, !p.unsaved.is_empty())} to delete it")
@@ -989,6 +991,10 @@ priv fn project_delete(mut io: Io, signed: Endpoint, a: Args, id: str) -> u8 nee
         return 2
     }
     let d = expect<api.ProjectDeleted>(w, 200)?
-    say("deleted project $ref and its ${d.sessions} session(s). Its key is gone, so what the store still holds of it cannot be read; the server's repositories of its code are removed at the server's next clean-up, each workspace as its machine answers, and the store's saves after that")
+    let with = if d.sessions == 0 { "" } else { " and its ${count_sessions(d.sessions)}" }
+    say("deleted $named$with. Its key and its secrets are gone, so what the store still holds of it cannot be read; the server's repositories of its code go at the server's next look, each workspace as its machine answers, and the store's saves after that")
     return 0
 }
+
+/// "1 session", "3 sessions".
+priv fn count_sessions(n: u64) -> str { if n == 1 { "1 session" } else { "$n sessions" } }

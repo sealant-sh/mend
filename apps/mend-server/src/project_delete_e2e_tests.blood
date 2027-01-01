@@ -62,7 +62,10 @@ priv fn project_deleted(name: str) -> bool needs { linux.Sys, std.sys.Net, std.s
         check(mut failures, db_run(s.r, "INSERT INTO project_env (project_id, name, lane, sealed, bytes) VALUES ('$pid'::uuid, 'STRIPE_KEY', 'secret', decode('00', 'hex'), 1)"), "the project has a secret")
         // Shown first: what would go, and the code; nothing deleted.
         let shown = sh_run("$at project delete $ref --login ada --password-file '$pw' 2>&1")?
-        check(mut failures, shown.status != (std.sys.Exit.Code { code: 0 }) && shown.stdout.contains("nothing was deleted") && shown.stdout.contains("1 session(s)"), "the deletion is shown first: ${shown.stdout}")
+        check(mut failures, shown.status != (std.sys.Exit.Code { code: 0 }) && shown.stdout.contains("nothing was deleted") && shown.stdout.contains("1 session") && !shown.stdout.contains("session(s)"), "the deletion is shown first: ${shown.stdout}")
+        // In words a person knows: the project by its name with its ref, never a uuid.
+        let node_id = db_text(s.r, "SELECT node_id FROM workspaces WHERE session_id = '${s.sid}'::uuid ORDER BY inc DESC LIMIT 1")
+        check(mut failures, shown.stdout.contains("(${api.project_ref(pid)})") && !shown.stdout.contains(pid) && !shown.stdout.contains(s.sid) && (node_id.is_empty() || !shown.stdout.contains(node_id)), "the preview names the project, and holds no id of it, its session or its machine: ${shown.stdout}")
         let at_code = shown.stdout.find("--confirm ") ?? shown.stdout.len()
         let code = if at_code + 16 <= shown.stdout.len() { shown.stdout[at_code + 10..at_code + 16].clone() } else { "" }
         check(mut failures, code.len() == 6, "with a code: '$code'")

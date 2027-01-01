@@ -1,5 +1,36 @@
 namespace store
 
+/// Whether `s` holds a uuid: eight hex digits, a dash, four, a dash, and so on.
+priv fn holds_uuid(s: str) -> bool {
+    let want: Vec<u64> = [8, 4, 4, 4, 12]
+    let i: u64 = 0
+    while i + 36 <= s.len() {
+        let at = i
+        let ok = true
+        for n in want {
+            for _ in 0u64..n {
+                let c = s.byte(at)
+                if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { ok = false }
+                at += 1
+            }
+            if n != 12 {
+                if s.byte(at) != '-' { ok = false }
+                at += 1
+            }
+            if !ok { break }
+        }
+        if ok { return true }
+        i += 1
+    }
+    false
+}
+
+test "a uuid is told apart from text that only looks like one" {
+    assert holds_uuid("session 3f2a9c1e-0b1d-4c2e-8f3a-5d6e7f8a9b0c: lost")
+    assert !holds_uuid("session \u{201c}Fix it\u{201d} (3f2a9c1e): lost")
+    assert !holds_uuid("")
+}
+
 @tag("db")
 test "a project is deleted with its sessions as shown, signed in, never around work not saved unless discarded, and its key goes with it" {
     provide { std.sys.Host } {
@@ -22,8 +53,15 @@ test "a project is deleted with its sessions as shown, signed in, never around w
                 assert grant_signed(ada, .DeleteProject, p)? is .Some(_)
                 let g = grant_signed(ada, .DeleteProject, p)? ?? fail sql.Error.NotFound
                 assert project_deletion(g)? is .Some(_)
+                let _ = sql"UPDATE sessions SET title = 'Fix the login loop' WHERE id = $sid::uuid".exec()?
                 let shown = project_deletion(g)? ?? fail sql.Error.NotFound
                 assert shown.sessions == 1 && shown.others.is_empty() && shown.busy.is_empty() && !shown.code.is_empty()
+                // In words a person knows: the project's name, the session's title and the start of
+                // its id, a machine's name; a count in one form or the other; never a uuid.
+                assert shown.name != "" && shown.lost.contains("1 session:") && !shown.lost.contains("session(s)")
+                assert shown.lost.contains("\u{201c}Fix the login loop\u{201d} (${sid[0..8]})")
+                assert !holds_uuid(shown.lost) && !holds_uuid(shown.busy)
+                for u in shown.unsaved { assert !holds_uuid(u) && !u.contains("on machine n1") }
                 // Its held workspace's work is not saved: shown, and refused unless discarded.
                 assert shown.unsaved.len() == 1
                 assert delete_project(g, "000000", false, "Ada deleted the project.")? == ProjectDeleted.Changed
@@ -33,7 +71,7 @@ test "a project is deleted with its sessions as shown, signed in, never around w
                 let tid = t.id.clone()
                 let _ = sql"UPDATE turns SET phase = 'running' WHERE id = $tid::uuid".exec()?
                 let busy = project_deletion(g)? ?? fail sql.Error.NotFound
-                assert !busy.busy.is_empty()
+                assert !busy.busy.is_empty() && busy.busy.contains("Fix the login loop") && !holds_uuid(busy.busy)
                 assert delete_project(g, busy.code, true, "Ada deleted the project.")? is .Busy { .. }
                 let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed' WHERE id = $tid::uuid".exec()?
                 // Another person's session in it: its creator may no longer delete it alone; an

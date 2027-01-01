@@ -28,6 +28,8 @@ pub struct ProjectDeletion {
     pub unsaved: Vec<str> = []
     /// What goes, in words, summed from each session's.
     pub lost: str
+    /// The project's name, for the words that name it before it goes; "" for none.
+    pub name: str = ""
     pub code: str
     /// Each session's own words of what goes with it, in id order: what its deletion keeps.
     pub each: Vec<SessionLost> = []
@@ -60,7 +62,7 @@ priv fn unsaved_of(w: WsRow) -> bool { w.removal != "removed" && !w.saved && !w.
 pub fn project_deletion(g: access.Grant) -> Option<ProjectDeletion> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.DeleteProject { return .None }
     let id = g.subject()
-    let .Some(_) = sql"SELECT id::text FROM projects WHERE id = $id::uuid AND deleted_at IS NULL".scalar_opt<str>()? else { return .None }
+    let .Some(name) = sql"SELECT name FROM projects WHERE id = $id::uuid AND deleted_at IS NULL".scalar_opt<str>()? else { return .None }
     let sids = project_sessions(id)?
     let parts: Vec<str> = []
     let unsaved: Vec<str> = []
@@ -72,19 +74,34 @@ pub fn project_deletion(g: access.Grant) -> Option<ProjectDeletion> needs { sql.
         let size = session_size(sid)?
         let facts = sql.tx({ mut tx => delete_facts(tx, sid)? })?
         let .Some(f) = facts else { continue }
-        if busy.is_empty() { busy = busy_of(f) }
+        let label = session_label(sid)?
+        if busy.is_empty() && !busy_of(f).is_empty() { busy = "$label: ${busy_of(f)}" }
         let words = delete_words(f, size, ws.view_of())?
-        parts.push("session ${sid[0..8]}: $words")
+        parts.push("$label: $words")
         each.push(SessionLost { session: sid.clone(), lost: words })
-        for w in ws { if unsaved_of(w) { unsaved.push("session ${sid[0..8]}'s workspace ${w.name} on machine ${w.node_id}: ${lost_words_of(w)?}") } }
+        for w in ws { if unsaved_of(w) { unsaved.push("$label's workspace ${w.name} on ${machine_words(w)}: ${lost_words_of(w)?}") } }
         codes.push("/${delete_code(sid, f, ws.view_of())}")
     }
     let others = sql"SELECT s.owner_id::text AS person, x.name, count(*)::bigint AS sessions FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people x ON x.id = s.owner_id WHERE s.project_id = $id::uuid AND s.deleted_at IS NULL AND s.owner_id <> p.owner_id GROUP BY s.owner_id, x.name ORDER BY x.name".query_as<OtherRow>()?
     let out: Vec<OthersSessions> = []
     for o in others { out.push(OthersSessions { person: o.person.clone(), name: o.name.clone(), sessions: o.sessions }) }
-    let lost = if parts.is_empty() { "the project, which has no sessions" } else { "the project and ${parts.len()} session(s): ${std.text.join(parts, " | ")}" }
-    .Some(ProjectDeletion { sessions: parts.len().to_i64(), others: out, busy, unsaved, lost, code: deletion_code(codes), each })
+    let lost = if parts.is_empty() { "the project, which has no sessions" } else { "the project and ${sessions_words(parts.len())}: ${std.text.join(parts, " | ")}" }
+    .Some(ProjectDeletion { sessions: parts.len().to_i64(), others: out, busy, unsaved, lost, code: deletion_code(codes), each, name })
 }
+
+/// How a session reads in the words of a project's deletion: its title, quoted, then the start of
+/// its id; the start of its id alone when it has no title yet.
+priv fn session_label(sid: str) -> str needs { sql.Db } fails { sql.Error } {
+    let title = sql"SELECT title FROM sessions WHERE id = $sid::uuid".scalar_opt<str>()? ?? ""
+    let short = sid[0..std.num.min(8, sid.len())].clone()
+    if title.trim().is_empty() { "session $short" } else { "session \u{201c}${title.trim()}\u{201d} ($short)" }
+}
+
+/// A workspace's machine as a person knows it: its name, or that it has none.
+priv fn machine_words(w: WsRow) -> str { if w.machine.is_empty() { "a machine with no name" } else { w.machine.clone() } }
+
+/// "1 session", "3 sessions".
+pub fn sessions_words(n: u64) -> str { if n == 1 { "1 session" } else { "$n sessions" } }
 
 priv fn deletion_code(text: str) -> str {
     let sum = std.crypto.sha256(std.bytes.of_str(text).view_of())
@@ -131,11 +148,12 @@ pub fn delete_project(g: access.Grant, code: str, discard_unsaved: bool, words: 
         let unsaved: Vec<str> = []
         for sid in sids {
             let .Some(f) = delete_facts(tx, sid)? else { return ProjectDeleted.Changed }
-            if !busy_of(f).is_empty() { return ProjectDeleted.Busy { why: "session ${sid[0..8]}: ${busy_of(f)}" } }
+            if !busy_of(f).is_empty() { return ProjectDeleted.Busy { why: "${session_label(sid)?}: ${busy_of(f)}" } }
             let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $sid::uuid FOR UPDATE")?
             let select = ws_select_text()
             let ws = tx.query_as<WsRow>(sql"${sql.frag(select)} WHERE session_id = $sid::uuid ORDER BY node_id, inc DESC FOR UPDATE")?
-            for w in ws { if unsaved_of(w) { unsaved.push("session ${sid[0..8]}'s workspace ${w.name} on machine ${w.node_id}") } }
+            let label = session_label(sid)?
+            for w in ws { if unsaved_of(w) { unsaved.push("$label's workspace ${w.name} on ${machine_words(w)}") } }
             codes.push("/${delete_code(sid, f, ws.view_of())}")
             locked.push((sid.clone(), ws))
         }

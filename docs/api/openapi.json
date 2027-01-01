@@ -12597,6 +12597,11 @@
           },
           "code": {
             "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "default": "",
+            "description": "The project's name, so the person sees it is the one they mean."
           }
         },
         "required": [
