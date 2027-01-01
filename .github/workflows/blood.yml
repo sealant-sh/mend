@@ -348,6 +348,9 @@ jobs:
         run: |
           docker build --build-arg BASE=mend-base:ci -t mend-nettest:ci apps/mend-runner/testdata
           python3 -I tooling/gates/gates.py run gitexport --test-timeout 2400
+          # A Restricted session with nothing listed, on an API key at the stand-in's own endpoint
+          # and port, saved and moved to another node (docs/blood-git-logins.md, 6c).
+          python3 -I tooling/gates/gates.py run restricted-move --test-timeout 2400
       - name: Remove the S3 store
         if: always()
         run: docker rm -fv mend-ci-s3 || true
