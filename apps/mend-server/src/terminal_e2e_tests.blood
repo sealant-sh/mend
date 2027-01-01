@@ -90,6 +90,18 @@ priv fn ws_until(fd: std.os.Fd, mut rx: Vec<u8>, mut lines: Vec<str>, want: str,
     }
 }
 
+/// Whether nothing came after the close frame: every frame read to the connection's end, and the
+/// last is the close (RFC 6455: no frame follows a close; a browser fails the connection on one).
+priv fn ws_close_last(fd: std.os.Fd, mut rx: Vec<u8>, mut lines: Vec<str>) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let _ = ws_until(fd, mut rx, mut lines, "no frame says this", 3_000)
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        if lines[i].starts_with("close:") { return i == lines.len() - 1 }
+    }
+    false
+}
+
 /// The ticket and the terminal a 201 gave.
 priv fn ticket_of(r: Raw) -> (str, str) { (json_field(r.body, "ticket"), json_field(r.body, "terminal")) }
 
@@ -202,9 +214,14 @@ test "a terminal opens for its session's owner alone, by a ticket spent once by 
                 check(mut failures, l.status == 200 && l.body.contains(term3) && l.body.contains("\"attached\":true"), "the open terminal is listed: ${l.status} ${l.body}")
                 let c = send(p, "GET", path, carol.key, "", "", "")?
                 check(mut failures, c.status == 403, "a reader cannot list the owner's terminals: ${c.status}")
-                ws_send(fd, ws_input(":end exit 3\r"))?
+                // Two frames read in one turn, as a browser's keys can come: the second, typed after
+                // the end, must not be answered after the close.
+                let both = ws_input(":end exit 3\r")
+                for b in ws_input("late\r") { both.push(b) }
+                ws_send(fd, both)?
                 check(mut failures, ws_until(fd, mut rx, mut lines, "close:4000", 20_000), "the shell's exit closes with 4000: ${std.text.show(lines)}")
                 check(mut failures, lines.contains("text:${api.ended_frame(.Exit, .Some(3))}"), "its last words say it exited, with its status: ${std.text.show(lines)}")
+                check(mut failures, ws_close_last(fd, mut rx, mut lines), "nothing follows its close frame: ${std.text.show(lines)}")
             }
             std.sys.Net.close_quiet(move fd)
             talked?
@@ -224,8 +241,11 @@ test "a terminal opens for its session's owner alone, by a ticket spent once by 
             let lines: Vec<str> = []
             let talked = try {
                 check(mut failures, st == 101, "a cookie from the server's own origin opens it: $st")
-                ws_send(fd, ws_input(":end stopped\r"))?
+                let stop_then_resize = ws_input(":end stopped\r")
+                for b in ws_masked(1, std.bytes.of_str(api.resize_frame(31, 91)).view_of()) { stop_then_resize.push(b) }
+                ws_send(fd, stop_then_resize)?
                 check(mut failures, ws_until(fd, mut rx, mut lines, "close:4002", 20_000), "a stop closes with 4002: ${std.text.show(lines)}")
+                check(mut failures, ws_close_last(fd, mut rx, mut lines), "nothing follows a stop's close frame: ${std.text.show(lines)}")
             }
             std.sys.Net.close_quiet(move fd)
             talked?
