@@ -1,0 +1,139 @@
+namespace mend.server
+
+// The proof 6c owes (docs/blood-git-logins.md): a Restricted session with nothing listed, its agent
+// on an API key at a custom endpoint and port, runs a turn, saves, and comes back on another node,
+// where its endpoint is still reached and the rest still refused. The endpoint is the stand-in
+// internet's (`api.test` on a port that is not 443, every request's Authorization in its
+// `seen.log`), on Docker's bridge, as in `gitlend_e2e_tests.blood`; the saves and the move are the
+// resume rig's (`resume_tests.blood`). It kills a node, so CI runs it, as its own suite
+// (`restricted-move`) in the `resume` job's step with the stand-in's image.
+
+/// The made-up key the endpoint's login holds, which only the proxy ever sends.
+priv const ENDPOINT_KEY: str = "sk-made-up-endpoint-key-0001"
+
+/// A copy of node B's places, for one helper's use.
+priv fn copy_b(b: NodeB) -> NodeB { NodeB { state: b.state.clone(), token: b.token.clone(), log: b.log.clone(), runtime: b.runtime.clone() } }
+
+/// The placeholder the workspace's agent holds for its login: in Codex's auth.json, or in Claude
+/// Code's environment.
+priv fn placeholder_of(r: Rig, sid: str, on_b: Option<NodeB>) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let script = if test_agent() == "claude" {
+        "for p in /proc/[0-9]*; do tr '\\000' '\\n' < $$p/environ 2>/dev/null; done | sed -n 's/^ANTHROPIC_API_KEY=//p' | head -1"
+    } else {
+        "sed -n 's/.*\"OPENAI_API_KEY\": *\"\\([^\"]*\\)\".*/\\1/p' /home/agent/.codex/auth.json"
+    }
+    let out = match on_b { .Some(b) => try in_workspace_b(r, b, sid, "agent", script), .None => try in_workspace(r, sid, "agent", script) }
+    match out { .Ok(o) => o.stdout.trim(), .Err(_) => "" }
+}
+
+/// A call of the endpoint from inside the workspace with the placeholder, as the agent would make
+/// it: the status, and the X-Echo the endpoint sent back.
+priv fn call_endpoint(r: Rig, f: LendForge, sid: str, ph: str, on_b: Option<NodeB>) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let script = "curl -sS --max-time 20 -D - -o /dev/null -H 'Authorization: Bearer $ph' https://api.test:${f.https}/echo 2>&1 | tr -d '\\r' | grep -Ei '^(HTTP/|x-echo:)|curl:' | tr '\\n' ' '"
+    let out = match on_b { .Some(b) => try in_workspace_b(r, b, sid, "agent", script), .None => try in_workspace(r, sid, "agent", script) }
+    match out { .Ok(o) => o.stdout.trim(), .Err(e) => "no answer: ${std.text.show(e.kind)}" }
+}
+
+/// A public fetch from inside the workspace: its status, or curl's words.
+priv fn fetch_public(r: Rig, sid: str, on_b: Option<NodeB>) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let script = "curl -sS -o /dev/null -w 'status=%{http_code}' --max-time 10 https://pypi.org/ 2>&1; true"
+    let out = match on_b { .Some(b) => try in_workspace_b(r, b, sid, "agent", script), .None => try in_workspace(r, sid, "agent", script) }
+    match out { .Ok(o) => o.stdout.trim(), .Err(e) => "no answer: ${std.text.show(e.kind)}" }
+}
+
+priv fn moved_restricted(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+    let failures: Vec<str> = []
+    let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+    if forge_image.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its endpoint in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+        return false
+    }
+    let .Some((s0, srv, node0)) = saving(name, ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], [], mut failures) else { return node_unset() }
+    // The endpoint, and an image that trusts its CA, as a real provider's certificate already is.
+    let started: Option<(LendForge, str)> = try {
+        let f = start_lend_forge(s0.r, forge_image)?
+        let image = image_trusting(s0.r, f.ca)?
+        (f, image)
+    }
+    let .Some((f, image)) = started else {
+        end_saving(s0, srv, node0, ["the endpoint or its image did not start"])
+        return false
+    }
+    let rk = s0.r.kit.clone()
+    rk.image = image.clone()
+    let r = Rig { kit: rk, db: s0.r.db.clone(), db_url: s0.r.db_url.clone(), key: s0.r.key.clone(), dir: s0.r.dir.clone() }
+    let reach: Vec<str> = ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"]
+    let env_a = s0.node_env.clone()
+    for e in reach { env_a.push(e.clone()) }
+    let s = Saving { r: r.clone(), port: s0.port, store: s0.store.clone(), server_log: s0.server_log.clone(), node_log: s0.node_log.clone(), server_env: s0.server_env.clone(), server_args: s0.server_args.clone(), node_env: env_a.clone(), sid: s0.sid.clone(), starts: s0.starts }
+    // Node A again, on the image and the endpoint's network, before any workspace is made.
+    kill_bg(node0)
+    let node: Option<Bg> = try bg_node_with(r, s.port, s.node_log, [], env_a)
+    let made_b: Option<NodeB> = try node_b(r)
+    let nb: Option<Bg> = .None
+    let ran = try {
+        let .Some(b) = made_b else { fail std.sys.IoError { kind: .Other { code: 0 }, path: "node B" } }
+        let .Some(na) = node else { fail std.sys.IoError { kind: .Other { code: 0 }, path: "node A again" } }
+        // The person's login: an API key at the endpoint, on its own port.
+        let agent = test_agent()
+        let login = call(s.port, "POST", "/logins", r.key, "{\"agent\":\"$agent\",\"kind\":\"api_key\",\"secret\":\"$ENDPOINT_KEY\",\"endpoint\":\"https://api.test:${f.https}\"}")?
+        check(mut failures, login.status == 201 || login.status == 200, "the API key at the endpoint is connected: ${login.status} ${login.body}")
+        // Restricted, with nothing listed, before the first turn.
+        let got = call(s.port, "GET", "/sessions/${s.sid}", r.key, "")?
+        let pid = json_field(got.body, "project_id")
+        let me = call(s.port, "GET", "/auth/me", r.key, "")?
+        check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")
+        let origin = "http://127.0.0.1:${s.port}"
+        let cookie = sign_in_as(s.port, origin, "ada", LEND_PASSWORD)?
+        let set = send(s.port, "POST", "/projects/$pid/network", "", cookie, origin, r#"{"mode":"restricted","hosts":[],"revision":0}"#)?
+        check(mut failures, set.status == 200, "Restricted with nothing listed: ${set.status} ${set.body}")
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A, Restricted")
+        // Its endpoint is reached with the key the proxy holds; the rest is refused.
+        let ph = placeholder_of(r, s.sid, .None)
+        check(mut failures, !ph.is_empty() && !ph.contains(ENDPOINT_KEY), "the workspace holds a placeholder, never the key: '$ph'")
+        let called = call_endpoint(r, f, s.sid, ph, .None)
+        check(mut failures, called.contains(" 200") && !called.contains(ENDPOINT_KEY), "node A: the endpoint answers, on its own port, and nothing it sends back holds the key: $called")
+        check(mut failures, forge_lines(f, "/echo").len() >= 1 && (forge_lines(f, "/echo").find { l => l.contains("auth=Bearer $ENDPOINT_KEY") }) is .Some(_), "node A: the endpoint got the key the proxy put in")
+        let away_a = fetch_public(r, s.sid, .None)
+        check(mut failures, away_a.contains("403"), "node A: a public fetch is refused: $away_a")
+        // Saved, then node A's machine dies; the session goes on on node B.
+        let stopped = call(s.port, "POST", "/sessions/${s.sid}/stop", r.key, "")?
+        check(mut failures, stopped.status == 202, "the stop is taken")
+        let (saved, body) = wait_saves(s.port, r.key, s.sid, "state", "saved", 300_000)
+        check(mut failures, saved, "the stop says saved: $body")
+        kill_machine_a(r, na, s.sid)
+        nb = .Some(bg_node_b_with(r, copy_b(b), s.port, reach)?)
+        check(mut failures, wait_machine_away(s.port, r.key, "test", 120_000), "the server says node A is not connected")
+        let t = prompt(s.port, r.key, s.sid, "recall", mut failures)?
+        let (text, outcome) = settled_text(s, t)
+        check(mut failures, outcome == "completed", "the turn after the move completed on node B, Restricted: $outcome")
+        check(mut failures, text.contains("history: first"), "with its conversation: $text")
+        check(mut failures, nw_reached(s.port, r.key, pid, "1", 60_000).is_some(), "node B's workspace is said to be on the policy")
+        let ph_b = placeholder_of(r, s.sid, .Some(copy_b(b)))
+        let before = forge_lines(f, "/echo").len()
+        let called_b = call_endpoint(r, f, s.sid, ph_b, .Some(copy_b(b)))
+        check(mut failures, called_b.contains(" 200") && !called_b.contains(ENDPOINT_KEY), "node B: the endpoint answers: $called_b")
+        check(mut failures, forge_lines(f, "/echo").len() > before, "node B: the endpoint got the call")
+        let away_b = fetch_public(r, s.sid, .Some(copy_b(b)))
+        check(mut failures, away_b.contains("403"), "node B: a public fetch is still refused: $away_b")
+        std.sys.Stdio.eprintln("restricted: moved, endpoint on :${f.https} from both nodes; node A '$called', node B '$called_b'")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    if nb is .Some(x) { kill_bg(x) }
+    if !failures.is_empty() { std.sys.Stdio.eprintln("the endpoint saw:\n${std.text.join(forge_lines(f, "/echo"), "\n")}") }
+    end_lend_forge(f)
+    if made_b is .Some(b) { end_b(r, b) }
+    let _ = try sh_run("'${r.kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+    // Node A was killed above, or is ended with the rig.
+    end_saving(s, srv, node ?? node0, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("restricted-move")
+@timeout(ms: 1_800_000)
+test "a Restricted session with nothing listed, its agent on an API key at its own endpoint and port, runs a turn, saves, and goes on on another node" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert moved_restricted("a Restricted session with nothing listed, its agent on an API key at its own endpoint and port")
+    }
+}

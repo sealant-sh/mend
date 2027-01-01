@@ -683,6 +683,12 @@ as it pushes a landing: with the Git login of the person who asked, decided when
   the exports a person has under way; settling once; the expiry only of old ones, counted from the
   last part: asked long ago with a part just now is not ended, and a part from another node or for
   another ask counts for nothing.
+- `restricted_move_e2e_tests` (`db`, `restricted-move`; CI's resume job, beside gitexport): 6c's
+  proof. A Restricted project with nothing listed, its agent on an API key at the stand-in's
+  endpoint on a port that is not 443. A turn on node A; the workspace holds a placeholder, the
+  endpoint gets the key, and a public fetch is refused. Saved, node A's machine killed, and the next
+  turn completes on node B with its conversation, where the endpoint is still reached and the rest
+  still refused.
 - `gitexport_e2e_tests` (`db`, `gitexport`; CI's resume job), on the real server, two nodes, a
   store and the stand-in forge: node A cut off, the session moves to node B, and node A's workspace
   is stale. Asked while node A is cut off, the export ends by itself in words; asked again, the

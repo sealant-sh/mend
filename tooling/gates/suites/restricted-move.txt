@@ -1,0 +1,3 @@
+# The tests suite `restricted-move` runs: a Restricted session on an API key at its own endpoint, moved to another node
+# Written by `gates.py lists --update restricted-move`; read by `gates.py run restricted-move`.
+mend.server.a Restricted session with nothing listed, its agent on an API key at its own endpoint and port, runs a turn, saves, and goes on on another node
