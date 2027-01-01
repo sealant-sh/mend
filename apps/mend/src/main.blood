@@ -611,7 +611,9 @@ priv fn stop_save(mut io: Io, at: Endpoint, wanted: str, json: bool, wait: bool)
         }
     }
     if json { out_text("${std.json.encode(s)}\n") } else { out_text(show_saves(s)) }
-    if s.state == "saved" { 0 } else if s.state == "not_saved" { 3 } else { 4 }
+    // Asked not to wait, the save on its way is what was asked for. 3 is the server out of
+    // reach (EXIT_TEXT), so a save that failed, or is still going when the wait ends, is 1.
+    if s.state == "saved" || (!wait && s.state != "not_saved") { 0 } else { 1 }
 }
 
 /// `mend saves`.

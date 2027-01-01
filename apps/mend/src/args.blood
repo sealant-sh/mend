@@ -879,7 +879,9 @@ pub fn help_for(topic: str) -> Option<str> {
             in it stops, its last changes are saved, and mend waits until the server holds them
             all, then prints `saved`, or `not saved · <why> · workspace kept`. The workspace's
             processes stay stopped until its next turn, which lets them go on. Asked again, it
-            tries again. With --no-wait it prints where the save is and returns.
+            tries again. With --no-wait it prints where the save is and returns. It exits 0
+            once the save is done, or with --no-wait once it is on its way, and 1 if it is not
+            saved or still saving when mend stops waiting.
 
             Without --save:
             Asks the agent to stop the turn it is working on. A turn still waiting to be sent
