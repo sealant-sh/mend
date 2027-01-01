@@ -6,10 +6,12 @@ namespace mend.server
 // again every 2 s here (`MEND_SERVER_TEST_PULL_READ_SECS`), a minute in production.
 
 /// The stand-in GitHub's pull requests, as its file keeps them.
-/// Whether the session's record says last that a pull request closed.
-priv fn closed_last(port: u16, key: str, sid: str) -> bool needs { std.sys.Net, std.sys.Clock } {
-    let states: Vec<str> = (try pull_states(port, key, sid)).ok() ?? []
-    states.len() > 0 && states[states.len() - 1] == "closed"
+/// The id of session `sid`'s pull request numbered `number` on the forge, or "".
+priv fn pull_id_numbered(port: u16, key: str, sid: str, number: u64) -> str needs { std.sys.Net, std.sys.Clock } {
+    let body = (try call(port, "GET", "/sessions/$sid/pull-requests", key, "")).ok().map { move r => r.body } ?? ""
+    let v: Option<api.PullRequestList> = try std.json.decode<api.PullRequestList>(body)
+    let .Some(l) = v else { return "" }
+    match (l.pull_requests.find { p => p.number == number }) { .Some(p) => p.id.clone(), .None => "" }
 }
 
 priv fn gh_pulls(f: LendForge) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(std.path.join(f.dir, "pulls.json")) ?? "[]" }
@@ -217,8 +219,10 @@ test "a pull request on GitHub from a landing: made once with the commit's words
                 check(mut failures, plain.status == (std.sys.Exit.Code { code: 0 }) && !plain.stderr.contains("not used"), "65: mend pr with nothing given says nothing was left unused: ${plain.stderr}")
                 // The open one is closed: row 65 asks for a new one.
                 check(mut failures, gh_set(f, open_now, "closed", false), "the stand-in closes #$open_now")
-                let seen_closed = wait_for_ms(120_000, { => closed_last(port, r.key, sid) })
-                check(mut failures, seen_closed, "the server reads #$open_now closed")
+                // Read from GitHub again as the list is looked at, which the record alone does not do.
+                let open_id = pull_id_numbered(port, r.key, sid, open_now)
+                let seen_closed = pull_becomes(port, r.key, sid, open_id, "closed", 120_000)
+                check(mut failures, seen_closed is .Some(_), "the server reads #$open_now closed: ${open_id}")
                 let made = sh_run("$at pr $sid --title 'From the CLI' --body 'By mend pr.' </dev/null")?
                 check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }) && gh_pulls(f).contains("\"title\": \"From the CLI\"") && gh_pulls(f).contains("By mend pr."), "65: mend pr asks for one with that title and body: ${made.stdout}${made.stderr} ${gh_pulls(f)}")
                 let merged = sh_run("$at pr $sid --merge --method merge </dev/null")?
