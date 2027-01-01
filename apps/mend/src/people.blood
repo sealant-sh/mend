@@ -50,6 +50,7 @@ pub const ACCESS_HELP: str = """
       mend operator org invite <org id>              another owner's link
       mend operator reset <person id>
       mend operator disable <person id>
+      mend operator enable <person id>
 
     With --json, each prints the server's answer as one JSON object, indented.
 
@@ -317,7 +318,7 @@ pub fn access_command(words: Vec<str>, at: Option<Endpoint>) -> u8 needs { std.s
 priv fn access_in(mut io: Io, words: Vec<str>, saved: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Done } {
     let first = words.get_cloned(0) ?? ""
     let second = words.get_cloned(1) ?? ""
-    let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "rename", "take-over", "network", "orgs", "people", "org", "disable"]
+    let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "rename", "take-over", "network", "orgs", "people", "org", "disable", "enable"]
     let sub = if subs.contains(second) { second.clone() } else { "" }
     let a = parse_words(words, if sub.is_empty() { 1 } else { 2 })?
     if a.switches.contains("--help") {
@@ -691,7 +692,13 @@ priv fn operator_signed(mut io: Io, at: Endpoint, sub: str, a: Args, json: bool)
     if sub == "disable" {
         let r = call(mut io, at, .Post, api.Route.OperatorDisable.path_for(id), "")?
         let _ = expect<api.Done>(r, 200)?
-        say("disabled: it opens nothing, its streams ended, and its sessions are saved and stopped.")
+        say("disabled: it opens nothing, its keys and reset links are revoked, its streams ended, and its sessions are saved and stopped. mend operator enable gives it back.")
+        return 0
+    }
+    if sub == "enable" {
+        let r = call(mut io, at, .Post, api.Route.OperatorEnable.path_for(id), "")?
+        let _ = expect<api.Done>(r, 200)?
+        say("enabled: its login and password open it again, with its organizations and sessions as they were. Its old keys and reset links stay revoked.")
         return 0
     }
     out_text(ACCESS_HELP)

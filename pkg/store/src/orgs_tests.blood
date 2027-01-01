@@ -331,3 +331,65 @@ test "the audit log pages newest first with no gap or repeat, and names a remove
         checked?
     }
 }
+
+@tag("db")
+test "a disabled account's keys and reset links are revoked for good, its logins lent to nothing, and enabling it gives back its login, memberships and logins but no old secret" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("a disabled account's keys and reset links are revoked for good") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                // Ada is the operator; Carol joined with a key for her machine (key_of(3)), and has a session.
+                let (ada, carol, org, sid) = two_people()?
+                let agent = session_agent(sid)? ?? fail sql.Error.NotFound
+                let connect = grant_as(carol, .ConnectLogin, "")? ?? fail sql.Error.NotFound
+                let _ = put_login(connect, LoginDraft { id: new_login_id()?, owner: carol.clone(), agent: agent.clone(), kind: "subscription", sealed: [1, 2, 3], hint: "ab12", endpoint_host: "" })? ?? fail sql.Error.NotFound
+                let _ = put_git_login(connect, GitLoginDraft { id: new_login_id()?, owner: carol.clone(), forge: "github", host: "github.com", api_url: "https://api.github.com", sealed: [4, 5, 6], account: "carol", hint: "cd34", scopes: "repo" })? ?? fail sql.Error.NotFound
+                give_reset(ada, carol, key_of(30))?
+                assert login_for_session(sid)? is .Some(_)
+                assert (session_git(sid)? ?? fail sql.Error.NotFound).logins.len() == 1
+                assert actor_for_key(key_of(3))? is .Some(_) && reset_open(key_of(30))?
+                let op = grant_signed(ada, .OperatorWrite, "")? ?? fail sql.Error.NotFound
+                // Disabled: the key and the reset link are revoked in their rows, not only held by `disabled_at`.
+                let .Done { credentials } = disable_person(op, carol)? else { fail sql.Error.NotFound }
+                assert credentials.any { c => c.starts_with("key:") }
+                let live = sql"SELECT count(*)::bigint FROM access_keys WHERE person_id = $carol::uuid AND revoked_at IS NULL".scalar<i64>()?
+                let open = sql"SELECT count(*)::bigint FROM password_resets WHERE person_id = $carol::uuid AND revoked_at IS NULL AND used_at IS NULL".scalar<i64>()?
+                assert live == 0 && open == 0
+                // Its logins are lent to nothing, and not refreshed, while it is disabled.
+                assert login_for_session(sid)? is .None
+                assert (session_git(sid)? ?? fail sql.Error.NotFound).logins.is_empty()
+                assert claim_refresh("test", 60)? is .None
+                assert account_for_login("carol")? is .None
+                // As an account a version before this one disabled: its key still live in its row.
+                sql"UPDATE access_keys SET revoked_at = NULL, revoked_why = '' WHERE person_id = $carol::uuid".exec()?
+                sql"UPDATE password_resets SET revoked_at = NULL WHERE person_id = $carol::uuid".exec()?
+                // Enabled: her login and memberships are back, her logins lent again; no old secret opens anything.
+                let .Done { credentials: late } = enable_person(op, carol)? else { fail sql.Error.NotFound }
+                assert late.any { c => c.starts_with("key:") }
+                assert account_for_login("carol")? is .Some(_)
+                assert actor_for_key(key_of(3))? is .None && !reset_open(key_of(30))?
+                let member = sql"SELECT count(*)::bigint FROM memberships WHERE person_id = $carol::uuid AND organization_id = $org::uuid".scalar<i64>()?
+                assert member == 1
+                assert login_for_session(sid)? is .Some(_)
+                assert (session_git(sid)? ?? fail sql.Error.NotFound).logins.len() == 1
+                let said = sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'account.enabled' AND subject = $carol".scalar<i64>()?
+                assert said == 2
+                // Once enabled, again is refused; the operator's own is neither disabled nor enabled.
+                assert enable_person(op, carol)? is .NotDisabled
+                assert disable_person(op, ada)? is .Operator
+                assert enable_person(op, ada)? is .Operator
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

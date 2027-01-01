@@ -3,7 +3,7 @@
 /* oxlint-disable */
 
 /** The API's revision: the SHA-256 of the document, as pkg/api/src/revision.blood says it. */
-export const API_REVISION = "573ebb4be5fa983d8b7e373f8da9b4653bc4d351970a1671fc58be1939afb4c5";
+export const API_REVISION = "f0efae4ebe6a75eccf74f5ab2b59d95a5c5a975d14caa564f3e05b11b7f5798f";
 
 /** `GET /health`, which needs no key. `version` is the server's, and `node` the id of the node
  * whose channel is open, or empty when none is. `console` is what the server does with its web
@@ -5151,6 +5151,73 @@ export const OPERATIONS = {
    }
   }
  },
+ "OperatorEnable": {
+  "id": "OperatorEnable",
+  "method": "POST",
+  "path": "/operator/people/{id}/enable",
+  "body": null,
+  "params": [
+   {
+    "name": "id",
+    "in": "path",
+    "required": true
+   },
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "409": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "operator",
+     "not_disabled"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
  "AnswerRequest": {
   "id": "AnswerRequest",
   "method": "POST",
@@ -7036,6 +7103,7 @@ export interface Answers {
   readonly OperatorPeople: OperatorPeople;
   readonly OperatorReset: Link;
   readonly OperatorDisable: Done;
+  readonly OperatorEnable: Done;
   readonly AnswerRequest: AnswerResult;
   readonly ListLogins: LoginList;
   readonly ConnectLogin: LoginView;
@@ -7153,6 +7221,6 @@ export const WAITING_ON = ["request","login","operator","git_consent","machine",
 export type WaitingOn = (typeof WAITING_ON)[number];
 
 /** Every code this version's audit rows hold (`api.AuditAction`). An older row, or a newer server, may hold another: read it as text. */
-export const AUDIT_ACTIONS = ["organization.created","organization.limit_set","invitation.created","invitation.revoked","invitation.accepted","member.added","member.role_changed","member.removed","member.left","member.password_reset_issued","recovery.password_reset_issued","account.password_changed","account.disabled","access_key.created","access_key.revoked","project.visibility_changed","project.renamed","project.taken_over","project.network_changed","project.env_changed","git_login.consented","session.stopped_no_access","machine.paired","machine.renamed","machine.drained","machine.undrained","machine.limited","machine.forgotten","machine.removed","machine.cut_off"] as const;
+export const AUDIT_ACTIONS = ["organization.created","organization.limit_set","invitation.created","invitation.revoked","invitation.accepted","member.added","member.role_changed","member.removed","member.left","member.password_reset_issued","recovery.password_reset_issued","account.password_changed","account.disabled","account.enabled","access_key.created","access_key.revoked","project.visibility_changed","project.renamed","project.taken_over","project.network_changed","project.env_changed","git_login.consented","session.stopped_no_access","machine.paired","machine.renamed","machine.drained","machine.undrained","machine.limited","machine.forgotten","machine.removed","machine.cut_off"] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

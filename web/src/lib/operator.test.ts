@@ -59,5 +59,6 @@ describe("what the operator manages, in words", () => {
 
   it("says the operator's own account can't be disabled, and why", () => {
     expect(operatorRefusal(refused(409, "operator", "the operator cannot be disabled"), "Disabling")).toEqual({ title: "The operator's own account can't be disabled.", detail: "No one could then run the server." });
+    expect(operatorRefusal(refused(409, "not_disabled", "the account is not disabled"), "Enabling").title).toBe("That account isn't disabled.");
   });
 });

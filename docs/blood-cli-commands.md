@@ -80,6 +80,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `nodes limit` | `--sessions` `--memory` `--disk` | | S | object | cli rows S |
 | `nodes rename` | | | S | object | cli rows S |
 | `operator disable` | | | S | | cli rows S |
+| `operator enable` | | | S | | cli rows S |
 | `operator org add` | | | S | | cli rows S |
 | `operator org invite` | | | S | | cli rows S |
 | `operator org limit` | | | S | | cli rows S |

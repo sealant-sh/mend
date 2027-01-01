@@ -7,7 +7,7 @@ import { queryOptions, useQuery, useQueryClient, useSuspenseQuery } from "@tanst
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
 import type { OrgMade } from "#/api/generated.ts";
-import { operatorCreateOrg, operatorDisable, operatorInviteOwner, operatorLimit, operatorOrgs, operatorPeople, operatorReset } from "#/api/routes.ts";
+import { operatorCreateOrg, operatorDisable, operatorEnable, operatorInviteOwner, operatorLimit, operatorOrgs, operatorPeople, operatorReset } from "#/api/routes.ts";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
 import { useFocusBack } from "#/components/focus-back.ts";
@@ -98,7 +98,8 @@ function MakeOrganization() {
       return;
     }
     setPending(true);
-    const r = await operatorCreateOrg({ name: name.trim(), days: Number(days) });
+    // What it sends is what it says after: the days as the server keeps them, 1 to 30, whole.
+    const r = await operatorCreateOrg({ name: name.trim(), days: invitationDays(days) });
     setPending(false);
     if (r.ok) {
       setMade(r.data);
@@ -268,9 +269,14 @@ function Accounts({ self }: { readonly self: string }) {
 function AccountRow({ a, self }: { readonly a: Account; readonly self: boolean }) {
   const queryClient = useQueryClient();
   const [link, setLink] = useState<string | null>(null);
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useState<"disable" | "enable" | null>(null);
   const [failure, setFailure] = useState<Words | null>(null);
-  const opener = useRef<HTMLButtonElement>(null);
+  // Disabling puts "Enable…" in the button's place, and enabling "Disable…": focus goes to it once drawn.
+  const disabler = useFocusBack<HTMLButtonElement>();
+  const enabler = useFocusBack<HTMLButtonElement>();
+  // After a change, the dialog leaves focus alone as it closes: the button it opened from is gone,
+  // and the new one takes focus once drawn. After a cancel or a refusal it goes back as usual.
+  const changed = useRef(false);
   const named = accountName(a);
   const reset = async () => {
     setFailure(null);
@@ -278,14 +284,25 @@ function AccountRow({ a, self }: { readonly a: Account; readonly self: boolean }
     if (r.ok) setLink(r.data.link);
     else setFailure(operatorRefusal(r.failure, "The reset link"));
   };
-  const disable = async () => {
-    const r = await operatorDisable(a.id);
-    setAsking(false);
-    if (r.ok) void queryClient.invalidateQueries({ queryKey: ["operator", "people"] });
-    else {
-      setFailure(operatorRefusal(r.failure, "Disabling the account"));
-      requestAnimationFrame(() => opener.current?.focus());
+  const change = async (to: "disable" | "enable") => {
+    const r = to === "disable" ? await operatorDisable(a.id) : await operatorEnable(a.id);
+    changed.current = r.ok;
+    setAsking(null);
+    if (r.ok) {
+      (to === "disable" ? enabler : disabler).back();
+      void queryClient.invalidateQueries({ queryKey: ["operator", "people"] });
+    } else {
+      setFailure(operatorRefusal(r.failure, to === "disable" ? "Disabling the account" : "Enabling the account"));
+      // Already as asked (someone else did it first): read the accounts again.
+      if (r.failure.kind === "refused" && r.failure.code === "not_disabled") void queryClient.invalidateQueries({ queryKey: ["operator", "people"] });
     }
+  };
+  const open = (which: "disable" | "enable") => {
+    changed.current = false;
+    setAsking(which);
+  };
+  const close = (o: boolean) => {
+    if (!o) setAsking(null);
   };
   return (
     <SettingRow
@@ -299,34 +316,53 @@ function AccountRow({ a, self }: { readonly a: Account; readonly self: boolean }
         </>
       }
       control={
-        a.disabled || self ? undefined : (
+        self ? undefined : a.disabled ? (
+          <>
+            <Button ref={enabler.ref} variant="outline" size="sm" className="max-lg:h-11" onClick={() => open("enable")} aria-label={`Enable ${named}…`}>
+              Enable…
+            </Button>
+            <AlertDialog open={asking === "enable"} onOpenChange={close}>
+              <AlertDialogContent finalFocus={() => !changed.current}>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Enable {named} again?</AlertDialogTitle>
+                  <AlertDialogDescription>What happens:</AlertDialogDescription>
+                </AlertDialogHeader>
+                <ul className="grid list-disc gap-1 pl-5 text-row text-foreground-2">
+                  <li>Their login and password open the account again, in their organizations, with the roles they had.</li>
+                  <li>Their sessions are theirs again, stopped: each goes on at its next prompt. Their agent and Git logins are lent again.</li>
+                  <li>Their old access keys and reset links stay revoked: they make new keys, and you can give a reset link.</li>
+                </ul>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Keep it disabled</AlertDialogCancel>
+                  <Button className="max-lg:h-11" onClick={() => void change("enable")}>
+                    Enable {named}
+                  </Button>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </>
+        ) : (
           <>
             <Button variant="outline" size="sm" className="max-lg:h-11" onClick={() => void reset()} aria-label={`Reset link for ${named}`}>
               Reset link
             </Button>
-            <Button ref={opener} variant="outline" size="sm" className="max-lg:h-11" onClick={() => setAsking(true)} aria-label={`Disable ${named}…`}>
+            <Button ref={disabler.ref} variant="outline" size="sm" className="max-lg:h-11" onClick={() => open("disable")} aria-label={`Disable ${named}…`}>
               Disable…
             </Button>
-            <AlertDialog
-              open={asking}
-              onOpenChange={(o) => {
-                setAsking(o);
-                if (!o) requestAnimationFrame(() => opener.current?.focus());
-              }}
-            >
-              <AlertDialogContent>
+            <AlertDialog open={asking === "disable"} onOpenChange={close}>
+              <AlertDialogContent finalFocus={() => !changed.current}>
                 <AlertDialogHeader>
                   <AlertDialogTitle>Disable {named}?</AlertDialogTitle>
                   <AlertDialogDescription>What happens:</AlertDialogDescription>
                 </AlertDialogHeader>
                 <ul className="grid list-disc gap-1 pl-5 text-row text-foreground-2">
-                  <li>They can't sign in, and their access keys open nothing; what they have open ends within a second.</li>
-                  <li>Their sessions are saved and stopped, never discarded, and stay for whoever sees their projects.</li>
-                  <li>Each of their organizations' logs records it. There is no way to turn it back on here.</li>
+                  <li>They can't sign in; their access keys and reset links are revoked, and what they have open ends within a second.</li>
+                  <li>Their sessions are saved and stopped, never discarded, and stay for whoever sees their projects. Their logins are lent to nothing.</li>
+                  <li>Each of their organizations' logs records it. You can enable the account again; their old keys and reset links stay revoked.</li>
                 </ul>
                 <AlertDialogFooter>
                   <AlertDialogCancel>Keep the account</AlertDialogCancel>
-                  <Button variant="destructive" className="max-lg:h-11" onClick={() => void disable()}>
+                  <Button variant="destructive" className="max-lg:h-11" onClick={() => void change("disable")}>
                     Disable {named}
                   </Button>
                 </AlertDialogFooter>

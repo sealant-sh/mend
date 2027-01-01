@@ -11,7 +11,7 @@ pub fn is_people_route(r: api.Route) -> bool {
         | .GetOrg | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
         | .Audit | .Departed | .ShareProject | .RenameProject | .TakeOver | .NetworkPolicy | .SetNetwork | .ListKeys | .CreateKey | .RevokeKey
         | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm
-        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorPeople | .OperatorReset | .OperatorDisable => true,
+        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorPeople | .OperatorReset | .OperatorDisable | .OperatorEnable => true,
         _ => false,
     }
 }
@@ -65,7 +65,7 @@ pub fn people_access(r: api.Route) -> RouteAccess {
         .CreateKey => .Asks { action: .CreateKey, subject: .Caller },
         .RevokeKey => .Asks { action: .RevokeKey, subject: .Caller },
         .OperatorOrgs | .OperatorPeople => .Asks { action: .OperatorRead, subject: .Caller },
-        .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable => .Asks { action: .OperatorWrite, subject: .Caller },
+        .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable | .OperatorEnable => .Asks { action: .OperatorWrite, subject: .Caller },
         _ => RouteAccess.Open,
     }
 }
@@ -321,6 +321,21 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
                     done("disabled")
                 },
                 .Operator => conflict("operator", "the operator's own account is not disabled"),
+                .NotFound => not_found(),
+            }
+        },
+        .OperatorEnable => {
+            let pid = req.param(0) ?? ""
+            if !api.is_uuid(pid) { return not_found() }
+            match store.enable_person(g, pid)? {
+                .Done { credentials } => {
+                    // Keys and reset links a disable before this one left live are revoked now.
+                    end_streams(credentials)
+                    Hub.kick()
+                    done("enabled")
+                },
+                .NotDisabled => conflict("not_disabled", "the account is not disabled"),
+                .Operator => conflict("operator", "the operator's own account is neither disabled nor enabled"),
                 .NotFound => not_found(),
             }
         },

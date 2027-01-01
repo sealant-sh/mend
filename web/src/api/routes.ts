@@ -173,3 +173,6 @@ export const operatorReset = (id: string): Promise<Result<Link>> => request("Ope
 
 /** `POST /operator/people/{id}/disable`: the account opens nothing; its streams end and its sessions are saved and stopped. */
 export const operatorDisable = (id: string): Promise<Result<Done>> => request("OperatorDisable", { id });
+
+/** `POST /operator/people/{id}/enable`: a disabled account opens again, with its memberships and sessions; its old keys and reset links stay revoked. */
+export const operatorEnable = (id: string): Promise<Result<Done>> => request("OperatorEnable", { id });
