@@ -1,0 +1,30 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- paragraph: No sessions yet. Start one with New session.
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Fix the cart total" [level=1]
+  - paragraph: checkout · Codex
+  - text: Starting
+  - status: Loading the session

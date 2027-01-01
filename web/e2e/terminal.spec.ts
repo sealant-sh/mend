@@ -538,9 +538,15 @@ test("a terminal running without a window is closed from the list: its shell sto
   await expect(list.getByRole("listitem")).toHaveCount(1);
   await expect(list).toContainText("A terminal opened 10 minutes ago, nothing typed yet");
   await expectAccessible(page);
+  const rows = shownFrame(page).locator(".xterm-rows");
+  const sizes = async () => ((await rows.textContent()) ?? "").split("size ").length;
+  const before = await sizes();
   await list.getByRole("button", { name: "Close, its shell stops" }).click();
   await expect(list).toHaveCount(0);
   expect(closed).toEqual([`/sessions/${sid}/terminals/${left}/close`]);
+  // The list gone, the terminal has more rows, and the stand-in answers the resize with a line of
+  // its own: typed before that line came, the echo would be split by it.
+  await expect.poll(sizes).toBeGreaterThan(before);
   // The terminal here runs on.
   await typeIn(page, "still here\r");
   await echoed(page, "still here");
@@ -558,7 +564,7 @@ const dropLine = async (ws: WebSocketRoute | undefined, up?: WebSocketRoute, ser
 };
 
 /** The attaches the console asks for (`POST …/terminals` with `attach`), answered by `answer`. */
-const attaches = async (page: Page, server: Server, sid: string, answer: (n: number) => "ticket" | "down" | "server") => {
+const attaches = async (page: Page, server: Server, sid: string, answer: (n: number) => "ticket" | "down" | "server" | "not_running" | "unavailable" | "rate_limited") => {
   const asked: string[] = [];
   await page.route(`${server.url}/sessions/${sid}/terminals`, async (r) => {
     const body = r.request().method() === "POST" ? (r.request().postDataJSON() as { attach?: string }) : {};
@@ -567,6 +573,9 @@ const attaches = async (page: Page, server: Server, sid: string, answer: (n: num
     const how = answer(asked.length);
     if (how === "down") return r.abort("connectionrefused");
     if (how === "server") return r.continue();
+    if (how === "not_running") return r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "not_running", message: "the workspace is not running" }) });
+    if (how === "unavailable") return r.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "unavailable", message: "the server is busy" }) });
+    if (how === "rate_limited") return r.fulfill({ status: 429, contentType: "application/json", body: JSON.stringify({ error: "slowed", message: "too many requests; try again in 1 s" }) });
     return r.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ terminal: body.attach, ticket: "ab".repeat(32), expires_in: 30 }) });
   });
   return asked;
@@ -621,6 +630,21 @@ test("a server gone a while: the console tries again after growing waits, and co
   await expect.poll(() => asked.length, { timeout: 30_000 }).toBe(3);
   await echoed(page, "back again");
   await expect(page.getByText("Connection lost. Reconnecting…", { exact: true })).toHaveCount(0);
+});
+
+test("attaching again goes on through a workspace not running yet, a server busy and one asking for fewer, then comes back", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const line = await lineAndReplay(page, server, "through it all $ ");
+  const answers = ["not_running", "unavailable", "rate_limited"] as const;
+  const asked = await attaches(page, server, sid, (n) => answers[n - 1] ?? "ticket");
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  await dropLine(line.sockets[0], line.ups[0]);
+  await expect(page.getByText("Connection lost. Reconnecting…", { exact: true })).toBeVisible();
+  await expect.poll(() => asked.length, { timeout: 30_000 }).toBe(4);
+  await echoed(page, "through it all");
+  await expect(page.getByText("Connection lost. Reconnecting…", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("list", { name: "Terminals" }).getByRole("button", { name: /^Terminal 1/ })).not.toContainText("ended");
 });
 
 test("a shell that ended while the line was down is said so, and nothing is tried after", async ({ page, server, ada, watched }) => {

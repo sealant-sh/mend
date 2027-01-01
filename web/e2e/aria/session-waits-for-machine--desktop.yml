@@ -34,15 +34,13 @@
     - tab "Terminal"
   - tabpanel "Conversation":
     - region "Where it could run":
-      - paragraph: "No machine can run it: none is paired for you or the organization; pair one with mend node pair."
       - paragraph:
-        - text: You have no machine it may run on.
+        - text: No machine can run it yet.
         - link "Add a machine":
           - /url: /m
     - article "Turn 1":
       - paragraph: Go on
       - paragraph: Queued.
-    - status: No machine is connected; the prompt waits until one is.
     - paragraph
   - paragraph: Its prompt hasn't been sent yet.
   - button "Take back prompt"

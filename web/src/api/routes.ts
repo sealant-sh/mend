@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { AcceptDraft, Accepted, AddressAnswer, AnswerDraft, AnswerResult, AuditPage, DiscardAnswer, DiscardDraft, Done, EnvDraft, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, LimitDraft, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, OperatorOrgList, OperatorPeople, OperatorReports, Org, OrgDraft, OrgMade, Project, ProjectDeleted, ProjectDeletion, ProjectDraft, ProjectEnv, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ReportsDraft, ReportsView, ResetDraft, RoleDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, TerminalDraft, TerminalList, TerminalTicket, Turn } from "./generated.ts";
+import type { AcceptDraft, Accepted, AddressAnswer, AnswerDraft, AnswerResult, AuditPage, DiscardAnswer, DiscardDraft, Done, EnvDraft, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, LimitDraft, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, OperatorOrgList, OperatorPeople, OperatorReports, Org, OrgDraft, OrgMade, Project, ProjectDeleted, ProjectDeletion, ProjectDraft, ProjectEnv, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ReportsDraft, ReportsView, ResetDraft, RoleDraft, Saves, Session, SessionDetail, SessionDraft, SessionMachines, SessionSummary, SignInDraft, TerminalDraft, TerminalList, TerminalTicket, Turn } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -77,6 +77,9 @@ export const setEnv = (id: string, draft: EnvDraft, operation: string): Promise<
 
 /** `POST /sessions`, under operation id `op`: sent again, it makes the one session. */
 export const createSession = (draft: SessionDraft, op: string): Promise<Result<Session>> => request("CreateSession", { body: draft, operation: op });
+
+/** `GET /sessions/{id}`: the session itself, read before the session list has it. */
+export const getSession = (id: string): Promise<Result<SessionDetail>> => request("GetSession", { id });
 
 /** `POST /sessions/{id}/prompts`, under operation id `op`: sent again, the prompt is queued once. */
 export const sendPrompt = (id: string, text: string, op: string): Promise<Result<Turn>> => request("SendPrompt", { id, body: { text }, operation: op });

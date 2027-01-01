@@ -34,9 +34,15 @@ test("a project is added private, listed, and an owner shares it", async ({ page
   // Focus came back from the dialog to the page.
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const toggle = page.getByRole("switch", { name: "Shared with everyone in the organization" });
+  // The row says how it stands, and only that.
+  const who = page.getByRole("region", { name: "Who sees it" });
   await expect(toggle).not.toBeChecked();
+  await expect(who.getByText("Only you see it", { exact: true })).toBeVisible();
+  await expect(who.getByText("Everyone in the organization sees it", { exact: true })).toHaveCount(0);
   await toggle.click();
   await expect(toggle).toBeChecked();
+  await expect(who.getByText("Everyone in the organization sees it", { exact: true })).toBeVisible();
+  await expect(who.getByText("Only you see it", { exact: true })).toHaveCount(0);
   await expectAccessible(page);
   await page.getByRole("link", { name: "Projects", exact: true }).click();
   const row = page.getByRole("row", { name: /checkout/ });
@@ -63,6 +69,15 @@ test("a member sees no one else's private project, and cannot share one", async 
   await page.goto(`${server.url}/p/${shared.body.id}`);
   await expect(page.getByRole("switch", { name: "Shared with everyone in the organization" })).toBeDisabled();
   await expect(page.getByText("Only an owner of the organization can change this.")).toBeVisible();
+});
+
+test("a settings page named as its group is named once in the breadcrumb", async ({ page, server, ada }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/settings/account`);
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toHaveText("Settings/Account");
+  await page.goto(`${server.url}/settings/logins`);
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toHaveText("Settings/Account/Logins");
 });
 
 test("on a server that keeps no logins, connecting one says so", async ({ page, server, ada }) => {

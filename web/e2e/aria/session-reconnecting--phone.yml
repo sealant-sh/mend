@@ -11,16 +11,14 @@
     - tab "Terminal"
   - tabpanel "Conversation":
     - region "Where it could run":
-      - paragraph: "No machine can run it: none is paired for you or the organization; pair one with mend node pair."
       - paragraph:
-        - text: You have no machine it may run on.
+        - text: No machine can run it yet.
         - link "Add a machine":
           - /url: /m
     - status: Reconnecting. The conversation shows what it had.
     - article "Turn 1":
       - paragraph: Fix the cart total.
       - paragraph: Queued.
-    - status: No machine is connected; the prompt waits until one is.
     - paragraph
   - alert: The prompt wasn't sent. Check your connection, or wait a minute and try again. Sending the prompt may not have happened. It is kept below; send it again when you're ready.
   - paragraph: Its prompt hasn't been sent yet.

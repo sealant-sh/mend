@@ -34,7 +34,6 @@
         - link "Settings":
           - /url: /settings
       - listitem: Account
-      - listitem: Account
   - heading "Account" [level=1]
   - paragraph: Only you
   - paragraph: Who you are on this server, and what you sign in with.

@@ -16,6 +16,7 @@ import { createSession, sendPrompt } from "#/api/routes.ts";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { type Attempt, nextAttempt } from "#/lib/attempt.ts";
 import { loadDraft, saveDraft } from "#/lib/drafts.ts";
+import { rememberStarted } from "#/lib/started.ts";
 import { failureOf, loginsQuery, projectsQuery } from "#/lib/queries.ts";
 import { failureWords, sentence, type Words } from "#/lib/words.ts";
 
@@ -81,6 +82,8 @@ export function HomePage({ person }: { readonly person: string }) {
       setFailure({ ...failureWords(sent.failure, "Sending the prompt"), title: "The session started, and the prompt wasn't sent yet." });
       return;
     }
+    // Its page shows what was chosen at once, before the session list has it.
+    rememberStarted(a.session ?? "", { title: titleFrom(text), project: list.find((p) => p.id === chosen)?.name ?? "", agent });
     setText("");
     setAttempt(null);
     setPending(false);

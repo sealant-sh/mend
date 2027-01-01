@@ -113,10 +113,18 @@ export const openRefusal = (f: Failure): Words => {
   return failureWords(f, "Opening the terminal");
 };
 
-/** A ticket, or what refused it. */
-export const askTicket = async (session: string, rows: number, cols: number, attach: string | null): Promise<{ readonly ok: true; readonly ticket: TerminalTicket } | { readonly ok: false; readonly words: Words; readonly code: string }> => {
+/**
+ * Whether a refused attach, while a dropped line is attached to again, is one more try: no answer,
+ * the workspace not running yet (a server started again hears its nodes' hellos first), the
+ * server unable just now (503) or asking for fewer asks (429). Anything else it said (the terminal
+ * gone, not the owner's, a stand-in) is an end.
+ */
+export const passes = (f: Failure): boolean => f.kind !== "refused" || f.code === "not_running" || f.status === 503 || f.status === 429;
+
+/** A ticket, or what refused it, and whether that is worth another try while attaching again. */
+export const askTicket = async (session: string, rows: number, cols: number, attach: string | null): Promise<{ readonly ok: true; readonly ticket: TerminalTicket } | { readonly ok: false; readonly words: Words; readonly code: string; readonly passes: boolean }> => {
   const r = await openTerminal(session, attach === null ? { rows, cols } : { rows, cols, attach });
-  return r.ok ? { ok: true, ticket: r.data } : { ok: false, words: openRefusal(r.failure), code: r.failure.kind === "refused" ? r.failure.code : "" };
+  return r.ok ? { ok: true, ticket: r.data } : { ok: false, words: openRefusal(r.failure), code: r.failure.kind === "refused" ? r.failure.code : "", passes: passes(r.failure) };
 };
 
 /** The terminal's WebSocket address, from the page's own. */

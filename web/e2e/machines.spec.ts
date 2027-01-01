@@ -235,7 +235,10 @@ test("a session that waits for a machine says why on its page, with the way to a
   await signIn(page, server, ada);
   await page.goto(`${server.url}/s/${sid}`);
   const where = page.getByRole("region", { name: "Where it could run" });
-  await expect(where).toContainText("You have no machine it may run on.");
+  await expect(where).toHaveText("No machine can run it yet. Add a machine");
+  // Said once: no command for the CLI, and no second line in the conversation.
+  await expect(page.getByText(/mend node pair/)).toHaveCount(0);
+  await expect(page.getByText(/No machine is connected/i)).toHaveCount(0);
   await where.getByRole("link", { name: "Add a machine" }).click();
   await expect(page.getByRole("heading", { name: "No machines yet" })).toBeVisible();
 });

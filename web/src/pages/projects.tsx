@@ -291,8 +291,10 @@ export function ProjectPage({ id, me }: { readonly id: string; readonly me: Me }
         </SettingSection>
         <SettingSection title="Who sees it">
           <SettingRow
-            label="Shared with everyone in the organization"
-            description={p.shared === true ? "Everyone in the organization sees it and reads its sessions." : "Only the person who added it sees it and its sessions."}
+            // The row says how it stands; the switch is what changes it. A private project is seen
+            // by its creator alone, so whoever reads it private is that person (docs/blood-access.md).
+            label={p.shared === true ? "Everyone in the organization sees it" : "Only you see it"}
+            description={p.shared === true ? "They read its sessions too. Made private, only the person who added it would see it." : "Its sessions too. Shared, everyone in the organization would see it and read its sessions."}
             note={
               failure === null ? (
                 owner ? null : (
