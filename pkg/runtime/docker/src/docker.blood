@@ -74,7 +74,7 @@ pub fn create_args(owner: str, spec: runtime.Spec, net: str) -> Vec<str> {
         a.push(l.clone())
     }
     a.push("--hostname")
-    a.push(spec.id.clone())
+    a.push(runtime.HOSTNAME.clone())
     // The guest's log, which Docker keeps: at most 1 MiB, and one older file (`docker logs`).
     for x in ["--log-driver", "local", "--log-opt", "max-size=1m", "--log-opt", "max-file=2"] { a.push(x.clone()) }
     // No network of its own: `lo`, and the proxy's socket in `net`, mounted read-only.

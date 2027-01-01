@@ -312,7 +312,7 @@ priv fn boot_settings(cfg: Config, id: str) -> guestproto.Boot needs { std.sys.C
     let ns: u64 = if wall.ns > 0 { wall.ns.to_u64() } else { 0 }
     let ca = std.sys.Fs.read_text(std.path.join(egress_place(cfg, id).dir, "ca.pem")) ?? ""
     let net = guestproto.Net { address: runnerproto.GUEST_IP, prefix: runnerproto.PREFIX, gateway: runnerproto.HOST_IP, dns: runnerproto.HOST_IP, mtu: runnerproto.MTU, ca }
-    guestproto.Boot { hostname: id.clone(), clock_ns: ns, stop_grace_ms: cfg.stop_grace_ms, net }
+    guestproto.Boot { hostname: runtime.HOSTNAME.clone(), clock_ns: ns, stop_grace_ms: cfg.stop_grace_ms, net }
 }
 
 /// A guest's words, cut short and kept to printable ASCII, for an error.
