@@ -169,6 +169,8 @@ test "a save and a restore of a session of 8 repositories of 30 MiB, timed" {
         let lines: Vec<str> = []
         let ran = try {
             check(mut failures, made.is_ok(), "the repositories are made")
+            // The person's own login for the agent: no session runs without one.
+            connect_test_login(port, r.key, "codex")?
             let p = several_project(port, r.key, "eight", urls, mut failures)?
             s.sid = session_in(port, r.key, p, mut failures)?
             let t0 = now_ns()
