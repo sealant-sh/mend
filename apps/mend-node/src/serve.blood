@@ -479,7 +479,7 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
                 std.Log.log(.Info, "node.reports", if now is .Off { "error reports are off (the server says ${told.name()}, and this machine can send to ${d.reports_can.name()})" } else { "error reports are on, to ${now.name()}" }, [.Str(telemetry.OUTCOME, if now is .Off { "reports.off" } else { "reports.on" }), .Str(telemetry.STATE, now.name())])
             }
         },
-        .Run { session, turn, prompt, repo, thread, inc, ask, agent, approvals, trace, repo_was, project } => route(mut d, inboxes, session, .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace, repo_was, project }),
+        .Run { session, turn, prompt, repo, thread, inc, ask, agent, approvals, trace, repo_was, project, repos } => route(mut d, inboxes, session, .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace, repo_was, project, repos }),
         .Answer { session, request, decision, answers } => {
             let keys: Vec<str> = []
             let values: Vec<str> = []
