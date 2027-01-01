@@ -144,7 +144,7 @@ Migration 31 (`m0031_repository_names.blood`):
 - **`checkpoints.repository`** and **`landings.repository`**: the position of the repository each is
   of, 1 for every one there is. Nothing reads them yet.
 
-Nothing else changes. A session still needs a project with exactly one repository.
+Nothing else changes. A session still needs a project with exactly one repository (until 2a, below, which refuses one of several in its own words).
 
 ## 2a. As built: each repository brought in, one after another
 
