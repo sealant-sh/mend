@@ -639,3 +639,71 @@ test("a hidden page tries nothing while hidden, and tries at once when shown", a
   await expect.poll(() => asked.length).toBe(1);
   await expect(shownFrame(page).locator(".xterm-rows")).toContainText("shown again");
 });
+
+/**
+ * The sockets after the first, as a server behind a failing line answers: taken, then closed with
+ * 1011 a moment after each opens. The first is the real server's.
+ */
+const takenThenClosed = async (page: Page, server: Server) => {
+  const sockets: WebSocketRoute[] = [];
+  const ups: WebSocketRoute[] = [];
+  await page.routeWebSocket(`${server.url.replace(/^http/, "ws")}/sessions/*/terminal`, (ws) => {
+    sockets.push(ws);
+    if (sockets.length === 1) {
+      ups.push(ws.connectToServer());
+      return;
+    }
+    setTimeout(() => void ws.close({ code: 1011, reason: "" }), 50);
+  });
+  return { sockets, ups };
+};
+
+test("a line that opens and drops at once is tried after each wait, never faster, and given up after the minute", async ({ page, server, ada }) => {
+  await page.clock.install();
+  const { sid } = await session(server, ada);
+  const line = await takenThenClosed(page, server);
+  const asked = await attaches(page, server, sid, () => "ticket");
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  await dropLine(line.sockets[0], line.ups[0]);
+  // The first drop is tried at once; it opens, and drops again at once.
+  await expect.poll(() => line.sockets.length).toBe(2);
+  expect(asked).toHaveLength(1);
+  // Each drop before the line stood its few seconds is a failed try: the next after its wait, no sooner.
+  for (const wait of [1_000, 2_000, 4_000, 8_000, 15_000]) {
+    const before = asked.length;
+    const sockets = line.sockets.length;
+    await expect.poll(() => line.sockets.length === sockets && page.getByText("Connection lost. Reconnecting…", { exact: true }).isVisible()).toBe(true);
+    await page.clock.runFor(wait - 200);
+    expect(asked, `nothing asked before ${wait} ms`).toHaveLength(before);
+    await page.clock.runFor(400);
+    await expect.poll(() => asked.length).toBe(before + 1);
+    await expect.poll(() => line.sockets.length).toBe(sockets + 1);
+  }
+  // And the minute ends it, with a way to try again.
+  const gaveUp = page.getByText("Couldn't reconnect. The shell keeps running for 10 minutes.", { exact: true });
+  for (let i = 0; i < 10 && (await gaveUp.count()) === 0; i++) {
+    const before = asked.length;
+    await page.clock.runFor(16_000);
+    await expect.poll(async () => asked.length > before || (await gaveUp.count()) > 0).toBe(true);
+  }
+  await expect(gaveUp).toBeVisible();
+  expect(asked.length).toBeLessThan(12);
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+});
+
+test("a line that stood its few seconds and drops again is tried at once, as a new drop", async ({ page, server, ada }) => {
+  await page.clock.install();
+  const { sid } = await session(server, ada);
+  const line = await lineAndReplay(page, server, "steady $ ");
+  const asked = await attaches(page, server, sid, () => "ticket");
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  await dropLine(line.sockets[0], line.ups[0]);
+  await expect.poll(() => asked.length).toBe(1);
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("steady $");
+  // Up past its few seconds: forgotten, so its next drop is a first one.
+  await page.clock.runFor(5_500);
+  await dropLine(line.sockets[1]);
+  await expect.poll(() => asked.length).toBe(2);
+});

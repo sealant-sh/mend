@@ -70,6 +70,9 @@ export const closeWords = (code: number, reason: string): { readonly why: Why | 
  */
 export const drops = (code: number): boolean => code === 1001 || code === 1005 || code === CLOSE_LOST || code === CLOSE_FAILED;
 
+/** How long a line attached to again stays up before its drop counts as a new one (tried at once), not as one more failed try. */
+export const STEADY_MS = 5_000;
+
 /** How long a pane whose line dropped tries to attach again, and the waits between its tries. */
 export const RECONNECT_MS = 60_000;
 const WAITS: ReadonlyArray<number> = [1_000, 2_000, 4_000, 8_000, 15_000];

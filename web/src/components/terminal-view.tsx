@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { closeTerminal, listTerminals } from "#/api/routes.ts";
 import { since } from "#/lib/time.ts";
-import { ansiFor, askTicket, Backlog, usefulTitle, CLOSE_LEFT, CLOSE_NORMAL, closeWords, drops, ENDED_WHILE_LOST, endedWords, GAVE_UP, type Give, INPUT_MAX, LOST, PER_SESSION, PROTOCOL, readControl, RECONNECT_MS, reconnectWait, socketUrl, TICKET_OFFER, type Why } from "#/lib/terminal.ts";
+import { ansiFor, askTicket, Backlog, usefulTitle, CLOSE_LEFT, CLOSE_NORMAL, closeWords, drops, ENDED_WHILE_LOST, endedWords, GAVE_UP, type Give, INPUT_MAX, LOST, PER_SESSION, PROTOCOL, readControl, RECONNECT_MS, reconnectWait, socketUrl, STEADY_MS, TICKET_OFFER, type Why } from "#/lib/terminal.ts";
 import { useWide } from "#/lib/wide.ts";
 import { failureWords, type Words } from "#/lib/words.ts";
 import { type Arrow, type Colors, readFromFrame, safeLink, type ToFrame } from "#/terminal/messages.ts";
@@ -538,10 +538,22 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
   // while the page is hidden; keys typed meanwhile go nowhere. Each socket heeds nothing once it
   // is no longer the pane's.
   const link = useRef<(how: "first" | "retry" | "again") => Promise<void>>(async () => {});
-  /** The line dropped: since when, and how many tries so far. */
-  const lost = useRef<{ since: number; tries: number; timer: ReturnType<typeof setTimeout> | null; busy: boolean } | null>(null);
-  const end = (p: Phase, said: string) => {
+  /**
+   * The line dropped: since when, how many tries so far, the next try's timer, and once a try
+   * opened, the timer that forgets all this when the line has stayed up `STEADY_MS`. A line that
+   * opens and drops again before then is one more failed try, never a new first drop: a server
+   * that takes each socket and closes it at once is asked no faster than the waits, and the
+   * minute's end still comes.
+   */
+  const lost = useRef<{ since: number; tries: number; timer: ReturnType<typeof setTimeout> | null; steady: ReturnType<typeof setTimeout> | null; busy: boolean } | null>(null);
+  const forget = () => {
+    const l = lost.current;
+    if (l?.timer !== undefined && l.timer !== null) clearTimeout(l.timer);
+    if (l?.steady !== undefined && l.steady !== null) clearTimeout(l.steady);
     lost.current = null;
+  };
+  const end = (p: Phase, said: string) => {
+    forget();
     toFrame({ t: "ended" });
     handlers.current.onPhase(p);
     handlers.current.onSaid(`Terminal ${n}: ${said}`);
@@ -584,8 +596,13 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
       // socket never opened the server frees, so until then a retry asks as the first ask did.
       terminal.current = t.ticket.terminal;
       handlers.current.onTerminal(t.ticket.terminal);
-      if (lost.current !== null) {
-        lost.current = null;
+      const l = lost.current;
+      if (l !== null) {
+        l.busy = false;
+        if (l.steady !== null) clearTimeout(l.steady);
+        l.steady = setTimeout(() => {
+          if (lost.current === l) lost.current = null;
+        }, STEADY_MS);
         handlers.current.onSaid(`Terminal ${n}: reconnected.`);
       }
       handlers.current.onPhase({ kind: "live" });
@@ -632,17 +649,29 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
       end({ kind: "ended", words, why: ended?.why ?? c.why }, words.title);
     });
   };
-  /** The line dropped: the last screen kept, dimmed, and the same terminal tried at once. */
+  /**
+   * The line dropped: the last screen kept, dimmed, and the same terminal tried at once; or, if it
+   * dropped again before it stood `STEADY_MS`, the try that opened it counted as failed.
+   */
   const dropped = () => {
-    lost.current = { since: Date.now(), tries: 0, timer: null, busy: false };
     handlers.current.onPhase({ kind: "lost", gaveUp: false });
+    const l = lost.current;
+    if (l !== null) {
+      if (l.steady !== null) clearTimeout(l.steady);
+      l.steady = null;
+      l.busy = true;
+      tried();
+      return;
+    }
+    lost.current = { since: Date.now(), tries: 0, timer: null, steady: null, busy: false };
     handlers.current.onSaid(`Terminal ${n}: ${LOST.title}`);
     tryNow();
   };
   /** A try now, unless one is under way or the page is hidden (it tries when shown). */
   const tryNow = () => {
     const l = lost.current;
-    if (l === null || l.busy || gone.current !== null) return;
+    // A socket of its own already (a try that opened, standing its few seconds): nothing to try.
+    if (l === null || l.busy || gone.current !== null || socket.current !== null) return;
     if (l.timer !== null) clearTimeout(l.timer);
     l.timer = null;
     if (document.visibilityState === "hidden") return;
@@ -655,7 +684,7 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
     if (l === null || gone.current !== null) return;
     l.busy = false;
     if (Date.now() - l.since >= RECONNECT_MS) {
-      lost.current = null;
+      forget();
       handlers.current.onPhase({ kind: "lost", gaveUp: true });
       handlers.current.onSaid(`Terminal ${n}: ${GAVE_UP.title}`);
       return;
@@ -686,6 +715,8 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
   // A line being tried again is tried at once when the page is shown, or the browser is online again.
   const tryRef = useRef(tryNow);
   tryRef.current = tryNow;
+  const forgetRef = useRef(forget);
+  forgetRef.current = forget;
   useEffect(() => {
     const now = () => {
       if (document.visibilityState !== "hidden") tryRef.current();
@@ -695,8 +726,7 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
     return () => {
       document.removeEventListener("visibilitychange", now);
       window.removeEventListener("online", now);
-      const t = lost.current?.timer;
-      if (t !== undefined && t !== null) clearTimeout(t);
+      forgetRef.current();
     };
   }, []);
 
@@ -827,7 +857,8 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
                 size="sm"
                 className="max-lg:h-11"
                 onClick={() => {
-                  lost.current = { since: Date.now(), tries: 0, timer: null, busy: false };
+                  forget();
+                  lost.current = { since: Date.now(), tries: 0, timer: null, steady: null, busy: false };
                   handlers.current.onPhase({ kind: "lost", gaveUp: false });
                   tryNow();
                 }}
