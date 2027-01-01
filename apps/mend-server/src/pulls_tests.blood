@@ -22,8 +22,8 @@ test "a pull request's step the server's store cannot keep waits, saying so, and
     let buf = log.Ring.Buffer.new(64)
     defer buf.close()
     provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null, log.Ring(buf) } {
-        let .Some(url) = store.test_database_url("a pull request step that cannot be kept") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("a pull request step that cannot be kept") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?
@@ -89,8 +89,8 @@ test "a pull request's words are the session's own commits along its first paren
 @timeout(ms: 120_000)
 test "a merge GitHub cannot be reached for ends after ten minutes, back to open in words, and is read again at once" {
     provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
-        let .Some(url) = store.test_database_url("a merge that ends") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("a merge that ends") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?
@@ -131,8 +131,8 @@ test "a merge GitHub cannot be reached for ends after ten minutes, back to open 
 @timeout(ms: 120_000)
 test "a merge another pull request's limit holds past its ten minutes ends open without GitHub, and keeps the limit's wait" {
     provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
-        let .Some(url) = store.test_database_url("a merge held past its time") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("a merge held past its time") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?

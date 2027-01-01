@@ -7,6 +7,32 @@ namespace mend.server
 pub const SERVER_BIN_ENV: str = "MEND_SERVER_BIN"
 
 /// The Postgres URL and the server binary, or `None` after saying on stderr that `name` was skipped.
+/// Why a test of the server's may not use the test database in a run whose `MEND_TEST_MAY_KILL` is
+/// `may_kill`, or "" when it may. Its db tests run only in a run CI or `gates.py run SUITE`
+/// started, as its rigs do (`needs_server`): a `blood test --tag db` over the whole workspace on
+/// someone's machine skips each of them at its start, in these words, before any database.
+priv fn server_db_refusal(may_kill: str) -> str {
+    let barred = testkill.may_not(may_kill)
+    if barred.is_empty() { "" } else { "a test of the server's uses the test database only in a run CI or `gates.py run SUITE` started; $barred" }
+}
+
+/// The test database for a db test of the server's that starts no process: `None`, said on
+/// stderr, when the run may not (`server_db_refusal`) or `MEND_TEST_DATABASE_URL` is unset.
+priv fn server_database_url(name: str) -> Option<str> needs { std.sys.Env, std.sys.Stdio } {
+    let refused = server_db_refusal(std.sys.Env.var(testkill.MAY_KILL) ?? "")
+    if !refused.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\": $refused")
+        return .None
+    }
+    store.test_database_url(name)
+}
+
+/// Whether `server_database_url` gave none for either of its reasons: what a test asserts when it
+/// got none.
+priv fn server_database_unset() -> bool needs { std.sys.Env } {
+    store.database_unset() || !server_db_refusal(std.sys.Env.var(testkill.MAY_KILL) ?? "").is_empty()
+}
+
 priv fn needs_server(name: str) -> Option<(str, str)> needs { std.sys.Env, std.sys.Stdio } {
     let barred = testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "")
     if !barred.is_empty() {

@@ -1,0 +1,10 @@
+namespace mend.server
+
+test "the server's db tests use the test database only in a run CI or gates.py started, and say why otherwise" {
+    // A bare `blood test`, or one with a tag alone, never has the switch: each is skipped, in words.
+    for v in ["", "0", "yes"] {
+        let why = server_db_refusal(v)
+        assert why.contains("gates.py run SUITE") && why.contains("MEND_TEST_MAY_KILL is not 1")
+    }
+    assert server_db_refusal("1").is_empty()
+}
