@@ -42,8 +42,9 @@ test "a project's repository takes a new address only when it shares its history
         let .Some(r0) = rig_said(kit, mut failures) else { assert report(failures); return }
         let started: Option<(LendForge, str)> = try {
             let f = start_lend_forge(r0, forge_image)?
-            // A public repository of its own history, for the refusal.
-            forge_repo(f.dir, "open/other", "true")?
+            // A public repository of its own history, for the refusal: a root of its own, as the
+            // forge's repositories made alike in one second share their first commit.
+            forge_repo(f.dir, "open/other", "git checkout -q --orphan own; git rm -rqf .; echo other > own.txt; git add own.txt; git commit -qm own; git branch -D main; git branch -m main")?
             let image = image_trusting(r0, f.ca)?
             (f, image)
         }
@@ -59,7 +60,9 @@ test "a project's repository takes a new address only when it shares its history
         let server_log = rig_path(r, "server.log")
         let up: Option<(u16, Bg, Bg)> = try {
             let port = free_port(r)?
-            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
+            // With a store: the check's commits-only fetch runs the server's own git, and the
+            // saved session is saved.
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--store-key-file", rig_path(r, "master.key"), "--store", rig_path(r, "store"), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
             let node = bg_node_with(r, port, rig_path(r, "node.log"), [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
             (port, srv, node)
         }
@@ -101,6 +104,8 @@ test "a project's repository takes a new address only when it shares its history
             ], "\n")
             let made = sh_run(script)?
             check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the moved-on repository is made: ${made.stderr}")
+            let apart = sh_run("${fixture_git(f.dir)}; git -C '${f.dir}/smart/open/other.git' cat-file -e '$known^{commit}' 2>/dev/null && echo shares || echo apart")?
+            check(mut failures, apart.stdout.trim() == "apart", "the other repository holds nothing of the session's history: ${apart.stdout}")
             check(mut failures, origin_of(r, sid) == "$base/smart/open/pub.git", "its workspace's origin is the project's address")
             // The built mend, as a person runs it: signed in, with the password from a file.
             let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
@@ -125,7 +130,9 @@ test "a project's repository takes a new address only when it shares its history
             check(mut failures, after.body.contains("\"$moved\""), "the project reads the new address: ${after.body}")
             // The session says so, and its running workspace's origin follows at the next turn.
             let said = read_stream_kinds(port, r.key, sid, "repository.changed", 30_000)
-            check(mut failures, said.len() == 1 && said[0].data.contains(moved), "the session says it: $said")
+            // Said once for each change taken, the moved-on one and then this one, none for the
+            // refused: each says where the repository is now.
+            check(mut failures, said.len() == 2 && said[0].data.contains("smart/open/moved-on.git") && said[1].data.contains(moved), "the session says it, once for each change: $said")
             let t2 = prompt(port, r.key, sid, "again", mut failures)?
             let (_, o2) = turn_text(read_until_settled(port, r.key, sid, t2, 300_000)?.view_of(), t2)
             check(mut failures, o2 == "completed", "the next turn completed: $o2")

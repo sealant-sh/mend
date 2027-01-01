@@ -1,6 +1,7 @@
 # The tests of apps/mend-node that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 node.Claude Code keeps its own traffic to itself under Restricted alone, and a person's own setting wins
+node.a Git set put in the proxy is done at its own version, whatever the agent login's is
 node.a changed network policy waits a few seconds for the logins its proxy holds, then goes without them
 node.a failed preparation tries again further and further apart, at most ten minutes
 node.a guest that no longer has the process, or has it stopped already, counts as stopped

@@ -72,3 +72,16 @@ test "an open for a withdrawn login that did not take it out is made again after
     assert after_login_open(true, true) == LoginOpen.Again
     assert after_login_open(true, false) == LoginOpen.GiveUp
 }
+
+test "a Git set put in the proxy is done at its own version, whatever the agent login's is" {
+    // The login is at 11, the Git set at 9: once put there, the set is not due again, so a live
+    // agent's loop puts it there once, not at every look.
+    let s9 = git_now(9)
+    let held = git_version_held(.Some(s9.clone()), true)
+    assert held == 9
+    let .Some((_, _, version)) = broker_plan(true, 7, .Some(login_now(11, "")), .Some(s9)) else { assert false; return }
+    assert version == 11 && held != version
+    // A set with nothing in it holds nothing.
+    assert git_version_held(.Some(git_now(9)), false) == 0
+    assert git_version_held(.None, true) == 0
+}

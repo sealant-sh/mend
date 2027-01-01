@@ -28,6 +28,7 @@ test "what could not be shown is refused, in words that say what, and never call
         (HistoryFacts { known: known.clone(), tips: .NotAsked }, "unchecked"),
         (HistoryFacts { known: known.clone(), tips: .Seen { ids: [] }, probe: .TooLarge }, "too_large"),
         (HistoryFacts { known: known.clone(), tips: .Seen { ids: [] }, probe: .Failed }, "unchecked"),
+        (HistoryFacts { known: known.clone(), tips: .Seen { ids: [] }, probe: .NoGit }, "unchecked"),
         (HistoryFacts { known: known.clone(), tips: .Seen { ids: [] } }, "no_shared_history"),
     ]
     for (f, want) in cases {
@@ -41,4 +42,16 @@ test "what could not be shown is refused, in words that say what, and never call
     // The probe runs only after the tips were seen and hold nothing known, and only once.
     assert !(HistoryFacts { known: known.clone(), tips: .NotReadable }).wants_probe()
     assert !(HistoryFacts { known: known.clone(), tips: .Seen { ids: [] }, probe: .TooLarge }).wants_probe()
+}
+
+test "no known commit is not no dependence: once a session cloned the repository, the change waits for its base" {
+    // No session ever had a workspace: nothing was cloned from the old address.
+    assert history_of(HistoryFacts { cloned: false }, U) == History.Unneeded
+    // One did, and none has said its base yet: refused, in words that say what makes it possible.
+    let early = history_of(HistoryFacts { cloned: true }, U)
+    assert early is .Refused { code, words } && code == "unchecked" && words.contains("cannot be compared yet") && words.contains("first turn ends") && words.contains("Nothing was changed")
+    assert !(HistoryFacts { cloned: true }).wants_probe()
+    // A server with no git of its own says so, not that the fetch failed.
+    let no_git = history_of(HistoryFacts { known: ["aaa"], cloned: true, tips: .Seen { ids: [] }, probe: .NoGit }, U)
+    assert no_git is .Refused { words, .. } && words.contains("keeps no saves") && !words.contains("could not be fetched")
 }

@@ -156,7 +156,7 @@ pub fn broker_all(mut s: Slot) -> bool needs { runtime.Runtime, std.sys.Clock } 
     runtime.Runtime.broker(s.st.workspace, secrets, git, version, .None)?
     s.brokered_ms = now_ms()
     s.st.brokered = any_secret
-    s.st.git_version = if any_git { version } else { 0 }
+    s.st.git_version = git_version_held(s.git, any_git)
     true
 }
 
@@ -165,6 +165,13 @@ pub fn broker_all(mut s: Slot) -> bool needs { runtime.Runtime, std.sys.Clock } 
 priv fn put_brokered(mut s: Slot, l: LoginNow) needs { runtime.Runtime, std.sys.Clock } fails { Lost } {
     let _ = l
     let _ = broker_all(mut s) catch { e => fail Lost { why: "giving the workspace's proxy the login: ${show_runtime(e)}" } }
+}
+
+/// The version of the Git set the proxy holds once `git` is put there: the set's own, never the
+/// agent login's, so `git_due` says "done" after it whatever the login's version is; 0 for none.
+pub fn git_version_held(git: Option<GitNow>, any_git: bool) -> u64 {
+    if !any_git { return 0 }
+    match git { .Some(g) => g.version, .None => 0 }
 }
 
 /// Whether the Git logins the workspace's proxy holds are not the ones the server sent last.
@@ -998,6 +1005,9 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
         // A project's network policy reaches the proxy while the agent is up too, in a turn or
         // between turns: an owner who narrows it counts on seconds, not on the agent going idle.
         sync_network(mut s, up)
+        // A changed Git set reaches the proxy at once too, before the next turn is given: a
+        // repository's new address is fetched through its binding from that turn on.
+        sync_git(mut s)?
         let lends = (s.login is .Some(l) && !l.brokered.is_empty()) || (s.git is .Some(g) && !g.lends.is_empty())
         if lends && now_ms() > s.brokered_ms + BROKER_AGAIN_MS { if s.login is .Some(l) { put_brokered(mut s, l)? } else { let _ = broker_all(mut s) catch { e => fail Lost { why: "giving the workspace's proxy the Git login: ${show_runtime(e)}" } } } }
         advance(mut s, mut r, mut c, up)?

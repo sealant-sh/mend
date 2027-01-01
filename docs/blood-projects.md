@@ -70,9 +70,14 @@ The server knows commits of the old repository: each session's base commit, kept
 (`landings.commit_id`). In order,
 cheapest first:
 
-1. **Nothing depends on the old address**: no session ever had a base commit, no landing pushed.
-   Then there is nothing to prove, and the address changes. This is the case of a typo or an SSH
-   address fixed right after the project was made, which is the case #2368 sends people to.
+1. **Nothing depends on the old address**: no session of the project ever had a workspace, so
+   nothing was cloned from it, and no landing pushed. Then there is nothing to prove, and the
+   address changes. This is the case of a typo or an SSH address fixed right after the project was
+   made, which is the case #2368 sends people to. No known commit is not the same as no
+   dependence: a session whose workspace cloned the repository says which commit it started from
+   only when its first turn ends (the node's `Base`, with a store or without). Until then the
+   change is refused in words: the histories cannot be compared yet, and the person asks again
+   once that turn has ended.
 2. **An advertised tip is a known commit.** `git ls-remote` of the new address, through the
    address guard (`Dial.public_only`, and `--forge-host`), with the asker's own Git login for that
    host when they have one, or none. If any tip it advertises is a base commit or a landed commit,
@@ -88,7 +93,9 @@ cheapest first:
 If none of these shows it, the change is refused in words: "… shares no history with this
 project's sessions: if it is another repository, make a new project for it." If the new address
 cannot be reached (401, 404, an address the guard refuses), the words say so, and nothing changes.
-When step 3 stops at its bound (a very large repository), the change is refused as well, with no
+Step 3 runs the server's own git, which a server has only with a store: on one that keeps no saves,
+the change is refused with those words whenever step 2 did not show it. When step 3 stops at its
+bound (a very large repository), the change is refused as well, with no
 confirm that forces it: the words say that it could not be shown in time, and that a Git login for
 the host, if the person has none, lets the check reach the history faster.
 
@@ -112,7 +119,7 @@ go to one address or the other, depending on timing.
 |---|---|---|
 | A running workspace | Its record keeps the repository it was made with (`kept_by`). Its `origin` is the old address. | The next `Run` carries the old addresses (`repo_was`, nodeproto next). The node sets `origin` to the new address only where `origin` is one of them, updates the record, and the session says so: "the project's repository is at <new address> now; this workspace's `origin` follows it." An `origin` the agent or the person changed is left alone. |
 | A saved session | Its next workspace restores from saves, and the `.git/config` in them holds the old `origin`. | The same rule, right after the restore and before anything runs. |
-| Git bindings | Made from the current address; the lend key holds the URLs, so a change sends new ones (`ensure_git`). | The old address's binding goes, and the new one comes, with no login until asked (below). Under Restricted, a fetch from the old address is refused as not the project's. That is why `origin` follows. |
+| Git bindings | Made from the current address; the lend key holds the URLs, so a change sends new ones (`ensure_git`). | The old address's binding goes, and the new one comes, with no login until asked (below), before the next turn's `Run`. The node puts a changed set in the proxy at once, with an agent up between turns too (`sync_git` in `pump_run`), so that turn and every fetch after it go through the new binding. Under Restricted, a fetch from the old address is refused as not the project's. That is why `origin` follows. |
 | Git consents | `(person, repository)`, held only while the URL is the one answered for. | They no longer match, so each person is asked again, on the same host too: the new address may be a fork, and a login would push to a repository its owner never agreed to. |
 | Checkpoints and diffs | Keyed by project id, against commits. | Unchanged: the commits they name stay in the project's own repository. |
 | Landing and export | Push to the current address. | Go to the new address. A branch landed before stays where it went. |

@@ -30,6 +30,8 @@ pub enum Probe {
     TooLarge
     /// git failed for another reason.
     Failed
+    /// The server has no git of its own to run it with: it keeps no saves.
+    NoGit
 }
 
 /// What is known of the old repository, and what the new address showed.
@@ -37,6 +39,9 @@ pub enum Probe {
 pub struct HistoryFacts {
     /// Each session's base commit and each landed commit, of the project.
     pub known: Vec<str> = []
+    /// Whether any session of the project ever had a workspace, so cloned the old repository: with
+    /// none known, its base is not said yet (a session says it when its first turn ends).
+    pub cloned: bool = false
     pub tips: Tips = .NotAsked
     pub probe: Probe = .NotRun
 }
@@ -44,7 +49,8 @@ pub struct HistoryFacts {
 /// The decision, with the words of a refusal.
 @derive(Eq, Show)
 pub enum History {
-    /// Nothing depends on the old address: no session ever had a base commit, none landed.
+    /// Nothing depends on the old address: no session of the project ever had a workspace, so
+    /// nothing was cloned from it, and nothing landed.
     Unneeded
     /// A known commit is at the new address.
     Shares
@@ -63,7 +69,8 @@ pub fn HistoryFacts.wants_probe(f: HistoryFacts) -> bool {
 
 /// The decision for `f`, the new address being `url` (as the person reads it).
 pub fn history_of(f: HistoryFacts, url: str) -> History {
-    if f.known.is_empty() { return .Unneeded }
+    // No known commit is not no dependence: a session that cloned it has not said its base yet.
+    if f.known.is_empty() { return if f.cloned { not_yet() } else { .Unneeded } }
     match f.tips {
         .NotAsked => return .Refused { code: "unchecked", words: "the history of $url was not looked at: nothing was changed" },
         .NotReadable => return .Refused { code: "not_readable", words: "$url cannot be read with your Git login for its host, or with none if you have none: connect one that reads it, or check the address. Nothing was changed" },
@@ -75,7 +82,14 @@ pub fn history_of(f: HistoryFacts, url: str) -> History {
         .NotRun => no_history(url),
         .TooLarge => .Refused { code: "too_large", words: "the history of $url could not be looked through in time or within the bound the server keeps, so it could not be shown to share history with this project's sessions: nothing was changed. A Git login for its host, if you have none, reaches it faster" },
         .Failed => .Refused { code: "unchecked", words: "the history of $url could not be fetched to compare: nothing was changed" },
+        .NoGit => .Refused { code: "unchecked", words: "the history of $url could not be looked through: this server keeps no saves, so it has no git of its own to fetch it with. Nothing was changed. On a server started with a store, the same change is checked" },
     }
+}
+
+/// A session of the project cloned its repository and has not said yet which commit it started
+/// from, so there is nothing to compare with.
+priv fn not_yet() -> History {
+    .Refused { code: "unchecked", words: "the histories cannot be compared yet: a session of this project cloned its repository, and says which commit it started from when its first turn ends, with a store or without. Nothing was changed; ask again once that turn has ended" }
 }
 
 priv fn no_history(url: str) -> History {

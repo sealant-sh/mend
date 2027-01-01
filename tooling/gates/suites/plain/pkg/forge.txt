@@ -28,6 +28,7 @@ forge.an answer is read for whose the token is, its scopes and when it lapses, o
 forge.git's words keep no part of a login: the token, its Basic form, its base64, or whatever follows Authorization:
 forge.making a merge request: made, open already, no such base, or refused
 forge.making one: made, one open already, nothing to pull, no such base, and the rest
+forge.no known commit is not no dependence: once a session cloned the repository, the change waits for its base
 forge.only open pull requests are found: a closed or merged one is never the one there
 forge.the branch a merge request goes into is asked first, its name one path segment, and only a 404 says it is not there
 forge.the check sends the token in the forge's own header, and nowhere else

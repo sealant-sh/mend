@@ -20,7 +20,13 @@ test "a repository's new address is written only as it was checked, never while 
                 // Nothing known yet: no base commit, nothing landed.
                 let f0 = address_facts(g, 1)? ?? fail sql.Error.NotFound
                 assert f0.url == "https://git.test/acme/app" && f0.known.is_empty()
+                // No session had a workspace: nothing was cloned from it.
+                assert !f0.cloned
                 assert address_facts(g, 2)? is .None
+                // A session takes a workspace: cloned from it, though its base is not said yet.
+                let _ = sql"INSERT INTO workspaces (session_id, node_id, name, inc) VALUES ($sid::uuid, 'n1', 's-made-up', 1)".exec()?
+                let fc = address_facts(g, 1)? ?? fail sql.Error.NotFound
+                assert fc.cloned && fc.known.is_empty()
                 // A base commit and a landed one are what it is known by; a landing not pushed is not.
                 let _ = sql"UPDATE sessions SET base_commit = 'aaaa' WHERE id = $sid::uuid".exec()?
                 let _ = sql"INSERT INTO landings (session_id, by_id, branch, state, commit_id, when_secs) VALUES ($sid::uuid, $carol::uuid, 'mend/one', 'pushed', 'bbbb', 1), ($sid::uuid, $carol::uuid, 'mend/two', 'failed', 'cccc', 1)".exec()?

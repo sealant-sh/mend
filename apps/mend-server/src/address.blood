@@ -5,8 +5,9 @@ namespace mend.server
 // then is the change written, under the project's row, if the address is still the one checked
 // (`store.change_address`, 409 `moved` otherwise).
 //
-// The check, cheapest first (`forge.history_of`): nothing to check when the project knows no commit
-// of its repository; else the new address's advertisement, read through the address guard, with
+// The check, cheapest first (`forge.history_of`): nothing to check when no session of the project
+// ever had a workspace; refused, as not yet comparable, when one did and none has said its base
+// commit yet; else the new address's advertisement, read through the address guard, with
 // the asker's own Git login for that host alone (never a redirect followed with it); else a
 // commits-only fetch of every branch into a bare repository made for the check and deleted on every
 // way out, bounded in bytes (`Git.file_limit_bytes`) and time, and one `cat-file --batch-check` of
@@ -45,7 +46,7 @@ pub fn answer_address(req: http.Request, keep: Option<Keeping>, logins: Option<L
     if facts.url == url { return json_reply(200, api.AddressAnswer { result: "unchanged" }) }
     // The check, with nothing held.
     let person = g.person()
-    let checked = if facts.known.is_empty() { forge.History.Unneeded } else {
+    let checked = if facts.known.is_empty() { forge.history_of(forge.HistoryFacts { known: [], cloned: facts.cloned }, url) } else {
         let .Some(k) = logins else { return error_reply(503, "no_logins", "this server keeps no logins, and reaches no forge to check an address with: start it with --store-key-file") }
         if !Hub.forge_begin(person, FORGE_SLOTS) { return error_reply(503, "busy", "the server is checking an address or a Git login of yours already, or others' at the limit; try again in a second") }
         defer { Hub.forge_end(person) }
@@ -117,7 +118,7 @@ priv fn check_history(k: LoginKey, git: Option<gitrepo.Git>, person: str, u: for
     if facts.wants_probe() {
         facts.probe = match git {
             .Some(gg) => probe_history(k.forges, gg, u, auth, known),
-            .None => .Failed,
+            .None => .NoGit,
         }
     }
     forge.history_of(facts, u.text())
