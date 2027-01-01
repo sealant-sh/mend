@@ -106,7 +106,7 @@ priv fn tools_said(s: Saving, failures: Vec<str>) needs { std.sys.Env, std.sys.P
         .Ok(o) => std.sys.Stdio.eprintln("the workspace holds:\n${o.stdout}${o.stderr}"),
         .Err(e) => std.sys.Stdio.eprintln("the workspace could not be read: ${std.text.show(e.kind)}"),
     }
-    let ends = tools_db_text(s.r.db_url, "SELECT string_agg(e.seq::text || ' ' || e.kind || ' ' || e.data::text, E'\\n' ORDER BY e.seq) FROM session_events e WHERE e.session_id = '${s.sid}'::uuid AND e.kind IN ('turn.settled', 'turn.stopping', 'save.settled')")
+    let ends = tools_db_text(s.r.db_url, "SELECT string_agg(e.seq::text || ' ' || e.kind || ' ' || e.data::text, E'\\n' ORDER BY e.seq) FROM session_events e WHERE e.session_id = '${s.sid}'::uuid AND e.kind IN ('turn.queued', 'turn.running', 'turn.settled', 'turn.stopping', 'save.settled')")
     std.sys.Stdio.eprintln("how each turn and save ended:\n$ends")
     for (part, file) in [("node", s.node_log.clone()), ("server", s.server_log.clone())] {
         let text = std.sys.Fs.read_text(file) ?? ""
@@ -352,10 +352,7 @@ priv fn land_ends(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns
         let _ = read_until_settled(s.port, s.r.key, s.sid, t3, 240_000)?
         // The stop's final save holds every process still until a turn comes: the next prompt
         // once it is saved, as a person's after a stop (removal's `prompt_in_grace`).
-        let (saved, saves) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
-        check(mut failures, saved, "the stop says saved: $saves")
-        let (ws_saved, labels) = wait_label(s, 1, "saved", 60_000)
-        check(mut failures, ws_saved, "the workspace reads saved: $labels")
+        // PROBE, not for merge: the old order, the prompt at once after the stop, to see how t4 ends.
         // 4. The agent dies while its call waits: the ask is closed, and nothing is pushed.
         let t4 = prompt(s.port, s.r.key, s.sid, "land:fix-die", mut failures)?
         if ask_for(s, seen, "fix-die", mut failures) is .Some((q, a)) {
