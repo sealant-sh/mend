@@ -373,11 +373,10 @@ pub const STOP_FLUSH_MS: u64 = 2_000
 
 /// Waits for SIGTERM or SIGINT until `served` is set. On one, the node ends as a kill ends it,
 /// touching no slot, workspace or file: its export is given at most `STOP_FLUSH_MS` to send what
-/// it holds, the signal is raised again at this process, and, as every thread still blocks it,
-/// the node ends with the code a shell gives a process that signal ended (143 for SIGTERM, 130
-/// for SIGINT), which its unit counts as a clean stop (`SuccessExitStatus`). Its sessions' turns
+/// it holds, and the node ends with the code a shell gives a process that signal ended (143 for
+/// SIGTERM, 130 for SIGINT), which its unit counts as a clean stop (`SuccessExitStatus`). Its sessions' turns
 /// go on in their workspaces (`KillMode=process`).
-priv fn stop_on_signal(inbox: std.sync.Channel<std.sys.SignalWatcher>, q: telemetry.export.Queue, worker_done: std.sync.WaitFlag, served: std.sync.WaitFlag) needs { std.Log, std.sys.Signals, std.sys.Process, std.sys.Clock } {
+priv fn stop_on_signal(inbox: std.sync.Channel<std.sys.SignalWatcher>, q: telemetry.export.Queue, worker_done: std.sync.WaitFlag, served: std.sync.WaitFlag) needs { std.Log, std.sys.Signals, std.sys.Process } {
     let .Ok(w) = inbox.try_recv() else {
         std.Log.log(.Warn, "node", "cannot watch for SIGTERM: a stop ends this machine's node at once, and what its export holds is lost")
         return
@@ -395,15 +394,8 @@ priv fn stop_on_signal(inbox: std.sync.Channel<std.sys.SignalWatcher>, q: teleme
         q.shutdown()
         let _ = worker_done.wait_timeout(STOP_FLUSH_MS * 1_000_000 + 500_000_000)
         w.close() ?? ()
-        // kill: the signal goes to this node's own process alone: its own pid, as getpid gives
-        // it, never a pid read from anywhere, never its parent, a process group or -1. With the
-        // watcher closed the signal is not blocked here, so its default action ends the node as a
-        // kill always has.
-        let _ = try std.sys.Process.kill(std.sys.Process.pid().to_u64(), number) // discard: a signal that did not go leaves the exit below to end it
-        std.sys.Clock.sleep(std.time.millis(100))
-        // Still here: the other threads block the signal, and closing the watcher gives back
-        // only this thread's mask, so it waits for one that never takes it. The node ends with
-        // the code a shell gives a process that signal ended.
+        // It ends with the code a shell gives a process that signal ended. It does not raise the
+        // signal again: every thread blocks it, so it would never be taken.
         std.sys.Process.exit((128 + number).to_u8())
     }
 }
