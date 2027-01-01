@@ -22,6 +22,12 @@ priv fn stress_done(port: u16, key: str, sid: str, t: str, label: str, ms: u64) 
     (outcome == "completed" && text == reply_to(label, 10), outcome)
 }
 
+/// How many holds session `sid`'s stand-in has said it went into ("held <turn>"), 0 while its
+/// workspace or the file is not there yet.
+priv fn stress_holds(r: Rig, sid: str) -> u64 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    match try in_workspace(r, sid, "agent", "grep -c '^held ' /tmp/fake-codex.hold 2>/dev/null || echo 0") { .Ok(o) => std.num.parse_u64(o.stdout.trim()) ?? 0, .Err(_) => 0 }
+}
+
 /// What Docker lists of session `sid`'s containers now: id, name, state, creation and status.
 priv fn stress_listed(sid: str) -> str needs { std.sys.Process } {
     match try sh_run("docker ps -a --no-trunc --format '{{.ID}} {{.Names}} {{.State}} created {{.CreatedAt}} {{.Status}}' | grep -F '${sid.replace("-", "")}' || echo none") { .Ok(x) => x.stdout.trim(), .Err(_) => "docker ps did not run" }
@@ -104,9 +110,11 @@ priv fn stress_rounds(kit: Kit, offset: u64) -> bool needs { linux.Sys, std.sys.
             let ta = prompt(port, r.key, a, "hold a $k", mut failures)?
             let tb = prompt(port, r.key, b, "hold b $k", mut failures)?
             let deadline = now_ns() + 120_000_000_000
-            while now_ns() < deadline && (phase_of(port, r.key, a)? != "running" || phase_of(port, r.key, b)? != "running") { sleep_ms(100) }
+            while now_ns() < deadline && (stress_holds(r, a) < rounds + 1 || stress_holds(r, b) < rounds + 1) { sleep_ms(200) }
+            let (ha, hb) = (stress_holds(r, a), stress_holds(r, b))
+            check(mut failures, ha >= rounds + 1 && hb >= rounds + 1, "$said_round: both stand-ins say they are in their holds within 120 s: $ha, $hb")
             let (pa, pb) = (phase_of(port, r.key, a)?, phase_of(port, r.key, b)?)
-            check(mut failures, pa == "running" && pb == "running", "$said_round: both held turns run at once within 120 s: $pa, $pb")
+            check(mut failures, pa == "running" && pb == "running", "$said_round: both held turns run at once: $pa, $pb")
             let at_start = "at ${std.sys.Clock.now() / 1_000_000} ms: a ${stress_listed(a)} | b ${stress_listed(b)}"
             if !failures.is_empty() { break }
             if silence > 0 { sleep_ms(silence * 1_000) } // wait: the silence of a held turn is what this round varies
