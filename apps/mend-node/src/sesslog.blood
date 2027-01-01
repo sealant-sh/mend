@@ -198,6 +198,14 @@ pub struct ToolOpRec {
 /// The most requests a session keeps once they are done, so a repeated answer is known.
 pub const MAX_DONE_REQUESTS: u64 = 256
 
+/// One repository of a session of several, as the server said it (`Run.repos`).
+@derive(std.Json, Eq, Show)
+pub struct SessRepo {
+    pub name: str
+    pub url: str
+    pub was: Vec<str> = []
+}
+
 @derive(std.Json, Eq, Show)
 pub struct SessionState {
     pub session: str
@@ -209,6 +217,10 @@ pub struct SessionState {
     /// The repository's earlier addresses, as the server last said them (`Run.repo_was`): a
     /// workspace whose `origin` is one of them follows `repo`.
     pub repo_was: Vec<str> = []
+    /// Every repository of a session of several, as its first turn said them: none for a project
+    /// of one, whose repository is `repo`. A repository added to the project later joins new
+    /// sessions only (docs/blood-repositories.md).
+    pub repos: Vec<SessRepo> = []
     /// Codex's thread, once it said which. Each later process resumes it.
     pub thread: str
     /// The current `codex app-server` process in the guest, or "".

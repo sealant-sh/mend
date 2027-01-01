@@ -30,7 +30,7 @@ priv const UNCERTAIN_WRITE: str = "the node stopped while it was writing to the 
 pub enum SlotMsg {
     /// Serve `session`. `gen` numbers the assignment, and the slot names it in what it says.
     Assign { session: str, gen: u64 }
-    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false, trace: str = "", repo_was: Vec<str> = [], project: str = "" }
+    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false, trace: str = "", repo_was: Vec<str> = [], project: str = "", repos: Vec<nodeproto.RunRepo> = [] }
     /// The person's answer to request `request`.
     Answer { request: str, decision: str, keys: Vec<str>, values: Vec<str> }
     /// The session owner's login for its agent, newest first.
@@ -517,7 +517,7 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             s.release = true
             return
         },
-        .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace, repo_was, project } => {
+        .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace, repo_was, project, repos } => {
             // The server gives this node a turn: the session runs here again.
             if s.st.moved {
                 s.st.moved = false
@@ -543,6 +543,9 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             log_entry(mut s, up, turn, .Taken, NO_SRC)?
             s.st.turns.push(TurnRec { turn: turn.clone(), held: "taken", outcome: "", stop: false, reason: "", codex: "", ask, trace: trace.clone() })
             if s.st.repo.is_empty() { s.st.repo = repo.clone() }
+            if s.st.repos.is_empty() && !repos.is_empty() {
+                for r in repos { s.st.repos.push(SessRepo { name: r.name.clone(), url: r.url.clone(), was: r.was.clone() }) }
+            }
             if s.st.project.is_empty() && !project.is_empty() { s.st.project = project.clone() }
             // The project's repository has a new address that shares its history: the session
             // follows it only from one of its earlier ones (docs/blood-projects.md). Any other is
@@ -888,7 +891,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // comes meanwhile waits in the inbox, since nothing from here to `drive`'s `has_work`
         // reads it, and the loop opens again for it with the code. Keep it so: a read of the inbox
         // in between would run that turn on a workspace with no code.
-        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), user: s.node_user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true, code_later: !has_work(s), project: s.st.project.clone(), keep_root: if s.cfg.no_keep { "" } else { s.cfg.ctx.root.clone() }, keep_guest: s.cfg.ctx.guest.clone(), keep_path: s.cfg.ctx.path.clone(), keep_tokens: s.cfg.test_bridge_tokens.clone(), clone_trace: s.cfg.test_clone_trace.clone() }
+        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), repos: s.st.repos.clone(), user: s.node_user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true, code_later: !has_work(s), project: s.st.project.clone(), keep_root: if s.cfg.no_keep { "" } else { s.cfg.ctx.root.clone() }, keep_guest: s.cfg.ctx.guest.clone(), keep_path: s.cfg.ctx.path.clone(), keep_tokens: s.cfg.test_bridge_tokens.clone(), clone_trace: s.cfg.test_clone_trace.clone() }
         let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
         start.end_with(if opened.is_ok() { .Ok } else { .Error }, [])
         match move opened {
