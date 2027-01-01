@@ -110,6 +110,10 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
     try {
       await use(server);
     } finally {
+      // The page outlives the server (this fixture needs it): what it still asks for while the
+      // server stops must not reach a test's route, whose `route.fetch` would then fail a test
+      // that passed. Its routes go first, and a handler still running is let go.
+      await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => undefined);
       await server.stop();
       if (info.status !== info.expectedStatus) await info.attach("server.log", { body: server.log(), contentType: "text/plain" });
     }
