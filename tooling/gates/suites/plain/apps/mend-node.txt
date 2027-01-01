@@ -42,10 +42,13 @@ node.a prompt sent as its session gives its slot back is never lost, whatever th
 node.a proxy is given a new version at once, whatever came of the last; only a failed try of the same version waits
 node.a replay's tail never starts inside an escape sequence or a character, whatever the cut, and however the stream came
 node.a replay's tail starts at a line when its window holds one
+node.a repository git can't read is said once by its name and restored as saved, one the save did not hold is said and never brought in again, and one at a commit or unborn says nothing
 node.a repository that did not come in is said by its name, and how it came: cloned or brought in
 node.a repository's format is one a workspace takes, and a full disk of this machine is told apart
 node.a resize while typing leaves the input's reply to its input, so what is typed after still goes
 node.a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while
+node.a restored repository is read as the guest found it, any bytes, a kind it does not know left out and what git said clipped
+node.a restored workspace of several says it has its code whatever its first repository is: its commit, or HEAD when it is gone, unborn or unreadable, never empty, so no later start brings its code in again
 node.a served workspace of another runtime is told how to keep its work, never to remove it
 node.a session's repositories are what its first turn named, for good: a session of one stays one when a later turn names two
 node.a set of refs is one text whatever order git lists them in, and another for any moved ref or HEAD

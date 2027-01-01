@@ -8,4 +8,5 @@ store.a node's words on its image are kept to 400 bytes, cut at a character's st
 store.a part is named as a person knows it, two kinds of build files told apart by their platform
 store.a recover says the files it leaves out, the save it goes back to, and nothing of chains or captures
 store.a uuid is told apart from text that only looks like one
+store.an export of a session of several is refused saying when its code was last saved, and that what came since is only in the workspace, never that it is in its saves
 store.every audit action listed is written by some change of the store's, and every one written is listed

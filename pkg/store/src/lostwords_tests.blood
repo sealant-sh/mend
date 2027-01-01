@@ -56,3 +56,10 @@ test "a recover says the files it leaves out, the save it goes back to, and noth
     assert earlier == "The code goes back to its save at 31 Dec 13:42 UTC. What was saved of it after that isn't used, and can't be gone back to."
     for s in [without, one, earlier] { assert plain_words(s) }
 }
+
+test "an export of a session of several is refused saying when its code was last saved, and that what came since is only in the workspace, never that it is in its saves" {
+    let w = several_export_refusal("30 Dec 14:05 UTC")
+    assert w.contains("several repositories") && w.contains("last saved at 30 Dec 14:05 UTC") && w.contains("only there") && w.contains("left as it is")
+    assert !w.contains("stays in its saves")
+    assert several_export_refusal("").contains("Nothing of its code was ever saved")
+}

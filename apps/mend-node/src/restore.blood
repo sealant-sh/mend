@@ -346,10 +346,12 @@ pub const HEADS_MOVED: str = "the worktree's heads moved while they were restore
 /// guest has restored them before the take, and the take is only while the heads restored are
 /// the worktree's heads. A restore that cannot be done leaves the old workspace holding the
 /// worktree; one whose heads moved fails with `HEADS_MOVED`, nothing taken. Then the guest is told
-/// the lease's epoch and saves. Returns the lease and the commit the repository is at: "HEAD"
-/// for a repository with no commit, and "" when none was registered, so its code must be brought
-/// in. A step of the workspace's start (`start.restore`) under `parent`, the start's.
-pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, session: str, workspace: str, peek: nodeproto.LeaseGiven, parent: Option<std.log.SpanContext> = .None) -> (LeaseFile, str) needs { std.Log, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Broke } {
+/// the lease's epoch and saves. Returns the lease, the commit the repository is at ("HEAD" for a
+/// repository with no commit, and "" when none was registered, so its code must be brought in),
+/// and what to say once of a session of several's repositories (`names`, none for a session of
+/// one) as they came back (`look_restored`). A step of the workspace's start (`start.restore`)
+/// under `parent`, the start's.
+pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, session: str, workspace: str, peek: nodeproto.LeaseGiven, parent: Option<std.log.SpanContext> = .None, names: Vec<str> = []) -> (LeaseFile, str, Vec<str>) needs { std.Log, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Broke } {
     let sp = std.Log.span_at(.Info, "node.start", parent, "start.restore", [.Str(telemetry.RUNTIME, cfg.ctx.runtime), .Str(telemetry.SESSION_ID, session), .Str(telemetry.STATE, "server")])
     defer sp.end()
     errdefer sp.mark_error()
@@ -404,13 +406,22 @@ pub fn restore_from_server(cfg: Serve, mut c: guesthost.Conn<runtime.Channel>, s
     if coded {
         c.keep(keep_of(cfg.user, g.worktree, g.epoch)) catch { e => fail guest_failed("telling the restored workspace what to save", e) }
     }
-    let head = exec(mut c, cfg.user, ["git", "-C", REPO, "rev-parse", "HEAD"], "/", [])?
-    let at = if head.ok() { (head.out.to_str() ?? "").trim() } else { "" }
-    let base = if !coded { "" } else if at.is_empty() { "HEAD" } else { at }
+    // A session of several: each repository as it came back, and the first's commit. Of one: its
+    // repository's, "HEAD" when git says none.
+    let said: Vec<str> = []
+    let base = if !coded { "" } else if names.len() > 1 {
+        let (b, words) = look_restored(mut c, cfg.user, session, names)
+        said = words
+        b
+    } else {
+        let head = exec(mut c, cfg.user, ["git", "-C", REPO, "rev-parse", "HEAD"], "/", [])?
+        let at = if head.ok() { (head.out.to_str() ?? "").trim() } else { "" }
+        if at.is_empty() { RESTORED_NO_COMMIT } else { at }
+    }
     let l = LeaseFile { session: session.clone(), workspace: workspace.clone(), worktree: g.worktree.clone(), project: g.project.clone(), epoch: g.epoch, recipient: g.recipient.clone() }
     std.Log.log(.Info, "node.restore", "session $session: restored ${wanted.len()} chains under epoch ${g.epoch}: ${done.objects} objects, ${done.bytes / 1_048_576} MiB fetched in $fetch_ms ms (${done.skipped} already here), ${now_ms() - t0} ms in all", [.Str(telemetry.SESSION_ID, session)])
     say_restore(reach, session, workspace, "restored", .None)
-    (l, base)
+    (l, base, said)
 }
 
 /// Heads as the records say them: each chain, its capture and the start of its id.

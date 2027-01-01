@@ -21,3 +21,16 @@ pub fn run_repositories(session_id: str) -> Vec<nodeproto.RunRepo> needs { sql.D
     for r in rows { out.push(nodeproto.RunRepo { name: r.name.clone(), url: r.url.clone(), was: if r.was.is_empty() { [] } else { r.was.split("\n") } }) }
     out
 }
+
+/// Whether session `id` is of several repositories (`session_repositories`).
+pub fn session_of_several(id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return false }
+    sql"SELECT EXISTS (SELECT 1 FROM session_repositories WHERE session_id = $id::uuid)".scalar<bool>()?
+}
+
+/// When session `id`'s code was last saved, as a person reads it (`utc_clock_sql`), "" for never.
+pub fn code_saved_at(id: str) -> str needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return "" }
+    let at = utc_clock_sql("max(c.registered_at)")
+    sql"SELECT coalesce(${sql.frag(at)}, '') FROM captures c JOIN worktrees t ON t.id = c.worktree_id WHERE t.session_id = $id::uuid AND c.chain = 'repo'".scalar<str>()?
+}

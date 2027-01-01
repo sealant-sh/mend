@@ -661,8 +661,8 @@ priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, in
     let prompt = std.sys.Fs.read_text(prompt_path(s.dir, input.turn)) catch { _ => fail Lost { why: "the prompt of turn ${input.turn} is not on this node" } }
     // A repository given a new address since this workspace started: its origin follows before the
     // turn, from one of the earlier addresses only (`follow_origin`).
-    if r.live && !s.st.repo_was.is_empty() && is_url(s.st.repo) {
-        follow_origin(mut c, Want { id: s.st.workspace.clone(), image: "", repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), user: s.node_user.clone(), session: s.st.session.clone() })
+    if r.live {
+        follow_origin(mut c, Want { id: s.st.workspace.clone(), image: "", repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), repos: s.st.repos.clone(), user: s.node_user.clone(), session: s.st.session.clone() })
     }
     // A session of several repositories: each one's commands and skills linked up again before the
     // turn, so one added or removed since is right (several.blood).

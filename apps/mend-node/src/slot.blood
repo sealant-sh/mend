@@ -327,6 +327,23 @@ priv fn say_lfs(mut s: Slot, up: std.sync.Channel<Up>) needs { std.sys.Fs } fail
     save(s)?
 }
 
+/// Says once, on the record of the turn that runs, what the restore found of a session of
+/// several's repositories (`look_restored`), then forgets it: a later start of the same workspace
+/// says nothing again.
+priv fn say_restored(mut s: Slot, up: std.sync.Channel<Up>, rec: WorkspaceRecord) needs { std.sys.Fs } fails { Broke } {
+    let open = s.st.turns.find { t => !rec_ended(t) }
+    let .Some(t) = open else { return }
+    let turn = t.turn.clone()
+    log_entry(mut s, up, turn, .Item {
+        id: "mend-restored-${turn}", kind: "notice", status: "finished", agent_type: "mend", title: "As the workspace was saved",
+        text: std.text.join(rec.restored, "\n"),
+        failed: false, data: "", cut: false,
+    }, NO_SRC)?
+    let kept = rec.clone()
+    kept.restored = []
+    save_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace), kept)?
+}
+
 /// Appends an entry and hands it to the link.
 priv fn log_entry(mut s: Slot, up: std.sync.Channel<Up>, turn: str, move body: nodeproto.Body, src: Src) needs { std.sys.Fs } fails { Broke } {
     let e = s.log.append(turn, move body, src) catch { e => fail io("append to the session log", e) }
@@ -912,6 +929,13 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
                         fail b
                     }
                 }
+                if !rec.restored.is_empty() {
+                    let said = try say_restored(mut s, up, rec)
+                    if said is .Err(b) {
+                        hang_up(conn)
+                        fail b
+                    }
+                }
                 // Every turn's ask, taken by the guest before anything of it runs: a turn whose ask
                 // a later one overtook, or that the workspace refuses, is not run.
                 let took = try deliver_turns(mut s, mut conn, up)
@@ -1216,8 +1240,10 @@ priv fn prepare_once(cfg: Serve, session: str, workspace: str, move w: Want) -> 
             bare.no_code = true
             let (made, c) = open_workspace(cfg.ctx, bare)?
             let conn = c
-            let restored = try restore_from_server(cfg, mut conn, session, workspace, peek, parent)
-            let (l, base) = match move restored {
+            let names: Vec<str> = []
+            for r in w.repos { names.push(r.name.clone()) }
+            let restored = try restore_from_server(cfg, mut conn, session, workspace, peek, parent, names)
+            let (l, base, said) = match move restored {
                 .Ok(x) => x,
                 .Err(b) => {
                     hang_up(conn)
@@ -1226,6 +1252,7 @@ priv fn prepare_once(cfg: Serve, session: str, workspace: str, move w: Want) -> 
             }
             let rec2 = made
             rec2.base = base
+            rec2.restored = said
             let saved2 = try save_workspace(dir, rec2)
             let saved = try save_lease(dir, l)
             if saved.is_err() || saved2.is_err() {
