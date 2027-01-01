@@ -412,9 +412,13 @@ saying what happened.
   or 308 to a bound repository's `info/refs` is `repository_moved`, its new address read from
   `Location` by `moved_address`: only `https://`, no login in it, a host the parser reads, a path of
   letters, digits and `-._~/` with git's `/info/refs` and the query taken off, at most 256 bytes,
-  or none. "the repository moved to <address>. An owner can allow <host> in the network policy
-  until the project's address can be changed.", with the owner's command; to be worded again when
-  a project's address can change (SLNT-1799). The address is in the session's record alone, as a
+  or none. Under Restricted: "the repository moved to <address>. An owner can allow its new address
+  in the network policy until the project's address can be changed.", with the owner's command for
+  that repository's path alone (`mend project network <p> allow <host>[:port]/<path>/`): a rename
+  on a forge is the same host with another path, and allowing the host whole would open all of it.
+  Under Standard, where git follows the move by itself and only a lent login may not: "the
+  repository moved to <address>; this project still has its old one.", with no command. Both to be
+  worded again when a project's address can change (SLNT-1799). The address is in the session's record alone, as a
   host is.
 - **The server says it** as `network.refused` (`docs/blood-api.md`), the sentence and its command
   apart (`command`), so `mend` prints the command on a line of its own and the console shows it to

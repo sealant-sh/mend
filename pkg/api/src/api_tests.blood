@@ -156,12 +156,23 @@ test "a repository that needs a Git login, or moved, is said with what to do, an
     // A host whose name does not say its forge: the words name the command, with no guess.
     assert refused_command("git_login_needed", "git.acme.test", "web") == ""
     assert refused_words("git_login_needed", "git.acme.test", "web").ends_with("with mend connect.")
+    // A move under Restricted: its new address, and the owner's command for that repository's path
+    // alone, never the whole host (a rename on GitHub is the same host, another path).
     let moved = refused_words("repository_moved", "github.com", "web", "", "https://github.com/acme/new-app.git")
-    assert moved == "the repository moved to https://github.com/acme/new-app.git. An owner can allow github.com in the network policy until the project's address can be changed."
-    assert refused_command("repository_moved", "github.com", "my app", "", "https://git.new.test:8443/acme/app") == "mend project network 'my app' allow git.new.test"
+    assert moved == "the repository moved to https://github.com/acme/new-app.git. An owner can allow its new address in the network policy until the project's address can be changed."
+    assert refused_command("repository_moved", "github.com", "web", "", "https://github.com/acme/new-app.git") == "mend project network web allow github.com/acme/new-app.git/"
+    assert refused_command("repository_moved", "github.com", "my app", "", "https://git.new.test:8443/acme/app") == "mend project network 'my app' allow git.new.test:8443/acme/app/"
+    assert !refused_command("repository_moved", "github.com", "web", "", "https://github.com/acme/new-app.git").ends_with(" allow github.com")
+    // Under Standard there is no policy to allow anything in: git follows the move by itself, and
+    // what is true is that the project still has its old address. No command.
+    let std_moved = refused_words("repository_moved", "github.com", "web", "", "https://github.com/acme/new-app.git", false)
+    assert std_moved == "the repository moved to https://github.com/acme/new-app.git; this project still has its old one."
+    assert refused_command("repository_moved", "github.com", "web", "", "https://github.com/acme/new-app.git", false) == ""
+    assert !refused_words("repository_moved", "github.com", "web", "", "", false).contains("network policy")
     // A move said with no address: no command, and no address made up.
     assert refused_words("repository_moved", "github.com", "web").contains("check the project's address")
     assert refused_command("repository_moved", "github.com", "web") == ""
+    assert address_rule("https://h.test/a/b.git") == "h.test/a/b.git/" && address_rule("https://h.test:8443/a") == "h.test:8443/a/" && address_rule("https://h.test/") == "" && address_rule("http://h.test/a") == ""
     assert address_host("https://h.test/a") == "h.test" && address_host("https://h.test:8443/a") == "h.test" && address_host("https://[::1]:8443/a") == "[::1]" && address_host("http://h/a") == ""
     // The event leaves the command out where there is none.
     let e = NetworkRefused { host: "github.com", code: "never_reachable", count: 1, words: "x" }
