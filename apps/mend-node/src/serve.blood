@@ -93,6 +93,8 @@ priv struct Book {
     env: Option<SlotMsg> = .None
     /// The session's tools token the server last sent, the same way.
     tools: Option<SlotMsg> = .None
+    /// Positions whose entry went in another's place (`nodeproto.told`), said once each.
+    untold: Vec<u64> = []
 }
 
 priv fn new_book() -> Book { Book { last: 0, acked: 0, sent: 0, synced: false, pending: [], slot: .None, queue: [], waiting: false, retry_at: 0 } }
@@ -135,6 +137,9 @@ priv struct Desk {
     /// Stops the keeper's channel had no room for yet, as (session, terminal, why): offered again
     /// each turn, never dropped.
     stops: Vec<(str, str, str)> = []
+    /// For tests (`MEND_NODE_TEST_UNTOLD_ITEMS`): each item goes as one the server would refuse
+    /// (a kind over its bound), as the node's own clips would never make it.
+    test_untold_items: bool = false
 }
 
 priv fn take_book(mut d: Desk, session: str) -> Book {
@@ -282,9 +287,33 @@ priv fn sleep_ms(ms: u64) {
     let _ = flag.wait_timeout(ms * 1_000_000)
 }
 
-priv fn put(mut c: Chan, m: nodeproto.ToServer) {
+priv fn put(mut c: Chan, m: nodeproto.ToServer) needs { std.Log } {
+    // What the server would refuse, and drop this machine's whole connection for, never goes: it
+    // is said here, in a record, with the word the server's check gives, never its contents. A log
+    // entry never comes here refused (`send_entries` tells each as the server takes it), and a
+    // hello is refused before it is made ready (`hello_refused`).
+    if m.problem() is .Some(word) {
+        std.Log.log(.Error, "node.link", "a message the server would refuse for its $word was not sent", [.Str(telemetry.ERROR_KIND, "node.untold"), .Str(telemetry.ERROR_PLACE, "node.link.put")])
+        return
+    }
+    for f in frames_of(m) { wire.put(mut c.out, f.view_of(), nodeproto.MAX_FRAME) ?? () }
+}
+
+/// `m` encoded, in frames the server takes: one, or a batch of entries over `MAX_FRAME` once
+/// encoded split in two until each half fits, in order. One message that fits no frame on its own
+/// is none, and said. Each entry the batcher takes is far below the limit (`BATCH_BYTES`), so a
+/// split is a guard, not a way.
+pub fn frames_of(m: nodeproto.ToServer) -> Vec<Vec<u8>> needs { std.Log } {
     let body = nodeproto.encode_to_server(m)
-    wire.put(mut c.out, body.view_of(), nodeproto.MAX_FRAME) ?? ()
+    if body.len() <= nodeproto.MAX_FRAME { return [body] }
+    if m is .Entries { session, entries } && entries.len() > 1 {
+        let half = entries.len() / 2
+        let out = frames_of(.Entries { session: session.clone(), entries: entries.slice(0, half) })
+        for f in frames_of(.Entries { session: session.clone(), entries: entries.slice(half, entries.len()) }) { out.push(f.clone()) }
+        return out
+    }
+    std.Log.log(.Error, "node.link", "a message of ${body.len()} bytes, over the ${nodeproto.MAX_FRAME} a frame holds, was not sent", [.Str(telemetry.ERROR_KIND, "node.untold"), .Str(telemetry.ERROR_PLACE, "node.link.frames_of")])
+    []
 }
 
 /// Hands what was queued to the tunnel and writes what the socket takes. Fails when the channel
@@ -564,8 +593,31 @@ priv fn take_ack(mut b: Book, upto: u64) {
     b.pending.retain { e => e.pos > b.acked }
 }
 
+/// Entry `e` of session `id` as the server takes it (`nodeproto.told`), at its own position: as it
+/// is, or what goes in its place. The first time a position goes in another's place it is said in
+/// a record, and where the agent waits for what nobody would see, the session's slot is told to
+/// end the turn: that message is returned (`SlotMsg.Untold`). The entry on the disk keeps its
+/// real body.
+priv fn told_entry(mut b: Book, id: str, e: nodeproto.Entry, test_untold_items: bool) -> (nodeproto.Entry, Option<SlotMsg>) needs { std.Log } {
+    let body = e.body.clone()
+    if test_untold_items && body is .Item { .. } {
+        body = match body { .Item { id, status, agent_type, title, text, failed, data, cut, .. } => .Item { id, kind: "k".repeat(65), status, agent_type, title, text, failed, data, cut }, other => other }
+    }
+    let t = nodeproto.told(body, e.pos)
+    if t is .As { return (e.clone(), .None) }
+    let first = !b.untold.contains(e.pos)
+    if first {
+        b.untold.push(e.pos)
+        std.Log.log(.Error, "node.link", "session $id: the entry at position ${e.pos} went as another the server takes: it would have refused it", [.Str(telemetry.SESSION_ID, id), .Str(telemetry.ERROR_KIND, "node.untold"), .Str(telemetry.ERROR_PLACE, "node.link.told_entry"), .Uint(telemetry.COUNT, e.pos)])
+    }
+    let out = e.clone()
+    out.body = nodeproto.told_body(body, e.pos)
+    let end: Option<SlotMsg> = if first && t is .InsteadEnding { .. } { .Some(.Untold { turn: e.turn.clone() }) } else { .None }
+    (out, end)
+}
+
 /// Puts each synced session's entries after what was sent on the channel, a batch at a time.
-priv fn send_entries(mut c: Chan, mut d: Desk) {
+priv fn send_entries(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>) needs { std.Log } {
     let ids: Vec<str> = []
     for id in d.books.keys_view() { ids.push(id.clone()) }
     for id in ids {
@@ -581,7 +633,15 @@ priv fn send_entries(mut c: Chan, mut d: Desk) {
                 // In flight beyond the budget waits for the server's acknowledgement.
                 if mine.sent - mine.acked > 0 && bytes + size > IN_FLIGHT_BYTES { break }
                 bytes += size + 64
-                batch.push(e.clone())
+                let (told, end) = told_entry(mut mine, id, e, d.test_untold_items)
+                batch.push(told)
+                // The session's slot ends the turn; without one, it waits with its other messages.
+                if end is .Some(m) {
+                    match mine.slot {
+                        .Some(i) => { let _ = inboxes[i].send(m.clone()) },
+                        .None => mine.queue.push(m.clone()),
+                    }
+                }
             }
             if batch.get_view(batch.len().saturating_sub(1)) is .Some(last) { mine.sent = last.pos }
             if !batch.is_empty() { put(mut c, .Entries { session: id.clone(), entries: batch }) }
@@ -783,7 +843,7 @@ priv fn talk(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: Vec<s
             on_server(q, mut c, mut d, inboxes, terms, keep, move m)?
         }
         seat_waiting(mut d, inboxes, now_ms())
-        send_entries(mut c, mut d)
+        send_entries(mut c, mut d, inboxes)
         if c.out.is_empty() && now >= c.said_ms + nodeproto.BEAT_MS { put(mut c, .Beat) }
         if !c.out.is_empty() { c.said_ms = now }
         flush_chan(mut c)?
@@ -793,9 +853,10 @@ priv fn talk(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: Vec<s
 
 /// Runs the channel until the slots are gone: connects, says hello, and passes messages both ways.
 priv fn run_link(q: telemetry.export.Queue, cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync.Channel<SlotMsg>>, terms: std.sync.Channel<TermJob>, keep: std.sync.Channel<TermJob>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { std.sys.Process, std.Log, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Poll, ossl.Sys, linux.Sys , runtime.Runtime, std.sys.Env} {
-    let d = Desk { books: Map.new(), seats: [], line: [], answers: [], root: cfg.ctx.root.clone(), next_gen: 0, reports_can: if cfg.no_reports { .Off } else { q.can() }, sweep_every: term_sweep_ms(), unattached_ms: term_unattached_ms(), keep_on: !cfg.no_keep }
+    let d = Desk { books: Map.new(), seats: [], line: [], answers: [], root: cfg.ctx.root.clone(), next_gen: 0, reports_can: if cfg.no_reports { .Off } else { q.can() }, sweep_every: term_sweep_ms(), unattached_ms: term_unattached_ms(), keep_on: !cfg.no_keep, test_untold_items: std.sys.Env.var("MEND_NODE_TEST_UNTOLD_ITEMS") == .Some("1") }
     if cfg.no_reports { std.Log.log(.Info, "node.reports", "this machine sends no error reports, whatever its server says (--no-error-reports)", [.Str(telemetry.OUTCOME, "reports.refused")]) }
     let said_last: str = ""
+    let hello_said_ms: u64 = 0
     for _ in 0..inboxes.len() { d.seats.push(Seat { session: "", gen: 0, base: 0, sent: [], gone: false }) }
     scan_sessions(mut d)
     // No viewer's connection outlives the node that held it.
@@ -870,7 +931,22 @@ priv fn run_link(q: telemetry.export.Queue, cfg: Serve, srv: Server, token_file:
                 d.books.insert(id.clone(), mine)
             }
         }
-        put(mut c, .Hello { version: nodeproto.VERSION, node: cfg.ctx.node.clone(), sessions: marks, program: VERSION, platform: platform_now(), slots: inboxes.len(), sentry: d.reports_can.name(), terminals: tmarks })
+        let held = marks.len()
+        let hello: nodeproto.ToServer = .Hello { version: nodeproto.VERSION, node: cfg.ctx.node.clone(), sessions: marks, program: VERSION, platform: platform_now(), slots: inboxes.len(), sentry: d.reports_can.name(), terminals: tmarks }
+        // A hello the server would refuse is never sent: said once a minute, in words, with what
+        // to do, and asked again after the longest wait, never in a loop (SLNT-1815).
+        if hello.problem() is .Some(_) {
+            let words = hello_refused_words(held)
+            if words != said_last || now_ms() >= hello_said_ms + 60_000 {
+                hello_said_ms = now_ms()
+                std.Log.log(.Error, "node", words, [.Str(telemetry.ERROR_KIND, "node.hello_refused"), .Str(telemetry.ERROR_PLACE, "node.serve"), .Uint(telemetry.COUNT, held)])
+            }
+            said_last = words
+            close_chan(move c)
+            sleep_ms(MAX_BACKOFF_MS)
+            continue
+        }
+        put(mut c, hello)
         d.answers.clear()
         let ended = try talk(q, mut c, mut d, inboxes, terms, keep, up, forgot, mut backoff, cfg.test_error_ms, mut test_next)
         close_chan(move c)
@@ -885,6 +961,12 @@ priv fn run_link(q: telemetry.export.Queue, cfg: Serve, srv: Server, token_file:
         sleep_ms(backoff)
         backoff = std.num.min(backoff * 2, MAX_BACKOFF_MS)
     }
+}
+
+/// What the node says when it holds more sessions than its hello may name (`MAX_ENTRIES`): it
+/// does not connect, since its server would refuse the hello, and says what to do. Pure.
+pub fn hello_refused_words(sessions: u64) -> str {
+    "this machine holds $sessions sessions' logs, more than the ${nodeproto.MAX_ENTRIES} its hello to the server may name, so it does not connect: the server would refuse it. Remove the workspaces it no longer needs (mend-node ls, then mend-node rm NAME), and it connects again"
 }
 
 /// How often a running workspace's network is tended: its proxy's lease is two minutes.

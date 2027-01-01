@@ -1,0 +1,122 @@
+namespace nodeproto
+
+// What the node tells the server in place of an entry the server would refuse (`told`).
+
+/// One entry of each kind the server can refuse, as it would come: every kind but `.Taken` and
+/// `.Usage`, which have nothing that can fail.
+priv fn refused_of_each() -> Vec<Body> {
+    let long = "x".repeat(MAX_REASON + 1)
+    [
+        .Text { text: "x".repeat(MAX_TEXT + 1) },
+        .Ended { outcome: .Failed, reason: long.clone() },
+        .Checkpoint { n: 3, why: long.clone() },
+        .Base { commit: "HEAD" },
+        .Thread { id: "" },
+        .Item { id: "", kind: "command", status: "started", agent_type: "", title: "", text: "", failed: false, data: "", cut: false },
+        .Request { id: "q1", ask: "bogus", kind: "", title: "", reason: "", questions: [], data: "" },
+        .Answered { id: "q1", delivered: false, why: long.clone() },
+        .Answered { id: "", delivered: true, why: "" },
+        .LoginRefused { version: 2, why: long.clone() },
+    ]
+}
+
+test "each entry the server would refuse goes in its place as one it takes, at the same position, the same each time it is sent" {
+    for b in refused_of_each() {
+        assert b.problem() is .Some(_)
+        let t = told(b, 7)
+        assert !(t is .As)
+        let body = told_body(b, 7)
+        assert body.problem() is .None
+        // The same at every send.
+        assert told(b, 7) == t
+    }
+    // What the server takes goes as it is, the two kinds that cannot fail among them.
+    let fine: Vec<Body> = [.Taken, .Usage { input: 1, output: 2, cached: 3, reasoning: 4 }, .Text { text: "hello" }, .Base { commit: "" }]
+    for b in fine { assert told(b, 1) == .As && told_body(b, 1) == b }
+}
+
+test "a refused entry's place says what a person reads only where it was the agent's doing, keeps a turn's end and its outcome, and ends the turn only where the agent waits" {
+    for b in refused_of_each() {
+        match told(b, 9) {
+            .InsteadEnding { body } => {
+                // Only a request: the agent waits for an answer nobody would see.
+                assert b is .Request { .. }
+                assert body == untold_notice(9, UNTOLD_ASK_WORDS)
+            },
+            .Instead { body, says } => {
+                assert !(b is .Request { .. })
+                if says { assert body == untold_notice(9, UNTOLD_WORDS) }
+                // A turn's end is never a notice: it stays an end, with its outcome.
+                if b is .Ended { outcome, .. } { assert body == .Ended { outcome, reason: UNTOLD_END_REASON } && !says }
+                // A checkpoint keeps its capture.
+                if b is .Checkpoint { n, .. } { assert body == .Checkpoint { n, why: UNTOLD_CHECKPOINT } }
+                // What is not the agent's words is a record only.
+                if b is .Base { .. } || b is .LoginRefused { .. } { assert !says }
+            },
+            .As => assert false,
+        }
+    }
+    assert untold_notice(12, UNTOLD_WORDS) is .Item { id, kind, status, .. } && id == "mend-untold-12" && kind == "notice" && status == "finished"
+}
+
+/// Where turn `script` ends on the server, by `pkg/session`'s turn rules and `turn_event`, with
+/// entry `replaced` (or none, past the end) in its place as `place` says, and the node ending the
+/// turn (interrupted) where a replacement ends it.
+priv fn settles(script: Vec<Body>, replaced: u64, place: fn(Body, u64) -> Told) -> bool {
+    let t = session.Turn { phase: .Sending, epoch: 1, held: true }
+    let i: u64 = 0
+    for b in script {
+        let sent: Vec<Body> = []
+        if i == replaced {
+            match place(b, i + 1) {
+                .As => sent.push(b.clone()),
+                .Instead { body, .. } => sent.push(body),
+                .InsteadEnding { body } => {
+                    sent.push(body)
+                    sent.push(.Ended { outcome: .Interrupted, reason: UNTOLD_ASK_WORDS })
+                },
+            }
+        } else {
+            sent.push(b.clone())
+        }
+        for e in sent {
+            if turn_event(e) is .Some(ev) { t = t.apply(1, ev) ?? t }
+        }
+        i += 1
+    }
+    t.phase is .Settled { .. }
+}
+
+/// A planted fault: a turn's end that could not be told goes as a notice.
+priv fn told_planted(b: Body, pos: u64) -> Told {
+    if b is .Ended { .. } && b.problem() is .Some(_) { return .Instead { body: untold_notice(pos, UNTOLD_WORDS), says: true } }
+    told(b, pos)
+}
+
+test "a turn with any one of its entries replaced still settles on the server, by pkg/session's turn rules; a turn's end told as a notice would never settle, and is caught" {
+    let long = "x".repeat(MAX_REASON + 1)
+    // A turn of every kind, each as the server would refuse it where it can be, ending last.
+    let script: Vec<Body> = [
+        .Taken,
+        .Text { text: "x".repeat(MAX_TEXT + 1) },
+        .Thread { id: "" },
+        .Item { id: "", kind: "command", status: "started", agent_type: "", title: "", text: "", failed: false, data: "", cut: false },
+        .Usage { input: 1, output: 1, cached: 0, reasoning: 0 },
+        .Answered { id: "q1", delivered: false, why: long.clone() },
+        .LoginRefused { version: 1, why: long.clone() },
+        .Base { commit: "HEAD" },
+        .Checkpoint { n: 2, why: long.clone() },
+        .Ended { outcome: .Completed, reason: long.clone() },
+    ]
+    // Told as it came, the server refuses what it would refuse, the end among them, and never
+    // settles the turn: the fault this ends.
+    let t = session.Turn { phase: .Sending, epoch: 1, held: true }
+    for b in script { if b.problem() is .None && turn_event(b) is .Some(ev) { t = t.apply(1, ev) ?? t } }
+    assert !(t.phase is .Settled { .. })
+    for i in 0u64..script.len() { assert settles(script, i, told) }
+    // A request replaced ends the turn there, and it settles.
+    let asked: Vec<Body> = [.Taken, .Request { id: "q1", ask: "bogus", kind: "", title: "", reason: "", questions: [], data: "" }]
+    assert settles(asked, 1, told)
+    // The planted fault, caught: its turn never settles.
+    assert !settles(script, script.len() - 1, told_planted)
+}

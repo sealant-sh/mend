@@ -9,10 +9,13 @@ nodeproto.a project's Brokered secret names one header, its hosts, and its ports
 nodeproto.a project's variables and secrets name each once, hold no NUL, keep to the project's limits, and never show a value
 nodeproto.a reason too long for the server is kept to its head and its end, where a cause is, and said cut, on character boundaries
 nodeproto.a refusal names a known kind, a host the proxy read, and something to say
+nodeproto.a refused entry's place says what a person reads only where it was the agent's doing, keeps a turn's end and its outcome, and ends the turn only where the agent waits
 nodeproto.a terminal's messages carry its id, its size and a ticket that never shows, and refuse what they may not hold
 nodeproto.a terminal's stop and end say one of the words a terminal ends in
 nodeproto.a truncated, extended or other-version message is refused, never half read
+nodeproto.a turn with any one of its entries replaced still settles on the server, by pkg/session's turn rules; a turn's end told as a notice would never settle, and is caught
 nodeproto.a turn's trace is a traceparent or nothing
+nodeproto.each entry the server would refuse goes in its place as one it takes, at the same position, the same each time it is sent
 nodeproto.each reason the node takes from docker, the guest, the agent or a login, too long as it came, goes to the server clipped, and the server takes it
 nodeproto.every message survives encoding and passes its own checks
 nodeproto.ids, sizes and positions are checked

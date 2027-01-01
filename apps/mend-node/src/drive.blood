@@ -33,6 +33,11 @@ priv struct Run {
 
 /// Our turn that the agent's turn `theirs` belongs to. An agent may report items before it says
 /// the turn began, and only one turn runs at a time.
+/// Whether turn `turn` ends because what its agent asked could not be told (`SlotMsg.Untold`).
+priv fn untold_turn(s: Slot, turn: str) -> bool {
+    match (s.st.turns.find { t => t.turn == turn }) { .Some(t) => t.untold, .None => false }
+}
+
 priv fn turn_for(r: Run, theirs: str) -> Option<str> {
     if r.active is .Some((ours, t)) && t == theirs { return .Some(ours.clone()) }
     if r.active is .None && r.starting is .Some((_, ours)) { return .Some(ours.clone()) }
@@ -605,7 +610,7 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
                 if r.active is .Some((ours, theirs)) && theirs == turn_id {
                     let (o, reason, refused) = match outcome {
                         .Completed => (session.Outcome.Completed, "", false),
-                        .Interrupted => (session.Outcome.Interrupted, "$who stopped the turn", false),
+                        .Interrupted => (session.Outcome.Interrupted, if untold_turn(s, ours) { nodeproto.UNTOLD_ASK_WORDS } else { "$who stopped the turn" }, false),
                         .Failed { reason, login } => (session.Outcome.Failed, if login { "$who: the provider refused the login: $reason" } else { "$who: $reason" }, login),
                     }
                     finish(mut s, r, mut c, up, base, ours, o, reason, refused)?

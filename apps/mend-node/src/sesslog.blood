@@ -141,6 +141,9 @@ pub struct TurnRec {
     pub ask: u64 = 0
     /// The `traceparent` the server gave it, '' for none: the node runs it under that trace.
     pub trace: str = ""
+    /// It ends because something the agent asked could not be told the server (`SlotMsg.Untold`):
+    /// its end says so, not that someone stopped it.
+    pub untold: bool = false
 }
 
 /// What the current agent process was given, at which point of its output: the start of a turn,

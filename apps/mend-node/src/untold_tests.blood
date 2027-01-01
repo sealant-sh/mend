@@ -1,0 +1,68 @@
+namespace node
+
+// What the node tells the server in place of what the server would refuse: each log entry at its
+// own position (`told_entry`), a batch over the frame split (`frames_of`), a hello refused before it
+// goes (`hello_refused_words`).
+
+priv const UT_S: str = "0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
+priv const UT_T: str = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+
+/// How many records in `buf` say an entry went in another's place.
+priv fn untold_said(buf: log.Ring.Buffer) -> u64 {
+    buf.snapshot().filter({ r => r.target == "node.link" && r.msg.contains("went as another the server takes") }).len()
+}
+
+test "an entry the server would refuse goes at its own position as one it takes, said once; a request so replaced tells the session's slot to end its turn, once" {
+    let buf = log.Ring.Buffer.new(64)
+    defer buf.close()
+    provide { std.sys.Host, std.Log.Null, log.Ring(buf) } {
+        let b = new_book()
+        let asked = nodeproto.Entry { pos: 4, turn: UT_T, body: .Request { id: "q1", ask: "bogus", kind: "", title: "", reason: "", questions: [], data: "" } }
+        let (out, end) = told_entry(mut b, UT_S, asked, false)
+        assert out.pos == 4 && out.turn == UT_T && out.body == nodeproto.untold_notice(4, nodeproto.UNTOLD_ASK_WORDS)
+        assert out.body.problem() is .None
+        // The session's slot is told to end the turn.
+        assert end is .Some(.Untold { turn }) && turn == UT_T
+        assert untold_said(buf) == 1
+        // Sent again (a reconnect): the same in its place, said and ended no more.
+        assert told_entry(mut b, UT_S, asked, false) == (out.clone(), .None)
+        assert untold_said(buf) == 1
+        // One the server takes goes as it is.
+        let fine = nodeproto.Entry { pos: 5, turn: UT_T, body: .Text { text: "hello" } }
+        assert told_entry(mut b, UT_S, fine, false) == (fine.clone(), .None)
+        // The tests' switch: an item goes as one the server refuses, so its place is a notice.
+        let item = nodeproto.Entry { pos: 6, turn: UT_T, body: .Item { id: "call_1", kind: "command", status: "started", agent_type: "", title: "", text: "ls", failed: false, data: "", cut: false } }
+        assert told_entry(mut b, UT_S, item, false) == (item.clone(), .None)
+        let (noticed, none) = told_entry(mut b, UT_S, item, true)
+        assert noticed.body == nodeproto.untold_notice(6, nodeproto.UNTOLD_WORDS) && none is .None
+    }
+}
+
+test "a batch of entries over a frame once encoded goes in frames the server takes, each whole, every entry once and in order" {
+    provide { std.Log.Null } {
+        let entries: Vec<nodeproto.Entry> = []
+        for i in 1u64..6 { entries.push(nodeproto.Entry { pos: i, turn: UT_T, body: .Text { text: "t".repeat(nodeproto.MAX_TEXT) } }) }
+        let m: nodeproto.ToServer = .Entries { session: UT_S, entries: entries.clone() }
+        assert nodeproto.encode_to_server(m).len() > nodeproto.MAX_FRAME
+        let frames = frames_of(m)
+        assert frames.len() > 1
+        let seen: Vec<u64> = []
+        for f in frames {
+            assert f.len() <= nodeproto.MAX_FRAME
+            let back = nodeproto.decode_to_server(f.view_of())?
+            match back { .Entries { entries: got, .. } => { for e in got { seen.push(e.pos) } }, _ => assert false }
+        }
+        assert seen == [1, 2, 3, 4, 5]
+        // One that fits is one frame, as it always was.
+        assert frames_of(.Beat).len() == 1
+    }
+}
+
+test "a hello naming more sessions than the server takes is refused before it goes, in words that say what to do" {
+    let marks: Vec<nodeproto.Mark> = []
+    for i in 0u64..(nodeproto.MAX_ENTRIES + 1) { marks.push(nodeproto.Mark { session: UT_S, last: i }) }
+    let hello: nodeproto.ToServer = .Hello { version: nodeproto.VERSION, node: "n1", sessions: marks, program: "0.1.0", platform: "linux/x86_64", slots: 4 }
+    assert hello.problem() is .Some(_)
+    let w = hello_refused_words(nodeproto.MAX_ENTRIES + 1)
+    assert w.contains("4097 sessions") && w.contains("mend-node ls") && w.contains("mend-node rm NAME") && w.contains("does not connect")
+}
