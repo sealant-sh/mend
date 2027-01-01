@@ -103,6 +103,16 @@ priv struct HubState {
     reports_applied: u64 = 0
     /// The connected nodes that would send nothing where reports may go (`engine.nodes_without`).
     nodes_without: Vec<str> = []
+    /// The terminals, and tickets for them (termbook.blood).
+    terms: TermBook = TermBook {}
+    /// Terminal connections the reactor upgraded and the relay thread has not taken yet: the raw
+    /// descriptor, the terminal, and the bytes read past the upgrade.
+    term_fds: Vec<(i32, str, Vec<u8>)> = []
+    /// Terminal upgrades answered and not yet handed over: the connection, the request, the
+    /// terminal.
+    term_upgrades: Vec<(u64, u64, str)> = []
+    /// For tests: terminals answered by the stand-in, with no node (`MEND_SERVER_TEST_TERMINALS`).
+    stand_in: bool = false
 }
 
 /// What the server knows of its error reports: where they may go, as it started (`found`, and the
@@ -315,6 +325,43 @@ pub shareable service Hub {
     fn take_tokens_changed() -> bool
     fn set_links(ids: Vec<str>)
     fn links() -> Vec<str>
+    // Terminals (termbook.blood, terminal.blood).
+    /// For tests: whether terminals are the stand-in's.
+    fn set_stand_in(on: bool)
+    fn stand_in() -> bool
+    /// Adds a terminal and its ticket, within the limits.
+    fn mint_terminal(e: TermEntry) -> Result<(), Full>
+    /// Whether terminal `id` of `session`, in incarnation `inc`, may be attached to again.
+    fn terminal_attachable(session: str, id: str, inc: i64) -> bool
+    /// Gives a connected terminal a new ticket, for a viewer to attach again.
+    fn rearm_terminal(id: str, who: access.Actor, cred: Vec<u8>, browser: bool, ticket: Vec<u8>, until_ms: u64) -> bool
+    /// A terminal minted whose `terminal.opened` could not be written: it goes, unrecorded.
+    fn unmint_terminal(id: str)
+    /// Spends a ticket, on the reactor: the terminal it opens.
+    fn spend_ticket(session: str, ticket: Vec<u8>, cred: Vec<u8>, origin_ok: bool, now_ms: u64) -> Option<str>
+    fn terminals_of(session: str) -> Vec<api.TerminalView>
+    /// How many terminals there are, and how many a viewer is connected to, for `/metrics`.
+    fn terminal_counts() -> (u64, u64)
+    /// The upgrade of request `request` on connection `conn` opens terminal `id`.
+    fn note_terminal_upgrade(conn: u64, request: u64, id: str)
+    fn take_terminal_upgrade(conn: u64, request: u64) -> Option<str>
+    /// Hands an upgraded terminal connection to the relay thread, with the bytes read past its
+    /// upgrade. `false` when too many wait: close it.
+    fn offer_terminal(fd: i32, id: str, early: Vec<u8>) -> bool
+    fn take_terminal_fd() -> Option<(i32, str, Vec<u8>)>
+    /// The connected terminals and who views each, for the feeder.
+    fn terminal_viewers() -> Vec<(str, str, access.Actor)>
+    fn terminal_decided(id: str, allowed: bool)
+    /// Whether a viewer waits for its first check: the feeder checks at once, not at its next
+    /// second.
+    fn terminal_unchecked() -> bool
+    fn terminal_orders() -> Vec<TermOrder>
+    fn terminal_touched(id: str, wall: str, attached: bool)
+    fn terminal_closed(id: str, now_ms: u64, bytes_in: u64, bytes_out: u64, why: str)
+    /// Frees expired tickets, and takes the ended terminals' records.
+    fn terminal_ends(now_ms: u64) -> Vec<TermClosed>
+    /// Records the feeder could not write, given back for its next pass.
+    fn terminal_ends_back(ends: Vec<TermClosed>)
     /// Node `node` was refused its channel for its version, with `why`; "" when it was let in.
     fn note_version(node: str, why: str)
     fn version_problem(node: str) -> str
@@ -944,6 +991,78 @@ pub layer mend.server.Hub.Memory: Hub {
     fn set_links(ids: Vec<str>) { std.sync.Shared.with_mutex(st, { mut s => s.links = ids.clone() }) }
 
     fn links() -> Vec<str> { std.sync.Shared.with_mutex(st, { mut s => s.links.clone() }) }
+
+    fn set_stand_in(on: bool) { std.sync.Shared.with_mutex(st, { mut s => s.stand_in = on }) }
+    fn stand_in() -> bool { std.sync.Shared.with_mutex(st, { mut s => s.stand_in }) }
+    fn mint_terminal(e: TermEntry) -> Result<(), Full> { std.sync.Shared.with_mutex(st, { mut s => s.terms.mint(e) }) }
+    fn terminal_attachable(session: str, id: str, inc: i64) -> bool { std.sync.Shared.with_mutex(st, { mut s => s.terms.attachable(session, id, inc) }) }
+    fn rearm_terminal(id: str, who: access.Actor, cred: Vec<u8>, browser: bool, ticket: Vec<u8>, until_ms: u64) -> bool {
+        std.sync.Shared.with_mutex(st, { mut s => s.terms.rearm(id, who, cred, browser, ticket, until_ms) })
+    }
+    fn unmint_terminal(id: str) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            let kept: Vec<TermEntry> = []
+            for e in s.terms.entries { if e.id != id { kept.push(e.clone()) } }
+            s.terms.entries = kept
+        })
+    }
+    fn spend_ticket(session: str, ticket: Vec<u8>, cred: Vec<u8>, origin_ok: bool, now_ms: u64) -> Option<str> {
+        let spent = std.sync.Shared.with_mutex(st, { mut s => s.terms.spend(session, ticket, cred, origin_ok, now_ms) })
+        // Its viewer's first byte waits for the feeder's check: wake it.
+        if spent is .Some(_) { feeder_bell.store(1, .Release) }
+        spent
+    }
+    fn terminals_of(session: str) -> Vec<api.TerminalView> { std.sync.Shared.with_mutex(st, { mut s => s.terms.of_session(session) }) }
+    fn terminal_counts() -> (u64, u64) { std.sync.Shared.with_mutex(st, { mut s => (s.terms.entries.len(), s.terms.viewers().len()) }) }
+    fn note_terminal_upgrade(conn: u64, request: u64, id: str) {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            // discard: the list holds 64 here, so the remove cannot fail
+            if s.term_upgrades.len() >= 64 { let _: Option<(u64, u64, str)> = try s.term_upgrades.remove(0) }
+            s.term_upgrades.push((conn, request, id.clone()))
+        })
+    }
+    fn take_terminal_upgrade(conn: u64, request: u64) -> Option<str> {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            for i in 0..s.term_upgrades.len() {
+                let (c, r, id) = s.term_upgrades[i].clone()
+                if c == conn && r == request {
+                    // discard: `i` indexes an upgrade just read, so the remove cannot fail
+                    let _: Option<(u64, u64, str)> = try s.term_upgrades.remove(i)
+                    return .Some(id)
+                }
+            }
+            .None
+        })
+    }
+    fn offer_terminal(fd: i32, id: str, early: Vec<u8>) -> bool {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.term_fds.len() >= MAX_WAITING_NODES { return false }
+            s.term_fds.push((fd, id.clone(), early.clone()))
+            true
+        })
+    }
+    fn take_terminal_fd() -> Option<(i32, str, Vec<u8>)> {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.term_fds.is_empty() { return .None }
+            let got: Option<(i32, str, Vec<u8>)> = try s.term_fds.remove(0)
+            got
+        })
+    }
+    fn terminal_viewers() -> Vec<(str, str, access.Actor)> { std.sync.Shared.with_mutex(st, { mut s => s.terms.viewers() }) }
+    fn terminal_decided(id: str, allowed: bool) { std.sync.Shared.with_mutex(st, { mut s => s.terms.decided(id, allowed) }) }
+    fn terminal_unchecked() -> bool { std.sync.Shared.with_mutex(st, { mut s => s.terms.unchecked() }) }
+    fn terminal_orders() -> Vec<TermOrder> { std.sync.Shared.with_mutex(st, { mut s => s.terms.orders() }) }
+    fn terminal_touched(id: str, wall: str, attached: bool) { std.sync.Shared.with_mutex(st, { mut s => s.terms.touched(id, wall, attached) }) }
+    fn terminal_closed(id: str, now_ms: u64, bytes_in: u64, bytes_out: u64, why: str) {
+        std.sync.Shared.with_mutex(st, { mut s => s.terms.closed(id, now_ms, bytes_in, bytes_out, why) })
+    }
+    fn terminal_ends(now_ms: u64) -> Vec<TermClosed> {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            s.terms.expire(now_ms)
+            s.terms.take_ends()
+        })
+    }
+    fn terminal_ends_back(ends: Vec<TermClosed>) { std.sync.Shared.with_mutex(st, { mut s => s.terms.give_back(ends) }) }
 
     fn note_version(node: str, why: str) {
         std.sync.Shared.with_mutex(st, { mut s =>

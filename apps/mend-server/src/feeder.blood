@@ -93,7 +93,23 @@ pub fn run_feeder(pool: sql.pg.Pool, handle: http.ServerHandle) needs { std.Log,
         if now >= next_recheck {
             let checked = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try recheck_streams() }
             if checked is .Err(err) { std.Log.log(.Error, "server.feeder", "checking streams' access failed: database error ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.feeder.run_feeder")]) }
+            // Terminals the same way, in the same pass: never on the thread that moves their
+            // bytes (docs/blood-terminals.md, "Tickets"). While the database cannot be asked, an
+            // open one goes on and a new one sends nothing until its first check answers.
+            let terms = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                try {
+                    let _ = recheck_terminals()?
+                    record_terminal_ends(now_ms())?
+                }
+            }
+            if terms is .Err(err) { std.Log.log(.Error, "server.feeder", "checking terminals' access failed: database error ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.feeder.run_feeder")]) }
             next_recheck = now + RECHECK_MS
+        }
+        // A viewer that just opened its terminal waits for its first check: at once, not at the
+        // next second.
+        if now < next_recheck && Hub.terminal_unchecked() {
+            let first = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try recheck_terminals() }
+            if first is .Err(err) { std.Log.log(.Error, "server.feeder", "checking terminals' access failed: database error ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.feeder.run_feeder")]) }
         }
         // A stream ended for access: its response ends when the reactor pulls it.
         if Hub.ended() { handle.wake() }

@@ -1,0 +1,102 @@
+namespace mend.server
+
+// For tests only: the shell a terminal talks to when the server was started with
+// `MEND_SERVER_TEST_TERMINALS` and has no node (docs/blood-terminals.md, piece 1). It echoes what
+// is typed, answers a resize with the size, and obeys a few lines of its own, so a client's every
+// state can be tested with no machine: `:emit N` writes N bytes, `:skip N` and `:replay N` send
+// the server's `skipped` and `replay` frames before a short tail, and `:end WHY [STATUS]` ends the
+// terminal as `WHY` (`api.Ended`'s words). Pure: the relay thread feeds it and sends what it says.
+
+/// The most `:emit` asks for at once.
+pub const STAND_IN_EMIT_MAX: u64 = 1_073_741_824
+
+/// A line the stand-in keeps before it gives up on it: longer ones are echoed and never obeyed.
+priv const STAND_IN_LINE_MAX: u64 = 256
+
+@derive(Eq, Show)
+pub struct StandIn {
+    line: Vec<u8> = []
+    /// Bytes `:emit` still owes.
+    pub owed: u64 = 0
+}
+
+/// What the stand-in says back.
+@derive(Eq, Show)
+pub enum StandOut {
+    /// Terminal bytes.
+    Bytes { bytes: Vec<u8> }
+    /// A control frame of the server's, in its JSON.
+    Text { text: str }
+    /// The terminal ends, as the shell exiting or the server ending it would.
+    End { why: api.Ended, status: Option<i64> }
+}
+
+priv fn text_bytes(s: str) -> StandOut { .Bytes { bytes: std.bytes.of_str(s) } }
+
+/// Takes what a viewer typed: echoed as it came, with each line obeyed when it is one of the
+/// stand-in's own.
+pub fn StandIn.input(mut s: StandIn, bytes: [u8]) -> Vec<StandOut> {
+    let out: Vec<StandOut> = []
+    if bytes.is_empty() { return out }
+    out.push(.Bytes { bytes: bytes.to_vec() })
+    for b in bytes {
+        if b == '\r' || b == '\n' {
+            let line = (std.text.from_utf8_slice(s.line.view_of()) ?? "").clone()
+            s.line = []
+            let said = s.obey(line.trim())
+            for o in said { out.push(o.clone()) }
+            continue
+        }
+        if s.line.len() < STAND_IN_LINE_MAX { s.line.push(b) }
+    }
+    out
+}
+
+/// The viewer's terminal is now `rows` by `cols`.
+pub fn StandIn.resize(mut s: StandIn, rows: u64, cols: u64) -> Vec<StandOut> {
+    let _ = s
+    [text_bytes("size $rows $cols\r\n")]
+}
+
+/// Up to `max` of the bytes `:emit` owes.
+pub fn StandIn.pull(mut s: StandIn, max: u64) -> Vec<u8> {
+    let n = std.num.min(s.owed, max)
+    s.owed -= n
+    let out: Vec<u8> = []
+    for i in 0u64..n { out.push(if i % 64 == 63 { '\n' } else { 'x' }) }
+    out
+}
+
+priv fn StandIn.obey(mut s: StandIn, line: str) -> Vec<StandOut> {
+    if !line.starts_with(":") { return [] }
+    let words: Vec<str> = []
+    let rest = line[1..].clone()
+    for w in rest.split(" ") { if !w.trim().is_empty() { words.push(w.trim().clone()) } }
+    let verb = words.get_cloned(0) ?? ""
+    let n: Option<u64> = (try std.num.parse_u64(words.get_cloned(1) ?? "")).ok()
+    match verb {
+        "emit" => {
+            let .Some(k) = n else { return [text_bytes(":emit takes a number of bytes\r\n")] }
+            s.owed = std.num.min(std.u64.saturating_add(s.owed, k), STAND_IN_EMIT_MAX)
+            []
+        },
+        "skip" => {
+            let .Some(k) = n else { return [text_bytes(":skip takes a number of bytes\r\n")] }
+            [.Text { text: api.skipped_frame(k) }, text_bytes("after the skip\r\n")]
+        },
+        "replay" => {
+            let .Some(k) = n else { return [text_bytes(":replay takes a number of bytes\r\n")] }
+            [.Text { text: api.replay_frame(k) }, text_bytes("the recent screen\r\n")]
+        },
+        "end" => {
+            let .Some(why) = api.Ended.of(words.get_cloned(1) ?? "") else { return [text_bytes(":end takes exit, idle, stopped, moved, access or replaced\r\n")] }
+            let given: Option<u64> = (try std.num.parse_u64(words.get_cloned(2) ?? "")).ok()
+            let status: Option<i64> = match given {
+                .Some(k) => .Some(std.num.min(k, 255).to_i64()),
+                .None => if why == api.Ended.Exit { .Some(0) } else { .None },
+            }
+            [.End { why, status }]
+        },
+        _ => [],
+    }
+}

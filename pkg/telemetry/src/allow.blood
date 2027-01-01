@@ -46,6 +46,7 @@ pub fn allowed() -> Vec<Allowed> {
         Allowed { key: WORKTREE_ID, class: .Id },
         Allowed { key: LANDING_ID, class: .Id },
         Allowed { key: LOGIN_ID, class: .Id },
+        Allowed { key: TERMINAL_ID, class: .Id },
         Allowed { key: REQUEST_ID, class: .Id },
         Allowed { key: ROUTE, class: .Code },
         Allowed { key: JOB_ID, class: .Id },

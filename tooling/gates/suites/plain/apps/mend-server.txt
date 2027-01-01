@@ -2,6 +2,7 @@
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 mend.server.a Brokered secret keeps its placeholder, reaches only hosts the policy does, and keeps its value only while its rule narrows
 mend.server.a Git login opens only as its own row, person, forge and host, and under its own key
+mend.server.a browser's ticket needs an Origin the server is reached at, and a key's does not
 mend.server.a budget is spent at its end and after, never before
 mend.server.a build larger than the bound is refused before it is all read
 mend.server.a bundle file's SHA-256 is read in pieces, the same as the whole
@@ -36,12 +37,17 @@ mend.server.a secret's change with no delivery keeps how it is delivered now, it
 mend.server.a sequence or turn number past i64's maximum is refused, never wrapped
 mend.server.a server that says it cannot listen stops the rig's wait at once, and one that listens is seen
 mend.server.a server with no console says how to give it one, at 404
+mend.server.a server's close frame holds its code and a reason cut to 123 bytes on a character
 mend.server.a session waiting on its machines' workspace image reads what is happening, by name, and that it goes on by itself
 mend.server.a session whose work is the commit it started from has nothing to land
 mend.server.a session's own machines are named to its owner alone; a colleague and the record get no name and no numbers
 mend.server.a stream is fed from its cursor, once, and a fill that read before a change keeps it behind
+mend.server.a ticket opens its terminal once, for its session and its credential, before it expires
 mend.server.a turn says at most its bound and then that more was refused, and the next turn says what is new again
 mend.server.a value is a person's own login only by the login's secret values, never by its endpoint or what else it holds
+mend.server.a viewer attaches again only to a connected terminal of the same session and incarnation, and a new ticket replaces its viewer
+mend.server.a viewer's frame the protocol does not allow closes it with the right code
+mend.server.a viewer's frames: bytes, a resize, a ping, and a partial frame left for later
 mend.server.a wait is said in seconds, then in minutes
 mend.server.a whole build is read, and its page and files are served with their headers
 mend.server.a workspace's search names where the token is, says each canary it did not find, and refuses an agent that reads root's
@@ -72,20 +78,25 @@ mend.server.git's list of a real change past a small bound comes back as 413, no
 mend.server.health says the server's version and the node that is connected
 mend.server.one person has at most DIFF_EACH diffs made at once, and everyone together DIFF_SLOTS
 mend.server.readyz is ready only when the database answers and the lease is held
+mend.server.records the feeder could not write go back before later ones, within the bound
 mend.server.reports go on at start only to the destination the operator said yes to, and say why when they do not
 mend.server.seconds are written with the digits they hold
 mend.server.the agent's own commit is pushed as it is when it holds the whole change
 mend.server.the command line is read strictly
 mend.server.the commits a bundle lacks are read from what git says of it
+mend.server.the feeder's answer lets bytes flow, or ends the terminal for access, and its end is recorded once
 mend.server.the first line of a file, trimmed, is what a file flag gives
 mend.server.the hub holds at most MAX_STREAMS streams and keeps idle ones alive
 mend.server.the key the running server holds keeps every key derived from the master key, a project's secrets' too
+mend.server.the list shows a session's connected terminals, newest first, with when a key last reached each
 mend.server.the listen address is an IPv4 literal and a port, and nothing else
 mend.server.the metrics page counts by route code, status class and outcome, never an id, and says the lease, the work at risk and how long requests took
 mend.server.the pattern a test searches for the Git token with holds none of the token's forms, and matches each
 mend.server.the repositories cloned with no login are one binding for each host and port, each repository once
+mend.server.the stand-in echoes, answers a resize, and obeys its own lines
 mend.server.the store's slow calls take at most STORE_SLOTS workers, and a recover's walk at most RECOVER_SLOTS of them
 mend.server.the words a session waits with for a Git answer give the commands as mend reads them, the project by its id
+mend.server.tickets count against a session's 4 and the server's 64, and one that expires frees its place and is recorded
 mend.server.two changes of where reports go, given out of order, leave what the later one said
 mend.server.two servers whose key files lie in one directory refresh in directories of their own
 mend.server.what git and the forge said of a failed push keeps no part of the login, and a refusal the forge explains has its own words

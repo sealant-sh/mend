@@ -40,6 +40,11 @@ rules describe `main` and do not apply here.
   machine's token replaced (`/node/token`), and what people do with machines (`/machines`,
   `/sessions/{id}/machines`); the engine weighs each machine's fit, drains and removes machines,
   and refuses a node of another protocol in words before any message. `docs/blood-machines.md`.
+  `terminal.blood`: a terminal asked for (`POST /sessions/{id}/terminals`, every check, a ticket)
+  and opened (its WebSocket, on the reactor from memory: the ticket spent once by the credential
+  that asked); `relay.blood`: every terminal's bytes on one thread that never waits on the
+  database, whose access the feeder decides again each second (`termbook.blood`, in `Hub`);
+  `standin.blood`: the shell of the test hook `MEND_SERVER_TEST_TERMINALS`. `docs/blood-terminals.md`.
 - `apps/mend-node`: runs sessions on a machine and keeps their durable logs, and relays each
   workspace's saves to the store and the server (`ship.blood`), with its guest's statuses. A new
   workspace of a session that moved comes back from its registered saves (`restore.blood`); a stale

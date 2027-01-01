@@ -600,6 +600,11 @@ pub fn serve(o: Options, q: telemetry.export.Queue, move watching: Option<std.sy
         if secret.is_empty() { std.Log.log(.Error, "server", "could not read the device secret: until it can be, browsers that signed in before are slowed like strangers", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.serve")]) }
         Hub.set_web(Web { origins: origins.clone(), secure: (origins.get_cloned(0) ?? "").starts_with("https://"), device_secret: secret })
         std.Log.log(.Info, "server", "browsers reach it at ${origins.get_cloned(0) ?? ""}")
+        // For tests: terminals answered by the stand-in, with no node (standin.blood). A test hook
+        // in a program people run: said at start, and refused once a node connects.
+        let stand_in = (std.sys.Env.var("MEND_SERVER_TEST_TERMINALS") ?? "") == "1"
+        Hub.set_stand_in(stand_in)
+        if stand_in { std.Log.log(.Warn, "server", "MEND_SERVER_TEST_TERMINALS is set: a test's stand-in answers terminals, with no node, and refuses once a node connects. Never set it on a server people use") }
         std.Log.log(.Info, "server", "listening on http://${addr_text(o.listen_addr)}:${srv.port()}")
         // The lease connection is linear, so it reaches the engine's thread through a channel.
         let to_engine: std.sync.Channel<store.Control> = std.sync.Channel.new(1)
@@ -610,6 +615,8 @@ pub fn serve(o: Options, q: telemetry.export.Queue, move watching: Option<std.sy
         let result = scope {
             let t_workers = fork { provide { Api(pool, keep.clone(), logins.clone(), o.sampler), http.SseHub.None } { wpool.run() } }
             let t_feeder = fork { run_feeder(pool, handle) }
+            // Every terminal's WebSocket, on a thread that never waits on the database.
+            let t_relay = fork { run_relay(handle) }
             let t_engine = fork { engine_thread(pool, to_engine, handle, logins.clone(), wait_s, o.replay_agents, leave_secs) }
             let t_refresher = fork { if logins is .Some(k) { run_refresher(pool, handle, k, refresher) } }
             let grace = remove_after_secs()
@@ -654,6 +661,7 @@ pub fn serve(o: Options, q: telemetry.export.Queue, move watching: Option<std.sy
             handle.shutdown()
             let engine_code = std.tasks.Task.join_ok(move t_engine)
             std.tasks.Task.join_ok(move t_feeder)
+            std.tasks.Task.join_ok(move t_relay)
             std.tasks.Task.join_ok(move t_remover)
             std.tasks.Task.join_ok(move t_retention)
             std.tasks.Task.join_ok(move t_checkpointer)

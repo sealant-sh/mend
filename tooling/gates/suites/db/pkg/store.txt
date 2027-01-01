@@ -63,6 +63,8 @@ store.a stop's save is saved only once every head the final save named is on its
 store.a stop's save, a checkpoint, a landing and a workspace are on the record once each, in the server's own words
 store.a summary reads no content: no event, prompt, reply, diff, request text or reason
 store.a takeover racing registers and their copies: nothing lands under the old epoch after the heads it read
+store.a terminal runs only where the session's workspace runs: placed, live, not discarded, and not stopping
+store.a terminal's opening is recorded under its grant, and its end by the server, never a byte of it
 store.a test database holding an event of a known kind no client can read fails as it is dropped
 store.a turn steps through its lease and a restart keeps a turn that was being sent
 store.a turn the server settles closes its requests, open and answered, and no answer waits behind ones whose turn is gone

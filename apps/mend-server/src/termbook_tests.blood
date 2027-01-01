@@ -1,0 +1,128 @@
+namespace mend.server
+
+priv fn ann() -> access.Actor { access.Actor { person: "ann", org: "o1", role: .Member, credential: "key:k1" } }
+
+priv fn entry(id: str, session: str, ticket: Vec<u8>, browser: bool) -> TermEntry {
+    TermEntry { id: id.clone(), session: session.clone(), who: ann(), cred: [1, 2, 3], browser, node: "", inc: 1, opened_ms: 1_000, opened_at: "2027-01-01T00:00:00Z", ticket: ticket.clone(), ticket_until_ms: 31_000 }
+}
+
+test "a ticket opens its terminal once, for its session and its credential, before it expires" {
+    let b = TermBook {}
+    assert b.mint(entry("aaaaaaaaaaaaaaaa", "s1", [9], false)) is .Ok(())
+    // Another session, another credential or a late one: refused, and the ticket is spent.
+    assert b.spend("s2", [9], [1, 2, 3], true, 2_000) == .None
+    assert b.spend("s1", [9], [1, 2, 3], true, 2_000) == .None
+    let c = TermBook {}
+    assert c.mint(entry("aaaaaaaaaaaaaaaa", "s1", [9], false)) is .Ok(())
+    assert c.spend("s1", [9], [7], true, 2_000) == .None
+    assert c.spend("s1", [9], [1, 2, 3], true, 2_000) == .None
+    let d = TermBook {}
+    assert d.mint(entry("aaaaaaaaaaaaaaaa", "s1", [9], false)) is .Ok(())
+    assert d.spend("s1", [9], [1, 2, 3], true, 31_000) == .None
+    // The right one opens it, once.
+    let e = TermBook {}
+    assert e.mint(entry("aaaaaaaaaaaaaaaa", "s1", [9], false)) is .Ok(())
+    assert e.spend("s1", [9], [1, 2, 3], false, 2_000) == .Some("aaaaaaaaaaaaaaaa")
+    assert e.spend("s1", [9], [1, 2, 3], false, 2_000) == .None
+    assert e.spend("s1", [], [1, 2, 3], false, 2_000) == .None
+    // A ticket spent in vain frees its terminal's place, recorded as never connected.
+    let f = TermBook {}
+    assert f.mint(entry("aaaaaaaaaaaaaaaa", "s1", [9], false)) is .Ok(())
+    assert f.spend("s1", [9], [7], false, 2_000) == .None
+    assert f.counts("s1") == (0, 0)
+    assert f.take_ends().len() == 1
+}
+
+test "a browser's ticket needs an Origin the server is reached at, and a key's does not" {
+    let b = TermBook {}
+    assert b.mint(entry("aaaaaaaaaaaaaaaa", "s1", [9], true)) is .Ok(())
+    assert b.spend("s1", [9], [1, 2, 3], false, 2_000) == .None
+    let c = TermBook {}
+    assert c.mint(entry("aaaaaaaaaaaaaaaa", "s1", [9], true)) is .Ok(())
+    assert c.spend("s1", [9], [1, 2, 3], true, 2_000) == .Some("aaaaaaaaaaaaaaaa")
+}
+
+test "tickets count against a session's 4 and the server's 64, and one that expires frees its place and is recorded" {
+    let b = TermBook {}
+    for i in 0u64..api.TERMINALS_PER_SESSION { assert b.mint(entry("aaaaaaaaaaaaaaa$i", "s1", [i.to_u8()], false)) is .Ok(()) }
+    assert b.mint(entry("bbbbbbbbbbbbbbbb", "s1", [50], false)) == .Err(.Session)
+    assert b.mint(entry("bbbbbbbbbbbbbbbb", "s2", [50], false)) is .Ok(())
+    // One is opened; the others expire.
+    assert b.spend("s1", [0], [1, 2, 3], false, 2_000) == .Some("aaaaaaaaaaaaaaa0")
+    b.expire(40_000)
+    let (mine, all) = b.counts("s1")
+    assert mine == 1 && all == 1
+    let ends = b.take_ends()
+    assert ends.len() == 4
+    for c in ends { assert c.why == "never_connected" && c.secs == 0 && c.bytes_in == 0 && c.person == "ann" }
+    let full = TermBook {}
+    for i in 0u64..TERMINALS_ON_SERVER { assert full.mint(entry("c$i", "s$i", [1], false)) is .Ok(()) }
+    assert full.mint(entry("dddddddddddddddd", "other", [2], false)) == .Err(.Server)
+}
+
+test "a viewer attaches again only to a connected terminal of the same session and incarnation, and a new ticket replaces its viewer" {
+    let b = TermBook {}
+    assert b.mint(entry("aaaaaaaaaaaaaaaa", "s1", [9], false)) is .Ok(())
+    assert !b.attachable("s1", "aaaaaaaaaaaaaaaa", 1)
+    assert b.spend("s1", [9], [1, 2, 3], false, 2_000) is .Some(_)
+    assert b.attachable("s1", "aaaaaaaaaaaaaaaa", 1)
+    assert !b.attachable("s2", "aaaaaaaaaaaaaaaa", 1)
+    assert !b.attachable("s1", "aaaaaaaaaaaaaaaa", 2)
+    assert !b.attachable("s1", "ffffffffffffffff", 1)
+    let bob = access.Actor { person: "ann", org: "o1", role: .Member, credential: "web:w1" }
+    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [8], 60_000)
+    // The new ticket is the new credential's; the old credential cannot spend it.
+    assert b.spend("s1", [8], [1, 2, 3], true, 3_000) == .None
+    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [8], 60_000)
+    assert b.spend("s1", [8], [4], true, 3_000) == .Some("aaaaaaaaaaaaaaaa")
+    // An expired ticket of a connected terminal only goes: the terminal stays.
+    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [7], 4_000)
+    b.expire(5_000)
+    assert b.attachable("s1", "aaaaaaaaaaaaaaaa", 1)
+    assert b.take_ends().is_empty()
+}
+
+test "the feeder's answer lets bytes flow, or ends the terminal for access, and its end is recorded once" {
+    let b = TermBook {}
+    assert b.mint(entry("aaaaaaaaaaaaaaaa", "s1", [9], false)) is .Ok(())
+    assert b.viewers().is_empty()
+    assert b.spend("s1", [9], [1, 2, 3], false, 2_000) is .Some(_)
+    assert b.viewers().len() == 1
+    assert b.orders() == [TermOrder { id: "aaaaaaaaaaaaaaaa", checked: false, end: .None }]
+    b.decided("aaaaaaaaaaaaaaaa", true)
+    assert b.orders() == [TermOrder { id: "aaaaaaaaaaaaaaaa", checked: true, end: .None }]
+    b.decided("aaaaaaaaaaaaaaaa", false)
+    assert b.orders() == [TermOrder { id: "aaaaaaaaaaaaaaaa", checked: true, end: .Some(.Access) }]
+    // Ending for access is final: a later yes does not undo it.
+    b.decided("aaaaaaaaaaaaaaaa", true)
+    assert b.orders()[0].end == .Some(.Access)
+    assert b.of_session("s1").is_empty()
+    b.closed("aaaaaaaaaaaaaaaa", 11_500, 10, 20, "access")
+    let ends = b.take_ends()
+    assert ends == [TermClosed { terminal: "aaaaaaaaaaaaaaaa", session: "s1", person: "ann", org: "o1", secs: 10, bytes_in: 10, bytes_out: 20, why: "access" }]
+    assert b.take_ends().is_empty() && b.entries.is_empty()
+}
+
+test "records the feeder could not write go back before later ones, within the bound" {
+    let b = TermBook {}
+    b.ends = [TermClosed { terminal: "b", session: "s", person: "p", org: "o", secs: 0, bytes_in: 0, bytes_out: 0, why: "exit" }]
+    b.give_back([TermClosed { terminal: "a", session: "s", person: "p", org: "o", secs: 0, bytes_in: 0, bytes_out: 0, why: "exit" }])
+    assert b.ends.len() == 2 && b.ends[0].terminal == "a" && b.ends[1].terminal == "b"
+    let many: Vec<TermClosed> = []
+    for i in 0u64..TERM_ENDS_KEPT + 5 { many.push(TermClosed { terminal: "t$i", session: "s", person: "p", org: "o", secs: 0, bytes_in: 0, bytes_out: 0, why: "exit" }) }
+    b.give_back(many)
+    assert b.ends.len() == TERM_ENDS_KEPT
+}
+
+test "the list shows a session's connected terminals, newest first, with when a key last reached each" {
+    let b = TermBook {}
+    assert b.mint(entry("aaaaaaaaaaaaaaaa", "s1", [1], false)) is .Ok(())
+    assert b.mint(entry("bbbbbbbbbbbbbbbb", "s1", [2], false)) is .Ok(())
+    assert b.mint(entry("cccccccccccccccc", "s2", [3], false)) is .Ok(())
+    assert b.spend("s1", [1], [1, 2, 3], false, 2_000) is .Some(_)
+    assert b.spend("s1", [2], [1, 2, 3], false, 2_000) is .Some(_)
+    b.touched("aaaaaaaaaaaaaaaa", "2027-01-01T00:01:00Z", true)
+    let l = b.of_session("s1")
+    assert l.len() == 2 && l[0].terminal == "bbbbbbbbbbbbbbbb" && l[1].terminal == "aaaaaaaaaaaaaaaa"
+    assert l[1].last_key_at == "2027-01-01T00:01:00Z" && l[0].last_key_at == "" && l[0].attached
+}

@@ -1,0 +1,260 @@
+namespace mend.server
+
+// The server's terminals, as `Hub` keeps them (docs/blood-terminals.md): pure, so the reactor,
+// the API workers, the relay thread and the feeder each read and change one book under Hub's
+// lock. A terminal is asked for with a ticket (`mint`), opened by spending it on the reactor
+// (`spend`), checked again by the feeder before its first byte and every second after
+// (`checked`, `end`), and ended by the relay thread (`closed`), whose record the feeder writes. A
+// ticket that expires unused frees its place and is recorded as never connected (`expire`).
+
+/// At most this many terminals on the server at once, tickets not yet used counted.
+pub const TERMINALS_ON_SERVER: u64 = 64
+
+/// One terminal, or a ticket for one not yet used.
+@derive(Eq, Show)
+pub struct TermEntry {
+    pub id: str
+    pub session: str
+    /// Who asked, with the credential their request was signed with: the feeder reads it again.
+    pub who: access.Actor
+    /// The hash of that credential, a key's or a sign-in cookie's: only it may spend the ticket.
+    pub cred: Vec<u8>
+    /// The request carried a cookie: the upgrade needs an `Origin` the server is reached at.
+    pub browser: bool
+    /// Where it runs: the node ("" for the stand-in) and the workspace's incarnation.
+    pub node: str
+    pub inc: i64
+    pub opened_ms: u64
+    pub opened_at: str
+    /// The hash of the ticket that opens it now, or empty; and until when it opens it.
+    pub ticket: Vec<u8> = []
+    pub ticket_until_ms: u64 = 0
+    /// A viewer spent a ticket for it: from then on it ends only as the relay thread says.
+    pub connected: bool = false
+    pub attached: bool = false
+    pub last_key_at: str = ""
+    /// The feeder decided again for its viewer now, and it may: bytes may flow.
+    pub checked: bool = false
+    /// Why it must end, once the feeder or a newer ticket says so.
+    pub end: Option<api.Ended> = .None
+}
+
+/// A terminal that ended, for its `terminal.closed`.
+@derive(Eq, Show)
+pub struct TermClosed {
+    pub terminal: str
+    pub session: str
+    pub person: str
+    pub org: str
+    pub secs: u64
+    pub bytes_in: u64
+    pub bytes_out: u64
+    /// An ending's word (`api.Ended.word`), or `never_connected`.
+    pub why: str
+}
+
+/// What the relay thread reads of a terminal each turn of its loop.
+@derive(Eq, Show)
+pub struct TermOrder {
+    pub id: str
+    pub checked: bool
+    pub end: Option<api.Ended>
+}
+
+@derive(Eq, Show)
+pub struct TermBook {
+    pub entries: Vec<TermEntry> = []
+    /// Ended terminals whose record the feeder has not written yet.
+    pub ends: Vec<TermClosed> = []
+}
+
+/// The most ended terminals kept for the feeder to record: past it, the oldest is dropped, and
+/// says so in the server's log when it is.
+pub const TERM_ENDS_KEPT: u64 = 1_024
+
+/// Why a terminal was not minted.
+@derive(Copy, Eq, Show)
+pub enum Full { Session, Server }
+
+/// How many terminals session `session` has, and the server in all.
+pub fn TermBook.counts(b: TermBook, session: str) -> (u64, u64) {
+    let mine: u64 = 0
+    for e in b.entries { if e.session == session { mine += 1 } }
+    (mine, b.entries.len())
+}
+
+/// Adds a terminal with its ticket, within the session's and the server's limits.
+pub fn TermBook.mint(mut b: TermBook, e: TermEntry) -> Result<(), Full> {
+    let (mine, all) = b.counts(e.session)
+    if mine >= api.TERMINALS_PER_SESSION { return .Err(.Session) }
+    if all >= TERMINALS_ON_SERVER { return .Err(.Server) }
+    b.entries.push(e.clone())
+    .Ok(())
+}
+
+/// The terminal `id` of `session` in incarnation `inc` that a viewer may attach to again: it is
+/// connected and not ending.
+pub fn TermBook.attachable(b: TermBook, session: str, id: str, inc: i64) -> bool {
+    for e in b.entries {
+        if e.id == id { return e.session == session && e.inc == inc && e.connected && e.end is .None }
+    }
+    false
+}
+
+/// Gives terminal `id` a new ticket, for `who` with credential `cred`: whoever spends it is its
+/// viewer from then on, and the old one is replaced.
+pub fn TermBook.rearm(mut b: TermBook, id: str, who: access.Actor, cred: Vec<u8>, browser: bool, ticket: Vec<u8>, until_ms: u64) -> bool {
+    for i in 0u64..b.entries.len() {
+        if b.entries[i].id != id { continue }
+        let e = b.entries[i].clone()
+        if !e.connected || e.end is .Some(_) { return false }
+        e.who = who.clone()
+        e.cred = cred.clone()
+        e.browser = browser
+        e.ticket = ticket.clone()
+        e.ticket_until_ms = until_ms
+        b.entries[i] = e
+        return true
+    }
+    false
+}
+
+/// Spends the ticket whose hash is `ticket`, for `session`, by a request whose credential hashes to
+/// `cred` and, when the ticket was asked for by a browser, came from an `Origin` the server is
+/// reached at (`origin_ok`). The ticket is spent whether or not the rest matches: it opens at most
+/// once. A terminal never connected goes with a ticket spent in vain, recorded as never connected,
+/// so its place is free again. Returns the terminal it opens.
+pub fn TermBook.spend(mut b: TermBook, session: str, ticket: Vec<u8>, cred: Vec<u8>, origin_ok: bool, now_ms: u64) -> Option<str> {
+    if ticket.is_empty() { return .None }
+    for i in 0u64..b.entries.len() {
+        if b.entries[i].ticket != ticket { continue }
+        let e = b.entries[i].clone()
+        e.ticket = []
+        let fits = e.session == session && e.cred == cred && (origin_ok || !e.browser) && now_ms < e.ticket_until_ms && e.end is .None
+        if !fits {
+            if e.connected {
+                b.entries[i] = e
+            } else {
+                // discard: `i` indexes an entry just read, so the remove cannot fail
+                let _: Option<TermEntry> = try b.entries.remove(i)
+                b.push_end(TermClosed { terminal: e.id.clone(), session: e.session.clone(), person: e.who.person.clone(), org: e.who.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: "never_connected" })
+            }
+            return .None
+        }
+        // A viewer attaching again replaces the one there: the relay thread ends that one with
+        // `Replaced` when it takes the new one.
+        e.connected = true
+        e.attached = true
+        e.checked = false
+        b.entries[i] = e.clone()
+        return .Some(e.id.clone())
+    }
+    .None
+}
+
+/// Frees every ticket whose time is up at `now_ms`: a terminal never connected ends with it, and
+/// is recorded as never connected; a connected one only loses the ticket.
+pub fn TermBook.expire(mut b: TermBook, now_ms: u64) {
+    let kept: Vec<TermEntry> = []
+    for e in b.entries {
+        if e.ticket.is_empty() || now_ms < e.ticket_until_ms { kept.push(e.clone()); continue }
+        if e.connected {
+            let k = e.clone()
+            k.ticket = []
+            kept.push(k)
+            continue
+        }
+        b.push_end(TermClosed { terminal: e.id.clone(), session: e.session.clone(), person: e.who.person.clone(), org: e.who.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: "never_connected" })
+    }
+    b.entries = kept
+}
+
+priv fn TermBook.push_end(mut b: TermBook, c: TermClosed) {
+    // discard: the list is not empty here, so the remove cannot fail
+    if b.ends.len() >= TERM_ENDS_KEPT { let _: Option<TermClosed> = try b.ends.remove(0) }
+    b.ends.push(c.clone())
+}
+
+/// The session's terminals that a viewer opened, newest first, as its owner reads them.
+pub fn TermBook.of_session(b: TermBook, session: str) -> Vec<api.TerminalView> {
+    let out: Vec<api.TerminalView> = []
+    let i = b.entries.len()
+    while i > 0 {
+        i -= 1
+        let e = b.entries[i].clone()
+        if e.session != session || !e.connected || e.end is .Some(_) { continue }
+        out.push(api.TerminalView { terminal: e.id.clone(), attached: e.attached, opened_at: e.opened_at.clone(), last_key_at: e.last_key_at.clone() })
+    }
+    out
+}
+
+/// The connected terminals, with who views each, for the feeder to decide again.
+pub fn TermBook.viewers(b: TermBook) -> Vec<(str, str, access.Actor)> {
+    let out: Vec<(str, str, access.Actor)> = []
+    for e in b.entries { if e.connected && e.end is .None { out.push((e.id.clone(), e.session.clone(), e.who.clone())) } }
+    out
+}
+
+/// The feeder decided again for `id`'s viewer: it may (`allowed`), or it ends for access.
+pub fn TermBook.decided(mut b: TermBook, id: str, allowed: bool) {
+    for i in 0u64..b.entries.len() {
+        if b.entries[i].id != id { continue }
+        let e = b.entries[i].clone()
+        if e.end is .Some(_) { return }
+        if allowed { e.checked = true } else { e.end = .Some(.Access) }
+        b.entries[i] = e
+        return
+    }
+}
+
+/// Whether a viewer waits for the feeder's first answer: its bytes wait with it.
+pub fn TermBook.unchecked(b: TermBook) -> bool {
+    for e in b.entries { if e.connected && !e.checked && e.end is .None { return true } }
+    false
+}
+
+/// What the relay thread must do about each connected terminal.
+pub fn TermBook.orders(b: TermBook) -> Vec<TermOrder> {
+    let out: Vec<TermOrder> = []
+    for e in b.entries { if e.connected { out.push(TermOrder { id: e.id.clone(), checked: e.checked, end: e.end }) } }
+    out
+}
+
+/// The relay thread saw a key reach `id` at `wall`, or its viewer go.
+pub fn TermBook.touched(mut b: TermBook, id: str, wall: str, attached: bool) {
+    for i in 0u64..b.entries.len() {
+        if b.entries[i].id != id { continue }
+        let e = b.entries[i].clone()
+        if !wall.is_empty() { e.last_key_at = wall.clone() }
+        e.attached = attached
+        b.entries[i] = e
+        return
+    }
+}
+
+/// Terminal `id` ended, after `secs` with these bytes each way: it leaves the book, and its
+/// record waits for the feeder.
+pub fn TermBook.closed(mut b: TermBook, id: str, now_ms: u64, bytes_in: u64, bytes_out: u64, why: str) {
+    let kept: Vec<TermEntry> = []
+    for e in b.entries {
+        if e.id != id { kept.push(e.clone()); continue }
+        let secs = if now_ms > e.opened_ms { (now_ms - e.opened_ms) / 1_000 } else { 0 }
+        b.push_end(TermClosed { terminal: e.id.clone(), session: e.session.clone(), person: e.who.person.clone(), org: e.who.org.clone(), secs, bytes_in, bytes_out, why: why.clone() })
+    }
+    b.entries = kept
+}
+
+/// Puts back records the feeder could not write, before any that ended since, within the bound.
+pub fn TermBook.give_back(mut b: TermBook, ends: Vec<TermClosed>) {
+    let later = b.ends.clone()
+    b.ends = []
+    for c in ends { b.push_end(c.clone()) }
+    for c in later { b.push_end(c.clone()) }
+}
+
+/// Takes the ended terminals' records, for the feeder to write.
+pub fn TermBook.take_ends(mut b: TermBook) -> Vec<TermClosed> {
+    let out = b.ends.clone()
+    b.ends = []
+    out
+}

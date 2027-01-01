@@ -29,6 +29,9 @@ test "an id leaves only when it looks like one" {
     assert !kept(.Str(REQUEST_ID, "a".repeat(17)))
     assert !kept(.Str(SESSION_ID, "0b0e6b4e-8d3c-4b52-9f6a-1c2d3e4f5a6"))
     assert !kept(.Str(SESSION_ID, "0b0e6b4e_8d3c-4b52-9f6a-1c2d3e4f5a6b"))
+    // A terminal's id leaves; a ticket, 64 hex characters, has a key's shape and never does.
+    assert kept(.Str(TERMINAL_ID, "0123456789abcdef"))
+    assert !kept(.Str(TERMINAL_ID, "0123456789abcdef".repeat(4)))
 }
 
 test "a code leaves only when it is one of the program's own words" {

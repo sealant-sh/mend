@@ -1,0 +1,77 @@
+namespace mend.server
+
+priv fn masked(opcode: u8, payload: [u8]) -> Vec<u8> { http.ws_encode_frame(true, opcode, payload, .Some([1, 2, 3, 4])).view_of().to_vec() }
+
+priv fn text_of(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+test "a viewer's frames: bytes, a resize, a ping, and a partial frame left for later" {
+    let rx: Vec<u8> = []
+    for b in masked(2, text_of("ls\r").view_of()) { rx.push(b) }
+    for b in masked(1, text_of(api.resize_frame(40, 100)).view_of()) { rx.push(b) }
+    for b in masked(9, [7]) { rx.push(b) }
+    let tail = masked(2, text_of("echo").view_of())
+    for i in 0u64..3 { rx.push(tail[i]) }
+    let got = viewer_frames(mut rx)
+    assert got == [.Input { bytes: text_of("ls\r") }, .Resize { rows: 40, cols: 100 }, .Ping { payload: [7] }]
+    assert rx.len() == 3
+    for i in 3u64..tail.len() { rx.push(tail[i]) }
+    assert viewer_frames(mut rx) == [.Input { bytes: text_of("echo") }]
+    assert rx.is_empty()
+}
+
+test "a viewer's frame the protocol does not allow closes it with the right code" {
+    let unmasked = http.ws_encode_frame(true, 2, text_of("x").view_of(), .None).view_of().to_vec()
+    assert viewer_frames(mut unmasked) == [.Bad { code: api.CLOSE_PROTOCOL, why: "a client's frame must be masked" }]
+    let fragment = http.ws_encode_frame(false, 2, text_of("x").view_of(), .Some([1, 2, 3, 4])).view_of().to_vec()
+    let got_fragment = viewer_frames(mut fragment)
+    assert got_fragment.len() == 1 && got_fragment[0] is .Bad { code: api.CLOSE_PROTOCOL, .. }
+    let big: Vec<u8> = []
+    for _ in 0u64..api.TERMINAL_INPUT_MAX + 1 { big.push('a') }
+    let large = masked(2, big.view_of())
+    let got_large = viewer_frames(mut large)
+    assert got_large.len() == 1 && got_large[0] is .Bad { code: api.CLOSE_TOO_BIG, .. }
+    let wrong = masked(1, text_of(r#"{"t":"resize","rows":0,"cols":80}"#).view_of())
+    let got_wrong = viewer_frames(mut wrong)
+    assert got_wrong.len() == 1 && got_wrong[0] is .Bad { code: api.CLOSE_PROTOCOL, .. }
+    // Nothing after a bad frame or a close is read.
+    let two = masked(8, [3, 232])
+    for b in masked(2, text_of("after").view_of()) { two.push(b) }
+    assert viewer_frames(mut two) == [.Close { code: 1000 }]
+    let bare = masked(8, [])
+    assert viewer_frames(mut bare) == [.Close { code: 1005 }]
+}
+
+test "a server's close frame holds its code and a reason cut to 123 bytes on a character" {
+    let f = close_frame(4004, "the terminal ended: access")
+    let rx = f.view_of().to_vec()
+    let .Frame { frame, .. } = http.ws_decode_frame(rx.view_of(), 1_000) else { assert false; return }
+    assert frame.opcode == 8 && !frame.masked
+    assert frame.payload[0] == 0x0F && frame.payload[1] == 0xA4
+    assert std.text.from_utf8_slice(frame.payload[2..])? == "the terminal ended: access"
+    let long = close_frame(1011, "é".repeat(100))
+    let .Frame { frame: lf, .. } = http.ws_decode_frame(long.view_of(), 1_000) else { assert false; return }
+    assert lf.payload.len() <= 125
+    assert (try std.text.from_utf8_slice(lf.payload[2..])).is_ok()
+}
+
+test "the stand-in echoes, answers a resize, and obeys its own lines" {
+    let s = StandIn {}
+    assert s.input(text_of("hi\r").view_of()) == [.Bytes { bytes: text_of("hi\r") }]
+    assert s.resize(30, 90) == [.Bytes { bytes: text_of("size 30 90\r\n") }]
+    let outs = s.input(text_of(":emit 100\r").view_of())
+    assert outs.len() == 1
+    assert s.owed == 100
+    assert s.pull(64).len() == 64 && s.pull(64).len() == 36 && s.owed == 0
+    let skip = s.input(text_of(":skip 5\r").view_of())
+    assert skip[1] == .Text { text: api.skipped_frame(5) }
+    let replay = s.input(text_of(":replay 7\n").view_of())
+    assert replay[1] == .Text { text: api.replay_frame(7) }
+    assert s.input(text_of(":end exit 3\r").view_of())[1] == .End { why: .Exit, status: .Some(3) }
+    assert s.input(text_of(":end moved\r").view_of())[1] == .End { why: .Moved, status: .None }
+    assert s.input(text_of(":end exit\r").view_of())[1] == .End { why: .Exit, status: .Some(0) }
+    // A line typed in pieces is one line; an unknown ending is said, not obeyed.
+    let a = s.input(text_of(":end ").view_of())
+    assert a.len() == 1
+    assert s.input(text_of("idle\r").view_of())[1] == .End { why: .Idle, status: .None }
+    assert s.input(text_of(":end nowhere\r").view_of())[1] is .Bytes { .. }
+}

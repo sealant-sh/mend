@@ -1,0 +1,70 @@
+namespace store
+
+// What a terminal reads and writes (docs/blood-terminals.md): where a session's workspace runs,
+// and the audit rows, never what was typed or shown.
+
+/// Where a session's terminal would run: the node its workspace runs on, and the workspace's
+/// incarnation there.
+@derive(sql.Row, Eq, Show)
+pub struct TermPlace {
+    pub node: str
+    pub inc: i64
+}
+
+/// Where session `id`'s workspace runs now, for a terminal: the session is not deleted and not
+/// stopping or stopped, it is placed on a node, and that node keeps a workspace of it that is not
+/// discarded, forgotten or being removed. `None` when it does not run. Whether the node's channel
+/// is open is the server's to add. `g` is for `OpenTerminal` on `id`.
+pub fn terminal_place(g: access.Grant, id: str) -> Option<TermPlace> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OpenTerminal || g.subject() != id { return .None }
+    sql"SELECT w.node_id AS node, w.inc FROM sessions s JOIN workspaces w ON w.session_id = s.id AND w.node_id = s.node_id WHERE s.id = $id::uuid AND s.deleted_at IS NULL AND s.save_state = 'live' AND s.node_id <> '' AND w.removal = 'none' AND NOT w.discarded AND NOT w.forgotten".query_opt<TermPlace>()?
+}
+
+/// Whether session `id` is open to a terminal of the stand-in's, which has no node: not deleted,
+/// and not stopping or stopped. For tests only (`MEND_SERVER_TEST_TERMINALS`).
+pub fn terminal_stand_in(g: access.Grant, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OpenTerminal || g.subject() != id { return false }
+    sql"SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $id::uuid AND deleted_at IS NULL AND save_state = 'live')".scalar<bool>()?
+}
+
+/// Writes `terminal.opened` for terminal `terminal` of session `id`, `rows` by `cols`, under the
+/// session's lock and `g` decided again there. `false` when the session is gone or `g` no longer
+/// stands: nothing is written.
+pub fn terminal_opened(g: access.Grant, id: str, terminal: str, rows: u64, cols: u64) -> bool needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OpenTerminal || g.subject() != id { return false }
+    let r = rows.to_i64()
+    let c = cols.to_i64()
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND deleted_at IS NULL FOR UPDATE")? else { return false }
+        if !hold(tx, g)? { return false }
+        audit(tx, g.org(), g.person(), api.AuditAction.TerminalOpened, id, sql"jsonb_build_object('terminal', $terminal::text, 'rows', $r::bigint, 'cols', $c::bigint)")?
+        true
+    })?
+}
+
+/// What a terminal's end records: how long it was open, the bytes each way, and why it ended.
+@derive(Eq, Show)
+pub struct TermEnd {
+    pub terminal: str
+    pub session: str
+    pub person: str
+    pub org: str
+    pub secs: u64
+    pub bytes_in: u64
+    pub bytes_out: u64
+    pub why: str
+}
+
+/// Writes `terminal.closed` for each terminal that ended, in one transaction: the server's own
+/// record of what its owner opened, written whatever became of their access since.
+pub fn terminals_closed(ends: Vec<TermEnd>) needs { sql.Db } fails { sql.Error } {
+    if ends.is_empty() { return }
+    sql.tx({ mut tx =>
+        for e in ends {
+            let secs = e.secs.to_i64()
+            let bin = e.bytes_in.to_i64()
+            let bout = e.bytes_out.to_i64()
+            audit(tx, e.org, e.person, api.AuditAction.TerminalClosed, e.session, sql"jsonb_build_object('terminal', ${e.terminal}::text, 'seconds', $secs::bigint, 'bytes_in', $bin::bigint, 'bytes_out', $bout::bigint, 'why', ${e.why}::text)")?
+        }
+    })?
+}

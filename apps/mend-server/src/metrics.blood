@@ -19,6 +19,9 @@ pub struct Scrape {
     pub pool_idle: u64 = 0
     pub pool_max: u64 = 0
     pub streams: u64 = 0
+    /// Terminals open, with tickets not yet used, and viewers connected now.
+    pub terminals: u64 = 0
+    pub viewers: u64 = 0
     pub nodes: u64 = 0
     /// Each kind of slot: how many are held now, and how many there are.
     pub slots: Vec<(str, u64, u64)> = []
@@ -70,6 +73,8 @@ pub fn metrics_page(s: Scrape) -> str fails { metrics.Error } {
         gauge(r, "db_connections_max", "The most connections the database pool opens.", s.pool_max.to_i64())?
         gauge(r, "lease_held", "1 when this server holds the engine lease and has recovered its turns.", if s.tallies.lease { 1 } else { 0 })?
         gauge(r, "event_streams", "Event streams open.", s.streams.to_i64())?
+        gauge(r, "terminals", "Terminals open, a ticket not yet used counted: the server has at most 64.", s.terminals.to_i64())?
+        gauge(r, "terminal_viewers", "Terminals a viewer is connected to now.", s.viewers.to_i64())?
         gauge(r, "api_workers_busy", "API requests a worker is answering now.", s.tallies.busy)?
         gauge(r, "api_workers_max", "The API's workers: busy at this many, a request waits.", s.workers.to_i64())?
         let held = r.gauge_vec("slots_held", "Slots of slow work held now, by kind.", ["kind"])?
@@ -178,7 +183,7 @@ pub layer mend.server.Scraped(pool: sql.pg.Pool): http.Exchange needs { std.Log,
             return .Reply(text_reply(503, "the database does not answer\n"))
         }
         let ps = sql.pg.Pool.stats(pool)
-        let page = try metrics_page(Scrape { tallies: t, facts: f, pool_in_use: ps.in_use, pool_idle: ps.idle, pool_max: ps.max_size, streams: Hub.stream_count(), nodes: Hub.links().len(), slots: slot_rows(Hub.slots_held()), workers: API_WORKERS, now_ms: now_ms() })
+        let page = try metrics_page(Scrape { tallies: t, facts: f, pool_in_use: ps.in_use, pool_idle: ps.idle, pool_max: ps.max_size, streams: Hub.stream_count(), terminals: Hub.terminal_counts().0, viewers: Hub.terminal_counts().1, nodes: Hub.links().len(), slots: slot_rows(Hub.slots_held()), workers: API_WORKERS, now_ms: now_ms() })
         match page {
             .Ok(text) => .Reply(http.Response { status: 200, content_type: metrics.CONTENT_TYPE_PROMETHEUS, headers: "", body: .Text(text) }),
             .Err(e) => {

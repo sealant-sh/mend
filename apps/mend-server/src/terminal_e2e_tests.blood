@@ -1,0 +1,315 @@
+namespace mend.server
+
+// Terminals on a real mend-server with the test stand-in (MEND_SERVER_TEST_TERMINALS) and no node:
+// the POST's refusals, the ticket spent once by the credential that asked, the WebSocket's bytes,
+// resize and end, a viewer losing its access, one viewer that never reads beside one that echoes,
+// the audit rows, and no ticket in the server's log (docs/blood-terminals.md, piece 1).
+
+/// A server the test reads WebSocket frames from: what each frame says, one line each.
+priv fn ws_line(f: http.WsFrame) -> str {
+    let text = std.text.from_utf8_lossy(f.payload.view_of())
+    match f.opcode {
+        2 => "bin:$text",
+        1 => "text:$text",
+        8 => {
+            let code: u64 = if f.payload.len() >= 2 { (f.payload[0].to_u64() << 8) | f.payload[1].to_u64() } else { 1005 }
+            "close:$code"
+        },
+        9 => "ping",
+        10 => "pong",
+        _ => "opcode:${f.opcode}",
+    }
+}
+
+priv fn ws_masked(opcode: u8, payload: [u8]) -> Vec<u8> { http.ws_encode_frame(true, opcode, payload, .Some([9, 8, 7, 6])).view_of().to_vec() }
+
+priv fn ws_input(s: str) -> Vec<u8> { ws_masked(2, std.bytes.of_str(s).view_of()) }
+
+/// Opens a terminal's WebSocket with `ticket` and `auth` (headers, each ending in CRLF): the
+/// connection, the status, the head, and any bytes after it.
+priv fn ws_open(port: u16, session: str, ticket: str, auth: str) -> (std.os.Fd, u64, str, Vec<u8>) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = connect(port)?
+    let req = "GET /sessions/$session/terminal HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: mend.terminal.v1, mend.ticket.$ticket\r\n$auth\r\n"
+    let raw = std.bytes.Bytes.new()
+    let read = try {
+        std.sys.Net.send(fd, std.bytes.of_str(req).view_of())?
+        let deadline = now_ns() + 20_000_000_000
+        loop {
+            let text = std.text.from_utf8_lossy(raw.view_of())
+            if text.contains("\r\n\r\n") { break }
+            if recv_some(fd, mut raw, deadline)? == 0 { break }
+        }
+    }
+    if read is .Err(e) {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    }
+    let all = raw.view_of().to_vec()
+    let text = std.text.from_utf8_lossy(all.view_of())
+    let split = (try text.find("\r\n\r\n")).ok() ?? text.len()
+    let head = text[0..split].clone()
+    let status = parse_reply(text).status
+    let rest: Vec<u8> = if split + 4 <= all.len() { all[split + 4..].to_vec() } else { [] }
+    (fd, status, head, rest)
+}
+
+/// Sends `frame` whole.
+priv fn ws_send(fd: std.os.Fd, frame: Vec<u8>) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(fd, frame.view_of())?
+}
+
+/// Reads frames into `lines` until one holds `want`, for at most `ms`. Whether it came.
+priv fn ws_until(fd: std.os.Fd, mut rx: Vec<u8>, mut lines: Vec<str>, want: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        loop {
+            let d = http.ws_decode_frame(rx.view_of(), 16_777_216)
+            let .Frame { frame, consumed } = d else { break }
+            rx = rx[consumed..].to_vec()
+            let line = ws_line(frame)
+            lines.push(line.clone())
+            if line.contains(want) { return true }
+        }
+        let buf = std.bytes.Bytes.new()
+        let got = try recv_some(fd, mut buf, deadline)
+        match got {
+            .Ok(0) => return false,
+            .Ok(_) => { for b in buf.view_of() { rx.push(b) } },
+            .Err(_) => return false,
+        }
+    }
+}
+
+/// The ticket and the terminal a 201 gave.
+priv fn ticket_of(r: Raw) -> (str, str) { (json_field(r.body, "ticket"), json_field(r.body, "terminal")) }
+
+priv fn key_auth(key: str) -> str { "Authorization: Bearer $key\r\n" }
+
+@tag("db")
+@tag("access")
+test "a terminal opens for its session's owner alone, by a ticket spent once by the credential that asked it, and relays bytes, a resize and its end" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "a terminal opens for its session's owner alone, by a ticket spent once by the credential that asked it, and relays bytes, a resize and its end"
+        let .Some((url, bin)) = needs_server(name) else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let failures: Vec<str> = []
+        let seeded: Option<(str, str)> = try seed_ada(bin, db_url, pool, mut failures)
+        let started: Result<Server, std.sys.IoError> = if seeded.is_some() { try start_server_env(bin, db_url, [], ["MEND_SERVER_TEST_TERMINALS=1"]) } else { .Err(std.sys.IoError { kind: .NotFound, path: "the world's first person" }) }
+        let srv = match move started {
+            .Ok(s) => s,
+            .Err(e) => {
+                provide { tls.Disabled } { pool.close() }
+                store.drop_scratch(base, db)?
+                fail e
+            },
+        }
+        let (ada_key, ada_id) = seeded ?? ("", "")
+        let tickets: Vec<str> = []
+        let echo_ms: u64 = 0
+        let ran = try {
+            let w = build_world(srv.port, ada_key, ada_id, mut failures)?
+            let p = w.port
+            let ada = w.people[0].clone()
+            let carol = w.people[1].clone()
+            let bob = w.people[2].clone()
+            // Ada's session in her shared project, which Carol reads; Ada's in her private one;
+            // Carol's own in Ada's shared project.
+            let mine: Vec<Thing> = []
+            let carols: Vec<Thing> = []
+            for s in w.sessions {
+                if s.owner == ada.id { mine.push(s.clone()) }
+                if s.owner == carol.id && s.org == ada.org { carols.push(s.clone()) }
+            }
+            let shared = mine[0].clone()
+            let private = mine[0].clone()
+            for s in mine { if s.shared { shared = s.clone() } else { private = s.clone() } }
+            let sid = shared.id.clone()
+            let path = "/sessions/$sid/terminals"
+            let body = r#"{"rows":24,"cols":80}"#
+
+            // Refusals: a reader is told it is not theirs, a stranger that it is missing, no one
+            // to sign in, another site that it came from another site, a size out of bounds, and
+            // an attach that names nothing.
+            let r = send(p, "POST", path, carol.key, "", "", body)?
+            check(mut failures, r.status == 403 && r.body.contains("\"not_owner\""), "a reader of the session is not its owner: ${r.status} ${r.body}")
+            let r = send(p, "POST", path, "", carol.cookie, w.origin, body)?
+            check(mut failures, r.status == 403 && r.body.contains("\"not_owner\""), "a reader signed in is not its owner: ${r.status} ${r.body}")
+            let r = send(p, "POST", path, bob.key, "", "", body)?
+            check(mut failures, r.status == 404 && r.body == NOT_FOUND, "another organization's owner is told it is missing: ${r.status} ${r.body}")
+            let r = send(p, "POST", path, "", "", "", body)?
+            check(mut failures, r.status == 401, "no one is asked to sign in: ${r.status} ${r.body}")
+            let r = send(p, "POST", path, "", ada.cookie, "http://evil.example", body)?
+            check(mut failures, r.status == 403 && r.body.contains("\"origin\""), "another site's request is refused for its origin: ${r.status} ${r.body}")
+            let r = send(p, "POST", path, ada.key, "", "", r#"{"rows":0,"cols":80}"#)?
+            check(mut failures, r.status == 400 && r.body.contains("\"size\""), "a size out of bounds: ${r.status} ${r.body}")
+            let r = send(p, "POST", path, ada.key, "", "", r#"{"rows":24,"cols":80,"attach":"ffffffffffffffff"}"#)?
+            check(mut failures, r.status == 404 && r.body.contains("\"no_terminal\""), "an attach that names no terminal: ${r.status} ${r.body}")
+
+            // A ticket asked with Ada's key: her cookie cannot spend it, and it is spent.
+            let r = send(p, "POST", path, ada.key, "", "", body)?
+            check(mut failures, r.status == 201, "the owner gets a ticket: ${r.status} ${r.body}")
+            let (t1, _) = ticket_of(r)
+            tickets.push(t1.clone())
+            check(mut failures, api.is_ticket(t1), "a ticket is 64 hex characters: $t1")
+            let (fd, st, head, _) = ws_open(p, sid, t1, "Cookie: ${ada.cookie}\r\nOrigin: ${w.origin}\r\n")?
+            std.sys.Net.close_quiet(move fd)
+            check(mut failures, st == 403 && !head.contains(t1), "another credential cannot spend the ticket: $st")
+            let (fd, st, _, _) = ws_open(p, sid, t1, key_auth(ada.key))?
+            std.sys.Net.close_quiet(move fd)
+            check(mut failures, st == 403, "a ticket is spent once, whoever tried: $st")
+            // Another session's path cannot spend it either.
+            let r = send(p, "POST", path, ada.key, "", "", body)?
+            let (t2, _) = ticket_of(r)
+            tickets.push(t2.clone())
+            let (fd, st, _, _) = ws_open(p, private.id, t2, key_auth(ada.key))?
+            std.sys.Net.close_quiet(move fd)
+            check(mut failures, st == 403, "another session's ticket opens nothing: $st")
+
+            // The terminal: bytes echoed, a resize answered, listed while open, and its end.
+            let r = send(p, "POST", path, ada.key, "", "", body)?
+            let (t3, term3) = ticket_of(r)
+            tickets.push(t3.clone())
+            let (fd, st, head, rest) = ws_open(p, sid, t3, key_auth(ada.key))?
+            check(mut failures, st == 101, "the ticket opens the terminal: $st $head")
+            check(mut failures, head.lower().contains("sec-websocket-protocol: mend.terminal.v1") && !head.contains(t3), "the 101 answers the protocol alone: $head")
+            let rx = rest
+            let lines: Vec<str> = []
+            let talked = try {
+                let sent_at = now_ns()
+                ws_send(fd, ws_input("hi\r"))?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "bin:hi", 20_000), "what is typed comes back: ${std.text.show(lines)}")
+                echo_ms = (now_ns() - sent_at) / 1_000_000
+                ws_send(fd, ws_masked(1, std.bytes.of_str(api.resize_frame(30, 90)).view_of()))?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "size 30 90", 20_000), "a resize reaches the shell: ${std.text.show(lines)}")
+                let l = send(p, "GET", path, ada.key, "", "", "")?
+                check(mut failures, l.status == 200 && l.body.contains(term3) && l.body.contains("\"attached\":true"), "the open terminal is listed: ${l.status} ${l.body}")
+                let c = send(p, "GET", path, carol.key, "", "", "")?
+                check(mut failures, c.status == 403, "a reader cannot list the owner's terminals: ${c.status}")
+                ws_send(fd, ws_input(":end exit 3\r"))?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "close:4000", 20_000), "the shell's exit closes with 4000: ${std.text.show(lines)}")
+                check(mut failures, lines.contains("text:${api.ended_frame(.Exit, .Some(3))}"), "its last words say it exited, with its status: ${std.text.show(lines)}")
+            }
+            std.sys.Net.close_quiet(move fd)
+            talked?
+
+            // A browser's ticket needs its Origin on the upgrade too.
+            let r = send(p, "POST", path, "", ada.cookie, w.origin, body)?
+            let (t4, _) = ticket_of(r)
+            tickets.push(t4.clone())
+            let (fd, st, _, _) = ws_open(p, sid, t4, "Cookie: ${ada.cookie}\r\n")?
+            std.sys.Net.close_quiet(move fd)
+            check(mut failures, st == 403, "a cookie with no Origin opens nothing: $st")
+            let r = send(p, "POST", path, "", ada.cookie, w.origin, body)?
+            let (t5, _) = ticket_of(r)
+            tickets.push(t5.clone())
+            let (fd, st, _, rest) = ws_open(p, sid, t5, "Cookie: ${ada.cookie}\r\nOrigin: ${w.origin}\r\n")?
+            let rx = rest
+            let lines: Vec<str> = []
+            let talked = try {
+                check(mut failures, st == 101, "a cookie from the server's own origin opens it: $st")
+                ws_send(fd, ws_input(":end stopped\r"))?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "close:4002", 20_000), "a stop closes with 4002: ${std.text.show(lines)}")
+            }
+            std.sys.Net.close_quiet(move fd)
+            talked?
+
+            // One viewer that never reads, beside one that echoes: only the first loses output.
+            let r = send(p, "POST", path, ada.key, "", "", body)?
+            let (ts, _) = ticket_of(r)
+            tickets.push(ts.clone())
+            let r = send(p, "POST", path, ada.key, "", "", body)?
+            let (te, _) = ticket_of(r)
+            tickets.push(te.clone())
+            let (slow, st1, _, _) = ws_open(p, sid, ts, key_auth(ada.key))?
+            let talked = try {
+                let (fast, st2, _, rest) = ws_open(p, sid, te, key_auth(ada.key))?
+                let rx = rest
+                let lines: Vec<str> = []
+                let inner = try {
+                    check(mut failures, st1 == 101 && st2 == 101, "both open: $st1 $st2")
+                    ws_send(slow, ws_input(":emit 400000000\r"))?
+                    // The flood is under way before the other types.
+                    sleep_ms(300)
+                    let worst: u64 = 0
+                    for i in 0u64..5 {
+                        let at = now_ns()
+                        ws_send(fast, ws_input("k$i\r"))?
+                        let came = ws_until(fast, mut rx, mut lines, "bin:k$i", 20_000)
+                        check(mut failures, came, "the reading viewer's echo $i comes back beside the flood")
+                        let took = (now_ns() - at) / 1_000_000
+                        worst = std.num.max(worst, took)
+                    }
+                    check(mut failures, worst < 2_000, "one that never reads holds up no one: the slowest echo took $worst ms")
+                    std.sys.Stdio.eprintln("access: the slowest of five echoes beside a terminal that never reads: $worst ms")
+                }
+                std.sys.Net.close_quiet(move fast)
+                inner?
+            }
+            std.sys.Net.close_quiet(move slow)
+            talked?
+
+            // Too many: four at once for a session, tickets counted.
+            let psid = private.id.clone()
+            let ppath = "/sessions/$psid/terminals"
+            for i in 0u64..4 {
+                let r = send(p, "POST", ppath, ada.key, "", "", body)?
+                check(mut failures, r.status == 201, "terminal $i of four: ${r.status} ${r.body}")
+                let (tk, _) = ticket_of(r)
+                tickets.push(tk.clone())
+            }
+            let r = send(p, "POST", ppath, ada.key, "", "", body)?
+            check(mut failures, r.status == 409 && r.body.contains("\"too_many\""), "a fifth is too many: ${r.status} ${r.body}")
+
+            // Carol's own terminal in her session ends once she is removed.
+            let c = carols[0].clone()
+            let r = send(p, "POST", "/sessions/${c.id}/terminals", carol.key, "", "", body)?
+            let (tc, _) = ticket_of(r)
+            tickets.push(tc.clone())
+            let (fd, st, _, rest) = ws_open(p, c.id, tc, key_auth(carol.key))?
+            let rx = rest
+            let lines: Vec<str> = []
+            let talked = try {
+                check(mut failures, st == 101, "Carol opens her own: $st")
+                ws_send(fd, ws_input("still\r"))?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "bin:still", 20_000), "Carol's shell echoes")
+                let rm = send(p, "POST", "/org/members/${carol.id}/remove", "", ada.cookie, w.origin, "{}")?
+                check(mut failures, rm.status == 200, "Ada removes Carol: ${rm.status} ${rm.body}")
+                check(mut failures, ws_until(fd, mut rx, mut lines, "close:4004", 20_000), "a removed owner's terminal closes with 4004: ${std.text.show(lines)}")
+                check(mut failures, lines.contains("text:${api.ended_frame(.Access, .None)}"), "its last words say why: ${std.text.show(lines)}")
+            }
+            std.sys.Net.close_quiet(move fd)
+            talked?
+
+            // The audit log keeps each opened and closed, never what was typed.
+            let deadline = now_ns() + 20_000_000_000
+            let audit = send(p, "GET", "/org/audit", "", ada.cookie, w.origin, "")?
+            while now_ns() < deadline && !audit.body.contains(r#"\"why\": \"access\""#) {
+                sleep_ms(100)
+                audit = send(p, "GET", "/org/audit", "", ada.cookie, w.origin, "")?
+            }
+            check(mut failures, audit.body.contains("terminal.opened") && audit.body.contains("terminal.closed"), "the audit log has terminals opened and closed")
+            check(mut failures, audit.body.contains(r#"\"why\": \"exit\""#) && audit.body.contains(r#"\"why\": \"access\""#), "each close says why: ${audit.body}")
+            check(mut failures, !audit.body.contains("still") && !audit.body.contains("k0"), "nothing typed is in the audit log")
+        }
+        let stopped = try stop_server(move srv)
+        provide { tls.Disabled } { pool.close() }
+        let written = match stopped { .Ok((_, l)) => l, .Err(_) => "" }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran.err())}")
+        // No ticket in anything the server wrote: its records, spans and refusals.
+        check(mut failures, !written.is_empty(), "the server's log was read")
+        for t in tickets {
+            if t.is_empty() { continue }
+            for line in written.split("\n") { if line.contains(t) { failures.push("a ticket is in the server's log: ${line.replace(t, "<TICKET>")}") } }
+        }
+        let _ = echo_ms
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}
