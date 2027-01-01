@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { closeTerminal, listTerminals } from "#/api/routes.ts";
 import { since } from "#/lib/time.ts";
-import { ansiFor, askTicket, Backlog, CLOSE_LEFT, CLOSE_NORMAL, closeWords, endedWords, type Give, INPUT_MAX, PER_SESSION, PROTOCOL, readControl, socketUrl, TICKET_OFFER, type Why } from "#/lib/terminal.ts";
+import { ansiFor, askTicket, Backlog, usefulTitle, CLOSE_LEFT, CLOSE_NORMAL, closeWords, drops, ENDED_WHILE_LOST, endedWords, GAVE_UP, type Give, INPUT_MAX, LOST, PER_SESSION, PROTOCOL, readControl, RECONNECT_MS, reconnectWait, socketUrl, TICKET_OFFER, type Why } from "#/lib/terminal.ts";
 import { useWide } from "#/lib/wide.ts";
 import { failureWords, type Words } from "#/lib/words.ts";
 import { type Arrow, type Colors, readFromFrame, safeLink, type ToFrame } from "#/terminal/messages.ts";
@@ -53,7 +53,15 @@ const colorsOf = (el: HTMLElement): Colors => {
 };
 
 /** What became of a terminal: opening, live, ended (with why, when the server said), or refused at its `POST` (with the server's code). */
-type Phase = { readonly kind: "opening" } | { readonly kind: "live" } | { readonly kind: "ended"; readonly words: Words; readonly why: Why | null } | { readonly kind: "failed"; readonly words: Words; readonly code: string };
+type Phase =
+  | { readonly kind: "opening" }
+  | { readonly kind: "live" }
+  /** Its line dropped: attached to again, the shell running on; `gaveUp` once a minute of tries failed. */
+  | { readonly kind: "lost"; readonly gaveUp: boolean }
+  | { readonly kind: "ended"; readonly words: Words; readonly why: Why | null } | { readonly kind: "failed"; readonly words: Words; readonly code: string };
+
+/** Whether a pane's shell is its own to show: opening, live, or its line dropped and being attached to again. */
+const runsOn = (p: Phase): boolean => p.kind === "opening" || p.kind === "live" || p.kind === "lost";
 
 interface Pane {
   readonly key: number;
@@ -178,7 +186,7 @@ export function TerminalView({ session, runs, working, onConversation }: { reado
   // What this tab would leave running, kept as it changes (a page closed runs no cleanup), with
   // those it hasn't attached to again yet; and when it left, once it goes (the session left, or
   // the page).
-  const running = panes.filter((p) => p.terminal !== null && (p.phase.kind === "opening" || p.phase.kind === "live")).map((p) => p.terminal ?? "");
+  const running = panes.filter((p) => p.terminal !== null && runsOn(p.phase)).map((p) => p.terminal ?? "");
   const keptKey = [...new Set([...running, ...(pendingKey === "" ? [] : pendingKey.split(","))])].join(",");
   const kept = useRef<ReadonlyArray<string>>([]);
   kept.current = keptKey === "" ? [] : keptKey.split(",");
@@ -207,8 +215,9 @@ export function TerminalView({ session, runs, working, onConversation }: { reado
     [session, refetch],
   );
 
-  const live = panes.filter((p) => p.phase.kind === "opening" || p.phase.kind === "live").length;
-  const mineHere = new Set(panes.map((p) => p.terminal));
+  const live = panes.filter((p) => runsOn(p.phase)).length;
+  // A pane shows its terminal while it may: an ended one never hides a shell that may run on.
+  const mineHere = new Set(panes.filter((p) => runsOn(p.phase)).map((p) => p.terminal));
   const detached = (listed ?? []).filter((t) => !t.attached && !mineHere.has(t.terminal));
 
   return (
@@ -249,7 +258,7 @@ export function TerminalView({ session, runs, working, onConversation }: { reado
                 endsOnPurpose={() => ending.current.has(p.key)}
                 onPhase={(phase) => onPhase(p.key, phase)}
                 onTerminal={(terminal) => update(p.key, (x) => ({ ...x, terminal }))}
-                onTitle={(title) => update(p.key, (x) => ({ ...x, title }))}
+                onTitle={(title) => update(p.key, (x) => ({ ...x, title: usefulTitle(title) }))}
                 onLink={setLink}
                 onSaid={setSaid}
                 onNew={() => open()}
@@ -522,12 +531,22 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
   const size = useRef({ rows: 24, cols: 80 });
 
   // The socket: a ticket asked first, then the WebSocket. One more ticket is asked once if the
-  // socket closes before it opens (a server started again forgets its tickets; a detached
-  // terminal's old viewer may not have gone yet), for the same terminal. Past too much held, the
-  // pane leaves (4100) and attaches again, once the page is shown: the node replays the screen as
-  // it is, with its modes. Each socket heeds nothing once it is no longer the pane's.
-  const link = useRef<(retried: boolean) => Promise<void>>(async () => {});
-  link.current = async (retried: boolean) => {
+  // socket closes before it opens (a server started again forgets its tickets), for the same
+  // terminal. Past too much held, the pane leaves (4100) and attaches again, once the page is
+  // shown: the node replays the screen as it is, with its modes. A line that drops (`drops`) is
+  // attached to again the same way, at once and then after growing waits, for a minute, never
+  // while the page is hidden; keys typed meanwhile go nowhere. Each socket heeds nothing once it
+  // is no longer the pane's.
+  const link = useRef<(how: "first" | "retry" | "again") => Promise<void>>(async () => {});
+  /** The line dropped: since when, and how many tries so far. */
+  const lost = useRef<{ since: number; tries: number; timer: ReturnType<typeof setTimeout> | null; busy: boolean } | null>(null);
+  const end = (p: Phase, said: string) => {
+    lost.current = null;
+    toFrame({ t: "ended" });
+    handlers.current.onPhase(p);
+    handlers.current.onSaid(`Terminal ${n}: ${said}`);
+  };
+  link.current = async (how) => {
     const { rows, cols } = size.current;
     const t = await askTicket(session, rows, cols, terminal.current);
     // Gone while it asked: nothing opens. Closed by its ×, the terminal the ticket names is closed
@@ -539,7 +558,13 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
       return;
     }
     if (!t.ok) {
-      handlers.current.onPhase({ kind: "failed", words: t.words, code: t.code });
+      if (how !== "again") handlers.current.onPhase({ kind: "failed", words: t.words, code: t.code });
+      // Attaching again: the server not there yet, or there before its machine is (a server
+      // started again hears its nodes' hellos first), is another try; a terminal gone, access gone
+      // are said, in their words, over the last screen.
+      else if (t.code === "" || t.code === "not_running") tried();
+      else if (t.code === "no_terminal") end({ kind: "ended", words: ENDED_WHILE_LOST, why: null }, ENDED_WHILE_LOST.title);
+      else end({ kind: "ended", words: t.words, why: t.code === "not_owner" ? "access" : null }, t.words.title);
       return;
     }
     const ws = new WebSocket(socketUrl(session), [PROTOCOL, `${TICKET_OFFER}${t.ticket.ticket}`]);
@@ -559,6 +584,10 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
       // socket never opened the server frees, so until then a retry asks as the first ask did.
       terminal.current = t.ticket.terminal;
       handlers.current.onTerminal(t.ticket.terminal);
+      if (lost.current !== null) {
+        lost.current = null;
+        handlers.current.onSaid(`Terminal ${n}: reconnected.`);
+      }
       handlers.current.onPhase({ kind: "live" });
       toFrame({ t: "focus" });
     });
@@ -587,17 +616,52 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
       if (!mine()) return;
       socket.current = null;
       if (gone.current !== null) return;
-      if (!opened && !retried) {
-        void link.current(true);
+      if (!opened) {
+        if (how === "again") tried();
+        else if (how === "first") void link.current("retry");
+        else handlers.current.onPhase({ kind: "ended", words: closeWords(e.code, e.reason).words, why: null });
         return;
       }
-      // Ended: keys go nowhere now.
-      toFrame({ t: "ended" });
+      // The line dropped, not an ending the server said: the same terminal, attached to again.
+      if (ended === null && drops(e.code)) {
+        dropped();
+        return;
+      }
       const c = closeWords(e.code, e.reason);
       const words = ended?.words ?? c.words;
-      handlers.current.onPhase({ kind: "ended", words, why: ended?.why ?? c.why });
-      handlers.current.onSaid(`Terminal ${n}: ${words.title}`);
+      end({ kind: "ended", words, why: ended?.why ?? c.why }, words.title);
     });
+  };
+  /** The line dropped: the last screen kept, dimmed, and the same terminal tried at once. */
+  const dropped = () => {
+    lost.current = { since: Date.now(), tries: 0, timer: null, busy: false };
+    handlers.current.onPhase({ kind: "lost", gaveUp: false });
+    handlers.current.onSaid(`Terminal ${n}: ${LOST.title}`);
+    tryNow();
+  };
+  /** A try now, unless one is under way or the page is hidden (it tries when shown). */
+  const tryNow = () => {
+    const l = lost.current;
+    if (l === null || l.busy || gone.current !== null) return;
+    if (l.timer !== null) clearTimeout(l.timer);
+    l.timer = null;
+    if (document.visibilityState === "hidden") return;
+    l.busy = true;
+    void link.current("again");
+  };
+  /** A try that didn't open: the next after its wait, until a minute since the line dropped. */
+  const tried = () => {
+    const l = lost.current;
+    if (l === null || gone.current !== null) return;
+    l.busy = false;
+    if (Date.now() - l.since >= RECONNECT_MS) {
+      lost.current = null;
+      handlers.current.onPhase({ kind: "lost", gaveUp: true });
+      handlers.current.onSaid(`Terminal ${n}: ${GAVE_UP.title}`);
+      return;
+    }
+    l.timer = setTimeout(tryNow, reconnectWait(l.tries));
+    l.tries += 1;
   };
   /** Too much held: this socket left, said as output skipped, and the same terminal attached to again once the page is shown. */
   const attachAgain = () => {
@@ -606,7 +670,7 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
     ws?.close(CLOSE_LEFT);
     setSkipped(true);
     const go = () => {
-      if (gone.current === null) void link.current(false);
+      if (gone.current === null) void link.current("first");
     };
     if (document.visibilityState !== "hidden") {
       go();
@@ -619,6 +683,22 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
     };
     document.addEventListener("visibilitychange", shown);
   };
+  // A line being tried again is tried at once when the page is shown, or the browser is online again.
+  const tryRef = useRef(tryNow);
+  tryRef.current = tryNow;
+  useEffect(() => {
+    const now = () => {
+      if (document.visibilityState !== "hidden") tryRef.current();
+    };
+    document.addEventListener("visibilitychange", now);
+    window.addEventListener("online", now);
+    return () => {
+      document.removeEventListener("visibilitychange", now);
+      window.removeEventListener("online", now);
+      const t = lost.current?.timer;
+      if (t !== undefined && t !== null) clearTimeout(t);
+    };
+  }, []);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
@@ -631,7 +711,7 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
           size.current = { rows: m.rows, cols: m.cols };
           if (!started.current) {
             started.current = true;
-            void link.current(false);
+            void link.current("first");
           }
           return;
         case "themed":
@@ -708,6 +788,7 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
   }, []);
 
   const over = phase.kind === "ended" || phase.kind === "failed";
+  const dim = over || phase.kind === "lost";
   // A new terminal only where one can open: the workspace runs, and the person may.
   const again = runs && !(phase.kind === "ended" && phase.why === "access") && !(phase.kind === "failed" && phase.code === "not_owner");
   return (
@@ -732,6 +813,31 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
           </InlineAlert>
         </div>
       ) : null}
+      {phase.kind === "lost" && !phase.gaveUp ? (
+        <p role="status" className="mx-4 mb-2 rounded-md border border-warning/60 bg-warning/5 px-3 py-1.5 text-meta text-foreground lg:mx-6">
+          {LOST.title}
+        </p>
+      ) : null}
+      {phase.kind === "lost" && phase.gaveUp ? (
+        <div className="px-4 py-3 lg:px-6">
+          <InlineAlert tone="info" title={GAVE_UP.title}>
+            <span className="mt-2 flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                className="max-lg:h-11"
+                onClick={() => {
+                  lost.current = { since: Date.now(), tries: 0, timer: null, busy: false };
+                  handlers.current.onPhase({ kind: "lost", gaveUp: false });
+                  tryNow();
+                }}
+              >
+                Try again
+              </Button>
+            </span>
+          </InlineAlert>
+        </div>
+      ) : null}
       {skipped ? (
         // The console's words, set apart from anything the shell prints.
         <p role="status" className="mx-4 mb-2 rounded-md border border-warning/60 bg-warning/5 px-3 py-1.5 text-meta text-foreground lg:mx-6">
@@ -745,7 +851,7 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
           </InlineAlert>
         </div>
       )}
-      <iframe ref={frame} title={`Terminal ${n}`} sandbox="allow-scripts" src="/frame/terminal" className={cn("min-h-0 w-full flex-1 border-0 bg-background", themed ? "" : "invisible", phase.kind === "failed" ? "hidden" : "", over ? "opacity-70" : "")} />
+      <iframe ref={frame} title={`Terminal ${n}`} sandbox="allow-scripts" src="/frame/terminal" className={cn("min-h-0 w-full flex-1 border-0 bg-background", themed ? "" : "invisible", phase.kind === "failed" ? "hidden" : "", dim ? "opacity-70" : "")} />
       {!wide && !over ? (
         <div className="flex shrink-0 gap-1 overflow-x-auto border-t px-2 py-1.5" role="group" aria-label="Keys">
           {PHONE_KEYS.map((k) => (

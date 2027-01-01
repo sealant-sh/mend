@@ -368,7 +368,9 @@ emulator. The console keeps the WebSocket and its ticket; the frame never sees e
   paste what came from a terminal with the care owed to what a program printed. Paste is the
   browser's own, Ctrl+Shift+V (⌘V); Ctrl+V is the shell's ^V. A link the shell prints (OSC 8) is only reported: the console shows its address in a
   dialog of its own and opens http and https alone, with `noopener`. OSC 52 is off (no clipboard
-  add-on). A title a program sets stays in its terminal's entry.
+  add-on). A title a program sets stays in its terminal's entry; the shell's own `user@host:
+  directory`, which every prompt sets, does not (a workspace's host name is `mend`, so the prompt
+  is `agent@mend:/workspace/repo$`).
 - **Keyboard.** Tab is the shell's; Esc then Tab, with nothing typed between, leaves the terminal
   (Esc then Shift+Tab goes back), so no keyboard is trapped. On a phone a row of keys a phone lacks:
   Ctrl+C, Esc, Tab, the arrows, `/`, `-`, `|`, and a Ctrl that takes the next key and goes off. An
@@ -383,6 +385,17 @@ emulator. The console keeps the WebSocket and its ticket; the frame never sees e
   that closes before it opens (a server started again forgets its tickets) is asked for once more,
   with the same `attach`: a fresh one fresh, since the server frees a terminal whose socket never
   opened.
+- **A line that drops.** A close that isn't an ending the server said (1006, 1005, 1001 while the
+  server starts again, 1011 when a machine's line goes) keeps the pane and its last screen,
+  dimmed, with "Connection lost. Reconnecting…" in a line of its own, and attaches again to the
+  same terminal: at once, then after 1, 2, 4, 8 and 15 s, for a minute. It tries at once when the
+  page is shown or the browser is online again, and never while the page is hidden. Keys typed
+  meanwhile go nowhere, and nothing types them later. The server not there yet, or there before
+  its machine (`not_running`), is another try; `no_terminal` says "The shell ended while the
+  connection was down." and stops, as access gone does, in its words. After the minute: "Couldn't
+  reconnect. The shell keeps running for 10 minutes.", with Try again. A pane whose shell may still
+  run keeps its terminal; an ended one never hides it from the list of those running without a
+  window.
 - **Coming back.** The tab remembers which terminals it left, and when (its session storage).
   Back on the session's Terminal tab it attaches to them at once: each attach answers `replay`, the
   recent output, then `live`. It reads the list first only so as not to take a terminal another
@@ -400,7 +413,8 @@ emulator. The console keeps the WebSocket and its ticket; the frame never sees e
   `console-node`, in CI's `landing` job) starts the server with the console's build, a node and a
   Docker workspace, and runs `web/e2e/node` in Chromium: typed in a real shell and read back, a
   coloured listing and diff, a resize reaching the PTY, `top` and `vi` run and left, the session
-  left and the same shell attached to again, with pictures kept three days.
+  left and the same shell attached to again, the server stopped and started again while the
+  terminal is open and the same shell taking keys with no click, with pictures kept three days.
 
 **Two checks need what the browser suite hasn't:** a real phone, for its keyboard over the terminal
 (the key row staying above it and the prompt in view), and a real screen reader (VoiceOver or

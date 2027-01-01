@@ -63,6 +63,33 @@ export const closeWords = (code: number, reason: string): { readonly why: Why | 
   return { why: null, status: null, words: { title: "The connection to the terminal dropped.", detail: "The shell may still be running on its machine." } };
 };
 
+/**
+ * Whether a close is the line dropping, not an ending the server said: the connection lost (1006,
+ * or none, 1005), the server going away (1001, a restart) or failing (1011, the machine's line
+ * gone). The pane attaches again to the same terminal, as `mend shell` does; the shell runs on.
+ */
+export const drops = (code: number): boolean => code === 1001 || code === 1005 || code === CLOSE_LOST || code === CLOSE_FAILED;
+
+/** How long a pane whose line dropped tries to attach again, and the waits between its tries. */
+export const RECONNECT_MS = 60_000;
+const WAITS: ReadonlyArray<number> = [1_000, 2_000, 4_000, 8_000, 15_000];
+/** The wait before try `n` after the first (at once), growing to 15 s. */
+export const reconnectWait = (n: number): number => WAITS[Math.min(n, WAITS.length - 1)] ?? 15_000;
+
+/**
+ * A title worth its tab's room: what a program sets (`vim`, `htop`, a dev server), never the
+ * shell's own `user@host: directory`, which every prompt sets and the tab already says. "" for none.
+ */
+export const usefulTitle = (title: string): string => {
+  const t = title.trim();
+  return /^[^\s@]+@[^\s:]+:\s?\S*$/.test(t) ? "" : t;
+};
+
+/** What a pane whose line dropped says. */
+export const LOST: Words = { title: "Connection lost. Reconnecting…", detail: "" };
+export const GAVE_UP: Words = { title: "Couldn't reconnect. The shell keeps running for 10 minutes.", detail: "" };
+export const ENDED_WHILE_LOST: Words = { title: "The shell ended while the connection was down.", detail: "" };
+
 /** A `POST /sessions/{id}/terminals` that wasn't answered with a ticket, in words. */
 export const openRefusal = (f: Failure): Words => {
   if (f.kind === "refused") {

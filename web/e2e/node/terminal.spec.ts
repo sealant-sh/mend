@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,6 +22,8 @@ const url = need("MEND_E2E_NODE_URL");
 const login = need("MEND_E2E_NODE_LOGIN");
 const password = need("MEND_E2E_NODE_PASSWORD");
 const session = need("MEND_E2E_NODE_SESSION");
+/** A directory the Blood test and this run meet in: `restart` asks it to start the server again, `restarted` says it did. */
+const signals = need("MEND_E2E_NODE_SIGNALS");
 
 const shots = join(dirname(fileURLToPath(import.meta.url)), "..", ".out", "node");
 mkdirSync(shots, { recursive: true });
@@ -41,6 +43,21 @@ const run = async (page: Page, line: string) => {
 const mark = async (page: Page, a: string, b: string) => {
   await run(page, `printf '%s-%s\\n' ${a} ${b}`);
   await expect(rows(page)).toContainText(`${a}-${b}`);
+};
+
+/**
+ * Back at the shell's prompt after a full-screen program: its screen gone, and the last line the
+ * prompt. A program that gives the terminal back drops what was typed ahead (vi does), so nothing
+ * is typed before.
+ */
+const atPrompt = async (page: Page, gone: string) => {
+  await expect(rows(page)).not.toContainText(gone);
+  await expect
+    .poll(async () => {
+      const lines = (await rows(page).locator(":scope > div").allTextContents()).map((l) => l.trimEnd()).filter((l) => l !== "");
+      return lines.at(-1)?.endsWith("$") ?? false;
+    })
+    .toBe(true);
 };
 
 /** The terminal's columns, as the shell reads them from its PTY. */
@@ -108,8 +125,8 @@ test("the console's terminal on a real shell: typed, read back, coloured, resize
   await shot(page, "terminal-top-dark-1280");
   await shown(page).locator(".xterm-helper-textarea").focus();
   await page.keyboard.press("q");
+  await atPrompt(page, "load average");
   await mark(page, "after", "top");
-  await expect(rows(page)).not.toContainText("load average");
 
   // And vi, in the light: a file open, then :q! back to the shell.
   await themed(page, "light");
@@ -120,6 +137,7 @@ test("the console's terminal on a real shell: typed, read back, coloured, resize
   await page.keyboard.press("Escape");
   await page.keyboard.type(":q!");
   await page.keyboard.press("Enter");
+  await atPrompt(page, '"src/cart.ts"');
   await mark(page, "after", "vi");
 
   // Left and come back: the session left, its terminal runs on without a window; back on the
@@ -133,6 +151,18 @@ test("the console's terminal on a real shell: typed, read back, coloured, resize
   await expect(page.getByRole("list", { name: "Terminals" }).getByRole("button", { name: /^Terminal 1/ })).toBeVisible();
   await expect(rows(page)).toContainText("left-here");
   await mark(page, "back", "again");
+
+  // The server started again while the terminal is open (the Blood test does it when asked): the
+  // line drops, comes back by itself with the screen as it was, and the same shell takes keys,
+  // with no click.
+  await run(page, "clear; printf '%s-%s\\n' before restart");
+  await expect(rows(page)).toContainText("before-restart");
+  writeFileSync(join(signals, "restart"), "\n");
+  await expect.poll(() => existsSync(join(signals, "restarted")), { timeout: 120_000 }).toBe(true);
+  await expect(page.getByRole("status").filter({ hasText: "Terminal 1: reconnected." })).toBeAttached({ timeout: 60_000 });
+  await expect(page.getByText("Connection lost. Reconnecting…", { exact: true })).toHaveCount(0);
+  await expect(rows(page)).toContainText("before-restart");
+  await mark(page, "after", "restart");
 
   // A phone, its keyboard open: the page shortened as a keyboard shortens it, the key row above.
   await page.setViewportSize({ width: 390, height: 844 });

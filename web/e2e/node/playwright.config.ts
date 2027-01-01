@@ -14,7 +14,7 @@ export default defineConfig({
   workers: 1,
   // A test that fails is a fact to read, not to try again until it passes.
   retries: 0,
-  timeout: 180_000,
+  timeout: 360_000,
   expect: { timeout: 30_000 },
   forbidOnly: true,
   reporter: [["list"]],

@@ -54,6 +54,8 @@ const routed = async (page: Page, server: Server) => {
   let held: Promise<void> = Promise.resolve();
   const r = {
     sockets: [] as WebSocketRoute[],
+    /** Each socket's side to the real server, as `sockets`. */
+    ups: [] as WebSocketRoute[],
     closes: [] as number[],
     /** Sockets from now on wait, connecting, until `let` is called. */
     hold() {
@@ -74,6 +76,7 @@ const routed = async (page: Page, server: Server) => {
     }
     await held;
     const up = ws.connectToServer();
+    r.ups.push(up);
     // Once for each socket: Playwright may say a page's close twice.
     let closed = false;
     ws.onClose((code, reason) => {
@@ -488,4 +491,151 @@ test("a terminal running without a window is closed from the list: its shell sto
   // The terminal here runs on.
   await typeIn(page, "still here\r");
   await expect(shownFrame(page).locator(".xterm-rows")).toContainText("still here");
+});
+
+/**
+ * A line that drops: the page's open socket closed as a lost connection (1006), its server side
+ * closed too. The attach that follows is the test's to answer: a ticket served, or refused, or
+ * the real server's.
+ */
+const dropLine = async (ws: WebSocketRoute | undefined, up?: WebSocketRoute, serverSide = 1001) => {
+  if (ws === undefined) throw new Error("no socket");
+  await ws.close({ code: 1006, reason: "" });
+  await up?.close({ code: serverSide, reason: "" });
+};
+
+/** The attaches the console asks for (`POST …/terminals` with `attach`), answered by `answer`. */
+const attaches = async (page: Page, server: Server, sid: string, answer: (n: number) => "ticket" | "down" | "server") => {
+  const asked: string[] = [];
+  await page.route(`${server.url}/sessions/${sid}/terminals`, async (r) => {
+    const body = r.request().method() === "POST" ? (r.request().postDataJSON() as { attach?: string }) : {};
+    if (body.attach === undefined) return r.continue();
+    asked.push(body.attach);
+    const how = answer(asked.length);
+    if (how === "down") return r.abort("connectionrefused");
+    if (how === "server") return r.continue();
+    return r.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ terminal: body.attach, ticket: "ab".repeat(32), expires_in: 30 }) });
+  });
+  return asked;
+};
+
+/** The sockets the console opens: the first to the real server; each after it the test's own, which replays `screen` then says live. */
+const lineAndReplay = async (page: Page, server: Server, screen: string) => {
+  const sockets: WebSocketRoute[] = [];
+  const ups: WebSocketRoute[] = [];
+  const typed: string[] = [];
+  await page.routeWebSocket(`${server.url.replace(/^http/, "ws")}/sessions/*/terminal`, (ws) => {
+    sockets.push(ws);
+    if (sockets.length === 1) {
+      ups.push(ws.connectToServer());
+      return;
+    }
+    ws.onMessage((m) => typed.push(typeof m === "string" ? m : m.toString("latin1")));
+    ws.send(JSON.stringify({ t: "replay", bytes: screen.length }));
+    ws.send(Buffer.from(screen));
+    ws.send(JSON.stringify({ t: "live" }));
+  });
+  return { sockets, ups, typed };
+};
+
+test("a line that drops comes back by itself: said, the last screen kept, the replay drawn, and keys sent after it", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const line = await lineAndReplay(page, server, "the screen as it is now $ ");
+  const asked = await attaches(page, server, sid, () => "ticket");
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  await typeIn(page, "before the drop\r");
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("before the drop");
+  await dropLine(line.sockets[0], line.ups[0]);
+  await expect.poll(() => asked.length).toBe(1);
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("the screen as it is now");
+  await expect(page.getByText("Connection lost. Reconnecting…", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("list", { name: "Terminals" }).getByRole("button", { name: /^Terminal 1/ })).not.toContainText("ended");
+  await typeIn(page, "z");
+  await expect.poll(() => line.typed.join("")).toContain("z");
+});
+
+test("a server gone a while: the console tries again after growing waits, and comes back when it answers", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const line = await lineAndReplay(page, server, "back again $ ");
+  const asked = await attaches(page, server, sid, (n) => (n <= 2 ? "down" : "ticket"));
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  await dropLine(line.sockets[0], line.ups[0]);
+  // Said while it tries, over the last screen, dimmed.
+  await expect(page.getByText("Connection lost. Reconnecting…", { exact: true })).toBeVisible();
+  await expect(page.locator("iframe[title^=Terminal]:visible")).toHaveClass(/opacity-70/);
+  await expect.poll(() => asked.length, { timeout: 30_000 }).toBe(3);
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("back again");
+  await expect(page.getByText("Connection lost. Reconnecting…", { exact: true })).toHaveCount(0);
+});
+
+test("a shell that ended while the line was down is said so, and nothing is tried after", async ({ page, server, ada, watched }) => {
+  // An attach asked just before the server saw the shell end gets a ticket the upgrade then
+  // refuses (403, which Chromium writes), and is tried again: that one is refused no_terminal.
+  watched.allow(/Unexpected response code: 403/);
+  const { sid } = await session(server, ada);
+  const r = await routed(page, server);
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  // The page's line lost, and the shell ended meanwhile (its server side closed with 1000, which
+  // stops it): the attach that follows is refused, no_terminal.
+  await dropLine(r.sockets[0], r.ups[0], 1000);
+  await expect(page.getByRole("tabpanel").getByText("The shell ended while the connection was down.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Terminals" }).getByRole("button", { name: /Terminal 1.*ended/ })).toBeVisible();
+  const asked: string[] = [];
+  page.on("request", (q) => {
+    if (q.method() === "POST" && q.url().endsWith(`/sessions/${sid}/terminals`)) asked.push(q.url());
+  });
+  const sockets = r.sockets.length;
+  // Longer than the first waits between tries: nothing more is asked.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 5_000)));
+  expect(asked).toEqual([]);
+  expect(r.sockets).toHaveLength(sockets);
+});
+
+test("after a minute of tries the console gives up in words, and Try again tries once more", async ({ page, server, ada }) => {
+  await page.clock.install();
+  const { sid } = await session(server, ada);
+  const line = await lineAndReplay(page, server, "never $ ");
+  const asked = await attaches(page, server, sid, () => "down");
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  await dropLine(line.sockets[0], line.ups[0]);
+  await expect.poll(() => asked.length).toBe(1);
+  // A made-up clock: each wait run through, then the try it sets off awaited.
+  const gaveUp = page.getByText("Couldn't reconnect. The shell keeps running for 10 minutes.", { exact: true });
+  for (let i = 0; i < 20 && (await gaveUp.count()) === 0; i++) {
+    const before = asked.length;
+    await page.clock.runFor(16_000);
+    await expect.poll(async () => asked.length > before || (await gaveUp.count()) > 0).toBe(true);
+  }
+  await expect(gaveUp).toBeVisible();
+  const tries = asked.length;
+  expect(tries).toBeGreaterThan(3);
+  expect(tries).toBeLessThan(12);
+  // The list leaves nothing out: the pane still holds its terminal, with a way to try again.
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(() => asked.length).toBe(tries + 1);
+  await expect(page.getByText("Connection lost. Reconnecting…", { exact: true })).toBeVisible();
+});
+
+test("a hidden page tries nothing while hidden, and tries at once when shown", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const line = await lineAndReplay(page, server, "shown again $ ");
+  const asked = await attaches(page, server, sid, () => "ticket");
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  await page.evaluate(() => Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" }));
+  await dropLine(line.sockets[0], line.ups[0]);
+  await expect(page.getByText("Connection lost. Reconnecting…", { exact: true })).toBeVisible();
+  // A while hidden: not a try.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 2_500)));
+  expect(asked).toEqual([]);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(() => asked.length).toBe(1);
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("shown again");
 });

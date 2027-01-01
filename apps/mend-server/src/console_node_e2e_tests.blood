@@ -45,7 +45,9 @@ test "the console's terminal on a real node: typed in a real shell and read back
         let server_log = rig_path(r, "server.log")
         let node_log = rig_path(r, "node.log")
         let browser_log = rig_path(r, "browser.log")
-        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--web", dist.clone()], [], server_log)?
+        let server_argv: Vec<str> = [r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--web", dist.clone()]
+        // The server, and the one started again in its place while the browser's terminal is open.
+        let servers: Vec<Bg> = [start_bg(server_argv.clone(), [], server_log)?]
         check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
         let node = try bg_node_with(r, port, node_log, [], [])
         let ran = try {
@@ -58,10 +60,28 @@ test "the console's terminal on a real node: typed in a real shell and read back
             let t1 = prompt(port, r.key, sid, "Fix the cart total.", mut failures)?
             let (_, o1) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
             check(mut failures, o1 == "completed", "the first turn completed: $o1")
-            // The browser, through the console: its own run, its output in a file of the rig's.
-            let line = "cd ${quote(web)} && MEND_E2E_NODE_URL=${quote("http://127.0.0.1:$port")} MEND_E2E_NODE_LOGIN=ada MEND_E2E_NODE_PASSWORD=${quote(password)} MEND_E2E_NODE_SESSION=${quote(sid)} pnpm exec playwright test --config e2e/node/playwright.config.ts > ${quote(browser_log)} 2>&1"
-            let b = sh_run(line)?
-            check(mut failures, b.status == (std.sys.Exit.Code { code: 0 }), "the browser's run passed:\n${tn_tail(browser_log, 80)}")
+            // The browser, through the console: a run of its own in the background, its output in a
+            // file of the rig's, meeting this test in `signals` (`restart`, `restarted`, `exit`).
+            let signals = rig_path(r, "browser")
+            std.sys.Fs.make_dir_all(signals)?
+            let exit_file = std.path.join(signals, "exit")
+            let line = "cd ${quote(web)} && pnpm exec playwright test --config e2e/node/playwright.config.ts > ${quote(browser_log)} 2>&1; echo $$? > ${quote(exit_file)}"
+            let env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? ""}", "HOME=${std.sys.Env.var("HOME") ?? ""}", "MEND_E2E_NODE_URL=http://127.0.0.1:$port", "MEND_E2E_NODE_LOGIN=ada", "MEND_E2E_NODE_PASSWORD=$password", "MEND_E2E_NODE_SESSION=$sid", "MEND_E2E_NODE_SIGNALS=$signals"]
+            let browser = start_bg(["sh", "-c", line], env, rig_path(r, "browser.err"))?
+            // Asked while its terminal is open: the server stopped and started again, on its port
+            // and its database, as an upgrade does. The node and the terminal's shell go on.
+            let asked = cn_wait_file(std.path.join(signals, "restart"), 300_000)
+            check(mut failures, asked, "the browser asks for the server to start again:\n${tn_tail(browser_log, 40)}")
+            if asked {
+                for b in servers.clone() { kill_bg(b) }
+                servers.push(start_bg(server_argv.clone(), [], server_log)?)
+                check(mut failures, wait_listening(server_log, port, 2, 60_000), "the server started again listens")
+                std.sys.Fs.write(std.path.join(signals, "restarted"), std.bytes.of_str("\n"))?
+            }
+            let done = cn_wait_file(exit_file, 400_000)
+            if !done { kill_bg(browser) }
+            let status = (std.sys.Fs.read_text(exit_file) ?? "").trim()
+            check(mut failures, done && status == "0", "the browser's run passed (it exited $status):\n${tn_tail(browser_log, 80)}")
             // The workspace's own agent goes on beside it.
             let t2 = prompt(port, r.key, sid, "And the tax.", mut failures)?
             let (_, o2) = turn_text(read_until_settled(port, r.key, sid, t2, 300_000)?.view_of(), t2)
@@ -69,8 +89,18 @@ test "the console's terminal on a real node: typed in a real shell and read back
         }
         check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         if node is .Ok(n) { kill_bg(n) }
-        kill_bg(srv)
+        for b in servers { kill_bg(b) }
         if !failures.is_empty() { std.sys.Stdio.eprintln("node's last lines:\n${tn_tail(node_log, 60)}\nserver's last lines:\n${tn_tail(server_log, 60)}") }
         assert report(failures)
     }
+}
+
+/// Whether `path` is there within `ms`: what the browser's run says it reached, or that it ended.
+priv fn cn_wait_file(path: str, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    while now_ns() < deadline {
+        if std.sys.Fs.exists(path) ?? false { return true }
+        sleep_ms(200)
+    }
+    std.sys.Fs.exists(path) ?? false
 }

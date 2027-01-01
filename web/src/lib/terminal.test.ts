@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ANSI_DARK, ANSI_LIGHT, ansiFor, Backlog, closeWords, contrast, endedWords, type Give, MAX_HELD, PIECE, readControl, WINDOW } from "./terminal.ts";
+import { ANSI_DARK, ANSI_LIGHT, ansiFor, Backlog, closeWords, contrast, drops, endedWords, type Give, MAX_HELD, PIECE, readControl, RECONNECT_MS, reconnectWait, usefulTitle, WINDOW } from "./terminal.ts";
 
 describe("the terminal's colours", () => {
   // The console's backgrounds, and near them: a page a shade off white or black reads the same.
@@ -125,5 +125,27 @@ describe("output the frame hasn't drawn", () => {
     for (let i = 0; i < 1_000 && !over; i++) over = b.take(new Uint8Array(PIECE).fill(0x0a)).over;
     expect(over).toBe(true);
     expect(b.quiet).toBe(false);
+  });
+});
+
+describe("a terminal's title", () => {
+  it("is a program's, never the shell's own user@host: directory", () => {
+    expect(usefulTitle("agent@mend: /workspace/repo")).toBe("");
+    expect(usefulTitle("agent@s-f367ad24f12c48d1b31ffb27e32cfe93: /workspace/repo")).toBe("");
+    expect(usefulTitle("agent@mend:~")).toBe("");
+    expect(usefulTitle("cart.ts (/workspace/repo/src) - VIM")).toBe("cart.ts (/workspace/repo/src) - VIM");
+    expect(usefulTitle("vite dev server")).toBe("vite dev server");
+    expect(usefulTitle("  ")).toBe("");
+  });
+});
+
+describe("a line that drops", () => {
+  it("is a close the server didn't say was an ending: lost, going away, failed; never one it said, nor 1000", () => {
+    for (const c of [1001, 1005, 1006, 1011]) expect(drops(c), String(c)).toBe(true);
+    for (const c of [1000, 4000, 4001, 4002, 4003, 4004, 4005, 4100]) expect(drops(c), String(c)).toBe(false);
+  });
+  it("is tried again at once, then after growing waits, within a minute", () => {
+    expect([0, 1, 2, 3, 4, 5, 9].map(reconnectWait)).toEqual([1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000]);
+    expect(RECONNECT_MS).toBe(60_000);
   });
 });
