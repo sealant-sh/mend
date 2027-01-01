@@ -39,14 +39,66 @@ The design was approved by the orchestrator on 2027-01-01, and is built in five 
   consent rule and the proxy already take every repository of a project.
 - **Limits.** 8 repositories a session to begin with. A project stored with 9 to 16 is told so when
   a session is made, with what to do, never at the migration.
+- **A repository's own rules and settings.** The agent starts above the repositories, so it loads
+  less of each than it does of the one repository it starts in today (below). So:
+  - the note names each repository's rules file that is there (`AGENTS.md`, `CLAUDE.md`), and says
+    to read it before the first change in that repository. It never copies their text, which would
+    go stale;
+  - each repository's slash commands and skills are carried up by link: `.claude/commands/<repo>/`,
+    `.claude/skills/<repo>-<skill>` and `.agents/skills/<repo>-<skill>`. They sit beside the
+    repositories, never in one, so nothing of them lands in a commit. They are made again at each
+    turn's start, so a skill added or removed since is right. A link only ever leads to something
+    inside that repository: one that leads out of it is skipped, and said;
+  - a repository's MCP servers get a PR of their own, after saves and restore and before several
+    repositories are offered in the console. They run programs, each in its own directory and
+    environment, and a prefixed name changes the tool names the repository's instructions use.
+    That PR looks at hooks and the rest of `.claude/settings.json` too. Until then the note tells
+    the agent, and the session page the person, "api's MCP servers aren't started in a project
+    with several repositories yet", for each repository that has some.
+
+## What the agents load, started above the repositories
+
+Tried on 1 January 2027 with the pinned Claude Code 2.1.358 and Codex 0.180.0, in the workspace
+image, before any code for this was written.
+
+- **The setup.** No network, a made-up home and login, and a stand-in model on loopback that kept
+  every request. Claude Code ran as the node runs it (stream-json, `bypassPermissions`). Codex ran
+  as `codex app-server`, driven as `pkg/agent/codex` drives it, with the node's
+  `approval_policy = "never"` and `sandbox_mode = "danger-full-access"`, once as the node sets it
+  up and once with `/workspace/repo` trusted.
+- **The layout.** `/workspace/repo` held the note (`AGENTS.md`, with `CLAUDE.md` linked to it), and
+  `api/` and `web/` were each a git repository. Each rules file held a marker of its own, and each
+  kind of setting was put both at the top (to show the agent loads that kind at all) and in `api/`.
+- **Both start in `/workspace/repo`, which is no git repository, and finish a turn**, with nothing
+  told otherwise: no trust, no git check. A command run from there works, and so does
+  `git -C api status`.
+
+| | Claude Code 2.1.358 | Codex 0.180.0 |
+|---|---|---|
+| The note in `/workspace/repo` | read from the first request, through the `CLAUDE.md` link | read from the first request |
+| A repository's rules | `api/CLAUDE.md` loaded by itself once it read a file in `api`; `api/AGENTS.md` only when it read it | `api/AGENTS.md` never by itself; only when it read it |
+| Slash commands in `api/.claude/commands` | not loaded (the top's were) | none: Codex has no repository commands |
+| Skills in the repository | `api`'s not listed at the start, but in what reached the model once it worked in `api` (the top's were listed) | `api`'s `.agents/skills` never (the top's loaded) |
+| MCP servers in the repository | `api/.mcp.json`'s never started (the top's connected) | `api/.codex/config.toml`'s never started (the top's did) |
+
+Seen and not explained: in the run where `/workspace/repo` was not trusted, Codex wrote to its
+standard error that project-local config, hooks and exec policies in `/workspace/repo/.codex` are
+disabled until the project is trusted, "but skills still load". It still started the MCP server
+that file names, and offered its tool.
+
+A `docker` test of the node runs this again with the pinned versions (PR 2). It holds what Mend
+relies on: each agent starts in a directory that is no git repository, reads the note, and loads
+the commands and skills carried up. A new pinned version that changes any of that fails there.
 
 ## Order
 
 1. **The data, read as before** (this PR, below).
-2. Bringing them in, with the layout, the note and the refusal by name. It first proves that the
-   real Codex and Claude Code start and work in a directory that isn't a git repository. It
-   measures a first and a second start with 2 and with 8 repositories.
+2. Bringing them in, with the layout, the note and the refusal by name, and each repository's
+   commands and skills carried up by link. The real Codex and Claude Code were first tried in a
+   directory that isn't a git repository (below), and a `docker` test holds it. It measures a
+   first and a second start with 2 and with 8 repositories.
 3. Saves and restore.
+3b. A repository's MCP servers, hooks and the rest of its settings, after a half page of its own.
 4. Checkpoints and diffs.
 5. `land` and `pull_request`, and the console. This includes its two reads of the first repository,
    the saves tab's and the project list's "first and N more".
