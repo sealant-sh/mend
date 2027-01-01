@@ -468,7 +468,7 @@ function ErrorReports() {
                     ))}
                   </ul>
                   <AlertDialogFooter>
-                    <AlertDialogCancel className="max-lg:h-11">Cancel</AlertDialogCancel>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
                     <Button className="max-lg:h-11" onClick={() => void change(true)} disabled={pending}>
                       Turn on
                     </Button>
