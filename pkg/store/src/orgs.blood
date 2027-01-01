@@ -47,7 +47,7 @@ pub fn create_invitation(g: access.Grant, role: access.Role, days: i64, note: st
     sql.tx({ mut tx =>
         if !org_lock(tx, org)? || !hold(tx, g)? { return .None }
         let id = tx.scalar<str>(sql"INSERT INTO invitations (organization_id, token_sha256, role, created_by, note, expires_at) VALUES ($org::uuid, $token_sha256, $r, $by::uuid, $note, now() + make_interval(days => $d::integer)) RETURNING id::text")?
-        audit(tx, org, by, "invitation.created", id, sql"jsonb_build_object('role', $r::text, 'days', $d::bigint)")?
+        audit(tx, org, by, api.AuditAction.InvitationCreated, id, sql"jsonb_build_object('role', $r::text, 'days', $d::bigint)")?
         let select = invitation_select()
         .Some(tx.query_one<InvitationRow>(sql"${sql.frag(select)} WHERE i.id = $id::uuid")?)
     })?
@@ -69,7 +69,7 @@ pub fn revoke_invitation(g: access.Grant, id: str) -> bool needs { sql.Db } fail
     sql.tx({ mut tx =>
         if !org_lock(tx, org)? || !hold(tx, g)? { return false }
         let n = tx.exec(sql"UPDATE invitations SET revoked_at = now() WHERE id = $id::uuid AND organization_id = $org::uuid AND accepted_at IS NULL AND revoked_at IS NULL")?
-        if n == 1 { audit(tx, org, by, "invitation.revoked", id, sql"'{}'::jsonb")? }
+        if n == 1 { audit(tx, org, by, api.AuditAction.InvitationRevoked, id, sql"'{}'::jsonb")? }
         n == 1
     })?
 }
@@ -159,21 +159,21 @@ priv fn join_by(tx: sql.Tx, inv: OpenInvitation, person: str, key: Option<Vec<u8
         .Some(r) => {
             if r == "member" && role == "owner" {
                 let _ = tx.exec(sql"UPDATE memberships SET role = 'owner' WHERE organization_id = $org::uuid AND person_id = $person::uuid")?
-                audit(tx, org, person, "member.role_changed", person, sql"jsonb_build_object('role', 'owner', 'by', 'invitation')")?
+                audit(tx, org, person, api.AuditAction.MemberRoleChanged, person, sql"jsonb_build_object('role', 'owner', 'by', 'invitation')")?
                 "owner"
             } else { r }
         },
         .None => {
             let _ = tx.exec(sql"INSERT INTO memberships (organization_id, person_id, role) VALUES ($org::uuid, $person::uuid, $role)")?
-            audit(tx, org, person, "member.added", person, sql"jsonb_build_object('role', $role::text, 'invitation', $iid::text)")?
+            audit(tx, org, person, api.AuditAction.MemberAdded, person, sql"jsonb_build_object('role', $role::text, 'invitation', $iid::text)")?
             role.clone()
         },
     }
     let _ = tx.exec(sql"UPDATE invitations SET accepted_at = now(), accepted_by = $person::uuid WHERE id = $iid::uuid")?
-    audit(tx, org, person, "invitation.accepted", iid, sql"jsonb_build_object('role', $role::text)")?
+    audit(tx, org, person, api.AuditAction.InvitationAccepted, iid, sql"jsonb_build_object('role', $role::text)")?
     if key is .Some(k) {
         let kid = new_key(tx, person, org, k, key_name, 90)?
-        audit(tx, org, person, "access_key.created", kid, sql"jsonb_build_object('name', $key_name::text, 'days', 90, 'by', 'invitation')")?
+        audit(tx, org, person, api.AuditAction.AccessKeyCreated, kid, sql"jsonb_build_object('name', $key_name::text, 'days', 90, 'by', 'invitation')")?
     }
     Accepted.Joined { person: person.clone(), org, role: now_role }
 }
@@ -224,7 +224,7 @@ pub fn change_role(g: access.Grant, role: access.Role) -> RoleChange needs { sql
             if others == 0 { return RoleChange.LastOwner }
         }
         let _ = tx.exec(sql"UPDATE memberships SET role = $r WHERE organization_id = $org::uuid AND person_id = $person::uuid")?
-        audit(tx, org, by, "member.role_changed", person, sql"jsonb_build_object('role', $r::text, 'was', $now::text)")?
+        audit(tx, org, by, api.AuditAction.MemberRoleChanged, person, sql"jsonb_build_object('role', $r::text, 'was', $now::text)")?
         RoleChange.Done
     })?
 }
@@ -275,7 +275,7 @@ pub fn remove_member(g: access.Grant) -> Removal needs { sql.Db } fails { sql.Er
             tx.query_as<IdRow>(sql"UPDATE web_sessions SET ended_at = now(), ended_why = 'removed' WHERE person_id = $person::uuid AND organization_id = $org::uuid AND ended_at IS NULL RETURNING id::text AS id")?
         }
         for w in ended { creds.push("web:${w.id}") }
-        let what = if act == access.Action.Leave { "member.left" } else { "member.removed" }
+        let what = if act == access.Action.Leave { api.AuditAction.MemberLeft } else { api.AuditAction.MemberRemoved }
         audit(tx, org, by, what, person, sql"jsonb_build_object('role', $role::text, 'keys_revoked', ${creds.len().to_i64()}::bigint, 'last_organization', $last::boolean)")?
         Removal.Removed { person: person.clone(), credentials: creds, last }
     })?
@@ -303,7 +303,7 @@ pub fn stop_sessions_without_access(limit: i64) -> Vec<StoppedRow> needs { sql.D
             // Their prompts still queued never run: no one may send them now.
             let _ = stop_in(tx, sid, .NoAccess)?
             let org = d.org.clone()
-            audit(tx, org, "", "session.stopped_no_access", sid, sql"jsonb_build_object('owner', ${d.owner}::text)")?
+            audit(tx, org, "", api.AuditAction.SessionStoppedNoAccess, sid, sql"jsonb_build_object('owner', ${d.owner}::text)")?
             true
         })?
         if stopped { out.push(d.clone()) }
@@ -347,7 +347,7 @@ pub fn create_reset(g: access.Grant, token_sha256: Vec<u8>) -> bool needs { sql.
     sql.tx({ mut tx =>
         if !org_lock(tx, org)? || !hold(tx, g)? { return false }
         new_reset(tx, person, by, token_sha256)?
-        audit(tx, org, by, "member.password_reset_issued", person, sql"'{}'::jsonb")?
+        audit(tx, org, by, api.AuditAction.MemberPasswordResetIssued, person, sql"'{}'::jsonb")?
         true
     })?
 }
@@ -368,8 +368,8 @@ pub fn operator_reset(g: access.Grant, person: str, token_sha256: Vec<u8>) -> bo
         if !hold_operator(tx, g)? { return false }
         let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = $person::uuid FOR UPDATE")? else { return false }
         new_reset(tx, person, by, token_sha256)?
-        for o in tx.query_as<IdRow>(sql"SELECT organization_id::text AS id FROM memberships WHERE person_id = $person::uuid")? { audit(tx, o.id, by, "recovery.password_reset_issued", person, sql"jsonb_build_object('by', 'operator')")? }
-        audit(tx, "", by, "recovery.password_reset_issued", person, sql"'{}'::jsonb")?
+        for o in tx.query_as<IdRow>(sql"SELECT organization_id::text AS id FROM memberships WHERE person_id = $person::uuid")? { audit(tx, o.id, by, api.AuditAction.RecoveryPasswordResetIssued, person, sql"jsonb_build_object('by', 'operator')")? }
+        audit(tx, "", by, api.AuditAction.RecoveryPasswordResetIssued, person, sql"'{}'::jsonb")?
         true
     })?
 }
@@ -426,7 +426,7 @@ pub fn set_shared(g: access.Grant, shared: bool) -> Visibility needs { sql.Db } 
         } else {
             let _ = tx.exec(sql"UPDATE projects SET shared = false, hidden_xid = pg_current_xact_id() WHERE id = $id::uuid")?
         }
-        audit(tx, org, by, "project.visibility_changed", id, sql"jsonb_build_object('shared', $shared::boolean)")?
+        audit(tx, org, by, api.AuditAction.ProjectVisibilityChanged, id, sql"jsonb_build_object('shared', $shared::boolean)")?
         Visibility.Done
     })?
 }
@@ -459,7 +459,7 @@ pub fn take_over(g: access.Grant) -> bool needs { sql.Db } fails { sql.Error } {
         // Who sees its sessions changes with its owner: the new one does now (the project's own
         // `touched_xid`, so no session row is taken).
         let _ = tx.exec(sql"UPDATE projects SET owner_id = $by::uuid, taken_over_from = $from::uuid, taken_over_at = now(), touched_xid = pg_current_xact_id() WHERE id = $id::uuid")?
-        audit(tx, org, by, "project.taken_over", id, sql"jsonb_build_object('from', $from::text)")?
+        audit(tx, org, by, api.AuditAction.ProjectTakenOver, id, sql"jsonb_build_object('from', $from::text)")?
         true
     })?
 }
@@ -509,7 +509,7 @@ pub fn create_key(g: access.Grant, key_sha256: Vec<u8>, name: str, days: i64) ->
     sql.tx({ mut tx =>
         if !hold(tx, g)? { return .None }
         let id = new_key(tx, person, org, key_sha256, name, days)?
-        audit(tx, org, person, "access_key.created", id, sql"jsonb_build_object('name', $name::text, 'days', $days::bigint)")?
+        audit(tx, org, person, api.AuditAction.AccessKeyCreated, id, sql"jsonb_build_object('name', $name::text, 'days', $days::bigint)")?
         let select = key_select()
         .Some(tx.query_one<KeyRow>(sql"${sql.frag(select)} WHERE k.id = $id::uuid")?)
     })?
@@ -538,7 +538,7 @@ pub fn revoke_key(g: access.Grant, id: str) -> Option<str> needs { sql.Db } fail
         if !hold(tx, g)? { return .None }
         let n = tx.exec(sql"UPDATE access_keys SET revoked_at = now(), revoked_why = 'revoked' WHERE id = $id::uuid AND person_id = $person::uuid AND organization_id = $org::uuid AND revoked_at IS NULL")?
         if n != 1 { return .None }
-        audit(tx, org, person, "access_key.revoked", id, sql"'{}'::jsonb")?
+        audit(tx, org, person, api.AuditAction.AccessKeyRevoked, id, sql"'{}'::jsonb")?
         .Some("key:$id")
     })?
 }
@@ -613,7 +613,7 @@ pub fn decide_approval(g: access.Grant, code: str, approve: bool, name: str, day
         }
         let kid = new_key(tx, person, org, a.key.clone(), name, days)?
         let _ = tx.exec(sql"UPDATE approvals SET state = 'approved', person_id = $person::uuid, organization_id = $org::uuid, decided_at = now() WHERE id = $aid::uuid")?
-        audit(tx, org, person, "access_key.created", kid, sql"jsonb_build_object('name', $name::text, 'days', $days::bigint, 'by', 'approval')")?
+        audit(tx, org, person, api.AuditAction.AccessKeyCreated, kid, sql"jsonb_build_object('name', $name::text, 'days', $days::bigint, 'by', 'approval')")?
         .Some("approved")
     })?
 }
@@ -675,9 +675,9 @@ pub fn create_org(g: access.Grant, name: str, token_sha256: Vec<u8>, days: i64) 
         if !hold_operator(tx, g)? { return .None }
         let org = tx.scalar<str>(sql"INSERT INTO organizations (name) VALUES ($name) RETURNING id::text")?
         let inv = tx.scalar<str>(sql"INSERT INTO invitations (organization_id, token_sha256, role, note, expires_at) VALUES ($org::uuid, $token_sha256, 'owner', 'first owner', now() + make_interval(days => $d::integer)) RETURNING id::text")?
-        audit(tx, org, by, "organization.created", org, sql"jsonb_build_object('name', $name::text, 'by', 'operator')")?
-        audit(tx, org, by, "invitation.created", inv, sql"jsonb_build_object('role', 'owner', 'days', $d::bigint, 'by', 'operator')")?
-        audit(tx, "", by, "organization.created", org, sql"jsonb_build_object('name', $name::text)")?
+        audit(tx, org, by, api.AuditAction.OrganizationCreated, org, sql"jsonb_build_object('name', $name::text, 'by', 'operator')")?
+        audit(tx, org, by, api.AuditAction.InvitationCreated, inv, sql"jsonb_build_object('role', 'owner', 'days', $d::bigint, 'by', 'operator')")?
+        audit(tx, "", by, api.AuditAction.OrganizationCreated, org, sql"jsonb_build_object('name', $name::text)")?
         .Some(org)
     })?
 }
@@ -690,7 +690,7 @@ pub fn operator_invite_owner(g: access.Grant, org: str, token_sha256: Vec<u8>, d
     sql.tx({ mut tx =>
         if !hold_operator(tx, g)? || !org_lock(tx, org)? { return false }
         let inv = tx.scalar<str>(sql"INSERT INTO invitations (organization_id, token_sha256, role, note, expires_at) VALUES ($org::uuid, $token_sha256, 'owner', 'from the operator', now() + make_interval(days => $d::integer)) RETURNING id::text")?
-        audit(tx, org, by, "invitation.created", inv, sql"jsonb_build_object('role', 'owner', 'days', $d::bigint, 'by', 'operator')")?
+        audit(tx, org, by, api.AuditAction.InvitationCreated, inv, sql"jsonb_build_object('role', 'owner', 'days', $d::bigint, 'by', 'operator')")?
         true
     })?
 }
@@ -703,7 +703,7 @@ pub fn set_org_limit(g: access.Grant, org: str, limit: i64) -> bool needs { sql.
     sql.tx({ mut tx =>
         if !hold_operator(tx, g)? || !org_lock(tx, org)? { return false }
         let _ = tx.exec(sql"UPDATE organizations SET max_open_sessions = $l::integer WHERE id = $org::uuid")?
-        audit(tx, org, by, "organization.limit_set", org, sql"jsonb_build_object('max_open_sessions', $limit::bigint, 'by', 'operator')")?
+        audit(tx, org, by, api.AuditAction.OrganizationLimitSet, org, sql"jsonb_build_object('max_open_sessions', $limit::bigint, 'by', 'operator')")?
         true
     })?
 }
@@ -725,8 +725,8 @@ pub fn disable_person(g: access.Grant, person: str) -> Disabled needs { sql.Db }
         let creds: Vec<str> = []
         for w in tx.query_as<IdRow>(sql"UPDATE web_sessions SET ended_at = now(), ended_why = 'disabled' WHERE person_id = $person::uuid AND ended_at IS NULL RETURNING id::text AS id")? { creds.push("web:${w.id}") }
         for k in tx.query_as<IdRow>(sql"SELECT id::text AS id FROM access_keys WHERE person_id = $person::uuid AND revoked_at IS NULL")? { creds.push("key:${k.id}") }
-        for o in tx.query_as<IdRow>(sql"SELECT organization_id::text AS id FROM memberships WHERE person_id = $person::uuid")? { audit(tx, o.id, by, "account.disabled", person, sql"jsonb_build_object('by', 'operator')")? }
-        audit(tx, "", by, "account.disabled", person, sql"'{}'::jsonb")?
+        for o in tx.query_as<IdRow>(sql"SELECT organization_id::text AS id FROM memberships WHERE person_id = $person::uuid")? { audit(tx, o.id, by, api.AuditAction.AccountDisabled, person, sql"jsonb_build_object('by', 'operator')")? }
+        audit(tx, "", by, api.AuditAction.AccountDisabled, person, sql"'{}'::jsonb")?
         Disabled.Done { credentials: creds }
     })?
 }
@@ -739,17 +739,52 @@ pub struct AuditRow {
     pub at: str
     pub actor: str
     pub actor_name: str
+    pub actor_login: str
     pub action: str
     pub subject: str
     pub detail: str
+    /// What `subject` could name, each read now; `subject_name` picks the one its action's
+    /// subject is (`api.AuditAction.subject`).
+    pub person_name: str
+    pub key_name: str
+    pub machine_name: str
+    pub project_name: str
+    pub session_owner: str
+    pub org_name: str
 }
 
-/// The audit log of `g`'s organization (`ReadAudit`), oldest first, after row `after`: at most
-/// `limit` rows, 500 at most.
-pub fn audit_of(g: access.Grant, after: i64, limit: i64) -> Vec<AuditRow> needs { sql.Db } fails { sql.Error } {
+/// What row `r`'s subject names, by what its action's subject is; "" for a code this version does
+/// not know, or an invitation, which has no name.
+pub fn AuditRow.subject_name(r: AuditRow) -> str {
+    let .Some(a) = api.AuditAction.of(r.action) else { return "" }
+    match a.subject() {
+        .Person => r.person_name.clone(),
+        .Key => r.key_name.clone(),
+        .Machine => r.machine_name.clone(),
+        .Project => r.project_name.clone(),
+        .SessionOwner => r.session_owner.clone(),
+        .Organization => r.org_name.clone(),
+        .Invitation => "",
+    }
+}
+
+/// The audit log of `g`'s organization (`ReadAudit`): oldest first after row `after`, or, with
+/// `before`, newest first before that row (0: from the newest); at most `limit` rows, 500 at most.
+/// Each row's subject and actor are named as they are now: a person's row stays when they go, and
+/// is said "Name (login)", or by the name alone for an account with no login; a project only
+/// `g`'s person sees (shared, or theirs) is named.
+pub fn audit_of(g: access.Grant, after: i64, before: Option<i64>, limit: i64) -> Vec<AuditRow> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.ReadAudit { return [] }
     let org = g.org()
+    let me = g.person()
     let n = std.num.clamp(limit, 1, 500)
     let at = iso("a.at")
-    sql"SELECT a.id, ${sql.frag(at)} AS at, coalesce(a.actor_id::text, '') AS actor, coalesce((SELECT p.name FROM people p WHERE p.id = a.actor_id), 'the server') AS actor_name, a.action, a.subject, a.detail::text AS detail FROM audit_events a WHERE a.organization_id = $org::uuid AND a.id > $after ORDER BY a.id LIMIT $n".query_as<AuditRow>()?
+    let named = "a.id, ${at} AS at, coalesce(a.actor_id::text, '') AS actor, coalesce((SELECT p.name FROM people p WHERE p.id = a.actor_id), 'the server') AS actor_name, coalesce((SELECT p.login FROM people p WHERE p.id = a.actor_id), '') AS actor_login, a.action, a.subject, a.detail::text AS detail, coalesce((SELECT p.name || coalesce(' (' || nullif(p.login, '') || ')', '') FROM people p WHERE p.id::text = a.subject), '') AS person_name, coalesce((SELECT k.label FROM access_keys k WHERE k.id::text = a.subject), '') AS key_name, coalesce((SELECT m.name FROM nodes m WHERE m.id::text = a.subject), '') AS machine_name, coalesce((SELECT o.name FROM organizations o WHERE o.id::text = a.subject), '') AS org_name, coalesce((SELECT p.name || coalesce(' (' || nullif(p.login, '') || ')', '') FROM sessions s JOIN people p ON p.id = s.owner_id WHERE s.id::text = a.subject), '') AS session_owner"
+    match before {
+        .Some(b) => {
+            let upper = if b <= 0 { 9_223_372_036_854_775_807 } else { b }
+            sql"SELECT ${sql.frag(named)}, coalesce((SELECT pr.name FROM projects pr WHERE pr.id::text = a.subject AND (pr.shared OR pr.owner_id = $me::uuid)), '') AS project_name FROM audit_events a WHERE a.organization_id = $org::uuid AND a.id < $upper ORDER BY a.id DESC LIMIT $n".query_as<AuditRow>()?
+        },
+        .None => sql"SELECT ${sql.frag(named)}, coalesce((SELECT pr.name FROM projects pr WHERE pr.id::text = a.subject AND (pr.shared OR pr.owner_id = $me::uuid)), '') AS project_name FROM audit_events a WHERE a.organization_id = $org::uuid AND a.id > $after ORDER BY a.id LIMIT $n".query_as<AuditRow>()?,
+    }
 }

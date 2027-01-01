@@ -1,0 +1,55 @@
+namespace store
+
+/// The store's sources, from the workspace's root or the package's.
+priv fn store_source_dir() -> str needs { std.sys.Fs } {
+    for d in ["pkg/store/src", "src"] {
+        if std.sys.Fs.exists("$d/accounts.blood") ?? false { return d.clone() }
+    }
+    "pkg/store/src"
+}
+
+/// An action's variant as a source names it: `MemberAdded`, whatever `show` puts before it.
+priv fn variant_of(a: api.AuditAction) -> str {
+    let shown = std.text.show(a)
+    let parts = shown.split(".")
+    parts[parts.len() - 1].clone()
+}
+
+test "every audit action listed is written by some change of the store's, and every one written is listed" {
+    provide { std.sys.Host } {
+        let dir = store_source_dir()
+        // `audit` takes an `api.AuditAction`, so one no one listed does not compile; this checks
+        // the other way: no listed action is left that nothing writes.
+        let text: str = ""
+        for e in std.sys.Fs.list(dir)? {
+            let name = e.name.clone()
+            if !name.ends_with(".blood") || name.ends_with("_tests.blood") { continue }
+            text.push(std.sys.Fs.read_text("$dir/$name")?)
+        }
+        let unwritten: Vec<str> = []
+        for a in api.AuditAction.all() {
+            if !text.contains("api.AuditAction.${variant_of(a)}") { unwritten.push(a.code()) }
+        }
+        if !unwritten.is_empty() { std.sys.Stdio.eprintln("listed, and written nowhere: ${std.text.join(unwritten, ", ")}") }
+        assert unwritten.is_empty()
+        // And each one named in a source is one `all()` lists, so the document carries it.
+        let marker = "api.AuditAction."
+        let from: u64 = 0
+        let named: u64 = 0
+        while (try text.find_from(marker, from)).ok() is .Some(at) {
+            from = at + marker.len()
+            let rest: str = text[from..].clone()
+            let end: u64 = 0
+            for ch in rest.chars() {
+                if !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) { break }
+                end += 1
+            }
+            let v: str = rest[0..end].clone()
+            // A variant starts with a capital; `api.AuditAction.of(…)` and the like are functions.
+            if v.is_empty() || !(v[0..1] >= "A" && v[0..1] <= "Z") { continue }
+            named += 1
+            assert api.AuditAction.all().any { a => variant_of(a) == v }
+        }
+        assert named >= api.AuditAction.all().len()
+    }
+}

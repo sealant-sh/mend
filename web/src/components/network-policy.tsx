@@ -10,6 +10,7 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import type { Failure } from "#/api/client.ts";
 import type { NetworkPolicy } from "#/api/generated.ts";
 import { getNetwork, setNetwork } from "#/api/routes.ts";
+import { useFocusBack } from "#/components/focus-back.ts";
 import { useInbox } from "#/components/inbox-provider.tsx";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { SettingRow, SettingSection } from "#/components/settings/settings-page.tsx";
@@ -36,10 +37,11 @@ const networkQuery = (project: string) =>
 export function NetworkSection({ project, owner }: { readonly project: string; readonly owner: boolean }) {
   const policy = useQuery(networkQuery(project));
   const [changing, setChanging] = useState(false);
-  const opener = useRef<HTMLButtonElement>(null);
+  // The form takes the button's place: focus goes back to it once it is drawn again.
+  const opener = useFocusBack<HTMLButtonElement>();
   const close = () => {
+    opener.back();
     setChanging(false);
-    requestAnimationFrame(() => opener.current?.focus());
   };
   return (
     <SettingSection title="Network" description="Where its workspaces may connect.">
@@ -67,7 +69,7 @@ export function NetworkSection({ project, owner }: { readonly project: string; r
           p={policy.data}
           control={
             owner ? (
-              <Button ref={opener} variant="outline" size="sm" className="max-lg:h-11" onClick={() => setChanging(true)}>
+              <Button ref={opener.ref} variant="outline" size="sm" className="max-lg:h-11" onClick={() => setChanging(true)}>
                 Change…
               </Button>
             ) : undefined

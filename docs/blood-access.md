@@ -245,14 +245,24 @@ None of these reads what an organization holds.
 
 `audit_events`: every change of access, with who, when, what and of what, in the organization's log
 (`GET /org/audit`, `mend audit`) for its owners, and the operator's own acts with no organization.
-Its rows hold names and ids, never a password, a cookie, a key or a link's secret. Actions:
+`GET /org/audit` reads it oldest first after a row (`after`, as `mend audit` does), or newest first
+before one (`before`, 0 for the newest, as the console pages it), 200 rows at a time. Each row
+carries its actor's login and its subject's name read now (`subject_name`, by `AuditAction.subject`):
+a person as "Name (login)" even after they leave, a machine or key by its name, a project only when
+the reader sees it, and for a session whose it was.
+Its rows hold names and ids, never a password, a cookie, a key or a link's secret. An action is an
+`api.AuditAction`, which `store.audit` takes, so one no one listed does not compile; the API
+document lists every code (`x-mend-audit`), and `pkg/store`'s `audit_tests.blood` checks that each
+listed action is written somewhere. Rows keep the code they were written with. Actions:
 `organization.created`, `organization.limit_set`, `invitation.created`, `invitation.revoked`,
 `invitation.accepted`, `member.added`, `member.role_changed`, `member.removed`, `member.left`,
 `member.password_reset_issued`, `recovery.password_reset_issued`, `account.password_changed`,
 `account.disabled`, `access_key.created`, `access_key.revoked`, `project.visibility_changed`,
-`git_login.consented` (a person's answer about their own Git login for a project: its project,
-the answer and how many repositories, never a URL),
-`project.taken_over` and `session.stopped_no_access`.
+`project.taken_over`, `project.network_changed` (its mode, how many hosts and the revisions, never a
+host), `git_login.consented` (a person's answer about their own Git login for a project: its
+project, the answer and how many repositories, never a URL), `session.stopped_no_access`, and a
+machine's `machine.paired`, `machine.renamed`, `machine.drained`, `machine.undrained`,
+`machine.limited`, `machine.forgotten`, `machine.removed` and `machine.cut_off`.
 
 ## Secrets in memory
 

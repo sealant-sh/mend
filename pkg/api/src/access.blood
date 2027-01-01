@@ -174,8 +174,15 @@ pub struct AuditEvent {
     pub at: str
     pub actor: str
     pub actor_name: str
+    /// The actor's login, beside their name: two people may share a name. "" for the server.
+    @std.Json(omit_empty) pub actor_login: str = ""
     pub action: str
     pub subject: str
+    /// What `subject` names, read now (`AuditAction.subject`): a person as "Name (login)", a key,
+    /// a machine or an organization by its name, a project by its name when the reader sees it,
+    /// and for a session whose it was. "" when there is none, or it is not the reader's to read
+    /// (another member's private project). People and machines keep their rows when they go.
+    @std.Json(omit_empty) pub subject_name: str = ""
     /// JSON: names and ids, never a secret.
     pub detail: str
 }

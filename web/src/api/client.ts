@@ -118,16 +118,18 @@ type AnswerOf<Op extends OperationId> = Op extends keyof Answers ? Answers[Op] :
 
 /**
  * Calls operation `op` of the API's document (generated.ts), at its method and path, with `id` in
- * place of `{id}`. A success's body is checked against the schema the document names for its
+ * place of `{id}`, and `query`'s parameters after it. A success's body is checked against the schema the document names for its
  * status, as `std.json.decode` reads it: one that does not conform is `unreadable`, never taken.
  */
 export const request = <Op extends OperationId>(
   op: Op,
-  options: { readonly id?: string; readonly body?: BodyOf<Op>; readonly signal?: AbortSignal; readonly operation?: string } = {},
+  options: { readonly id?: string; readonly query?: Readonly<Record<string, string>>; readonly body?: BodyOf<Op>; readonly signal?: AbortSignal; readonly operation?: string } = {},
 ): Promise<Result<AnswerOf<Op>>> => {
   const o = OPERATIONS[op];
   // A ':' stays as it is: a path may hold one, and a Git login's host names its port with one.
-  const path = options.id === undefined ? o.path : o.path.replace("{id}", encodeURIComponent(options.id).replaceAll("%3A", ":"));
+  const at = options.id === undefined ? o.path : o.path.replace("{id}", encodeURIComponent(options.id).replaceAll("%3A", ":"));
+  const query = options.query === undefined ? "" : new URLSearchParams(options.query).toString();
+  const path = query === "" ? at : `${at}?${query}`;
   const answers = o.answers as Readonly<Record<string, { readonly kind: string; readonly schema?: string | null }>>;
   const check = (v: unknown, status: number): string | null => {
     // A status the document does not name for this operation is no answer this client can read.

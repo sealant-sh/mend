@@ -148,6 +148,11 @@ export const generate = (text) => {
   out.push("");
   out.push("export type WaitingOn = (typeof WAITING_ON)[number];");
   out.push("");
+  out.push("/** Every code this version's audit rows hold (`api.AuditAction`). An older row, or a newer server, may hold another: read it as text. */");
+  out.push(`export const AUDIT_ACTIONS = ${JSON.stringify(d["x-mend-audit"] ?? [])} as const;`);
+  out.push("");
+  out.push("export type AuditAction = (typeof AUDIT_ACTIONS)[number];");
+  out.push("");
   return out.join("\n");
 };
 

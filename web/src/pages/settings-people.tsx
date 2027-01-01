@@ -1,17 +1,17 @@
 import { InlineAlert } from "@mend/ui/components/banner";
-import { CopyField } from "@mend/ui/components/copy-field";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@mend/ui/components/ui/alert-dialog";
 import { Button } from "@mend/ui/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@mend/ui/components/ui/field";
 import { Input } from "@mend/ui/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@mend/ui/components/ui/native-select";
 import { queryOptions, type UseQueryResult, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { useBlocker } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
 import type { Invitation, InvitationList } from "#/api/generated.ts";
 import { changeRole, createInvitation, leaveOrg, listInvitations, removeMember, resetLink, revokeInvitation } from "#/api/routes.ts";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
+import { useFocusBack } from "#/components/focus-back.ts";
+import { ShownOnce } from "#/components/shown-once.tsx";
 import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
 import { invitationState, leavingWords, type Member, peopleRefusal, type PeopleRefusal, removalWords, roleWord, who } from "#/lib/people.ts";
 import { failureOf, orgQuery, read } from "#/lib/queries.ts";
@@ -58,26 +58,6 @@ export function PeopleSettings() {
   );
 }
 
-/**
- * A link shown once (an invitation, a reset): who it is for, that it is shown once, copied with
- * one press; leaving the page with it uncopied asks first.
- */
-function OnceLink({ link, said, onDone }: { readonly link: string; readonly said: string; readonly onDone: () => void }) {
-  const [copied, setCopied] = useState(false);
-  useBlocker({ shouldBlockFn: () => !copied && !window.confirm("The link hasn't been copied, and it won't be shown again. Leave anyway?"), enableBeforeUnload: () => !copied });
-  return (
-    <div className="grid gap-2 rounded-lg border px-3 py-2" role="group" aria-label="A link shown once">
-      <p className="text-row text-foreground">{said} It's shown once: copy it now.</p>
-      <CopyField value={link} label="Copy link" onCopied={() => setCopied(true)} />
-      <div>
-        <Button variant="outline" size="sm" className="max-lg:h-11" onClick={() => (copied || window.confirm("The link hasn't been copied, and it won't be shown again. Close it anyway?") ? onDone() : undefined)}>
-          Done
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 function InviteSection({
   org,
   invitations,
@@ -91,6 +71,8 @@ function InviteSection({
 }) {
   const queryClient = useQueryClient();
   const first = useRef<HTMLSelectElement>(null);
+  // "Invite someone" comes back when the form or the link closes: focus goes back to it.
+  const opener = useFocusBack<HTMLButtonElement>();
   // The form takes the place of the button that opened it: focus goes to its first field.
   useEffect(() => {
     if (open) first.current?.focus();
@@ -127,7 +109,10 @@ function InviteSection({
   return (
     <SettingSection title="Invitations" description="A link that brings one person in. Each works once, until it expires or is revoked.">
       <div className="grid gap-3 border-b py-3.5 max-lg:px-4">
-        {made === null || (made.link ?? "") === "" ? null : <OnceLink key={made.id} link={made.link ?? ""} said={`This link brings whoever you give it to into ${org} as ${made.role === "owner" ? "an owner" : "a member"}, until ${day(made.expires_at)}.`} onDone={() => setMade(null)} />}
+        {made === null || (made.link ?? "") === "" ? null : <ShownOnce key={made.id} what="link" value={made.link ?? ""} said={`This link brings whoever you give it to into ${org} as ${made.role === "owner" ? "an owner" : "a member"}, until ${day(made.expires_at)}.`} onDone={() => {
+              opener.back();
+              setMade(null);
+            }} />}
         {open ? (
           <form onSubmit={(e) => void submit(e)} className="grid gap-3" aria-label="Invite someone">
             <div className="flex flex-wrap items-end gap-3">
@@ -152,14 +137,22 @@ function InviteSection({
               <Button type="submit" className="max-lg:h-11" disabled={pending}>
                 {pending ? "Making the link…" : "Make the link"}
               </Button>
-              <Button type="button" variant="outline" className="max-lg:h-11" onClick={() => setOpen(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                className="max-lg:h-11"
+                onClick={() => {
+                  opener.back();
+                  setOpen(false);
+                }}
+              >
                 Cancel
               </Button>
             </div>
           </form>
         ) : made === null ? (
           <div>
-            <Button className="max-lg:h-11" onClick={() => setOpen(true)}>
+            <Button ref={opener.ref} className="max-lg:h-11" onClick={() => setOpen(true)}>
               Invite someone
             </Button>
           </div>
@@ -245,7 +238,7 @@ function MemberRow({ m, org, self, owner, roleRef }: { readonly m: Member; reado
       layout="stack"
       note={
         <>
-          {link === null ? null : <OnceLink key={link} link={link} said={`This link sets a new password for ${named}, for 24 hours; only the newest works, and using it ends their sign-ins.`} onDone={() => setLink(null)} />}
+          {link === null ? null : <ShownOnce key={link} what="link" value={link} said={`This link sets a new password for ${named}, for 24 hours; only the newest works, and using it ends their sign-ins.`} onDone={() => setLink(null)} />}
           {failure === null ? null : (
             <InlineAlert tone="info" title={failure.title} role="alert">
               {failure.detail}

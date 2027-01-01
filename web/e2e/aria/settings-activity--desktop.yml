@@ -1,0 +1,63 @@
+- list:
+  - listitem:
+    - link "Back to app":
+      - /url: /
+- text: Account
+- list:
+  - listitem:
+    - link "Account":
+      - /url: /settings/account
+  - listitem:
+    - link "Logins":
+      - /url: /settings/logins
+  - listitem:
+    - link "Access keys":
+      - /url: /settings/keys
+- text: Organization
+- list:
+  - listitem:
+    - link "People":
+      - /url: /settings/people
+  - listitem:
+    - link "Activity":
+      - /url: /settings/activity
+- button "Ada Lovelace ada , account menu"
+- main:
+  - navigation "Breadcrumb":
+    - list:
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem: Organization
+      - listitem: Activity
+  - heading "Activity" [level=1]
+  - paragraph: The organization's owners
+  - paragraph: "Every change of who may do what in Ada Lovelace: invitations, roles, keys, sharing, machines and network policies, with who made it and when. Its rows hold names, never a password, a key or a link."
+  - region "What changed":
+    - heading "What changed" [level=2]
+    - paragraph: Newest first.
+    - list "Activity":
+      - listitem:
+        - text: Ada Lovelace (ada) made the access key “Laptop”, for 30 days.
+        - time: just now
+      - listitem:
+        - text: Ada Lovelace (ada) changed the network policy of the project checkout to Restricted, with 2 hosts.
+        - time: just now
+      - listitem:
+        - text: Ada Lovelace (ada) shared the project checkout with the organization.
+        - time: just now
+      - listitem:
+        - text: Bea Example (bea) joined by an invitation, as a member.
+        - time: just now
+      - listitem:
+        - text: Bea Example (bea) became a member of the organization.
+        - time: just now
+      - listitem:
+        - text: Ada Lovelace (ada) made an invitation to join as a member, for 7 days.
+        - time: just now
+      - listitem:
+        - text: The server changed the password of Ada Lovelace (ada) on the server itself.
+        - time: just now
+      - listitem:
+        - text: Ada Lovelace (ada) made the organization Ada Lovelace.
+        - time: just now

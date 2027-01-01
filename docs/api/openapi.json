@@ -4560,7 +4560,16 @@
             "name": "after",
             "in": "query",
             "required": false,
-            "description": "The page after this entry's number.",
+            "description": "The page after this entry's number, oldest first.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "description": "The page before this entry's number, newest first; 0 for the newest.",
             "schema": {
               "type": "integer"
             }
@@ -11426,11 +11435,21 @@
                 "actor_name": {
                   "type": "string"
                 },
+                "actor_login": {
+                  "type": "string",
+                  "default": "",
+                  "description": "The actor's login, beside their name: two people may share a name. \"\" for the server."
+                },
                 "action": {
                   "type": "string"
                 },
                 "subject": {
                   "type": "string"
+                },
+                "subject_name": {
+                  "type": "string",
+                  "default": "",
+                  "description": "What `subject` names, read now (`AuditAction.subject`): a person as \"Name (login)\", a key,\na machine or an organization by its name, a project by its name when the reader sees it,\nand for a session whose it was. \"\" when there is none, or it is not the reader's to read\n(another member's private project). People and machines keep their rows when they go."
                 },
                 "detail": {
                   "type": "string",
@@ -14228,5 +14247,35 @@
       "server",
       "other"
     ]
-  }
+  },
+  "x-mend-audit": [
+    "organization.created",
+    "organization.limit_set",
+    "invitation.created",
+    "invitation.revoked",
+    "invitation.accepted",
+    "member.added",
+    "member.role_changed",
+    "member.removed",
+    "member.left",
+    "member.password_reset_issued",
+    "recovery.password_reset_issued",
+    "account.password_changed",
+    "account.disabled",
+    "access_key.created",
+    "access_key.revoked",
+    "project.visibility_changed",
+    "project.taken_over",
+    "project.network_changed",
+    "git_login.consented",
+    "session.stopped_no_access",
+    "machine.paired",
+    "machine.renamed",
+    "machine.drained",
+    "machine.undrained",
+    "machine.limited",
+    "machine.forgotten",
+    "machine.removed",
+    "machine.cut_off"
+  ]
 }
