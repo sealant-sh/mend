@@ -580,7 +580,7 @@ test "mend server start killed at random moments, then started again: one health
                 std.sys.Stdio.eprintln("round $round: ${if fresh { "from nothing" } else { "from stopped" }}, kill after $at ms${if keeper_too { ", the keeper too" } else { "" }}")
                 let c = spawn_cli(kit.cli, s.env, start_args(s), "")?
                 pause(at)
-                let _ = try std.sys.Process.kill(c.child.pid().to_u64(), 9)
+                let _ = testkill.signal_child(mut c.child, 9)
                 // Each keeper is this install's own: `mend server keep` of its state, checked again
                 // as it is signalled. By the program's name: a keeper is started as the CLI's own
                 // resolved path (`self_path`), which need not be how the test names it.
@@ -777,7 +777,7 @@ test "a taken port is refused when asked for, and otherwise another is chosen an
                 let projects = mend_run(s, ["project", "ls"], 60_000)?
                 check(mut failures, projects.code == 0 && projects.out.contains("web"), "the data came along: $projects")
             }
-            let _ = try std.sys.Process.kill(holder.child.pid().to_u64(), 9)
+            let _ = testkill.signal_child(mut holder.child, 9)
             let _ = finish_cli(move holder, 10_000)?
             inner?
         }
@@ -855,7 +855,7 @@ test "two installs side by side do not touch each other, nor an unrelated contai
         check(mut failures, still is .Ok(o) && o.stdout.trim() == "running", "the unrelated container survived the clean-up too")
         check(mut failures, started_of(sleeper_pid) is .Some(_), "the unrelated process survived the clean-up too")
         let _ = try sh_out("docker rm --force $stranger >/dev/null")
-        let _ = try std.sys.Process.kill(sleeper.child.pid().to_u64(), 9)
+        let _ = testkill.signal_child(mut sleeper.child, 9)
         let _ = try finish_cli(move sleeper, 10_000)
         check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         check(mut failures, left_a.is_empty() && left_b.is_empty(), "nothing is left: $left_a $left_b")

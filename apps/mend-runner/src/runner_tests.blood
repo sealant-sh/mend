@@ -137,7 +137,7 @@ test "a runner killed after the monitor's starter is ready and before its record
         // table; the runner then holds off its record for 3 s. Waited for, within 30 s.
         let ready = try sh("for i in $$(seq 1 600); do for c in $$(pgrep -P ${child.pid()}); do grep -q ':3C54 00000000:0000 0A' /proc/$$c/net/tcp 2>/dev/null && exit 0; done; sleep 0.05; done; exit 1")
         let unrecorded = !(std.sys.Fs.exists("${d.path()}/monitor.json") ?? true)
-        let _ = try std.sys.Process.kill(child.pid().to_u64(), 9)
+        let _ = testkill.signal_child(mut child, 9)
         let _ = try child.close()
         // Whatever the runner started ends within 10 s, or is left.
         let _ = try sh("for i in $$(seq 1 200); do pgrep -f -- '$marker' | grep -qvx $$$$ || exit 0; sleep 0.05; done; exit 1")

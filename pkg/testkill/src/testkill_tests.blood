@@ -94,7 +94,27 @@ test "a process is signalled only when it is the program named, in the test's di
         let cp = c.pid().to_u64()
         assert becomes(cp, "systemd", marker)
         assert kill(cp, Its { programs: ["systemd"], dir: dir.clone() }, 9).contains("never signals")
-        let _ = try std.sys.Process.kill(c.pid().to_u64(), 9)
+        let _ = signal_child(mut c, 9)
         assert ended(move c)
+    }
+}
+
+test "a held child is signalled only while it runs: one that ended and was reaped is left alone" {
+    provide { std.sys.Host } {
+        // Ended and reaped: its pid is no longer this test's to signal.
+        let quick = std.sys.command("/bin/true")
+        let done = std.sys.spawn_io(quick, std.sys.SpawnOptions.piped())?
+        let reaped = try done.wait_within(10_000_000_000)
+        let sent_done = signal_child(mut done, 9)
+        let _ = try done.close()
+        assert reaped is .Ok(.Some(_))
+        assert !sent_done
+        // Running: signalled, and it ends by that signal.
+        let slow = std.sys.command("/bin/sleep")
+        slow.args = ["30"]
+        let running = std.sys.spawn_io(slow, std.sys.SpawnOptions.piped())?
+        let sent = signal_child(mut running, 9)
+        let out = running.close()?
+        assert sent && out.status == (std.sys.Exit.Signal { number: 9 })
     }
 }
