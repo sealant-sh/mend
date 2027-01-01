@@ -47,6 +47,35 @@ priv fn kept_naming(path: str) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
+/// How long `git clone` of `url` takes in session `sid`'s workspace, as a start clones today, in
+/// ms; 0 when it did not clone.
+priv fn kept_clone_ms(r: Rig, sid: str, url: str) -> u64 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let got = try in_workspace(r, sid, "agent", "t0=$$(date +%s%N); GIT_LFS_SKIP_SMUDGE=1 git clone -q '$url' /tmp/today && t1=$$(date +%s%N) && echo $$(( (t1 - t0) / 1000000 )); rm -rf /tmp/today")
+    std.num.parse_u64(match got { .Ok(o) => o.stdout.trim(), .Err(_) => "" }) ?? 0
+}
+
+/// What the node did from byte `from` of its log on: each target with how many records it wrote,
+/// and the words of each record of the ship, the saves and the start, for a `kept:` line.
+priv fn kept_window(log: str, from: u64) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(log) ?? ""
+    let part = if from < text.len() { text[from..text.len()] } else { "" }
+    let targets: Vec<(str, u64)> = []
+    let said: Vec<str> = []
+    for l in part.lines() {
+        let t = json_field(l, "target")
+        if t.is_empty() { continue }
+        let at = targets.find_index({ x => x.0 == t })
+        match at {
+            .Some(i) => targets[i] = (t.clone(), targets[i].1 + 1),
+            .None => targets.push((t.clone(), 1)),
+        }
+        if (t.starts_with("node.ship") || t.starts_with("node.save") || t == "node.start") && said.len() < 40 { said.push("$t: ${json_field(l, "msg")}") }
+    }
+    let counts: Vec<str> = []
+    for (t, n) in targets { counts.push("$t $n") }
+    "${std.text.join(counts, ", ")}\n    ${std.text.join(said, "\n    ")}"
+}
+
 /// The last of the ms the node's log gives after `marker`, or 0.
 priv fn kept_last_ms(log: str, marker: str) -> u64 needs { std.sys.Fs } {
     let all = ms_said(std.sys.Fs.read_text(log) ?? "", marker)
@@ -157,7 +186,9 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             check(mut failures, kept_now(node_log, CLONED_MS) >= 1 && kept_now(node_log, QUEUED) >= 1, "its first start cloned it, and queued the fetch for the background")
             check(mut failures, wait_said(node_log, FORGE_LISTED, 1, 180_000), "the machine listed and fetched her repository into what it keeps, in the background")
             check(mut failures, wait_said(node_log, KEPT_MADE, 1, 180_000), "what it fetched is kept")
-            for l in forge_lines(f, "/smart/private/kept.git/") { check(mut failures, l.contains("auth=$basic"), "every request for it carried her login: $l") }
+            // Every request of git's for it carried her login; the server's own look at whether the
+            // repository is public (`git/2.0 (mend)`) asks with none, as it should.
+            for l in forge_lines(f, "/smart/private/kept.git/") { if !l.contains("ua=git/2.0 (mend)") { check(mut failures, l.contains("auth=$basic"), "every request for it carried her login: $l") } }
             let log1 = try in_workspace(r, first, "agent", "git -C /workspace/repo log --oneline -1")
             check(mut failures, log1 is .Ok(o) && o.stdout.contains("init"), "the repository is in her workspace")
             // The pull request's head is never fetched, kept or sent.
@@ -201,24 +232,36 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             // today (in the first session's workspace, through its proxy, with her login), the
             // first start here, which clones as today and leaves the rest to the background, and the
             // second, from what is kept.
+            // Today's clone before each first start is timed in the latest workspace, one the idle
+            // stop has not reached.
+            let idle_ws = hung
             for (mib, path) in [(80u64, "private/m80"), (300u64, "private/m300")] {
                 let made_before = kept_now(node_log, KEPT_MADE)
                 let kept_before = kept_now(node_log, KEPT_MS)
+                // Today's clone just before the first start, in an idle workspace of the same node, as
+                // cold as the forge is for the first start; and again after, warm.
+                let today_before = kept_clone_ms(r, idle_ws, "$base/$path.git")
                 let p = project_on(port, r.key, "m$mib", "$base/$path.git", mut failures)?
+                let window_from = (std.sys.Fs.read_text(node_log) ?? "").len()
                 let one = session_in(port, r.key, p, mut failures)?
                 check(mut failures, kept_first_turn(port, r.key, one, mut failures)? == "completed", "her first turn on $mib MiB completed")
+                // What else the node did meanwhile: the saves of earlier sessions run beside it, as
+                // on a person's machine.
+                std.sys.Stdio.eprintln("kept: beside the first start on $mib MiB the node wrote: ${kept_window(node_log, window_from)}")
                 let first_ms = kept_last_ms(node_log, CLONED_MS)
                 check(mut failures, wait_said(node_log, KEPT_MADE, made_before + 1, 1_200_000), "the background kept the $mib MiB repository")
                 let two = session_in(port, r.key, p, mut failures)?
                 check(mut failures, kept_first_turn(port, r.key, two, mut failures)? == "completed", "her second turn on $mib MiB completed")
                 let from_kept = kept_now(node_log, KEPT_MS) == kept_before + 1
                 let second_ms = kept_last_ms(node_log, KEPT_MS)
-                let today = try in_workspace(r, one, "agent", "t0=$$(date +%s%N); GIT_LFS_SKIP_SMUDGE=1 git clone -q '$base/$path.git' /tmp/today && t1=$$(date +%s%N) && echo $$(( (t1 - t0) / 1000000 )); rm -rf /tmp/today")
-                let today_ms = std.num.parse_u64(match today { .Ok(o) => o.stdout.trim(), .Err(_) => "" }) ?? 0
-                check(mut failures, from_kept && today_ms > 0 && first_ms > 0, "the second start on $mib MiB came from what the machine keeps, and today's clone was timed: $from_kept $today_ms")
-                // The first start costs what today's clone costs, within a small margin.
-                check(mut failures, first_ms <= today_ms * 13 / 10 + 5_000, "the first start on $mib MiB is within a small margin of today's clone: $first_ms ms against $today_ms ms")
-                std.sys.Stdio.eprintln("kept: a forge's $mib MiB: today's clone $today_ms ms, the first start here $first_ms ms (cloned), the second $second_ms ms (kept)")
+                let today_ms = kept_clone_ms(r, one, "$base/$path.git")
+                idle_ws = one.clone()
+                check(mut failures, from_kept && today_ms > 0 && today_before > 0 && first_ms > 0, "the second start on $mib MiB came from what the machine keeps, and today's clone was timed: $from_kept $today_before $today_ms")
+                // The first start costs what today's clone costs, within a small margin of the
+                // slower of today's two.
+                let today_most = std.num.max(today_before, today_ms)
+                check(mut failures, first_ms <= today_most * 13 / 10 + 5_000, "the first start on $mib MiB is within a small margin of today's clone: $first_ms ms against $today_before ms before and $today_ms ms after")
+                std.sys.Stdio.eprintln("kept: a forge's $mib MiB: today's clone $today_before ms before and $today_ms ms after, the first start here $first_ms ms (cloned), the second $second_ms ms (kept)")
             }
 
             // A forge that says nothing for 45 s while it makes its pack is still fetched.
@@ -230,26 +273,29 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             check(mut failures, wait_said(node_log, KEPT_MADE, silent_made + 1, 300_000), "the background kept what a forge silent for 45 s sent")
             check(mut failures, kept_now(node_log, "its fetch ran out of time") == 0, "no fetch ran out of time")
 
-            // A workspace stopped while the background fetches it: the fetch ends, nothing of it
+            // A session deleted while the background fetches its repository: the fetch ends (its
+            // workspace's proxy goes, and the server's list stops naming the pair), nothing of it
             // runs on or stays, nothing is remembered against the forge, and the next start tries
-            // again.
-            std.sys.Fs.write(std.path.join(f.dir, "smart-delay"), std.bytes.of_str("/smart/private/slowstop.git/ 90\n"))?
+            // again. The forge trickles the node's fetch (after the workspace's own clone), so it
+            // runs as long as the test needs and git's low-speed rule never ends it.
+            std.sys.Fs.write(std.path.join(f.dir, "smart-trickle"), std.bytes.of_str("/smart/private/slowstop.git/ 1\n"))?
             let stop_p = project_on(port, r.key, "slowstop", "$base/private/slowstop.git", mut failures)?
             let fetching_before = kept_now(node_log, FETCHING)
-            let ended_before = kept_now(node_log, "ended: the workspace's proxy is gone")
+            let ended_before = kept_now(node_log, "repository ended: ")
             let queued_before = kept_now(node_log, QUEUED)
             let doomed = session_in(port, r.key, stop_p, mut failures)?
             check(mut failures, kept_first_turn(port, r.key, doomed, mut failures)? == "completed", "her turn on the slow repository completed")
             check(mut failures, wait_said(node_log, FETCHING, fetching_before + 1, 60_000), "the background began to fetch it")
-            let stopped = call(port, "POST", "/sessions/$doomed/stop", r.key, "{}")?
-            check(mut failures, stopped.status == 200 || stopped.status == 202, "her session is stopped: ${stopped.status} ${stopped.body}")
-            check(mut failures, wait_said(node_log, "ended: the workspace's proxy is gone", ended_before + 1, 120_000), "the fetch ended with its workspace's proxy")
+            let shown = call(port, "POST", "/sessions/$doomed/delete", r.key, "{\"confirm\":\"\"}")?
+            let gone_done = call(port, "POST", "/sessions/$doomed/delete", r.key, "{\"confirm\":\"${json_field(shown.body, "code")}\"}")?
+            check(mut failures, gone_done.status == 200, "her session is deleted: ${gone_done.status} ${gone_done.body}")
+            check(mut failures, wait_said(node_log, "repository ended: ", ended_before + 1, 300_000), "the fetch ended with its session")
             let stop_dir = std.path.join(rig_path(r, "state"), "keep/$stop_p")
             let running = kept_naming(stop_dir)
             check(mut failures, running.is_empty(), "nothing of the fetch runs on: $running")
             check(mut failures, !(std.sys.Fs.exists(std.path.join(rig_path(r, "state"), "keep/.fetching")) ?? true), "the node's record of the fetch is gone")
-            check(mut failures, sh_out("ls '$stop_dir' 2>/dev/null | grep -c '\\.slow$$\\|^\\.new-'") == "0", "nothing is remembered against the forge, and nothing half-made stays")
-            let _ = try std.sys.Fs.remove(std.path.join(f.dir, "smart-delay"))
+            check(mut failures, sh_out("ls -a '$stop_dir' 2>/dev/null | grep -c '\\.slow$$\\|^\\.new-'") == "0", "nothing is remembered against the forge, and nothing half-made stays")
+            let _ = try std.sys.Fs.remove(std.path.join(f.dir, "smart-trickle"))
             let again = session_in(port, r.key, stop_p, mut failures)?
             check(mut failures, kept_first_turn(port, r.key, again, mut failures)? == "completed", "her next turn on it completed")
             check(mut failures, kept_now(node_log, QUEUED) >= queued_before + 2, "the next start queued the fetch again")
@@ -326,8 +372,11 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             // What the node said of what it keeps first: the whole logs after may be cut short.
             let keep_lines: Vec<str> = []
             for l in nlog.lines() { if l.contains("node.keep") || l.contains("start.code") { keep_lines.push(l.clone()) } }
-            std.sys.Stdio.eprintln("--- node.keep\n${std.text.join(keep_lines, "\n")}\n---")
             std.sys.Stdio.eprintln("--- server\n${log}--- node\n${nlog}--- forge\n${std.sys.Fs.read_text(std.path.join(f.dir, "seen.log")) ?? ""}---")
+            // Last, as their words alone: a long output is cut in its middle, never its end.
+            let msgs: Vec<str> = []
+            for l in keep_lines { msgs.push(json_field(l, "msg")) }
+            std.sys.Stdio.eprintln("--- node.keep\n${std.text.join(msgs, "\n")}\n---")
         }
         end_rig(r)
         let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
