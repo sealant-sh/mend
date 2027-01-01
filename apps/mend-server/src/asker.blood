@@ -92,24 +92,7 @@ pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: sto
     let found = tools.find_secrets(places, needles)
     std.Log.log(if found.is_empty() { .Info } else { .Warn }, "server.tools", "landing ${l.id}: searched ${pushed.objects} objects for ${needles.len()} secrets and logins before asking: ${found.len()} found", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Uint(telemetry.COUNT, found.len()), .Str(telemetry.OUTCOME, if found.is_empty() { "clean" } else { "refused" })])
     if !found.is_empty() { return end_asking(l, "refused", tools.found_words(found))? }
-    // Paths earlier commits hold that the change as a whole does not.
-    let net: Map<str, bool> = Map.new()
-    for p in all { net.insert(p.clone(), true) }
-    let earlier: Vec<str> = []
-    let earlier_cut = false
-    for p in pushed.paths {
-        if net.contains(p) || earlier.contains(p) { continue }
-        if earlier.len() >= ASK_EARLIER_MAX {
-            earlier_cut = true
-            break
-        }
-        earlier.push(p.clone())
-    }
-    let forge_runs: Vec<api.ChangedFile> = []
-    for p in runs {
-        let shown = match (ends.files.find { f => f.path == p }) { .Some(f) => f.clone(), .None => api.ChangedFile { path: p.clone(), status: "changed", added: 0, removed: 0, binary: false } }
-        forge_runs.push(shown)
-    }
+    let (forge_runs, earlier, earlier_cut) = ask_lists(all, runs, ends.files, pushed.paths)
     let login = if gitrepo.is_url(c.repo) { match push_decision(l.by_id, l.session_id, c.repo)?.login { .Some(gl) => gl.account.clone(), .None => "" } } else { "" }
     let ask = api.PublishAsk {
         tool: "land", landing: l.id.clone(), branch: l.branch.clone(), repository: c.repo.clone(), login,
@@ -126,6 +109,33 @@ pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: sto
     std.Log.log(.Info, "server.tools", "session ${l.session_id}: landing ${l.id} asks the person, ${all.len()} files, ${pushed.commits} commits", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, "asked")])
     Hub.changed(l.session_id)
     Hub.kick()
+}
+
+/// The files a forge runs, as `files` (the change's list as shown) has each, and the paths earlier
+/// commits hold (`pushed_paths`) that the change as a whole (`all`) does not: at most
+/// `ASK_EARLIER_MAX`, and whether that cut them.
+pub fn ask_lists(all: Vec<str>, runs: Vec<str>, files: Vec<api.ChangedFile>, pushed_paths: Vec<str>) -> (Vec<api.ChangedFile>, Vec<str>, bool) {
+    let net: Map<str, bool> = Map.new()
+    for p in all { net.insert(p.clone(), true) }
+    let earlier: Vec<str> = []
+    let earlier_cut = false
+    for p in pushed_paths {
+        if net.contains(p) { continue }
+        net.insert(p.clone(), true)
+        if earlier.len() >= ASK_EARLIER_MAX {
+            earlier_cut = true
+            break
+        }
+        earlier.push(p.clone())
+    }
+    let at: Map<str, u64> = Map.new()
+    for i in 0u64..files.len() { at.insert(files[i].path.clone(), i) }
+    let forge_runs: Vec<api.ChangedFile> = []
+    for p in runs {
+        let shown = match at.lookup(p) { .Some(i) => files[i].clone(), .None => api.ChangedFile { path: p.clone(), status: "changed", added: 0, removed: 0, binary: false } }
+        forge_runs.push(shown)
+    }
+    (forge_runs, earlier, earlier_cut)
 }
 
 /// `ask` as JSON, at most `ASK_BYTES_MAX`: files shown last go first, then the forge-run files,
@@ -193,9 +203,17 @@ pub fn commit_links(g: gitrepo.Git, dir: str, commit: str) -> Option<Vec<tools.C
 }
 
 /// Objects `ids` of the repository, read by one `cat-file --batch`: each one's type and bytes, or
-/// `None` when any was not read whole.
+/// `None` when any was not read whole. An id named twice (links to one target are one blob) is
+/// asked for once.
 priv fn batch_read(g: gitrepo.Git, dir: str, ids: Vec<str>) -> Option<Map<str, (str, Vec<u8>)>> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
-    let list = "${std.text.join(ids, "\n")}\n"
+    let asked: Map<str, bool> = Map.new()
+    let once: Vec<str> = []
+    for id in ids {
+        if asked.contains(id) { continue }
+        asked.insert(id.clone(), true)
+        once.push(id.clone())
+    }
+    let list = "${std.text.join(once, "\n")}\n"
     let file = (try gitrepo.input_file(g, std.bytes.of_str(list).view_of())).ok() ?? return .None
     let b = gitrepo.run(g, dir, ["cat-file", "--batch"], file, ASK_READ_MAX, [])
     let _ = try std.sys.Fs.remove(file) // discard: the list is the server's own, of object ids, in its scratch
@@ -216,13 +234,14 @@ priv fn batch_read(g: gitrepo.Git, dir: str, ids: Vec<str>) -> Option<Map<str, (
         out.insert(head[0].clone(), (head[1].clone(), bytes[from..from + size].to_vec()))
         at = from + size + 1
     }
-    if out.len() != ids.len() { return .None }
+    if out.len() != once.len() { return .None }
     .Some(out)
 }
 
 /// What a push of `commit` over `base` sends, as places to search: each blob (by the path the
-/// commit holds it at), each commit (its message and its author's words), and the paths; how many
-/// commits and objects; and the blobs' paths.
+/// commit holds it at), each commit (its message and its author's words), each tree (every name it
+/// holds, a file's whose content the base has too), and the paths; how many commits and objects;
+/// and the blobs' paths.
 pub struct Pushed {
     pub places: Vec<(str, Vec<u8>)>
     pub paths: Vec<str>
@@ -252,6 +271,7 @@ pub fn pushed_objects(g: gitrepo.Git, dir: str, base: str, commit: str) -> Resul
     let .Some(objs) = batch_read(g, dir, ids) else { return .Err("what the push sends is more than the server searches (${ASK_READ_MAX / 1_048_576} MiB), or could not be read whole") }
     let places: Vec<(str, Vec<u8>)> = []
     let paths: Vec<str> = []
+    let named: Map<str, bool> = Map.new()
     let commits: u64 = 0
     for id in ids {
         let .Some((kind, body)) = objs.lookup(id) else { return .Err("what the push sends could not be read whole") }
@@ -261,7 +281,12 @@ pub fn pushed_objects(g: gitrepo.Git, dir: str, base: str, commit: str) -> Resul
             places.push(("a commit", body.clone()))
         } else if kind == "blob" {
             places.push(("the file ${if path.is_empty() { "with no name" } else { path }}", body.clone()))
-            if !path.is_empty() && !paths.contains(path) { paths.push(path.clone()) }
+            if !path.is_empty() && !named.contains(path) {
+                named.insert(path.clone(), true)
+                paths.push(path.clone())
+            }
+        } else if kind == "tree" {
+            places.push(("the names in ${if path.is_empty() { "the top directory" } else { path }}", body.clone()))
         }
     }
     places.push(("the files' names", std.bytes.of_str(std.text.join(paths, "\n"))))

@@ -55,6 +55,7 @@ mend.server.an agent key whose endpoint names a port is brokered on that port, a
 mend.server.an agent that committed beside the last landing is joined with it, never rewritten
 mend.server.an agent's own host is said once in a session, not again in a later turn, while another host is said in each
 mend.server.an ask is bounded in bytes, the files shown going first, each cut said and its count kept
+mend.server.an ask of 50,000 files is made in seconds: what the push sends, the files a forge runs and the earlier paths
 mend.server.an export its node never sends ends in words a person can act on
 mend.server.an unborn HEAD commits the tree on nothing
 mend.server.anyone who sees a project reads its variables and the names of its secrets, and a shared one says who its secrets reach

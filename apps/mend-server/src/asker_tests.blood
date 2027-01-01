@@ -5,12 +5,14 @@ namespace mend.server
 // login included; every changed path counts for the files a forge runs, through links read in one
 // batch; and the ask is bounded in bytes, each cut said.
 
-/// A repository made by `script` in a new directory under `tmp`, with git's config kept out.
+/// A repository made by `script` in a new directory under `tmp`, with git's config kept out, and no
+/// gc of its own: one git starts in the background on many loose objects writes on as the test's
+/// directory is removed.
 priv fn made_repo(tmp: str, script: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
     let dir = std.path.join(tmp, "repo")
     std.sys.Fs.make_dir_all(dir)?
     let c = std.sys.command("bash")
-    c.args = ["-c", "set -eu; cd '$dir'; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com; git init -q .; $script"]
+    c.args = ["-c", "set -eu; cd '$dir'; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com; git init -q .; git config gc.auto 0; git config maintenance.auto false; $script"]
     let _ = std.sys.Process.run(c)?
     dir
 }
@@ -24,7 +26,7 @@ test "everything a push sends is searched: a key committed and removed, a PEM, a
         let tmp = std.r#test.TempDir.with_prefix("mend-ask-search")?
         defer std.r#test.TempDir.close(move tmp)?
         let pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\nZ9ltest0only0made0up0line0two0of0the0key0xyz\n-----END PRIVATE KEY-----"
-        let dir = made_repo(tmp.path(), "printf 'base\\n' > a.txt; git add -A; git commit -qm base; git tag base; printf 'KEY=sk_made_up_removed_0123456789\\n' > leak.env; git add -A; git commit -qm 'add a key'; git rm -q leak.env; git commit -qm 'remove it'; printf '%s\\n' '$pem' > deploy.pem; printf 'head\\000\\001\\377binary-held-secret-abcdef0123\\000tail' > blob.bin; printf 'uses ghp_login0000aaaabbbbccccdddd\\n' > notes.txt; mkdir -p 'named-sk_in_a_path_name_999'; printf x > 'named-sk_in_a_path_name_999/f'; git add -A; git commit -qm 'more'")?
+        let dir = made_repo(tmp.path(), "printf 'base\\n' > a.txt; : > keep; git add -A; git commit -qm base; git tag base; printf 'KEY=sk_made_up_removed_0123456789\\n' > leak.env; : > 'sk_name_known_content_777'; git add -A; git commit -qm 'add a key'; git rm -q leak.env 'sk_name_known_content_777'; git commit -qm 'remove it'; cp a.txt 'second-sk_second_name_555.txt'; printf '%s\\n' '$pem' > deploy.pem; printf 'head\\000\\001\\377binary-held-secret-abcdef0123\\000tail' > blob.bin; printf 'uses ghp_login0000aaaabbbbccccdddd\\n' > notes.txt; mkdir -p 'named-sk_in_a_path_name_999'; printf x > 'named-sk_in_a_path_name_999/f'; git add -A; git commit -qm 'more'")?
         let g = gitrepo.Git { path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", scratch: tmp.path(), timeout_ms: 60_000 }
         let base = rev(g, dir, "base")
         let head = rev(g, dir, "HEAD")
@@ -46,6 +48,8 @@ test "everything a push sends is searched: a key committed and removed, a PEM, a
             tools.Needle { what: "the session owner's Codex login", value: std.Redacted.new("ghp_login0000aaaabbbbccccdddd") },
             tools.Needle { what: "the project's secret IN_A_NAME", value: std.Redacted.new("sk_in_a_path_name_999") },
             tools.Needle { what: "the project's secret NOWHERE", value: std.Redacted.new("not-in-this-push-at-all-1234") },
+            tools.Needle { what: "the project's secret EMPTY_NAMED", value: std.Redacted.new("sk_name_known_content_777") },
+            tools.Needle { what: "the project's secret SECOND_NAME", value: std.Redacted.new("sk_second_name_555") },
         ]
         let found = tools.find_secrets(pushed.places, needles)
         let whats: Vec<str> = []
@@ -57,6 +61,10 @@ test "everything a push sends is searched: a key committed and removed, a PEM, a
         assert whats.contains("the session owner's Codex login")
         assert whats.contains("the project's secret IN_A_NAME")
         assert !whats.contains("the project's secret NOWHERE")
+        // Names no new blob carries: an empty file's, whose blob the base has, in an earlier commit,
+        // and a second name for a file the base holds. The trees hold them.
+        assert whats.contains("the project's secret EMPTY_NAMED")
+        assert whats.contains("the project's secret SECOND_NAME")
         // The key removed again is found in the file an earlier commit holds, by its name.
         assert (found.find { f => f.what == "the project's secret REMOVED" && f.place == "the file leak.env" }) is .Some(_)
         // Nothing new pushed: nothing to search, and no commit.
@@ -70,18 +78,21 @@ test "every changed path counts for the files a forge runs, and links are read w
         let tmp = std.r#test.TempDir.with_prefix("mend-ask-links")?
         defer std.r#test.TempDir.close(move tmp)?
         let many = "for i in $$(seq 1 300); do printf x > \"a$$i.txt\"; done"
-        let dir = made_repo(tmp.path(), "printf 'base\\n' > z.txt; git add -A; git commit -qm base; git tag base; $many; mkdir -p scripts .github/workflows; printf 'run\\n' > scripts/ci.yml; ln -s ../../scripts/ci.yml .github/workflows/ci.yml; ln -s /etc/passwd abs; git add -A; git commit -qm work")?
+        let dir = made_repo(tmp.path(), "printf 'base\\n' > z.txt; git add -A; git commit -qm base; git tag base; $many; mkdir -p scripts .github/workflows; printf 'run\\n' > scripts/ci.yml; ln -s ../../scripts/ci.yml .github/workflows/ci.yml; ln -s /etc/passwd abs; printf agents > AGENTS.md; mkdir -p d1 d2; ln -s ../AGENTS.md d1/CLAUDE.md; ln -s ../AGENTS.md d2/CLAUDE.md; git add -A; git commit -qm work")?
         let g = gitrepo.Git { path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", scratch: tmp.path(), timeout_ms: 60_000 }
         let base = rev(g, dir, "base")
         let head = rev(g, dir, "HEAD")
         let all = all_changed(g, dir, base, head)
-        assert all is .Ok(a) && a.len() == 303
+        assert all is .Ok(a) && a.len() == 306
         let links = commit_links(g, dir, head)
         let .Some(ls) = links else {
             assert false
             return
         }
-        assert ls.len() == 2
+        // Links to one target are one blob: each is still told.
+        assert ls.len() == 4
+        assert (ls.find { l => l.path == "d1/CLAUDE.md" && l.link == "../AGENTS.md" }) is .Some(_)
+        assert (ls.find { l => l.path == "d2/CLAUDE.md" && l.link == "../AGENTS.md" }) is .Some(_)
         assert (ls.find { l => l.path == ".github/workflows/ci.yml" && l.link == "../../scripts/ci.yml" }) is .Some(_)
         assert (ls.find { l => l.path == "abs" && l.link == "/etc/passwd" }) is .Some(_)
         // A commit that is not there: the links cannot be told.
@@ -112,4 +123,56 @@ test "an ask is bounded in bytes, the files shown going first, each cut said and
         return
     }
     assert !s.cut && !s.forge_runs_cut
+}
+
+@timeout(ms: 600_000)
+test "an ask of 50,000 files is made in seconds: what the push sends, the files a forge runs and the earlier paths" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-ask-many")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let many = "for d in $$(seq 1 100); do mkdir d$$d; for i in $$(seq 1 500); do printf \"$$d-$$i\" > d$$d/f$$i; done; done"
+        let made: Option<str> = try made_repo(tmp.path(), "printf 'base\\n' > z.txt; git add -A; git commit -qm base; git tag base; $many; git add -A; git commit -qm many")
+        let .Some(dir) = made else {
+            let _ = dbg("the repository of 50,000 files was not made")
+            assert false
+            return
+        }
+        let g = gitrepo.Git { path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", scratch: tmp.path(), timeout_ms: 300_000 }
+        let base = rev(g, dir, "base")
+        let head = rev(g, dir, "HEAD")
+        let t0 = std.sys.Clock.now()
+        let all = match all_changed(g, dir, base, head) {
+            .Ok(a) => a,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        let t1 = std.sys.Clock.now()
+        let pushed = match pushed_objects(g, dir, base, head) {
+            .Ok(p) => p,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        let t2 = std.sys.Clock.now()
+        // Links unread: every changed path is taken as one a forge runs, the worst case.
+        let files: Vec<api.ChangedFile> = []
+        for p in all { files.push(api.ChangedFile { path: p.clone(), status: "added", added: 1, removed: 0, binary: false }) }
+        let t3 = std.sys.Clock.now()
+        let (runs, earlier, cut) = ask_lists(all, all, files, pushed.paths)
+        let t4 = std.sys.Clock.now()
+        let ms = (t4 - t0) / 1_000_000
+        let lists_ms = (t4 - t3) / 1_000_000
+        let _ = dbg("50,000 files: ${ms} ms in all; changed ${(t1 - t0) / 1_000_000} ms, pushed ${(t2 - t1) / 1_000_000} ms, lists $lists_ms ms")
+        assert all.len() == 50_000 && pushed.paths.len() == 50_000 && runs.len() == 50_000
+        assert (runs.find { f => f.path == "d7/f9" && f.status == "added" }) is .Some(_)
+        assert earlier.is_empty() && !cut
+        // Each part's own bound: a walk of the list for each path took 3.5 s for the lists and
+        // 6.4 s for what the push sends, here, at 50,000.
+        assert lists_ms < 1_000
+        assert (t2 - t1) / 1_000_000 < 5_000
+        assert ms < 30_000
+    }
 }

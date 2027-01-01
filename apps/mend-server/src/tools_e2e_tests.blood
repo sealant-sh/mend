@@ -98,7 +98,7 @@ priv fn post_tool(s: Saving, node: str, op: str, token: str, gone: bool, tool: s
 
 /// When a test of the tools failed: what failed, and what each side said of the call, so the next
 /// run is never guesswork.
-priv fn tools_said(s: Saving, failures: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+priv fn tools_said(s: Saving, failures: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     if failures.is_empty() { return }
     std.sys.Stdio.eprintln("failed:\n  ${std.text.join(failures, "\n  ")}")
     let inside = try in_workspace(s.r, s.sid, "agent", "echo '== config.toml'; cat \"$$HOME/.codex/config.toml\" 2>&1; echo '== /run/mend-guest'; ls -la /run/mend-guest 2>&1; echo '== answers'; for f in \"$$HOME\"/land-results/*; do echo \"-- $$f\"; cat \"$$f\"; done 2>&1; echo '== mcp lines'; for f in /tmp/fake-codex.land-*; do echo \"-- $$f\"; cat \"$$f\"; done 2>&1")
@@ -106,10 +106,12 @@ priv fn tools_said(s: Saving, failures: Vec<str>) needs { std.sys.Env, std.sys.P
         .Ok(o) => std.sys.Stdio.eprintln("the workspace holds:\n${o.stdout}${o.stderr}"),
         .Err(e) => std.sys.Stdio.eprintln("the workspace could not be read: ${std.text.show(e.kind)}"),
     }
+    let ends = tools_db_text(s.r.db_url, "SELECT string_agg(e.seq::text || ' ' || e.kind || ' ' || e.data::text, E'\\n' ORDER BY e.seq) FROM session_events e WHERE e.session_id = '${s.sid}'::uuid AND e.kind IN ('turn.settled', 'turn.stopping', 'save.settled')")
+    std.sys.Stdio.eprintln("how each turn and save ended:\n$ends")
     for (part, file) in [("node", s.node_log.clone()), ("server", s.server_log.clone())] {
         let text = std.sys.Fs.read_text(file) ?? ""
         let lines: Vec<str> = []
-        for l in text.lines() { if l.contains("tools") || l.contains("Tools") || l.contains("land") { lines.push(l.clone()) } }
+        for l in text.lines() { if l.contains("tools") || l.contains("Tools") || l.contains("land") || l.contains("node.slot") { lines.push(l.clone()) } }
         std.sys.Stdio.eprintln("the $part said of tools and landings (${lines.len()} lines):\n${std.text.join(lines, "\n")}")
     }
 }
@@ -348,23 +350,35 @@ priv fn land_ends(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns
             check(mut failures, !git_ok(project, "rev-parse --verify --quiet refs/heads/mend/fix-stop"), "nothing was pushed")
         }
         let _ = read_until_settled(s.port, s.r.key, s.sid, t3, 240_000)?
+        // The stop's final save holds every process still until a turn comes: the next prompt
+        // once it is saved, as a person's after a stop (removal's `prompt_in_grace`).
+        let (saved, saves) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+        check(mut failures, saved, "the stop says saved: $saves")
+        let (ws_saved, labels) = wait_label(s, 1, "saved", 60_000)
+        check(mut failures, ws_saved, "the workspace reads saved: $labels")
         // 4. The agent dies while its call waits: the ask is closed, and nothing is pushed.
-        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'die\\n' > die.txt")?
         let t4 = prompt(s.port, s.r.key, s.sid, "land:fix-die", mut failures)?
         if ask_for(s, seen, "fix-die", mut failures) is .Some((q, a)) {
             seen.push(q.id.clone())
-            let _ = in_workspace(s.r, s.sid, "agent", "touch /workspace/repo/codex-die")?
+            // The turn thawed the workspace: the agent's files can be written again.
+            let made = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'die\\n' > die.txt")?
+            check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the workspace takes writes again once the turn runs: ${made.stderr}")
+            let die = in_workspace(s.r, s.sid, "agent", "touch /workspace/repo/codex-die")?
+            check(mut failures, die.status == (std.sys.Exit.Code { code: 0 }), "the agent is told to die: ${die.stderr}")
             let over = wait_over(s, a.landing, 240_000)
             check(mut failures, over is .Some(l) && l.state == "declined", "an agent that dies declines its ask: ${std.text.show(over)}")
             check(mut failures, !git_ok(project, "rev-parse --verify --quiet refs/heads/mend/fix-die"), "nothing was pushed")
         }
         let _ = read_until_settled(s.port, s.r.key, s.sid, t4, 240_000)?
-        let _ = in_workspace(s.r, s.sid, "agent", "rm -f /workspace/repo/codex-die")?
+        let cleared = in_workspace(s.r, s.sid, "agent", "rm -f /workspace/repo/codex-die")?
+        check(mut failures, cleared.status == (std.sys.Exit.Code { code: 0 }), "the agent's die mark is cleared: ${cleared.stderr}")
         // 5. No token anywhere in the workspace: its files, and every process's words, as root
         // and as the agent, whose own environment root cannot read.
         let look = "grep -rlaF -e '$token' / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev 2>/dev/null; for p in /proc/[0-9]*; do grep -aqF -e '$token' $$p/environ $$p/cmdline 2>/dev/null && echo $$p; done; true"
         let as_root = in_workspace(s.r, s.sid, "root", look)?
         let as_agent = in_workspace(s.r, s.sid, "agent", look)?
+        // A look the workspace refused prints nothing: it has to have run to say anything.
+        check(mut failures, as_root.status == (std.sys.Exit.Code { code: 0 }) && as_agent.status == (std.sys.Exit.Code { code: 0 }), "the workspace was looked in, as root and as the agent: ${as_root.stderr}${as_agent.stderr}")
         check(mut failures, !token.is_empty() && as_root.stdout.trim().is_empty() && as_agent.stdout.trim().is_empty(), "no tools token in the workspace: ${as_root.stdout}${as_agent.stdout}")
     }
     if ran is .Err(e) { failures.push("the test stopped: ${std.text.show(e.kind)} ${e.path}") }

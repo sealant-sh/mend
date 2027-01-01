@@ -216,7 +216,9 @@ asking on and with it off:
   - everything the push sends, as git would send it (`rev-list --objects` of the commit, not its
     base, each object read by one `cat-file --batch`): every file of every commit, so a key
     committed and removed again is found, a PEM across its lines, a secret in a binary file;
-    every commit's message; every file's name.
+    every commit's message; every directory the push sends, which holds every name in it, so a
+    file named after a secret is found even when its content is one the base already has (an
+    empty file), as is a second name for a file the base holds.
 
   The search fails closed: what cannot be listed or read whole (over 64 MiB, or git failing), a
   secret that cannot be opened, or a server with no master key, refuses the publish in words.
@@ -324,7 +326,9 @@ by running them with no network:
     change holds up no one's landing; a landing that waits for its person is left out of the
     lander's look until the answer comes.
   - The files a forge runs are found among every changed path, not only those the ask shows;
-    links that cannot be read make every changed file count, and the ask says so. The ask shows
+    links that cannot be read make every changed file count, and the ask says so. Links to one
+    target are one object, read once, so `CLAUDE.md -> AGENTS.md` in many directories is read,
+    not taken as unreadable. The ask shows
     how many commits the push sends and the paths earlier ones hold that the change as a whole
     does not. It is at most 256 KiB, the files shown cut first, each cut said with its count.
   - At the push, the Git login must be the account the ask named, or nothing is pushed: "the Git
