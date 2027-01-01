@@ -1,0 +1,256 @@
+namespace mend
+
+// `mend shell`'s decisions, pure (docs/blood-terminals.md, piece 4): the escapes typed at a line's
+// start, the answers a person's own terminal gives to questions in a replay's old output, when to
+// reconnect a line that went, and what each end of a terminal is said as.
+
+/// What a key the person typed does.
+@derive(Eq, Show)
+pub enum KeyAct {
+    /// These bytes go to the shell.
+    Send { bytes: Vec<u8> }
+    /// `~.`: detach.
+    Detach
+    /// `~?`: say the escapes.
+    Help
+}
+
+/// The escapes, as ssh has them: the escape character at a line's start, then `.` detaches, `?`
+/// lists them, and the character again sends it once. 0 is none.
+pub struct Escapes {
+    priv esc: u8 = '~'
+    priv line_start: bool = true
+    priv pending: bool = false
+}
+
+pub fn Escapes.new(esc: u8) -> Escapes { Escapes { esc } }
+
+/// What the bytes typed do, in order.
+pub fn Escapes.feed(mut e: Escapes, typed: [u8]) -> Vec<KeyAct> {
+    let out: Vec<KeyAct> = []
+    let run: Vec<u8> = []
+    for b in typed {
+        if e.esc == 0 {
+            run.push(b)
+            continue
+        }
+        if e.pending {
+            e.pending = false
+            if b == '.' || b == '?' {
+                if !run.is_empty() {
+                    out.push(.Send { bytes: run.clone() })
+                    run = []
+                }
+                out.push(if b == '.' { .Detach } else { .Help })
+                e.line_start = false
+                continue
+            }
+            // The character twice is one of it; anything else goes with the character before it.
+            run.push(e.esc)
+            if b != e.esc { run.push(b) }
+            e.line_start = b == '\r' || b == '\n'
+            continue
+        }
+        if e.line_start && b == e.esc {
+            e.pending = true
+            continue
+        }
+        run.push(b)
+        e.line_start = b == '\r' || b == '\n'
+    }
+    if !run.is_empty() { out.push(.Send { bytes: run }) }
+    out
+}
+
+/// How long after `live` answers are still dropped: those on their way.
+pub const ANSWERS_AFTER_MS: u64 = 200
+/// How long an ESC alone is held before it goes as the key it is.
+pub const ESC_ALONE_MS: u64 = 50
+/// The most of one sequence held while its kind is not known.
+priv const HELD_MAX: u64 = 512
+
+@derive(Copy, Eq, Show)
+priv enum Seq { None, Esc, Csi, Osc, OscEsc, Dcs, DcsEsc }
+
+/// The answers a person's terminal gives to the questions in a replay's old output (the cursor's
+/// place, what it is, its colours), dropped from what is typed while the replay is shown and for
+/// `ANSWERS_AFTER_MS` after `live`. A byte that cannot begin one goes at once; an ESC is held until
+/// its kind is known, and alone for `ESC_ALONE_MS`. Outside that window, everything goes.
+pub struct Answers {
+    priv on: bool = false
+    /// When the window closes, after `live`; 0 while the replay is shown.
+    priv until_ms: u64 = 0
+    priv seq: Seq = .None
+    priv held: Vec<u8> = []
+    priv held_at: u64 = 0
+}
+
+pub fn Answers.new() -> Answers { Answers {} }
+
+/// A replay began: answers are dropped from now.
+pub fn Answers.replay(mut a: Answers) {
+    a.on = true
+    a.until_ms = 0
+}
+
+/// `live` came at `now`: answers are dropped a little while more.
+pub fn Answers.live(mut a: Answers, now: u64) { if a.on { a.until_ms = now + ANSWERS_AFTER_MS } }
+
+priv fn Answers.open(a: Answers, now: u64) -> bool { a.on && (a.until_ms == 0 || now < a.until_ms) }
+
+/// Whether a whole sequence held is an answer, not a key.
+priv fn is_answer(held: [u8]) -> bool {
+    if held.len() < 3 { return false }
+    let kind = held[1]
+    if kind == 'P' { return true }
+    if kind == ']' {
+        // OSC 4, 10, 11, 12: colours.
+        let body = std.text.from_utf8_lossy(held[2..])
+        return body.starts_with("4;") || body.starts_with("10;") || body.starts_with("11;") || body.starts_with("12;")
+    }
+    if kind != '[' { return false }
+    let last = held[held.len() - 1]
+    let params = held[2..held.len() - 1]
+    if last == 'R' {
+        // The cursor's place: digits and `;` only.
+        if params.is_empty() { return false }
+        for b in params { if !((b >= '0' && b <= '9') || b == ';') { return false } }
+        return true
+    }
+    // What the terminal is: `CSI ? … c` or `CSI > … c`.
+    last == 'c' && !params.is_empty() && (params[0] == '?' || params[0] == '>')
+}
+
+/// What of `typed`, read at `now`, goes to the shell.
+pub fn Answers.feed(mut a: Answers, typed: [u8], now: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in typed {
+        if a.seq == .None {
+            if b == 0x1b && a.open(now) {
+                a.seq = .Esc
+                a.held = [b]
+                a.held_at = now
+            } else {
+                out.push(b)
+            }
+            continue
+        }
+        a.held.push(b)
+        let done = match a.seq {
+            .None => true,
+            .Esc => {
+                if b == '[' { a.seq = .Csi; false }
+                else if b == ']' { a.seq = .Osc; false }
+                else if b == 'P' { a.seq = .Dcs; false }
+                else { true }
+            },
+            .Csi => b >= 0x40 && b <= 0x7e,
+            .Osc => {
+                if b == 0x07 { true } else { if b == 0x1b { a.seq = .OscEsc }; false }
+            },
+            .OscEsc => if b == '\\' { true } else { a.seq = .Osc; false },
+            .Dcs => { if b == 0x1b { a.seq = .DcsEsc }; false },
+            .DcsEsc => if b == '\\' { true } else { a.seq = .Dcs; false },
+        }
+        if done || a.held.len() >= HELD_MAX {
+            if !(done && is_answer(a.held.view_of())) { for h in a.held { out.push(h) } }
+            a.held = []
+            a.seq = .None
+        }
+    }
+    out
+}
+
+/// What is held that must go now, at `now`: an ESC alone that waited its time, or anything held
+/// once the window has closed.
+pub fn Answers.flush(mut a: Answers, now: u64) -> Vec<u8> {
+    if a.seq == .None { return [] }
+    let alone = a.seq == .Esc && now >= a.held_at + ESC_ALONE_MS
+    if !alone && a.open(now) { return [] }
+    let out = a.held.clone()
+    a.held = []
+    a.seq = .None
+    out
+}
+
+/// How a try to come back ended.
+@derive(Eq, Show)
+pub enum TryEnd {
+    /// The line or the server was not there: try again.
+    Lost
+    /// The server has no such terminal any more: its shell ended while the line was down.
+    NoTerminal
+    /// The server refused it in words (access, moved, not running): they stop it.
+    Refused { words: str }
+}
+
+/// What to do next while a line that went is being come back to.
+@derive(Eq, Show)
+pub enum Back {
+    /// Try again at `at`.
+    Wait { at: u64 }
+    /// Stop, and say this; the exit code.
+    Stop { words: str, code: u8 }
+}
+
+/// The longest a line that went is tried again.
+pub const RECONNECT_FOR_MS: u64 = 60_000
+
+/// Coming back to a terminal whose line went: tries with waits that grow to 8 s, for
+/// `RECONNECT_FOR_MS`, stopped at once by a refusal or by the terminal being gone.
+pub struct Reconnect {
+    priv started: u64
+    priv tries: u64 = 0
+    priv id: str
+    priv session: str
+}
+
+pub fn Reconnect.new(now: u64, session: str, id: str) -> Reconnect { Reconnect { started: now, id: id.clone(), session: session.clone() } }
+
+/// The words said when it gives up, or is stopped, with the way back.
+pub fn lost_words(session: str, id: str) -> str {
+    "the connection to the server is lost: the shell keeps running for 10 minutes. mend shell $session --attach $id comes back to it."
+}
+
+/// When the first try goes.
+pub fn Reconnect.first(r: Reconnect) -> u64 { r.started }
+
+/// After a try that ended `how` at `now`.
+pub fn Reconnect.failed(mut r: Reconnect, how: TryEnd, now: u64) -> Back {
+    match how {
+        .NoTerminal => .Stop { words: "the shell ended while the connection was down.", code: 1 },
+        .Refused { words } => .Stop { words: words.clone(), code: 1 },
+        .Lost => {
+            r.tries += 1
+            let wait = std.num.min(500u64 << std.num.min(r.tries - 1, 4), 8_000)
+            if now + wait >= r.started + RECONNECT_FOR_MS { return .Stop { words: lost_words(r.session, r.id), code: 1 } }
+            .Wait { at: now + wait }
+        },
+    }
+}
+
+/// `~.` while it waits: it stops at once, as a detach.
+pub fn Reconnect.detached(r: Reconnect) -> Back { .Stop { words: detach_words(r.session, r.id), code: 0 } }
+
+/// What a detach says.
+pub fn detach_words(session: str, id: str) -> str {
+    "detached from $id: its shell keeps running for 10 minutes. mend shell $session --attach $id comes back to it."
+}
+
+/// What an end of the terminal is said as, and the exit code, from its close code and reason.
+/// `lost` when the line went and it is to be come back to.
+pub fn close_words(code: u16, reason: str, session: str) -> (str, u8, bool) {
+    match code {
+        4000 => {
+            let n = std.num.parse_u64(reason.trim()) ?? 0
+            ("the shell exited ($n)", std.num.min(n, 255).to_u8(), false)
+        },
+        4001 => ("no key for 12 hours: the terminal ended.", 1, false),
+        4002 => ("the workspace stopped: the terminal ended.", 1, false),
+        4003 => ("the session moved to another machine: mend shell $session opens a new terminal there.", 1, false),
+        4004 => ("you may no longer use this session's terminals.", 1, false),
+        4005 => ("another viewer attached to this terminal.", 1, false),
+        1001 | 1006 => ("", 1, true),
+        _ => (if reason.is_empty() { "the server ended the terminal ($code)." } else { "the server ended the terminal: $reason" }, 1, false),
+    }
+}

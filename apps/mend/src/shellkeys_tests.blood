@@ -1,0 +1,103 @@
+namespace mend
+
+priv fn sent(acts: Vec<KeyAct>) -> str {
+    let out = ""
+    for a in acts {
+        match a {
+            .Send { bytes } => out = "$out${std.text.from_utf8_lossy(bytes.view_of())}",
+            .Detach => out = "$out<detach>",
+            .Help => out = "$out<help>",
+        }
+    }
+    out
+}
+
+test "the escapes work at a line's start only, as ssh's do" {
+    let e = Escapes.new('~')
+    // First of all, and after Enter.
+    assert sent(e.feed(std.bytes.of_str("~.").view_of())) == "<detach>"
+    let f = Escapes.new('~')
+    assert sent(f.feed(std.bytes.of_str("ls\r~?").view_of())) == "ls\r<help>"
+    // Inside a line it is a character like any other.
+    let g = Escapes.new('~')
+    assert sent(g.feed(std.bytes.of_str("cd ~.").view_of())) == "cd ~."
+    // Twice sends it once; with another key both go.
+    let h = Escapes.new('~')
+    assert sent(h.feed(std.bytes.of_str("~~x\r~a").view_of())) == "~x\r~a"
+    // Split across reads.
+    let i = Escapes.new('~')
+    assert sent(i.feed(std.bytes.of_str("\r~").view_of())) == "\r"
+    assert sent(i.feed(std.bytes.of_str(".").view_of())) == "<detach>"
+    // With none, nothing is an escape.
+    let n = Escapes.new(0)
+    assert sent(n.feed(std.bytes.of_str("~.").view_of())) == "~."
+}
+
+/// Typed while a replay is shown: keys and answers mixed.
+priv fn typed() -> Vec<u8> {
+    std.bytes.of_str("ab\u{1b}[12;40R\u{1b}[Ac\u{1b}[?62;22c\u{1b}]11;rgb:0000/0000/0000\u{7}\u{1b}[>0;276;0cd\u{1b}Px\u{1b}\\e\u{1b}]0;no\u{7}").view_of().to_vec()
+}
+
+test "the answers to old output's questions are dropped while a replay is shown, keys are not, however the reads split" {
+    let t = typed()
+    let want = "ab\u{1b}[Acde\u{1b}]0;no\u{7}"
+    for split in 0u64..t.len() + 1 {
+        let a = Answers.new()
+        a.replay()
+        let out = a.feed(t[0..split], 1_000)
+        for b in a.feed(t[split..], 1_001) { out.push(b) }
+        assert std.text.from_utf8_lossy(out.view_of()) == want
+    }
+}
+
+test "an ESC alone waits a moment, and after the window everything goes" {
+    let a = Answers.new()
+    a.replay()
+    assert a.feed([0x1b], 1_000).is_empty()
+    assert a.flush(1_000 + ESC_ALONE_MS - 1).is_empty()
+    assert a.flush(1_000 + ESC_ALONE_MS) == [0x1b]
+    // Until 200 ms after `live`, then not at all.
+    a.live(2_000)
+    let cpr = std.bytes.of_str("\u{1b}[5;1R").view_of().to_vec()
+    assert a.feed(cpr.view_of(), 2_000 + ANSWERS_AFTER_MS - 1).is_empty()
+    assert a.feed(cpr.view_of(), 2_000 + ANSWERS_AFTER_MS) == cpr
+    // Never before a replay.
+    let b = Answers.new()
+    assert b.feed(cpr.view_of(), 0) == cpr
+}
+
+test "a line that went is tried again with growing waits for a minute, and stopped at once by a refusal or a terminal gone" {
+    let r = Reconnect.new(0, "s1", "0123456789abcdef")
+    // Tries at 0, 0.5, 1.5, 3.5, 7.5, 15.5, 23.5 s…: back at 20 s means the try at 23.5 s takes it.
+    let now: u64 = 0
+    let at: Vec<u64> = []
+    let gave_up = false
+    while !gave_up && at.len() < 100 {
+        match r.failed(.Lost, now) {
+            .Wait { at: next } => { at.push(next); now = next },
+            .Stop { code, .. } => { assert code == 1; gave_up = true },
+        }
+    }
+    assert at[0] == 500 && at[1] == 1_500 && at[2] == 3_500 && at[3] == 7_500 && at[4] == 15_500 && at[5] == 23_500
+    // It gives up within the minute, never after.
+    assert gave_up && now < RECONNECT_FOR_MS
+    let back: Vec<u64> = []
+    for t in at { if t >= 20_000 { back.push(t) } }
+    assert back[0] == 23_500
+    // A terminal gone, and a refusal, stop at once.
+    let g = Reconnect.new(0, "s1", "0123456789abcdef")
+    assert g.failed(.NoTerminal, 1) == Back.Stop { words: "the shell ended while the connection was down.", code: 1 }
+    assert g.failed(.Refused { words: "you may no longer use this session's terminals." }, 1) is .Stop { code: 1, .. }
+    // `~.` while it waits is a detach.
+    assert g.detached() == Back.Stop { words: detach_words("s1", "0123456789abcdef"), code: 0 }
+}
+
+test "each end of a terminal is said in its own words, with an exit code" {
+    assert close_words(4000, "3", "s1") == ("the shell exited (3)", 3, false)
+    assert close_words(4000, "137", "s1").1 == 137
+    assert close_words(4002, "", "s1") == ("the workspace stopped: the terminal ended.", 1, false)
+    assert close_words(4003, "", "s1").0.contains("mend shell s1 opens a new terminal")
+    assert close_words(4005, "", "s1").0 == "another viewer attached to this terminal."
+    assert close_words(1006, "", "s1").2 && close_words(1001, "", "s1").2
+    assert close_words(1011, "the guest went away", "s1").0 == "the server ended the terminal: the guest went away"
+}

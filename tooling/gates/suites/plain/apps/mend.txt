@@ -11,6 +11,7 @@ mend.a command's requests carry one traceparent, and its id is the one --verbose
 mend.a container or volume is gone only when docker's listing answered without it
 mend.a deleted session ends the follow, whichever turn is followed, once
 mend.a dropped stream resumes after the last event seen, and prints nothing twice
+mend.a line that went is tried again with growing waits for a minute, and stopped at once by a refusal or a terminal gone
 mend.a load leaves out the names --skip gives and stores --rename's under their new names, and its refusal prints the command that stores the rest
 mend.a log stays under twice its limit, keeps everything written last, and is for its owner alone
 mend.a machine's line says whose it is, when it was heard, and when it said what it has
@@ -36,10 +37,12 @@ mend.a sequence split between two pieces is still removed
 mend.a session is named by its id or the start of exactly one
 mend.a start and the status say what the server does with its console, and how to add one
 mend.a wait of the whole session, for a login, is the followed turn's wait
+mend.an ESC alone waits a moment, and after the window everything goes
 mend.an error answer becomes trouble with its message
 mend.an unended sequence gives up after MAX_SEQUENCE characters and drops what it held
 mend.bytes that are not UTF-8 become one replacement character each
 mend.connect and logins take a forge, and its host
+mend.each end of a terminal is said in its own words, with an exit code
 mend.escape sequences, controls and carriage returns are removed
 mend.every command a person is told to run, in the words of the CLI, the server, the node and the console, begins with a row's command
 mend.every command of the CLI's helps is a row of docs/blood-cli-commands.md, and every row a command of them
@@ -80,10 +83,12 @@ mend.reconnecting waits longer each time and gives up after the deadline
 mend.short ids are eight characters unless another id shares them
 mend.sizes, in MiB
 mend.text keeps every character while the sequences around it go, however it is cut
+mend.the answers to old output's questions are dropped while a replay is shown, keys are not, however the reads split
 mend.the command a refusal names is the CLI's own, and allows that host in that project
 mend.the commands a Git login's and a move's refusals name are the CLI's own
 mend.the console is MEND_WEB_DIR, else mend-web next to mend when it holds a build, else none
 mend.the discard command mend prints names the machine the person named, and reads back as that discard
+mend.the escapes work at a line's start only, as ssh's do
 mend.the keeper says how the server or the node ended: a trap, out of memory, a signal or a failure
 mend.the property catches a filter that starts afresh at each event
 mend.the server is given the console, and none when there is none
