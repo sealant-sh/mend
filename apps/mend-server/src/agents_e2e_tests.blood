@@ -68,6 +68,11 @@ priv fn db_holds(r: Rig, needle: str) -> i64 needs { std.sys.Net, std.sys.Dns, s
     total
 }
 
+/// Whether `seen` holds the wait for a Claude login of the session owner's own.
+priv fn waits_for_login(seen: [Seen]) -> bool {
+    seen.any({ e => e.kind == "session.waiting" && e.data.contains("mend connect claude") })
+}
+
 @tag("db")
 @tag("agents")
 @timeout(ms: 1_800_000)
@@ -146,13 +151,19 @@ test "a Claude session of several turns: tools, a question its owner answers thr
             let by_server = of_turn(s3.view_of(), t3, "turn.answer")
             check(mut failures, by_server.len() == 1 && by_server[0].data.contains("\"by\": \"server\"") && by_server[0].data.contains("nobody answered"), "the record says the server declined it: $by_server")
             // Bob has no login: his turn waits for his own, never runs on Ada's. His machine is
-            // there first, so the wait is for the login alone.
+            // connected, but may still be preparing its workspace image (a microVM's root disk
+            // takes seconds): the turn then waits on the image first, truthfully, and on his login
+            // once the image is ready. The login's wait is waited for, not the first one.
             check(mut failures, wait_said(b.log, "connected to ", 1, 60_000), "node B, Bob's organization's, is connected")
             let bsid = claude_session(port, bob, repo, mut failures)?
             let bt = prompt(port, bob, bsid, "on whose login", mut failures)?
             let bseen: Vec<Seen> = []
-            let waited = read_stream(port, bob, bsid, .None, mut bseen, 20_000, { s => count_kind(s, "session.waiting") >= 1 })?
-            check(mut failures, waited && bseen.find({ e => e.kind == "session.waiting" && e.data.contains("mend connect claude") }) is .Some(_), "Bob's turn waits for his own login: $bseen")
+            let waited = read_stream(port, bob, bsid, .None, mut bseen, 300_000, { s => waits_for_login(s) })?
+            check(mut failures, waited && waits_for_login(bseen.view_of()), "Bob's turn waits for his own login, once his machine's image is ready if it was not: $bseen")
+            // Whatever it waited on before the login was his machine's image, and nothing else.
+            let before: Vec<str> = []
+            for e in bseen { if e.kind == "session.waiting" && !e.data.contains("mend connect claude") { before.push(e.data.clone()) } }
+            check(mut failures, before.all({ d => d.contains("gets the workspace image ready") }), "any wait before the login's was for the workspace image: $before")
             check(mut failures, call(port, "GET", "/sessions/$bsid", bob, "")?.body.contains("\"phase\":\"queued\""), "and was never given to a machine")
             // Once he connects his own, it runs on his.
             let _ = call(port, "POST", "/logins", bob, "{\"agent\":\"claude\",\"kind\":\"token\",\"secret\":\"$BOB_TOKEN\"}")?
