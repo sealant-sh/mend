@@ -418,7 +418,29 @@ priv fn restricted_trusts_ca(r: Net) needs { std.sys.Env, std.sys.Process, std.s
     same("a path not on the list", field_of(got, "other_path"), "403")?
     same("DNS for a host not on the list", field_of(got, "other_dns"), "0")?
     same("private keys in the guest", field_of(got, "key"), "0")?
+    // The proxy's own socket for the node's fetch: the node's user's alone, outside the monitor's
+    // jail, under the same policy as the guest's way in, and through the bridge only with its token
+    // and to its one host.
+    let sockets = socket_root(std.path.join(r.state, "vm"), std.sys.Env.var("XDG_RUNTIME_DIR") ?? "") ?? ""
+    let name = runtime.socket_name(id)
+    let bdir = std.path.join(sockets, "${name[0..name.len() - 1]}p")
+    let bsock = std.path.join(bdir, "b")
+    same("the bridge socket's directory", sh("stat -c '%a %u' '$bdir'")?.stdout.trim(), "700 ${sh("id -u")?.stdout.trim()}")?
+    same("the bridge socket is a socket", sh("test -S '$bsock' && echo yes")?.stdout.trim(), "yes")?
+    let mon = net_monitor(r, id)?
+    same("the monitor sees its own socket directory", sh("test -S '/proc/$mon/root${std.path.join(sockets, name)}/v' && echo yes || echo no")?.stdout.trim(), "yes")?
+    same("the monitor never sees the bridge socket", sh("test -e '/proc/$mon/root$bsock' && echo yes || echo no")?.stdout.trim(), "no")?
+    let sc = absolute("apps/mend-egress/testdata/sockclient.py")?
+    same("a host on the list, on the bridge socket", sh("python3 -I '$sc' '$bsock' CONNECT web.test:443 | head -1 | cut -c1-19")?.stdout.trim(), "status=HTTP/1.1 200")?
+    same("a host not on the list, on the bridge socket", sh("python3 -I '$sc' '$bsock' CONNECT api.test:443 | head -1")?.stdout.trim(), "status=HTTP/1.1 403 Forbidden")?
+    let bp = absolute("apps/mend-egress/testdata/bridgeprobe.py")?
+    let through = sh("python3 -I '$bp' '${r.k.guest}' '$bsock' web.test:443 vm-bridge-token web.test:443")?.stdout
+    want(field_of(through, "status").starts_with("HTTP/1.1 200"), "the fetch's host, through the bridge: $through")?
+    let elsewhere = sh("python3 -I '$bp' '${r.k.guest}' '$bsock' web.test:443 vm-bridge-token api.test:443")?.stdout
+    same("another host, through the bridge", field_of(elsewhere, "status"), "closed")?
+    same("the bridge ends with its input", field_of(elsewhere, "bridge"), "0")?
     removed_clean(r, id, ns)?
+    same("the bridge socket goes with its workspace", sh("test -e '$bdir' && echo yes || echo no")?.stdout.trim(), "no")?
 }
 
 @tag("vm")
