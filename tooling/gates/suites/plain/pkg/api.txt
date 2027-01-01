@@ -22,6 +22,6 @@ api.every waiting code is its own, and each says who must act with a word the su
 api.no console page or file answers at an API route's path, or the other way round
 api.pairing codes: as shown, forgiving case and the dash, refusing look-alikes
 api.rows an older server wrote, without the fields added since, read with their defaults
+api.the eleven schemas written by hand name what their structs encode, and require what their decodes require
 api.the matcher sees an overlap that is there
-api.the nine schemas written by hand name what their structs encode, and require what their decodes require
 api.what a refusal says fits what was refused, names a command only where one helps, and never its count

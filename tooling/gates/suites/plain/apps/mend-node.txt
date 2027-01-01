@@ -10,6 +10,7 @@ node.a new conversation id is a version 4 UUID
 node.a new state directory is for its owner alone
 node.a node keeps what is named, and forgets its own a day after it was last named, never before
 node.a node's own fetch the store did not give is asked for again within the same wait, and the person is told only after a second miss or 5 s
+node.a project's variables and secrets wake no slot, go with the seat before the turn, and reach a slot that has the session at once
 node.a prompt sent as its session gives its slot back is never lost, whatever the timing
 node.a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while
 node.a served workspace of another runtime is told how to keep its work, never to remove it
@@ -36,6 +37,7 @@ node.one that may still run, or whose runtime cannot say, is never made again
 node.only a workspace this start made, not running, with no base or no record, is made again
 node.records survive encoding, and a torn last record is left out
 node.request keys name the process that asked and the agent's own id, and nothing else
+node.the agent starts with the project's variables and secrets, and starts again only for another revision
 node.the agents a session remembers survive a node restart, and records from before them still read
 node.the bundle's git looks for no delta for a loose file of 8 MiB or more, and writes the bundle on its output
 node.the node's ledger admits incarnations and asks in rising order, and none after a removal

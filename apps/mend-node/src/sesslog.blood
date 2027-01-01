@@ -220,6 +220,9 @@ pub struct SessionState {
     /// The SHA-256 of the variables the current process started with, in hex: a login whose
     /// variables differ needs a new process.
     pub env_hash: str = ""
+    /// The revision of the project's variables and secrets the current process started with: a
+    /// turn that begins under another starts a new process first.
+    pub env_revision: u64 = 0
     /// The login version the current process's files and proxy hold.
     pub login_version: u64 = 0
     /// The login's files in the agent's home, relative to it, as last written: a login the server

@@ -39,6 +39,8 @@ pub enum SlotMsg {
     Git { git: GitNow }
     /// The project's network policy for the session's workspace, newest first.
     Network { net: NetNow }
+    /// The project's variables and secrets, newest first.
+    Env { env: EnvNow }
     Interrupt { turn: str }
     Ask { turn: str }
     /// A person stopped the session: a final save, under the server's stop `ask`, which is ask
@@ -168,6 +170,9 @@ priv struct Slot {
     brokered_ms: u64 = 0
     /// The Git logins the server last sent for the session: in memory only, as the login is.
     git: Option<GitNow> = .None
+    /// The project's variables and secrets the server last sent: in memory only, never in the
+    /// session's directory; a node that starts again is sent them again before a turn.
+    env: Option<EnvNow> = .None
     /// The project's network policy the server last sent, and what the node holds of it: in
     /// memory only; a node that starts again is sent it again, and gives it again.
     network: Option<NetNow> = .None
@@ -213,6 +218,13 @@ pub struct NetNow {
 
 /// The access a workspace is launched with, or its proxy given, under `n`.
 pub fn NetNow.access(n: NetNow) -> runtime.Access { runtime.Access { restricted: n.restricted, serial: n.serial, rules: n.rules.clone() } }
+
+/// A project's variables and secrets as the server sent them: see `nodeproto.ToNode.Env`.
+@derive(Eq, Show)
+pub struct EnvNow {
+    pub revision: u64
+    pub vars: Vec<nodeproto.EnvVar>
+}
 
 /// The Git logins as the server sent them: see `nodeproto.ToNode.Git`.
 @derive(Eq, Show)
@@ -525,6 +537,7 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
         .Answer { request, decision, keys, values } => on_answer(mut s, up, request, decision, keys, values)?,
         .Login { login } => { s.login = .Some(login.clone()) },
         .Git { git } => { s.git = .Some(git.clone()) },
+        .Env { env } => { s.env = .Some(env.clone()) },
         .Network { net } => on_network(mut s, net),
     }
 }

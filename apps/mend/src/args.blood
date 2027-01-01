@@ -43,6 +43,17 @@ pub enum Cmd {
     Recover { session: str, chain: str, choice: str, n: u64, confirm: str, json: bool }
     /// `mend project store <project>`: what its saves cost in the store.
     ProjectStore { project: str, json: bool }
+    /// `mend env [--project P] [--json]`: a project's variables and secrets.
+    Env { project: str, json: bool }
+    /// `mend env set [--project P] NAME=VALUE [--variable]`, or `NAME --secret`, whose value is read
+    /// apart, never from the command line.
+    EnvSet { project: str, name: str, value: str, secret: bool, variable: bool = false }
+    /// What `EnvSet` of a secret came to once its value was read, which goes beside it, redacted.
+    EnvSecretReady { project: str, name: str }
+    /// `mend env rm [--project P] NAME`.
+    EnvRemove { project: str, name: str }
+    /// `mend env load [--project P] [FILE] [--secrets A,B] [--all-secret] [--yes]`.
+    EnvLoad { project: str, file: str, secrets: Vec<str>, all_secret: bool, yes: bool }
     /// `mend project git allow|without <project> [--repository URL]`.
     ProjectGit { project: str, answer: str, repository: str = "" }
     /// `mend diff <session> [--turn N]`.
@@ -138,7 +149,7 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
-        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" {
+        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" {
             if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
             w.switches.push(flag)
             continue
@@ -402,6 +413,54 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             if !from_file.is_empty() && (api_key || agent != "codex") { fail usage("--from-file takes a Codex auth.json, and not with --api-key.", topic) }
             .Connect { agent, api_key, endpoint, from_file }
         },
+        "env" => {
+            let sub = args.get_cloned(1) ?? ""
+            if sub == "set" {
+                let topic = "env set"
+                let w = words(args, 2, topic, ["--project", "--secret", "--variable"])?
+                if w.help { return .Help { topic } }
+                let given = one(w, topic, "NAME=VALUE, or NAME with --secret")?
+                let secret = w.switches.contains("--secret")
+                let variable = w.switches.contains("--variable")
+                if secret && variable { fail usage("a name is a variable or a secret, not both.", topic) }
+                let project = w.project ?? ""
+                let at: Option<u64> = match try given.find("=") { .Ok(at) => .Some(at), .Err(_) => .None }
+                return match at {
+                    .Some(i) => {
+                        if secret { fail usage("a secret's value is never given on the command line, where the shell keeps it and other programs on this machine can read it: run mend env set NAME --secret, and give the value on standard input or type it when asked.", topic) }
+                        let name: str = given[0..i].clone()
+                        let value: str = given[i + 1..].clone()
+                        .EnvSet { project, name, value, secret: false, variable }
+                    },
+                    .None => {
+                        if !secret { fail usage("env set takes NAME=VALUE for a variable, or NAME --secret for a secret.", topic) }
+                        .EnvSet { project, name: given, value: "", secret: true }
+                    },
+                }
+            }
+            if sub == "rm" || sub == "remove" {
+                let topic = "env rm"
+                let w = words(args, 2, topic, ["--project"])?
+                if w.help { return .Help { topic } }
+                let name = one(w, topic, "a name")?
+                let project = w.project ?? ""
+                return .EnvRemove { project: project.clone(), name: name.clone() }
+            }
+            if sub == "load" {
+                let topic = "env load"
+                let w = words(args, 2, topic, ["--project", "--secrets", "--all-secret", "--yes"])?
+                if w.help { return .Help { topic } }
+                if w.operands.len() > 1 { fail usage("env load takes one file.", topic) }
+                let secrets: Vec<str> = []
+                for n in std.text.split(w.values.lookup("--secrets") ?? "", ",") { if !n.trim().is_empty() { secrets.push(n.trim()) } }
+                return .EnvLoad { project: w.project ?? "", file: w.operands.get_cloned(0) ?? ".env", secrets, all_secret: w.switches.contains("--all-secret"), yes: w.switches.contains("--yes") }
+            }
+            if !sub.is_empty() && !sub.starts_with("-") { fail usage("env has no command called $sub.", topic) }
+            let w = words(args, 1, topic, ["--project", "--json"])?
+            if w.help { return .Help { topic } }
+            none(w, topic)?
+            .Env { project: w.project ?? "", json: w.json }
+        },
         "logins" => {
             let w = words(args, 1, topic, ["--json", "--host"])?
             if w.help { return .Help { topic } }
@@ -532,6 +591,7 @@ pub const MAIN_HELP: str = """
       mend answer <session> (--accept | --decline | ... | <answer>...)
       mend connect codex|claude [--api-key [--endpoint <url>]]
       mend logins [remove codex|claude]
+      mend env [set NAME=VALUE | set NAME --secret | rm NAME | load [.env]] [--project <p>]
       mend send <session> [--json] [<prompt>]
       mend attach <session> [--json]
       mend stop <session> [--json]
@@ -720,6 +780,55 @@ pub fn help_for(topic: str) -> Option<str> {
             with the forge first, and keeps whose account it is. Your sessions' proxies add it
             to their Git fetches, so no workspace holds it. In a project someone else made, it is
             used only once you say so (mend project git).
+
+            """,
+        "env" => """
+            Usage: mend env [--project <name or id>] [--json]
+                   mend env set [--project <p>] NAME=VALUE [--variable]
+                   mend env set [--project <p>] NAME --secret
+                   mend env rm [--project <p>] NAME
+                   mend env load [--project <p>] [<file>] [--secrets A,B] [--all-secret] [--yes]
+
+            A project's variables and secrets, which every session's agent in it starts with,
+            and everything it runs. Everyone who sees the project reads the names and the
+            variables' values; a secret's value is never shown again. A change applies from each
+            session's next message, whose agent starts again with it first. --project is needed
+            only when you have more than one project.
+
+            """,
+        "env set" => """
+            Usage: mend env set [--project <p>] NAME=VALUE [--variable]
+                   mend env set [--project <p>] NAME --secret
+
+            Sets a variable, or a secret, whose value is read from standard input, or typed
+            without being shown. A secret's value is never given on the command line, where the
+            shell keeps it. A secret is given direct: its value is in the workspace's
+            environment, so the agent can read it, and what it writes is saved. A name that looks
+            like a secret's (TOKEN, SECRET, PASSWORD, a _KEY ending) is set as a variable only
+            with --variable. A shared project's secrets reach every member's sessions in it.
+
+            The agents' own names (ANTHROPIC_*, CLAUDE_*, OPENAI_*, CODEX_*) are refused: the
+            agent would use them in place of its login. Save your app's key under another name,
+            MYAPP_OPENAI_API_KEY, and start the app with OPENAI_API_KEY="$$MYAPP_OPENAI_API_KEY"
+            in front of its command.
+
+            """,
+        "env rm" => """
+            Usage: mend env rm [--project <p>] NAME
+
+            Removes a variable or a secret. It goes from each session's agent at its next message.
+
+            """,
+        "env load" => """
+            Usage: mend env load [--project <p>] [<file>] [--secrets A,B] [--all-secret] [--yes]
+
+            Reads a .env file (.env by default) and says, before anything is stored, where each
+            name goes: a variable, or a secret, given direct, when its name looks like one
+            (TOKEN, SECRET, PASSWORD, PASSWD, CREDENTIAL, APIKEY, a _KEY ending), is in --secrets,
+            or with --all-secret. A quoted value goes to its closing quote across lines, as a PEM
+            key does. The file is stored whole, as one change, or not at all: a line it cannot
+            read, or a name it refuses, stores nothing, and each is said. It stores on --yes, or
+            when you type yes.
 
             """,
         "logins" => """

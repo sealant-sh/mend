@@ -29,6 +29,7 @@ store.a node's word on a mark that comes while another connection ends the landi
 store.a page back from a closed laptop is told only of sessions it could have seen; a project made private twice moves nothing the second time
 store.a person's stop settles the prompts queued before it, so the session does not start again by itself, and one sent after it runs
 store.a project's network policy is Standard at revision 0 until a row says otherwise, read only with its own grant
+store.a project's variables and secrets change at the revision read, by its creator or an owner, a secret never read back, each live session told
 store.a prompt, an interrupt, a stop and a new session under an operation id act once, and the id answers as they did
 store.a pull request is asked once for a branch while one is asked or open, steps once, and is read again only when someone looked
 store.a refusal is written into a session only by the node it is placed on, and reads as one

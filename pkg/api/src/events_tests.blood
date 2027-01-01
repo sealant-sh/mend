@@ -42,6 +42,8 @@ test "an event of every kind, as each writer writes it today, reads" {
         ("workspace.placed", "{\"inc\": 1, \"node\": \"n1\", \"workspace\": \"w\"}"),
         ("export.changed", "{\"workspace\": \"w\", \"node\": \"n1\", \"state\": \"exported\", \"branch\": \"mend/export/s-1\", \"commit\": \"c\"}"),
         ("network.refused", "{\"host\": \"pypi.org\", \"code\": \"not_listed\", \"count\": 3, \"words\": \"pypi.org is not on this project's network policy.\"}"),
+        ("project.env_changed", "{\"name\": \"PORT\", \"count\": 1, \"words\": \"the project's variables and secrets changed: this applies from your next message\", \"change\": \"added\", \"revision\": 1}"),
+        ("project.env_changed", "{\"count\": 30, \"words\": \"30 of the project's variables and secrets changed: this applies from your next message\", \"revision\": 2}"),
     ]
     let kinds: Vec<str> = []
     for (kind, data) in rows {

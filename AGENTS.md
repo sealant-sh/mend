@@ -153,6 +153,12 @@ rules describe `main` and do not apply here.
   runs one proxy for each workspace, and how the last one ended (`ended.blood`: a trap, out of
   memory from the cgroup's `memory.events`, a signal), the words the runtimes say a guest's and a
   monitor's end in too (`say_ended`).
+- `pkg/projectenv`: a project's variables and secrets, pure: the names and values a project may
+  hold (the agents' own names refused, with a way that works), its limits, and `.env` files read.
+  `pkg/store/src/projectenv.blood` keeps them at a revision (migration 24), a secret sealed;
+  `apps/mend-server/src/projectenv.blood` is the route, the seal and `ToNode.Env` before each turn;
+  the node starts the agent again when the revision moved; `mend env` (`apps/mend/src/env.blood`).
+  `docs/blood-project-env.md`.
 - `pkg/wait`: waiting in a test for a condition, with a deadline, in place of a fixed sleep.
   `pkg/testport`: the one way a test picks a port to listen on, below the kernel's range for
   outgoing connections and out of the ports our jobs use by number, never a port-0 listener's.

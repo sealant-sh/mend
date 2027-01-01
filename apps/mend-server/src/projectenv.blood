@@ -1,0 +1,272 @@
+namespace mend.server
+
+// A project's variables and secrets (docs/blood-project-env.md): `GET` and `POST
+// /projects/{id}/env`, the seal a secret's value is kept under, and what goes to a node before each
+// turn.
+//
+// A secret's value is sealed with AES-256-GCM under a key of its own derived from the master key
+// ("mend project env 1"), with the project's id and the secret's name as associated data: a sealed
+// value moved to another project or name does not open. It is held in `std.Redacted` from the
+// request body to the seal, and from the seal to the one message that carries it to a node. The
+// operation id of a change is fingerprinted under the same key (`op_of_keyed`), so the operations
+// table holds no plain hash of a value.
+
+/// The sentence beside a shared project's secrets: where one is added, and when a project that
+/// has some is shared.
+pub const SHARED_SECRETS_WORDS: str = "This project is shared: its secrets reach every member's sessions in it, so a member can read them on their own machine when their session runs there, as can whoever runs the organization's machines."
+
+priv fn env_aad(project: str, name: str) -> Vec<u8> {
+    std.bytes.of_str("mend project env 1\u{0}$project\u{0}$name")
+}
+
+pub fn seal_env(k: LoginKey, project: str, name: str, value: std.Redacted<str>) -> Vec<u8> needs { ossl.Sys } fails { LoginRefused } {
+    if k.env.len() != 32 { fail LoginRefused { why: "this server has no key for a project's secrets" } }
+    let n = ossl.random(12) catch { _ => fail LoginRefused { why: "no randomness" } }
+    let sealed = ossl.gcm_seal(k.env.view_of(), n.view_of(), env_aad(project, name).view_of(), std.bytes.of_str(value.expose()).view_of()) catch { _ => fail LoginRefused { why: "the secret could not be sealed" } }
+    let out = n
+    for b in sealed { out.push(b) }
+    out
+}
+
+/// A sealed secret's value, for the one message that carries it to a node.
+pub fn open_env(k: LoginKey, project: str, name: str, sealed: [u8]) -> std.Redacted<str> needs { ossl.Sys } fails { LoginRefused } {
+    if k.env.len() != 32 { fail LoginRefused { why: "this server has no key for a project's secrets" } }
+    if sealed.len() < 12 + 16 { fail LoginRefused { why: "the stored secret is cut short" } }
+    let plain = ossl.gcm_open(k.env.view_of(), sealed[0..12], env_aad(project, name).view_of(), sealed[12..]) catch {
+        ossl.Forged {} => fail LoginRefused { why: "the stored secret does not open under this server's master key" },
+        _ => fail LoginRefused { why: "the stored secret could not be opened" },
+    }
+    let text = std.text.from_utf8_slice(plain.view_of()) catch { _ => fail LoginRefused { why: "the stored secret cannot be read" } }
+    std.Redacted.new(text)
+}
+
+/// The project's variables and secrets as anyone who sees it reads them: never a secret's value.
+pub fn env_view(e: store.ProjectEnv) -> api.ProjectEnv {
+    let variables: Vec<api.EnvEntry> = []
+    let secrets: Vec<api.EnvEntry> = []
+    for r in e.rows {
+        if r.lane == "secret" {
+            secrets.push(api.EnvEntry { name: r.name.clone(), delivery: r.delivery.clone(), set_by: r.set_by.clone(), set_at: r.set_at.clone() })
+        } else {
+            variables.push(api.EnvEntry { name: r.name.clone(), value: r.value.clone(), set_by: r.set_by.clone(), set_at: r.set_at.clone() })
+        }
+    }
+    let reach = if e.shared && !secrets.is_empty() { SHARED_SECRETS_WORDS } else { "" }
+    api.ProjectEnv { project: e.project.clone(), revision: if e.revision < 0 { 0 } else { e.revision.to_u64() }, variables, secrets, reach }
+}
+
+priv fn env_answer(g: access.Grant) -> http.Outcome needs { sql.Db } fails { sql.Error } {
+    let .Some(e) = store.project_env(g)? else { return not_found() }
+    json_reply(200, env_view(e))
+}
+
+/// Which of a person's own logins a value is, or holds.
+priv enum OwnLogin {
+    None
+    Git
+    /// The API key or token the agent's login is connected with.
+    AgentKey
+    /// A token of the agent's subscription.
+    AgentToken
+}
+
+/// Whether `value` holds one of `secrets`: each of at least 8 bytes, so a short one is not found by
+/// chance.
+pub fn holds_secret(value: str, secrets: Vec<std.Redacted<str>>) -> bool {
+    for s in secrets {
+        if s.expose().len() >= 8 && value.contains(s.expose()) { return true }
+    }
+    false
+}
+
+/// Whether `value` is, or holds, one of person `person`'s own logins: a Git login's token, or a
+/// secret value of an agent login (`login_secrets`), never what is around it, such as its endpoint.
+/// Such a value is a login, lent as one (the proxy sets a Git login on fetches, and refuses a push),
+/// never a value every process in the workspace, or everyone who sees the project, reads.
+priv fn own_login(k: LoginKey, person: str, value: str) -> OwnLogin needs { sql.Db, ossl.Sys } fails { sql.Error } {
+    if value.len() < 8 { return .None }
+    for r in store.git_logins_by(person)? {
+        let opened = try open_git_login(k, r)
+        match move opened {
+            .Ok(tok) => if holds_secret(value, [tok]) { return .Git },
+            .Err(_) => continue,
+        }
+    }
+    for agent in ["codex", "claude"] {
+        let .Some(l) = store.login_of(person, agent)? else { continue }
+        let kind = l.kind.clone()
+        let opened = try open_login(k, l)
+        let .Ok(plain) = opened else { continue }
+        let secrets = (try login_secrets(plain.view_of())).ok() ?? []
+        if holds_secret(value, secrets) { return if kind == "subscription" { .AgentToken } else { .AgentKey } }
+    }
+    .None
+}
+
+/// The words of a value that is one of the person's own logins.
+pub fn own_login_words(which: str) -> str {
+    match which {
+        "git" => "its value is one of your Git logins, which goes to the workspace's proxy: it sets it on fetches and refuses a push. It is never a value every process in the workspace reads, nor one everyone who sees the project reads",
+        "agent_key" => "its value is the key your agent's login is connected with, which Mend gives the agent alone: make a separate key for the app, so that each can be revoked on its own",
+        _ => "its value is part of your agent's login, which Mend gives the agent alone: it is never a value every process in the workspace reads, nor one everyone who sees the project reads",
+    }
+}
+
+/// Why a change cannot be made, or the reply that refuses every change at once (503: no key).
+priv enum Unmade {
+    Fault(str)
+    Reply(http.Outcome)
+}
+
+/// What change `d` of a project's variables and secrets is, checked: its value sealed when it is a
+/// secret, and refused when it is one of the person's own logins, in either lane (a variable's is
+/// read by everyone who sees the project).
+priv fn env_change(d: api.EnvItem, g: access.Grant, logins: Option<LoginKey>) -> Result<store.EnvChange, Unmade> needs { sql.Db, ossl.Sys } fails { sql.Error } {
+    let name = d.name.clone()
+    let np = projectenv.name_problem(name)
+    if !np.is_empty() { return .Err(.Fault(np)) }
+    if d.remove { return .Ok(store.EnvChange { name, remove: true }) }
+    let .Some(lane) = projectenv.lane_of(d.lane) else { return .Err(.Fault("a lane is variable or secret")) }
+    let value = d.value.expose()
+    let vp = projectenv.value_problem(std.bytes.of_str(value).view_of())
+    if !vp.is_empty() { return .Err(.Fault(vp)) }
+    if logins is .Some(k) {
+        match own_login(k, g.person(), value)? {
+            .None => (),
+            .Git => return .Err(.Fault(own_login_words("git"))),
+            .AgentKey => return .Err(.Fault(own_login_words("agent_key"))),
+            .AgentToken => return .Err(.Fault(own_login_words("agent_token"))),
+        }
+    }
+    let bytes = (name.len() + value.len()).to_i64()
+    match lane {
+        .Variable => .Ok(store.EnvChange { name, lane: "variable", value: value.to_owned(), bytes }),
+        .Secret => {
+            let .Some(delivery) = projectenv.delivery_of(d.delivery) else { return .Err(.Fault("a secret is delivered direct")) }
+            if delivery == projectenv.Delivery.Brokered { return .Err(.Fault("this server cannot broker a secret yet: give it as direct, which puts its value in the workspace, where the agent can read it")) }
+            let .Some(k) = logins else { return .Err(.Reply(error_reply(503, "no_logins", "this server keeps no secrets: start it with --store-key-file, whose master key seals them"))) }
+            let sealed = match try seal_env(k, g.subject(), name, d.value) {
+                .Ok(s) => s,
+                .Err(e) => return .Err(.Reply(error_reply(500, "internal", e.why))),
+            }
+            .Ok(store.EnvChange { name, lane: "secret", sealed, delivery: delivery.code(), bytes })
+        },
+    }
+}
+
+/// How change `i` is named in a refusal: by its name, or by its place when the name is not one,
+/// which may be part of a value.
+priv fn env_label(i: u64, name: str) -> str { if projectenv.shaped(name) { name.clone() } else { "change ${i + 1}" } }
+
+/// The changes of `d`, checked, or the reply that refuses them all, naming every change at fault.
+priv fn env_changes(d: api.EnvDraft, g: access.Grant, logins: Option<LoginKey>) -> Result<Vec<store.EnvChange>, http.Outcome> needs { sql.Db, ossl.Sys } fails { sql.Error } {
+    if d.changes.is_empty() { return .Err(error_reply(400, "invalid", "no change was given")) }
+    if d.changes.len() > api.ENV_CHANGES_MAX { return .Err(error_reply(400, "invalid", "at most ${api.ENV_CHANGES_MAX} changes go at once")) }
+    let out: Vec<store.EnvChange> = []
+    let faults: Vec<str> = []
+    let seen: Vec<str> = []
+    for i in 0u64..d.changes.len() {
+        let item = d.changes[i].clone()
+        let label = env_label(i, item.name)
+        if seen.contains(item.name) {
+            faults.push("$label: it is given twice")
+            continue
+        }
+        seen.push(item.name.clone())
+        match move env_change(item, g, logins)? {
+            .Ok(c) => out.push(c),
+            .Err(.Fault(why)) => faults.push("$label: $why"),
+            .Err(.Reply(r)) => return .Err(r),
+        }
+    }
+    if !faults.is_empty() { return .Err(error_reply(400, "invalid", "nothing was changed. ${std.text.join(faults, "; ")}")) }
+    .Ok(out)
+}
+
+/// The refusal of changes the store found at fault: all of them named, under their one code when
+/// they share it.
+priv fn env_refused(faults: Vec<store.EnvFault>) -> http.Outcome {
+    let (code, words) = env_refusal(faults)
+    error_reply(409, code, words)
+}
+
+/// The code and words of `env_refused`.
+priv fn env_refusal(faults: Vec<store.EnvFault>) -> (str, str) {
+    let words: Vec<str> = []
+    let code = faults.get_cloned(0).map({ move f => f.code }) ?? "refused"
+    let same = true
+    for f in faults {
+        words.push(f.why.clone())
+        if f.code != code { same = false }
+    }
+    (if same { code } else { "refused" }, "nothing was changed. ${std.text.join(words, "; ")}")
+}
+
+/// `GET /projects/{id}/env` (`ReadEnv`) and `POST /projects/{id}/env` (`ChangeEnv`).
+pub fn answer_env(route: api.Route, req: http.Request, g: access.Grant, logins: Option<LoginKey>) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys } fails { sql.Error } {
+    match route {
+        .ProjectEnv => env_answer(g)?,
+        .SetEnv => {
+            let key: Vec<u8> = match logins { .Some(k) => k.env.clone(), .None => [] }
+            let op = match move op_of_keyed(req, route, g.subject(), key.view_of()) { .Ok(o) => o, .Err(r) => return r }
+            match move op_step(g, op)? { .Act => (), .Refuse(r) => return r, .Again(_) => return env_answer(g)? }
+            let d = match move read_body<api.EnvDraft>(req) { .Ok(d) => d, .Err(r) => return r }
+            let expected = d.revision.to_i64()
+            let changes = match move env_changes(d, g, logins)? { .Ok(c) => c, .Err(r) => return r }
+            let n = changes.len()
+            let removed: u64 = 0
+            for c in changes { if c.remove { removed += 1 } }
+            match store.set_env(g, changes, expected, op)? {
+                .Done { revision, said } => {
+                    // Each session told is woken, so a reader sees it at once.
+                    for sid in said { Hub.changed(sid) }
+                    std.Log.log(.Info, "server.env", "changed $n of a project's variables and secrets together ($removed removed), at revision $revision", [.Str(telemetry.PROJECT_ID, g.subject()), .Int(telemetry.REVISION, revision), .Uint(telemetry.COUNT, n), .Str(telemetry.OUTCOME, "set")])
+                    Hub.kick()
+                    env_answer(g)?
+                },
+                .Stale { now } => error_reply(409, "stale", "the project's variables and secrets changed since they were read: they are at revision $now now; read them again, and decide again. Nothing was changed"),
+                .Refused { faults } => env_refused(faults),
+                .Over { why } => error_reply(409, "over", "nothing was changed: $why"),
+                .NotFound => match move op_step(g, op)? { .Again(_) => env_answer(g)?, _ => not_found() },
+            }
+        },
+        _ => not_found(),
+    }
+}
+
+/// Gives the node on channel `i` session `session_id`'s project's variables and Direct secrets,
+/// whole, before each of its turns: the node keeps them in memory only, and may have let the
+/// session go since the last. Each secret is opened from its seal for this one message; one that
+/// does not open is left out, and said.
+priv fn ensure_env(mut e: Engine, i: u64, session_id: str) needs { std.Log, sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
+    let .Some(env) = store.session_env(session_id)? else { return }
+    let vars: Vec<nodeproto.EnvVar> = []
+    let unopened: Vec<str> = []
+    let key = e.login_key.clone()
+    for r in env.rows {
+        if r.lane == "variable" {
+            vars.push(nodeproto.EnvVar { name: r.name.clone(), value: r.value.clone() })
+            continue
+        }
+        if r.delivery != "direct" { continue }
+        let .Some(k) = key else {
+            unopened.push(r.name.clone())
+            continue
+        }
+        let .Some(sealed) = r.sealed else { continue }
+        let opened = try open_env(k, env.project, r.name, sealed.view_of())
+        match move opened {
+            .Ok(v) => vars.push(nodeproto.EnvVar { name: r.name.clone(), value: v.expose().to_owned() }),
+            .Err(err) => {
+                std.Log.log(.Warn, "server.env", "a project's secret ${r.name} cannot be opened, so the session's agent starts without it: ${err.why}", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.ERROR_KIND, "env.unopened"), .Str(telemetry.ERROR_PLACE, "server.env.send")])
+                unopened.push(r.name.clone())
+            },
+        }
+    }
+    if key.is_none() && !unopened.is_empty() {
+        std.Log.log(.Warn, "server.env", "this server keeps no master key, so the session's agent starts without its project's ${unopened.len()} secret(s)", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.ERROR_KIND, "env.unopened"), .Str(telemetry.ERROR_PLACE, "server.env.send")])
+    }
+    let n = vars.len()
+    tell(mut e, i, .Env { session: session_id.clone(), revision: if env.revision < 0 { 0 } else { env.revision.to_u64() }, env: vars })
+    std.Log.log(.Debug, "server.env", "sent a session's workspace its project's variables and secrets at revision ${env.revision}, $n of them", [.Str(telemetry.SESSION_ID, session_id), .Int(telemetry.REVISION, env.revision)])
+}

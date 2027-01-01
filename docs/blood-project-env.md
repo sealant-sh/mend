@@ -2,9 +2,11 @@
 
 What a project gives every workspace of its sessions besides its code: environment variables, and
 secrets that are either handed to the workspace or kept out of it. This page is the design, agreed
-before any code; `docs/blood-secrets.md` gets its rows when it is built. Piece 4.2b, SLNT-1792. It
-is built in two PRs: variables and Direct secrets with the API and the CLI, then Brokered secrets.
-The console's page comes after both.
+before any code. Piece 4.2b, SLNT-1792. It is built in two PRs: variables and Direct secrets with
+the API and the CLI (built: `pkg/projectenv`, `pkg/store/src/projectenv.blood`, migration 24,
+`apps/mend-server/src/projectenv.blood`, `ToNode.Env`, `apps/mend/src/env.blood`), then Brokered
+secrets. The console's page comes after both. "As built" below says where the first PR differs
+from the design.
 
 `main`'s Mend has the same two lanes (`apps/docs/.../environment-variables.md`). What carries over is
 the person's side: names everyone who sees the project may read, values of secrets no one reads
@@ -215,6 +217,63 @@ their own machine, and the organization's owners' machines. The page says so bes
   placeholder unchanged; a changed value reaching a running turn; the token search finding no
   Brokered value in the workspace, as root or as the agent.
 - `docs/blood-secrets.md` gets a row, and `secrets_e2e_tests.blood` a marker.
+
+## As built (the first PR)
+
+- **One route for every change, all or none**: `POST /projects/{id}/env` with `{changes: [{name,
+  lane, value, delivery, remove}], revision}`, under an operation id, as the network policy's is:
+  the API has no `PUT` or `DELETE`. The changes are made together or not at all: one revision for
+  all of them, one `project.env_changed` in each live session (`count` says how many, and its words
+  too), and an audit row for each name. The sessions are told once the change is in, each in a
+  transaction of its own with its row locked first, never under the project's lock (as
+  `say_repository_changed` is): a person's action on a session locks the session and then shares the
+  project's, so telling them under the project's lock could deadlock, and a change never waits on
+  a busy session. `mend env set` and `rm` send a list of one, and `mend env
+  load` the whole file. A refusal names every change at fault: 400 `invalid` for one the route
+  refuses (a change whose name is not one is named by its place, never by what stands before its
+  =); 409 `stale` when read at an older revision; 409 `other_lane` for names in the other lane,
+  `absent` for ones to remove that are not there, `refused` when both; 409 `over` for the limits,
+  all of them together. A secret on a server with no master key is 503 `no_logins`. `GET
+  /projects/{id}/env` answers `{project, revision, variables, secrets, reach}`, and so does every
+  change.
+- **Brokered is refused** until the second PR, in words.
+- **Who may change them**: the project's creator, or an owner who sees it (`ChangeEnv`), by key too:
+  a person's own script sets its own project's variables.
+- **A value that is a login**: a value, of a variable or a secret, that is or holds one of the
+  person's own Git logins, or is held in one of their agent logins, is refused, in words: a
+  variable's is read by everyone who sees the project. Only the person's own are compared:
+  comparing with everyone's would tell a member whether a guess is someone's token.
+- **A `.env` file** is read as `pkg/projectenv`'s `parse_dotenv` says: a quoted value to its closing
+  quote across lines, as a PEM key is written; a quote that never closes is said at its first line,
+  and nothing after it is read, so no line of a key becomes an entry of its own. An escape in double
+  quotes that is not one (`\d`) keeps its backslash. A value with `$NAME` or `${NAME}` is stored as
+  it stands, and the plan says so beside it. `mend env load` stores the file whole or not at all: a
+  name refused or a line not read stores nothing, and says each.
+- **A secret from standard input** loses one final newline, and nothing else; bytes that are not
+  UTF-8 are said to be so.
+- **The words for the agents' own names** give the way that works: "OPENAI_API_KEY is read by the
+  agent itself, which would use it in place of its own login for every session of the project: save
+  it as MYAPP_OPENAI_API_KEY, and start your app with OPENAI_API_KEY="$MYAPP_OPENAI_API_KEY" in front
+  of its command". The e2e checks that way on the built thing: the agent's environment holds
+  `MYAPP_OPENAI_API_KEY`, not the app's key as its own, and a command started as the words say
+  reads the app's key.
+- **Sharing**: a shared project's view and every secret set there say, in one sentence, that its
+  secrets reach every member's sessions in it, and so on their own machines; `mend project share`
+  says the same when the project has secrets. Nothing is refused.
+- **They reach the node before each turn**, whole (`ToNode.Env`, node protocol 17), as the network
+  policy does: the node may have let the session go since the last. It keeps them in the session's
+  book and its slot, in memory only. The agent's process starts with them; at a turn's start a
+  process that started at another revision is stopped, and the turn runs on a new one that resumes
+  the conversation (`drive`'s `env_changed`, the way a changed login is). A process started by
+  `mend-node exec` does not get them: that is an operator's command on the machine, not the
+  person's. There is no terminal yet.
+- **The CLI** is `mend env [--project P]`, `mend env set NAME=VALUE [--variable]`, `mend env set NAME
+  --secret`, `mend env rm NAME` and `mend env load [FILE] [--secrets A,B] [--all-secret] [--yes]`. A
+  variable whose name looks like a secret's is set only with `--variable`. The e2e loads a file
+  with a PEM key, a comment, a refused name and a name in the other lane: refused whole, then stored
+  whole, one event in the session.
+- **The secrets scan** (`secrets_e2e_tests.blood`) plants a project's Direct secret too, and finds it
+  in no log, export, `/metrics`, command line or file others may read.
 
 ## Settled
 

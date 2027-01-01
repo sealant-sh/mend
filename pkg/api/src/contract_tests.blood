@@ -49,6 +49,10 @@ priv fn shown_once() -> Vec<str> {
     ]
 }
 
+/// Answers whose name says secret but that hold none: a project's secrets by name, each with no
+/// value (`EnvEntry`).
+priv fn named_not_held() -> Vec<str> { ["ProjectEnv.secrets"] }
+
 test "every secret a request takes is write-only, and a reply holds one only where it shows it once" {
     let wrong: Vec<str> = []
     for r in Route.all() {
@@ -68,7 +72,7 @@ test "every secret a request takes is write-only, and a reply holds one only whe
             for (path, write_only) in fs {
                 let last = last_name(path)
                 if write_only { wrong.push("${r.name()} answers $path, which only a request may hold") }
-                if secret_named(last) && !shown_once().contains(path) { wrong.push("${r.name()} answers $path, a secret, though it shows none once") }
+                if secret_named(last) && !shown_once().contains(path) && !named_not_held().contains(path) { wrong.push("${r.name()} answers $path, a secret, though it shows none once") }
             }
         }
     }

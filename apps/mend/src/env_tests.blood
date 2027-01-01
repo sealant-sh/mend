@@ -1,0 +1,74 @@
+namespace mend
+
+test "mend env reads its commands, and a secret's value is never taken from the command line" {
+    assert parse_args(["env"])? == Cmd.Env { project: "", json: false }
+    assert parse_args(["env", "--project", "web", "--json"])? == Cmd.Env { project: "web", json: true }
+    assert parse_args(["env", "set", "PORT=8080"])? == Cmd.EnvSet { project: "", name: "PORT", value: "8080", secret: false }
+    // Only the first = splits: the rest is the value's.
+    assert parse_args(["env", "set", "--project", "web", "URL=https://x.example/?a=b"])? == Cmd.EnvSet { project: "web", name: "URL", value: "https://x.example/?a=b", secret: false }
+    assert parse_args(["env", "set", "EMPTY="])? == Cmd.EnvSet { project: "", name: "EMPTY", value: "", secret: false }
+    assert parse_args(["env", "set", "GITHUB_TOKEN=x", "--variable"])? == Cmd.EnvSet { project: "", name: "GITHUB_TOKEN", value: "x", secret: false, variable: true }
+    assert parse_args(["env", "set", "STRIPE_KEY", "--secret"])? == Cmd.EnvSet { project: "", name: "STRIPE_KEY", value: "", secret: true }
+    assert parse_args(["env", "rm", "PORT"])? == Cmd.EnvRemove { project: "", name: "PORT" }
+    assert parse_args(["env", "load"])? == Cmd.EnvLoad { project: "", file: ".env", secrets: [], all_secret: false, yes: false }
+    assert parse_args(["env", "load", "prod.env", "--secrets", "A, B", "--yes"])? == Cmd.EnvLoad { project: "", file: "prod.env", secrets: ["A", "B"], all_secret: false, yes: true }
+    assert parse_args(["env", "load", "--all-secret"])? == Cmd.EnvLoad { project: "", file: ".env", secrets: [], all_secret: true, yes: false }
+    let refused = match try parse_args(["env", "set", "STRIPE_KEY=sk_live_x", "--secret"]) { .Ok(_) => "", .Err(u) => u.message.clone() }
+    assert refused.contains("never given on the command line") && !refused.contains("sk_live_x")
+    let bare = match try parse_args(["env", "set", "STRIPE_KEY"]) { .Ok(_) => "", .Err(u) => u.message.clone() }
+    assert bare == "env set takes NAME=VALUE for a variable, or NAME --secret for a secret."
+    let both = match try parse_args(["env", "set", "X", "--secret", "--variable"]) { .Ok(_) => "", .Err(u) => u.message.clone() }
+    assert both == "a name is a variable or a secret, not both."
+    let other = match try parse_args(["env", "show"]) { .Ok(_) => "", .Err(u) => u.message.clone() }
+    assert other == "env has no command called show."
+    assert help_for("env set") is .Some(_) && help_for("env load") is .Some(_) && help_for("env rm") is .Some(_)
+}
+
+test "mend env load says where each name goes and each line it cannot read, before anything is stored, and never a value" {
+    let parsed = projectenv.parse_dotenv("PORT=8080\nexport STRIPE_SECRET=sk_test_madeup_cli\nMODE=dev\nMEND_X=1\nOPENAI_API_KEY=sk-madeup\nnot a line\n")
+    let plan = env_plan(parsed.entries, ["MODE"], false)
+    let lanes: Vec<str> = []
+    for p in plan { lanes.push("${p.name}:${p.lane}:${if p.refused.is_empty() { "ok" } else { "refused" }}") }
+    assert lanes == ["PORT:variable:ok", "STRIPE_SECRET:secret:ok", "MODE:secret:ok", "MEND_X:variable:refused", "OPENAI_API_KEY:secret:refused"]
+    let text = env_plan_text(".env", "web", plan, parsed.unread)
+    assert text.contains("  PORT  a variable\n") && text.contains("  STRIPE_SECRET  a secret, given direct\n")
+    assert text.contains("MEND_X is refused: names beginning with MEND_ are Mend's own")
+    // The agents' own names are refused with the way that works.
+    assert text.contains("OPENAI_API_KEY is refused: OPENAI_API_KEY is read by the agent itself") && text.contains("MYAPP_OPENAI_API_KEY")
+    assert text.contains("line 6 is not read")
+    assert !text.contains("sk_test_madeup_cli") && !text.contains("8080") && !text.contains("sk-madeup")
+    // --all-secret makes every one a secret.
+    for p in env_plan(projectenv.parse_dotenv("PORT=1\n").entries, [], true) { assert p.lane == "secret" }
+    // A value other tools would expand is said to be stored as it stands.
+    let noted = env_plan_text(".env", "web", env_plan(projectenv.parse_dotenv("URL=https://$${HOST}/x\nPLAIN=y\n").entries, [], false), [])
+    assert noted.contains("  URL  a variable: it holds a $$ that other tools would expand: it is stored as it stands, and nothing here expands it\n")
+    assert noted.contains("  PLAIN  a variable\n") && !noted.contains("HOST")
+}
+
+test "a secret from standard input loses one final newline and nothing else, and one that is not text or too long is said" {
+    let v = secret_value(std.bytes.of_str("  sk live \n").view_of())
+    assert v is .Ok(s) && s.expose() == "  sk live "
+    let crlf = secret_value(std.bytes.of_str("abc\r\n").view_of())
+    assert crlf is .Ok(s) && s.expose() == "abc"
+    let two = secret_value(std.bytes.of_str("abc\n\n").view_of())
+    assert two is .Ok(s) && s.expose() == "abc\n"
+    let multi = secret_value(std.bytes.of_str("-----BEGIN-----\nAAAA=\n-----END-----\n").view_of())
+    assert multi is .Ok(s) && s.expose() == "-----BEGIN-----\nAAAA=\n-----END-----"
+    assert secret_value(std.bytes.of_str("\n").view_of()) is .Err(w) && w == "no value was given, so nothing was set."
+    let bad: Vec<u8> = [0x61, 0xff, 0x62]
+    assert secret_value(bad.view_of()) is .Err(w) && w == "the value is not UTF-8 text, which a secret must be, so nothing was set."
+    assert secret_value(std.bytes.of_str("x".repeat(32_769)).view_of()) is .Err(w) && w == "the value is more than 32 KiB, which no secret holds, so nothing was set."
+}
+
+test "mend env shows variables' values and secrets' names, and a shared project's reach" {
+    let e = api.ProjectEnv {
+        project: "p", revision: 3,
+        variables: [api.EnvEntry { name: "PORT", value: "8080" }],
+        secrets: [api.EnvEntry { name: "STRIPE_KEY", delivery: "direct", set_at: "2027-01-01T00:00:00Z" }],
+        reach: "This project is shared: its secrets reach every member's sessions in it.",
+    }
+    let text = env_text("web", e)
+    assert text.contains("Project web, revision 3.") && text.contains("  PORT=8080\n") && text.contains("  STRIPE_KEY  direct, set 2027-01-01T00:00:00Z\n")
+    assert text.contains("This project is shared")
+    assert env_text("web", api.ProjectEnv { project: "p", revision: 0 }).contains("It has no variables or secrets.")
+}

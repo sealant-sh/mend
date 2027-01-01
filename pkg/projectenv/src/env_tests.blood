@@ -1,0 +1,90 @@
+namespace projectenv
+
+test "a name is a shell's, and never Mend's own, the workspace's or one the agents read" {
+    assert name_problem("DATABASE_URL") == "" && name_problem("_x1") == "" && name_problem("myapp_OPENAI_API_KEY") == ""
+    assert name_problem("") == "a name is needed"
+    assert name_problem("1X") != "" && name_problem("A-B") != "" && name_problem("A B") != ""
+    assert name_problem("x".repeat(129)) == "a name is at most 128 bytes"
+    assert name_problem("MEND_ORIGIN") == "names beginning with MEND_ are Mend's own"
+    assert name_problem("mend_origin") == "names beginning with MEND_ are Mend's own"
+    assert name_problem("PATH").contains("set by Mend for the workspace") && name_problem("https_proxy").contains("set by Mend")
+    assert name_problem("GIT_CONFIG_COUNT").contains("GIT_CONFIG_") && name_problem("LD_PRELOAD").contains("LD_")
+    // What the agents read, with a way that works for the app's own key.
+    for n in ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME", "CODEX_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "openai_api_key"] {
+        assert name_problem(n).contains("read by the agent itself")
+    }
+    assert name_problem("OPENAI_API_KEY") == "OPENAI_API_KEY is read by the agent itself, which would use it in place of its own login for every session of the project: save it as MYAPP_OPENAI_API_KEY, and start your app with OPENAI_API_KEY=\"$$MYAPP_OPENAI_API_KEY\" in front of its command"
+    // Names near those, but not them, are a project's.
+    assert name_problem("AWS_REGION") == "" && name_problem("NEXT_PUBLIC_OPENAI") == "" && name_problem("CLAUDEISH") == ""
+}
+
+test "a value holds any bytes but NUL, up to 32 KiB, and a project at most 200 entries and 256 KiB" {
+    assert value_problem(std.bytes.of_str("postgres://u@h/db?x=1 ümlaut").view_of()) == ""
+    assert value_problem(std.bytes.of_str("a\u{0}b").view_of()) == "a value may not hold a NUL byte"
+    assert value_problem(std.bytes.of_str("x".repeat(32_768)).view_of()) == ""
+    assert value_problem(std.bytes.of_str("x".repeat(32_769)).view_of()) == "a value is at most 32 KiB"
+    assert totals_problem(200, 262_144) == "" && totals_problem(201, 1) != "" && totals_problem(1, 262_145) != ""
+}
+
+test "a name that looks like a secret's is routed to the secrets, as main's import routes it" {
+    for n in ["GITHUB_TOKEN", "client_secret", "DB_PASSWORD", "SMTP_PASSWD", "AWS_CREDENTIALS", "STRIPE_APIKEY", "SIGNING_KEY", "key"] { assert looks_secret(n) }
+    for n in ["PORT", "NODE_ENV", "KEYBOARD", "PUBLIC_URL", "MONKEY_BUSINESS"] { assert !looks_secret(n) }
+}
+
+test "a .env file is read as entries, and each line it cannot read is said with why, never what it holds" {
+    let p = parse_dotenv("# a comment\n\nPORT=3000\nexport MODE=dev\nQUOTED=\"a b\\nc \\\"d\\\" \\r\\t\" # after\nRAW='$$HOME \\n'\nBARE=  x y   # a comment\nEMPTY=\nPORT=3001\nno equals here\n1BAD-sk_live_madeup=x\nTAIL='x' y\nWIN=\"C:\\dir\\new\"\nNOTE= # only a comment\n")
+    assert p.entries == [
+        Entry { name: "MODE", value: "dev", line: 4 },
+        Entry { name: "QUOTED", value: "a b\nc \"d\" \r\t", line: 5 },
+        Entry { name: "RAW", value: "$$HOME \\n", line: 6 },
+        Entry { name: "BARE", value: "x y", line: 7 },
+        Entry { name: "EMPTY", value: "", line: 8 },
+        Entry { name: "PORT", value: "3001", line: 9 },
+        // An escape that is not one keeps its backslash; `\n` still is one.
+        Entry { name: "WIN", value: "C:\\dir\new", line: 13 },
+        // A comment alone is no value.
+        Entry { name: "NOTE", value: "", line: 14 },
+    ]
+    assert p.unread == [
+        Unread { line: 10, why: "no = on it" },
+        Unread { line: 11, why: "the name before the = isn't one a shell takes" },
+        Unread { line: 12, why: "something after the closing '" },
+    ]
+    for u in p.unread { assert !u.why.contains("sk_live") }
+}
+
+/// A made-up PEM key, as a `.env` file holds one in double quotes across lines. Its last line is
+/// base64 with no + or / that ends in =: read on its own, it would be a name with an empty value.
+priv const PEM: str = "-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEAmadeupmadeupmade\nupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupQIDAQAB\nAkBmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeup=\n-----END PRIVATE KEY-----"
+
+test "a quoted value is read to its closing quote across lines, as a PEM key is, and one that never closes stops the reading" {
+    let file = "APP_PORT=8080\nSIGNING_KEY=\"$PEM\"\nSINGLE='one\ntwo' # kept as it stands\nAFTER=yes\n"
+    let p = parse_dotenv(file)
+    assert p.unread.is_empty()
+    assert p.entries == [
+        Entry { name: "APP_PORT", value: "8080", line: 1 },
+        Entry { name: "SIGNING_KEY", value: PEM, line: 2 },
+        Entry { name: "SINGLE", value: "one\ntwo", line: 7 },
+        Entry { name: "AFTER", value: "yes", line: 9 },
+    ]
+    // A file written on Windows: each line's CR is not the value's.
+    let crlf = parse_dotenv("K=\"a\r\nb\"\r\nN=1\r\n")
+    assert crlf.entries == [Entry { name: "K", value: "a\nb", line: 1 }, Entry { name: "N", value: "1", line: 3 }]
+    // Never closed: said once, at its first line, and no line after it is read, so no line of the
+    // key becomes an entry of its own.
+    let open = parse_dotenv("A=1\nSIGNING_KEY=\"$PEM\nB=2\n")
+    assert open.entries == [Entry { name: "A", value: "1", line: 1 }]
+    assert open.unread == [Unread { line: 2, why: "a \" that is not closed: nothing after it is read" }]
+    let single = parse_dotenv("K='never\nAkBmadeupmadeup=\n")
+    assert single.entries.is_empty() && single.unread == [Unread { line: 1, why: "a ' that is not closed: nothing after it is read" }]
+}
+
+test "a value that other tools would expand is told apart, since nothing expands it here" {
+    for v in ["$${HOME}/x", "$$HOME", "a$$_B", "https://$${HOST}:1"] { assert expands(v) }
+    for v in ["", "$$", "cost $$5", "a$$-b", "plain"] { assert !expands(v) }
+}
+
+test "lanes and deliveries have codes of their own, and nothing else reads as one" {
+    assert lane_of(Lane.Variable.code()) == .Some(.Variable) && lane_of(Lane.Secret.code()) == .Some(.Secret) && lane_of("env") is .None
+    assert delivery_of(Delivery.Direct.code()) == .Some(.Direct) && delivery_of(Delivery.Brokered.code()) == .Some(.Brokered) && delivery_of("") is .None
+}

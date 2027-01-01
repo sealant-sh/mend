@@ -158,12 +158,16 @@ pub enum Route {
     NetworkPolicy
     /// Change it: an owner who sees the project, signed in, at the revision they read.
     SetNetwork
+    /// A project's variables and secrets: the names, the variables' values, never a secret's.
+    ProjectEnv
+    /// Change one: the project's creator or an owner who sees it, at the revision they read.
+    SetEnv
 }
 
 pub fn Route.all() -> Vec<Route> {
     [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings,
      .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
-     .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit, .Record, .Change, .AskPullRequest, .PullRequests, .PullRequestPreview, .MergePullRequest, .NetworkPolicy, .SetNetwork]
+     .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit, .Record, .Change, .AskPullRequest, .PullRequests, .PullRequestPreview, .MergePullRequest, .NetworkPolicy, .SetNetwork, .ProjectEnv, .SetEnv]
 }
 
 /// `GET` or `POST`.
@@ -173,7 +177,7 @@ pub fn Route.method(r: Route) -> str {
         .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable => "POST",
         .AnswerRequest | .ConnectLogin | .RemoveLogin => "POST",
         .ChangeMachine | .EvictMachine | .MarkSession => "POST",
-        .ConnectGitLogin | .RemoveGitLogin | .AnswerGit | .AskPullRequest | .MergePullRequest | .SetNetwork => "POST",
+        .ConnectGitLogin | .RemoveGitLogin | .AnswerGit | .AskPullRequest | .MergePullRequest | .SetNetwork | .SetEnv => "POST",
         _ => "GET",
     }
 }
@@ -239,6 +243,7 @@ pub fn Route.pattern(r: Route) -> str {
         .PullRequestPreview => "/sessions/{id}/pull-requests/preview",
         .MergePullRequest => "/sessions/{id}/pull-requests/merge",
         .NetworkPolicy | .SetNetwork => "/projects/{id}/network",
+        .ProjectEnv | .SetEnv => "/projects/{id}/env",
         .ListMachines => "/machines",
         .ChangeMachine => "/machines/{id}",
         .EvictMachine => "/machines/{id}/remove",
@@ -334,6 +339,8 @@ pub fn Route.id(r: Route) -> u32 {
         .MergePullRequest => 67,
         .NetworkPolicy => 68,
         .SetNetwork => 69,
+        .ProjectEnv => 70,
+        .SetEnv => 71,
     }
 }
 

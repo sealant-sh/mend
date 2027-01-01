@@ -263,6 +263,13 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
             }
             .None
         },
+        .Env { session, env, .. } => {
+            if !is_uuid(session) || env.len() > MAX_ENV_VARS { return .Some("env") }
+            for v in env {
+                if v.name.is_empty() || v.name.len() > 128 || v.name.contains("=") || v.name.contains("\u{0}") || v.value.len() > MAX_ENV_VALUE || v.value.contains("\u{0}") { return .Some("env") }
+            }
+            .None
+        },
         .Network { session, serial, mode, hosts } => {
             if !is_uuid(session) || serial == 0 || (mode != "standard" && mode != "restricted") || hosts.len() > MAX_NET_HOSTS { return .Some("network") }
             if mode == "standard" && !hosts.is_empty() { return .Some("network") }
@@ -280,6 +287,6 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
 pub fn ToNode.session(m: ToNode) -> str {
     match m {
         .Welcome { .. } | .Beat => "",
-        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } | .Answer { session, .. } | .Login { session, .. } | .Git { session, .. } | .Network { session, .. } => session.clone(),
+        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } | .Answer { session, .. } | .Login { session, .. } | .Git { session, .. } | .Network { session, .. } | .Env { session, .. } => session.clone(),
     }
 }

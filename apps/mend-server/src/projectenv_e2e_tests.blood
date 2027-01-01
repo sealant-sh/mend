@@ -1,0 +1,217 @@
+namespace mend.server
+
+// A project's variables and Direct secrets on the real server and node, in a Docker workspace
+// (docs/blood-project-env.md): a change reaches the agent from its next message, with its process
+// started again first, and the running one is left as it was; the agents' own names are refused
+// with a way that works, and that way works in the agent's environment; a secret is answered back
+// to no one and is in no log. The turns are the stand-in agent's. It kills what it started, so CI
+// runs it.
+
+/// The made-up secrets this test sets: each long and unlike anything else.
+priv const PE_SECRET: str = "sk_test_madeup_project_env_6b1d4f"
+priv const PE_APP_KEY: str = "sk-madeup-app-openai-key-9e2c7a"
+
+/// Whether process `$$p` runs the stand-in agent's script (`bash /workspace/repo/fake-codex.sh` or
+/// `fake-claude.sh`), in shell, for the scripts below.
+priv const PE_IS_AGENT: str = "is_agent() { tr '\\000' ' ' < /proc/$$1/cmdline 2>/dev/null | grep -qE 'fake-(code[x]|claud[e])[.]sh'; }; "
+
+/// The agent's own process, in shell: one running the stand-in's script whose parent does not. A
+/// child the script has just forked carries the same command line until it execs, so only the
+/// process it forked from is the agent's.
+// kill: read inside the workspace's container, whose pids are its own, to tell the agent from its children; nothing is signalled
+priv const PE_OWN: str = "own() { for p in /proc/[0-9]*; do p=$${p#/proc/}; is_agent $$p || continue; up=$$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$$p/status 2>/dev/null); is_agent \"$$up\" && continue; echo $$p; done; }; "
+
+/// `name`'s value in the environment of the workspace's agent's own process, as `pid value`;
+/// "" when it holds none, or no agent runs.
+priv fn pe_agent_env(r: Rig, sid: str, name: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let script = "$PE_IS_AGENT$PE_OWN for p in $$(own); do v=$$(tr '\\000' '\\n' < /proc/$$p/environ 2>/dev/null | sed -n 's/^$name=//p'); [ -n \"$$v\" ] && echo \"$$p $$v\"; done; true"
+    match try in_workspace(r, sid, "agent", script) { .Ok(o) => o.stdout.trim(), .Err(e) => "no answer: ${std.text.show(e.kind)}" }
+}
+
+/// The pid of the workspace's agent's own process: "" when none runs. Two would be two agents on
+/// one conversation, which the checks see as not one pid.
+priv fn pe_agent_pids(r: Rig, sid: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let script = "$PE_IS_AGENT$PE_OWN own; true"
+    match try in_workspace(r, sid, "agent", script) { .Ok(o) => o.stdout.trim(), .Err(e) => "no answer: ${std.text.show(e.kind)}" }
+}
+
+/// What a command started as the refusal's words say prints for `OPENAI_API_KEY`, given the
+/// agent's environment: `OPENAI_API_KEY="$MYAPP_OPENAI_API_KEY"` in front of the app's command.
+priv fn pe_app_sees(r: Rig, sid: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let script = "$PE_IS_AGENT$PE_OWN for p in $$(own); do p=/proc/$$p; k=$$(tr '\\000' '\\n' < $$p/environ | sed -n 's/^MYAPP_OPENAI_API_KEY=//p'); MYAPP_OPENAI_API_KEY=\"$$k\" sh -c 'OPENAI_API_KEY=\"$$MYAPP_OPENAI_API_KEY\" sh -c \"printf %s \\\"\\$$OPENAI_API_KEY\\\"\"'; break; done; true"
+    match try in_workspace(r, sid, "agent", script) { .Ok(o) => o.stdout.trim(), .Err(e) => "no answer: ${std.text.show(e.kind)}" }
+}
+
+@tag("db")
+@timeout(ms: 900_000)
+test "a project's variables and Direct secrets reach its agent from the next message, the agents' own names are refused with a way that works, and no secret is answered back or logged" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a project's variables and Direct secrets reach its agent from the next message, the agents' own names are refused with a way that works, and no secret is answered back or logged"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], [])
+        let ran = try {
+            connect_test_login(port, r.key, test_agent())?
+            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"env\",\"repositories\":[${std.json.encode(repo)}]}")?
+            check(mut failures, p.status == 201, "project made: ${p.status}")
+            let pid = json_field(p.body, "id")
+            let s = call(port, "POST", "/sessions", r.key, "{\"project_id\":\"$pid\",\"agent\":\"${test_agent()}\"}")?
+            let sid = json_field(s.body, "id")
+            let t1 = prompt(port, r.key, sid, "first", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
+            check(mut failures, o1 == "completed", "the first turn completed: $o1")
+            let before = pe_agent_pids(r, sid)
+            check(mut failures, !before.is_empty(), "the agent runs after its first turn: $before")
+            // A variable and a Direct secret, at the revision read.
+            let v = call(port, "POST", "/projects/$pid/env", r.key, r#"{"changes":[{"name":"APP_PORT","value":"8080"}],"revision":0}"#)?
+            check(mut failures, v.status == 200 && v.body.contains("\"revision\":1,"), "the variable is set at revision 1: ${v.status} ${v.body}")
+            let sec = call(port, "POST", "/projects/$pid/env", r.key, "{\"changes\":[{\"name\":\"APP_SECRET\",\"lane\":\"secret\",\"value\":\"$PE_SECRET\"}],\"revision\":1}")?
+            check(mut failures, sec.status == 200 && !sec.body.contains(PE_SECRET), "the secret is set, and its value not answered back: ${sec.status}")
+            let stale = call(port, "POST", "/projects/$pid/env", r.key, r#"{"changes":[{"name":"APP_MODE","value":"dev"}],"revision":1}"#)?
+            check(mut failures, stale.status == 409 && stale.body.contains("\"stale\""), "a change at a revision read before another is refused: ${stale.status} ${stale.body}")
+            let read = call(port, "GET", "/projects/$pid/env", r.key, "")?
+            check(mut failures, read.status == 200 && read.body.contains("\"APP_PORT\"") && read.body.contains("8080") && read.body.contains("\"APP_SECRET\"") && !read.body.contains(PE_SECRET), "anyone who sees it reads the variable and the secret's name, never its value: ${read.body}")
+            // The agents' own names are refused, with the way that works.
+            let own = call(port, "POST", "/projects/$pid/env", r.key, "{\"changes\":[{\"name\":\"OPENAI_API_KEY\",\"lane\":\"secret\",\"value\":\"$PE_APP_KEY\"}],\"revision\":2}")?
+            check(mut failures, own.status == 400 && own.body.contains("in place of its own login") && own.body.contains("MYAPP_OPENAI_API_KEY") && !own.body.contains(PE_APP_KEY), "OPENAI_API_KEY is refused with the way that works: ${own.status} ${own.body}")
+            // A value that is one of the person's own logins is refused in either lane: as a
+            // variable, everyone who sees the project would read it.
+            let login = if test_agent() == "claude" { "sk-ant-oat01-made-up-for-tests-0000" } else { "sk-made-up-for-tests-0000" }
+            let lent = call(port, "POST", "/projects/$pid/env", r.key, "{\"changes\":[{\"name\":\"APP_LLM\",\"value\":\"$login\"}],\"revision\":2}")?
+            check(mut failures, lent.status == 400 && lent.body.contains("the key your agent's login is connected with") && lent.body.contains("make a separate key for the app") && !lent.body.contains(login), "a variable holding the person's own agent key is refused with the way on, and not said back: ${lent.status} ${lent.body}")
+            let app = call(port, "POST", "/projects/$pid/env", r.key, "{\"changes\":[{\"name\":\"MYAPP_OPENAI_API_KEY\",\"lane\":\"secret\",\"value\":\"$PE_APP_KEY\"}],\"revision\":2}")?
+            check(mut failures, app.status == 200, "the app's key is set under its own name: ${app.status} ${app.body}")
+            // Nothing is stopped by a change: the running agent holds none of it yet.
+            // Each look at the agent needs it found: an empty answer is a look that saw nothing.
+            let kept = pe_agent_pids(r, sid)
+            check(mut failures, !kept.is_empty() && kept == before, "the agent's process was left as it was: $kept after $before")
+            check(mut failures, !kept.is_empty() && pe_agent_env(r, sid, "APP_PORT").is_empty(), "the running agent holds none of it: ${pe_agent_env(r, sid, "APP_PORT")}")
+            // The session is told when it applies.
+            let told: Vec<Seen> = []
+            let _ = read_stream(port, r.key, sid, .None, mut told, 2_000, { _ => false })?
+            let said = told.any({ e => e.kind == "project.env_changed" && e.data.contains("from your next message") && !e.data.contains(PE_SECRET) && !e.data.contains("8080") })
+            check(mut failures, said, "the session is told the change applies from its next message, with no value")
+            // The next message: a new agent process, with them.
+            let t2 = prompt(port, r.key, sid, "second", mut failures)?
+            let (_, o2) = turn_text(read_until_settled(port, r.key, sid, t2, 300_000)?.view_of(), t2)
+            check(mut failures, o2 == "completed", "the second turn completed: $o2")
+            let again = pe_agent_pids(r, sid)
+            check(mut failures, !again.is_empty() && again != before, "the agent started again for its next message: $again after $before")
+            check(mut failures, pe_agent_env(r, sid, "APP_PORT").ends_with(" 8080"), "the new agent holds the variable: ${pe_agent_env(r, sid, "APP_PORT")}")
+            check(mut failures, pe_agent_env(r, sid, "APP_SECRET").ends_with(" $PE_SECRET"), "and the Direct secret")
+            check(mut failures, wait_said(node_log, "the project's variables and secrets changed; the agent starts again with them", 1, 10_000), "the node said why the agent started again")
+            // The way the refusal gives: the agent keeps its own login, and the app, started as the
+            // words say, reads its own key.
+            check(mut failures, !pe_agent_pids(r, sid).is_empty() && !pe_agent_env(r, sid, "OPENAI_API_KEY").contains(PE_APP_KEY), "the agent's own OPENAI_API_KEY is not the app's")
+            check(mut failures, pe_app_sees(r, sid) == PE_APP_KEY, "an app started with OPENAI_API_KEY=\"$$MYAPP_OPENAI_API_KEY\" in front reads the app's key")
+            // A third message at the same revision starts nothing again.
+            let after = pe_agent_pids(r, sid)
+            let t3 = prompt(port, r.key, sid, "third", mut failures)?
+            let (_, o3) = turn_text(read_until_settled(port, r.key, sid, t3, 300_000)?.view_of(), t3)
+            let same = pe_agent_pids(r, sid)
+            check(mut failures, o3 == "completed" && !after.is_empty() && same == after, "a message at the same revision keeps the agent: $same after $after")
+            // A removal goes from the next message too.
+            let rm = call(port, "POST", "/projects/$pid/env", r.key, r#"{"changes":[{"name":"APP_PORT","remove":true}],"revision":3}"#)?
+            check(mut failures, rm.status == 200 && rm.body.contains("\"revision\":4,"), "the variable is removed at revision 4: ${rm.status} ${rm.body}")
+            let t4 = prompt(port, r.key, sid, "fourth", mut failures)?
+            let (_, o4) = turn_text(read_until_settled(port, r.key, sid, t4, 300_000)?.view_of(), t4)
+            check(mut failures, o4 == "completed" && !pe_agent_pids(r, sid).is_empty() && pe_agent_env(r, sid, "APP_PORT").is_empty(), "the agent of the next message holds it no more: ${pe_agent_env(r, sid, "APP_PORT")}")
+            // No secret in a log, nor in a file of the rig: the node keeps them in memory only.
+            check(mut failures, !(std.sys.Fs.read_text(server_log) ?? "").contains(PE_SECRET), "the server's log holds no secret")
+            check(mut failures, !(std.sys.Fs.read_text(node_log) ?? "").contains(PE_SECRET), "the node's log holds no secret")
+            let files = tr_sh("grep -rlaF '$PE_SECRET' '${r.dir}' 2>/dev/null; true")
+            check(mut failures, files.trim().is_empty(), "no file of the rig or the node's state holds the secret: $files")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+/// A `.env` file `mend env load` reads: a PEM key across lines in double quotes, a comment, and
+/// names. Its key's last line, read alone, would be a name with an empty value.
+priv const PE_PEM: str = "-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEAmadeupmadeupmade\nAkBmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeup=\n-----END PRIVATE KEY-----"
+
+priv fn pe_file(r: Rig, name: str, lines: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = rig_path(r, name)
+    std.sys.Fs.write(path, std.bytes.of_str("# the app's settings\nSIGNING_KEY=\"$PE_PEM\"\n$lines"))?
+    path
+}
+
+@tag("db")
+@timeout(ms: 600_000)
+test "mend env load stores a file whole or not at all, in one change: a PEM key whole as a secret, no line of it a variable, one event in each session" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "mend env load stores a file whole or not at all, in one change: a PEM key whole as a secret, no line of it a variable, one event in each session"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+        if cli.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built CLI; set MEND_CLI_BIN")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let ran = try {
+            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"loaded\",\"repositories\":[\"https://example.com/loaded.git\"]}")?
+            let pid = json_field(p.body, "id")
+            let s = call(port, "POST", "/sessions", r.key, "{\"project_id\":\"$pid\",\"agent\":\"${test_agent()}\"}")?
+            let sid = json_field(s.body, "id")
+            // APP_MODE is a secret already: a file that gives it as a variable is in the other lane.
+            let mode = call(port, "POST", "/projects/$pid/env", r.key, r#"{"changes":[{"name":"APP_MODE","lane":"secret","value":"dev-secret"}],"revision":0}"#)?
+            check(mut failures, mode.status == 200, "APP_MODE is set as a secret: ${mode.status} ${mode.body}")
+            let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+            let login = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
+            check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "the CLI logs in: ${login.stderr}")
+            // A refused name: nothing is stored, and the server is asked nothing.
+            let refused = pe_file(r, "refused.env", "MEND_ORIGIN=x\nAPP_PORT=8080\n")?
+            let r1 = sh_run("$at env load '$refused' --project loaded --yes")?
+            check(mut failures, r1.status == (std.sys.Exit.Code { code: 2 }) && r1.stdout.contains("MEND_ORIGIN is refused") && r1.stderr.contains("nothing was stored"), "a file with a refused name stores nothing: ${r1.stdout}${r1.stderr}")
+            // A name in the other lane: the server refuses all of it, and names it.
+            let other = pe_file(r, "other.env", "APP_MODE=dev\nAPP_PORT=8080\n")?
+            let r2 = sh_run("$at env load '$other' --project loaded --yes")?
+            check(mut failures, r2.status == (std.sys.Exit.Code { code: 2 }) && r2.stderr.contains("nothing in") && r2.stderr.contains("APP_MODE is one of the project's secrets"), "a file with a name in the other lane stores nothing, and names it: ${r2.stdout}${r2.stderr}")
+            let still = call(port, "GET", "/projects/$pid/env", r.key, "")?
+            check(mut failures, still.body.contains("\"revision\":1,") && !still.body.contains("SIGNING_KEY") && !still.body.contains("APP_PORT"), "after both refusals the project is as it was: ${still.body}")
+            // Whole: one change, one revision, one event.
+            let good = pe_file(r, "good.env", "APP_PORT=8080\nAPP_URL=https://$${HOST}/x\n")?
+            let r3 = sh_run("$at env load '$good' --project loaded --yes")?
+            check(mut failures, r3.status == (std.sys.Exit.Code { code: 0 }) && r3.stderr.contains("stored 3 in project loaded, at revision 2, as one change"), "the file is stored whole, as one change: ${r3.stdout}${r3.stderr}")
+            check(mut failures, r3.stdout.contains("SIGNING_KEY  a secret, given direct") && r3.stdout.contains("APP_URL  a variable: it holds a $$ that other tools would expand"), "the plan routes the key as a secret and says what is not expanded: ${r3.stdout}")
+            check(mut failures, !r3.stdout.contains("MIIB") && !r3.stderr.contains("MIIB"), "the plan shows no value")
+            let after = call(port, "GET", "/projects/$pid/env", r.key, "")?
+            check(mut failures, after.body.contains("\"revision\":2,") && after.body.contains("\"SIGNING_KEY\"") && after.body.contains("\"APP_PORT\"") && !after.body.contains("AkBmadeup") && !after.body.contains("MIIB"), "the key is a secret, and no line of it a variable: ${after.body}")
+            let told: Vec<Seen> = []
+            let _ = read_stream(port, r.key, sid, .None, mut told, 2_000, { _ => false })?
+            let events: Vec<Seen> = []
+            for e in told { if e.kind == "project.env_changed" { events.push(e.clone()) } }
+            check(mut failures, events.len() == 2 && events[1].data.contains("\"count\": 3") && events[1].data.contains("3 of the project's variables and secrets changed"), "the session is told once for the load, with how many: ${std.text.show(events)}")
+        }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        kill_bg(srv)
+        end_rig(r)
+        assert report(failures)
+    }
+}

@@ -73,6 +73,13 @@ pub fn git_logins_of(g: access.Grant) -> Vec<GitLoginRow> needs { sql.Db } fails
     sql"${sql.frag(select)} WHERE g.owner_id = $owner::uuid ORDER BY g.host".query_as<GitLoginRow>()?
 }
 
+/// Person `owner`'s Git logins, still sealed, for the server's own compare: a secret a person
+/// saves is never one of their Git logins.
+pub fn git_logins_by(owner: str) -> Vec<GitLoginRow> needs { sql.Db } fails { sql.Error } {
+    let select = git_login_select()
+    sql"${sql.frag(select)} WHERE g.owner_id = $owner::uuid ORDER BY g.host".query_as<GitLoginRow>()?
+}
+
 /// Removes `g`'s person's Git login for `host` (`RemoveLogin`). Returns the logins that remain,
 /// or `None` when there was none to remove.
 pub fn remove_git_login(g: access.Grant, host: str) -> Option<Vec<GitLoginRow>> needs { sql.Db } fails { sql.Error } {

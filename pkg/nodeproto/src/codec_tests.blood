@@ -51,6 +51,8 @@ priv fn every_to_node() -> Vec<ToNode> {
         .Git { session: S, version: 10, git: [] },
         .Network { session: S, serial: 1, mode: "standard", hosts: [] },
         .Network { session: S, serial: 4, mode: "restricted", hosts: [NetHost { host: "pypi.org" }, NetHost { host: "files.example", ports: [443, 8443], paths: ["/dist/"] }] },
+        .Env { session: S, revision: 3, env: [EnvVar { name: "PORT", value: "8080" }, EnvVar { name: "STRIPE_KEY", value: "sk_test_madeup" }, EnvVar { name: "EMPTY", value: "" }] },
+        .Env { session: S, revision: 0, env: [] },
         .Beat,
     ]
 }
@@ -155,6 +157,28 @@ test "Git logins name a host, a port and repositories, their value never shows, 
     for _ in 0u64..(MAX_GIT_LENDS + 1) { many.push(g.clone()) }
     assert ToNode.Git { session: S, version: 1, git: many }.problem() == .Some("git")
     assert ToNode.Git { session: "not-a-session", version: 1, git: [] }.problem() == .Some("git")
+}
+
+test "a project's variables and secrets name each once, hold no NUL, keep to the project's limits, and never show a value" {
+    let v = EnvVar { name: "STRIPE_KEY", value: "sk_test_madeup_0001" }
+    assert !std.text.show(v).contains("sk_test_madeup")
+    assert !std.text.show(ToNode.Env { session: S, revision: 1, env: [v.clone()] }).contains("sk_test_madeup")
+    assert ToNode.Env { session: S, revision: 1, env: [v.clone()] }.problem() == .None
+    let big: str = "x".repeat(MAX_ENV_VALUE + 1)
+    let bad: Vec<EnvVar> = [
+        EnvVar { name: "", value: "x" },
+        EnvVar { name: "A=B", value: "x" },
+        EnvVar { name: "A\u{0}B", value: "x" },
+        EnvVar { name: "A", value: "x\u{0}y" },
+        EnvVar { name: "A", value: big },
+        EnvVar { name: "N".repeat(129), value: "x" },
+    ]
+    for b in bad { assert ToNode.Env { session: S, revision: 1, env: [b.clone()] }.problem() == .Some("env") }
+    let many: Vec<EnvVar> = []
+    for _ in 0u64..(MAX_ENV_VARS + 1) { many.push(v.clone()) }
+    assert ToNode.Env { session: S, revision: 1, env: many }.problem() == .Some("env")
+    assert ToNode.Env { session: "not-a-session", revision: 1, env: [] }.problem() == .Some("env")
+    assert ToNode.Env { session: S, revision: 1, env: [] }.session() == S
 }
 
 /// What a login brokered on `ports` is refused for, if anything.

@@ -18,6 +18,8 @@ pub struct LoginKey {
     /// The key Git logins are sealed under ("mend git logins 1"): apart from agent logins', so
     /// that neither seal opens as the other.
     pub git: Vec<u8> = []
+    /// The key a project's secrets are sealed under ("mend project env 1"), apart from both.
+    pub env: Vec<u8> = []
     /// Why this server cannot refresh a Codex subscription, "" when it can (`refresher_problem`):
     /// connecting one is refused with these words, since it would stop working when it lapses.
     pub no_refresh: str = ""
@@ -25,11 +27,22 @@ pub struct LoginKey {
     pub forges: Forges = Forges {}
 }
 
+/// `k` with what the running server adds to it: why it cannot refresh a subscription, and how it
+/// reaches a forge. Every key `login_key` derived stays as it is: a copy, never a key made again
+/// field by field, which would drop the next key added.
+pub fn with_server(k: LoginKey, no_refresh: str, forges: Forges) -> LoginKey {
+    let out = k.clone()
+    out.no_refresh = no_refresh.clone()
+    out.forges = forges.clone()
+    out
+}
+
 pub fn login_key(master: [u8]) -> Option<LoginKey> needs { ossl.Sys } {
     if master.len() != 32 { return .None }
     let k = (try ossl.hkdf_sha256([], master, std.bytes.of_str("mend logins 1").view_of(), 32)).ok() ?? return .None
     let g = (try ossl.hkdf_sha256([], master, std.bytes.of_str("mend git logins 1").view_of(), 32)).ok() ?? return .None
-    .Some(LoginKey { key: k, git: g })
+    let v = (try ossl.hkdf_sha256([], master, std.bytes.of_str("mend project env 1").view_of(), 32)).ok() ?? return .None
+    .Some(LoginKey { key: k, git: g, env: v })
 }
 
 priv fn aad(id: str, owner: str, agent: str, kind: str) -> Vec<u8> {
@@ -77,6 +90,27 @@ pub fn Secret.from_sealed(plain: [u8]) -> Secret fails { LoginRefused } {
     let doc = std.json.Doc.parse_bytes(plain) catch { _ => fail refused("the stored login cannot be read") }
     let root = doc.root()
     Secret { kind: text_field(root, "kind"), value: std.Redacted.new(text_field(root, "value")), endpoint: text_field(root, "endpoint") }
+}
+
+/// The secret values of a sealed agent login, and nothing around them (its endpoint, its account,
+/// its kind): a key's or a token's value; a subscription's access, refresh and id tokens and any
+/// API key its `auth.json` holds.
+pub fn login_secrets(plain: [u8]) -> Vec<std.Redacted<str>> fails { LoginRefused } {
+    let s = Secret.from_sealed(plain)?
+    if s.kind != "subscription" { return if s.value.expose().is_empty() { [] } else { [s.value] } }
+    let out: Vec<std.Redacted<str>> = []
+    // An auth.json that does not read holds no token to find: its refresh would fail first.
+    let .Some(doc) = (try std.json.Doc.parse_bytes(std.bytes.of_str(s.value.expose()).view_of())).ok() else { return out }
+    let root = doc.root()
+    let key = text_field(root, "OPENAI_API_KEY")
+    if !key.is_empty() { out.push(std.Redacted.new(key)) }
+    if root.get("tokens") is .Some(tokens) {
+        for f in ["access_token", "refresh_token", "id_token"] {
+            let t = text_field(tokens, f)
+            if !t.is_empty() { out.push(std.Redacted.new(t)) }
+        }
+    }
+    out
 }
 
 priv fn text_field(n: std.json.DocNode, key: str) -> str {

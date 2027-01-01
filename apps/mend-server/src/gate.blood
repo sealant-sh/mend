@@ -62,6 +62,9 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         .RemoveGitLogin => .Asks { action: .RemoveLogin, subject: .Caller },
         // One's own answer about one's own login, in a project one sees.
         .AnswerGit => .Asks { action: .AnswerGit, subject: .Path },
+        // A project's variables and secrets (docs/blood-project-env.md).
+        .ProjectEnv => .Asks { action: .ReadEnv, subject: .Path },
+        .SetEnv => .Asks { action: .ChangeEnv, subject: .Path },
         .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation
         | .GetOrg | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
         | .Audit | .Departed | .ShareProject | .TakeOver | .NetworkPolicy | .SetNetwork | .ListKeys | .CreateKey | .RevokeKey
