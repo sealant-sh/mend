@@ -193,4 +193,38 @@ Nothing else changes. A session still needs a project with exactly one repositor
 
 ### Starts measured
 
-`several_measure_e2e_tests` (tagged `db` and `measure`), once, on a draft of its own (#2467).
+`several_measure_e2e_tests` (tagged `db` and `measure`), on a draft of its own never merged
+(#2467), on GitHub's runner: a project of 1, 2 and 8 repositories on the stand-in forge over HTTPS,
+each 30 MiB of history in files of random bytes, a first start (nothing kept) and a second (what
+the machine kept). The node's own records time each part; the test times the turn to its end.
+
+| Repositories, start | Workspace asked to agent ready | Of it, the code | Each repository | Note and links | Turn's end, with its checkpoint |
+| --- | --- | --- | --- | --- | --- |
+| 1, first | 2282 ms | 1912 ms | cloned in 1912 ms | none | 827 ms |
+| 1, second | 933 ms | 237 ms | kept, 237 ms | none | 650 ms |
+| 2, first | 4622 ms | 3873 ms | cloned in 1929 and 1944 ms | 10 ms | 2320 ms |
+| 2, second | 1623 ms | 484 ms | kept, 248 and 236 ms | 8 ms | 2327 ms |
+| 8, first | 17900 ms | 16773 ms | cloned in 1881 to 2212 ms | 20 ms | 5691 ms |
+| 8, second | 3890 ms | 1929 ms | kept, 229 to 265 ms | 16 ms | 5191 ms |
+
+A bare `git clone` of one of them inside the workspace just after took 1884 to 1922 ms. An earlier
+run on a faster runner had each clone at about 1.5 s, the same as a bare clone there, and each kept
+one at about 170 ms.
+
+What this says:
+
+- **A first start is the clones, one after another**: each costs what a bare clone costs, the
+  transfer from the forge, and 8 cost 8 times one. Nothing of several adds to it but the note and
+  links, 8 to 20 ms.
+- **A second start is already fast**: each repository from what the machine kept, about 240 ms,
+  most of it putting the pack into the guest.
+- **The turn's end** is the checkpoint: the guest saves the whole repository directory as a mark
+  before the turn ends (`mark_now`), 240 MiB at 8. It costs what a project of one with as much data
+  costs, and is not the start's.
+- The rest, the workspace's runtime (0.2 to 1.7 s), grew from round to round as the workspaces of
+  the rounds before stayed up and shipped their saves: it is the test's, not the number of
+  repositories'.
+- **The one 20 s on the forge** counts from the start's beginning, so the clones of a start's new
+  repositories spend it too: 8 first clones took 16.8 s here. A start whose new repositories take
+  more than 20 s to clone clones the kept ones after them in full, as a first start does, and
+  says so (`kept.spent`).
