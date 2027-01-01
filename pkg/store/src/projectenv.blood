@@ -153,7 +153,8 @@ priv fn change_env(g: access.Grant, changes: Vec<EnvChange>, expected: i64, op: 
         for c in changes {
             let name = c.name.clone()
             let lane_now: Option<str> = match (held.find { h => h.name == c.name }) { .Some(h) => .Some(h.lane.clone()), .None => .None }
-            let lane = c.lane.clone()
+            // A removal names no lane: it is audited in the lane it was held in.
+            let lane = if c.remove { lane_now.clone() ?? c.lane.clone() } else { c.lane.clone() }
             if c.remove {
                 let _ = tx.exec(sql"DELETE FROM project_env WHERE project_id = $id::uuid AND name = $name")?
             } else if c.lane == "secret" {
