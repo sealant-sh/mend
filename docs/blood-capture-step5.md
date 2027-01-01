@@ -227,8 +227,12 @@ registered, and never ran an agent, which the node starts only after the take an
 ## Labels
 
 Computed from the row (`removal.label`), never stored, in `GET /sessions/{id}/saves` (`workspaces`,
-each with a `label`, the words a person reads and what they can do) and `GET /sessions` (`workspace`:
-the newest workspace's). `mend saves` prints each. Removed ones
+each with a `label`, the words a person reads, what they can do, and its `machine`: the machine's
+name, beside `node`, its id) and `GET /sessions` (`workspace`: the newest workspace's). `mend
+saves` prints each on its machine by name; the console never shows a machine's id, and says
+"another machine" for one the server has no name of. `workspace.removed` and `workspace.discarded`
+carry the machine's name too, and a discard takes the machine by its id or its name (`mend discard
+--node`). Removed ones
 rank `gone` below `stopped` (and `never_held`, beside it) below `discarded`, and a removed one never changes.
 
 ## A node that never comes back

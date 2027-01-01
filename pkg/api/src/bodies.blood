@@ -246,6 +246,8 @@ pub struct DeleteAnswer {
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct Workspace {
     pub node: str
+    /// Its machine's name, as a person knows it; "" when the machine has none.
+    pub machine: str = ""
     pub workspace: str
     /// Its incarnation on that machine: a removed one is never taken for the next.
     pub inc: u64
@@ -269,6 +271,7 @@ pub struct Workspace {
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct DiscardDraft {
     @std.Json(omit_empty) pub workspace: str = ""
+    /// The machine: its id, or its name.
     @std.Json(omit_empty) pub node: str = ""
     @std.Json(omit_empty) pub confirm: str = ""
 }
@@ -278,6 +281,8 @@ pub struct DiscardAnswer {
     /// `preview` or `discarded`.
     pub result: str
     pub node: str
+    /// The machine's name, as a person knows it; "" when it has none.
+    pub machine: str = ""
     pub workspace: str
     pub label: str
     /// What a discard loses, in a person's words.

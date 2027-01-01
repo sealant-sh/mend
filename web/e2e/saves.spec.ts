@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 
 import { invite, signInAs } from "./api.ts";
 import { expect, expectAccessible, test } from "./fixtures.ts";
-import { madeUpPassword, type Person, type Postgres, type Server } from "./rig.ts";
+import { machineNamed, madeUpPassword, type Person, type Postgres, type Server } from "./rig.ts";
 
 /**
  * A session's Saves tab: whether its work is safe, first; the work left on other machines, and
@@ -29,9 +29,9 @@ const session = async (server: Server, ada: Person, shared = false) => {
   return { op, sid: made.body.id };
 };
 
-/** A workspace of session `sid` that another took over, with work no save has, as `report_stale` writes it. */
+/** A workspace of session `sid` on a machine named mac-mini that another took over, with work no save has, as `report_stale` writes it: by the machine's id. */
 const leftOn = (pg: Postgres, server: Server, sid: string, workspace: string) =>
-  pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved, since) VALUES ('${sid}', 'mac-mini', '${workspace}', 1, 3, now() - interval '20 minutes')`);
+  pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved, since) VALUES ('${sid}', '${machineNamed(pg, server.db, "mac-mini")}', '${workspace}', 1, 3, now() - interval '20 minutes')`);
 
 const savesTab = (page: Page) => page.getByRole("tab", { name: "Saves" });
 
@@ -61,7 +61,8 @@ test("work left on another machine is exported as a branch on the real server, a
   const left = page.getByRole("listitem").filter({ hasText: /^Work left on/ });
   const first = page.getByRole("tabpanel", { name: "Saves" }).locator("p").first();
   // Work only on another machine is part of the answer to "is my work safe?".
-  await expect(first).toHaveText("Nothing is saved here yet, and earlier work is only on another machine.");
+  await expect(first).toHaveText("Nothing is saved here yet, and earlier work is only on mac-mini.");
+  await expect(left).toContainText("Work left on mac-mini");
   await expect(left).toContainText("Another workspace took this session over 20 minutes ago.");
   await expect(left).toContainText("Export puts that work on a new branch of /srv/repos/checkout, named mend/export/ and a number. Nothing on");
   await expectAccessible(page);

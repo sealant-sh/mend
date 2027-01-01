@@ -2,7 +2,7 @@ import type { Page, Route } from "@playwright/test";
 
 import { invite, signInAs } from "./api.ts";
 import { expect, expectAccessible, test } from "./fixtures.ts";
-import { madeUpPassword, type Person, type Server } from "./rig.ts";
+import { machineNamed, madeUpPassword, type Person, type Server } from "./rig.ts";
 
 /**
  * The two choices on a session's saves that lose work: discarding a workspace's unsaved work, and
@@ -37,7 +37,7 @@ test("discarding a kept workspace's work shows the server's words, asks for the 
   const { sid } = await session(server, ada);
   await page.route(
     (url) => url.pathname === `/sessions/${sid}/saves`,
-    (r) => json(r, 200, { state: "live", label: "saving as it goes", last_secs: 60, workspaces: [{ node: "mac-mini", workspace: "s-old-1", inc: 1, label: "kept", words: "kept: not confirmed saved", can: ["discard"] }] }),
+    (r) => json(r, 200, { state: "live", label: "saving as it goes", last_secs: 60, workspaces: [{ node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c", machine: "mac-mini", workspace: "s-old-1", inc: 1, label: "kept", words: "kept: not confirmed saved", can: ["discard"] }] }),
   );
   const asked: unknown[] = [];
   // The workspace's evidence moves on once its first code is sent: that code no longer stands, and
@@ -52,8 +52,8 @@ test("discarding a kept workspace's work shows the server's words, asks for the 
         moved = true;
         return json(r, 409, { error: "changed", message: "the workspace changed since its preview" });
       }
-      if (body.confirm === "d4e5f6") return json(r, 200, { result: "discarded", node: "mac-mini", workspace: "s-old-1", label: "discarded", lost: LOST_2, code: "d4e5f6" });
-      return json(r, 200, { result: "preview", node: "mac-mini", workspace: "s-old-1", label: "kept", lost: moved ? LOST_2 : LOST_1, code: moved ? "d4e5f6" : "a1b2c3" });
+      if (body.confirm === "d4e5f6") return json(r, 200, { result: "discarded", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c", machine: "mac-mini", workspace: "s-old-1", label: "discarded", lost: LOST_2, code: "d4e5f6" });
+      return json(r, 200, { result: "preview", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c", machine: "mac-mini", workspace: "s-old-1", label: "kept", lost: moved ? LOST_2 : LOST_1, code: moved ? "d4e5f6" : "a1b2c3" });
     },
   );
   await signIn(page, server, ada);
@@ -85,15 +85,88 @@ test("discarding a kept workspace's work shows the server's words, asks for the 
   await page.getByRole("alertdialog").getByLabel("Type discard to lose it").fill("discard");
   await page.getByRole("alertdialog").getByRole("button", { name: "Discard the work" }).click();
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
-  expect(asked).toEqual([{ workspace: "s-old-1", node: "mac-mini" }, { workspace: "s-old-1", node: "mac-mini" }, { workspace: "s-old-1", node: "mac-mini", confirm: "a1b2c3" }, { workspace: "s-old-1", node: "mac-mini" }, { workspace: "s-old-1", node: "mac-mini", confirm: "d4e5f6" }]);
+  expect(asked).toEqual([{ workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c" }, { workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c" }, { workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c", confirm: "a1b2c3" }, { workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c" }, { workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c", confirm: "d4e5f6" }]);
+});
+
+test("once a discarded workspace leaves the list, focus goes to the next one's button, then to the tab's first sentence", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const A = "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c";
+  const B = "7d2f4a6c-8e1b-4c3d-9f5a-0b1c2d3e4f5a";
+  const kept = (node: string, machine: string) => ({ node, machine, workspace: "s-old-1", inc: 1, label: "kept", words: "kept: not confirmed saved", can: ["discard"] });
+  // The server's list loses each workspace once it is discarded, as its row no longer offers it.
+  const left = new Set([A, B]);
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/saves`,
+    (r) => json(r, 200, { state: "live", label: "saving as it goes", last_secs: 60, workspaces: [kept(A, "mac-mini"), kept(B, "big-box")].filter((w) => left.has(w.node)) }),
+  );
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/discard`,
+    (r) => {
+      const body = r.request().postDataJSON() as { node: string; confirm?: string };
+      const machine = body.node === A ? "mac-mini" : "big-box";
+      if (body.confirm === undefined) return json(r, 200, { result: "preview", node: body.node, machine, workspace: "s-old-1", label: "kept", lost: LOST_1, code: "a1b2c3" });
+      left.delete(body.node);
+      return json(r, 200, { result: "discarded", node: body.node, machine, workspace: "s-old-1", label: "discarded", lost: LOST_1 });
+    },
+  );
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${sid}`);
+  await page.getByRole("tab", { name: "Saves" }).click();
+  const panel = page.getByRole("tabpanel", { name: "Saves" });
+  const discardOn = async (machine: string) => {
+    await panel.getByRole("listitem").filter({ hasText: `On ${machine}:` }).getByRole("button", { name: "Discard…" }).click();
+    const dialog = page.getByRole("alertdialog", { name: `Discard the work left on ${machine}?` });
+    await dialog.getByLabel("Type discard to lose it").fill("discard");
+    await dialog.getByRole("button", { name: "Discard the work" }).click();
+    await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  };
+  // The first of two: the other's button has the focus, where the gone one was.
+  await discardOn("mac-mini");
+  await expect(panel.getByRole("listitem").filter({ hasText: "On mac-mini:" })).toHaveCount(0);
+  await expect(panel.getByRole("listitem").filter({ hasText: "On big-box:" }).getByRole("button", { name: "Discard…" })).toBeFocused();
+  // The only one left: its section goes with it, and the tab's first sentence has the focus.
+  await discardOn("big-box");
+  await expect(panel.getByRole("heading", { name: "Workspaces kept" })).toHaveCount(0);
+  await expect(panel.locator("p").first()).toBeFocused();
+});
+
+test("work left behind on two machines, under the one name a session's workspace has, is told apart: each item and its dialog name their own machine, and its discard asks for that machine", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const A = "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c";
+  const B = "7d2f4a6c-8e1b-4c3d-9f5a-0b1c2d3e4f5a";
+  const left = (node: string, machine: string) => ({ workspace: "s-left-1", node, machine, label: "not saved · another workspace took over · workspace kept", unsaved: 2, since_secs: 600, can: ["export", "discard"] });
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/saves`,
+    (r) => json(r, 200, { state: "live", label: "saving as it goes", last_secs: 60, stale: [left(A, "mac-mini"), left(B, "big-box")], workspaces: [] }),
+  );
+  const asked: Array<{ node: string }> = [];
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/discard`,
+    (r) => {
+      const body = r.request().postDataJSON() as { node: string };
+      asked.push(body);
+      return json(r, 200, { result: "preview", node: body.node, machine: body.node === A ? "mac-mini" : "big-box", workspace: "s-left-1", label: "kept", lost: LOST_1, code: "a1b2c3" });
+    },
+  );
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${sid}`);
+  await page.getByRole("tab", { name: "Saves" }).click();
+  const items = page.getByRole("listitem").filter({ hasText: /^Work left on/ });
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toContainText("Work left on mac-mini");
+  await expect(items.nth(1)).toContainText("Work left on big-box");
+  await items.nth(1).getByRole("button", { name: "Discard…" }).click();
+  await expect(page.getByRole("alertdialog", { name: "Discard the work left on big-box?" })).toBeVisible();
+  await expect.poll(() => asked.map((a) => a.node)).toEqual([B]);
 });
 
 test("work left behind offers its export first in the discard dialog", async ({ page, server, ada, pg }) => {
   const { sid } = await session(server, ada);
-  pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved) VALUES ('${sid}', 'mac-mini', 's-left-1', 1, 2)`);
+  const mini = machineNamed(pg, server.db, "mac-mini");
+  pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved) VALUES ('${sid}', '${mini}', 's-left-1', 1, 2)`);
   await page.route(
     (url) => url.pathname === `/sessions/${sid}/discard`,
-    (r) => json(r, 200, { result: "preview", node: "mac-mini", workspace: "s-left-1", label: "kept", lost: LOST_1, code: "a1b2c3" }),
+    (r) => json(r, 200, { result: "preview", node: mini, machine: "mac-mini", workspace: "s-left-1", label: "kept", lost: LOST_1, code: "a1b2c3" }),
   );
   // The server offers discard on a stale workspace later (`can`); the page reads it from `can`.
   await page.route(
@@ -121,7 +194,8 @@ test("work left behind offers its export first in the discard dialog", async ({ 
 
 test("work whose export is on its way can't be discarded till it's done, and then the dialog names its branch", async ({ page, server, ada, pg }) => {
   const { sid } = await session(server, ada);
-  pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved, export_ask, export_state, export_branch) VALUES ('${sid}', 'mac-mini', 's-left-1', 1, 2, 1, 'asked', 'mend/export/1a2b3c4d-1')`);
+  const mini = machineNamed(pg, server.db, "mac-mini");
+  pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved, export_ask, export_state, export_branch) VALUES ('${sid}', '${mini}', 's-left-1', 1, 2, 1, 'asked', 'mend/export/1a2b3c4d-1')`);
   await page.route(
     (url) => url.pathname === `/sessions/${sid}/saves`,
     async (r) => {
@@ -133,7 +207,7 @@ test("work whose export is on its way can't be discarded till it's done, and the
   );
   await page.route(
     (url) => url.pathname === `/sessions/${sid}/discard`,
-    (r) => json(r, 200, { result: "preview", node: "mac-mini", workspace: "s-left-1", label: "kept", lost: LOST_1, code: "a1b2c3" }),
+    (r) => json(r, 200, { result: "preview", node: mini, machine: "mac-mini", workspace: "s-left-1", label: "kept", lost: LOST_1, code: "a1b2c3" }),
   );
   await signIn(page, server, ada);
   await page.goto(`${server.url}/s/${sid}`);

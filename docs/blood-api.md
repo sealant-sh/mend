@@ -102,7 +102,9 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
   GitHub, or a merge request on GitLab, as its `forge` says: made, refused, failed, being merged, or
   read again as merged or closed), `export.changed` (an export of a stale workspace asked,
   uploaded, exported, refused or failed, with its branch, its machine, its commit once made and
-  why), and `workspace.placed`. Their reasons are
+  why), and `workspace.placed`. Each that names a machine carries its name (`machine`) beside its
+  id (`node`), as `workspace.removed` and `workspace.discarded` do: a person reads the name, never
+  the id. Their reasons are
   the server's words for each state; what a machine, the store or git said stays on the thing's
   own route (`mend saves`, `mend land`).
 - `session.waiting` is written when the words a session waits with change, and only then,

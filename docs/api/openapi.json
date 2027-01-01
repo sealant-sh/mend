@@ -10298,6 +10298,11 @@
                 "node": {
                   "type": "string"
                 },
+                "machine": {
+                  "type": "string",
+                  "default": "",
+                  "description": "Its machine's name, as a person knows it; \"\" when the machine has none."
+                },
                 "workspace": {
                   "type": "string"
                 },
@@ -10499,7 +10504,8 @@
           },
           "node": {
             "type": "string",
-            "default": ""
+            "default": "",
+            "description": "The machine: its id, or its name."
           },
           "confirm": {
             "type": "string",
@@ -10517,6 +10523,11 @@
           },
           "node": {
             "type": "string"
+          },
+          "machine": {
+            "type": "string",
+            "default": "",
+            "description": "The machine's name, as a person knows it; \"\" when it has none."
           },
           "workspace": {
             "type": "string"
@@ -13843,6 +13854,11 @@
           "node": {
             "type": "string"
           },
+          "machine": {
+            "type": "string",
+            "default": "",
+            "description": "The machine's name, as a person knows it; \"\" when it has none."
+          },
           "workspace": {
             "type": "string"
           },
@@ -13870,6 +13886,11 @@
         "properties": {
           "node": {
             "type": "string"
+          },
+          "machine": {
+            "type": "string",
+            "default": "",
+            "description": "The machine's name, as a person knows it; \"\" when it has none."
           },
           "workspace": {
             "type": "string"

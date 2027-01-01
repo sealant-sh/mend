@@ -132,6 +132,26 @@ export const startPostgres = async (): Promise<Postgres> => {
   }
 };
 
+/**
+ * A machine of the organization's named `name`, as pairing leaves it, heard from a minute ago, in
+ * database `url`: its id, which is what a workspace's row holds of its machine (`node_id`). The row
+ * is made in a `WITH` read back by a `SELECT`, so psql prints the id alone: an `INSERT … RETURNING`
+ * prints its command tag after it. Anything but one uuid is refused, so no fixture goes on with a
+ * machine no row names.
+ */
+export const machineNamed = (pg: Postgres, url: string, name: string): string => {
+  const id = pg.sql(
+    url,
+    `WITH made AS (
+       INSERT INTO nodes (name, token_sha256, organization_id, platform, version, slots, last_seen_at)
+       SELECT '${name}', decode(md5(random()::text) || md5(random()::text), 'hex'), (SELECT id FROM organizations ORDER BY created_at LIMIT 1), 'linux/amd64', '0.1.0-blood', 4, now() - interval '1 minute'
+       RETURNING id
+     ) SELECT id FROM made`,
+  );
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) throw new Error(`machineNamed: psql said ${JSON.stringify(id)}, not one machine's id`);
+  return id;
+};
+
 /** A running server, with the log it wrote. */
 export interface Server {
   readonly url: string;

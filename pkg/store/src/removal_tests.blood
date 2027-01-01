@@ -176,6 +176,39 @@ test "never removed: unsaved, an ask open, a refused removal, and a workspace th
 }
 
 @tag("db")
+test "a workspace's machine is said by its name, and a discard finds it by that name or its id" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("workspace machine names") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                // A machine of the organization's, made once the organization is.
+                let (ada, sid, _) = a_session()?
+                let node = create_node("mac-mini", std.crypto.sha256(std.bytes.of_str("mac-mini's token").view_of()).to_vec())?.id
+                assert move_session(sid, "", node, "")? == .Some([])
+                let _ = open_ask(sid, node, "turn", "first")?
+                let w = row_of(sid, node)?
+                assert w.machine == "mac-mini"
+                let by_name = p_discard_preview(ada, sid, "", "mac-mini")? ?? fail sql.Error.NotFound
+                assert by_name.node == node && by_name.machine == "mac-mini"
+                let by_id = p_discard_preview(ada, sid, "", node)? ?? fail sql.Error.NotFound
+                assert by_id.id == by_name.id
+                assert p_discard_preview(ada, sid, "", "big-box")? is .None
+                // A node the server has no row of has no name: it is never given one.
+                let .Opened { .. } = open_ask(sid, "n1", "turn", "elsewhere")? else { fail sql.Error.NotFound }
+                assert row_of(sid, "n1")?.machine == ""
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
 test "a discard is the owner's alone, on what was shown, audited, its asks fenced, and nothing asked after" {
     provide { std.sys.Host } {
         let .Some(url) = test_database_url("removal discard") else {

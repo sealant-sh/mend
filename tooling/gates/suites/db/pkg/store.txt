@@ -56,6 +56,7 @@ store.a turn the server settles closes its requests, open and answered, and no a
 store.a waiting summary says who must act and why: an owner, the operator, a machine, the server, or a reason it does not know
 store.a workspace that never held its worktree is abandoned once the session is elsewhere, never placed on again until it is removed, and takes nothing
 store.a workspace that never held its worktree, which its node keeps for good, is asked no more until its owner discards it, and then goes
+store.a workspace's machine is said by its name, and a discard finds it by that name or its id
 store.after a restore with touches from the future, old cursors are stale and a new one does not send those rows at every look
 store.an empty install's first person is the operator and owns an organization of their own, and the next is neither
 store.an export says each state it moves to in its session's record, once, and one asked again under its operation id is the one there

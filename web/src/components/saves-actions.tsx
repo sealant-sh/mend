@@ -77,7 +77,7 @@ export function DiscardControl({ session, node, workspace, machine, exportable, 
 
   return (
     <>
-      <Button ref={opener} variant="outline" size="sm" className="max-lg:h-11" onClick={() => setOpen(true)}>
+      <Button ref={opener} data-discard-opener="" variant="outline" size="sm" className="max-lg:h-11" onClick={() => setOpen(true)}>
         Discard…
       </Button>
       <AlertDialog open={open} onOpenChange={(o) => (o ? setOpen(true) : close())}>
@@ -134,7 +134,7 @@ type Choice = { readonly chain: string; readonly choice: "earlier"; readonly n: 
  * on from the latest without the files it can't bring back. What is missing is lost already, so a
  * choice destroys nothing more: a dialog with its exact effect, and a plain button.
  */
-export function RecoverChoices({ session, s, onDone, onLeftOut }: { readonly session: string; readonly s: Saves; readonly onDone: () => void; readonly onLeftOut: (files: ReadonlyArray<string>, count: number) => void }) {
+export function RecoverChoices({ session, s, onDone, onLeftOut, onChosen }: { readonly session: string; readonly s: Saves; readonly onDone: () => void; readonly onLeftOut: (files: ReadonlyArray<string>, count: number) => void; readonly onChosen?: () => void }) {
   const [asked, setAsked] = useState<Choice | null>(null);
   const [preview, setPreview] = useState<RecoverAnswer | null>(null);
   const [failure, setFailure] = useState<Words | null>(null);
@@ -170,6 +170,7 @@ export function RecoverChoices({ session, s, onDone, onLeftOut }: { readonly ses
       // Said by the tab, which outlives this section: once chosen, no save is lost and it goes.
       if (asked.choice === "without") onLeftOut(preview.files ?? [], preview.files_count ?? (preview.files ?? []).length);
       setAsked(null);
+      onChosen?.();
       onDone();
       return;
     }

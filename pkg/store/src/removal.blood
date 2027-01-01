@@ -61,10 +61,12 @@ pub struct WsRow {
     pub never_held: bool
     /// Its node refused its removal for good: kept until its owner discards it.
     pub kept_held: bool
+    /// Its machine's name, as a person knows it; "" when it has none.
+    pub machine: str
 }
 
 priv fn ws_select() -> str {
-    "SELECT id::text AS id, session_id::text AS session_id, node_id, name, inc, version, saved, discarded, ask0, ask1, ask2, ask3, last_ask, taken, seq, removal, token, auth_version, basis, coalesce(hold_until > now(), false) AS held, next_token, epoch, fence_upto, extract(epoch FROM now() - evidence_at)::bigint AS evidence_secs, kept_why, discard_lost, coalesce(discarded_by::text, '') AS discarded_by, coalesce(extract(epoch FROM now() - discarded_at)::bigint, -1) AS discarded_secs, forgotten, coalesce(extract(epoch FROM now() - removed_at)::bigint, -1) AS removed_secs, never_held, kept_held FROM workspaces"
+    "SELECT id::text AS id, session_id::text AS session_id, node_id, name, inc, version, saved, discarded, ask0, ask1, ask2, ask3, last_ask, taken, seq, removal, token, auth_version, basis, coalesce(hold_until > now(), false) AS held, next_token, epoch, fence_upto, extract(epoch FROM now() - evidence_at)::bigint AS evidence_secs, kept_why, discard_lost, coalesce(discarded_by::text, '') AS discarded_by, coalesce(extract(epoch FROM now() - discarded_at)::bigint, -1) AS discarded_secs, forgotten, coalesce(extract(epoch FROM now() - removed_at)::bigint, -1) AS removed_secs, never_held, kept_held, coalesce((SELECT n.name FROM nodes n WHERE n.id::text = workspaces.node_id), '') AS machine FROM workspaces"
 }
 
 priv fn u32_of(v: i64) -> u32 { if v < 0 { 0 } else if v > 4_294_967_295 { std.u32.MAX } else { v.to_u64().to_u32() } }
@@ -341,7 +343,7 @@ pub fn report_removed(session: str, node: str, inc: i64, token: u64, outcome: Ou
             let _ = tx.exec(sql"DELETE FROM node_logs WHERE session_id = $session::uuid AND node_id = $node")?
             let _ = tx.exec(sql"DELETE FROM stale_workspaces WHERE session_id = $session::uuid AND node_id = $node AND workspace = $name")?
             let b = match basis { .Saved => "stopped", .Discarded => "discarded", .Missing => "gone", .NeverHeld => "never_held" }
-            let _ = append_event(tx, session, "", "workspace.removed", sql"jsonb_build_object('node', $node::text, 'workspace', $name::text, 'inc', $inc::bigint, 'label', $b::text)")?
+            let _ = append_event(tx, session, "", "workspace.removed", sql"jsonb_build_object('node', $node::text, 'machine', coalesce((SELECT n.name FROM nodes n WHERE n.id::text = $node::text), ''), 'workspace', $name::text, 'inc', $inc::bigint, 'label', $b::text)")?
         }
         true
     })?
@@ -449,6 +451,7 @@ pub fn not_there(id: str) -> NotThere needs { sql.Db } fails { sql.Error } {
 pub struct DiscardPreview {
     pub id: str
     pub node: str
+    pub machine: str = ""
     pub workspace: str
     pub label: removal.Label
     pub lost: str
@@ -525,17 +528,17 @@ priv fn lost_of(w: WsRow) -> str needs { sql.Db } fails { sql.Error } {
     discard_words(machine_name(n)?, parts_saved(w)?, unsaved, exported, w.saved && !w.row().asked())
 }
 
-/// The workspace `workspace` of session `id` on `node` ("" for the one there is) that is not
-/// removed, for `g` (`Discard`), and what discarding it would lose.
+/// The workspace `workspace` of session `id` on `node`, the machine's id or its name ("" for the
+/// one there is), that is not removed, for `g` (`Discard`), and what discarding it would lose.
 pub fn discard_preview(g: access.Grant, id: str, workspace: str, node: str) -> Option<DiscardPreview> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.Discard || g.subject() != id { return .None }
     let .Some(_) = sql"SELECT id::text FROM sessions WHERE id = $id::uuid".scalar_opt<str>()? else { return .None }
     let select = ws_select()
-    let rows = sql"${sql.frag(select)} WHERE session_id = $id::uuid AND removal <> 'removed' AND (name = $workspace OR $workspace = '') AND (node_id = $node OR $node = '') ORDER BY created_at".query_as<WsRow>()?
+    let rows = sql"${sql.frag(select)} WHERE session_id = $id::uuid AND removal <> 'removed' AND (name = $workspace OR $workspace = '') AND (node_id = $node OR $node = '' OR node_id IN (SELECT n.id::text FROM nodes n WHERE n.name = $node)) ORDER BY created_at".query_as<WsRow>()?
     if rows.len() != 1 { return .None }
     let w = rows[0].clone()
     let mark = export_mark(export_of(w)?)
-    .Some(DiscardPreview { id: w.id.clone(), node: w.node_id.clone(), workspace: w.name.clone(), label: removal.label(w.row()), lost: lost_of(w)?, code: discard_code(w, mark) })
+    .Some(DiscardPreview { id: w.id.clone(), node: w.node_id.clone(), machine: w.machine.clone(), workspace: w.name.clone(), label: removal.label(w.row()), lost: lost_of(w)?, code: discard_code(w, mark) })
 }
 
 /// What a discard came to.
@@ -583,7 +586,7 @@ pub fn discard(g: access.Grant, id: str, ws: str, code: str) -> Discarded needs 
             let _ = tx.exec(sql"UPDATE workspaces SET discarded_by = $owner::uuid, discarded_at = now(), discard_lost = $lost WHERE id = $wid::uuid")?
             let node = w.node_id.clone()
             let name = w.name.clone()
-            let _ = append_event(tx, id, "", "workspace.discarded", sql"jsonb_build_object('node', $node::text, 'workspace', $name::text, 'by', $owner::text, 'lost', $lost::text)")?
+            let _ = append_event(tx, id, "", "workspace.discarded", sql"jsonb_build_object('node', $node::text, 'machine', coalesce((SELECT n.name FROM nodes n WHERE n.id::text = $node::text), ''), 'workspace', $name::text, 'by', $owner::text, 'lost', $lost::text)")?
         }
         Discarded.Done { label: removal.label(next) }
     })?
@@ -632,7 +635,7 @@ pub fn forget_node(node: str) -> u64 needs { sql.Db } fails { sql.Error } {
             let _ = tx.exec(sql"DELETE FROM workspace_asks WHERE workspace_id = $wid::uuid")?
             let _ = tx.exec(sql"UPDATE worktrees SET holder = '' WHERE session_id = $sid::uuid AND holder = $holder")?
             let _ = tx.exec(sql"DELETE FROM stale_workspaces WHERE session_id = $sid::uuid AND node_id = $node")?
-            let _ = append_event(tx, sid, "", "workspace.removed", sql"jsonb_build_object('node', $node::text, 'workspace', $name::text, 'inc', $inc::bigint, 'label', 'gone', 'forgotten', true)")?
+            let _ = append_event(tx, sid, "", "workspace.removed", sql"jsonb_build_object('node', $node::text, 'machine', coalesce((SELECT n.name FROM nodes n WHERE n.id::text = $node::text), ''), 'workspace', $name::text, 'inc', $inc::bigint, 'label', 'gone', 'forgotten', true)")?
             true
         })?
         if done { n += 1 }
@@ -686,7 +689,7 @@ pub fn discard_row(tx: sql.Tx, owner: str, session: str, w: WsRow, lost: str) ne
     let _ = tx.exec(sql"UPDATE workspaces SET discarded_by = $owner::uuid, discarded_at = now(), discard_lost = $lost WHERE id = $wid::uuid")?
     let node = w.node_id.clone()
     let name = w.name.clone()
-    let _ = append_event(tx, session, "", "workspace.discarded", sql"jsonb_build_object('node', $node::text, 'workspace', $name::text, 'by', $owner::text, 'lost', $lost::text)")?
+    let _ = append_event(tx, session, "", "workspace.discarded", sql"jsonb_build_object('node', $node::text, 'machine', coalesce((SELECT n.name FROM nodes n WHERE n.id::text = $node::text), ''), 'workspace', $name::text, 'by', $owner::text, 'lost', $lost::text)")?
 }
 
 /// What discarding `w` would lose, for the other files of this package.

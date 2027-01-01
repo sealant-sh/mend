@@ -607,20 +607,20 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             let .Some(p) = store.discard_preview(g, id, draft.workspace, draft.node)? else {
                 if draft.node.is_empty() && store.get_session(g, id)? is .Some(_) {
                     let on: Vec<str> = []
-                    for w in move store.workspaces_of(id)? { if w.removal != "removed" { on.push(w.node_id.clone()) } }
+                    for w in move store.workspaces_of(id)? { if w.removal != "removed" { on.push(if w.machine.is_empty() { w.node_id.clone() } else { w.machine.clone() }) } }
                     if on.len() > 1 { return error_reply(409, "ambiguous", "the session has a workspace on more than one machine; name the machine with --node: ${std.text.join(on, " or ")} (mend saves says what each holds)") }
                 }
                 return error_reply(404, "not_found", "the session has no such workspace that is not removed; mend saves lists them")
             }
             let label = store.label_name(p.label)
             if draft.confirm.is_empty() {
-                return json_reply(200, api.DiscardAnswer { result: "preview", node: p.node.clone(), workspace: p.workspace.clone(), label, lost: p.lost.clone(), code: p.code.clone() })
+                return json_reply(200, api.DiscardAnswer { result: "preview", node: p.node.clone(), machine: p.machine.clone(), workspace: p.workspace.clone(), label, lost: p.lost.clone(), code: p.code.clone() })
             }
             match store.discard(g, id, p.id, draft.confirm)? {
                 .Done { label: l } => {
                     Hub.changed(id)
                     Hub.kick()
-                    json_reply(200, api.DiscardAnswer { result: "discarded", node: p.node.clone(), workspace: p.workspace.clone(), label: store.label_name(l), lost: p.lost.clone() })
+                    json_reply(200, api.DiscardAnswer { result: "discarded", node: p.node.clone(), machine: p.machine.clone(), workspace: p.workspace.clone(), label: store.label_name(l), lost: p.lost.clone() })
                 },
                 .Changed => error_reply(409, "changed", "the workspace changed since you were told what a discard loses; look again"),
                 .Busy => error_reply(409, "busy", "a turn of the session runs in that workspace; stop the session first (mend stop)"),

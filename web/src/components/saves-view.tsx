@@ -2,12 +2,13 @@ import { InlineAlert } from "@mend/ui/components/banner";
 import { Button } from "@mend/ui/components/ui/button";
 import { keepPreviousData, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { answerGit, exportWork, listSaves } from "#/api/routes.ts";
 import { DiscardControl, RecoverChoices } from "#/components/saves-actions.tsx";
 import { failureOf, projectsQuery, read } from "#/lib/queries.ts";
-import { anyExporting, bytes, chainName, type ExportRefusal, exporting, exportRefusal, exportWords, headline, idleWords, kindWords, keptBehind, leftBehind, machineOf, machineWords, type Stale, secsAgo, tellAgent } from "#/lib/saves.ts";
+import { anyExporting, bytes, chainName, type ExportRefusal, exporting, exportRefusal, exportWords, headline, idleWords, kindWords, keptBehind, leftBehind, discardableOf, machineOf, machineWords, placeOf, type Stale, secsAgo, tellAgent } from "#/lib/saves.ts";
+import { focusAfterGone, focusLost } from "#/lib/focus.ts";
 import { failureWords, sentence } from "#/lib/words.ts";
 
 /**
@@ -27,6 +28,8 @@ const EXPORT_POLL_MS = 5_000;
 const READ_MS = 30_000;
 /** A read older than this, with none since, means Mend isn't answering: the sentence stops claiming. */
 const ANSWERED_MS = 75_000;
+/** How long focus waits for the read that takes a discarded workspace's control away. */
+const FOCUS_DUE_MS = 10_000;
 
 const savesQuery = (session: string, refresh: string) =>
   queryOptions({
@@ -46,6 +49,30 @@ export function SavesView({ session, projectId, mine, owner, refresh, onTell }: 
   const repository = projects.data?.projects.find((p) => p.id === projectId)?.repositories[0] ?? "";
   const queryClient = useQueryClient();
   const reread = () => void queryClient.invalidateQueries({ queryKey: ["saves", session] });
+  // Once a discard or a choice takes away the control that opened it, focus goes where it is still
+  // of use: the next item's button, else the section's heading, else the tab's first sentence.
+  const first = useRef<HTMLParagraphElement>(null);
+  const keptBox = useRef<HTMLElement>(null);
+  const keptHeading = useRef<HTMLHeadingElement>(null);
+  const leftBox = useRef<HTMLElement>(null);
+  const leftHeading = useRef<HTMLHeadingElement>(null);
+  const due = useRef<{ readonly section: "kept" | "left" | "recover"; readonly index: number; readonly key: string; readonly at: number } | null>(null);
+  const shownKey = (saves.data?.workspaces ?? []).map((w) => `${w.node}/${w.workspace}/${w.inc}/${(w.can ?? []).join(",")}`).join(" ") + "|" + (saves.data?.stale ?? []).map((w) => `${w.node ?? ""}/${w.workspace}/${(w.can ?? []).join(",")}`).join(" ") + "|" + (saves.data?.recover ?? []).length;
+  const gone = (section: "kept" | "left" | "recover", index: number) => {
+    due.current = { section, index, key: shownKey, at: Date.now() };
+  };
+  useLayoutEffect(() => {
+    const d = due.current;
+    if (d === null) return;
+    // Nothing changed yet: wait for the read that shows it, for a while.
+    if (d.key === shownKey && Date.now() - d.at < FOCUS_DUE_MS) return;
+    due.current = null;
+    if (!focusLost(document.activeElement, document.body)) return;
+    const box = d.section === "kept" ? keptBox.current : d.section === "left" ? leftBox.current : null;
+    const openers = box === null ? [] : [...box.querySelectorAll<HTMLElement>("[data-discard-opener]")];
+    const heading = d.section === "kept" ? keptHeading.current : d.section === "left" ? leftHeading.current : null;
+    focusAfterGone(openers, d.index, [heading, first.current])?.focus();
+  });
   // Files a recover left out: the agent isn't told on its own, so the person is offered to.
   const [leftOut, setLeftOut] = useState<{ readonly files: ReadonlyArray<string>; readonly count: number } | null>(null);
   // The page's own clock, so an age counts on between reads.
@@ -73,18 +100,18 @@ export function SavesView({ session, projectId, mine, owner, refresh, onTell }: 
   const answered = !saves.isError && Math.max(now, readAt) - readAt < ANSWERED_MS;
   const head = headline(s, { sinceRead, answered, leftOn: leftBehind(s), keptOn: keptBehind(s), chooser: mine ? null : owner });
   // Workspaces whose unsaved work may be discarded that aren't among the work left behind.
-  const staleNames = new Set((s.stale ?? []).map((w) => w.workspace));
-  const kept = (s.workspaces ?? []).filter((w) => (w.can ?? []).includes("discard") && !staleNames.has(w.workspace));
+  const stalePlaces = new Set((s.stale ?? []).map(placeOf));
+  const kept = (s.workspaces ?? []).filter((w) => (w.can ?? []).includes("discard") && !stalePlaces.has(placeOf(w)));
   const stale = s.stale ?? [];
   const chains = s.chains ?? [];
   const store = s.store;
   return (
     <div className="grid gap-5">
       {/* The question a person comes with, answered first. */}
-      <p className={head.safe ? "text-row font-medium text-foreground" : "text-row font-medium text-warning"} aria-live="polite">
+      <p ref={first} tabIndex={-1} className={head.safe ? "text-row font-medium text-foreground outline-none" : "text-row font-medium text-warning outline-none"} aria-live="polite">
         {head.words}
       </p>
-      {mine && (s.recover ?? []).length > 0 ? <RecoverChoices session={session} s={s} onDone={reread} onLeftOut={(files, count) => setLeftOut({ files, count })} /> : null}
+      {mine && (s.recover ?? []).length > 0 ? <RecoverChoices session={session} s={s} onDone={reread} onChosen={() => gone("recover", 0)} onLeftOut={(files, count) => setLeftOut({ files, count })} /> : null}
       {leftOut === null ? null : (
         <div className="grid gap-2 rounded-lg border px-3 py-2">
           <p className="text-row text-foreground">The agent won't know those files are gone unless you tell it.</p>
@@ -104,29 +131,32 @@ export function SavesView({ session, projectId, mine, owner, refresh, onTell }: 
       ) : null}
       {(s.idle_at ?? "") === "" ? null : <p className="text-row text-foreground-2">{idleWords(s.idle_at ?? "")}</p>}
       {stale.length === 0 ? null : (
-        <section aria-labelledby={`${session}-left`} className="grid gap-2">
-          <h2 id={`${session}-left`} className="text-row font-semibold text-foreground">
+        <section ref={leftBox} aria-labelledby={`${session}-left`} className="grid gap-2">
+          <h2 ref={leftHeading} tabIndex={-1} id={`${session}-left`} className="text-row font-semibold text-foreground outline-none">
             Work left on other machines
           </h2>
           <ul className="grid gap-2">
-            {stale.map((w) => (
-              <LeftItem key={w.workspace} session={session} projectId={projectId} work={w} machine={machineOf(s, w.workspace)} discardable={(w.can ?? []).includes("discard") || (s.workspaces ?? []).some((x) => x.workspace === w.workspace && (x.can ?? []).includes("discard"))} repository={repository} mine={mine} onAsked={reread} />
+            {stale.map((w, i) => (
+              <LeftItem key={placeOf(w)} onDiscarded={() => gone("left", i)} session={session} projectId={projectId} work={w} machine={machineOf(s, w)} discardable={discardableOf(s, w)} repository={repository} mine={mine} onAsked={reread} />
             ))}
           </ul>
         </section>
       )}
       {!mine || kept.length === 0 ? null : (
-        <section aria-labelledby={`${session}-kept`} className="grid gap-2">
-          <h2 id={`${session}-kept`} className="text-row font-semibold text-foreground">
+        <section ref={keptBox} aria-labelledby={`${session}-kept`} className="grid gap-2">
+          <h2 ref={keptHeading} tabIndex={-1} id={`${session}-kept`} className="text-row font-semibold text-foreground outline-none">
             Workspaces kept
           </h2>
           <ul className="grid gap-2">
-            {kept.map((w) => (
+            {kept.map((w, i) => (
               <li key={`${w.node}/${w.workspace}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2">
                 <span className="text-row text-foreground">
-                  On {w.node}: <span className="text-foreground-2">{sentence(w.words)}</span>
+                  On {(w.machine ?? "") === "" ? "another machine" : w.machine}: <span className="text-foreground-2">{sentence(w.words)}</span>
                 </span>
-                <DiscardControl session={session} node={w.node} workspace={w.workspace} machine={w.node} exportable={false} exportedTo={null} onExport={() => undefined} onDone={reread} />
+                <DiscardControl session={session} node={w.node} workspace={w.workspace} machine={(w.machine ?? "") === "" ? "that machine" : (w.machine ?? "")} exportable={false} exportedTo={null} onExport={() => undefined} onDone={() => {
+                    gone("kept", i);
+                    reread();
+                  }} />
               </li>
             ))}
           </ul>
@@ -160,7 +190,7 @@ export function SavesView({ session, projectId, mine, owner, refresh, onTell }: 
 }
 
 /** Work a session left on a machine when another workspace took it over, and its export as a branch. */
-function LeftItem({ session, projectId, work: w, machine, discardable, repository, mine, onAsked }: { readonly session: string; readonly projectId: string; readonly work: Stale; readonly machine: string | null; readonly discardable: boolean; readonly repository: string; readonly mine: boolean; readonly onAsked: () => void }) {
+function LeftItem({ session, projectId, work: w, machine, discardable, repository, mine, onAsked, onDiscarded }: { readonly session: string; readonly projectId: string; readonly work: Stale; readonly machine: string | null; readonly discardable: boolean; readonly repository: string; readonly mine: boolean; readonly onAsked: () => void; readonly onDiscarded: () => void }) {
   const [pending, setPending] = useState(false);
   const [refusal, setRefusal] = useState<ExportRefusal | null>(null);
   const [allowing, setAllowing] = useState(false);
@@ -209,7 +239,10 @@ function LeftItem({ session, projectId, work: w, machine, discardable, repositor
             <Button variant="outline" size="sm" className="max-lg:h-11" disabled={pending} onClick={() => void ask()}>
               {pending ? "Asking…" : "Export as a branch"}
             </Button>
-            {discardable ? <DiscardControl session={session} node={machine ?? ""} workspace={w.workspace} machine={named.there} exportable exportedTo={w.export === "exported" ? (w.branch ?? null) : null} onExport={() => void ask()} onDone={onAsked} /> : null}
+            {discardable ? <DiscardControl session={session} node={w.node ?? ""} workspace={w.workspace} machine={named.there} exportable exportedTo={w.export === "exported" ? (w.branch ?? null) : null} onExport={() => void ask()} onDone={() => {
+                onDiscarded();
+                onAsked();
+              }} /> : null}
           </div>
         </div>
       ) : mine && discardable && exporting(w) ? (
@@ -217,7 +250,10 @@ function LeftItem({ session, projectId, work: w, machine, discardable, repositor
         <p className="text-meta text-foreground-2">An export is on its way. Discard once it's done.</p>
       ) : mine && discardable ? (
         <div>
-          <DiscardControl session={session} node={machine ?? ""} workspace={w.workspace} machine={named.there} exportable={false} exportedTo={w.export === "exported" ? (w.branch ?? null) : null} onExport={() => undefined} onDone={onAsked} />
+          <DiscardControl session={session} node={w.node ?? ""} workspace={w.workspace} machine={named.there} exportable={false} exportedTo={w.export === "exported" ? (w.branch ?? null) : null} onExport={() => undefined} onDone={() => {
+            onDiscarded();
+            onAsked();
+          }} />
         </div>
       ) : null}
       <p role="status" className="text-meta text-foreground-2">

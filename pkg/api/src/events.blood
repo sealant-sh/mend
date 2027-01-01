@@ -135,6 +135,8 @@ pub struct RestoreChosen {
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct WorkspaceRemoved {
     pub node: str
+    /// The machine's name, as a person knows it; "" when it has none.
+    pub machine: str = ""
     pub workspace: str
     pub inc: i64 = 0
     pub label: str = ""
@@ -145,6 +147,8 @@ pub struct WorkspaceRemoved {
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct WorkspaceDiscarded {
     pub node: str
+    /// The machine's name, as a person knows it; "" when it has none.
+    pub machine: str = ""
     pub workspace: str
     pub by: str = ""
     pub lost: str = ""

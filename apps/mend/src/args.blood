@@ -35,7 +35,7 @@ pub enum Cmd {
     /// `mend export <session> <workspace>`: a stale workspace's work as a branch.
     Export { session: str, workspace: str, json: bool, wait: bool = true }
     Sessions { json: bool }
-    /// `mend discard <session> [<workspace>] [--node ID] [--confirm CODE]`.
+    /// `mend discard <session> [<workspace>] [--node MACHINE] [--confirm CODE]`.
     Discard { session: str, workspace: str, node: str, confirm: str, json: bool }
     /// `mend session delete <session> [--confirm CODE]`.
     SessionDelete { session: str, confirm: str, json: bool }
@@ -790,7 +790,7 @@ pub fn help_for(topic: str) -> Option<str> {
 
             """,
         "discard" => """
-            Usage: mend discard <session> [<workspace>] [--node ID] [--confirm CODE] [--json]
+            Usage: mend discard <session> [<workspace>] [--node MACHINE] [--confirm CODE] [--json]
 
             Discards the work a workspace of the session holds that is not saved, and removes
             the workspace: a stale one, or one whose save failed. It first says what is lost (every
@@ -799,7 +799,8 @@ pub fn help_for(topic: str) -> Option<str> {
             `--confirm CODE` discards. The code changes when the workspace's work does, so an old
             one discards nothing. The session's saves and its branch stay, and its next prompt
             goes on from them. Only the session's owner can discard; it is recorded with who and
-            when, and nothing is asked of the workspace after it.
+            when, and nothing is asked of the workspace after it. A session with a workspace on
+            two machines needs --node: the machine's name, or its id.
 
             """,
         "session delete" => """
