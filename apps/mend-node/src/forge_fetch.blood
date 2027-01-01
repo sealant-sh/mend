@@ -15,10 +15,70 @@ pub fn forge_home(root: str) -> str { std.path.join(keep_root(root), ".home") }
 /// A set of refs git refused object by object, written in the pair's directory: never fetched or
 /// kept again for that set.
 pub const KEPT_REFUSED: str = "refused"
-/// How long the node's git may take to list, and to fetch: past it the start clones as before. A
-/// fetch that gets nowhere ends sooner (`http.lowSpeedTime`).
+/// How long the node's git may take to list, and a fetch in the background in all. A fetch that
+/// gets nothing for a minute ends sooner (`http.lowSpeedTime`).
 pub const FORGE_LIST_MS: u64 = 60_000
-pub const FORGE_FETCH_MS: u64 = 300_000
+pub const FORGE_FETCH_MS: u64 = 1_800_000
+/// What a start may spend on the forge in all, the listing, the pair's lock and the fetch of what
+/// is new together: past it, the start clones as it always has, and a fetch in the background
+/// brings the rest for the next start.
+pub const FORGE_START_MS: u64 = 20_000
+/// What the node's own end of a fetch says first: not the forge's fault, never remembered.
+pub const FETCH_ENDED: str = "the fetch was ended: "
+/// What a start says when its time for the forge ran out.
+pub const START_OUT_OF_TIME: str = "the start's time for the forge ran out"
+
+/// What ends a fetch in the background besides its own limits: the node stopping (its file
+/// `cancel`, written at its stop), the server's list no longer naming the pair (its owner lost
+/// access, the project went), and the workspace's proxy gone (the workspace stopped or removed).
+@derive(Eq, Show)
+pub struct FetchWatch {
+    pub cancel: str = ""
+    pub root: str = ""
+    pub project: str = ""
+    pub repo: str = ""
+    pub workspace: str = ""
+}
+
+/// How a fetch runs: within a start, until `deadline_ms` (the monotonic clock's ms), or in the
+/// background (`deadline_ms` 0), watched, its git behind `prefix` (`nice`, `ionice`).
+pub struct Fetching {
+    pub deadline_ms: u64 = 0
+    pub watch: Option<FetchWatch> = .None
+    pub prefix: Vec<str> = []
+}
+
+/// What the node's git may take of `limit` ms at `now`: all of it in the background, what is left
+/// of a start's time within one, 0 once that is spent. Pure.
+pub fn fetch_ms(f: Fetching, limit: u64, now: u64) -> u64 {
+    if f.deadline_ms == 0 { return limit }
+    if now >= f.deadline_ms { return 0 }
+    std.num.min(limit, f.deadline_ms - now)
+}
+
+/// Why a fetch in the background is to end now, or "".
+priv fn fetch_ended(w: FetchWatch) -> str needs { runtime.Runtime, std.sys.Fs } {
+    if std.sys.Fs.exists(w.cancel) ?? false { return "this node is stopping" }
+    if !kept_listed(kept_list(w.root).view_of(), w.project, w.repo) { return "the server's list no longer names it" }
+    if runtime.Runtime.proxy_at(w.workspace).socket.is_empty() { return "the workspace's proxy is gone" }
+    ""
+}
+
+/// The node's git as a command: behind `prefix` when there is one.
+priv fn git_command(args: Vec<str>, f: Fetching) -> std.sys.Command {
+    if f.prefix.is_empty() {
+        let cmd = std.sys.command("git")
+        cmd.args = args.clone()
+        return cmd
+    }
+    let cmd = std.sys.command(f.prefix[0])
+    let all: Vec<str> = []
+    for i in 1..f.prefix.len() { all.push(f.prefix[i].clone()) }
+    all.push("git")
+    for a in args { all.push(a.clone()) }
+    cmd.args = all
+    cmd
+}
 
 /// Where a pair found too big is remembered (`KeptBig`), beside its lock: it outlives the pair,
 /// which is dropped.
@@ -116,14 +176,17 @@ priv fn bridge_stop(move b: std.sys.IoChild) -> (Option<u8>, str) needs { std.sy
     }
 }
 
-/// The node's git for a forge, with the environment `env` alone, within `ms`: its output, or its
-/// words with `token` taken out.
-priv fn forge_git(args: Vec<str>, env: Vec<str>, token: std.Redacted<str>, ms: u64) -> Result<str, str> needs { std.sys.Process } {
-    let cmd = std.sys.command("git")
-    cmd.args = args.clone()
+/// The node's git for a forge, with the environment `env` alone, within `limit` ms or what is left
+/// of a start's time (`f`): its output, or its words with `token` taken out.
+priv fn forge_git(args: Vec<str>, env: Vec<str>, token: std.Redacted<str>, f: Fetching, limit: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Clock } {
+    let ms = fetch_ms(f, limit, now_ms())
+    if ms == 0 { return .Err(START_OUT_OF_TIME) }
+    let cmd = git_command(args, f)
     cmd.env = .Some(env.clone())
     cmd.timeout_ns = ms * 1_000_000
-    match try std.sys.Process.run_status(cmd) {
+    let ran = try std.sys.Process.run_status(cmd)
+    if f.deadline_ms != 0 && now_ms() >= f.deadline_ms && !(ran is .Ok(o) && o.status == (std.sys.Exit.Code { code: 0 })) { return .Err(START_OUT_OF_TIME) }
+    match ran {
         .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) => .Ok(o.stdout.clone()),
         .Ok(o) => .Err(forge_scrub("${std.text.show(o.status)}: ${o.stderr.trim()}", token)),
         .Err(e) => .Err("cannot run git: ${std.text.show(e.kind)}"),
@@ -168,24 +231,29 @@ priv fn git_said_text(s: GitSaid) -> str {
     if s.cut { "$head\n[...]\n$tail" } else { "$head$tail" }
 }
 
-/// `forge_git` fed `input` on its standard input, within `ms`, both its streams read all the while
-/// so git never waits on a full pipe (fsck's words for thousands of objects), each kept within
-/// `FORGE_SAID_MAX`.
-priv fn forge_git_in(args: Vec<str>, env: Vec<str>, input: str, token: std.Redacted<str>, ms: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Clock } {
-    let cmd = std.sys.command("git")
-    cmd.args = args.clone()
+/// `forge_git` fed `input` on its standard input, both its streams read all the while so git never
+/// waits on a full pipe (fsck's words for thousands of objects), each kept within
+/// `FORGE_SAID_MAX`. In the background its pid is in the node's record (`FetchRecord`) while it
+/// runs, and it is ended as soon as its watch says (`fetch_ended`).
+priv fn forge_git_in(args: Vec<str>, env: Vec<str>, input: str, token: std.Redacted<str>, f: Fetching, limit: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, runtime.Runtime } {
+    let ms = fetch_ms(f, limit, now_ms())
+    if ms == 0 { return .Err(START_OUT_OF_TIME) }
+    let cmd = git_command(args, f)
     cmd.env = .Some(env.clone())
     let started = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
     let c = match move started {
         .Ok(c) => c,
         .Err(e) => return .Err("cannot run git: ${std.text.show(e.kind)}"),
     }
+    if f.watch is .Some(w) { fetch_record_git(w.root, c.pid().to_u64()) }
     let wrote = try c.write_all(std.bytes.of_str(input).view_of())
     c.close_stdin()
     let out = git_said_new()
     let err = git_said_new()
     let deadline = std.sys.Clock.now() + ms * 1_000_000
     let ended = false
+    let look_at: u64 = 0
+    let why_ended = ""
     loop {
         let o = std.bytes.Bytes.new()
         let e = std.bytes.Bytes.new()
@@ -199,10 +267,19 @@ priv fn forge_git_in(args: Vec<str>, env: Vec<str>, input: str, token: std.Redac
             break
         }
         if std.sys.Clock.now() >= deadline { break }
+        // Each second, in the background: what would end it.
+        if f.watch is .Some(w) && now_ms() >= look_at {
+            look_at = now_ms() + 1_000
+            why_ended = fetch_ended(w)
+            if !why_ended.is_empty() { break }
+        }
         if quiet { std.sys.Clock.sleep(std.time.millis(10)) }
     }
+    if f.watch is .Some(w) { fetch_record_git(w.root, 0) }
     if !ended {
         c.abort()
+        if !why_ended.is_empty() { return .Err("$FETCH_ENDED$why_ended") }
+        if f.deadline_ms != 0 { return .Err(START_OUT_OF_TIME) }
         return .Err(forge_scrub("git did not end within ${ms / 1_000} s: ${git_said_text(err).trim()}", token))
     }
     let rest = try c.close()
@@ -226,28 +303,36 @@ pub struct ForgeReady {
     pub fresh: str = ""
 }
 
+/// How a fetch came out: ready to pack from (or the pack kept for its set, or its first pack whole),
+/// to be tried again in the background (a start's time ran out), or not now (a refusal, a fault,
+/// a limit; each a record).
+pub enum Forged {
+    Ready { r: ForgeReady }
+    Later
+    Not
+}
+
 /// The forge's repository `repo` made ready in what is kept for `keep`, through workspace proxy
-/// `at`, under the pair's lock its caller holds: listed for this session's person, refused sets
-/// and pairs too big left alone, and the objects the listed ids reach fetched by id, unless the
-/// pack kept for this very set is there already. None when the start goes on unkept; each reason
-/// is a record.
-pub fn forge_ready(keep: KeepAt, at: runtime.ProxyAt, repo: str) -> Option<ForgeReady> needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, linux.Sys } {
-    let .Some((host, port)) = forge_host_port(repo) else { return .None }
-    if at.socket.is_empty() || at.ca.is_empty() || keep.guest.is_empty() { return .None }
+/// `at`, under the pair's lock its caller holds, as `f` runs it: listed for this session's person,
+/// refused sets and pairs too big or too slow left alone, and the objects the listed ids reach
+/// fetched by id, unless the pack kept for this very set is there already.
+pub fn forge_ready(keep: KeepAt, at: runtime.ProxyAt, repo: str, f: Fetching) -> Forged needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, linux.Sys, runtime.Runtime } {
+    let .Some((host, port)) = forge_host_port(repo) else { return .Not }
+    if at.socket.is_empty() || at.ca.is_empty() || keep.guest.is_empty() { return .Not }
     let root = keep.root
     let project = keep.project
     let home = forge_home(root)
-    if !kept_made(home) { return .None }
+    if !kept_made(home) { return .Not }
     let free = linux.disk_free(keep_root(root)) ?? 0
     let limit = kept_max(free)
-    if limit == 0 { return .None }
+    if limit == 0 { return .Not }
     // Too big a day ago, and no more room now: not fetched again, whatever its refs.
     let now = objstore.unix_now().to_u64() * 1_000
-    if kept_big_now(root, project, repo, now, limit) { return .None }
+    if kept_big_now(root, project, repo, now, limit) { return .Not }
     // Too slow a day ago: not waited for again, for a day.
-    if kept_slow_now(root, project, repo, now) { return .None }
+    if kept_slow_now(root, project, repo, now) { return .Not }
     let token = std.Redacted.new(random_hex(24) ?? "")
-    if token.expose().is_empty() { return .None }
+    if token.expose().is_empty() { return .Not }
     // A test's own file, 0600, for it to search everything else for each token; never in
     // production.
     if !keep.tokens.is_empty() {
@@ -257,102 +342,118 @@ pub fn forge_ready(keep: KeepAt, at: runtime.ProxyAt, repo: str) -> Option<Forge
     let started = bridge_start(keep.guest, at.socket, host, port, limit, token)
     match move started {
         .Ok((b, bport)) => {
+            if f.watch is .Some(w) { fetch_record_put(root, FetchRecord { bridge: b.pid().to_u64(), bare: kept_repo(root, project, repo), socket: at.socket.clone() }) }
             let env = forge_env(std.Redacted.new("http://mend:${token.expose()}@127.0.0.1:$bport"), at.ca, home, keep.path)
-            let got = forge_fetched(keep, repo, env, token)
+            let got = forge_fetched(keep, repo, env, token, f)
             let (code, said) = bridge_stop(move b)
+            if f.watch.is_some() { fetch_record_clear(root) }
             if code == .Some(3) {
                 kept_drop(root, project, kept_key(repo), "kept.too_big", "its fetch passed the ${limit / 1_048_576} MiB this machine keeps")
                 kept_big_write(root, project, repo, limit, now)
-                return .None
+                return .Not
             }
             // What the bridge said, when the fetch came to nothing: a refusal, a proxy that did
             // not answer.
-            if got.is_none() && !said.trim().is_empty() {
+            if !(got is .Ready { .. }) && !said.trim().is_empty() {
                 std.Log.log(.Info, "node.keep", "the bridge of project $project's fetch said: ${forge_scrub(said.trim(), token)}", [.Str(telemetry.STATE, "kept.bridge_said")])
             }
             got
         },
         .Err(why) => {
             std.Log.log(.Warn, "node.keep", "the repository of project $project is not kept: $why", [.Str(telemetry.STATE, "kept.unbridged")])
-            .None
+            .Not
         },
     }
 }
 
 /// The listing and the fetch, with the bridge up (`forge_ready`).
-priv fn forge_fetched(keep: KeepAt, repo: str, env: Vec<str>, token: std.Redacted<str>) -> Option<ForgeReady> needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, linux.Sys } {
+priv fn forge_fetched(keep: KeepAt, repo: str, env: Vec<str>, token: std.Redacted<str>, f: Fetching) -> Forged needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, linux.Sys, runtime.Runtime } {
     let root = keep.root
     let project = keep.project
     let t0 = std.sys.Clock.now()
-    let listed = forge_listing(repo, env, token, project)
-    let .Some((l, refs)) = listed else { return .None }
+    let out_of_time = false
+    let listed = forge_listing(repo, env, token, project, f, mut out_of_time)
+    let .Some((l, refs)) = listed else { return if out_of_time { .Later } else { .Not } }
     let format = if refs.head.len() == 64 { "sha256" } else { "sha1" }
     let set = kept_set(refs, format)
     let dir = kept_dir(root, project, repo)
     let bare = kept_repo(root, project, repo)
     // A set git refused is never fetched again; a new set is tried.
-    if (std.sys.Fs.read_text(std.path.join(dir, KEPT_REFUSED)) ?? "") == set { return .None }
+    if (std.sys.Fs.read_text(std.path.join(dir, KEPT_REFUSED)) ?? "") == set { return .Not }
     // The pack kept for this very set goes in as it is: nothing to fetch.
-    if kept_pick(root, project, repo, set) is .Some(_) { return .Some(ForgeReady { path: bare, refs, format }) }
+    if kept_pick(root, project, repo, set) is .Some(_) { return .Ready { r: ForgeReady { path: bare, refs, format } } }
     let now = objstore.unix_now().to_u64() * 1_000
-    let empty = !(std.sys.Fs.exists(bare) ?? false)
-    if empty {
-        if !kept_made(dir) { return .None }
-        let made = forge_git(["init", "--bare", "-q", "--object-format=$format", "--", bare.clone()], env, token, FORGE_LIST_MS)
-        let gc = forge_git(["-C", bare.clone(), "config", "gc.auto", "0"], env, token, FORGE_LIST_MS)
-        let mt = forge_git(["-C", bare.clone(), "config", "maintenance.auto", "false"], env, token, FORGE_LIST_MS)
+    let empty = repo_empty(bare)
+    // A start never fetches a whole repository: that is the background's.
+    if empty && f.deadline_ms != 0 { return .Later }
+    if !(std.sys.Fs.exists(bare) ?? false) {
+        if !kept_made(dir) { return .Not }
+        let made = forge_git(["init", "--bare", "-q", "--object-format=$format", "--", bare.clone()], env, token, f, FORGE_LIST_MS)
+        let gc = forge_git(["-C", bare.clone(), "config", "gc.auto", "0"], env, token, f, FORGE_LIST_MS)
+        let mt = forge_git(["-C", bare.clone(), "config", "maintenance.auto", "false"], env, token, f, FORGE_LIST_MS)
         if made.is_err() || gc.is_err() || mt.is_err() {
             kept_drop(root, project, kept_key(repo), "kept.unmade", "its kept repository could not be made")
-            return .None
+            return .Not
         }
-        // Counted from now, so a start that dies here leaves it to the day's sweep.
+        // Counted from now, so a fetch that dies here leaves it to the day's sweep.
         kept_touch(root, project, repo, now)
     }
-    let first = forge_git_in(forge_fetch_args(bare, repo), env, forge_fetch_input(forge_wants(l)), token, FORGE_FETCH_MS)
+    let first = forge_git_in(forge_fetch_args(bare, repo), env, forge_fetch_input(forge_wants(l)), token, f, FORGE_FETCH_MS)
     let fetched: Option<(Listed, Refs)> = match first {
         .Ok(_) => .Some((l, refs)),
+        .Err(why) if why == START_OUT_OF_TIME => return .Later,
         .Err(why) if forge_fsck_refused(why) => {
             forge_refused(dir, set, project, why)
-            return .None
+            return .Not
         },
         // A ref that moved after the listing: listed again, and fetched again, once. Nothing else
         // is tried again: a slow or refused fetch would only cost its time twice.
         .Err(why) if forge_ref_moved(why) => {
-            let again = forge_listing(repo, env, token, project)
+            let again = forge_listing(repo, env, token, project, f, mut out_of_time)
             match again {
                 .Some((l2, r2)) => {
-                    let second = forge_git_in(forge_fetch_args(bare, repo), env, forge_fetch_input(forge_wants(l2)), token, FORGE_FETCH_MS)
+                    let second = forge_git_in(forge_fetch_args(bare, repo), env, forge_fetch_input(forge_wants(l2)), token, f, FORGE_FETCH_MS)
                     match second {
                         .Ok(_) => .Some((l2, r2)),
+                        .Err(why2) if why2 == START_OUT_OF_TIME => return .Later,
                         .Err(why2) => {
-                            if forge_fsck_refused(why2) { forge_refused(dir, kept_set(r2, format), project, why2) } else { forge_unfetched(keep, repo, why2) }
+                            if forge_fsck_refused(why2) { forge_refused(dir, kept_set(r2, format), project, why2) } else { forge_unfetched(keep, repo, why2, f) }
                             .None
                         },
                     }
                 },
-                .None => .None,
+                .None => return if out_of_time { .Later } else { .Not },
             }
         },
         .Err(why) => {
-            forge_unfetched(keep, repo, why)
+            forge_unfetched(keep, repo, why, f)
             .None
         },
     }
-    let .Some((_, got)) = fetched else { return .None }
+    let .Some((_, got)) = fetched else { return .Not }
     // Its refs become the listed ones, so its next fetch tells the forge what it has.
-    let had = forge_git(["-C", bare.clone(), "for-each-ref", "--format=%(refname)"], env, token, FORGE_LIST_MS)
-    if forge_git_in(["-C", bare.clone(), "update-ref", "--stdin"], env, forge_ref_updates(got, had.ok() ?? ""), token, FORGE_LIST_MS).is_err() {
+    let had = forge_git(["-C", bare.clone(), "for-each-ref", "--format=%(refname)"], env, token, Fetching {}, FORGE_LIST_MS)
+    if forge_git_in(["-C", bare.clone(), "update-ref", "--stdin"], env, forge_ref_updates(got, had.ok() ?? ""), token, Fetching {}, FORGE_LIST_MS).is_err() {
         std.Log.log(.Info, "node.keep", "the repository of project $project is not kept for this start: its refs could not be set", [.Str(telemetry.STATE, "kept.unfetched")])
-        return .None
+        return .Not
     }
     kept_touch(root, project, repo, now)
     let ms = (std.sys.Clock.now() - t0) / 1_000_000
     std.Log.log(.Info, "node.keep", "the forge's repository of project $project was listed and fetched into what this machine keeps in $ms ms", [.Str(telemetry.STATE, "kept.fetched"), .Uint(telemetry.DURATION_MS, ms)])
     let got_format = if got.head.len() == 64 { "sha256" } else { "sha1" }
-    // Into an empty repository, the one pack git kept is exactly what the ids reach: the start's
-    // pack as it is, not packed again.
+    // Into an empty repository, the one pack git kept is exactly what the ids reach: the pack as
+    // it is, not packed again.
     let fresh = if empty { forge_one_pack(bare) } else { "" }
-    .Some(ForgeReady { path: bare, refs: got, format: got_format, fresh })
+    .Ready { r: ForgeReady { path: bare, refs: got, format: got_format, fresh } }
+}
+
+/// Whether the kept repository `bare` holds no object: not there, or made and never fetched into
+/// (a fetch that ended). A start never fetches such a one whole; the background does.
+pub fn repo_empty(bare: str) -> bool needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(bare) ?? false) { return true }
+    for e in std.sys.Fs.list(std.path.join(bare, "objects/pack")) ?? [] { if e.name.ends_with(".pack") { return false } }
+    for e in std.sys.Fs.list(std.path.join(bare, "objects")) ?? [] { if e.name.len() == 2 { return false } }
+    true
 }
 
 /// The name of the one pack in repository `bare`, with its index and no `.keep`, when it holds
@@ -378,8 +479,15 @@ priv fn forge_refused(dir: str, set: str, project: str, why: str) needs { std.Lo
     std.Log.log(.Warn, "node.keep", "the repository of project $project is not kept for this set of refs: git refused what the forge sent: $why", [.Str(telemetry.STATE, "kept.refused")])
 }
 
-priv fn forge_unfetched(keep: KeepAt, repo: str, why: str) needs { std.Log, std.sys.Fs, std.sys.Clock } {
-    if forge_too_slow(why) {
+/// A fetch that failed: said, and remembered for a day when it ran out of its own time in the
+/// background. A start's time running out, or the node ending it, is never the forge's and is not
+/// remembered.
+priv fn forge_unfetched(keep: KeepAt, repo: str, why: str, f: Fetching) needs { std.Log, std.sys.Fs, std.sys.Clock } {
+    if why.starts_with(FETCH_ENDED) {
+        std.Log.log(.Info, "node.keep", "the fetch in the background of project ${keep.project}'s repository ended: ${why[FETCH_ENDED.len()..why.len()]}", [.Str(telemetry.STATE, "kept.ended")])
+        return
+    }
+    if f.deadline_ms == 0 && forge_too_slow(why) {
         kept_slow_write(keep.root, keep.project, repo, objstore.unix_now().to_u64() * 1_000)
         std.Log.log(.Warn, "node.keep", "the repository of project ${keep.project} is not kept for a day: its fetch ran out of time: $why", [.Str(telemetry.STATE, "kept.slow")])
         return
@@ -389,10 +497,15 @@ priv fn forge_unfetched(keep: KeepAt, repo: str, why: str) needs { std.Log, std.
 
 /// What the forge lists for this session's person: None, said, when it does not answer or
 /// refuses, and the start goes on unkept (its clone then fails in the forge's own words).
-priv fn forge_listing(repo: str, env: Vec<str>, token: std.Redacted<str>, project: str) -> Option<(Listed, Refs)> needs { std.Log, std.sys.Process } {
-    let said = forge_git(forge_list_args(repo), env, token, FORGE_LIST_MS)
+priv fn forge_listing(repo: str, env: Vec<str>, token: std.Redacted<str>, project: str, f: Fetching, mut out_of_time: bool) -> Option<(Listed, Refs)> needs { std.Log, std.sys.Process, std.sys.Clock } {
+    let said = forge_git(forge_list_args(repo), env, token, f, FORGE_LIST_MS)
     let text = match said {
         .Ok(t) => t,
+        .Err(why) if why == START_OUT_OF_TIME => {
+            out_of_time = true
+            std.Log.log(.Info, "node.keep", "the repository of project $project came in as before: $START_OUT_OF_TIME while the forge listed it", [.Str(telemetry.STATE, "kept.out_of_time")])
+            return .None
+        },
         .Err(why) => {
             std.Log.log(.Info, "node.keep", "the repository of project $project is not kept for this start: the forge did not list it: $why", [.Str(telemetry.STATE, "kept.unlisted_forge")])
             return .None
@@ -448,4 +561,208 @@ pub fn kept_link_repo(root: str, project: str, repo: str, name: str) needs { std
     let sh = std.sys.command("sh")
     sh.args = ["-c", "set -eu; cd \"$1\"; ln -f \"$2/kept.pack\" \"tmp-kept.pack\"; ln -f \"$2/kept.idx\" \"tmp-kept.idx\"; mv -f tmp-kept.pack \"pack-$3.pack\"; mv -f tmp-kept.idx \"pack-$3.idx\"; for f in pack-*; do case \"$$f\" in pack-$3.*) ;; *) rm -f -- \"$$f\";; esac; done; git -C ../.. prune-packed", "mend-kept-link", packs.clone(), dir.clone(), name.clone()]
     let _ = try std.sys.Process.run_status(sh) // discard: a repository not linked takes twice the room until the next start links it; its objects are whole either way
+}
+
+/// What runs of the node's fetch in the background, while it runs: the bridge's pid and git's,
+/// the kept repository and the proxy's socket they name. A node that died leaves it, and the next
+/// start of the node ends each that is verifiably that process (`kept_fetch_clear`).
+@derive(std.Json, Eq, Show)
+pub struct FetchRecord {
+    pub bridge: u64 = 0
+    pub git: u64 = 0
+    pub bare: str = ""
+    pub socket: str = ""
+}
+
+pub fn fetch_record_path(root: str) -> str { std.path.join(keep_root(root), ".fetching") }
+
+priv fn fetch_record_put(root: str, r: FetchRecord) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic(fetch_record_path(root), std.bytes.of_str(std.json.encode(r)).view_of()) // discard: without it a node that dies leaves its child to end by itself, which it does once its bridge is gone
+}
+
+priv fn fetch_record_get(root: str) -> Option<FetchRecord> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(fetch_record_path(root)) ?? ""
+    if text.is_empty() { return .None }
+    (try std.json.decode<FetchRecord>(text)).ok()
+}
+
+priv fn fetch_record_git(root: str, pid: u64) needs { std.sys.Fs } {
+    let .Some(r) = fetch_record_get(root) else { return }
+    let next = r.clone()
+    next.git = pid
+    fetch_record_put(root, next)
+}
+
+priv fn fetch_record_clear(root: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(fetch_record_path(root)) // discard: none is there when nothing ran
+}
+
+/// Whether `cmdline` (a process's `/proc/<pid>/cmdline`, NUL-separated) is the process `r` names
+/// as `which`: the bridge, `bridge --to <its socket>`, or git, a git that names its kept repository.
+/// Nothing else is ever taken for one. Pure.
+pub fn fetch_ours(cmdline: [u8], r: FetchRecord, which: str) -> bool {
+    let args: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    for i in 0..cmdline.len() {
+        if cmdline[i] == 0 {
+            args.push(std.text.from_utf8_lossy(cur.view_of()))
+            cur = std.bytes.Bytes.new()
+        } else {
+            cur.push_bytes(cmdline[i..i + 1])
+        }
+    }
+    if cur.len() > 0 { args.push(std.text.from_utf8_lossy(cur.view_of())) }
+    if args.is_empty() { return false }
+    let base = std.path.file_name(args[0]) ?? ""
+    if which == "bridge" {
+        return !r.socket.is_empty() && args.len() >= 4 && args[1] == "bridge" && args[2] == "--to" && args[3] == r.socket
+    }
+    !r.bare.is_empty() && base == "git" && args.contains(r.bare)
+}
+
+/// Ends what a node that died left of its fetch in the background: each process of its record that
+/// is verifiably that process (`fetch_ours`), by a pidfd, never by a name or a parent's pid; then
+/// the record. Run when the node starts to serve, before anything is served. How many it ended.
+pub fn kept_fetch_clear(root: str) -> u64 needs { std.sys.Fs, linux.Sys } {
+    let .Some(r) = fetch_record_get(root) else { return 0 }
+    let n: u64 = 0
+    for (pid, which) in [(r.bridge, "bridge"), (r.git, "git")] {
+        if pid == 0 { continue }
+        let pidfd = linux.Sys.pidfd_open(pid.to_i64())
+        if pidfd < 0 { continue }
+        // Read once the pid is pinned: the process checked is the one signalled.
+        let cmdline: Vec<u8> = std.sys.Fs.read("/proc/$pid/cmdline") ?? []
+        if fetch_ours(cmdline.view_of(), r, which) && linux.Sys.pidfd_kill(pidfd, 9) == 0 { n += 1 }
+        let _ = linux.Sys.close(pidfd)
+    }
+    fetch_record_clear(root)
+    n
+}
+
+/// A fetch into what this machine keeps, to run in the background once a start's own clone is
+/// done: the pair, and the workspace whose proxy adds its person's login.
+@derive(std.Json, Eq, Show)
+pub struct KeptJob {
+    pub project: str
+    pub repo: str
+    pub workspace: str
+}
+
+pub fn kept_queue_dir(root: str) -> str { std.path.join(keep_root(root), ".queue") }
+
+/// Queues `job`, one for each pair: a later start's takes the place of an earlier one's.
+pub fn kept_enqueue(root: str, job: KeptJob) needs { std.Log, std.sys.Fs } {
+    let dir = kept_queue_dir(root)
+    if !kept_made(keep_root(root)) || !kept_made(dir) { return }
+    let _ = try std.sys.Fs.write_atomic(std.path.join(dir, "${job.project}-${kept_key(job.repo)}"), std.bytes.of_str(std.json.encode(job)).view_of()) // discard: without it the next start queues it again
+    std.Log.log(.Info, "node.keep", "the repository of project ${job.project} is fetched into what this machine keeps in the background, now that its start's own clone is done", [.Str(telemetry.STATE, "kept.queued")])
+}
+
+/// The next job queued, taken off the queue; a file that is not one is dropped.
+pub fn kept_queue_next(root: str) -> Option<KeptJob> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(kept_queue_dir(root)) ?? [] { names.push(e.name.clone()) }
+    names.sort_by { a, b => a.cmp(b) }
+    for n in names {
+        let path = std.path.join(kept_queue_dir(root), n)
+        let text = std.sys.Fs.read_text(path) ?? ""
+        let _ = try std.sys.Fs.remove(path) // discard: one left is taken again, and its fetch finds the pair as it is
+        let job: Option<KeptJob> = (try std.json.decode<KeptJob>(text)).ok()
+        if job is .Some(j) && forge_host_port(j.repo).is_some() { return job }
+    }
+    .None
+}
+
+/// What the node's git in the background runs behind: the lowest CPU priority, and the idle class
+/// of the disk's when `ionice` is there.
+pub fn low_prefix() -> Vec<str> needs { std.sys.Process } {
+    let probe = std.sys.command("ionice")
+    probe.args = ["-c", "3", "true"]
+    let io = match try std.sys.Process.run_status(probe) {
+        .Ok(o) => o.status == (std.sys.Exit.Code { code: 0 }),
+        .Err(_) => false,
+    }
+    if io { ["nice", "-n", "19", "ionice", "-c", "3"] } else { ["nice", "-n", "19"] }
+}
+
+/// The background's fetch of `repo` for `keep` (its workspace and project): one at a time on this
+/// machine, watched, at the lowest priority, within `FORGE_FETCH_MS`, and kept only while the
+/// server's list names the pair. Nothing is kept of a fetch the forge did not list for that person.
+pub fn kept_fetch_later(keep: KeepAt, repo: str) needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, linux.Sys, runtime.Runtime } {
+    if !kept_listed(kept_list(keep.root).view_of(), keep.project, repo) { return }
+    let at = runtime.Runtime.proxy_at(keep.workspace)
+    if at.socket.is_empty() {
+        std.Log.log(.Info, "node.keep", "the repository of project ${keep.project} is not fetched in the background: its workspace's proxy is gone", [.Str(telemetry.STATE, "kept.ended")])
+        return
+    }
+    let lock = kept_lock(keep.root, keep.project, repo)
+    let .Some(l) = move lock else { return }
+    std.Log.log(.Info, "node.keep", "fetching the repository of project ${keep.project} into what this machine keeps, in the background", [.Str(telemetry.STATE, "kept.fetching")])
+    let prefix = low_prefix()
+    let f = Fetching { watch: .Some(FetchWatch { cancel: image_cancel_path(keep.root), root: keep.root.clone(), project: keep.project.clone(), repo: repo.clone(), workspace: keep.workspace.clone() }), prefix: prefix.clone() }
+    let got = forge_ready(keep, at, repo, f)
+    match got {
+        .Ready { r } => {
+            // The pack kept for this very set is there already: nothing to make.
+            if kept_pick(keep.root, keep.project, repo, kept_set(r.refs, r.format)).is_none() { kept_from_fetch(keep, repo, r, prefix) }
+        },
+        _ => {},
+    }
+    l.release()
+}
+
+/// The pack of what the background fetched kept for its set: the one pack a first fetch brought,
+/// as it is, or one made from the kept repository of the listed ids; kept only while the list names
+/// the pair (`kept_keep` looks again once it is in place), and the kept repository linked to it.
+priv fn kept_from_fetch(keep: KeepAt, repo: str, r: ForgeReady, prefix: Vec<str>) needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, linux.Sys } {
+    let root = keep.root
+    let mk = std.sys.command("sh")
+    mk.args = ["-c", "mkdir -p -m 700 \"$1\" && mktemp -d \"$1/pack-XXXXXXXX\"", "mend-scratch", scratch_dir(root)]
+    let made = try std.sys.Process.run_status(mk)
+    let scratch = match made {
+        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) && !o.stdout.trim().is_empty() => o.stdout.trim(),
+        _ => return,
+    }
+    let kept_now = false
+    let bytes_seen: u64 = 0
+    if host_git(["init", "--bare", "-q", "--object-format=${r.format}", "--", scratch.clone()]).is_ok() {
+        let pack: Option<KeptPack> = if r.fresh.is_empty() { pack_of_refs(r.path, r.refs, scratch, prefix) } else {
+            let fp = forge_fresh_pack(r.path, r.fresh)
+            if fp is .Some(p) { link_into(p, std.path.join(scratch, "objects/pack")) }
+            fp
+        }
+        if pack is .Some(p) {
+            bytes_seen = p.bytes
+            kept_now = kept_keep(root, keep.project, repo, kept_set(r.refs, r.format), scratch, p.name, p.sum, p.bytes, objstore.unix_now().to_u64() * 1_000)
+            if kept_now {
+                kept_link_repo(root, keep.project, repo, p.name)
+                std.Log.log(.Info, "node.keep", "the repository of project ${keep.project} is kept on this machine for its next start, fetched in the background", [.Str(telemetry.STATE, "kept.fetched_later"), .Uint(telemetry.BYTES, p.bytes)])
+            }
+        }
+    }
+    if !kept_now {
+        kept_drop(root, keep.project, kept_key(repo), "kept.too_big", "its pack was not kept, so its kept repository goes with it")
+        if bytes_seen > 0 && !kept_fits(bytes_seen, linux.disk_free(keep_root(root)) ?? 0) { kept_big_write(root, keep.project, repo, bytes_seen, objstore.unix_now().to_u64() * 1_000) }
+    }
+    let rm = std.sys.command("rm")
+    rm.args = ["-rf", "--", scratch.clone()]
+    let _ = try std.sys.Process.run_status(rm) // discard: a directory of the node's own state, 0700; what is left of it goes when the node next starts to serve
+}
+
+/// A pack of the kept repository `bare` of exactly what `refs` reach, indexed into `scratch`, at
+/// the lowest priority (`prefix`): its files, sums and size, as a start's would be.
+priv fn pack_of_refs(bare: str, refs: Refs, scratch: str, prefix: Vec<str>) -> Option<KeptPack> needs { std.sys.Fs, std.sys.Process } {
+    let input = std.path.join(scratch, "tips")
+    let wrote = try std.sys.Fs.write(input, std.bytes.of_str(pack_input(refs)))
+    if wrote.is_err() { return .None }
+    let low = std.text.join(prefix, " ")
+    let sh = std.sys.command("sh")
+    sh.args = ["-c", "set -eu; $low git -C \"$1\" pack-objects --revs --stdout < \"$2\" | $low git -C \"$3\" index-pack --stdin", "mend-kept-pack", bare.clone(), input.clone(), scratch.clone()]
+    let ran = try std.sys.Process.run_status(sh)
+    let name = match ran {
+        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) => pack_name(o.stdout),
+        _ => "",
+    }
+    if name.is_empty() { return .None }
+    forge_fresh_pack(scratch, name)
 }

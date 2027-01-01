@@ -92,9 +92,11 @@ pub fn forge_env(proxy: std.Redacted<str>, ca: str, home: str, path: str) -> Vec
         ("protocol.allow", "never"),
         ("protocol.https.allow", "always"),
         ("transfer.bundleURI", "false"),
-        // A fetch that is not getting anywhere ends: under 1 KiB a second for 30 s.
-        ("http.lowSpeedLimit", "1024"),
-        ("http.lowSpeedTime", "30"),
+        // A fetch that gets nothing at all for a minute ends. A forge that is still making its
+        // pack says little or nothing meanwhile (keepalives, or silence behind a buffer), and is
+        // waited for.
+        ("http.lowSpeedLimit", "1"),
+        ("http.lowSpeedTime", "60"),
         // What comes in is kept as the pack it came as, however small: the first fetch's pack is
         // the one the start sends (`forge_fresh`).
         ("fetch.unpackLimit", "1"),

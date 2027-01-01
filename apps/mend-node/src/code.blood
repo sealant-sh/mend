@@ -459,13 +459,23 @@ priv fn pack_refs_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: st
 }
 
 /// A forge's repository `repo` put in `REPO` from what this machine keeps, when the server's list
-/// names it, its workspace's proxy is there for the node's fetch, and no other start holds it:
-/// true once it is in; false when the start goes on to clone it as before.
-priv fn forge_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str, keep: KeepAt) -> bool needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+/// names it, its workspace's proxy is there for the node's fetch, this machine keeps a repository
+/// of it already, and nothing else holds it: true once it is in; false when the start goes on to
+/// clone it as it always has, with `later` when a fetch in the background is to follow the clone.
+/// All it spends on the forge, the listing, the lock and the fetch of what is new, is within
+/// `FORGE_START_MS`; a lock another holds (the background's fetch) is not waited for.
+priv fn forge_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str, keep: KeepAt, mut later: bool) -> bool needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     if keep.root.is_empty() || keep.workspace.is_empty() || forge_host_port(repo).is_none() { return false }
     if !kept_listed(kept_list(keep.root), keep.project, repo) { return false }
     let at = runtime.Runtime.proxy_at(keep.workspace)
     if at.socket.is_empty() { return false }
+    // Nothing kept yet: the start clones as it always has, at no more cost, and the background
+    // fetches it once the clone is done.
+    if repo_empty(kept_repo(keep.root, keep.project, repo)) {
+        later = true
+        return false
+    }
+    let deadline = now_ms() + FORGE_START_MS
     let lock = kept_lock(keep.root, keep.project, repo)
     if lock.is_none() {
         match move lock {
@@ -474,18 +484,19 @@ priv fn forge_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, s
         }
         return false
     }
-    let ready = forge_ready(keep, at, repo)
+    let ready = forge_ready(keep, at, repo, Fetching { deadline_ms: deadline })
     match ready {
-        .Some(r) => {
+        .Ready { r } => {
             let fresh: Option<KeptPack> = if r.fresh.is_empty() { .None } else { forge_fresh_pack(r.path, r.fresh) }
             pack_refs_in(mut c, user, repo, r.path, r.refs, r.format, scratch_root, keep, move lock, true, fresh)?
             true
         },
-        .None => {
+        other => {
             match move lock {
                 .Some(l) => l.release(),
                 .None => {},
             }
+            later = other is .Later
             false
         },
     }
@@ -622,7 +633,8 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, 
     let t0 = std.sys.Clock.now()
     // A forge's repository this machine keeps: the forge answers first, for this person, and what
     // it lists comes from the kept repository. Anything short of that, and the clone is as before.
-    let forged: Result<bool, Broke> = if is_url(repo) { try forge_in(mut c, user, repo, scratch_root, keep) } else { .Ok(false) }
+    let later = false
+    let forged: Result<bool, Broke> = if is_url(repo) { try forge_in(mut c, user, repo, scratch_root, keep, mut later) } else { .Ok(false) }
     if forged is .Err(b) {
         std.Log.log(.Info, "node.keep", "the start did not take the repository from what this machine keeps, and clones it: ${b.why}", [.Str(telemetry.STATE, "kept.unused")])
         need(exec(mut c, user, clear_args(REPO, "/tmp"), "/", [])?, "clear $REPO")?
@@ -634,6 +646,9 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, 
         // gives that request no login: the clone would fail. Mend fetches none, so its files stay
         // the pointers git checks out, as the turn then says (`lfs_pointers`).
         need(exec(mut c, user, ["git", "clone", "--quiet", "--", repo.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?, "git clone $repo")?
+        // Its own clone done, the background fetches it into what this machine keeps, so the two
+        // never share the line.
+        if later { kept_enqueue(keep.root, KeptJob { project: keep.project.clone(), repo: repo.clone(), workspace: keep.workspace.clone() }) }
     } else {
         let path = std.sys.Fs.resolve(repo) catch { _ => fail broke("no repository at $repo") }
         // A shallow clone's bundle names commits it does not hold, and git's clone of it says

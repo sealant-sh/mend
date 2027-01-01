@@ -36,7 +36,36 @@ The first version keeps a repository on the machine's own disk; a forge's is kep
 
 A start of a repository on a forge, when the server's list names it, takes it from what the
 machine keeps, as the sections below say (`apps/mend-node/src/forge_fetch.blood`,
-`forge_keep.blood`):
+`forge_keep.blood`). **A first start costs what a start costs today, never more, and the next is
+fast:**
+- **The first start clones as it always has.** With nothing kept yet, the workspace clones the
+  repository itself, through its proxy, and the start waits for nothing else. Once that clone is
+  done, the node queues the fetch into what it keeps for the background (`kept_enqueue`), so the
+  two never share the line. The price: the first pack goes over the network twice, once for the
+  clone and once for the machine, once per repository and machine.
+- **A later start spends 20 s on the forge at most** (`FORGE_START_MS`), the listing, the pair's
+  lock and the fetch of what is new together. A lock another holds, the background's fetch, is not
+  waited for. Past those 20 s, or on any refusal, it clones as today; when its time ran out, the
+  background brings the rest for the next start. Measured on a CI runner against the stand-in
+  forge (`keptforge_e2e_tests`, its `kept:` lines): before this change the first start at 80 MiB
+  came in 13,541 ms against today's clone's 13,316, and the second in 1,484. At 300 MiB the old
+  way gave the fetch up after 30 s of the forge's silence and then cloned: about 80 s against 49 s.
+  The first start no longer fetches at all.
+- **The background's fetch** runs on the keeper's task (`keep_images_loop`, every 2 s), one at a
+  time on the machine, each the node's own child: the bridge and git, at the lowest CPU priority
+  and the idle disk class (`nice -n 19`, `ionice -c 3`), within 30 minutes in all
+  (`FORGE_FETCH_MS`), ended when it gets nothing for a minute. It is ended at once when the node
+  stops (its stop writes `image.cancel`), when the workspace's proxy goes (the workspace stopped or
+  removed), and when the server's list stops naming the pair (its owner lost access, the project
+  went); each is looked at every second (`fetch_ended`). Its pids are in the node's record
+  (`keep/.fetching`) while it runs; a node that died leaves it, and the next start of the node
+  ends each process that is verifiably that one (its `/proc/<pid>/cmdline`, through a pidfd,
+  `kept_fetch_clear`), never by a name or a parent's pid. A fetch that ran out of its own time is
+  remembered for a day; one the node ended (its workspace gone, the node stopping) is not the
+  forge's fault and is not remembered, and the next start queues it again. Before anything is
+  kept the list must still name the pair (`kept_keep` looks again once the pack is in place), and
+  what is kept is only what the forge listed for that person. A half-made one is never readable:
+  a pack is renamed into place whole, its sums last.
 - **The bridge.** The node's git reaches the workspace's proxy (its own socket, `proxy.sock`, and
   the CA in its egress directory: `Runtime.proxy_at`) through a bridge that is the node's own
   child for this one fetch: `mend-guest bridge --to <proxy.sock> --gate <host>:<port> --limit
@@ -80,8 +109,12 @@ machine keeps, as the sections below say (`apps/mend-node/src/forge_fetch.blood`
   start fetches it again for a day, or until what this machine may keep grows past that. A pack
   fetched whole but too big to keep is remembered the same way. Its starts clone as before, and
   pay for one transfer, not two.
-- **How long it may take.** A listing has 60 s; a fetch 5 minutes in all, and ends sooner when it
-  gets nowhere (under 1 KiB a second for 30 s: `http.lowSpeedLimit`, `http.lowSpeedTime`). Only a
+- **How long it may take.** A start's 20 s; in the background a listing has 60 s, and a fetch 30
+  minutes in all, ending sooner when it gets nothing at all for a minute (1 byte a second over
+  60 s: `http.lowSpeedLimit`, `http.lowSpeedTime`). A forge still making its pack says little or
+  nothing meanwhile: the stand-in forge says nothing until the pack is whole, which at 300 MiB of
+  random data takes git 16.9 s on 32 cores here and about 45 s on a CI runner, and a forge silent
+  for 45 s is still fetched (`keptforge_e2e_tests`). Only a
   ref that moved between the listing and the fetch (the forge's "not our ref") is listed and
   fetched again, once; any other failure goes straight on to the clone. A fetch that ran out of
   time is remembered beside the pair's lock (`<key>.slow`): for a day no start waits for it again,
@@ -92,9 +125,10 @@ machine keeps, as the sections below say (`apps/mend-node/src/forge_fetch.blood`
   system's limit on a command line. What the bridge said of a fetch that came to nothing (a
   refusal, a proxy that did not answer) is a record, scrubbed.
 - **What a person sees meanwhile.** The session says `starting`, as it does through today's
-  clone: the listing and the fetch are part of the start, and the first start of a repository on
-  a machine is where they take the longest. Its steps are the node's records (`kept.fetched`,
-  `start.code`, with how long each took and which way the code came).
+  clone, for as long: a later start's listing is within its 20 s, and the background's fetch is
+  after the start. Its steps are the node's records (`kept.queued`, `kept.fetching`,
+  `kept.fetched`, `kept.fetched_later`, `start.code`, with how long each took and which way the
+  code came).
 - **A refusal git makes** of an object (`transfer.fsckObjects`) is remembered with its set of refs
   (`refused` in the pair's directory), said once, and that set is never fetched again. A new set
   is tried.
@@ -258,8 +292,5 @@ Not built yet.
   made from the kept repository on the node. The transfer from the forge is already only the new
   objects.
 - Keeping before the first message (above).
-- A fetch too slow for a start, carried on in the background: git cannot resume a pack, so today a
-  fetch that runs out of time is thrown away and remembered for a day (`<key>.slow`). Better, it
-  would go on under the pair's lock while that start clones as before, so the next start finds the
-  repository kept. It needs the lock held past the start, and the start's proxy and login past the
-  start's own end.
+- The pack from the workspace's own clone, checked against the ids the forge listed, in place of
+  the background's second transfer of the first pack.

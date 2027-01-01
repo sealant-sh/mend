@@ -999,6 +999,10 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str, q: telemetry.export
     // And what a node killed between a rename and a remove left there, before any start runs.
     let left = kept_clear_leftovers(cfg.ctx.root, true)
     if left > 0 { std.Log.log(.Info, "node.keep", "removed $left half-made or half-dropped kept repositories an earlier start left", [.Uint(telemetry.COUNT, left)]) }
+    // And what a node that died left running of a fetch in the background: each that is verifiably
+    // that process, by its record.
+    let ended = kept_fetch_clear(cfg.ctx.root)
+    if ended > 0 { std.Log.log(.Info, "node.keep", "ended $ended processes an earlier node's fetch in the background left running", [.Str(telemetry.STATE, "kept.ended"), .Uint(telemetry.COUNT, ended)]) }
     if cfg.no_keep {
         let n = kept_forget_all(cfg.ctx.root)
         std.Log.log(.Info, "node.keep", "this machine keeps no repositories (--no-keep)${if n > 0 { ": it forgot the $n it kept" } else { "" }}", [.Str(telemetry.STATE, "kept.off"), .Uint(telemetry.COUNT, n)])
