@@ -132,7 +132,7 @@ Migration 31 (`m0031_repository_names.blood`):
   - what a diff, a landing, a pull request and a tool call read of a session (`ChangeOf.repo`,
     `checkpoints.blood`);
   - the addresses the first repository had (`addresses.blood`);
-  - the packs a machine keeps (`kept.blood`).
+  - the packs a machine keeps (`kept.blood`), until PR 2a, where a machine keeps each repository.
 
   Before, these read the first repository three ways: `position = 1`, `min(position)` and
   `ORDER BY position LIMIT 1`. The view is a `NOT EXISTS` of a lower position, so Postgres folds it
