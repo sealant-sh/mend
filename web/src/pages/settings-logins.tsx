@@ -3,7 +3,6 @@ import { CopyField } from "@mend/ui/components/copy-field";
 import { Segmented } from "@mend/ui/components/segmented";
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -21,6 +20,7 @@ import { type FormEvent, useRef, useState } from "react";
 import type { Failure } from "#/api/client.ts";
 import type { LoginView } from "#/api/generated.ts";
 import { connectLogin, removeLogin } from "#/api/routes.ts";
+import { useFocusAfterChange } from "#/components/focus-back.ts";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
 import { GitLoginsSection } from "#/pages/git-logins.tsx";
@@ -131,19 +131,22 @@ function LoginRow({ agent, login, now, onNoLogins }: { readonly agent: Agent; re
   const [connecting, setConnecting] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [removeFailed, setRemoveFailed] = useState<Words | null>(null);
+  const [pending, setPending] = useState(false);
+  // A removed login's row has no Remove…: focus goes to the logins, once they are read again.
+  const after = useFocusAfterChange<HTMLButtonElement>();
   const name = AGENT_NAMES[agent];
   const trouble = login === null ? null : loginTrouble(login);
   const opener = login === null ? "Connect…" : login.state === "refused" ? "Reconnect…" : "Replace…";
   const remove = async () => {
+    setPending(true);
     const r = await removeLogin(agent);
     if (r.ok) {
-      setRemoving(false);
       setRemoveFailed(null);
       await queryClient.invalidateQueries({ queryKey: ["logins"] });
-      return;
-    }
+      after.made();
+    } else setRemoveFailed(failureWords(r.failure, "Removing the login"));
+    setPending(false);
     setRemoving(false);
-    setRemoveFailed(failureWords(r.failure, "Removing the login"));
   };
   return (
     <>
@@ -163,7 +166,15 @@ function LoginRow({ agent, login, now, onNoLogins }: { readonly agent: Agent; re
         control={
           <>
             {login === null ? null : (
-              <Button variant="ghost" className="max-lg:h-11" onClick={() => setRemoving(true)}>
+              <Button
+                ref={after.ref}
+                variant="ghost"
+                className="max-lg:h-11"
+                onClick={() => {
+                  after.arm();
+                  setRemoving(true);
+                }}
+              >
                 Remove…
               </Button>
             )}
@@ -186,7 +197,7 @@ function LoginRow({ agent, login, now, onNoLogins }: { readonly agent: Agent; re
         />
       ) : null}
       <AlertDialog open={removing} onOpenChange={setRemoving}>
-        <AlertDialogContent>
+        <AlertDialogContent finalFocus={after.finalFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove your {name} login?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -196,9 +207,10 @@ function LoginRow({ agent, login, now, onNoLogins }: { readonly agent: Agent; re
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => void remove()}>
-              Remove login
-            </AlertDialogAction>
+            {/* Not the dialog's own action, which closes it at once: it closes once the logins are read again. */}
+            <Button variant="destructive" className="max-lg:h-11" disabled={pending} onClick={() => void remove()}>
+              {pending ? "Removing…" : "Remove login"}
+            </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

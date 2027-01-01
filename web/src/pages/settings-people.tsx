@@ -10,7 +10,7 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import type { Invitation, InvitationList } from "#/api/generated.ts";
 import { changeRole, createInvitation, leaveOrg, listInvitations, removeMember, resetLink, revokeInvitation } from "#/api/routes.ts";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
-import { useFocusBack } from "#/components/focus-back.ts";
+import { useFocusAfterChange, useFocusBack } from "#/components/focus-back.ts";
 import { ShownOnce } from "#/components/shown-once.tsx";
 import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
 import { invitationState, leavingWords, type Member, peopleRefusal, type PeopleRefusal, removalWords, roleWord, who } from "#/lib/people.ts";
@@ -197,23 +197,30 @@ function MemberRow({ m, org, self, owner, roleRef }: { readonly m: Member; reado
   const [link, setLink] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const [stepping, setStepping] = useState(false);
-  const opener = useRef<HTMLButtonElement>(null);
-  const select = useRef<HTMLSelectElement | null>(null);
+  // A removed person's row goes, and so does the role control of someone who stepped down as owner:
+  // focus goes to the list of members once it is read again (`useFocusAfterChange`).
+  const removal = useFocusAfterChange<HTMLButtonElement>();
+  const stepDown = useFocusAfterChange<HTMLSelectElement>();
+  const [pending, setPending] = useState(false);
   const id = useId();
   const named = who(m);
-  const setRole = async (role: string) => {
+  const setRole = async (role: string): Promise<boolean> => {
     setFailure(null);
     const r = await changeRole(m.person, { role });
     if (r.ok) {
-      void queryClient.invalidateQueries({ queryKey: ["org"] });
       // Your own role is also what the console knows of you.
-      if (self) void queryClient.invalidateQueries({ queryKey: ["me"] });
+      await Promise.all([queryClient.invalidateQueries({ queryKey: ["org"] }), self ? queryClient.invalidateQueries({ queryKey: ["me"] }) : Promise.resolve()]);
     } else setFailure(peopleRefusal(r.failure, "The change"));
+    return r.ok;
   };
   // Stepping down from owner yourself can't be taken back by you: it asks first.
-  const choose = (role: string) => (self && m.role === "owner" && role !== "owner" ? setStepping(true) : void setRole(role));
+  const choose = (role: string) => {
+    if (!(self && m.role === "owner" && role !== "owner")) return void setRole(role);
+    stepDown.arm();
+    setStepping(true);
+  };
   const bindSelect = (el: HTMLSelectElement | null) => {
-    select.current = el;
+    stepDown.ref.current = el;
     if (roleRef !== undefined) roleRef.current = el;
   };
   const reset = async () => {
@@ -223,13 +230,14 @@ function MemberRow({ m, org, self, owner, roleRef }: { readonly m: Member; reado
     else setFailure(peopleRefusal(r.failure, "The reset link"));
   };
   const remove = async () => {
+    setPending(true);
     const r = await removeMember(m.person);
+    if (r.ok) {
+      await queryClient.invalidateQueries({ queryKey: ["org"] });
+      removal.made();
+    } else setFailure(peopleRefusal(r.failure, "Removing them"));
+    setPending(false);
     setRemoving(false);
-    if (r.ok) void queryClient.invalidateQueries({ queryKey: ["org"] });
-    else {
-      setFailure(peopleRefusal(r.failure, "Removing them"));
-      requestAnimationFrame(() => opener.current?.focus());
-    }
   };
   return (
     <SettingRow
@@ -261,10 +269,10 @@ function MemberRow({ m, org, self, owner, roleRef }: { readonly m: Member; reado
                 open={stepping}
                 onOpenChange={(o) => {
                   setStepping(o);
-                  if (!o) requestAnimationFrame(() => select.current?.focus());
+                  if (!o) stepDown.cancelled();
                 }}
               >
-                <AlertDialogContent>
+                <AlertDialogContent finalFocus={stepDown.finalFocus}>
                   <AlertDialogHeader>
                     <AlertDialogTitle>Stop being an owner of {org}?</AlertDialogTitle>
                     <AlertDialogDescription>
@@ -276,12 +284,17 @@ function MemberRow({ m, org, self, owner, roleRef }: { readonly m: Member; reado
                     <Button
                       variant="destructive"
                       className="max-lg:h-11"
+                      disabled={pending}
                       onClick={() => {
-                        setStepping(false);
-                        void setRole("member");
+                        setPending(true);
+                        void setRole("member").then((ok) => {
+                          if (ok) stepDown.made();
+                          setPending(false);
+                          setStepping(false);
+                        });
                       }}
                     >
-                      Become a member
+                      {pending ? "Stepping down…" : "Become a member"}
                     </Button>
                   </AlertDialogFooter>
                 </AlertDialogContent>
@@ -292,17 +305,21 @@ function MemberRow({ m, org, self, owner, roleRef }: { readonly m: Member; reado
                 <Button variant="outline" size="sm" className="max-lg:h-11" onClick={() => void reset()} aria-label={`Reset link for ${named}`}>
                   Reset link
                 </Button>
-                <Button ref={opener} variant="outline" size="sm" className="max-lg:h-11" onClick={() => setRemoving(true)} aria-label={`Remove ${named}…`}>
+                <Button
+                  ref={removal.ref}
+                  variant="outline"
+                  size="sm"
+                  className="max-lg:h-11"
+                  onClick={() => {
+                    removal.arm();
+                    setRemoving(true);
+                  }}
+                  aria-label={`Remove ${named}…`}
+                >
                   Remove…
                 </Button>
-                <AlertDialog
-                  open={removing}
-                  onOpenChange={(o) => {
-                    setRemoving(o);
-                    if (!o) requestAnimationFrame(() => opener.current?.focus());
-                  }}
-                >
-                  <AlertDialogContent>
+                <AlertDialog open={removing} onOpenChange={setRemoving}>
+                  <AlertDialogContent finalFocus={removal.finalFocus}>
                     <AlertDialogHeader>
                       <AlertDialogTitle>
                         Remove {named} from {org}?
@@ -316,8 +333,8 @@ function MemberRow({ m, org, self, owner, roleRef }: { readonly m: Member; reado
                     </ul>
                     <AlertDialogFooter>
                       <AlertDialogCancel>Keep {m.name}</AlertDialogCancel>
-                      <Button variant="destructive" className="max-lg:h-11" onClick={() => void remove()}>
-                        Remove {named}
+                      <Button variant="destructive" className="max-lg:h-11" disabled={pending} onClick={() => void remove()}>
+                        {pending ? "Removing…" : `Remove ${named}`}
                       </Button>
                     </AlertDialogFooter>
                   </AlertDialogContent>
