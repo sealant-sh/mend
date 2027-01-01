@@ -510,6 +510,14 @@ test "cli rows S: each command that needs only a server, run as built" {
             for x in p { od.push(x.clone()) }
             let dis = as(cli, ada, od, "")?
             check(mut failures, ok(dis) && !api_get(root, port, carol_key, "/auth/me")?.contains("\"name\":\"Carol\""), "34: mend operator disable: her key is refused: $dis")
+            // 34b: enabled again; a second time is refused in the server's words, so the first took.
+            let oe: Vec<str> = ["operator", "enable", carol.clone()]
+            for x in p { oe.push(x.clone()) }
+            let en = as(cli, ada, oe.clone(), "")?
+            let again = as(cli, ada, oe, "")?
+            check(mut failures, ok(en) && again.code != 0 && again.err.contains("not disabled"), "34b: mend operator enable, then again refused as not disabled: $en / $again")
+            // Her old key stays revoked: enabling gives back no old secret.
+            check(mut failures, !api_get(root, port, carol_key, "/auth/me")?.contains("\"name\":\"Carol\""), "34b: her old key is still refused after mend operator enable")
             // 19: leaving one's only organization is refused in words; with two it works.
             let dan_file = std.path.join(root, "dan.join")
             let di_args: Vec<str> = ["invite"]
