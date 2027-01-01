@@ -1,0 +1,63 @@
+namespace node
+
+// The bundle a repository on the node's machine goes into a workspace as, made with `bundle_args`
+// on repositories of the test's own and cloned as the guest clones it. Needs git on PATH.
+
+/// Runs `script` in bash with no git config of the machine's, and gives its standard output.
+priv fn bsh(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", "set -eu\nexport GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null HOME=/nonexistent GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t\n$script"]
+    std.sys.Process.run(c)?.stdout.trim()
+}
+
+priv fn bsh_ok(script: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", script.clone()]
+    match try std.sys.Process.run_status(c) { .Ok(o) => o.status == (std.sys.Exit.Code { code: 0 }), .Err(_) => false }
+}
+
+@tag("git")
+@timeout(ms: 300_000)
+test "a bundle has every branch and tag, a big text file's loose versions keep their deltas, the workspace keeps no threshold, and a shallow clone is told apart" {
+    provide { std.sys.Host } {
+        let d = bsh("mktemp -d \"$${TMPDIR:-/tmp}/mend-bundle.XXXXXX\"")?
+        defer { let _ = bsh_ok("rm -rf '$d'") }
+        // A lockfile of 2 MiB with 20 versions packed and 20 loose, as a repository has between
+        // two of git's own repacks, a loose random file of 9 MiB, a branch, two tags and a link.
+        let _ = bsh("git init -q -b main '$d/src' && cd '$d/src' && seq 1 300000 | sed 's/^/\"pkg-&\": \"1.0.0\",/' > lock.json && ln -s lock.json link && git add -A && git commit -qm lock && for i in $$(seq 1 40); do sed -i \"$${i}s/.*/\\\"changed-$$i\\\": 1,/\" lock.json; git commit -qam \"lock $$i\"; [ $$i = 20 ] && git gc -q; done; head -c 9M /dev/urandom > big.bin && git add big.bin && git commit -qm big && git branch feature HEAD~3 && git tag -a v1 -m v1 HEAD~5 && git tag light HEAD~7")?
+        let loose = bsh("git -C '$d/src' count-objects | cut -d' ' -f1")?
+        let args: Vec<str> = []
+        for a in bundle_args("$d/src") { args.push("'$a'") }
+        let _ = bsh("git ${std.text.join(args, " ")} > '$d/b.bundle' && git clone -q '$d/b.bundle' '$d/ws'")?
+        let heads = bsh("git -C '$d/src' for-each-ref --format='%(objectname) %(refname:strip=2)' refs/heads")?
+        let cloned = bsh("git -C '$d/ws' for-each-ref --format='%(objectname) %(refname:strip=3)' refs/remotes/origin | grep -v ' HEAD$$'")?
+        let tags = bsh("git -C '$d/src' for-each-ref --format='%(objectname) %(refname)' refs/tags")?
+        let tags_ws = bsh("git -C '$d/ws' for-each-ref --format='%(objectname) %(refname)' refs/tags")?
+        let fsck = bsh("git -C '$d/ws' fsck --strict --no-dangling 2>&1; echo \"fsck exit $$?\"")?
+        let link = bsh("readlink '$d/ws/link'")?
+        // The threshold is the host's command's alone: the workspace's repository never has it.
+        let threshold = bsh("git -C '$d/ws' config --get core.bigFileThreshold || echo none")?
+        // A clone of depth 1 is said to be shallow, and the repository itself is not.
+        let _ = bsh("git clone -q --depth 1 'file://$d/src' '$d/shallow'")?
+        let shallow = is_shallow("$d/shallow")
+        let whole = is_shallow("$d/src")
+        // What the workspace keeps: the 9 MiB that will not compress, and the lockfile's 40
+        // versions as deltas of each other, about 1 MiB. Without them it is more than 30 MiB.
+        let kept = std.num.parse_u64(bsh("du -sk '$d/ws/.git/objects' | cut -f1")?) ?? 0
+        let loose_n: u64 = std.num.parse_u64(loose) ?? 0
+        assert loose_n >= 40
+        assert heads.lines().len() == 2 && heads == cloned
+        assert tags.lines().len() == 2 && tags == tags_ws
+        assert fsck.ends_with("fsck exit 0")
+        assert link == "lock.json"
+        assert threshold == "none"
+        assert shallow && !whole
+        assert kept > 9 * 1024 && kept < 12 * 1024
+    }
+}
+
+test "the bundle's git looks for no delta for a loose file of 8 MiB or more, and writes the bundle on its output" {
+    let a = bundle_args("/srv/repo")
+    assert a == ["-c", "core.bigFileThreshold=8m", "-C", "/srv/repo", "bundle", "create", "--quiet", "-", "--all"]
+    assert BUNDLE_PIECE == guestproto.MAX_FILE
+}

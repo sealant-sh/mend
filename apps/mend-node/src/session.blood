@@ -78,11 +78,23 @@ pub fn Ran.why(r: Ran) -> str {
 
 /// Runs `argv` in the workspace as `user` and waits for it to end, under a name of its own.
 pub fn exec(mut c: guesthost.Conn<runtime.Channel>, user: str, argv: Vec<str>, cwd: str, extra_env: Vec<str>) -> Ran needs { std.sys.Clock, std.sys.Random } fails { Broke } {
+    let name = exec_start(mut c, user, argv, cwd, extra_env)?
+    exec_wait(mut c, name, argv[0])?
+}
+
+/// Starts `argv` in the workspace as `user`, attached, under a name of its own, which it returns:
+/// its input is open until `CloseInput`, and `exec_wait` collects what it left.
+pub fn exec_start(mut c: guesthost.Conn<runtime.Channel>, user: str, argv: Vec<str>, cwd: str, extra_env: Vec<str>) -> str needs { std.sys.Clock, std.sys.Random } fails { Broke } {
     let name = "x-${random_hex(6)?}"
     let what = argv[0].clone()
     let s = guestproto.Start { name: name.clone(), argv: argv.clone(), env: agent_env(user, extra_env), cwd: cwd.clone(), user: .Name { name: user.clone() }, io: .Pipes }
     c.start(s) catch { e => fail guest_failed("start $what", e) }
     c.attach(name, 0) catch { e => fail guest_failed("attach to $what", e) }
+    name
+}
+
+/// Waits for process `name`, started by `exec_start`, to end, and removes its record.
+pub fn exec_wait(mut c: guesthost.Conn<runtime.Channel>, name: str, what: str) -> Ran needs { std.sys.Clock } fails { Broke } {
     let f = guesthost.Follow.new(name, 0)
     let ran = Ran { exit: .Code { code: 255 }, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
     while !f.done() {

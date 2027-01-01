@@ -194,17 +194,111 @@ An operator's `--image` is theirs. One that is not here is asked of its registry
 
 ### A repository on the machine's own disk: our own waste
 
-30 of the 40 s is `git bundle create --all`, remade at every start. The measuring repository was
-the worst case: loose objects of random bytes, compressed and delta-searched each time, so the
-design should not be built around the 30 s. But a bundle remade for every start is waste whatever
-the repository. Two fixes need no design, and go as one small PR after this page:
+30 of the 40 s was `git bundle create --all`, remade at every start. The measuring repository was
+the worst case: loose objects of random bytes, compressed and delta-searched each time. A
+repository of the common shape, packed, makes its bundle in a fifth of a second. What its people
+wait for is the bundle going in and git's clone of it.
 
-- **Copy git's own packs as they are,** the way `clone --local` does, or have `pack-objects`
-  reuse every pack it can, rather than keeping a bundle and its upkeep. Whichever is least,
-  measured on a packed repository of a common shape (a few thousand commits of text, a 100 MB
-  pack) as well as this one.
-- **One stream into the guest,** or bigger pieces, in place of 601 requests that each fork the
-  guest's writer. That is 6.4 s in Docker and 1.9 s in a microVM.
+**What a new workspace does now** (`apps/mend-node/src/code.blood`). Nothing is kept between
+starts, so nothing can go stale: a new workspace is cloned from the repository as it is at that
+start, every branch and tag and the newest commits. A workspace that is here keeps its own clone,
+and one that moved comes from its saves, never from the path.
+
+- **The bundle costs what its repository costs.**
+  - What git has packed goes in as it is in its pack, deltas and all.
+  - A loose file of 8 MiB or more goes in with no delta search (`core.bigFileThreshold=8m`). That
+    search cost seconds for each such file, and almost never finds a delta.
+  - A smaller loose file is searched as before. `pack.window=0` was weighed and refused: the
+    workspace keeps the pack it gets, and with no deltas a lockfile's loose versions made it many
+    times larger (1.6 MiB became 29 MiB for 40 versions of a 2 MiB file), and every save of it.
+- **One stream in.**
+  - One process of the guest's writes its input to the bundle's file, and git's output goes to it
+    as git makes it, in pieces of 512 KiB.
+  - The guest takes no more while 1 MiB of its input is unwritten, and the node waits for room. So
+    however slow the guest, the node holds one piece and git waits on its pipe.
+  - It replaces 601 requests that each forked the guest's writer.
+- **Only a whole bundle is cloned.** The file is closed, and the clone starts, only once git has
+  exited 0. Otherwise the guest's process is stopped, what came in is removed, and the turn says
+  git's own words and how much had come in.
+- **A full disk is said as one.** When the bundle or the clone does not fit, the words name the
+  workspace's disk, not git. The bundle is removed as soon as it is cloned, and a start removes
+  any bundle an earlier start cut short left in `/tmp` (a node that died mid-stream), with the
+  clone it clears.
+- **What came in before comes in the same way:**
+  - a file in Git LFS stays its pointer;
+  - a submodule is its link and its `.gitmodules` entry, with nothing of it cloned;
+  - a shallow repository on the machine still cannot be cloned: its bundle names commits it does
+    not hold. Before, each session failed with git's "remote did not send all necessary
+    objects". Now the node asks git first (`rev-parse --is-shallow-repository`) and says: "This
+    repository has only part of its history (a shallow clone). Run git fetch --unshallow in it,
+    then try again." A pack sent straight into `index-pack` with its `shallow` file beside it
+    could carry a shallow history whole, if that way is built (below).
+- **The threshold stays with the host's git.** It is given with `-c` on the bundle's command
+  alone, so the workspace's repository has none, and the clone repacks nothing.
+
+The node says each bundle's size and its time (`start.clone.bundle`), and git's clone of it
+(`start.clone.git`). `clone_measure_tests.blood` (tag `measure`) measures both shapes by hand:
+`tooling/clone-shape.py` makes the common one.
+
+### Measured
+
+On CI's runners, five new sessions of each shape one after another on one node, the old way and
+the new in the same run (a draft never merged, #2374). Each is the median of the five, in ms, from
+the prompt sent to the turn settled with the replay agent, whose own part is a few ms. The
+microVM's first start of each shape also built its root disk, about 11 s, in the old way and the
+new alike; the median leaves it out.
+
+**The common shape:** 3000 commits, 84 MiB packed, an 82 MiB bundle.
+
+| | old | new |
+| :--- | ---: | ---: |
+| Docker: prompt to settled | 7263 | 6846 |
+| of it, the bundle going in | 2703 | 2344 |
+| of it, git's clone in the guest | 2675 | 2649 |
+| microVM: prompt to settled | 6023 | 5735 |
+| of it, the bundle going in | 1093 | 971 |
+| of it, git's clone in the guest | 3179 | 3226 |
+
+**What a person gains:** a repository of the usual kind on their own machine starts its first turn
+0.3 to 0.4 s sooner, about a twentieth of the wait. One with big files git has not packed yet starts in half the
+time, 22 s in place of 44 in Docker, 19 in place of 45 in a microVM.
+
+**The random shape:** 300 MiB of random bytes, loose, in 30 commits, a 300 MiB bundle.
+
+| | old | new |
+| :--- | ---: | ---: |
+| Docker: prompt to settled | 44362 | 22163 |
+| of it, the bundle going in | 37080 | 14986 |
+| of it, git's clone in the guest | 3258 | 3152 |
+| microVM: prompt to settled | 44749 | 18917 |
+| of it, the bundle going in | 36852 | 10958 |
+| of it, git's clone in the guest | 3751 | 3695 |
+
+- **The guest's disk:** the bundle is the size it was, 82 MiB for the common shape and 300 MiB for
+  the random one. The threshold changes how long git looks for deltas, not what it writes.
+- **`pack-objects` straight into `index-pack`, measured and not built:** it spares the clone (0.3
+  to 0.5 s left of git's part). But the pack takes longer to go in, as `index-pack` works while it
+  arrives. For the common shape it came to 6077 ms in Docker (0.8 s less than the new way) and 5989
+  in a microVM (0.25 s more). For the random one, 20834 (1.3 s less) and 19364 (0.4 s more). That is
+  1.3 s at most, and in microVMs it is slower, so it is not built. It would be worth building for a shallow repository, whose history it could carry
+  whole.
+- **The node's memory:** the first run read the node's peak (VmHWM) at 104 to 106 MiB for the
+  common shape and 319 to 323 MiB for the random one in the new way, against 20 to 28 MiB in the
+  old. That was the whole bundle, in a node that should hold one piece of it. It did not happen
+  again:
+  - the same stream through the real guest and its relay, on a machine of ours, went from 5 to 8
+    MiB;
+  - a run with the node's own records every 100 ms of the stream and at each step after read 15 to
+    19 MiB, flat through all 300 MiB;
+  - two more runs of the first run's own order and count (the common shape, then the random one,
+    five starts each, sampled from outside every 200 ms) peaked at 22 to 27 MiB, in Docker and
+    microVMs alike.
+
+  Between the first run and the later ones, this PR was rebased onto #2367, which changed the
+  node's restore, ship and slot code. Whether that is what changed it is not known yet: a run of
+  the first base is the next PR's. The e2e keeps the bound on every run in CI: the node's peak may
+  grow by less than 64 MiB over a clone of 300 MiB. It is seen to fail with a node that holds the
+  whole bundle (313 MiB).
 
 ### A forge's repository: not measured
 
@@ -259,7 +353,7 @@ They are worth asking about again when either is true:
    - `mend server start` no longer fails without the image.
    - CI: the tests above, but the upgrade.
 2. **Upgrades and retention of images and disks.** CI: the upgrade test, and nothing left.
-3. **A local repository's clone without the bundle:** git's packs copied, and one stream in.
+3. **A local repository's clone: the bundle's cost cut, and one stream in.**
    Measured on both shapes before and after.
 4. **The forge's clone, measured** through the stand-in forge over TLS and the proxy.
 5. **A kept mirror,** only if 4 says the clone is most of the start.

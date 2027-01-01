@@ -60,6 +60,8 @@ rules describe `main` and do not apply here.
   whose image is ready (`session.Fit.ImagePreparing`, `ImageFailed`), saying so
   (`api.Waiting.ImagePreparing`); `mend nodes` and `mend server status` show it. It keeps its current image and every image a
   workspace names, and forgets any other of its own a day after it was last named (`keep.blood`).
+  A repository on its own machine goes into a new workspace as git's bundle, streamed into one
+  process of the guest's as git makes it and cloned only once it came in whole (`code.blood`).
   `docs/blood-starts.md`. `words.blood`: its codes that may leave; each of
   `serve`'s tasks provides its own export layer (`serve.blood` says why).
 - `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output,

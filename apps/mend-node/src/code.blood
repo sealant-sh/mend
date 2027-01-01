@@ -12,55 +12,128 @@ priv fn need(r: Ran, what: str) fails { Broke } {
     if !r.ok() { fail broke("$what: ${r.why()}") }
 }
 
-/// Writes `piece` to `to`, replacing the file when `first`, appending otherwise.
-priv fn put_piece(mut c: guesthost.Conn<runtime.Channel>, user: str, to: str, piece: [u8], first: bool) -> Option<str> needs { std.sys.Clock } {
-    let data = std.bytes.Bytes.with_capacity(piece.len())
-    data.push_bytes(piece)
-    let wrote = try c.done(.WriteFile { path: to.clone(), data: data.into_vec(), mode: 384, user: .Name { name: user.clone() }, append: !first })
-    match wrote {
-        .Ok(_) => .None,
-        .Err(e) => .Some("writing the bundle: ${show_error(e)}"),
-    }
+/// git's bundle of every branch and tag of the repository at `path`, on its standard output.
+/// An object git has packed goes in as it is in its pack, delta and all; a loose one of 8 MiB or
+/// more goes in without git looking for a delta for it (`core.bigFileThreshold`), which costs
+/// seconds for each such file and almost never finds one. A smaller loose one is looked at as
+/// before: the workspace keeps the pack it gets, and a lockfile's loose versions without their
+/// deltas would make that pack, and every save of it, many times larger.
+pub fn bundle_args(path: str) -> Vec<str> {
+    ["-c", "core.bigFileThreshold=8m", "-C", path.clone(), "bundle", "create", "--quiet", "-", "--all"]
 }
 
-/// Streams a bundle of every branch of the repository at `path` into the workspace at `to`,
-/// as `user`, a piece at a time.
-priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str) needs { std.sys.Process, std.sys.Clock } fails { Broke } {
+/// Bytes of git's output the node holds at most before they go in: one piece of the guest's.
+pub const BUNDLE_PIECE: u64 = 524_288
+
+/// How git's bundle went into the guest's process `name`.
+priv enum Poured {
+    /// git exited 0, and all it wrote was taken: `bytes` of it.
+    Whole { bytes: u64 }
+    /// Not whole, for `why`, after `bytes` had gone in.
+    Cut { why: str, bytes: u64 }
+}
+
+/// git's bundle of `path`, written into process `name`'s input as git makes it, a piece at a
+/// time. The guest refuses more while it has `MAX_INPUT` unwritten, and `write_input` waits for
+/// room, so however slow the guest is the node holds one piece and git waits on its pipe.
+priv fn pour(mut c: guesthost.Conn<runtime.Channel>, name: str, path: str) -> Poured needs { std.sys.Process, std.sys.Clock } {
     let cmd = std.sys.command("git")
-    cmd.args = ["-C", path.clone(), "bundle", "create", "--quiet", "-", "--all"]
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => fail broke("cannot run git: ${std.text.show(e.kind)}") }
+    cmd.args = bundle_args(path)
+    let started = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
+    let child = match move started {
+        .Ok(ch) => ch,
+        .Err(e) => return .Cut { why: "cannot run git: ${std.text.show(e.kind)}", bytes: 0 },
+    }
     child.close_stdin()
-    let piece = std.bytes.Bytes.new()
-    let first = true
-    let failure: Option<str> = .None
+    let piece = std.bytes.Bytes.with_capacity(BUNDLE_PIECE)
+    let bytes: u64 = 0
     let eof = false
-    while !eof && failure.is_none() {
+    while !eof {
         let n = try child.read_stdout_some(mut piece)
         match n {
             .Ok(0) => eof = true,
             .Ok(_) => {},
-            .Err(e) => failure = .Some("reading the bundle: ${std.text.show(e.kind)}"),
+            .Err(e) => {
+                child.abort()
+                return .Cut { why: "reading git's bundle: ${std.text.show(e.kind)}", bytes }
+            },
         }
-        let max = guestproto.MAX_FILE
-        while failure.is_none() && (piece.len() >= max || (eof && (piece.len() > 0 || first))) {
-            let take = std.num.min(max, piece.len())
-            failure = put_piece(mut c, user, to, piece.view_range(0, take), first)
-            first = false
-            let rest = piece.len() - take
-            piece.copy_within(0, take, rest)
-            piece.truncate(rest)
+        if piece.len() >= BUNDLE_PIECE || (eof && piece.len() > 0) {
+            let wrote = try c.write_input(name, piece.view_of())
+            if wrote is .Err(e) {
+                child.abort()
+                return .Cut { why: "the workspace took no more of it: ${show_error(e)}", bytes }
+            }
+            bytes += piece.len()
+            piece.truncate(0)
         }
     }
-    let out = child.close() catch { e => fail broke("git bundle: ${std.text.show(e.kind)}") }
-    if failure is .Some(why) { fail broke(why) }
-    if out.status != (std.sys.Exit.Code { code: 0 }) { fail broke("git bundle create in $path: ${out.stderr.trim()}") }
+    let out = try child.close()
+    match out {
+        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) => .Whole { bytes },
+        .Ok(o) => .Cut { why: "git bundle create: ${std.text.show(o.status)}: ${o.stderr.trim()}", bytes },
+        .Err(e) => .Cut { why: "git bundle create: ${std.text.show(e.kind)}", bytes },
+    }
+}
+
+/// Whether a process's words say a disk was full.
+priv fn disk_full(r: Ran) -> bool {
+    let text = r.err.to_str() ?? ""
+    text.contains("No space left on device") || text.contains("Disk quota exceeded")
+}
+
+priv fn mib(bytes: u64) -> str { "${bytes / 1_048_576} MiB" }
+
+/// Streams a bundle of every branch of the repository at `path` into the workspace at `to`, as
+/// `user`, through one process of the guest's that writes its input to the file. The file is
+/// closed, and so may be cloned, only once git has exited 0: a bundle git cut short (an object
+/// it could not read, the repository repacked under it) never is. Then the guest's process is
+/// stopped, what it wrote removed, and git's own words said. Returns the bundle's size.
+priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str) -> u64 needs { std.sys.Process, std.sys.Clock, std.sys.Random } fails { Broke } {
+    let name = exec_start(mut c, user, ["sh", "-c", "umask 077 && exec cat > \"$1\"", "mend-bundle", to.clone()], "/", [])?
+    match pour(mut c, name, path) {
+        .Whole { bytes } => {
+            c.done(.CloseInput { name: name.clone() }) catch { e => fail guest_failed("the end of the bundle", e) }
+            let wrote = exec_wait(mut c, name, "cat")?
+            if wrote.ok() { return bytes }
+            let _ = exec(mut c, user, ["rm", "-f", to.clone()], "/", [])?
+            if disk_full(wrote) { fail broke("the workspace's disk is full: the bundle of $path, ${mib(bytes)}, did not fit in /tmp") }
+            fail broke("writing the bundle of $path in the workspace: ${wrote.why()}")
+        },
+        .Cut { why, bytes } => {
+            // The guest's process may have ended already (it is what refused more); a stop of one
+            // that has is refused, and its words are what it left.
+            let _ = try c.done(.Stop { name: name.clone(), grace_ms: 1_000 }) // discard: what it left says how it ended
+            let wrote = exec_wait(mut c, name, "cat")?
+            let _ = exec(mut c, user, ["rm", "-f", to.clone()], "/", [])?
+            if disk_full(wrote) { fail broke("the workspace's disk is full: the bundle of $path did not fit in /tmp, after ${mib(bytes)}") }
+            let guest = if wrote.ok() || wrote.err.is_empty() { "" } else { "; in the workspace: ${wrote.why()}" }
+            fail broke("the bundle of $path did not come in whole, after ${mib(bytes)}, and was not cloned: $why$guest")
+        },
+    }
+}
+
+/// What a session of a project on a shallow repository on the node's machine says.
+pub const SHALLOW_WORDS: str = "This repository has only part of its history (a shallow clone). Run git fetch --unshallow in it, then try again."
+
+/// Whether git says the repository at `path` is shallow. One git cannot ask is not called so:
+/// its bundle then says what is wrong in git's words.
+priv fn is_shallow(path: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["-C", path.clone(), "rev-parse", "--is-shallow-repository"]
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(o) => o.status == (std.sys.Exit.Code { code: 0 }) && o.stdout.trim() == "true",
+        .Err(_) => false,
+    }
 }
 
 /// Puts the code from `repo` at `REPO` in the workspace, cloned there by `git` as `user`, and
 /// returns the commit it starts from. A path on this machine goes in as a bundle of its branches.
 /// Run again after a crash, it starts over.
-pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
-    need(exec(mut c, user, ["rm", "-rf", REPO], "/", [])?, "clear $REPO")?
+pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) -> str needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
+    // A start cut short (a node that died mid-stream) may have left its bundle, under a name of
+    // its own, up to the repository's size: it goes with the clone.
+    need(exec(mut c, user, ["sh", "-c", "rm -rf \"$1\" /tmp/mend-code-*.bundle", "mend-clear", REPO], "/", [])?, "clear $REPO and any bundle left in /tmp")?
     // A project made before SSH addresses were refused: the clone could never work (no SSH client
     // in a workspace, and no way out but its proxy), so it says what to do instead of git's words.
     let ssh = api.ssh_problem(repo)
@@ -72,11 +145,21 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) 
         need(exec(mut c, user, ["git", "clone", "--quiet", "--", repo.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?, "git clone $repo")?
     } else {
         let path = std.sys.Fs.resolve(repo) catch { _ => fail broke("no repository at $repo") }
+        // A shallow clone's bundle names commits it does not hold, and git's clone of it says
+        // only "remote did not send all necessary objects": say what to do instead.
+        if is_shallow(path) { fail broke(SHALLOW_WORDS) }
         let bundle = "/tmp/mend-code-${random_hex(6)?}.bundle"
-        send_bundle(mut c, user, path, bundle)?
+        let t0 = std.sys.Clock.now()
+        let bytes = send_bundle(mut c, user, path, bundle)?
+        let t1 = std.sys.Clock.now()
         let cloned = exec(mut c, user, ["git", "clone", "--quiet", bundle.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?
         let _ = exec(mut c, user, ["rm", "-f", bundle], "/", [])?
+        if !cloned.ok() && disk_full(cloned) { fail broke("the workspace's disk is full: git's clone of $path, from its bundle of ${mib(bytes)}, did not fit in $REPO") }
         need(cloned, "git clone of the bundle of $path")?
+        let in_ms = (t1 - t0) / 1_000_000
+        let clone_ms = (std.sys.Clock.now() - t1) / 1_000_000
+        std.Log.log(.Info, "node.start", "the bundle, ${mib(bytes)}, came in in $in_ms ms", [.Str(telemetry.STATE, "start.clone.bundle"), .Uint(telemetry.BYTES, bytes), .Uint(telemetry.DURATION_MS, in_ms)])
+        std.Log.log(.Info, "node.start", "git cloned the bundle in $clone_ms ms", [.Str(telemetry.STATE, "start.clone.git"), .Uint(telemetry.DURATION_MS, clone_ms)])
     }
     // The workspace's git never repacks on its own: a repack writes every object again in new
     // packs, and the next save would upload the whole repository again (docs/blood-capture.md).
