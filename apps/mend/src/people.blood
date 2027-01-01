@@ -22,7 +22,8 @@ pub const ACCESS_HELP: str = """
       mend keys [--json]                             your keys in this organization
       mend keys add <name> [--days N]                a new key, shown once (0 days: never expires)
       mend keys revoke <key id>
-      mend invite [--owner] [--days N] [--note TEXT] a link that makes whoever opens it a member
+      mend invite [--owner] [--days N] [--note TEXT]
+                                                     a link that makes whoever opens it a member
       mend invitations [--json]
       mend invitations revoke <invitation id>
       mend join [--name NAME] [--login LOGIN]        a new account, or the one with that login
@@ -49,6 +50,8 @@ pub const ACCESS_HELP: str = """
       mend operator org invite <org id>              another owner's link
       mend operator reset <person id>
       mend operator disable <person id>
+
+    With --json, each prints the server's answer as one JSON object, indented.
 
     Commands an access key may not do sign in with your password for that one command. Give
     --login NAME (or MEND_LOGIN) for your login. The password is asked for without showing it;
@@ -146,7 +149,7 @@ priv fn next_secret(mut s: Secrets, prompt: str) -> std.Redacted<str> needs { st
         s.read = true
     }
     let .Some(line) = s.lines.get_cloned(s.next) else {
-        say(if s.file.is_empty() { "no password on standard input: give it on its first line, or run mend in a terminal." } else { "${s.file} has no line ${s.next + 1} for the password." })
+        say(if s.file.is_empty() { "no password on standard input: give it on its first line, or run the command in a terminal." } else { "${s.file} has no line ${s.next + 1} for the password." })
         fail done(2)
     }
     s.next += 1
@@ -156,7 +159,7 @@ priv fn next_secret(mut s: Secrets, prompt: str) -> std.Redacted<str> needs { st
 }
 
 /// The login a password sign-in is for: --login, else MEND_LOGIN, else asked.
-priv fn login_name(a: Args) -> str needs { std.sys.Env, std.sys.Stdio } fails { Done } {
+priv fn login_name(mut io: Io, at: Endpoint, a: Args) -> str needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Done } {
     if a.flags.lookup("--login") is .Some(l) { return l.trim() }
     let env = std.sys.Env.var("MEND_LOGIN") ?? ""
     if !env.is_empty() { return env.trim() }
@@ -165,13 +168,41 @@ priv fn login_name(a: Args) -> str needs { std.sys.Env, std.sys.Stdio } fails { 
         let l = typed_line()
         if !l.is_empty() { return l }
     }
-    say("give your login with --login NAME, or set MEND_LOGIN.")
+    say("give your login with --login NAME, or set MEND_LOGIN.${no_login_yet(mut io, at)}")
     fail done(2)
+}
+
+/// What a person whose account has no login yet, and so no password, is told to do, after why a
+/// password sign-in cannot go on: "" when it has one, or the key cannot say. An account made by
+/// `mend server start` or `mend-server create-person` has neither until they are set.
+priv fn no_login_yet(mut io: Io, at: Endpoint) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } {
+    if at.key.is_empty() { return "" }
+    let asked = try call(mut io, at, .Get, api.Route.Me.pattern(), "")
+    let .Ok(r) = asked else { return "" }
+    if r.status != 200 { return "" }
+    let me: Option<api.Me> = try std.json.decode<api.Me>(r.body)
+    let .Some(m) = me else { return "" }
+    if !m.login.is_empty() { return "" }
+    if served_here(at) {
+        return " Your account has no login or password yet: set them on this machine with mend server password --login NAME."
+    }
+    " Your account has no login or password yet: whoever runs the server sets them, with mend-server set-password."
+}
+
+/// Whether `at` is the server `mend server start` runs on this machine.
+priv fn served_here(at: Endpoint) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let root = (try state_dir()).ok() ?? ""
+    if root.is_empty() { return false }
+    let found: Option<Install> = (try load_install(root)).ok() ?? .None
+    let .Some(i) = found else { return false }
+    if i.server_port == 0 { return false }
+    let url = if at.server.url.ends_with("/") { at.server.url[0..at.server.url.len() - 1].clone() } else { at.server.url.clone() }
+    url == "http://127.0.0.1:${i.server_port}" || url == "http://localhost:${i.server_port}" || url == "http://[::1]:${i.server_port}"
 }
 
 /// Signs in with a password for one command: an endpoint that carries the cookie.
 priv fn password_endpoint(mut io: Io, at: Endpoint, a: Args, mut secrets: Secrets) -> Endpoint needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
-    let login = login_name(a)?
+    let login = login_name(mut io, at, a)?
     let password = next_secret(mut secrets, "Password for $login: ")?
     // The one place the password is written out: the body of the sign-in request itself.
     let body = std.json.encode(SignInWire { login: login.clone(), password: password.expose().to_owned() })
@@ -184,7 +215,7 @@ priv fn password_endpoint(mut io: Io, at: Endpoint, a: Args, mut secrets: Secret
         io.sleep(500)?
     }
     if status == 401 {
-        say("wrong login or password.")
+        say("wrong login or password.${no_login_yet(mut io, at)}")
         fail done(3)
     }
     if status == 429 || status == 503 {

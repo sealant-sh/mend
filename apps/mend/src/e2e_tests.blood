@@ -61,6 +61,11 @@ priv struct Srv {
 /// Starts the server on `port`, or a free one when it is 0, and waits until it listens. A port
 /// a killed server just held can take a moment to free, so a bind failure is tried again.
 priv fn start_server(bin: str, url: str, port: u16, extra: Vec<str>) -> Srv needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    start_server_env(bin, url, port, extra, [])?
+}
+
+/// `start_server`, with the whole environment `env` (`NAME=value`) when it is not empty.
+priv fn start_server_env(bin: str, url: str, port: u16, extra: Vec<str>, env: Vec<str>) -> Srv needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let deadline = now_ns() + 60_000_000_000
     loop {
         let cmd = std.sys.command(bin)
@@ -75,6 +80,7 @@ priv fn start_server(bin: str, url: str, port: u16, extra: Vec<str>) -> Srv need
             args.push("/tmp/mend-test-logins-${std.text.to_hex(hex)}.key")
         }
         cmd.args = args
+        if !env.is_empty() { cmd.env = .Some(env.clone()) }
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true })?
         let log = std.bytes.Bytes.new()
         let marker = "listening on http://127.0.0.1:"

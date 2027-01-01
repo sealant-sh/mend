@@ -34,8 +34,13 @@ mend.an unended sequence gives up after MAX_SEQUENCE characters and drops what i
 mend.bytes that are not UTF-8 become one replacement character each
 mend.connect and logins take a forge, and its host
 mend.escape sequences, controls and carriage returns are removed
+mend.every command a person is told to run, in the words of the CLI, the server, the node and the console, begins with a row's command
+mend.every command of the CLI's helps is a row of docs/blood-cli-commands.md, and every row a command of them
 mend.every command reads its flags and operands
 mend.every command the server's words give parses as mend reads it, and names the project by its id, whatever the names
+mend.every flag a help gives a command is run, or said not run and why, and no row names a flag its command lacks
+mend.every help that names --json says what it prints
+mend.every row's test is on a suite's list, or the row says why it is not run
 mend.following a turn shows each event once, and only that turn's
 mend.id: is an id alone: never a name, and ambiguous when two ids start alike
 mend.items, usage, requests and answers of the followed turn are seen, and a kind no version knows is shown

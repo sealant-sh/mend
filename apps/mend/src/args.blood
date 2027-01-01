@@ -12,7 +12,8 @@ pub enum Cmd {
     Access { words: Vec<str> }
     /// `mend server password [--login NAME]`: sets the local person's password.
     ServerPassword { words: Vec<str> }
-    ProjectAdd { name: str, repositories: Vec<str>, json: bool }
+    /// `mend project add [--name N] [--shared] [--json] <url>...`: `shared`, seen by every member.
+    ProjectAdd { name: str, repositories: Vec<str>, json: bool, shared: bool = false }
     ProjectList { json: bool }
     /// `mend codex` and `mend claude`: `prompt` is `None` when it comes from standard input.
     /// With `approvals` (`--ask`) the agent asks before it acts.
@@ -64,7 +65,7 @@ pub enum Cmd {
     Land { session: str, name: str, json: bool, wait: bool = true, pr: bool = false, base: str = "", title: str = "", body: Option<str> = .None }
     /// `mend pr <session> [--base B] [--title T] [--body TEXT] [--list]`: a pull request on GitHub,
     /// or a merge request on GitLab, for the session's last landing, or its requests.
-    Pr { session: str, base: str = "", title: str = "", body: Option<str> = .None, list: bool = false, json: bool, wait: bool = true, show: bool = false, merge: bool = false, method: str = "", pull: str = "" }
+    Pr { session: str, base: str = "", title: str = "", body: Option<str> = .None, list: bool = false, json: bool, wait: bool = true, show: bool = false, merge: bool = false, method: str = "", pull: str = "", head: str = "" }
     /// `mend server start`. Empty fields were not given, so what the install remembers is used.
     /// `boot`: as a service of the user's own, that starts again after a reboot.
     ServerStart { runtime: str, image: str, port: u16, replay_agents: bool = false, boot: bool = false, wait: bool = false }
@@ -149,7 +150,7 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
-        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" {
+        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" || flag == "--shared" {
             if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
             w.switches.push(flag)
             continue
@@ -305,13 +306,13 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
         if sub == "" || sub == "--help" || sub == "-h" { return .Help { topic: "project" } }
         if sub == "add" {
             let topic = "project add"
-            let w = words(args, 2, topic, ["--name", "--json"])?
+            let w = words(args, 2, topic, ["--name", "--json", "--shared"])?
             if w.help { return .Help { topic } }
             let name = w.name ?? ""
             if w.operands.is_empty() && name.is_empty() {
                 fail usage("project add needs a repository URL, or a name with --name.", topic)
             }
-            return .ProjectAdd { name, repositories: w.operands, json: w.json }
+            return .ProjectAdd { name, repositories: w.operands, json: w.json, shared: w.switches.contains("--shared") }
         }
         if sub == "ls" || sub == "list" {
             let topic = "project ls"
@@ -550,7 +551,7 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             .Land { session: one(w, topic, "a session")?, name: w.values.lookup("--as") ?? "", json: w.json, wait: !w.switches.contains("--no-wait"), pr, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body") }
         },
         "pr" => {
-            let w = words(args, 1, topic, ["--base", "--title", "--body", "--list", "--json", "--no-wait", "--show", "--merge", "--method", "--pull"])?
+            let w = words(args, 1, topic, ["--base", "--title", "--body", "--list", "--json", "--no-wait", "--show", "--merge", "--method", "--pull", "--head"])?
             if w.help { return .Help { topic } }
             let list = w.switches.contains("--list")
             if list && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--list asks for nothing: it takes no --base, --title or --body.", topic) }
@@ -558,14 +559,26 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             let merge = w.switches.contains("--merge")
             if (show && merge) || ((show || merge) && list) { fail usage("--list, --show and --merge are each a command of their own: name one.", topic) }
 
-            if merge && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--merge merges a pull request already made: it takes --method and --pull only.", topic) }
-            if !merge && (w.values.contains("--method") || w.values.contains("--pull")) { fail usage("--method and --pull go with --merge.", topic) }
+            if merge && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--merge merges a pull request already made: it takes --head, --method and --pull only.", topic) }
+            if !merge && (w.values.contains("--method") || w.values.contains("--pull") || w.values.contains("--head")) { fail usage("--head, --method and --pull go with --merge.", topic) }
+            let head = (w.values.lookup("--head") ?? "").lower()
+            if w.values.contains("--head") && !is_commit_prefix(head) { fail usage("--head is the commit you saw at the pull request's head, as mend pr --show prints it: 7 to 40 hex digits.", topic) }
             let method = w.values.lookup("--method") ?? ""
             if method != "" && method != "merge" && method != "squash" && method != "rebase" && method != "fast_forward" && method != "rebase_merge" { fail usage("--method is merge, squash or rebase on GitHub; merge, fast_forward, rebase_merge or squash on GitLab.", topic) }
-            .Pr { session: one(w, topic, "a session")?, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body"), list, json: w.json, wait: !w.switches.contains("--no-wait"), show, merge, method, pull: w.values.lookup("--pull") ?? "" }
+            .Pr { session: one(w, topic, "a session")?, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body"), list, json: w.json, wait: !w.switches.contains("--no-wait"), show, merge, method, pull: w.values.lookup("--pull") ?? "", head }
         },
         _ => fail usage("there is no command called $topic.", ""),
     }
+}
+
+/// Whether `s` is a commit as a person gives one: 7 to 40 lowercase hex digits.
+pub fn is_commit_prefix(s: str) -> bool {
+    if s.len() < 7 || s.len() > 40 { return false }
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
 }
 
 pub const EXIT_TEXT: str = """
@@ -584,7 +597,7 @@ pub const MAIN_HELP: str = """
     Usage:
       mend login <server url> [--key-stdin]
       mend whoami, mend org, mend keys, mend invite, mend join, mend members ...
-      mend project add [--name <name>] <repository url>...
+      mend project add [--name <name>] [--shared] <repository url>...
       mend project ls [--json]
       mend codex [--project <name or id>] [--ask] [--json] [<prompt>]
       mend claude [--project <name or id>] [--ask] [--json] [<prompt>]
@@ -605,7 +618,7 @@ pub const MAIN_HELP: str = """
       mend checkpoints <session> [--json]
       mend land <session> [--as <name>] [--json] [--no-wait] [--pr [--base <branch>]]
       mend pr <session> [--base <branch>] [--title <title>] [--body <text>] [--list | --show | --merge]
-      mend server start [--boot] | stop | status | logs
+      mend server start [--boot] | stop | status | logs | password
       mend node pair <server url> | install | uninstall | rotate-token
       mend nodes [approve <code> | rename | drain | undrain | limit | remove | forget]
       mend session machines <session> [--json]
@@ -697,7 +710,7 @@ pub fn help_for(topic: str) -> Option<str> {
             """,
         "project" => """
             Usage:
-              mend project add [--name <name>] [--json] <repository url>...
+              mend project add [--name <name>] [--shared] [--json] <repository url>...
               mend project ls [--json]
               mend project git allow|without <project> [--repository <url>]
 
@@ -715,10 +728,13 @@ pub fn help_for(topic: str) -> Option<str> {
 
             """,
         "project add" => """
-            Usage: mend project add [--name <name>] [--json] <repository url>...
+            Usage: mend project add [--name <name>] [--shared] [--json] <repository url>...
 
             Adds a project with the given repositories. Without --name, the project is named
-            after the first repository.
+            after the first repository. It is yours alone to see unless --shared, with which
+            every member of the organization sees it, its sessions, their changes and records;
+            only a session's owner acts on a session. After it is made, an owner of the
+            organization may share it or make it private (mend project share).
 
             """,
         "project ls" => """
@@ -758,6 +774,7 @@ pub fn help_for(topic: str) -> Option<str> {
         "connect" => """
             Usage: mend connect codex [--api-key [--endpoint <url>]] [--from-file <auth.json>]
                    mend connect claude [--api-key [--endpoint <url>]]
+                   mend connect github|gitlab [--host <host>]
 
             Gives the server a login of your own for the agent, which every session of yours
             runs on and nobody else's does. The server keeps it sealed and never shows it again.
@@ -874,7 +891,9 @@ pub fn help_for(topic: str) -> Option<str> {
             in it stops, its last changes are saved, and mend waits until the server holds them
             all, then prints `saved`, or `not saved · <why> · workspace kept`. The workspace's
             processes stay stopped until its next turn, which lets them go on. Asked again, it
-            tries again. With --no-wait it prints where the save is and returns.
+            tries again. With --no-wait it prints where the save is and returns. It exits 0
+            once the save is done, or with --no-wait once it is on its way, and 1 if it is not
+            saved or still saving when mend stops waiting.
 
             Without --save:
             Asks the agent to stop the turn it is working on. A turn still waiting to be sent
@@ -973,8 +992,8 @@ pub fn help_for(topic: str) -> Option<str> {
             Usage: mend pr <session> [--base <branch>] [--title <title>] [--body <text>]
                            [--json] [--no-wait]
                    mend pr <session> --show [--base <branch>] [--json]
-                   mend pr <session> --merge [--method <way>] [--pull <number>]
-                           [--json] [--no-wait]
+                   mend pr <session> --merge [--head <commit>] [--method <way>]
+                           [--pull <number>] [--json] [--no-wait]
                    mend pr <session> --list [--json]
 
             Asks GitHub for a pull request, or GitLab for a merge request, from the
@@ -985,10 +1004,13 @@ pub fn help_for(topic: str) -> Option<str> {
             subject and a list of them all; Mend's own words only when it made none. Give
             --title or --body to say it better, or --body "" for no description. Nothing of
             the session's own words goes there, and the command says what it sent; --show
-            says what it would send, with any --title and --body, and asks nothing.
+            says what it would send, with any --title and --body, and asks nothing, and names
+            the open pull request with its head and the command that merges it.
             With --merge, the session's owner merges its newest open pull request (or
-            --pull's) with the head this command prints: if someone pushed since, it is
-            refused, to look again. The way is --method, or the only one the repository
+            --pull's), only at the head the person saw: --head, as --show prints it. Without
+            --head it says what it would merge and asks, in a terminal, and only a typed yes
+            merges; with no terminal it refuses (exit 2), printing the command with the head
+            there now. If the branch moved from that head, it is refused, to look again. The way is --method, or the only one the repository
             allows: never a guess. GitHub's are merge, squash and rebase; GitLab's are
             merge, fast_forward, rebase_merge and squash, as the project allows them. GitLab
             may say it won't merge one yet (an approval, its pipeline, a rebase it needs):
@@ -1011,10 +1033,19 @@ pub fn help_for(topic: str) -> Option<str> {
             is let finish first: land once it ends.
 
             """,
-        "server" | "server start" | "server stop" | "server status" | "server logs" => return .Some(SERVER_HELP),
+        "server" | "server start" | "server stop" | "server status" | "server logs" | "server password" => return .Some(SERVER_HELP),
         _ => return .None,
     }
-    .Some("$body$EXIT_TEXT")
+    .Some("$body${json_note(topic, body)}$EXIT_TEXT")
+}
+
+/// What `--json` prints, for a help that names it and does not say: one object per line for the
+/// commands that list or follow, one object for the rest.
+pub fn json_note(topic: str, body: str) -> str {
+    if !body.contains("--json") || body.contains("JSON") { return "" }
+    let lines: Vec<str> = ["sessions", "project ls", "logins", "checkpoints", "codex", "claude", "send", "attach"]
+    if lines.contains(topic) { return "    With --json, it prints one JSON object per line.\n\n" }
+    "    With --json, it prints one JSON object, on one line.\n\n"
 }
 
 pub const SERVER_HELP: str = """
@@ -1023,6 +1054,7 @@ pub const SERVER_HELP: str = """
       mend server status
       mend server stop
       mend server logs [server|node|postgres] [-f]
+      mend server password [--login NAME] [--password-file FILE]
 
     mend server runs Mend on this machine: Postgres in a Docker container, mend-server, and a
     node that runs workspaces for it. They keep running after the terminal closes.
@@ -1045,6 +1077,11 @@ pub const SERVER_HELP: str = """
     stop    stops the node, the server and Postgres. Workspaces and data stay, and agents that
             are working keep working: the next start picks them up.
     logs    prints a part's log, the server's when none is named; -f follows it.
+    password  sets the password of this machine's Mend person, and with --login what they sign in
+            as: what a key may not do asks for them (mend keys add, mend invite, approving a
+            machine). It goes through the install's database, so it asks for no other proof. The
+            password is asked for without being shown, or is the first line of --password-file or
+            of standard input.
 
     Everything is kept in $$MEND_STATE_DIR, by default ~/.local/state/mend-blood: secrets in
     files only you can read, logs (each kept under 16 MiB), and the node's workspaces. The

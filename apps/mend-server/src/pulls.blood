@@ -259,7 +259,7 @@ priv fn answer_merge(route: api.Route, req: http.Request, g: access.Grant, c: st
             json_reply(202, pull_view(now))
         },
         .There(now) => json_reply(202, pull_view(now)),
-        .Moved(_) => error_reply(409, "moved", "the branch moved since you looked: look again"),
+        .Moved(_) => error_reply(409, "moved", "the branch moved since you looked"),
         .NotOpen(now) => error_reply(409, "not_open", "${noun_of(k)} ${number_of(k, now.number)} is ${now.state}: only an open one merges"),
         .Gone => not_found(),
     }
@@ -427,11 +427,11 @@ priv fn merge_pull(k: LoginKey, p: store.PullRow) -> bool needs { std.Log, sql.D
     store.pull_facts(p.id, now.head_sha, "")?
     if now.state == "merged" { return step(p, "merging", "merged", p.number, p.url, p.base, "", "merged on ${kind.words()}")? }
     // GitLab is in the middle of a merge of it already: never one to merge again.
-    if now.state == "locked" { return step(p, "merging", "open", p.number, p.url, p.base, "${kind.words()} is merging it already: look again in a moment", "not merged: being merged on ${kind.words()}")? }
+    if now.state == "locked" { return step(p, "merging", "open", p.number, p.url, p.base, "${kind.words()} is merging it already", "not merged: being merged on ${kind.words()}")? }
     // Retargeted on the forge since the person looked: it would go into another branch than the one
     // they saw. Kept, and they look again.
     if !now.base.is_empty() && !p.base.is_empty() && now.base != p.base {
-        let moved = step(p, "merging", "open", p.number, p.url, p.base, "its base is now ${now.base}: look again", "not merged: its base moved")?
+        let moved = step(p, "merging", "open", p.number, p.url, p.base, "its base is now ${now.base}", "not merged: its base moved")?
         store.pull_rebased(p.id, now.base)?
         return moved
     }
@@ -442,7 +442,7 @@ priv fn merge_pull(k: LoginKey, p: store.PullRow) -> bool needs { std.Log, sql.D
         if store.merge_gave_up(p.id, MERGE_LATE_WORDS)? { Hub.changed(p.session_id) }
         return true
     }
-    if now.head_sha != p.merge_head { return step(p, "merging", "open", p.number, p.url, p.base, "the branch moved since you looked: look again", "not merged: the branch moved")? }
+    if now.head_sha != p.merge_head { return step(p, "merging", "open", p.number, p.url, p.base, "the branch moved since you looked", "not merged: the branch moved")? }
     // GitLab is still finding out whether it may be merged: read again in a moment, and asked
     // only once it knows. Its ten minutes still hold (above).
     if now.checking {
@@ -476,7 +476,7 @@ priv fn merge_pull(k: LoginKey, p: store.PullRow) -> bool needs { std.Log, sql.D
             let short = sha[0..std.num.min(sha.len(), 7)]
             step(p, "merging", "merged", p.number, p.url, p.base, note, if note.is_empty() { "merged on ${kind.words()} as $short" } else { "merged on ${kind.words()} as $short, without a squash: the project no longer allows one" })?
         },
-        .Moved => step(p, "merging", "open", p.number, p.url, p.base, "the branch moved since you looked: look again", "not merged: the branch moved")?,
+        .Moved => step(p, "merging", "open", p.number, p.url, p.base, "the branch moved since you looked", "not merged: the branch moved")?,
         .Refused(s) => merge_said(p, s)?,
     }
 }

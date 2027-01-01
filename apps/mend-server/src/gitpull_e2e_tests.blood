@@ -6,7 +6,45 @@ namespace mend.server
 // again every 2 s here (`MEND_SERVER_TEST_PULL_READ_SECS`), a minute in production.
 
 /// The stand-in GitHub's pull requests, as its file keeps them.
+/// The id of session `sid`'s pull request numbered `number` on the forge, or "".
+priv fn pull_id_numbered(port: u16, key: str, sid: str, number: u64) -> str needs { std.sys.Net, std.sys.Clock } {
+    let body = (try call(port, "GET", "/sessions/$sid/pull-requests", key, "")).ok().map { move r => r.body } ?? ""
+    let v: Option<api.PullRequestList> = try std.json.decode<api.PullRequestList>(body)
+    let .Some(l) = v else { return "" }
+    match (l.pull_requests.find { p => p.number == number }) { .Some(p) => p.id.clone(), .None => "" }
+}
+
 priv fn gh_pulls(f: LendForge) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(std.path.join(f.dir, "pulls.json")) ?? "[]" }
+
+/// The command `mend pr --show` prints to merge the open one at its head, or "".
+priv fn merge_line(out: str) -> str {
+    for l in out.lines() { if l.starts_with("Merge it at that head: ") { return l.replace("Merge it at that head: ", "").trim() } }
+    ""
+}
+
+/// The merge command `mend pr --show` prints, once the server has read the open one's head,
+/// within `ms`; with what it printed last.
+priv fn shown_merge(at: str, sid: str, ms: u64) -> (str, str) needs { std.sys.Process, std.sys.Clock } {
+    let until = now_ns() + ms * 1_000_000
+    let last = ""
+    loop {
+        let got: Option<std.sys.Output> = try sh_run("$at pr $sid --show </dev/null")
+        if got is .Some(o) {
+            last = "${o.stdout}${o.stderr}"
+            let cmd = merge_line(o.stdout)
+            if !cmd.is_empty() { return (cmd, last) }
+        }
+        if now_ns() > until { return ("", last) }
+        sleep_ms(1_000) // wait: between looks at --show, whose deadline is the loop's; the server reads the head in its own time
+    }
+}
+
+/// The commit after `--head` in command `cmd`, or "".
+priv fn head_in(cmd: str) -> str {
+    let w = cmd.split_whitespace()
+    for i in 0u64..w.len() { if w[i] == "--head" && i + 1 < w.len() { return w[i + 1].clone() } }
+    ""
+}
 
 /// Sets pull request `number` on the stand-in GitHub to `state`, merged or not, as a person
 /// there would.
@@ -182,6 +220,83 @@ test "a pull request on GitHub from a landing: made once with the commit's words
             // Its record says each change, in order: #1 open then closed, #2 open then merged.
             let states = pull_states(port, r.key, sid)?
             check(mut failures, states == ["open", "closed", "open", "merged", "open"], "the session's record says each change in order: ${std.text.show(states)}")
+            // The rows of docs/blood-cli-commands.md that need a forge (rig F), with the built CLI.
+            let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+            if cli.is_empty() {
+                failures.push("MEND_CLI_BIN is not set: the CLI's forge rows did not run")
+            } else {
+                let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+                let login = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
+                check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "1: the CLI logs in: ${login.stderr}")
+                let logins = sh_run("$at logins </dev/null")?
+                check(mut failures, logins.status == (std.sys.Exit.Code { code: 0 }) && logins.stdout.contains("GitHub") && logins.stdout.contains("forge.test"), "44: mend logins lists the Git login: ${logins.stdout}${logins.stderr}")
+                let listed = sh_run("$at pr $sid --list </dev/null")?
+                check(mut failures, listed.status == (std.sys.Exit.Code { code: 0 }) && listed.stdout.contains("merged"), "68: mend pr --list lists them: ${listed.stdout}${listed.stderr}")
+                let listed_json = sh_run("$at pr $sid --list --json </dev/null")?
+                check(mut failures, listed_json.status == (std.sys.Exit.Code { code: 0 }) && listed_json.stdout.contains("\"state\""), "68: mend pr --list --json: ${listed_json.stdout}${listed_json.stderr}")
+                let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'by the cli\\n' >> landed.txt")?
+                let landed = sh_run("$at land $sid --as first </dev/null")?
+                check(mut failures, landed.status == (std.sys.Exit.Code { code: 0 }), "63: mend land: ${landed.stdout}${landed.stderr}")
+                let before = count_of(gh_pulls(f), "\"number\"")
+                let shown = sh_run("$at pr $sid --show --title 'Shown only' </dev/null")?
+                check(mut failures, shown.status == (std.sys.Exit.Code { code: 0 }) && "${shown.stdout}${shown.stderr}".contains("Shown only") && count_of(gh_pulls(f), "\"number\"") == before, "66: mend pr --show says what it would send, and GitHub gets nothing: ${shown.stdout}${shown.stderr}")
+                // An open one is the one there: a title given now is not used, and said so, with
+                // where to change it; asked with nothing given, nothing of the kind is said.
+                let open_now = count_of(gh_pulls(f), "\"number\"")
+                let kept = sh_run("$at pr $sid --title 'Another title' </dev/null")?
+                check(mut failures, kept.status == (std.sys.Exit.Code { code: 0 }) && kept.stderr.contains("is already open for mend/first (#$open_now), so your --title was not used. Change it on its page: https://"), "65: mend pr --title with one open says the title was not used, and where to change it: ${kept.stderr}")
+                let plain = sh_run("$at pr $sid </dev/null")?
+                check(mut failures, plain.status == (std.sys.Exit.Code { code: 0 }) && !plain.stderr.contains("not used"), "65: mend pr with nothing given says nothing was left unused: ${plain.stderr}")
+                // The open one is closed: row 65 asks for a new one.
+                check(mut failures, gh_set(f, open_now, "closed", false), "the stand-in closes #$open_now")
+                // Read from GitHub again as the list is looked at, which the record alone does not do.
+                let open_id = pull_id_numbered(port, r.key, sid, open_now)
+                let seen_closed = pull_becomes(port, r.key, sid, open_id, "closed", 120_000)
+                check(mut failures, seen_closed is .Some(_), "the server reads #$open_now closed: ${open_id}")
+                let made = sh_run("$at pr $sid --title 'From the CLI' --body 'By mend pr.' </dev/null")?
+                check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }) && gh_pulls(f).contains("\"title\": \"From the CLI\"") && gh_pulls(f).contains("By mend pr."), "65: mend pr asks for one with that title and body: ${made.stdout}${made.stderr} ${gh_pulls(f)}")
+                // A merge can't be taken back: only at the head the person saw. With none and no
+                // terminal to ask in, refused, with the command for the head there now.
+                let blind = sh_run("$at pr $sid --merge --method merge </dev/null")?
+                check(mut failures, blind.status == (std.sys.Exit.Code { code: 2 }) && blind.stderr.contains("not merged: say the head you saw") && blind.stderr.contains(" --merge --head "), "67: mend pr --merge with no --head and no terminal is refused, with the command: ${blind.stdout}${blind.stderr}")
+                let (cmd1, shown) = shown_merge(at, sid, 120_000)
+                check(mut failures, !cmd1.is_empty(), "66: mend pr --show names the open one and the command that merges it at its head: $shown")
+                let head1 = head_in(cmd1)
+                let merged = sh_run("$at pr $sid --merge --method merge --head $head1 </dev/null")?
+                check(mut failures, merged.status == (std.sys.Exit.Code { code: 0 }), "67: mend pr --merge --head, at the head --show printed: ${merged.stdout}${merged.stderr}")
+                // A landing after the ask moves the branch: not merged, and the words say how to look.
+                let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'again for a new one\n' >> landed.txt")?
+                let _ = sh_run("$at land $sid --as first </dev/null")?
+                let was = count_of(gh_pulls(f), "\"number\"")
+                let fresh = sh_run("$at pr $sid --title 'To be moved' --base main --no-wait </dev/null")?
+                // Asked and not waited for: the test waits, until GitHub has it and the server reads it open.
+                check(mut failures, wait_for_ms(120_000, { => count_of(gh_pulls(f), "\"number\"") > was }), "65: GitHub gets the one asked with --no-wait")
+                let asked_id = pull_id_numbered(port, r.key, sid, was + 1)
+                check(mut failures, pull_becomes(port, r.key, sid, asked_id, "open", 120_000) is .Some(_), "65: the server reads it open")
+                check(mut failures, fresh.status == (std.sys.Exit.Code { code: 0 }), "65: a new one is asked: ${fresh.stdout}${fresh.stderr}")
+                // The head seen before the branch moved: refused, however soon the server reads it.
+                let (cmd2, shown2) = shown_merge(at, sid, 120_000)
+                let seen = head_in(cmd2)
+                check(mut failures, !seen.is_empty(), "66: mend pr --show gives the head of the one asked: $shown2")
+                let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'moved on\n' >> landed.txt")?
+                let _ = sh_run("$at land $sid --as first </dev/null")?
+                let newest = count_of(gh_pulls(f), "\"number\"")
+                let moved = sh_run("$at pr $sid --merge --method merge --head $seen --pull '#$newest' </dev/null")?
+                check(mut failures, moved.status != (std.sys.Exit.Code { code: 0 }) && moved.stderr.contains("the branch moved since you looked") && moved.stderr.contains("See what is there now with mend pr ") && moved.stderr.contains(" --show, then merge again."), "67: mend pr --merge after the branch moved says how to look: ${moved.stdout}${moved.stderr}")
+                let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'landed with --pr\\n' >> landed.txt")?
+                let with_pr = sh_run("$at land $sid --as second --pr --base main --title 'Landed with --pr' --body 'Landed by mend land --pr.' </dev/null")?
+                check(mut failures, with_pr.status == (std.sys.Exit.Code { code: 0 }) && gh_pulls(f).contains("\"title\": \"Landed with --pr\""), "64: mend land --pr lands and asks for one: ${with_pr.stdout}${with_pr.stderr}")
+                // The token from a file, never on a command line: other tests read every process's.
+                let token_file = rig_path(r, "forge-token")
+                std.sys.Fs.write(token_file, std.bytes.of_str("$LEND_TOKEN\n"))?
+                let connected = sh_run("$at connect github --host forge.test:${f.https} <'$token_file'")?
+                check(mut failures, connected.status == (std.sys.Exit.Code { code: 0 }), "43: mend connect github --host takes a token the forge accepts: ${connected.stdout}${connected.stderr}")
+                let refused = sh_run("printf '%s\\n' 'ghp_not_a_token_of_the_forges_000000' | $at connect github --host forge.test:${f.https}")?
+                check(mut failures, refused.status != (std.sys.Exit.Code { code: 0 }), "43: one the forge refuses is refused: ${refused.stdout}${refused.stderr}")
+                let removed = sh_run("$at logins remove github --host forge.test:${f.https} </dev/null")?
+                let gl = call(port, "GET", "/git-logins", r.key, "")?
+                check(mut failures, removed.status == (std.sys.Exit.Code { code: 0 }) && !gl.body.contains("forge.test"), "45: mend logins remove github --host: ${removed.stdout}${removed.stderr} ${gl.body}")
+            }
         }
         check(mut failures, ran.is_some(), "ran without errors")
         kill_bg(node)

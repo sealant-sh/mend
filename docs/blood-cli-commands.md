@@ -1,0 +1,123 @@
+# Every `mend` command, run as built
+
+Each command and form the CLI's help lists, with the flags a test runs it with, the test that runs
+it with the built `mend` as a person types it, and what that test reads back: through the API when
+the command changes something, or what it must print when it only reads. 4.1d found three
+commands (`project network`, `share`, `take-over`) that had answered "project has no command
+called …" since #2279 while every test passed, because no test ran the built program. This page
+keeps that from happening again.
+
+**The gate** (`apps/mend/src/clirows_tests.blood`, plain) reads every usage line of the CLI's
+helps (each `mend <command> --help` topic, the access commands' and `mend server`'s) and this
+table. Each command in a help is a row here, and each row a command in a help; each flag a help
+gives a command is in the row's flags run, or in its flags not run with why; and each row's test
+is on one of the suites' lists (`tooling/gates/suites/`). A command added to a help with no row
+fails, and so does a flag added with no word of it here.
+
+**Where each row runs:**
+- **S**, one `mend-server` on one scratch database, with a master key, and no node: the `db`
+  suite's "cli rows S" (`apps/mend/src/clirows_s_e2e_tests.blood`). Machines are made with
+  `mend-server create-node` and never connect; a session waits for one.
+- **N**, the landing rig: a store, the server's repositories, a node with Docker workspaces and
+  the stand-in agents: "cli rows N" (`apps/mend-server/src/clirows_n_e2e_tests.blood`).
+- **F**, the stand-in GitHub over TLS: the pull request test (`gitpull_e2e_tests.blood`).
+- **M**, the `machines` suite: a second machine that pairs with the server.
+- **Y**, the `systemd` suite: a container whose PID 1 is systemd.
+- **D**, the `docker` suite: `mend server` on the runner's Docker.
+- Rows another suite's tests already ran as built say which.
+
+**`--json`:** *lines* is one JSON object per line (a list, or a turn's events as they come);
+*object* one JSON object on one line; *indented* one JSON object over many lines, the server's
+answer as it is (the access commands). Each command's help says which.
+
+Secrets go in as a person gives them without a terminal: a key on standard input, a password
+from `--password-file`, a code from `--confirm`. No test puts one on a command line.
+
+| Command | Flags run | Flags not run, and why | Rig | `--json` | Run by |
+|---|---|---|---|---|---|
+| `` | `--help` `--version` `--verbose` | | S | | cli rows S |
+| `answer` | | `--accept` `--accept-session` `--decline` `--cancel`: no stand-in agent asks for an approval yet, the next PR's; `--request`: needed only when more than one request waits, and a stand-in asks one at a time | N | object | cli rows N |
+| `attach` | `--json` | | N | lines | a server killed in the middle of a reply |
+| `audit` | `--json` `--after` | | S | indented | cli rows S |
+| `checkpoints` | `--json` | | N | lines | cli rows N |
+| `claude` | `--json` | `--ask`: no stand-in asks yet, the next PR's; `--project`: needed only with more than one project, and the rig has one | N | lines | cli rows N |
+| `codex` | `--ask` `--json` | `--project`: needed only with more than one project, and the rig has one | N | lines | cli rows N |
+| `connect claude` | `--api-key` `--endpoint` | | S | | cli rows S |
+| `connect codex` | `--api-key` `--endpoint` `--from-file` | | S | | cli rows S |
+| `connect github\|gitlab` | `--host` | | F | | a pull request on GitHub from a landing |
+| `departed` | `--json` | | S | indented | cli rows S |
+| `diff` | `--turn` | | N | | cli rows N |
+| `discard` | `--confirm` `--node` | `--json`: its answer is the one the removal test reads through the API | N | object | a workspace whose save cannot reach the store |
+| `env` | `--json` `--project` | | S | object | cli rows S |
+| `env load` | `--all-secret` `--project` `--secrets` `--yes` | | S | | cli rows S |
+| `env rm` | `--project` | | S | | cli rows S |
+| `env set` | `--project` `--secret` `--variable` | | S | | cli rows S |
+| `export` | | `--json`: the resume test reads the branch from the repository; `--no-wait`: the export is waited for | N | object | a node cut off while its agent writes |
+| `invitations` | `--json` | | S | indented | cli rows S |
+| `invitations revoke` | | | S | | cli rows S |
+| `invite` | `--days` `--note` `--owner` | | S | | cli rows S |
+| `join` | `--as-me` `--login` `--name` | | S | | cli rows S |
+| `keys` | `--json` | | S | indented | cli rows S |
+| `keys add` | `--days` | | S | | cli rows S |
+| `keys revoke` | | | S | | cli rows S |
+| `land` | `--as` `--pr` `--base` `--title` `--body` | `--json`, `--no-wait`: the landing suite reads the landing through the API, and waits for it | F | object | a pull request on GitHub from a landing |
+| `leave` | | | S | | cli rows S |
+| `login` | `--key-stdin` `--browser` | | S | | cli rows S |
+| `logins` | `--json` | | S | lines | cli rows S |
+| `logins remove codex\|claude` | | | S | | cli rows S |
+| `logins remove github\|gitlab` | `--host` | | F | | a pull request on GitHub from a landing |
+| `members remove` | | | S | | cli rows S |
+| `members reset` | | | S | | cli rows S |
+| `members role owner\|member` | | | S | | cli rows S |
+| `node install` | | `--unit`: the systemd suite installs the default unit | Y | | mend node install and mend server start --boot |
+| `node pair` | | `--again` `--name`: `mend node` runs mend-node as a child, which a rig cannot end by its pid; the next PR makes it an exec and runs this row | M | | not run: the next PR, once mend node execs mend-node |
+| `node rotate-token` | | | M | | a token replaced while a turn runs |
+| `node uninstall` | | `--unit`: the systemd suite installs the default unit | Y | | mend node install and mend server start --boot |
+| `nodes` | `--json` | | S | object | cli rows S |
+| `nodes approve` | | | M | | a laptop with a network of its own pairs through Caddy |
+| `nodes drain\|undrain\|remove` | | | S | object | cli rows S |
+| `nodes forget` | `--confirm` | | S | object | cli rows S |
+| `nodes limit` | `--sessions` `--memory` `--disk` | | S | object | cli rows S |
+| `nodes rename` | | | S | object | cli rows S |
+| `operator disable` | | | S | | cli rows S |
+| `operator org add` | | | S | | cli rows S |
+| `operator org invite` | | | S | | cli rows S |
+| `operator org limit` | | | S | | cli rows S |
+| `operator orgs\|people` | `--json` | | S | indented | cli rows S |
+| `operator reset` | | | S | | cli rows S |
+| `org` | `--json` | | S | indented | cli rows S |
+| `password` | | | S | | cli rows S |
+| `password reset` | | | S | | cli rows S |
+| `pr` | `--base` `--body` `--head` `--json` `--list` `--merge` `--method` `--no-wait` `--pull` `--show` `--title` | `--merge` asking yes in a terminal: no test has a terminal | F | object | a pull request on GitHub from a landing |
+| `project add` | `--json` `--name` `--shared` | | S | object | cli rows S |
+| `project git allow\|without` | `--repository` | | S | | cli rows S |
+| `project ls` | `--json` | | S | lines | cli rows S |
+| `project network` | `--json` | | S | indented | cli rows S |
+| `project network allow\|remove` | | | S | indented | cli rows S |
+| `project network set standard\|restricted` | | | S | indented | cli rows S |
+| `project rename` | | | S | | cli rows S |
+| `project share` | `--private` | | S | | cli rows S |
+| `project store` | `--json` | | S | object | cli rows S |
+| `project take-over` | | | S | | cli rows S |
+| `recover` | `--confirm` `--earlier` `--without` | `--json`: the recover suite reads what it chose through the API | N | object | a pack lost in the head |
+| `saves` | `--json` | | S | object | cli rows S |
+| `send` | `--json` | | N | lines | a person logs in, adds a project |
+| `server logs` | `-f` | | D | | mend server from nothing |
+| `server password` | `--login` `--password-file` | | D | | mend server from nothing |
+| `server start` | `--boot` `--image` `--port` `--runtime` | `--replay-agents`: the docker suite runs the stand-in agents from the image, which `--replay-agents` replaces | D | | mend server from nothing |
+| `server status` | | | D | | mend server from nothing |
+| `server stop` | | | D | | mend server from nothing |
+| `session delete` | `--confirm` `--json` | | S | object | cli rows S |
+| `session machines` | `--json` | | S | object | cli rows S |
+| `sessions` | `--json` | | S | lines | cli rows S |
+| `stop` | `--json` `--save` `--no-wait` | | N | object | cli rows N |
+| `whoami` | `--json` | | S | indented | cli rows S |
+
+`mend server keep` is parsed and in no help: it is what `mend server start` runs in the
+background, as the keeper of the install, and no person is told to type it.
+
+## The words that name a command
+
+Every "mend <command>" in the words of the CLI, the server, the node and the console begins with a
+row's command (`clirows_tests.blood` reads their sources). In the docs, these did not, and were
+made right: `docs/blood-starts.md` named `mend status` for `mend server status`.

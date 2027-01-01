@@ -18,6 +18,8 @@ test "every command reads its flags and operands" {
     assert parsed(["project", "add", "--name", "web", "git@x:a/b.git", "https://x/c"])?
         == Cmd.ProjectAdd { name: "web", repositories: ["git@x:a/b.git", "https://x/c"], json: false }
     assert parsed(["project", "add", "--name=web"])? == Cmd.ProjectAdd { name: "web", repositories: [], json: false }
+    assert parsed(["project", "add", "--shared", "https://x/c"])? == Cmd.ProjectAdd { name: "", repositories: ["https://x/c"], json: false, shared: true }
+    assert (try parsed(["project", "add", "--shared=yes", "https://x/c"])) is .Err(_)
     assert parsed(["project", "ls", "--json"])? == Cmd.ProjectList { json: true }
     assert parsed(["codex", "fix", "the", "bug"])? == Cmd.Codex { project: "", prompt: .Some("fix the bug"), json: false }
     assert parsed(["codex", "--project", "web", "--json", "hi"])? == Cmd.Codex { project: "web", prompt: .Some("hi"), json: true }
@@ -156,7 +158,13 @@ test "a pull request is shown before it is asked, and merged by --merge with its
     // --show says what an ask with these would send; --body "" is no description, apart from none.
     assert parsed(["pr", "abc", "--show", "--body", ""])? == Cmd.Pr { session: "abc", json: false, show: true, body: .Some("") }
     assert parsed(["pr", "abc"])? == Cmd.Pr { session: "abc", json: false }
-    assert refused(["pr", "abc", "--merge", "--base", "main"]).contains("takes --method and --pull only")
+    assert refused(["pr", "abc", "--merge", "--base", "main"]).contains("takes --head, --method and --pull only")
+    // The head the person saw, as --show prints it, or longer; never without --merge.
+    assert parsed(["pr", "abc", "--merge", "--head", "7E9A6D1"])? == Cmd.Pr { session: "abc", json: false, merge: true, head: "7e9a6d1" }
+    assert parsed(["pr", "abc", "--merge", "--head", "7e9a6d1c0ffee0123456789abcdef0123456789a"])? is .Pr { .. }
+    assert refused(["pr", "abc", "--merge", "--head", "7e9a6d"]).contains("7 to 40 hex digits")
+    assert refused(["pr", "abc", "--merge", "--head", "main"]).contains("7 to 40 hex digits")
+    assert refused(["pr", "abc", "--head", "7e9a6d1"]).contains("go with --merge")
     assert refused(["pr", "abc", "--method", "squash"]).contains("go with --merge")
     assert refused(["pr", "abc", "--merge", "--method", "fast"]).contains("merge, squash or rebase")
     // GitLab's ways, and its merge requests' numbers.

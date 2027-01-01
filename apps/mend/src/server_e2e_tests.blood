@@ -339,6 +339,25 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
             for part in ["postgres  running, answers", "server    running, answers", "console   served", "node      running, connected", "PostgreSQL 18", "mend-server 0.1.0-blood", "mend-node 0.1.0-blood", "logs"] {
                 check(mut failures, status.err.contains(part), "status shows $part: ${status.err}")
             }
+            // 84: each part's log, and one followed until it says something.
+            for part in ["server", "node", "postgres"] {
+                let lg = mend_run(s, ["server", "logs", part.clone()], 60_000)?
+                check(mut failures, lg.code == 0 && !"${lg.out}${lg.err}".trim().is_empty(), "84: mend server logs $part prints its log: ${lg.code} ${lg.err}")
+            }
+            let follow = spawn_cli(kit.cli, s.env, ["server", "logs", "server", "-f"], "")?
+            let followed = try pump_until(mut follow, 30_000, { out, err => !"$out$err".trim().is_empty() })
+            abort_cli(move follow)
+            check(mut failures, followed is .Ok(true), "84: mend server logs server -f prints as it follows")
+            // 85: a password for this machine's person. Before it, a command that needs one says
+            // how to set it.
+            let before_pw = mend_run(s, ["keys", "add", "rows"], 60_000)?
+            check(mut failures, before_pw.code != 0 && before_pw.err.contains("mend server password --login NAME"), "85: with no login yet, mend keys add says to set one with mend server password: $before_pw")
+            let pw_file = std.path.join(s.dir, "local.pw")
+            std.sys.Fs.write(pw_file, std.bytes.of_str("local-pass-0123456789\n"))?
+            let set_pw = mend_run(s, ["server", "password", "--login", "ada", "--password-file", pw_file.clone()], 120_000)?
+            check(mut failures, set_pw.code == 0, "85: mend server password --login --password-file: $set_pw")
+            let with_pw = mend_run(s, ["keys", "--login", "ada", "--password-file", pw_file.clone()], 60_000)?
+            check(mut failures, with_pw.code == 0, "85: and the password signs in: $with_pw")
             let repo = make_web_repo(s.dir, 300, "0.02")?
             let added = mend_run(s, ["project", "add", repo.clone()], 60_000)?
             check(mut failures, added.code == 0, "project add: $added")

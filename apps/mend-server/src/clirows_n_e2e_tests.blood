@@ -1,0 +1,156 @@
+namespace mend.server
+
+// The rows of docs/blood-cli-commands.md that need a turn to run (rig N), run with the built
+// `mend` as a person types them, on the landing rig: a store, the server's repositories, a node
+// with Docker workspaces, and the stand-in agents. Each check names its row.
+
+/// What `--json` printed, as JSON values: the whole output as one value, or one value per line.
+/// Empty when it is neither.
+priv fn json_values(out: str) -> Vec<std.json.Value> {
+    let whole = try std.json.decode_value_bytes(std.bytes.of_str(out.trim()).view_of(), 64)
+    if whole is .Ok(v) { return [v] }
+    let each: Vec<std.json.Value> = []
+    for l in out.lines() {
+        if l.trim().is_empty() { continue }
+        match try std.json.decode_value_bytes(std.bytes.of_str(l.trim()).view_of(), 64) {
+            .Ok(v) => each.push(v),
+            .Err(_) => return [],
+        }
+    }
+    each
+}
+
+/// Runs `args` with the built CLI as the rig's owner: its exit code, standard output and error.
+priv fn at_run(at: str, args: str, stdin: str) -> (bool, str, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let feed = if stdin.is_empty() { "</dev/null" } else { "<<'MENDIN'\n$stdin\nMENDIN" }
+    let r = sh_run("$at $args $feed")?
+    (r.status == (std.sys.Exit.Code { code: 0 }), r.stdout, r.stderr)
+}
+
+@tag("db")
+@tag("landing")
+@timeout(ms: 1_800_000)
+test "cli rows N: each command that needs a turn, run as built" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys, capture.disk.Sys, czstd.Sys } {
+        let name = "cli rows N: each command that needs a turn, run as built"
+        let failures: Vec<str> = []
+        let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+        if cli.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built CLI; set MEND_CLI_BIN")
+            assert false
+            return
+        }
+        let .Some((s, srv, node)) = saving(name, landing_env(5), [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let ran = try {
+            let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' '$cli'"
+            let (logged, _, lerr) = at_run(at, "login http://127.0.0.1:${s.port}", s.r.key)?
+            check(mut failures, logged, "1: the CLI logs in: $lerr")
+            check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+            let made = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'second\\n' > second.txt")?
+            check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the workspace changed: ${made.stderr}")
+            check(mut failures, turn(s, "second", mut failures)? == "completed", "the second turn completed")
+            let _ = wait_checkpoint(s, 0, 120_000)
+            // 61: checkpoints, and as JSON.
+            let (cok, cout, cerr) = at_run(at, "checkpoints ${s.sid}", "")?
+            check(mut failures, cok && cout.contains("turn 2"), "61: mend checkpoints lists turn 2: $cout$cerr")
+            let (cjok, cjout, cjerr) = at_run(at, "checkpoints ${s.sid} --json", "")?
+            check(mut failures, cjok && !json_values(cjout).is_empty(), "61: mend checkpoints --json is JSON: $cjout$cjerr")
+            // 62: diff, whole and by turn, the bytes the API gives.
+            for (flag, query) in [("", ""), (" --turn 1", "?turn=1"), (" --turn 2", "?turn=2")] {
+                let (dok, dout, derr) = at_run(at, "diff ${s.sid}$flag", "")?
+                let api_diff = call(s.port, "GET", "/sessions/${s.sid}/diff$query", s.r.key, "")?
+                check(mut failures, dok && dout.trim() == api_diff.body.trim(), "62: mend diff$flag is the API's diff: ${dout.len()} bytes against ${api_diff.body.len()}, $derr")
+            }
+            // 38: the project's store, with saves in it, by the project's own name.
+            let projects = call(s.port, "GET", "/projects", s.r.key, "")?
+            let pname = first_project_name(projects.body)
+            let (pok, pout, perr) = at_run(at, "project store '$pname'", "")?
+            check(mut failures, pok, "38: mend project store: $pout$perr")
+            let (pjok, pjout, pjerr) = at_run(at, "project store '$pname' --json", "")?
+            check(mut failures, pjok && !json_values(pjout).is_empty(), "38: mend project store --json is JSON: $pjout$pjerr")
+            // 55: saves, as JSON.
+            let (sjok, sjout, sjerr) = at_run(at, "saves ${s.sid} --json", "")?
+            check(mut failures, sjok && !json_values(sjout).is_empty(), "55: mend saves --json is JSON: $sjout$sjerr")
+            // 46: codex --ask, and a prompt on standard input.
+            let (aok, aout, aerr) = at_run(at, "codex --ask 'hello again'", "")?
+            check(mut failures, aok && !aout.is_empty(), "46: mend codex --ask completes a turn: $aout$aerr")
+            let (iok, iout, ierr) = at_run(at, "codex", "from standard input")?
+            check(mut failures, iok && !iout.is_empty(), "46: mend codex with the prompt on stdin: $iout$ierr")
+            let (jok, jout, jerr) = at_run(at, "codex --json 'as json'", "")?
+            check(mut failures, jok && !json_values(jout).is_empty() && jout.contains("turn.settled"), "46: mend codex --json prints events as JSON: ${jout.len()} bytes, $jerr")
+            // 42, 47: a Claude login, then a Claude session.
+            let (kok, _, kerr) = at_run(at, "connect claude", "sk-ant-oat01-made-up-for-tests-0000")?
+            check(mut failures, kok, "42: mend connect claude takes a setup token: $kerr")
+            let (clok, clout, clerr) = at_run(at, "claude 'hello claude'", "")?
+            check(mut failures, clok && !clout.is_empty(), "47: mend claude completes a turn: $clout$clerr")
+            let first_claude = newest_session_of(call(s.port, "GET", "/summaries", s.r.key, "")?.body, "claude", "")
+            // 49: a question the agent waits on, answered with mend answer.
+            let bg = rig_path(s.r, "claude-ask")
+            let _ = sh_run("($at claude --json ask >'$bg.out' 2>'$bg.err' </dev/null; echo $$? >'$bg.code') >/dev/null 2>&1 &")?
+            let asked = wait_for_ms(120_000, { => (std.sys.Fs.read_text("$bg.out") ?? "").contains("turn.request") })
+            check(mut failures, asked, "49: the Claude session asks its question: ${std.sys.Fs.read_text("$bg.out") ?? ""}${std.sys.Fs.read_text("$bg.err") ?? ""}")
+            let sessions = call(s.port, "GET", "/summaries", s.r.key, "")?
+            let claude_sid = newest_session_of(sessions.body, "claude", first_claude)
+            let (ansok, ansout, anserr) = at_run(at, "answer $claude_sid blue", "")?
+            check(mut failures, ansok, "49: mend answer takes the answer: $ansout$anserr")
+            let done = wait_for_ms(120_000, { => !(std.sys.Fs.read_text("$bg.code") ?? "").is_empty() })
+            check(mut failures, done && (std.sys.Fs.read_text("$bg.out") ?? "").contains("you chose blue"), "49: the agent had the answer: ${std.sys.Fs.read_text("$bg.out") ?? ""}")
+            // 53: a final save asked, and not waited for.
+            let (svok, svout, sverr) = at_run(at, "stop ${s.sid} --save --no-wait", "")?
+            check(mut failures, svok, "53: mend stop --save --no-wait returns at once with where the save is: $svout$sverr")
+            // 48: the approvals. No stand-in agent asks before it acts, so --accept, --decline,
+            // --accept-session and --cancel have nothing to answer: they are not run here.
+            std.sys.Stdio.eprintln("show: 48: mend answer --accept|--accept-session|--decline|--cancel not run: no stand-in agent asks for an approval")
+        }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        kill_bg(node)
+        kill_bg(srv)
+        // The checks first: a failed suite keeps only the last lines of a test's output.
+        let ok = report(failures)
+        if !ok {
+            let lines = (std.sys.Fs.read_text(s.node_log) ?? "").lines()
+            let from = if lines.len() > 40 { lines.len() - 40 } else { 0 }
+            std.sys.Stdio.eprintln("the node's last lines:\n${std.text.join(lines[from..].to_vec(), "\n")}")
+            report(failures)
+        }
+        end_rig(s.r)
+        assert ok
+    }
+}
+
+/// Waits up to `ms` for `ready` to say yes.
+priv fn wait_for_ms(ms: u64, ready: () -> bool) -> bool needs { std.sys.Clock } {
+    let until = now_ns() + ms * 1_000_000
+    loop {
+        if ready() { return true }
+        if now_ns() > until { return false }
+        sleep_ms(200)
+    }
+}
+
+/// The name of the first project in a `/projects` body, or "".
+priv fn first_project_name(body: str) -> str {
+    let v = (try std.json.decode_value_bytes(std.bytes.of_str(body).view_of(), 64)).ok() ?? return ""
+    let list = (try v.get("projects")).ok() ?? v
+    let first = (try list.at(0)).ok() ?? return ""
+    ((try first.get("name")).ok() ?? std.json.Value.Null).as_str() ?? ""
+}
+
+/// The id of a session in a `/summaries` body whose agent is `agent`, other than `but`, or "".
+priv fn newest_session_of(body: str, agent: str, but: str) -> str {
+    let found = ""
+    let v = (try std.json.decode_value_bytes(std.bytes.of_str(body).view_of(), 64)).ok() ?? return ""
+    let list = (try v.get("sessions")).ok() ?? v
+    let i: u64 = 0
+    while i < list.len() {
+        let item = (try list.at(i)).ok() ?? return found
+        let a = ((try item.get("agent")).ok() ?? std.json.Value.Null).as_str() ?? ""
+        let id = ((try item.get("id")).ok() ?? std.json.Value.Null).as_str() ?? ""
+        if a == agent && id != but && !id.is_empty() { found = id }
+        i += 1
+    }
+    found
+}

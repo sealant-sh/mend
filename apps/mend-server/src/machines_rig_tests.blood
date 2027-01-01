@@ -358,6 +358,11 @@ priv fn pair_as(l: Lab, m: Machine, cookie: str, as: str, mut failures: Vec<str>
         kill_bg(p)
         return false
     }
+    // `mend nodes approve CODE` says where the approval page for that code is.
+    if !(std.sys.Env.var("MEND_CLI_BIN") ?? "").is_empty() {
+        let (ac, aout, aerr) = cli(l, ["nodes", "approve", code.clone()])
+        check(mut failures, ac == 0 && "$aout$aerr".contains("/approve?code=") && "$aout$aerr".contains(code.replace("-", "")[0..4].clone()), "70: mend nodes approve names the approval page for the code: $ac $aout $aerr")
+    }
     let page = approve_page(l, cookie, code, as)
     check(mut failures, page.contains("<h1>Paired</h1>"), "${m.name} was paired on the approval page: ${page.len()} bytes: ${page[0..std.num.min(page.len(), 400)].clone()}")
     let paired = wait_said(std.path.join(m.dir, "pair.log"), "Paired: this machine is", 1, 30_000)

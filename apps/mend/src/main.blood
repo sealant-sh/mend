@@ -146,7 +146,7 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
     if verbose && !at.trace_id().is_empty() { std.sys.Stdio.eprintln("mend: trace ${at.trace_id()}") }
     let code = try {
         match cmd {
-            .ProjectAdd { name, repositories, json } => project_add(mut io, at, name, repositories, json)?,
+            .ProjectAdd { name, repositories, json, shared } => project_add(mut io, at, name, repositories, json, shared)?,
             .ProjectList { json } => project_list(mut io, at, json)?,
             .Codex { project, json, agent, approvals, .. } => codex(mut io, at, project, prompt, json, agent, approvals)?,
             .Answer { session, request, decision, answers, json } => answer(mut io, at, session, request, decision, answers, json)?,
@@ -175,7 +175,7 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
                 let landed = land(mut io, at, session, name, json, wait || pr)?
                 if landed != 0 || !pr { landed } else { ask_pr(mut io, at, session, base, title, body, json, wait)? }
             },
-            .Pr { session, base, title, body, list, json, wait, show, merge, method, pull } => if list { list_prs(mut io, at, session, json)? } else if show { show_pr(mut io, at, session, base, title, body, json)? } else if merge { merge_pr(mut io, at, session, method, pull, json, wait)? } else { ask_pr(mut io, at, session, base, title, body, json, wait)? },
+            .Pr { session, base, title, body, list, json, wait, show, merge, method, pull, head } => if list { list_prs(mut io, at, session, json)? } else if show { show_pr(mut io, at, session, base, title, body, json)? } else if merge { merge_pr(mut io, at, session, method, pull, head, json, wait)? } else { ask_pr(mut io, at, session, base, title, body, json, wait)? },
             .Nodes { json } => nodes_list(mut io, at, json)?,
             .NodesApprove { code } => nodes_approve(at, code),
             .NodesChange { machine, change, json } => nodes_change(mut io, at, machine, change, json)?,
@@ -315,13 +315,13 @@ priv fn when(iso: str) -> str {
 }
 
 /// `mend project add`.
-priv fn project_add(mut io: Io, at: Endpoint, name: str, repositories: Vec<str>, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+priv fn project_add(mut io: Io, at: Endpoint, name: str, repositories: Vec<str>, json: bool, shared: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     let n = if name.is_empty() { name_from_url(repositories.get_cloned(0) ?? "") } else { name.clone() }
     if n.trim().is_empty() {
         say("cannot make a project name from ${clean_text(repositories.get_cloned(0) ?? "")}. Give one with --name.")
         fail done(2)
     }
-    let draft = api.ProjectDraft { name: n.trim(), repositories: repositories.clone() }
+    let draft = api.ProjectDraft { name: n.trim(), repositories: repositories.clone(), shared }
     let problem = draft.problem()
     if !problem.is_empty() {
         say("the project is not usable: $problem.")
@@ -335,7 +335,7 @@ priv fn project_add(mut io: Io, at: Endpoint, name: str, repositories: Vec<str>,
     } else {
         let count = made.repositories.len()
         let repos = if count == 1 { "1 repository" } else { "$count repositories" }
-        say("added project ${clean_text(made.name)} (${short_ids([made.id.clone()]).get_cloned(0) ?? ""}) with $repos.")
+        say("added project ${clean_text(made.name)} (${short_ids([made.id.clone()]).get_cloned(0) ?? ""}) with $repos, ${if made.shared { "shared with the organization" } else { "yours alone to see" }}.")
     }
     0
 }
@@ -611,7 +611,9 @@ priv fn stop_save(mut io: Io, at: Endpoint, wanted: str, json: bool, wait: bool)
         }
     }
     if json { out_text("${std.json.encode(s)}\n") } else { out_text(show_saves(s)) }
-    if s.state == "saved" { 0 } else if s.state == "not_saved" { 3 } else { 4 }
+    // Asked not to wait, the save on its way is what was asked for. 3 is the server out of
+    // reach (EXIT_TEXT), so a save that failed, or is still going when the wait ends, is 1.
+    if s.state == "saved" || (!wait && s.state != "not_saved") { 0 } else { 1 }
 }
 
 /// `mend saves`.
@@ -742,6 +744,17 @@ priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, bod
         let lines = asked.body.lines()
         say(if lines.is_empty() { "  body: (none)" } else { "  body: ${clean_text(lines[0])}${if lines.len() > 1 { " (and ${lines.len() - 1} more lines)" } else { "" }}" })
     }
+    // One already open for the branch is the one there: what the person gave and it does not
+    // have was not used, and is said, naming only what they gave (on stderr with --json too).
+    let unused: Vec<str> = []
+    if !title.trim().is_empty() && title.trim() != asked.title.trim() { unused.push("--title") }
+    if body is .Some(b) && b.trim() != asked.body.trim() { unused.push("--body") }
+    if !unused.is_empty() && asked.state != "asked" && asked.number > 0 {
+        let k = forge.kind_named(asked.forge)
+        let given = std.text.join(unused, " and ")
+        let page = if asked.url.is_empty() { "" } else { ". Change ${if unused.len() == 1 { "it" } else { "them" }} on its page: ${clean_text(asked.url)}" }
+        say("a ${forge.noun(k)} is already open for ${clean_text(asked.head)} (${forge.numbered(k, asked.number.to_i64())}), so your $given ${if unused.len() == 1 { "was" } else { "were" }} not used$page")
+    }
     if !wait {
         if json { out_text("${std.json.encode(asked)}\n") }
         return 0
@@ -769,15 +782,20 @@ priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, bod
 
 /// `mend pr <session> --show`: what an ask would send, and asks nothing.
 priv fn show_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, body: Option<str>, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
-    let (session, _) = find_session(mut io, at, wanted)?
+    let (session, short) = find_session(mut io, at, wanted)?
     let path = if base.is_empty() { api.Route.PullRequestPreview.path_for(session.id) } else { "${api.Route.PullRequestPreview.path_for(session.id)}?base=${forge.url_part(base)}" }
     let p0 = call_json<api.PullRequestPreview>(mut io, at, .Get, path, "", 200)?
     // What an ask with these would send: --title and --body over the preview's, --body "" none.
     let shown_title = if title.trim().is_empty() { p0.title.clone() } else { title.clone() }
     let shown_body = match body { .Some(b) => b.clone(), .None => p0.body.clone() }
     let p = api.PullRequestPreview { landing: p0.landing.clone(), head: p0.head.clone(), base: p0.base.clone(), title: shown_title, body: shown_body, from: p0.from.clone(), forge: p0.forge.clone() }
+    // The open one `--merge` would take, with the head it merges at.
+    let list = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session.id), "", 200)?
+    let opens: Vec<api.PullRequest> = []
+    for x in list.pull_requests { if x.state == "open" { opens.push(x.clone()) } }
     if json {
-        out_text("${std.json.encode(p)}\n")
+        let shown = Shown { landing: p.landing.clone(), head: p.head.clone(), base: p.base.clone(), title: p.title.clone(), body: p.body.clone(), from: p.from.clone(), forge: p.forge.clone(), open: opens.get_cloned(0) }
+        out_text("${std.json.encode(shown)}\n")
         return 0
     }
     let into = if p.base.is_empty() { "the repository's default branch" } else { clean_text(p.base) }
@@ -785,13 +803,43 @@ priv fn show_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, bo
     if p.from == "mend" && title.trim().is_empty() { say("  (these are Mend's own words: the agent made no commit of its own; give --title and --body to say what the change does)") }
     let said = if body is .Some(b) && b.is_empty() { "(no description: --body \"\" sends none)" } else { clean_text(p.body) }
     out_text("${clean_text(p.title)}\n\n$said\n")
+    if opens.get_cloned(0) is .Some(o) {
+        let k = forge.kind_named(o.forge)
+        out_text("\n${forge.numbered(k, o.number.to_i64())} is open: ${clean_text(o.head)} at ${short_sha(o.head_sha)} into ${clean_text(o.base)}.\n")
+        if !o.head_sha.is_empty() { out_text("Merge it at that head: ${merge_command(short, o, opens.len() > 1)}\n") }
+    }
     0
+}
+
+/// What `mend pr --show --json` prints: the preview, and the open pull request `--merge` would
+/// take (`open`), whose `head_sha` is the head to give it.
+@derive(std.Json)
+priv struct Shown {
+    landing: str
+    head: str
+    base: str
+    title: str
+    body: str
+    from: str
+    forge: str
+    open: Option<api.PullRequest>
+}
+
+/// A commit as a person reads it: its first seven hex digits.
+priv fn short_sha(sha: str) -> str { clean_text(sha[0..std.num.min(sha.len(), 7)]) }
+
+/// The command that merges `p` at the head it has now; with `--pull` when it is not the only
+/// open one.
+priv fn merge_command(short: str, p: api.PullRequest, several: bool) -> str {
+    let k = forge.kind_named(p.forge)
+    let pull = if several { " --pull '${forge.numbered(k, p.number.to_i64())}'" } else { "" }
+    "mend pr $short --merge --head ${short_sha(p.head_sha)}$pull"
 }
 
 /// `mend pr <session> --merge`: its owner merges the newest open pull request, or `pull`'s (`#12`
 /// on GitHub, `!12` on GitLab, or the number alone), with the head printed, waiting for the
 /// forge's word.
-priv fn merge_pr(mut io: Io, at: Endpoint, wanted: str, method: str, pull: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+priv fn merge_pr(mut io: Io, at: Endpoint, wanted: str, method: str, pull: str, head: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     let list = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session.id), "", 200)?
     let n = if pull.starts_with("#") || pull.starts_with("!") { pull[1..pull.len()].clone() } else { pull.clone() }
@@ -804,11 +852,39 @@ priv fn merge_pr(mut io: Io, at: Endpoint, wanted: str, method: str, pull: str, 
     if p.head_sha.is_empty() { fail Trouble.Status { status: 409, code: "moved", message: "${k.words()} has not been read for $num yet: look again in a moment (mend pr $short --list)" } }
     // Someone else's commit at its head: said before it is merged, as the console says it.
     if !json && !p.pushed_since.is_empty() { say(clean_text(p.pushed_since)) }
-    if !json { say("merging $num (${clean_text(p.head)} at ${clean_text(p.head_sha[0..std.num.min(p.head_sha.len(), 7)])}) into ${clean_text(p.base)}${if method.is_empty() { "" } else { " by $method" }}") }
-    let draft = std.json.encode(api.MergeDraft { pull: p.id.clone(), method: method.clone(), head: p.head_sha.clone() })
+    let what = "$num (${clean_text(p.head)} at ${short_sha(p.head_sha)}) into ${clean_text(p.base)}${if method.is_empty() { ", the way the repository allows" } else { " by $method" }}"
+    let several = (list.pull_requests.filter { x => x.state == "open" }).len() > 1
+    // Only the head the person saw: given, or shown here and said yes to. The server refuses one
+    // the branch is no longer at, so a push while the question stands merges nothing.
+    let seen = if !head.is_empty() {
+        // Read just now, it is at another commit than the one given: moved, said here in the
+        // words the server says it in.
+        if !p.head_sha.starts_with(head) {
+            say("not merged: the branch moved since you looked: $num is at ${short_sha(p.head_sha)} now, not $head. See what is there now with mend pr $short --show, then merge again.")
+            return 1
+        }
+        p.head_sha.clone()
+    } else if std.sys.Stdio.is_tty(0) {
+        std.sys.Stdio.eprintln("mend: this merges $what. Type yes to merge it:")
+        if typed_line().trim() != "yes" {
+            say("not merged.")
+            return 1
+        }
+        p.head_sha.clone()
+    } else {
+        say("not merged: say the head you saw, as a merge can't be taken back. To merge $what: ${merge_command(short, p, several || !pull.is_empty())}")
+        return 2
+    }
+    if !json { say("merging $what") }
+    let draft = std.json.encode(api.MergeDraft { pull: p.id.clone(), method: method.clone(), head: seen })
     io.hold = true
-    let asked = call_json<api.PullRequest>(mut io, at.with_operation()?, .Post, api.Route.MergePullRequest.path_for(session.id), draft, 202)?
+    let tried = try call_json<api.PullRequest>(mut io, at.with_operation()?, .Post, api.Route.MergePullRequest.path_for(session.id), draft, 202)
     io.hold = false
+    let asked = match move tried {
+        .Ok(a) => a,
+        .Err(Trouble.Status { status, code, message }) if code == "moved" => fail Trouble.Status { status, code, message: "not merged: $message. See what is there now with mend pr $short --show, then merge again." },
+        .Err(t) => fail t,
+    }
     if !wait {
         if json { out_text("${std.json.encode(asked)}\n") }
         return 0
@@ -818,7 +894,8 @@ priv fn merge_pr(mut io: Io, at: Endpoint, wanted: str, method: str, pull: str, 
         let now = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session.id), "", 200)?
         let .Some(x) = now.pull_requests.find { y => y.id == asked.id } else { fail Trouble.Status { status: 404, code: "not_found", message: "the ${forge.noun(k)} is no longer there" } }
         if x.state != "merging" {
-            let why = if !x.merge_why.is_empty() { "not merged: ${x.merge_why}" } else { x.why.clone() }
+            let moved = x.merge_why.starts_with("the branch moved") || x.merge_why.starts_with("its base is now")
+            let why = if !x.merge_why.is_empty() { "not merged: ${x.merge_why}${if moved { ". See what is there now with mend pr $short --show, then merge again." } else { "" }}" } else { x.why.clone() }
             if json { out_text("${std.json.encode(x)}\n") } else { say(clean_text(if why.is_empty() { x.words } else { "${x.words} · $why" })) }
             return if x.state == "merged" { 0 } else { 1 }
         }
