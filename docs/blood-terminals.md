@@ -36,8 +36,16 @@ skill: what is quoted here is what each state must say, not its wording.
   line's start, as ssh has them, `~.` detaches and leaves it running for the same 10 minutes, `~?`
   lists the escapes and `~~` sends `~`. `mend shell <session> --attach [<terminal>]` rejoins the
   newest detached one, or the one named by the start of its id; `--list` shows them and `--close`
-  ends one. A line that drops is come back to with an attach of the same terminal, for a minute
-  (`connection lost, reconnecting… (~. stops)`). While a replay is shown, and 200 ms after `live`,
+  ends one; opening a new one names the detached ones it leaves. A line that drops, or closes
+  1001, 1005, 1006 or 1011 (the machine's own line gone: a machine that slept), is come back to
+  with an attach of the same terminal, for a minute (`connection lost, reconnecting… (~. stops)`),
+  each try at most 5 s and stopped by a key, so `~.` acts at once, from a line's start whatever
+  was half typed, and what is typed while the line is down goes nowhere. A coming back is kept until
+  its line has stayed 5 s, so a server that takes the line and drops it is waited on, not spun on.
+  At every way out, a hang-up or a `kill` too, and before a replay, it writes what puts the
+  person's terminal back (out of the alternate screen, the cursor shown, mouse reports, bracketed
+  paste and application keys off, colours off); a replay then homes and clears the screen, never
+  `ESC c`, which wipes many terminals' scrollback. While a replay is shown, and 200 ms after `live`,
   the answers the person's own terminal gives to the questions in its old output (the cursor's
   place, what the terminal is, its colours) are not typed. It says, when it opens, that the agent
   can read what is typed there. Without a terminal on its standard input it refuses, in words. The shell's bytes reach the person's own terminal, as
