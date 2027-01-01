@@ -54,7 +54,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `connect github\|gitlab` | `--host` | | F | | a pull request on GitHub from a landing |
 | `departed` | `--json` | | S | indented | cli rows S |
 | `diff` | `--turn` | | N | | cli rows N |
-| `discard` | `--confirm` `--node` | `--json`: its answer is the one the removal test reads through the API | N | object | a workspace whose save cannot reach the store |
+| `discard` | `--confirm` `--node` | `--json`: its answer is the one the resume and removal tests read through the API | N | object | a node cut off while its agent writes |
 | `env` | `--json` `--project` | | S | object | cli rows S |
 | `env load` | `--all-secret` `--project` `--rename` `--secrets` `--skip` `--skip-unread` `--yes` | | S | | cli rows S |
 | `env rm` | `--project` | | S | | cli rows S |

@@ -428,6 +428,21 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
                 check(mut failures, m.stdout.trim() == "600", "$f is 0600: ${m.stdout.trim()}")
             }
         }
+        // `mend server start --boot`, through a stand-in systemctl that only says what it was
+        // asked, and the unit written in the site's own config: no service of the runner's is
+        // touched. The systemd suite runs it with a real systemd (install_tests.blood).
+        let ctl = std.path.join(s.dir, "systemctl")
+        let asked = std.path.join(s.dir, "systemctl.log")
+        std.sys.Fs.write(ctl, std.bytes.of_str("#!/bin/sh\necho \"$$*\" >> ${quote_sh(asked)}\n"))?
+        let _ = sh_out("chmod 755 ${quote_sh(ctl)}")?
+        let benv: Vec<str> = s.env.clone()
+        benv.push("MEND_SYSTEMCTL=$ctl")
+        benv.push("XDG_CONFIG_HOME=${std.path.join(s.dir, "xdg")}")
+        benv.push("MEND_SERVER_UNIT=mend-server-test")
+        let booted = mend_run(Site { dir: s.dir.clone(), state: s.state.clone(), env: benv, kit: s.kit.clone(), port: s.port }, ["server", "start", "--boot"], 60_000)?
+        let unit = std.sys.Fs.read_text(std.path.join(std.path.join(s.dir, "xdg"), "systemd/user/mend-server-test.service")) ?? ""
+        let said = std.sys.Fs.read_text(asked) ?? ""
+        check(mut failures, booted.code == 0 && unit.contains("ExecStart=") && said.contains("--user daemon-reload") && said.contains("--user enable --now mend-server-test.service"), "mend server start --boot writes this user's unit and asks systemd to enable it: $booted / $said / $unit")
         // What the table says this test runs, against what it ran.
         let unrun = clirows.unrun(repo_text("docs/blood-cli-commands.md"), "mend server from nothing", std.sys.Fs.read_text(std.path.join(s.dir, "runs.log")) ?? "")
         check(mut failures, unrun.is_empty(), "every flag its rows say is run, it ran; not: ${std.text.join(unrun, ", ")}")

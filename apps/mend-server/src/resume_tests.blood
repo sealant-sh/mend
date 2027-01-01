@@ -554,7 +554,7 @@ test "a node cut off while its agent writes loses the session, ships nothing whe
                 failures.push("MEND_CLI_BIN is not set")
                 ""
             } else {
-                let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+                let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' MEND_TEST_ARGV_LOG='${rig_path(r, "runs.log")}' '$cli'"
                 let _ = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
                 let saves = sh_run("$at saves ${s.sid}")?
                 check(mut failures, saves.stdout.contains("workspace $ws: not saved · another workspace took over") && saves.stdout.contains("mend export"), "`mend saves` names the stale workspace and what to do: ${saves.stdout}")
@@ -591,7 +591,7 @@ test "a node cut off while its agent writes loses the session, ships nothing whe
             }
             check(mut failures, a_ws is .Some(w) && w.can.contains("discard") && w.can.contains("export"), "node A's stale workspace reads kept, and may be discarded or exported: ${std.text.show(a_ws)} ${saves_body(port, r.key, s.sid)}")
             if !cli.is_empty() && a_ws is .Some(w) {
-                let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+                let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' MEND_TEST_ARGV_LOG='${rig_path(r, "runs.log")}' '$cli'"
                 let vols = volumes_of(r, s.sid)
                 let asked = sh_run("$at discard ${s.sid} $ws --node ${w.node} </dev/null")?
                 let code = ((asked.stdout.split("--confirm ").get_cloned(1) ?? "").split(" ").get_cloned(0) ?? "").trim()
@@ -617,6 +617,7 @@ test "a node cut off while its agent writes loses the session, ships nothing whe
         if nb is .Some(x) { kill_bg(x) }
         kill_bg(cut.proc)
         if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
+        check_rows_ran(mut failures, r, name)
         end_b(r, b)
         end_saving(s, srv, node_a, failures)
         assert report(failures)
