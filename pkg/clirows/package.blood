@@ -1,0 +1,7 @@
+Package {
+    name: "clirows"
+    version: "0.1.0"
+    // Pure: the table of docs/blood-cli-commands.md and the runs of the CLI a test recorded,
+    // both given as text.
+    caps: []
+}

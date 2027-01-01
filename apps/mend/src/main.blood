@@ -60,6 +60,9 @@ pub fn main() -> u8 {
     // with a terminal it shares: `mend diff` and `mend attach` print the most.
     provide { std.sys.Host, std.sys.ProcSys, stdwrite.Sys, stdwrite.Waiting } {
         let all = std.os.args()
+        // Tests only: each run's words, appended to the file MEND_TEST_ARGV_LOG names, which the
+        // test that ran it holds to its rows of docs/blood-cli-commands.md (`clirows.unrun`).
+        note_run(std.sys.Env.var("MEND_TEST_ARGV_LOG") ?? "", all)
         // `--verbose` before the command: say the trace the command's requests carry.
         let verbose = all.get_cloned(0) == .Some("--verbose") || all.get_cloned(0) == .Some("-v")
         let args: Vec<str> = []
@@ -75,6 +78,15 @@ pub fn main() -> u8 {
         }
         run(cmd, verbose)
     }
+}
+
+/// Appends `args` to `log`, unless it is "". A run that cannot note itself runs all the same.
+priv fn note_run(log: str, args: Vec<str>) needs { std.sys.Fs } {
+    if log.is_empty() { return }
+    let opened = try std.sys.Fs.open(log, std.sys.OpenHow.Append)
+    let .Ok(fd) = opened else { return }
+    let _ = try std.sys.Fs.write_all(fd, std.bytes.of_str(clirows.line_of(args)).view_of()) // discard: a test's record, never the command's
+    let _ = try std.sys.Fs.close(fd) // discard: as above
 }
 
 priv fn run(cmd: Cmd, verbose: bool = false) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Tty, std.sys.Process, std.sys.Random, std.sys.ProcSys } {

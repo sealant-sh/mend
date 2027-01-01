@@ -1,0 +1,132 @@
+namespace clirows
+
+// What the table of `docs/blood-cli-commands.md` says each command is run with, against what a
+// test really ran. The gate (`apps/mend/src/clirows_tests.blood`) holds the table to the CLI's
+// helps; this holds each row to its test: a test named in a row's "Run by" records each run of
+// the built CLI (`MEND_TEST_ARGV_LOG`, one line for each, its words joined by `SEP`), and at its
+// end every flag the row says is run must be in a run of that row's command.
+
+/// Between the words of one recorded run.
+pub const SEP: str = "\u{1f}"
+
+/// One row of the table: its command's literal words, the flags it says are run, and its test.
+@derive(Eq, Show)
+pub struct Row {
+    pub command: str
+    pub run: Vec<str>
+    pub by: str
+}
+
+priv fn ticked(cell: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = cell.split("`")
+    let i: u64 = 1
+    while i < parts.len() {
+        out.push(parts[i].replace("\u{1}", "|"))
+        i += 2
+    }
+    out
+}
+
+/// The table's rows, from the page's text.
+pub fn rows(page: str) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for l in page.lines() {
+        if !l.starts_with("| `") { continue }
+        // A pipe escaped in a cell is not a column's end.
+        let parts = l.replace("\\|", "\u{1}").split("|")
+        if parts.len() < 7 { continue }
+        let cells: Vec<str> = []
+        for i in 1u64..parts.len() { cells.push(parts[i].trim()) }
+        let command = (ticked(cells[0]).get_cloned(0) ?? "").trim()
+        let run: Vec<str> = []
+        for t in ticked(cells[1]) { if t.starts_with("-") { run.push(t.clone()) } }
+        out.push(Row { command, run, by: cells[5].clone() })
+    }
+    out
+}
+
+/// A run's words that are not flags, and its flags, each without a value given with `=`.
+priv fn split_run(line: str) -> (Vec<str>, Vec<str>) {
+    let words: Vec<str> = []
+    let flags: Vec<str> = []
+    for w in line.split(SEP) {
+        if w.starts_with("-") && w.len() > 1 {
+            let name = match (try w.find("=")).ok() { .Some(at) => w[0..at].clone(), .None => w.clone() }
+            if !flags.contains(name) { flags.push(name) }
+        } else if !w.is_empty() {
+            words.push(w.clone())
+        }
+    }
+    (words, flags)
+}
+
+/// Whether `command`'s words are a run's words in order, the first the run's first: operands
+/// and flags' values may come between.
+priv fn runs_as(command: str, words: Vec<str>) -> bool {
+    let want = command.split_whitespace()
+    if want.is_empty() { return true }
+    if words.is_empty() { return false }
+    if !one_of(want[0], words[0]) { return false }
+    let i: u64 = 0
+    for w in words {
+        if i < want.len() && one_of(want[i], w) { i += 1 }
+    }
+    i == want.len()
+}
+
+/// Whether `w` is the word `want`, or one of its alternatives (`codex|claude`).
+priv fn one_of(want: str, w: str) -> bool {
+    if want == w { return true }
+    want.contains("|") && want.split("|").contains(w)
+}
+
+/// The row a run is of: the one whose command is the longest of those it runs as. "" for none.
+pub fn command_of(all: Vec<Row>, line: str) -> str {
+    let (words, _) = split_run(line)
+    let best = ""
+    let found = false
+    for r in all {
+        if runs_as(r.command, words) && (!found || r.command.split_whitespace().len() > best.split_whitespace().len()) {
+            best = r.command.clone()
+            found = true
+        }
+    }
+    best
+}
+
+/// What the rows run `by` a test say is run and no recorded run in `log` ran: `mend <command>` for a
+/// command never run, `mend <command> <flag>` for a flag no run of it passed.
+pub fn unrun(page: str, by: str, log: str) -> Vec<str> {
+    let all = rows(page)
+    let ran: Map<str, Vec<str>> = Map.new()
+    for line in log.lines() {
+        if line.trim().is_empty() { continue }
+        let cmd = command_of(all, line)
+        let (_, flags) = split_run(line)
+        let had = ran.lookup(cmd) ?? []
+        for f in flags { if !had.contains(f) { had.push(f.clone()) } }
+        ran.insert(cmd, had)
+        // The program's own `--verbose`, before the command, is the whole program's row's.
+        let first = line.split(SEP).get_cloned(0) ?? ""
+        if first == "--verbose" || first == "-v" {
+            let own = ran.lookup("") ?? []
+            if !own.contains(first) { own.push(first) }
+            ran.insert("", own)
+        }
+    }
+    let missing: Vec<str> = []
+    for r in all {
+        if r.by != by { continue }
+        let name = if r.command.is_empty() { "mend" } else { "mend ${r.command}" }
+        let .Some(flags) = ran.lookup(r.command) else {
+            missing.push(name)
+            continue
+        }
+        for f in r.run { if !flags.contains(f) { missing.push("$name $f") } }
+    }
+    missing
+}
+
+/// One recorded run, as `MEND_TEST_ARGV_LOG` holds it.
+pub fn line_of(args: Vec<str>) -> str { "${std.text.join(args, SEP)}\n" }

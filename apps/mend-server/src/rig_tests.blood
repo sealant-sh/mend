@@ -397,3 +397,26 @@ priv fn wait_machine_away(port: u16, key: str, name: str, ms: u64) -> bool needs
         sleep_ms(100)
     }
 }
+
+/// What the rows of docs/blood-cli-commands.md run by the test called `name` (each row names
+/// it by the start of its name) say is run and `runs`, the CLI's record of its runs
+/// (`MEND_TEST_ARGV_LOG`), never ran (`clirows.unrun`); nothing for a test no row names.
+pub fn rows_unrun(name: str, runs: str) -> Vec<str> needs { std.sys.Fs } {
+    let page = std.sys.Fs.read_text("docs/blood-cli-commands.md") ?? (std.sys.Fs.read_text("../../docs/blood-cli-commands.md") ?? "")
+    if page.is_empty() { return ["docs/blood-cli-commands.md cannot be read"] }
+    let log = std.sys.Fs.read_text(runs) ?? ""
+    // A run that cannot note itself says nothing (`note_run`), which a person wants and a test
+    // must not take for a run of nothing.
+    if log.trim().is_empty() { return ["$runs is missing or empty: no run of the built CLI noted itself there (MEND_TEST_ARGV_LOG)"] }
+    let bys: Vec<str> = []
+    for r in clirows.rows(page) { if !r.by.is_empty() && name.starts_with(r.by) && !bys.contains(r.by) { bys.push(r.by.clone()) } }
+    let out: Vec<str> = []
+    for by in bys { for m in clirows.unrun(page, by, log) { out.push(m.clone()) } }
+    out
+}
+
+/// `rows_unrun`, as a check of test `name`, whose CLI ran in rig `r`.
+pub fn check_rows_ran(mut failures: Vec<str>, r: Rig, name: str) needs { std.sys.Fs } {
+    let unrun = rows_unrun(name, rig_path(r, "runs.log"))
+    check(mut failures, unrun.is_empty(), "every flag its rows of docs/blood-cli-commands.md say is run, it ran; not: ${std.text.join(unrun, ", ")}")
+}

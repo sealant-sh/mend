@@ -108,7 +108,7 @@ test "a project's repository takes a new address only when it shares its history
             check(mut failures, apart.stdout.trim() == "apart", "the other repository holds nothing of the session's history: ${apart.stdout}")
             check(mut failures, origin_of(r, sid) == "$base/smart/open/pub.git", "its workspace's origin is the project's address")
             // The built mend, as a person runs it: signed in, with the password from a file.
-            let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+            let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' MEND_TEST_ARGV_LOG='${rig_path(r, "runs.log")}' '$cli'"
             let pw = rig_path(r, "ada-password")
             std.sys.Fs.write(pw, std.bytes.of_str("$LEND_PASSWORD\n"))?
             let _ = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
@@ -158,6 +158,7 @@ test "a project's repository takes a new address only when it shares its history
             check(mut failures, !slog.contains("open/pub.git") && !slog.contains("open/other"), "the server's log holds no address")
         }
         check(mut failures, ran is .Some(_), "ran without I/O errors")
+        check_rows_ran(mut failures, r, name)
         kill_bg(node)
         kill_bg(srv)
         if !failures.is_empty() {
@@ -273,7 +274,7 @@ test "a project made with a wrong address is corrected by mend, and the session 
             check(mut failures, o1 != "completed", "the first turn fails on the wrong address: $o1")
             // Corrected with mend, as the person runs it: nothing came from the old address, so
             // there is nothing to compare, and it changes.
-            let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+            let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' MEND_TEST_ARGV_LOG='${rig_path(r, "runs.log")}' '$cli'"
             let pw = rig_path(r, "ada-password")
             std.sys.Fs.write(pw, std.bytes.of_str("$LEND_PASSWORD\n"))?
             let _ = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
@@ -290,6 +291,7 @@ test "a project made with a wrong address is corrected by mend, and the session 
             check(mut failures, got is .Ok(o) && o.stdout.contains("status=0"), "and it fetches from it, Restricted, at $got_at: ${std.text.show(got)}")
         }
         check(mut failures, ran is .Some(_), "ran without I/O errors")
+        check_rows_ran(mut failures, r, name)
         kill_bg(node)
         kill_bg(srv)
         if !failures.is_empty() {

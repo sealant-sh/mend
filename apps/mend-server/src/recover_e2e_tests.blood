@@ -146,6 +146,7 @@ priv fn shared_lost(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.D
     if nb is .Some(x) { kill_bg(x) }
     if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
     end_b(s.r, b)
+    check_rows_ran(mut failures, s.r, name)
     end_saving(s, srv, node, failures)
     report(failures)
 }
@@ -309,6 +310,7 @@ priv fn lost_pack(name: str, case: str) -> bool needs { linux.Sys, std.sys.Net, 
     if nb is .Some(x) { kill_bg(x) }
     if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
     end_b(s.r, b)
+    check_rows_ran(mut failures, s.r, name)
     end_saving(s, srv, node, failures)
     report(failures)
 }

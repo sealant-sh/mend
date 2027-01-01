@@ -1,0 +1,4 @@
+# The tests of pkg/clirows that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+clirows.a row's flags are held to its test's runs: a flag never passed, and a command never run, are said
+clirows.each run is of the row whose command is the longest it runs as, operands and values between

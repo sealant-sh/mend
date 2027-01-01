@@ -357,7 +357,7 @@ priv fn store_away(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dn
         let theirs = call(s.port, "POST", "/sessions/${s.sid}/discard", bob, "{}")?
         check(mut failures, theirs.status == 404, "another person cannot discard: ${theirs.status} ${theirs.body}")
         // The owner, by the CLI with no terminal: told what is lost and a code, nothing discarded.
-        let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' '$cli'"
+        let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' MEND_TEST_ARGV_LOG='${rig_path(s.r, "runs.log")}' '$cli'"
         let login = sh_run("printf '%s\\n' '${s.r.key}' | $at login http://127.0.0.1:${s.port}")?
         check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "the CLI logs in")
         let shown = sh_run("$at saves ${s.sid}")?
@@ -376,6 +376,7 @@ priv fn store_away(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dn
     }
     check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
     if srv2 is .Some(x) { kill_bg(x) }
+    check_rows_ran(mut failures, s.r, name)
     end_saving(s, srv, node, failures)
     report(failures)
 }

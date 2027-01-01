@@ -14,6 +14,13 @@ gives a command is in the row's flags run, or in its flags not run with why; and
 is on one of the suites' lists (`tooling/gates/suites/`). A command added to a help with no row
 fails, and so does a flag added with no word of it here.
 
+**Each test is held to its rows.** The built CLI writes each run's words to the file
+`MEND_TEST_ARGV_LOG` names, when a test sets it, and each test a row names under "Run by" checks
+at its end that every flag its rows say is run was passed to a run of that row's command
+(`pkg/clirows`, `unrun`): a flag the table says is run and no run passed fails that test. The
+two rows run by `apps/mend/src/e2e_tests.blood` ("a person logs in…", "a server killed…") are not
+held yet.
+
 **Where each row runs:**
 - **S**, one `mend-server` on one scratch database, with a master key, and no node: the `db`
   suite's "cli rows S" (`apps/mend/src/clirows_s_e2e_tests.blood`). Machines are made with
@@ -47,7 +54,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `connect github\|gitlab` | `--host` | | F | | a pull request on GitHub from a landing |
 | `departed` | `--json` | | S | indented | cli rows S |
 | `diff` | `--turn` | | N | | cli rows N |
-| `discard` | `--confirm` `--node` | `--json`: its answer is the one the removal test reads through the API | N | object | a workspace whose save cannot reach the store |
+| `discard` | `--confirm` `--node` | `--json`: its answer is the one the resume and removal tests read through the API | N | object | a node cut off while its agent writes |
 | `env` | `--json` `--project` | | S | object | cli rows S |
 | `env load` | `--all-secret` `--move` `--project` `--rename` `--secrets` `--skip` `--skip-unread` `--variables` `--yes` | | S | | cli rows S |
 | `env rm` | `--project` | | S | | cli rows S |
@@ -102,7 +109,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `project share` | `--private` | | S | | cli rows S |
 | `project store` | `--json` | | S | object | cli rows S |
 | `project take-over` | | | S | | cli rows S |
-| `recover` | `--confirm` `--earlier` `--without` | `--json`: the recover suite reads what it chose through the API | N | object | a pack lost in the head |
+| `recover` | `--confirm` `--earlier` `--without` | `--json`: the recover suite reads what it chose through the API | N | object | a pack both the conversation and the repository name, lost |
 | `saves` | `--json` | | S | object | cli rows S |
 | `send` | `--json` | | N | lines | a person logs in, adds a project |
 | `server logs` | `-f` | | D | | mend server from nothing |

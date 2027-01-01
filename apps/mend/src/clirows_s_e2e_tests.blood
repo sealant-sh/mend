@@ -15,7 +15,10 @@ priv struct Who {
 
 priv fn who(root: str, name: str, key: str) -> Who {
     let dir = std.path.join(root, "cli-$name")
-    Who { env: cli_env(dir, 10), key: key.clone(), dir }
+    let env = cli_env(dir, 10)
+    // Every run of the CLI, for its rows' flags to be held to (`clirows.unrun`).
+    env.push("MEND_TEST_ARGV_LOG=${std.path.join(root, "runs.log")}")
+    Who { env, key: key.clone(), dir }
 }
 
 /// What `mend args` did for `w`, with `stdin`.
@@ -578,6 +581,9 @@ test "cli rows S: each command that needs only a server, run as built" {
         let log = end_server(move srv, 15)?
         check(mut failures, ran.is_some(), "ran without errors")
         check(mut failures, !log.contains(ada_key), "the key never reached the server's log")
+        // What the table says this test runs, against what it ran.
+        let unrun = clirows.unrun(repo_text("docs/blood-cli-commands.md"), "cli rows S", std.sys.Fs.read_text(std.path.join(root, "runs.log")) ?? "")
+        check(mut failures, unrun.is_empty(), "every flag its rows say is run, it ran; not: ${std.text.join(unrun, ", ")}")
         std.sys.Fs.remove_tree(root) ?? ()
         store.drop_scratch(base, db)?
         assert check_all(failures)

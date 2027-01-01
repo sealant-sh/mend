@@ -53,7 +53,7 @@ priv fn project_deleted(name: str) -> bool needs { linux.Sys, std.sys.Net, std.s
         check(mut failures, db_num(s.r, "SELECT count(*) FROM capture_objects WHERE project_id = '$pid'::uuid") > 0, "the store holds the project's saves")
         let me = call(s.port, "GET", "/auth/me", s.r.key, "")?
         check(mut failures, password_for(s.r.db_url, json_field(me.body, "person")), "Ada's password is set")
-        let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' '$cli'"
+        let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' MEND_TEST_ARGV_LOG='${rig_path(s.r, "runs.log")}' '$cli'"
         let pw = rig_path(s.r, "ada-password")
         std.sys.Fs.write(pw, std.bytes.of_str("$LEND_PASSWORD\n"))?
         let _ = sh_run("printf '%s\\n' '${s.r.key}' | $at login http://127.0.0.1:${s.port}")?
@@ -121,6 +121,7 @@ priv fn project_deleted(name: str) -> bool needs { linux.Sys, std.sys.Net, std.s
         check(mut failures, server_said.contains("what was left of a deleted project is gone"), "the server says it purged it")
     }
     check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    check_rows_ran(mut failures, s.r, name)
     end_saving(s, srv, node, failures)
     report(failures)
 }

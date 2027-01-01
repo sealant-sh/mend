@@ -72,6 +72,8 @@ priv fn new_site(kit: SiteKit, extra: Vec<str>) -> Site needs { std.sys.Env, std
         "MEND_STATE_DIR=${std.path.join(dir, "state")}", "MEND_CONFIG_DIR=${std.path.join(dir, "cfg")}",
         "MEND_SERVER_PROGRAM=${kit.server}", "MEND_NODE_PROGRAM=${kit.node}", "MEND_GUEST=${kit.guest}",
         "MEND_NODE_CODEX=bash /workspace/repo/fake-codex.sh", "$RECONNECT_ENV=180",
+        // Every run of the CLI, for its rows' flags to be held to (`clirows.unrun`).
+        "MEND_TEST_ARGV_LOG=${std.path.join(dir, "runs.log")}",
     ]
     for name in ["PATH", "HOME", "USER", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR", "XDG_RUNTIME_DIR"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
@@ -321,8 +323,10 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
         // the stop never goes to the wrong server.
         let own_port = s.port
         let ran = try {
-            let first = mend_run(s, ["server", "start", "--port", "$own_port", "--image", kit.image.clone()], 400_000)?
-            check(mut failures, first.code == 0 && first.err.contains("Mend is running at http://127.0.0.1:$own_port") && first.err.contains("mend project add"), "start from nothing: $first")
+            // `--runtime docker` says what no --runtime means: the second start, without it, finds
+            // nothing to change.
+            let first = mend_run(s, ["server", "start", "--port", "$own_port", "--runtime", "docker", "--image", kit.image.clone()], 400_000)?
+            check(mut failures, first.code == 0 && first.err.contains("Mend is running at http://127.0.0.1:$own_port") && first.err.contains("mend project add") && first.err.contains("runs workspaces in Docker"), "start from nothing: $first")
             check(mut failures, first.err.contains("The web console is at http://127.0.0.1:$own_port/"), "the start gave the server the console and says where it is: $first")
             check_one_set(s, mut failures, "after the first start")?
             let before = load_keeper_state(s.state)
@@ -426,6 +430,24 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
                 check(mut failures, m.stdout.trim() == "600", "$f is 0600: ${m.stdout.trim()}")
             }
         }
+        // `mend server start --boot`, through a stand-in systemctl that only says what it was
+        // asked, and the unit written in the site's own config: no service of the runner's is
+        // touched. The systemd suite runs it with a real systemd (install_tests.blood).
+        let ctl = std.path.join(s.dir, "systemctl")
+        let asked = std.path.join(s.dir, "systemctl.log")
+        std.sys.Fs.write(ctl, std.bytes.of_str("#!/bin/sh\necho \"$$*\" >> ${quote_sh(asked)}\n"))?
+        let _ = sh_out("chmod 755 ${quote_sh(ctl)}")?
+        let benv: Vec<str> = s.env.clone()
+        benv.push("MEND_SYSTEMCTL=$ctl")
+        benv.push("XDG_CONFIG_HOME=${std.path.join(s.dir, "xdg")}")
+        benv.push("MEND_SERVER_UNIT=mend-server-test")
+        let booted = mend_run(Site { dir: s.dir.clone(), state: s.state.clone(), env: benv, kit: s.kit.clone(), port: s.port }, ["server", "start", "--boot"], 60_000)?
+        let unit = std.sys.Fs.read_text(std.path.join(std.path.join(s.dir, "xdg"), "systemd/user/mend-server-test.service")) ?? ""
+        let said = std.sys.Fs.read_text(asked) ?? ""
+        check(mut failures, booted.code == 0 && unit.contains("ExecStart=") && said.contains("--user daemon-reload") && said.contains("--user enable --now mend-server-test.service"), "mend server start --boot writes this user's unit and asks systemd to enable it: $booted / $said / $unit")
+        // What the table says this test runs, against what it ran.
+        let unrun = clirows.unrun(repo_text("docs/blood-cli-commands.md"), "mend server from nothing", std.sys.Fs.read_text(std.path.join(s.dir, "runs.log")) ?? "")
+        check(mut failures, unrun.is_empty(), "every flag its rows say is run, it ran; not: ${std.text.join(unrun, ", ")}")
         let left = end_site(s)
         check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         check(mut failures, left.is_empty(), "nothing is left: $left")

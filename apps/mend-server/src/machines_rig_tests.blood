@@ -168,7 +168,7 @@ priv const LAB_TRIES: u64 = 3
 priv fn cli_as(l: Lab, cfg: str, args: Vec<str>) -> (u8, str, str) needs { std.sys.Process, std.sys.Env } {
     let c = std.sys.command(l.lk.cli)
     c.args = args.clone()
-    c.env = .Some(["MEND_CONFIG_DIR=$cfg", "PATH=${std.sys.Env.var("PATH") ?? ""}", "HOME=${l.r.dir}"])
+    c.env = .Some(["MEND_CONFIG_DIR=$cfg", "PATH=${std.sys.Env.var("PATH") ?? ""}", "HOME=${l.r.dir}", "MEND_TEST_ARGV_LOG=${rig_path(l.r, "runs.log")}"])
     c.timeout_ns = 300_000_000_000
     match try std.sys.Process.run_status(c) {
         .Ok(o) => (match o.status { .Code { code } => code, _ => 255 }, o.stdout.clone(), o.stderr.clone()),
@@ -275,6 +275,8 @@ priv fn machine_env(l: Lab, m: Machine) -> Vec<str> needs { std.sys.Env } {
     for e in m.env { all.push(e.clone()) }
     for e in node_env(l.r) { if !e.starts_with("MEND_NODE_STATE=") { all.push(e.clone()) } }
     all.push("MEND_NODE_STATE=${m.state}")
+    // Every run of the built CLI (`mend node …`), for its rows' flags to be held to.
+    all.push("MEND_TEST_ARGV_LOG=${rig_path(l.r, "runs.log")}")
     all.push("MEND_NODE_SERVER_CA_FILE=${l.ca}")
     if !m.netns { all.push("MEND_NODE_TEST_HOSTS_FILE=${l.hosts}") }
     // The first of each name wins, as env(1) would not: what the machine says comes first.
@@ -302,11 +304,14 @@ priv fn lab_url(l: Lab) -> str { "https://mend.test:${l.tls_port}" }
 
 priv fn url_of(l: Lab, m: Machine) -> str { if m.url.is_empty() { lab_url(l) } else { m.url.clone() } }
 
-/// The code `mend-node pair` showed in `log`, once it did.
-priv fn pair_code_in(log: str, ms: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+/// The code `mend-node pair` showed in `log` past its first `from` bytes, once it did. The log
+/// is appended to by every pairing of the machine, so an earlier pairing's code is never taken
+/// for this one's.
+priv fn pair_code_in(log: str, from: u64, ms: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
     let deadline = now_ns() + ms * 1_000_000
     loop {
-        let text = std.sys.Fs.read_text(log) ?? ""
+        let all = std.sys.Fs.read_text(log) ?? ""
+        let text = if all.len() > from { all[from..all.len()].clone() } else { "" }
         for line in text.lines() {
             let t = line.trim()
             if line.starts_with("    ") && t.len() == 9 && t.byte(4) == '-' && api.normal_code(t) == .Some(t.clone()) { return t }
@@ -329,9 +334,10 @@ priv fn start_pair(l: Lab, m: Machine, extra: Vec<str>) -> (Bg, str) needs { std
     let env = machine_env(l, m)
     env.push("MEND_NODE_PROGRAM=${l.r.kit.node}")
     let log = std.path.join(m.dir, "pair.log")
+    let from = (std.sys.Fs.read_text(log) ?? "").len()
     // Its words go to its standard output: kept with the rest.
     let p = start_bg_both_as(as_machine(l, m, argv), env, log, [l.r.kit.node.clone()])?
-    (p, pair_code_in(log, 30_000))
+    (p, pair_code_in(log, from, 30_000))
 }
 
 /// Sets the password of the person whose key is `key` (`mend-server set-password`), and signs them
@@ -356,6 +362,9 @@ priv fn password_cookie(l: Lab, key: str, login: str, password: str) -> str need
 /// Pairs machine `m` as `as` (`mine` or `organization`), approved on the approval page by the
 /// person signed in with `cookie`. Returns whether it said it was paired.
 priv fn pair_as(l: Lab, m: Machine, cookie: str, as: str, mut failures: Vec<str>) -> bool needs { linux.Sys, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net } {
+    // pair.log is appended to by every pairing of the machine: this one's word comes after
+    // the ones there already.
+    let said_before = count_of(std.sys.Fs.read_text(std.path.join(m.dir, "pair.log")) ?? "", "Paired: this machine is")
     let started = try start_pair(l, m, [])
     let .Ok((p, code)) = started else {
         failures.push("mend-node pair did not start")
@@ -373,7 +382,7 @@ priv fn pair_as(l: Lab, m: Machine, cookie: str, as: str, mut failures: Vec<str>
     }
     let page = approve_page(l, cookie, code, as)
     check(mut failures, page.contains("<h1>Paired</h1>"), "${m.name} was paired on the approval page: ${page.len()} bytes: ${page[0..std.num.min(page.len(), 400)].clone()}")
-    let paired = wait_said(std.path.join(m.dir, "pair.log"), "Paired: this machine is", 1, 30_000)
+    let paired = wait_said(std.path.join(m.dir, "pair.log"), "Paired: this machine is", said_before + 1, 30_000)
     check(mut failures, paired, "${m.name} said it is paired: ${std.sys.Fs.read_text(std.path.join(m.dir, "pair.log")) ?? ""}")
     kill_bg(p)
     paired

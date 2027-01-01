@@ -306,6 +306,14 @@ priv fn names_a_command(words: Vec<str>, commands: Vec<str>) -> bool {
     false
 }
 
+/// `dir` and every directory under it, into `out`; none a build or the packages make.
+priv fn walk_dirs(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    out.push(dir.clone())
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.kind == .Dir && e.name != "node_modules" && e.name != "dist" && !e.name.starts_with(".") { walk_dirs(std.path.join(dir, e.name), mut out) }
+    }
+}
+
 test "every command a person is told to run, in the words of the CLI, the server, the node and the console, begins with a row's command" {
     provide { std.sys.Host } {
         let commands: Vec<str> = []
@@ -313,8 +321,11 @@ test "every command a person is told to run, in the words of the CLI, the server
         let leads = ["`mend ", "run mend ", "Run mend ", "with mend ", "use mend ", "Use mend ", "try mend ", "Try mend ", "type mend ", "see mend ", "See mend "]
         let wrong: Vec<str> = []
         let seen: u64 = 0
-        for d in ["apps/mend/src", "apps/mend-server/src", "apps/mend-node/src", "pkg/api/src", "web/src", "web/src/pages", "web/src/components", "web/src/lib"] {
-            let dir = repo_dir(d)
+        // Every directory under each, whatever its depth: a page in web/src/components/settings
+        // says what to run as much as one at the top does.
+        let dirs: Vec<str> = []
+        for d in ["apps/mend/src", "apps/mend-server/src", "apps/mend-node/src", "pkg/api/src", "web/src"] { walk_dirs(repo_dir(d), mut dirs) }
+        for dir in dirs {
             for e in std.sys.Fs.list(dir) ?? [] {
                 let n = e.name.clone()
                 if n.ends_with("_tests.blood") || n.contains(".test.") { continue }
@@ -327,7 +338,7 @@ test "every command a person is told to run, in the words of the CLI, the server
                         from = at + lead.len()
                         seen += 1
                         let ws = words_at(text, from)
-                        if !names_a_command(ws, commands) { wrong.push("$d/$n: mend ${std.text.join(ws, " ")}") }
+                        if !names_a_command(ws, commands) { wrong.push("$dir/$n: mend ${std.text.join(ws, " ")}") }
                     }
                 }
             }
