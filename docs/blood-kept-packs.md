@@ -13,8 +13,8 @@ removes it. Forges first, where the time is; a repository on the machine's own d
 
 ## Built so far: the machine's own disk
 
-The first version keeps a repository on the machine's own disk, and keeps nothing of a forge's
-yet (below, still to be built):
+The first version keeps a repository on the machine's own disk; a forge's is kept since the next
+(below), in Docker workspaces first:
 - What is kept is the pack a start of it made, with its index, for the set of refs that start
   read (`apps/mend-node/src/kept.blood`), not a bare repository: `kept.pack`, `kept.idx`, the set,
   when it was last used, and its SHA-1, written last, in `<state>/keep/<project>/<sha256 of the
@@ -31,6 +31,51 @@ yet (below, still to be built):
   workspace in 17,254 ms, packed and indexed as it streamed, its index 6 ms after. The second
   session of the same refs took the kept pack in 7,061 ms, its index 11 ms after: about 10 s less,
   all of it git's packing, and what is left is the stream into the guest (about 42 MiB/s there).
+
+## Built: a forge's repository, for a Docker workspace
+
+A start of a repository on a forge, when the server's list names it, takes it from what the
+machine keeps, as the sections below say (`apps/mend-node/src/forge_fetch.blood`,
+`forge_keep.blood`):
+- **The bridge.** The node's git reaches the workspace's proxy (its own socket, `proxy.sock`, and
+  the CA in its egress directory: `Runtime.proxy_at`) through a bridge that is the node's own
+  child for this one fetch: `mend-guest bridge --to <proxy.sock> --gate <host>:<port> --limit
+  <bytes>`, the guest's forwarder in a gated mode (`apps/mend-guest/src/forward.blood`). It
+  listens on `127.0.0.1` alone, on a port it says on its standard output, and reads a token of 24
+  random bytes, made for this fetch, on its standard input. A connection is joined to the proxy
+  only once its head is a `CONNECT` to the repository's own host and port with that token as
+  `Proxy-Authorization` (Basic, compared in constant time), and the header is taken out first
+  (`guestproto.bridge_admit`). One with no token is asked for it (a `407` Basic), and any other
+  is closed with nothing said. A head has 8 KiB and 5 s; at most 8 connections at once. The bridge
+  ends when its input does: the node closes it when git ends, and the kernel does when the node
+  does. Git sends Basic at once (`http.proxyAuthMethod=basic`), and after a `407` too, as this
+  machine's git 2.56 was tested to do both ways (`bridge_tests.blood`, the `guest-bin` suite).
+- **The token** is in git's environment alone (`GIT_CONFIG_VALUE_n` of `http.proxy`, the node's
+  user only), and in no record: git's words are scrubbed of it, and the bridge logs no head. A
+  test's node writes each token it makes to a 0600 file (`MEND_NODE_TEST_BRIDGE_TOKENS`), and
+  `keptforge_e2e_tests` searches every file of the rig for each, plain and as its Basic header.
+- **Git from an empty environment** (`forge_env`): nothing of the node's (`NO_PROXY`,
+  `GIT_SSL_NO_VERIFY`, `SSL_CERT_FILE`, `GIT_DIR`) is inherited, with every setting the next
+  section says, and `gc.auto=0`, `maintenance.auto=false` and `transfer.bundleURI=false`.
+- **The kept repository** is `repo.git` in the pair's directory. A pack kept for a newer set takes
+  the pair's place with it, so a fetch brings only what is new. Once a pack of it is kept, its own
+  packs become that pack's files, linked, and the loose objects it holds go (`kept_link_repo`).
+  Its refs are set to the listed ones alone, so the next fetch tells the forge what it has.
+- **What a repository takes.** A repository whose pack is 100 MiB takes about 100 MiB here, not
+  200: the kept pack and the kept repository's pack are the same file. What later fetches bring
+  comes beside it until the next set's pack is kept. `kept_room` counts the pair's directory,
+  each file once, in the limit and in the sweep.
+- **Its limit.** The bridge counts the bytes back from the proxy and ends every connection past
+  what one pack may be (`kept_max`). The node then drops the pair: too big to keep.
+- **A refusal git makes** of an object (`transfer.fsckObjects`) is remembered with its set of refs
+  (`refused` in the pair's directory), said once, and that set is never fetched again. A new set
+  is tried.
+- **For each person.** The forge lists the refs for the session's own person first, through their
+  own workspace's proxy, with the login it holds for them or none. One the forge refuses (no login
+  of their own, a login removed, a repository made private since) gets nothing of what is kept,
+  and their start clones as it did before, failing in the forge's own words.
+- A microVM's proxy has no socket for the node yet (`Runtime.proxy_at` is empty there): its
+  listener is the next small change, and until then its starts clone as before.
 
 ## What is kept, and where
 
@@ -111,8 +156,8 @@ The node's git now reads bytes a forge chose. It runs as the server's own git do
   only for the named repository's own host, so a redirect elsewhere could never carry it anyway;
 - the forge's address checked as the workspace's is: the proxy's named repository, and the same
   address guard (`Dial.public_only`);
-- a size limit (below), enforced as it comes in: the proxy counts the response's bytes, and the
-  node ends a fetch that passes the limit.
+- a size limit (below), enforced as it comes in: the node's bridge counts the bytes back from the
+  proxy, and ends a fetch that passes the limit.
 
 ## Too big to keep
 

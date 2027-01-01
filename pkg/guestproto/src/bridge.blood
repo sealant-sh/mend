@@ -1,0 +1,82 @@
+namespace guestproto
+
+// The bridge a node puts in front of a workspace's proxy for a fetch of its own
+// (docs/blood-kept-packs.md, "A forge"): `mend-guest bridge` listens on the node's loopback, and
+// passes on a connection only once its head is a `CONNECT` to the one repository's host and port,
+// with the fetch's token, which it takes out. Pure: the guest's forwarder runs it, and the node
+// makes the token's header with it.
+
+/// The most bytes of a `CONNECT`'s head the bridge reads, and how long it waits for them.
+pub const BRIDGE_HEAD_MAX: u64 = 8_192
+pub const BRIDGE_HEAD_MS: u64 = 5_000
+/// The most connections one fetch's bridge takes at once.
+pub const BRIDGE_CONNECTIONS: u64 = 8
+
+/// What the bridge does with the head a connection sent.
+@derive(Eq, Show)
+pub enum Bridged {
+    /// More of the head is yet to come.
+    More
+    /// Passed on to the workspace's proxy as `head`, the bridge's own header taken out.
+    Pass { head: Vec<u8> }
+    /// No `Proxy-Authorization`: asked for it, Basic, and closed.
+    Ask
+    /// Refused and closed: `why` for the node's record, never the token.
+    Refuse { why: str }
+}
+
+/// The answer that asks git for the bridge's Basic token.
+pub const BRIDGE_ASK: str = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"mend\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
+/// The `Proxy-Authorization` value a connection must send for `token`: Basic `mend:<token>`.
+pub fn bridge_auth(token: std.Redacted<str>) -> std.Redacted<str> {
+    std.Redacted.new("Basic ${std.enc.base64_str(std.bytes.of_str("mend:${token.expose()}").view_of(), .Standard)}")
+}
+
+/// Whether `a` is `b`, in time that depends on their lengths alone.
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() || b.len() == 0 { return false }
+    let diff: u8 = 0
+    for i in 0..b.len() { diff = diff | (a[i] ^ b[i]) }
+    diff == 0
+}
+
+/// What the bridge does with the head `got` so far of a connection, for a fetch of `host`:`port`
+/// with `auth` (`bridge_auth`): only a `CONNECT` to that one host and port, with that header,
+/// compared in constant time, is passed on, the header taken out. Nothing else is read of it. Pure.
+pub fn bridge_admit(got: [u8], auth: std.Redacted<str>, host: str, port: u16) -> Bridged {
+    let at = std.bytes.find(got, 0, got.len(), std.bytes.of_str("\r\n\r\n").view_of())
+    if at + 4 > got.len() {
+        if got.len() > BRIDGE_HEAD_MAX { return .Refuse { why: "its head passes ${BRIDGE_HEAD_MAX} bytes" } }
+        return .More
+    }
+    if at + 4 > BRIDGE_HEAD_MAX { return .Refuse { why: "its head passes ${BRIDGE_HEAD_MAX} bytes" } }
+    let text = std.text.from_utf8_lossy(got[0..at])
+    let lines = text.split("\r\n")
+    if lines.is_empty() { return .Refuse { why: "an empty head" } }
+    let first = lines[0].split(" ")
+    if first.len() != 3 || first[0] != "CONNECT" || !first[2].starts_with("HTTP/1.") { return .Refuse { why: "not a CONNECT" } }
+    if first[1] != "$host:$port" { return .Refuse { why: "a CONNECT to another host than this fetch's" } }
+    let out: Vec<str> = [lines[0].clone()]
+    let told = false
+    let right = false
+    for i in 1..lines.len() {
+        let l = lines[i]
+        let colon = l.find(":") ?? l.len()
+        let name = l[0..colon].trim().lower()
+        if name == "proxy-authorization" {
+            told = true
+            let value = if colon < l.len() { l[colon + 1..l.len()].trim() } else { "" }
+            right = same_bytes(std.bytes.of_str(value).view_of(), std.bytes.of_str("${auth.expose()}").view_of())
+            continue
+        }
+        out.push(l.clone())
+    }
+    if !told { return .Ask }
+    if !right { return .Refuse { why: "a CONNECT without this fetch's token" } }
+    let head = std.bytes.Bytes.new()
+    head.push_str("${std.text.join(out, "\r\n")}\r\n\r\n")
+    // What followed the head (a client may send its ClientHello at once) goes on after it.
+    head.push_bytes(got[at + 4..got.len()])
+    .Pass { head: head.view_of().to_vec() }
+}

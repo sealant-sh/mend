@@ -1,0 +1,78 @@
+namespace node
+
+// A forge's repository kept on this machine (forge_keep.blood): what counts of what it lists, the
+// fetch's wants and its git's environment, and the bridge's word on each connection's head.
+
+priv const C1: str = "1111111111111111111111111111111111111111"
+priv const C2: str = "2222222222222222222222222222222222222222"
+priv const T1: str = "3333333333333333333333333333333333333333"
+priv const PR: str = "4444444444444444444444444444444444444444"
+
+test "of what a forge lists only HEAD, its branch, branches and tags count: a pull request's head is never kept" {
+    let said = "ref: refs/heads/main\tHEAD\n$C1\tHEAD\n$C1\trefs/heads/main\n$C2\trefs/heads/dev\n$T1\trefs/tags/v1\n$C1\trefs/tags/v1^{}\n$PR\trefs/pull/1/head\n$PR\trefs/merge-requests/1/head\n$C2\trefs/notes/commits\n"
+    let got = forge_listed(said)
+    assert got is .Ok(_)
+    let l = got.ok() ?? Listed { refs: "", branch: "", head: "" }
+    assert l.branch == "refs/heads/main" && l.head == C1
+    assert l.refs == "$C1 refs/heads/main\n$C2 refs/heads/dev\n$T1 refs/tags/v1"
+    assert !l.refs.contains(PR)
+    // What is fetched and packed: those ids, once each, and never the pull request's.
+    assert forge_wants(l) == [C1, C2, T1]
+    // Nothing the start reads otherwise: a forge that lists no branch, or no HEAD.
+    assert forge_listed("$PR\trefs/pull/1/head\n") is .Err(_)
+    assert forge_listed("$C1\trefs/heads/main\n") is .Err(_)
+    assert forge_listed("not a line\n") is .Err(_)
+    // The start reads it as it reads a repository of the machine's own.
+    let read = read_refs(l.refs, l.branch, l.head)
+    assert read is .Ok(r) && r.branch == "refs/heads/main" && r.head == C1 && r.tips.len() == 3
+}
+
+test "the fetch wants the listed ids by id, into the kept repository, and its git inherits nothing" {
+    assert forge_fetch_args("/k/repo.git", "https://git.test/acme/app.git", [C1, C2]) == ["-C", "/k/repo.git", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", "https://git.test/acme/app.git", C1, C2]
+    assert forge_list_args("https://git.test/acme/app.git") == ["ls-remote", "--symref", "--", "https://git.test/acme/app.git", "HEAD", "refs/heads/*", "refs/tags/*"]
+    let env = forge_env(std.Redacted.new("http://mend:tok-0000@127.0.0.1:40001"), "/e/ca.pem", "/k/home", "/usr/bin:/bin")
+    for kv in ["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=https", "GIT_TERMINAL_PROMPT=0", "PATH=/usr/bin:/bin"] { assert env.contains(kv) }
+    // Every setting as environment: the proxy with Basic at once, the CA alone, no helper, no
+    // redirect, no hook, no bundle URI, objects checked, nothing in the background.
+    let pairs: Vec<str> = []
+    for i in 0..64u64 {
+        let key = "GIT_CONFIG_KEY_$i="
+        let value = "GIT_CONFIG_VALUE_$i="
+        let k = env.find({ e => e.starts_with(key) }) ?? ""
+        let v = env.find({ e => e.starts_with(value) }) ?? ""
+        if k.is_empty() { break }
+        pairs.push("=${k[key.len()..k.len()]}=${v[value.len()..v.len()]}")
+    }
+    assert env.contains("GIT_CONFIG_COUNT=${pairs.len()}")
+    for want in ["=http.proxy=http://mend:tok-0000@127.0.0.1:40001", "=http.proxyAuthMethod=basic", "=http.sslCAInfo=/e/ca.pem", "=http.sslVerify=true", "=http.followRedirects=false", "=credential.helper=", "=core.hooksPath=/dev/null", "=transfer.fsckObjects=true", "=transfer.bundleURI=false", "=gc.auto=0", "=maintenance.auto=false", "=submodule.recurse=false", "=protocol.https.allow=always", "=protocol.allow=never"] {
+        assert pairs.any({ p => p.ends_with(want) })
+    }
+    // Nothing of the node's own environment: none of the names that would undo a rule.
+    for bad in ["NO_PROXY", "no_proxy", "ALL_PROXY", "GIT_SSL_NO_VERIFY", "GIT_DIR", "SSL_CERT_FILE", "GIT_SSL_CAINFO", "https_proxy"] {
+        assert !env.any({ e => e.starts_with("$bad=") })
+    }
+    // The token is in the proxy's setting alone.
+    assert env.filter({ e => e.contains("tok-0000") }).len() == 1
+}
+
+test "the bridge's host and port come from an https address alone, with no login in it" {
+    assert forge_host_port("https://GitHub.com/acme/app.git") == .Some(("github.com", 443u16))
+    assert forge_host_port("https://git.test:8443/acme/app") == .Some(("git.test", 8443u16))
+    for bad in ["http://git.test/a", "ssh://git.test/a", "https://me@git.test/a", "https://git.test:0/a", "https://git.test:70000/a", "https:///a", "https://git_test/a", "/home/me/app"] {
+        assert forge_host_port(bad) == .None
+    }
+}
+
+test "a fetch git refused object by object is told apart from one that failed otherwise, and git's words never keep a token" {
+    assert forge_fsck_refused("error: object 1111111111111111111111111111111111111111: badTimezone: invalid author/committer line - bad time zone\nfatal: fsck error in packed object\nfatal: index-pack failed\n")
+    assert !forge_fsck_refused("fatal: unable to access 'https://git.test/a/': Received HTTP code 403 from proxy after CONNECT\n")
+    assert !forge_fsck_refused("fatal: remote error: upload-pack: not our ref 1111111111111111111111111111111111111111\n")
+    let said = forge_scrub("fatal: unable to access 'http://mend:tok-9@127.0.0.1:4/': tok-9", std.Redacted.new("tok-9"))
+    assert !said.contains("tok-9") && said.contains("<redacted>")
+}
+
+test "the kept repository's refs become the listed ones and no other, so its next fetch says what it has" {
+    let r = Refs { tips: [Tip { object: C1, name: "refs/heads/main" }, Tip { object: T1, name: "refs/tags/v1" }], branch: "refs/heads/main", head: C1 }
+    assert forge_ref_updates(r, "refs/heads/main\nrefs/heads/gone\n\nrefs/tags/old\n") == "delete refs/heads/gone\ndelete refs/tags/old\nupdate refs/heads/main $C1\nupdate refs/tags/v1 $T1\n"
+    assert forge_ref_updates(r, "") == "update refs/heads/main $C1\nupdate refs/tags/v1 $T1\n"
+}

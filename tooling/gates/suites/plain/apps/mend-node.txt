@@ -10,7 +10,9 @@ node.a call's post carries the session's tools token as the server decodes it, a
 node.a changed network policy waits a few seconds for the logins its proxy holds, then goes without them
 node.a child started while SIGTERM and SIGINT are watched blocks no signal, whichever way it starts
 node.a failed preparation tries again further and further apart, at most ten minutes
+node.a fetch git refused object by object is told apart from one that failed otherwise, and git's words never keep a token
 node.a first start on a fresh machine takes the pair's lock and keeps its pack, and a second start meanwhile goes unkept
+node.a forge's kept repository takes the kept pack as its own, linked, counted once, and goes on with a newer pack
 node.a guest that no longer has the process, or has it stopped already, counts as stopped
 node.a hello waits a quarter of a second for each proxy's word, three seconds for all, well inside the server's ten
 node.a host the session's own agent calls by itself is marked as that, only when refused as not listed
@@ -64,6 +66,7 @@ node.contract: a turn is started, streamed and ended the same way by both agents
 node.contract: an answer that cannot be read, or the end of the output, is unknown and never a refusal
 node.every code the node's sources send is one of its words
 node.lingering is said as it is, and not knowing is not a no
+node.of what a forge lists only HEAD, its branch, branches and tags count: a pull request's head is never kept
 node.one that may still run, or whose runtime cannot say, is never made again
 node.only a workspace this start made, not running, with no base or no record, is made again
 node.records survive encoding, and a torn last record is left out
@@ -71,6 +74,9 @@ node.request keys name the process that asked and the agent's own id, and nothin
 node.room is made in what is kept together, least recently used first, and only a kept pack's own fault drops it
 node.the agent starts with the project's variables and secrets, and starts again only for another revision
 node.the agents a session remembers survive a node restart, and records from before them still read
+node.the bridge's host and port come from an https address alone, with no login in it
+node.the fetch wants the listed ids by id, into the kept repository, and its git inherits nothing
+node.the kept repository's refs become the listed ones and no other, so its next fetch says what it has
 node.the names git index-pack and sha1sum give are read only when they are names
 node.the node's ledger admits incarnations and asks in rising order, and none after a removal
 node.the pack's git looks for no delta for a loose file of 8 MiB or more, reads its tips on its input and writes the pack on its output

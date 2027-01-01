@@ -925,6 +925,15 @@ int32_t mg_connect_nb(const uint8_t *path, size_t len) {
     return fd;
 }
 
+// The port a TCP socket is bound to, or a negative errno.
+int32_t mg_local_port(int32_t fd) {
+    struct sockaddr_in sa;
+    socklen_t len = sizeof sa;
+    if (getsockname(fd, (struct sockaddr *)&sa, &len) < 0) return neg();
+    if (sa.sin_family != AF_INET) return -EINVAL;
+    return (int32_t)ntohs(sa.sin_port);
+}
+
 int32_t mg_shutdown_write(int32_t fd) { return shutdown(fd, SHUT_WR) < 0 ? neg() : 0; }
 
 // A write to a socket whose reader is gone fails with EPIPE instead of ending the program.
