@@ -53,6 +53,8 @@ pub const ACCESS_HELP: str = """
       mend operator reset <person id>
       mend operator disable <person id>
       mend operator enable <person id>
+      mend operator errors [--json]                  whether the server sends its error reports, and where
+      mend operator errors on|off [--yes]            on asks first, after saying where and what a report holds
 
     With --json, each prints the server's answer as one JSON object, indented.
 
@@ -90,7 +92,7 @@ pub fn parse_words(args: Vec<str>, from: u64, topic: str = "keys") -> Args needs
             }
             i += 1
             a.flags.insert(w, v)
-        } else if w == "--json" || w == "--owner" || w == "--private" || w == "--as-me" || w == "--help" || w == "--discard-unsaved" {
+        } else if w == "--json" || w == "--owner" || w == "--private" || w == "--as-me" || w == "--help" || w == "--discard-unsaved" || w == "--yes" {
             let _ = a.switches.insert(w)
         } else {
             say("$w is not a flag this command takes. Run mend $topic --help.")
@@ -320,7 +322,7 @@ pub fn access_command(words: Vec<str>, at: Option<Endpoint>) -> u8 needs { std.s
 priv fn access_in(mut io: Io, words: Vec<str>, saved: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Done } {
     let first = words.get_cloned(0) ?? ""
     let second = words.get_cloned(1) ?? ""
-    let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "rename", "delete", "address", "take-over", "network", "orgs", "people", "org", "disable", "enable"]
+    let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "rename", "delete", "address", "take-over", "network", "orgs", "people", "org", "disable", "enable", "errors"]
     let sub = if subs.contains(second) { second.clone() } else { "" }
     let a = parse_words(words, if sub.is_empty() { 1 } else { 2 }, if sub.is_empty() { first.clone() } else { "$first $sub" })?
     if a.switches.contains("--help") {
@@ -650,6 +652,7 @@ priv fn operator(mut io: Io, at: Endpoint, sub: str, a: Args, mut secrets: Secre
 }
 
 priv fn operator_signed(mut io: Io, at: Endpoint, sub: str, a: Args, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    if sub == "errors" { return operator_errors(mut io, at, a, json)? }
     if sub == "orgs" {
         let r = call(mut io, at, .Get, api.Route.OperatorOrgs.pattern(), "")?
         let l = expect<api.OperatorOrgList>(r, 200)?

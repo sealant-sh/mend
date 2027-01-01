@@ -9,11 +9,13 @@ import { ServerIcon } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import type { Me, MachineChanged } from "#/api/generated.ts";
-import { changeMachine, listMachines, removeMachine } from "#/api/routes.ts";
+import { changeMachine, listMachines, removeMachine, serverReports } from "#/api/routes.ts";
+import { Coded } from "#/components/coded.tsx";
 import { useFocusAfterChange } from "#/components/focus-back.ts";
 import { QueryError, QueryPending } from "#/components/route-screens.tsx";
 import { changeRefusal, elsewhereFor, facts, isIn, type Machine, ordered, stateSentence, whoseWords } from "#/lib/machines.ts";
 import { failureOf, read } from "#/lib/queries.ts";
+import { memberLine } from "#/lib/reports.ts";
 import { sentence, type Words } from "#/lib/words.ts";
 
 /**
@@ -35,6 +37,29 @@ function PageHeader({ action }: { readonly action?: ReactNode }) {
       </h1>
       {action}
     </header>
+  );
+}
+
+const reportsViewQuery = () => queryOptions({ queryKey: ["server", "error-reporting"], queryFn: () => read(serverReports()), retry: false });
+
+/**
+ * Whether this server sends its error reports, and to whom, for the person whose machine it may
+ * be: with reports on, how to keep their own machine from sending any. Nothing while unread.
+ */
+function ReportsLine() {
+  const reports = useQuery(reportsViewQuery());
+  if (reports.data === undefined) return null;
+  const w = memberLine(reports.data.to);
+  return (
+    <p className="text-meta text-muted-foreground" aria-label="Error reports">
+      {w.title}
+      {w.detail === "" ? null : (
+        <>
+          {" "}
+          <Coded text={w.detail} />
+        </>
+      )}
+    </p>
   );
 }
 
@@ -60,6 +85,7 @@ function AddMachine() {
         mend node pair {server}
       </pre>
       <p className="text-row text-foreground-2">It shows a code and a link. Open the link here, signed in, and approve the code. The machine then shows on this page and takes your sessions; one person's sessions never go to another's machine.</p>
+      <ReportsLine />
     </div>
   );
 }
@@ -117,6 +143,7 @@ export function MachinesPage({ me }: { readonly me: Me }) {
                 <MachineItem key={m.id} m={m} me={me} seen={{ sinceRead, elsewhere: elsewhereFor(list, m), server: machines.data?.server_version ?? "" }} />
               ))}
             </ul>
+            {adding ? null : <ReportsLine />}
           </>
         )}
       </div>

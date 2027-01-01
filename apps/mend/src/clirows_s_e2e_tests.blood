@@ -238,8 +238,11 @@ test "cli rows S: each command that needs only a server, run as built" {
         let _ = sh_out("chmod 755 '$codex'")?
         let senv: Vec<str> = []
         // The first of a name is the one taken: an inherited MEND_SERVER_CODEX is left out.
-        for (k, v) in std.sys.Env.vars() { if k != "MEND_SERVER_CODEX" { senv.push("$k=$v") } }
+        for (k, v) in std.sys.Env.vars() { if k != "MEND_SERVER_CODEX" && !k.starts_with("SENTRY_") && k != "MEND_TEST_MAKERS_DSN" { senv.push("$k=$v") } }
         senv.push("MEND_SERVER_CODEX=$codex")
+        // A built-in destination of error reports for `mend operator errors on`: nothing listens
+        // there, so no report leaves this machine.
+        senv.push("MEND_TEST_MAKERS_DSN=http://makerskey@127.0.0.1:9/7")
         let srv = start_server_env(server_bin, db_url, 0, [], senv)?
         let port = srv.port
         let at = "http://127.0.0.1:$port"
@@ -590,6 +593,29 @@ test "cli rows S: each command that needs only a server, run as built" {
             check(mut failures, ok(en) && again.code != 0 && again.err.contains("not disabled"), "34b: mend operator enable, then again refused as not disabled: $en / $again")
             // Her old key stays revoked: enabling gives back no old secret.
             check(mut failures, !api_get(root, port, carol_key, "/auth/me")?.contains("\"name\":\"Carol\""), "34b: her old key is still refused after mend operator enable")
+            // 35: the server's error reports: off, where they would go, on only after a yes, off.
+            let er: Vec<str> = ["operator", "errors"]
+            for x in p { er.push(x.clone()) }
+            let shown = as(cli, ada, er.clone(), "")?
+            check(mut failures, ok(shown) && shown.out.contains("Error reports are off.") && shown.out.contains("the people who make Mend") && shown.out.contains("mend operator errors on"), "35: mend operator errors says they are off and where they would go: $shown")
+            let eon: Vec<str> = ["operator", "errors", "on"]
+            for x in p { eon.push(x.clone()) }
+            let asked = as(cli, ada, eon.clone(), "")?
+            check(mut failures, asked.code == 5 && asked.err.contains("give --yes") && asked.out.contains("A report holds"), "35: mend operator errors on, with no terminal and no --yes, says where and what, and changes nothing: $asked")
+            check(mut failures, api_get(root, port, ada_key, "/server/error-reporting")?.contains("\"to\":\"off\""), "35: still off after no yes")
+            eon.push("--yes")
+            let turned = as(cli, ada, eon, "")?
+            check(mut failures, ok(turned) && turned.out.contains("Error reports are on."), "35: mend operator errors on --yes: $turned")
+            check(mut failures, api_get(root, port, ada_key, "/server/error-reporting")?.contains("\"to\":\"makers\""), "35: on, to the makers' destination, through the API")
+            let ej = er.clone()
+            ej.push("--json")
+            let shown_json = as(cli, ada, ej, "")?
+            check(mut failures, ok(shown_json) && shown_json.out.contains("\"to\": \"makers\""), "35: mend operator errors --json prints the operator's view: $shown_json")
+            let eoff: Vec<str> = ["operator", "errors", "off"]
+            for x in p { eoff.push(x.clone()) }
+            let turned_off = as(cli, ada, eoff, "")?
+            check(mut failures, ok(turned_off) && turned_off.out.contains("One already on its way may still arrive."), "35: mend operator errors off: $turned_off")
+            check(mut failures, api_get(root, port, ada_key, "/server/error-reporting")?.contains("\"to\":\"off\""), "35: off, through the API")
             // 19: leaving one's only organization is refused in words; with two it works.
             let dan_file = std.path.join(root, "dan.join")
             let di_args: Vec<str> = ["invite"]

@@ -1,0 +1,162 @@
+namespace mend
+
+// `mend operator errors [on|off]`: the server's error reports from the terminal
+// (docs/blood-error-reporting.md), in the words the console's section uses (web/src/lib/reports.ts).
+// The operator signs in with their password first, as every operator command does; `on` then says
+// where reports would go and what a report holds, and asks, before anything changes.
+
+/// The command a machine's owner runs to keep it from sending any report.
+pub const NO_REPORTS_COMMAND: str = "mend node install -- --no-error-reports"
+
+priv const NO_SENTRY_HOW: str = "To use your own, start the server with SENTRY_DSN set to its DSN, or with --sentry-dsn-file FILE."
+
+/// Where reports go, in words: `own` with its Sentry's host, or `makers`.
+pub fn reports_destination(to: str, host: str) -> str {
+    if to == "makers" { return "the people who make Mend, so they can find and fix what goes wrong" }
+    if host.is_empty() { "your own Sentry" } else { "your Sentry at $host" }
+}
+
+/// A time `secs` ago, in words.
+pub fn ago_words(secs: i64) -> str {
+    if secs < 60 { return "just now" }
+    let minutes = secs / 60
+    if minutes < 60 { return if minutes == 1 { "a minute ago" } else { "$minutes minutes ago" } }
+    let hours = minutes / 60
+    if hours < 48 { return if hours == 1 { "an hour ago" } else { "$hours hours ago" } }
+    "${hours / 24} days ago"
+}
+
+/// "Ada Lovelace (ada) turned them on 2 hours ago.", with `how` `on` or `off`.
+priv fn changed_words(v: api.OperatorReports, how: str) -> str {
+    let who = if v.changed_by.is_empty() { "Someone" } else { v.changed_by.clone() }
+    "$who turned them $how${if v.changed_secs < 0 { "" } else { " ${ago_words(v.changed_secs)}" }}."
+}
+
+/// What `mend operator errors` says of `v`: its state, the counts, the machines that send nothing,
+/// and how to turn reports on when they may be.
+pub fn reports_lines(v: api.OperatorReports) -> Vec<str> {
+    let out: Vec<str> = []
+    let found = reports_destination(v.found, v.host)
+    let can_on = false
+    if v.to != "off" {
+        out.push("Error reports are on. This server and its machines send a report of each error to ${reports_destination(v.to, v.host)}.")
+        out.push(changed_words(v, "on"))
+    } else {
+        out.push("Error reports are off.")
+        if v.why_off == "none_found" {
+            out.push("This server has no Sentry to send them to. $NO_SENTRY_HOW")
+        } else if v.why_off == "switched_off" {
+            out.push("${changed_words(v, "off")} If you turn them on again, this server and its machines send a report of each error to $found.")
+            can_on = true
+        } else if v.why_off == "changed_destination" {
+            let agreed = if v.agreed == "makers" { "the people who make Mend" } else { "your own Sentry" }
+            if v.found == "off" {
+                out.push("You said yes to sending them to $agreed, but this server has no Sentry to send them to now. $NO_SENTRY_HOW")
+            } else {
+                out.push("You said yes to sending them to $agreed, but this server would now send them to $found. Turn them on again if that is where they should go.")
+                can_on = true
+            }
+        } else if v.why_off == "unread" {
+            out.push("The server couldn't read this setting when it started. Its log says why. Restart it to try again.")
+        } else {
+            out.push("If you turn them on, this server and its machines send a report of each error to $found.")
+            can_on = true
+        }
+    }
+    if v.sent + v.failed + v.withheld > 0 {
+        let last = failure_words(v.last_failure)
+        out.push("Since the server started: ${v.sent} sent, ${v.failed} failed, ${v.withheld} not sent because reports were off.${if last.is_empty() { "" } else { " The last failure was $last." }}")
+    }
+    if !v.nodes_without.is_empty() { out.push("These machines send no reports: ${std.text.join(v.nodes_without, ", ")}. Their owner said no for them, or they have no Sentry of their own named.") }
+    if can_on { out.push("Turn them on with mend operator errors on.") }
+    out
+}
+
+/// The last failure's code (`sentry:status_503`), in words, or "".
+pub fn failure_words(code: str) -> str {
+    let at = code.find(":") ?? return ""
+    let what: str = code[at + 1..].clone()
+    if what.starts_with("status_") { return "HTTP ${what.replace("status_", "")}" }
+    if what == "connect" { return "a connection that could not be made" }
+    if what == "tls" { return "a TLS failure" }
+    if what == "broken" { return "a connection that broke" }
+    if what == "no_name" { return "a host name that could not be found" }
+    if what == "garbled" { return "an answer that could not be read" }
+    what.replace("_", " ")
+}
+
+/// What `mend operator errors on` says before it asks: where reports would go, and what one holds.
+pub fn reports_before_on(v: api.OperatorReports) -> Vec<str> {
+    let out: Vec<str> = ["This server and its machines will send a report of each error to ${reports_destination(v.found, v.host)}."]
+    let holds = "A report holds the kind of error, where in Mend it happened, the program and its version, and when. It never holds a message's words, a name, a repository, a path, a prompt, code or a secret."
+    if v.found == "makers" {
+        out.push("$holds Reports to the people who make Mend also leave out ids, ports and process ids. Sentry also sees the network address each report comes from.")
+        out.push("A machine's owner can say no for it with $NO_REPORTS_COMMAND.")
+    } else {
+        out.push("$holds It also holds ids, such as the session's, that mean something only inside this server. Sentry also sees the network address each report comes from.")
+    }
+    out
+}
+
+/// `mend operator errors [on|off] [--yes] [--json]`, signed in as the operator at `at`.
+priv fn operator_errors(mut io: Io, at: Endpoint, a: Args, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let what = a.operands.get_cloned(0) ?? ""
+    let r = call(mut io, at, .Get, api.Route.OperatorReports.pattern(), "")?
+    let v = expect<api.OperatorReports>(r, 200)?
+    if what.is_empty() {
+        if json { put_json(r.body) } else { for l in reports_lines(v) { out_text("$l\n") } }
+        return 0
+    }
+    if what != "on" && what != "off" {
+        say("mend operator errors takes on or off, or nothing to say how they stand.")
+        return 2
+    }
+    if what == "off" {
+        if v.to == "off" {
+            out_text("Error reports were already off.\n")
+            return 0
+        }
+    } else {
+        if v.found == "off" {
+            say("this server has no Sentry to send error reports to. Start it with SENTRY_DSN set, or with --sentry-dsn-file FILE.")
+            return 1
+        }
+        if v.to == v.found {
+            out_text("Error reports are already on.\n")
+            return 0
+        }
+        for l in reports_before_on(v) { out_text("$l\n") }
+        if !a.switches.contains("--yes") {
+            if !std.sys.Stdio.is_tty(0) {
+                say("nothing was changed: give --yes to turn them on.")
+                return 5
+            }
+            out_text("Turn on error reports? Type yes, or anything else to leave them off: ")
+            if lower_ascii(typed_line()) != "yes" {
+                out_text("Nothing was changed.\n")
+                return 5
+            }
+        }
+    }
+    let on = what == "on"
+    let body = std.json.encode(api.ReportsDraft { on, to: if on { v.found.clone() } else { "" }, revision: v.revision })
+    let s = call(mut io, at, .Post, api.Route.SetReports.pattern(), body)?
+    if s.status == 409 || s.status == 503 {
+        let code = (try std.json.decode<api.ErrorBody>(s.body)).map({ move b => b.error.clone() }).ok() ?? ""
+        if code == "changed" {
+            say("the setting changed since this command read it. Run it again.")
+            return 1
+        }
+        if code == "not_in_effect" {
+            say("the setting is saved, but the server hasn't put it in effect yet. mend operator errors shows when it has.")
+            return 1
+        }
+        if code == "no_sentry" {
+            say("this server has no Sentry to send error reports to. Start it with SENTRY_DSN set, or with --sentry-dsn-file FILE.")
+            return 1
+        }
+    }
+    let _ = expect<api.OperatorReports>(s, 200)?
+    if json { put_json(s.body) } else if on { out_text("Error reports are on.\n") } else { out_text("Error reports are off. One already on its way may still arrive.\n") }
+    0
+}

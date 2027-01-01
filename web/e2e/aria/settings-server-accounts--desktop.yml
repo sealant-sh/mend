@@ -37,7 +37,7 @@
       - listitem: Organizations and accounts
   - heading "Organizations and accounts" [level=1]
   - paragraph: Only this server's operator
-  - paragraph: This server's organizations and accounts. You make an organization with its first owner's invitation, and can give any account a reset link; what an organization holds stays its own.
+  - paragraph: This server's organizations and accounts, and its error reports. You make an organization with its first owner's invitation, and can give any account a reset link; what an organization holds stays its own.
   - region "Organizations":
     - heading "Organizations" [level=2]
     - paragraph: Each has its own people, projects and machines.
@@ -159,3 +159,12 @@
     - text: In 1 organization
     - button "Reset link for Bartholomew Kowalczyk-Wiśniewska (bartholomew.contractor-2027)": Reset link
     - button "Disable Bartholomew Kowalczyk-Wiśniewska (bartholomew.contractor-2027)…": Disable…
+  - region "Error reports":
+    - heading "Error reports" [level=2]
+    - paragraph: When this server or one of its machines hits an error, it can send a report of it to a Sentry. Reports are off until you turn them on.
+    - paragraph: Error reports are off.
+    - text: This server has no Sentry to send them to. To use your own, start the server with
+    - code: SENTRY_DSN
+    - text: set to its DSN, or with
+    - code: "--sentry-dsn-file FILE"
+    - text: .
