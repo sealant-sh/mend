@@ -170,6 +170,6 @@ priv fn operator_errors(mut io: Io, at: Endpoint, a: Args, json: bool) -> u8 nee
         }
     }
     let _ = expect<api.OperatorReports>(s, 200)?
-    if json { put_json(s.body) } else if on { out_text("Error reports are on.\n") } else if v.why_off == "changed_destination" { out_text("Error reports are off, and your yes to sending them to ${agreed_words(v.agreed)} is taken back.\n") } else { out_text("Error reports are off. One already on its way may still arrive.\n") }
+    if json { put_json(s.body) } else if on { out_text("Error reports are on.\n") } else if v.why_off == "changed_destination" { out_text("Error reports are off, and the yes to sending them to ${agreed_words(v.agreed)} is taken back.\n") } else { out_text("Error reports are off. One already on its way may still arrive.\n") }
     0
 }
