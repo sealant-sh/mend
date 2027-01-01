@@ -42,6 +42,9 @@ pub enum AuditAction {
     ProjectTakenOver
     /// An owner changed a project's network policy.
     ProjectNetworkChanged
+    /// A variable or a secret of a project was added, changed or removed: its name and lane, never
+    /// its value.
+    ProjectEnvChanged
     /// A person answered whether their Git login may be used for a project.
     GitLoginConsented
     /// A session was stopped because its owner lost access.
@@ -65,7 +68,7 @@ pub enum AuditAction {
 }
 
 pub fn AuditAction.all() -> Vec<AuditAction> {
-    [.OrganizationCreated, .OrganizationLimitSet, .InvitationCreated, .InvitationRevoked, .InvitationAccepted, .MemberAdded, .MemberRoleChanged, .MemberRemoved, .MemberLeft, .MemberPasswordResetIssued, .RecoveryPasswordResetIssued, .AccountPasswordChanged, .AccountDisabled, .AccessKeyCreated, .AccessKeyRevoked, .ProjectVisibilityChanged, .ProjectTakenOver, .ProjectNetworkChanged, .GitLoginConsented, .SessionStoppedNoAccess, .MachinePaired, .MachineRenamed, .MachineDrained, .MachineUndrained, .MachineLimited, .MachineForgotten, .MachineRemoved, .MachineCutOff]
+    [.OrganizationCreated, .OrganizationLimitSet, .InvitationCreated, .InvitationRevoked, .InvitationAccepted, .MemberAdded, .MemberRoleChanged, .MemberRemoved, .MemberLeft, .MemberPasswordResetIssued, .RecoveryPasswordResetIssued, .AccountPasswordChanged, .AccountDisabled, .AccessKeyCreated, .AccessKeyRevoked, .ProjectVisibilityChanged, .ProjectTakenOver, .ProjectNetworkChanged, .ProjectEnvChanged, .GitLoginConsented, .SessionStoppedNoAccess, .MachinePaired, .MachineRenamed, .MachineDrained, .MachineUndrained, .MachineLimited, .MachineForgotten, .MachineRemoved, .MachineCutOff]
 }
 
 /// The code an audit row holds, and `AuditEvent.action` says.
@@ -89,6 +92,7 @@ pub fn AuditAction.code(a: AuditAction) -> str {
         .ProjectVisibilityChanged => "project.visibility_changed",
         .ProjectTakenOver => "project.taken_over",
         .ProjectNetworkChanged => "project.network_changed",
+        .ProjectEnvChanged => "project.env_changed",
         .GitLoginConsented => "git_login.consented",
         .SessionStoppedNoAccess => "session.stopped_no_access",
         .MachinePaired => "machine.paired",
@@ -122,7 +126,7 @@ pub fn AuditAction.subject(a: AuditAction) -> AuditSubject {
         .InvitationCreated | .InvitationRevoked | .InvitationAccepted => .Invitation,
         .MemberAdded | .MemberRoleChanged | .MemberRemoved | .MemberLeft | .MemberPasswordResetIssued | .RecoveryPasswordResetIssued | .AccountPasswordChanged | .AccountDisabled => .Person,
         .AccessKeyCreated | .AccessKeyRevoked => .Key,
-        .ProjectVisibilityChanged | .ProjectTakenOver | .ProjectNetworkChanged | .GitLoginConsented => .Project,
+        .ProjectVisibilityChanged | .ProjectTakenOver | .ProjectNetworkChanged | .ProjectEnvChanged | .GitLoginConsented => .Project,
         .SessionStoppedNoAccess => .SessionOwner,
         .MachinePaired | .MachineRenamed | .MachineDrained | .MachineUndrained | .MachineLimited | .MachineForgotten | .MachineRemoved | .MachineCutOff => .Machine,
     }

@@ -84,6 +84,26 @@ priv fn login_env(l: Option<LoginNow>) -> (Vec<str>, str) {
     (vars, hex_sha256(b.view_of()))
 }
 
+/// The project's variables and Direct secrets, as `K=V`, and their revision: 0 and none before
+/// the server sent any.
+priv fn project_env(e: Option<EnvNow>) -> (Vec<str>, u64) {
+    let .Some(x) = e else { return ([], 0) }
+    let vars: Vec<str> = []
+    for v in x.vars { vars.push("${v.name}=${v.value}") }
+    (vars, x.revision)
+}
+
+/// Whether the project's variables and secrets changed since the agent's process started: a
+/// turn that begins now starts a new one first. None sent yet is no change.
+pub fn env_changed(s: Slot) -> bool { env_due(s.env, s.st.env_revision) }
+
+/// Whether `now`, what the server sent last, is another revision than `started`, the one the
+/// agent's process started with.
+pub fn env_due(now: Option<EnvNow>, started: u64) -> bool {
+    let .Some(x) = now else { return false }
+    x.revision != started
+}
+
 /// Everything the session's owner lends the workspace's proxy now, and the version it goes at:
 /// the agent login's secrets, while it can be used, and the Git logins. Both versions come from
 /// the server's one sequence, and every change has a version of its own, so the higher of the two
@@ -634,8 +654,16 @@ priv fn start_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { s
     // Under Restricted, Claude Code keeps its own traffic to itself, which would be refused: at
     // its next start after a policy changes. A person's own setting wins.
     let restricted = match s.network { .Some(n) => n.restricted, .None => false }
-    let vars = quiet_env(which, restricted, login_vars)
+    // The project's after the login's, which names none of them (`projectenv.name_problem`).
+    let (project_vars, env_revision) = project_env(s.env)
+    if env_revision > 0 {
+        std.Log.log(.Info, "node.drive", "session ${s.st.session}: the agent starts with the project's variables and secrets at revision $env_revision, ${project_vars.len()} of them", [.Str(telemetry.SESSION_ID, s.st.session), .Int(telemetry.REVISION, env_revision.to_i64())])
+    }
+    let all = login_vars.clone()
+    for v in project_vars { all.push(v.clone()) }
+    let vars = quiet_env(which, restricted, all)
     s.st.env_hash = env_hash
+    s.st.env_revision = env_revision
     save(s)?
     if s.cfg.replay {
         c.write_file("${home_of(s.cfg.user)}/${replay_path(which)}", std.bytes.of_str(replay_script(which)).view_of(), 493, user) catch { e => fail Lost { why: "writing the replay agent: ${show_error(e)}" } }
@@ -779,6 +807,9 @@ priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>,
         // A login whose variables changed needs a new process, which starts with them.
         let (_, env_hash) = login_env(s.login)
         if env_hash != s.st.env_hash { fail Lost { why: "the login changed; the agent starts again with the new one" } }
+        // So does a change of the project's variables and secrets, which reach it from the next
+        // turn: one that runs keeps what it started with.
+        if env_changed(s) { fail Lost { why: "the project's variables and secrets changed; the agent starts again with them" } }
         // Its ask first: one a later ask overtook, or that the workspace refuses, never runs.
         if !turn_may_run(mut s, mut c, up, i)? { return }
         let .Some(next) = t.begin() else { return }

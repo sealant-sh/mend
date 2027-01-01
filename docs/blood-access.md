@@ -42,6 +42,8 @@ someone in the same organization; anything in another organization is hidden fro
 | Share a project, or make it private | an owner who sees it | refused | yes |
 | Read a project's network policy, and how far it has reached | anyone who sees the project | refused | yes |
 | Change a project's network policy | an owner who sees it | refused | no |
+| Read a project's variables, and its secrets' names (`ReadEnv`) | anyone who sees the project | refused | yes |
+| Add, change and remove a project's variables and secrets (`ChangeEnv`) | its creator, or an owner, who sees it | refused | yes |
 | Take over a private project whose creator left | an owner | refused if they see it | yes |
 | Read a session: detail, events, diff, checkpoints, landings, saves | a member who sees its project, or its owner | | yes |
 | Send a turn, interrupt, land, export, discard, delete, recover | the session's owner | refused | yes |
@@ -259,10 +261,12 @@ listed action is written somewhere. Rows keep the code they were written with. A
 `member.password_reset_issued`, `recovery.password_reset_issued`, `account.password_changed`,
 `account.disabled`, `access_key.created`, `access_key.revoked`, `project.visibility_changed`,
 `project.taken_over`, `project.network_changed` (its mode, how many hosts and the revisions, never a
-host), `git_login.consented` (a person's answer about their own Git login for a project: its
-project, the answer and how many repositories, never a URL), `session.stopped_no_access`, and a
-machine's `machine.paired`, `machine.renamed`, `machine.drained`, `machine.undrained`,
-`machine.limited`, `machine.forgotten`, `machine.removed` and `machine.cut_off`.
+host), `project.env_changed` (a variable or a secret added, changed or removed: its name, its lane,
+the revision it went from and to, never a value), `git_login.consented` (a person's answer about
+their own Git login for a project: its project, the answer and how many repositories, never a URL),
+`session.stopped_no_access`, and a machine's `machine.paired`, `machine.renamed`, `machine.drained`,
+`machine.undrained`, `machine.limited`, `machine.forgotten`, `machine.removed` and
+`machine.cut_off`.
 
 ## Secrets in memory
 

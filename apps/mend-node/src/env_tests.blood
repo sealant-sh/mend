@@ -1,0 +1,47 @@
+namespace node
+
+// A project's variables and secrets on the node: kept in the session's book in memory, given to
+// the slot before its turn, and a new revision starts the agent again before its next turn.
+
+priv fn env_now(revision: u64) -> EnvNow {
+    EnvNow { revision, vars: [nodeproto.EnvVar { name: "PORT", value: "8080" }, nodeproto.EnvVar { name: "STRIPE_KEY", value: "sk_test_madeup_node_0001" }] }
+}
+
+test "the agent starts with the project's variables and secrets, and starts again only for another revision" {
+    let (vars, revision) = project_env(.Some(env_now(3)))
+    assert vars == ["PORT=8080", "STRIPE_KEY=sk_test_madeup_node_0001"] && revision == 3
+    let (none, zero) = project_env(.None)
+    assert none.is_empty() && zero == 0
+    // Nothing sent yet is no change; the same revision is none either; another is.
+    assert !env_due(.None, 3)
+    assert !env_due(.Some(env_now(3)), 3)
+    assert env_due(.Some(env_now(4)), 3)
+    assert env_due(.Some(EnvNow { revision: 0, vars: [] }), 2)
+    // A value never shows in what the slot keeps of them.
+    assert !std.text.show(env_now(3)).contains("sk_test_madeup")
+}
+
+test "a project's variables and secrets wake no slot, go with the seat before the turn, and reach a slot that has the session at once" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.Log.Null } {
+        let d = new_desk(1)
+        let inboxes: Vec<std.sync.Channel<SlotMsg>> = Vec.new_linear<std.sync.Channel<SlotMsg>>()
+        inboxes.push_linear(std.sync.Channel.new(0))
+        let sid = "0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
+        on_env(mut d, inboxes, sid, 2, move env_now(2).vars)
+        seat_waiting(mut d, inboxes, 0)
+        let first: Vec<SlotMsg> = []
+        let _ = inboxes[0].drain(mut first)
+        assert first.is_empty() && d.line.is_empty()
+        route(mut d, inboxes, sid, .Run { turn: "t1", prompt: "p", repo: "r", thread: "" })
+        seat_waiting(mut d, inboxes, 0)
+        let seated: Vec<SlotMsg> = []
+        let _ = inboxes[0].drain(mut seated)
+        assert seated == [SlotMsg.Assign { session: sid.clone(), gen: 1 }, SlotMsg.Env { env: env_now(2) }, SlotMsg.Run { turn: "t1", prompt: "p", repo: "r", thread: "" }]
+        // Seated, a new revision goes to its slot at once.
+        on_env(mut d, inboxes, sid, 3, move env_now(3).vars)
+        let next: Vec<SlotMsg> = []
+        let _ = inboxes[0].drain(mut next)
+        assert next == [SlotMsg.Env { env: env_now(3) }]
+        inboxes.drain_with { move c => std.sync.Channel.release(move c) }
+    }
+}

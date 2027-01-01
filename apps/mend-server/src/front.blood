@@ -242,6 +242,7 @@ pub fn outcome_status(o: http.Outcome) -> u16 {
 priv fn is_login_route(id: u32) -> bool {
     id == api.Route.ListLogins.id() || id == api.Route.ConnectLogin.id() || id == api.Route.RemoveLogin.id()
         || id == api.Route.ListGitLogins.id() || id == api.Route.ConnectGitLogin.id() || id == api.Route.RemoveGitLogin.id() || id == api.Route.AnswerGit.id()
+        || id == api.Route.ProjectEnv.id() || id == api.Route.SetEnv.id()
 }
 
 /// `GET /logins`, `POST /logins` and `POST /logins/{agent}/remove`: the caller's own logins.
@@ -252,13 +253,15 @@ priv fn answer_logins(meta: http.RequestMeta, req: http.Request, logins: Option<
     let actor = match move person_of(req, route.method())? { .Ok(a) => a, .Err(r) => return r }
     let .Some(act) = route_action(route) else { return not_found() }
     // A project's answer names its project in the path; every other is the caller's own.
-    let subject = if route == .AnswerGit { req.param(0) ?? "" } else { "" }
-    if route == .AnswerGit && !api.is_uuid(subject) { return not_found() }
+    let by_project = route == .AnswerGit || route == .ProjectEnv || route == .SetEnv
+    let subject = if by_project { req.param(0) ?? "" } else { "" }
+    if by_project && !api.is_uuid(subject) { return not_found() }
     let g = match move gate(actor, act, subject)? {
         .Ok(g) => g,
         .Err(refused) => return refused,
     }
     if route == .ListGitLogins || route == .ConnectGitLogin || route == .RemoveGitLogin || route == .AnswerGit { return answer_git_logins(route, req, g, logins)? }
+    if route == .ProjectEnv || route == .SetEnv { return answer_env(route, req, g, logins)? }
     let person = g.person()
     match route {
         .ListLogins => {

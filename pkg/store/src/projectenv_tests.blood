@@ -1,0 +1,84 @@
+namespace store
+
+@tag("db")
+test "a project's variables and secrets change at the revision read, by its creator or an owner, a secret never read back, each live session told" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("project env") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, _) = two_people()?
+                let pid = p_create_project(ada, "env", ["/tmp/repo"])?.id
+                let share = grant_signed(ada, .ShareProject, pid)? ?? fail sql.Error.NotFound
+                assert set_shared(share, true)? == Visibility.Done
+                let sid = (p_create_session(carol, pid, "")? ?? fail sql.Error.NotFound).id
+                // A member reads, and may not change; its creator may, by key too.
+                assert grant_as(carol, .ReadEnv, pid)? is .Some(_)
+                assert grant_as(carol, .ChangeEnv, pid)? is .None
+                let g = grant_as(ada, .ChangeEnv, pid)? ?? fail sql.Error.NotFound
+                let read = grant_as(carol, .ReadEnv, pid)? ?? fail sql.Error.NotFound
+                assert (project_env(read)? ?? fail sql.Error.NotFound).revision == 0
+                assert set_env(g, [EnvChange { name: "PORT", value: "3000", bytes: 8 }], 0)? is .Done { revision: 1, .. }
+                // Read at 0, changed since: refused, nothing written.
+                assert set_env(g, [EnvChange { name: "PORT", value: "4000", bytes: 8 }], 0)? == EnvSet.Stale { now: 1 }
+                let sealed: Vec<u8> = [1, 2, 3, 4]
+                assert set_env(g, [EnvChange { name: "DB_PASSWORD", lane: "secret", sealed: sealed.clone(), bytes: 20 }], 1)? is .Done { revision: 2, .. }
+                let env = project_env(read)? ?? fail sql.Error.NotFound
+                assert env.revision == 2 && env.rows.len() == 2 && env.shared
+                assert project_has_secrets(pid)?
+                // A change answers with them as they are: its grant reads them too.
+                assert (project_env(g)? ?? fail sql.Error.NotFound).revision == 2
+                assert env.rows.any({ r => r.name == "PORT" && r.lane == "variable" && r.value == "3000" && r.set_by == ada })
+                assert env.rows.any({ r => r.name == "DB_PASSWORD" && r.lane == "secret" && r.value == "" && r.delivery == "direct" })
+                // A name is in one lane.
+                assert set_env(g, [EnvChange { name: "PORT", lane: "secret", sealed: sealed.clone(), bytes: 8 }], 2)? is .Refused { faults } && faults.len() == 1 && faults[0].code == "other_lane"
+                assert set_env(g, [EnvChange { name: "NOPE", remove: true }], 2)? is .Refused { faults } && faults.len() == 1 && faults[0].code == "absent"
+                // Over the limits: refused in words, nothing written.
+                assert set_env(g, [EnvChange { name: "BIG", value: "x", bytes: 262_145 }], 2)? is .Over { .. }
+                // The node gets the sealed value; no person's read does.
+                let forn = session_env(sid)? ?? fail sql.Error.NotFound
+                assert forn.revision == 2 && forn.rows.any({ r => r.name == "DB_PASSWORD" && r.sealed == .Some(sealed.clone()) && r.value == "" })
+                // Each change is audited by name and lane, and told to the session, never a value.
+                let audited = sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'project.env_changed' AND subject = $pid".scalar<i64>()?
+                assert audited == 2
+                let told = sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'project.env_changed' AND data::text NOT LIKE '%3000%'".scalar<i64>()?
+                assert told == 2
+                // Under an operation id, once: the same request again takes no effect.
+                let op = Op { id: "env-remove-port-1", route: "/projects/{id}/env", fingerprint: Vec.filled(32, 9u8) }
+                assert set_env(g, [EnvChange { name: "PORT", remove: true }], 2, .Some(op.clone()))? is .Done { revision: 3, .. }
+                assert replay(g, op)? is .Again { .. }
+                assert set_env(g, [EnvChange { name: "PORT", value: "5", bytes: 5 }], 3, .Some(op))? == EnvSet.NotFound
+                // Several at once are all made or none: a fault of one refuses all of them, and
+                // each is named; made, they are one revision, one event in each session, and an
+                // audit row each.
+                let both: Vec<EnvChange> = [EnvChange { name: "A_ONE", value: "1", bytes: 6 }, EnvChange { name: "DB_PASSWORD", value: "x", bytes: 12 }, EnvChange { name: "GONE", remove: true }]
+                let refused = set_env(g, both, 3)?
+                assert refused is .Refused { faults } && faults.len() == 2 && faults[0].name == "DB_PASSWORD" && faults[0].code == "other_lane" && faults[1].name == "GONE" && faults[1].code == "absent"
+                assert (project_env(read)? ?? fail sql.Error.NotFound).revision == 3
+                let pair: Vec<EnvChange> = [EnvChange { name: "A_ONE", value: "1", bytes: 6 }, EnvChange { name: "B_TWO", value: "2", bytes: 6 }]
+                // Told after the change is in, each session in a transaction of its own: the one session.
+                let made = set_env(g, pair, 3)?
+                assert made is .Done { revision: 4, said } && said == [sid.clone()]
+                let one_event = sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'project.env_changed' AND data->>'revision' = '4' AND data->>'count' = '2' AND data->>'words' LIKE '2 of the project%'".scalar<i64>()?
+                assert one_event == 1
+                let rows = sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'project.env_changed' AND subject = $pid AND detail->>'revision' = '4'".scalar<i64>()?
+                assert rows == 2
+                // Over the limits all together, though each alone is not: none is made.
+                let many: Vec<EnvChange> = []
+                for i in 0u64..199 { many.push(EnvChange { name: "N_$i", value: "v", bytes: 4 }) }
+                assert set_env(g, many, 4)? is .Over { .. }
+                // A project's deletion drops them in its own transaction.
+                let gone = sql.tx({ mut tx => drop_project_env(tx, pid)? })?
+                assert gone == 3 && (session_env(sid)? ?? fail sql.Error.NotFound).rows.is_empty()
+                assert !project_has_secrets(pid)?
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

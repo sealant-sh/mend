@@ -79,6 +79,8 @@ pub enum Body {
     MergeDraft
     NetworkPolicy
     NetworkDraft
+    ProjectEnv
+    EnvDraft
     MachineList
     MachineChange
     MachineChanged
@@ -93,7 +95,7 @@ pub enum Body {
 }
 
 pub fn Body.all() -> Vec<Body> {
-    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .PullRequestPreview, .MergeWay, .MergeDraft, .NetworkPolicy, .NetworkDraft, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .RecordPage, .ChangeList, .ErrorBody]
+    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .PullRequestPreview, .MergeWay, .MergeDraft, .NetworkPolicy, .NetworkDraft, .ProjectEnv, .EnvDraft, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .RecordPage, .ChangeList, .ErrorBody]
 }
 
 /// The body's name, as the API document's `components.schemas` holds it.
@@ -173,6 +175,8 @@ pub fn Body.name(b: Body) -> str {
         .MergeDraft => "MergeDraft",
         .NetworkPolicy => "NetworkPolicy",
         .NetworkDraft => "NetworkDraft",
+        .ProjectEnv => "ProjectEnv",
+        .EnvDraft => "EnvDraft",
         .MachineList => "MachineList",
         .MachineChange => "MachineChange",
         .MachineChanged => "MachineChanged",
@@ -264,6 +268,8 @@ pub fn Body.schema(b: Body) -> std.json.Value {
         .MergeDraft => std.JsonSchema.json_schema<MergeDraft>(),
         .NetworkPolicy => std.JsonSchema.json_schema<NetworkPolicy>(),
         .NetworkDraft => std.JsonSchema.json_schema<NetworkDraft>(),
+        .ProjectEnv => std.JsonSchema.json_schema<ProjectEnv>(),
+        .EnvDraft => std.JsonSchema.json_schema<EnvDraft>(),
         .MachineList => std.JsonSchema.json_schema<MachineList>(),
         .MachineChange => std.JsonSchema.json_schema<MachineChange>(),
         .MachineChanged => std.JsonSchema.json_schema<MachineChanged>(),
@@ -357,6 +363,8 @@ pub fn Body.reads(b: Body, text: str) -> bool {
         .MergeDraft => reads_as<MergeDraft>(text),
         .NetworkPolicy => reads_as<NetworkPolicy>(text),
         .NetworkDraft => reads_as<NetworkDraft>(text),
+        .ProjectEnv => reads_as<ProjectEnv>(text),
+        .EnvDraft => reads_as<EnvDraft>(text),
         .MachineList => reads_as<MachineList>(text),
         .MachineChange => reads_as<MachineChange>(text),
         .MachineChanged => reads_as<MachineChanged>(text),

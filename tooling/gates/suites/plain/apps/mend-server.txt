@@ -19,10 +19,12 @@ mend.server.a part of an export's bundle is written only whole, within the bound
 mend.server.a path that is not UTF-8 is shown, its bytes kept in hex, never dropped
 mend.server.a policy's hosts are checked as the proxy checks them, and kept normalized
 mend.server.a project's network policy shows as stored, and hosts that do not read are said, never shown as none
+mend.server.a project's secret opens only for its own project and name, under its own key
 mend.server.a push goes only to an address the guard allows, pinned to it, with the login in git's environment alone
 mend.server.a push to a URL is refused in words by a git older than 2.37, which would look the name up again
 mend.server.a pusher goes on past each landing it does nothing with, and stops at the first it pushes
 mend.server.a refusal is said once for each host and kind in a turn, again in the next, and outside a turn once until the next
+mend.server.a refusal of several changes names each at fault, and a name that is not one only by its place
 mend.server.a refused host is said in a person's words: what they typed, and never the proxy's own list
 mend.server.a request's status is counted by its class, and a tally keeps one row for each key
 mend.server.a route's code is its name in lower case, and every one is a word
@@ -34,6 +36,7 @@ mend.server.a session whose work is the commit it started from has nothing to la
 mend.server.a session's own machines are named to its owner alone; a colleague and the record get no name and no numbers
 mend.server.a stream is fed from its cursor, once, and a fill that read before a change keeps it behind
 mend.server.a turn says at most its bound and then that more was refused, and the next turn says what is new again
+mend.server.a value is a person's own login only by the login's secret values, never by its endpoint or what else it holds
 mend.server.a wait is said in seconds, then in minutes
 mend.server.a whole build is read, and its page and files are served with their headers
 mend.server.a workspace's search names where the token is, says each canary it did not find, and refuses an agent that reads root's
@@ -47,6 +50,7 @@ mend.server.an agent that committed beside the last landing is joined with it, n
 mend.server.an agent's own host is said once in a session, not again in a later turn, while another host is said in each
 mend.server.an export its node never sends ends in words a person can act on
 mend.server.an unborn HEAD commits the tree on nothing
+mend.server.anyone who sees a project reads its variables and the names of its secrets, and a shared one says who its secrets reach
 mend.server.df's answer gives the bytes free, and anything else gives none
 mend.server.events render as SSE frames with the sequence number as their id
 mend.server.every code the server's sources send is one of its words
@@ -64,6 +68,7 @@ mend.server.the command line is read strictly
 mend.server.the commits a bundle lacks are read from what git says of it
 mend.server.the first line of a file, trimmed, is what a file flag gives
 mend.server.the hub holds at most MAX_STREAMS streams and keeps idle ones alive
+mend.server.the key the running server holds keeps every key derived from the master key, a project's secrets' too
 mend.server.the listen address is an IPv4 literal and a port, and nothing else
 mend.server.the metrics page counts by route code, status class and outcome, never an id, and says the lease, the work at risk and how long requests took
 mend.server.the pattern a test searches for the Git token with holds none of the token's forms, and matches each

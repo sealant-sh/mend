@@ -23,6 +23,7 @@ mend.a refusal is said in the server's words, with its command alone on the next
 mend.a refusal of the followed turn, or of none, is said with its command; another turn's is not
 mend.a registry's answer to the start's ask is read plainly, and what it cannot tell never refuses the start
 mend.a response head gives its status, length and framing
+mend.a secret from standard input loses one final newline and nothing else, and one that is not text or too long is said
 mend.a sequence split between two pieces is still removed
 mend.a session is named by its id or the start of exactly one
 mend.a start and the status say what the server does with its console, and how to add one
@@ -37,6 +38,9 @@ mend.every command the server's words give parses as mend reads it, and names th
 mend.following a turn shows each event once, and only that turn's
 mend.id: is an id alone: never a name, and ambiguous when two ids start alike
 mend.items, usage, requests and answers of the followed turn are seen, and a kind no version knows is shown
+mend.mend env load says where each name goes and each line it cannot read, before anything is stored, and never a value
+mend.mend env reads its commands, and a secret's value is never taken from the command line
+mend.mend env shows variables' values and secrets' names, and a shared project's reach
 mend.mend project network reads hosts as a person names them, and changes the policy it read
 mend.mend project network says Standard as every project starts, and Restricted with each host
 mend.mend server refuses what it cannot use, saying why

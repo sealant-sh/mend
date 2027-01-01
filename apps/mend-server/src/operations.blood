@@ -38,6 +38,21 @@ pub fn op_of(req: http.Request, route: api.Route, subject: str) -> Result<Option
     .Ok(.Some(store.Op { id: id.clone(), route: route.pattern(), fingerprint: fp }))
 }
 
+/// `op_of`, with the fingerprint an HMAC-SHA-256 under `key` when there is one: for a route whose
+/// body carries a secret, so the operations table holds no plain hash of it, which would confirm
+/// a guess of a short one.
+pub fn op_of_keyed(req: http.Request, route: api.Route, subject: str, key: [u8]) -> Result<Option<store.Op>, http.Outcome> needs { ossl.Sys } {
+    if key.is_empty() { return op_of(req, route, subject) }
+    let .Some(id) = req.header(api.OPERATION_HEADER) else { return .Ok(.None) }
+    if !api.operation_ok(id) {
+        return .Err(error_reply(400, "invalid", "the ${api.OPERATION_HEADER} header is not an operation id: 8 to ${api.MAX_OPERATION_BYTES} letters, digits, '-' and '_'"))
+    }
+    let b = std.bytes.of_str("${route.id()}\n$subject\n")
+    b.push_bytes(req.body_bytes())
+    let fp = ossl.hmac_sha256(key, b.view_of()) catch { _ => return .Err(error_reply(500, "internal", "the request could not be fingerprinted")) }
+    .Ok(.Some(store.Op { id: id.clone(), route: route.pattern(), fingerprint: fp }))
+}
+
 /// The refusal of a request under an operation id another request took effect under.
 pub fn op_reused() -> http.Outcome {
     error_reply(409, "operation_reused", "this operation id was used for another request: send this one under an id of its own")

@@ -89,6 +89,8 @@ priv struct Book {
     git: Option<SlotMsg> = .None
     /// The project's network policy the server last sent for it, the same way.
     network: Option<SlotMsg> = .None
+    /// The project's variables and secrets the server last sent for it, the same way.
+    env: Option<SlotMsg> = .None
 }
 
 priv fn new_book() -> Book { Book { last: 0, acked: 0, sent: 0, synced: false, pending: [], slot: .None, queue: [], waiting: false, retry_at: 0 } }
@@ -179,6 +181,12 @@ priv fn seat_waiting(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, now: 
         if !queued_net && mine.network is .Some(n) {
             let _ = inboxes[slot].send(n.clone())
             seat.sent.push(n.clone())
+        }
+        // Its project's variables and secrets before its turn: the agent starts with them.
+        let queued_env = (mine.queue.find { m => m is .Env { .. } }) is .Some(_)
+        if !queued_env && mine.env is .Some(v) {
+            let _ = inboxes[slot].send(v.clone())
+            seat.sent.push(v.clone())
         }
         for m in mine.queue {
             let _ = inboxes[slot].send(m.clone())
@@ -341,6 +349,19 @@ priv fn route(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: str
     }
 }
 
+/// A project's variables and secrets for `session`: kept in its book, in memory only, and given to
+/// its slot now when it has one, or with the seat it is given next, before its turn. They wake no
+/// slot by themselves.
+priv fn on_env(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: str, revision: u64, move env: Vec<nodeproto.EnvVar>) {
+    let m: SlotMsg = .Env { env: EnvNow { revision, vars: env } }
+    let b = book_of(mut d, session)
+    let mine = b
+    mine.env = .Some(m.clone())
+    let seated = mine.slot is .Some(_)
+    d.books.insert(session.clone(), mine)
+    if seated { route(mut d, inboxes, session, m) }
+}
+
 /// Whether a policy alone wakes a slot for workspace `ws`: it is here, and no removal of it is
 /// being acted on.
 pub fn net_wakes(root: str, ws: str) -> bool needs { std.sys.Fs } {
@@ -411,6 +432,7 @@ priv fn on_server(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMs
             // remover lets go. The book keeps it, and the next slot started for the session takes it.
             if seated || net_wakes(d.root, workspace_of(session)) { route(mut d, inboxes, session, m) }
         },
+        .Env { session, revision, env } => on_env(mut d, inboxes, session, revision, move env),
         .Moved { session } => route(mut d, inboxes, session, .Moved),
         .Export { session, ask, branch, inc, wask } => route(mut d, inboxes, session, .Export { ask, branch, inc, wask }),
         .Noop { session, inc, ask } => route(mut d, inboxes, session, .Noop { inc, ask }),

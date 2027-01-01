@@ -1,0 +1,90 @@
+namespace mend.server
+
+test "the key the running server holds keeps every key derived from the master key, a project's secrets' too" {
+    provide { ossl.Sys } {
+        let master: Vec<u8> = Vec.filled(32, 7u8)
+        let .Some(k) = login_key(master.view_of()) else { assert false; return }
+        let held = with_server(k, "no refresher", Forges { let_through: ["forge.internal"] })
+        assert held.key == k.key && held.git == k.git && held.env == k.env && held.env.len() == 32
+        assert held.no_refresh == "no refresher" && held.forges.let_through == ["forge.internal"]
+        // What it seals, it opens.
+        let sealed = seal_env(held, "p", "STRIPE_KEY", std.Redacted.new("sk_test_madeup_held"))?
+        assert open_env(held, "p", "STRIPE_KEY", sealed.view_of())?.expose() == "sk_test_madeup_held"
+    }
+}
+
+test "a project's secret opens only for its own project and name, under its own key" {
+    provide { ossl.Sys } {
+        let master: Vec<u8> = Vec.filled(32, 7u8)
+        let .Some(k) = login_key(master.view_of()) else { assert false; return }
+        assert k.env.len() == 32 && k.env != k.key && k.env != k.git
+        let project = "6a0d5f6e-1b8e-4f43-9a55-2a5f0c1d1e01"
+        let sealed = seal_env(k, project, "STRIPE_KEY", std.Redacted.new("sk_test_madeup_seal_0001"))?
+        assert !std.text.from_utf8_lossy(sealed.view_of()).contains("sk_test_madeup")
+        assert open_env(k, project, "STRIPE_KEY", sealed.view_of())?.expose() == "sk_test_madeup_seal_0001"
+        // Moved to another project or name, it does not open.
+        assert (try open_env(k, "6a0d5f6e-1b8e-4f43-9a55-2a5f0c1d1e99", "STRIPE_KEY", sealed.view_of())).is_err()
+        assert (try open_env(k, project, "OTHER_KEY", sealed.view_of())).is_err()
+        // Under the Git logins' key, or another master key, it does not open either.
+        let git_keyed = LoginKey { key: k.key.clone(), git: k.git.clone(), env: k.git.clone() }
+        assert (try open_env(git_keyed, project, "STRIPE_KEY", sealed.view_of())).is_err()
+        let other: Vec<u8> = Vec.filled(32, 9u8)
+        let .Some(k2) = login_key(other.view_of()) else { assert false; return }
+        let refused = try open_env(k2, project, "STRIPE_KEY", sealed.view_of())
+        assert refused is .Err(e) && e.why.contains("does not open under this server's master key")
+        // A server with no key for them seals none.
+        let none = LoginKey { key: k.key.clone() }
+        assert (try seal_env(none, project, "STRIPE_KEY", std.Redacted.new("x"))).is_err()
+        let short: Vec<u8> = Vec.filled(10, 1u8)
+        assert (try open_env(k, project, "STRIPE_KEY", short.view_of())) is .Err(_)
+    }
+}
+
+priv fn env_row(name: str, lane: str, value: str) -> store.EnvRow {
+    store.EnvRow { name: name.clone(), lane: lane.clone(), value: value.clone(), delivery: "direct", set_by: "p", set_at: "2027-01-01T00:00:00Z" }
+}
+
+test "anyone who sees a project reads its variables and the names of its secrets, and a shared one says who its secrets reach" {
+    // The store never reads a secret's value for a person; a view of one holds none either way.
+    let e = store.ProjectEnv { project: "p1", revision: 4, shared: false, rows: [env_row("PORT", "variable", "8080"), env_row("STRIPE_KEY", "secret", "")] }
+    let v = env_view(e)
+    assert v.revision == 4 && v.variables.len() == 1 && v.secrets.len() == 1
+    assert v.variables[0].name == "PORT" && v.variables[0].value == "8080" && v.variables[0].delivery.is_empty()
+    assert v.secrets[0].name == "STRIPE_KEY" && v.secrets[0].value.is_empty() && v.secrets[0].delivery == "direct"
+    assert v.reach.is_empty()
+    let shared = store.ProjectEnv { project: "p1", revision: 4, shared: true, rows: [env_row("STRIPE_KEY", "secret", "")] }
+    assert env_view(shared).reach == SHARED_SECRETS_WORDS
+    // A shared project with no secret has nothing to say of them.
+    let plain = store.ProjectEnv { project: "p1", revision: 1, shared: true, rows: [env_row("PORT", "variable", "1")] }
+    assert env_view(plain).reach.is_empty()
+    assert SHARED_SECRETS_WORDS.contains("their own machine")
+}
+
+test "a refusal of several changes names each at fault, and a name that is not one only by its place" {
+    assert env_label(0, "APP_PORT") == "APP_PORT"
+    // What stands before an = may be part of a value: never said back.
+    assert env_label(2, "sk_live-madeup=x") == "change 3"
+    let (mixed, words) = env_refusal([store.EnvFault { name: "A", code: "absent", why: "the project has no variable or secret named A" }, store.EnvFault { name: "B", code: "other_lane", why: "B is one of the project's secrets: remove it first to make it a variable" }])
+    assert mixed == "refused" && words == "nothing was changed. the project has no variable or secret named A; B is one of the project's secrets: remove it first to make it a variable"
+    let (same, _) = env_refusal([store.EnvFault { name: "A", code: "absent", why: "the project has no variable or secret named A" }])
+    assert same == "absent"
+}
+
+test "a value is a person's own login only by the login's secret values, never by its endpoint or what else it holds" {
+    // A key connected at a company's endpoint: the endpoint may be the app's too.
+    let keyed = Secret { kind: "api_key", value: std.Redacted.new("sk-madeup-agent-key-0001"), endpoint: "https://llm.corp.example/v1" }
+    let ks = login_secrets(keyed.sealable().view_of())?
+    assert holds_secret("sk-madeup-agent-key-0001", ks) && holds_secret("Bearer sk-madeup-agent-key-0001", ks)
+    assert !holds_secret("https://llm.corp.example/v1", ks) && !holds_secret("api_key", ks)
+    // A subscription: its tokens, not its account or its mode.
+    let auth = "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":\"eyJmadeup.access.token0001\",\"refresh_token\":\"rt_madeup_refresh_0001\",\"id_token\":\"eyJmadeup.id.token0001\",\"account_id\":\"acct-madeup-company-0001\"},\"last_refresh\":\"2027-01-01T00:00:00Z\"}"
+    let sub = Secret { kind: "subscription", value: std.Redacted.new(auth) }
+    let ss = login_secrets(sub.sealable().view_of())?
+    assert ss.len() == 3
+    assert holds_secret("rt_madeup_refresh_0001", ss) && holds_secret("x eyJmadeup.access.token0001 y", ss) && holds_secret("eyJmadeup.id.token0001", ss)
+    assert !holds_secret("acct-madeup-company-0001", ss) && !holds_secret("2027-01-01T00:00:00Z", ss) && !holds_secret("chatgpt", ss)
+    // A short secret is never found by chance.
+    assert !holds_secret("abc", [std.Redacted.new("abc")])
+    // An API key's refusal gives the way on.
+    assert own_login_words("agent_key").contains("make a separate key for the app, so that each can be revoked on its own")
+}

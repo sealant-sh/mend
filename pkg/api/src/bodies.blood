@@ -808,3 +808,54 @@ pub struct NetworkBehind {
     pub machine: str
     pub why: str
 }
+
+/// `POST /projects/{id}/env`: changes of a project's variables and secrets
+/// (docs/blood-project-env.md), all made or none, at the `revision` the asker read: refused with
+/// 409 `stale` when another change came first. They move the revision by one, and each live
+/// session is told once. At most `ENV_CHANGES_MAX`, each name once. Its schema is written by hand
+/// (`secrets.blood`).
+@derive(std.Json, Show)
+pub struct EnvDraft {
+    pub changes: Vec<EnvItem>
+    pub revision: u64
+}
+
+/// One change of `EnvDraft`. `lane` is `variable` or `secret`; a secret's `delivery` is `direct`
+/// (the only one this version takes). `value` is held as a secret from the body on, a variable's
+/// too, since one body carries either; `remove` removes `name` whichever lane it is in.
+@derive(std.Json, Show)
+pub struct EnvItem {
+    pub name: str
+    pub lane: str = "variable"
+    pub value: std.Redacted<str> = std.Redacted.new("")
+    pub delivery: str = "direct"
+    pub remove: bool = false
+}
+
+/// The most changes one `EnvDraft` holds: a project's whole limit, and as many removals.
+pub const ENV_CHANGES_MAX: u64 = 400
+
+/// One of a project's variables or secrets as anyone who sees the project reads it: a secret's
+/// `value` is never here, only how it is delivered, who set it last (`set_by`, a person's id) and
+/// when.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct EnvEntry {
+    pub name: str
+    @std.Json(omit_empty) pub value: str = ""
+    @std.Json(omit_empty) pub delivery: str = ""
+    @std.Json(omit_empty) pub set_by: str = ""
+    @std.Json(omit_empty) pub set_at: str = ""
+}
+
+/// A project's variables and secrets at `revision`, which every change moves; 0 before the first.
+/// They apply to a session's agent from its next message. `reach`: who the secrets reach beyond the
+/// project's owner, in one sentence a client shows beside them: "" when the project is not shared
+/// or has no secrets.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct ProjectEnv {
+    pub project: str
+    pub revision: u64
+    pub variables: Vec<EnvEntry> = []
+    pub secrets: Vec<EnvEntry> = []
+    @std.Json(omit_empty) pub reach: str = ""
+}

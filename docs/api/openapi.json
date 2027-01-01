@@ -9657,6 +9657,283 @@
           }
         ]
       }
+    },
+    "/projects/{id}/env": {
+      "get": {
+        "operationId": "ProjectEnv",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectEnv"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "SetEnv",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Mend-Operation",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectEnv"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "description": "Conflict: stale, other_lane, absent, refused, over, operation_reused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "stale",
+              "other_lane",
+              "absent",
+              "refused",
+              "over",
+              "operation_reused"
+            ]
+          },
+          "413": {
+            "description": "Content Too Large: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "too_large"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable, no_logins",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable",
+              "no_logins"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -12681,6 +12958,138 @@
         ],
         "description": "A change of a project's network policy: the whole policy, and the revision the asker read.\nRefused with 409 `stale` when another change came first: read it again, and decide again."
       },
+      "ProjectEnv": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "variables": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string",
+                  "default": ""
+                },
+                "delivery": {
+                  "type": "string",
+                  "default": ""
+                },
+                "set_by": {
+                  "type": "string",
+                  "default": ""
+                },
+                "set_at": {
+                  "type": "string",
+                  "default": ""
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "description": "One of a project's variables or secrets as anyone who sees the project reads it: a secret's\n`value` is never here, only how it is delivered, who set it last (`set_by`, a person's id) and\nwhen."
+            }
+          },
+          "secrets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string",
+                  "default": ""
+                },
+                "delivery": {
+                  "type": "string",
+                  "default": ""
+                },
+                "set_by": {
+                  "type": "string",
+                  "default": ""
+                },
+                "set_at": {
+                  "type": "string",
+                  "default": ""
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "description": "One of a project's variables or secrets as anyone who sees the project reads it: a secret's\n`value` is never here, only how it is delivered, who set it last (`set_by`, a person's id) and\nwhen."
+            }
+          },
+          "reach": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "project",
+          "revision"
+        ],
+        "description": "A project's variables and secrets at `revision`, which every change moves; 0 before the first.\nThey apply to a session's agent from its next message. `reach`: who the secrets reach beyond the\nproject's owner, in one sentence a client shows beside them: \"\" when the project is not shared\nor has no secrets."
+      },
+      "EnvDraft": {
+        "type": "object",
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "lane": {
+                  "type": "string",
+                  "description": "`variable` or `secret`."
+                },
+                "value": {
+                  "type": "string",
+                  "format": "password",
+                  "writeOnly": true,
+                  "default": "",
+                  "description": "A variable's value, or a secret's: a secret's is never read back."
+                },
+                "delivery": {
+                  "type": "string",
+                  "description": "A secret's: `direct`, in the workspace's environment."
+                },
+                "remove": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Remove `name`, whichever lane it is in."
+                }
+              },
+              "required": [
+                "name"
+              ]
+            },
+            "description": "All made, or none."
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The revision the asker read."
+          }
+        },
+        "required": [
+          "changes",
+          "revision"
+        ]
+      },
       "MachineList": {
         "type": "object",
         "properties": {
@@ -14133,6 +14542,36 @@
           "words"
         ],
         "description": "`network.refused`: the session's workspace's proxy refused `host` (as Mend's own parser reads\nit, lowercased; \"\" for a name that is not a host), of kind `code` (`not_listed`,\n`path_not_listed`, `not_a_git_fetch`, `git_push_refused`, `never_reachable`, or `more` for the\nlast one a turn says), with `words` a person reads and acts on, and `count`, how many times the\nproxy refused it since it started. Said once for each host and kind in a turn (outside a turn,\nonce until the next), at most `NETWORK_REFUSED_PER_TURN` in a turn, the last of them `more`.\n`count` is for a reader's own use and is never in `words`. `agent_own` names the agent (`claude`, `codex`) that calls the host by itself, for\nits own telemetry, feature flags or model list, as Mend measured it; such an event is said once\nin a session, and a reader may show it quietly. It is a mark, never a reason to leave a host\nout: a person's own code may need the same host."
+      },
+      "EnvChanged": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 1
+          },
+          "name": {
+            "type": "string",
+            "default": ""
+          },
+          "change": {
+            "type": "string",
+            "default": ""
+          },
+          "words": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "words"
+        ],
+        "description": "`project.env_changed`: the project's variables and secrets moved to `revision`, by `count`\nchanges made together; with one, its `change` (`added`, `changed` or `removed`) of `name`.\n`words` say how many and when it applies: from the session's next message, whose agent starts\nagain first. Never a value."
       }
     },
     "securitySchemes": {
@@ -14233,6 +14672,9 @@
     },
     "network.refused": {
       "$ref": "#/components/schemas/NetworkRefused"
+    },
+    "project.env_changed": {
+      "$ref": "#/components/schemas/EnvChanged"
     }
   },
   "x-mend-feed": {
@@ -14288,6 +14730,7 @@
     "project.visibility_changed",
     "project.taken_over",
     "project.network_changed",
+    "project.env_changed",
     "git_login.consented",
     "session.stopped_no_access",
     "machine.paired",

@@ -507,6 +507,8 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
                 let r = call(mut io, at, .Post, api.Route.ShareProject.path_for(id), std.json.encode(api.ShareDraft { shared }))?
                 let d = expect<api.Done>(r, 200)?
                 say(if d.result == "unchanged" { "it already is." } else if shared { "shared with the organization: everyone in it reads its sessions." } else { "private: only you see it." })
+                // Who its secrets reach changes with it: the server says so when it has some.
+                if !d.detail.is_empty() { say(d.detail) }
                 return 0
             }
             if sub == "network" {
