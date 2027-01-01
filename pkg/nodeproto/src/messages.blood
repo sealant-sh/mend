@@ -295,6 +295,9 @@ pub struct TermTicket {
 pub enum TermIn {
     Input { data: Vec<u8> }
     Resize { rows: u64, cols: u64 }
+    /// Nothing but that the server is there: sent when it sent nothing for `BEAT_MS`, and a node
+    /// that heard nothing for `QUIET_MS` takes the connection for dead, as on the channel.
+    Beat
 }
 
 /// From a node to the server, on a terminal's own connection: what the shell wrote, and how it
@@ -304,6 +307,8 @@ pub enum TermOut {
     Output { data: Vec<u8> }
     Exited { code: i64 = 0, signal: i64 = 0 }
     Failed { why: str }
+    /// Nothing but that the node is there, as `TermIn.Beat`.
+    Beat
 }
 
 /// A variable of a project's, or a Direct secret's value: never shown, since one body carries

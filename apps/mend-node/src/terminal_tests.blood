@@ -12,3 +12,11 @@ test "a terminal's shell has the agent's environment with a terminal's TERM, the
     assert terminal_process("0123456789abcdef") == "term-0123456789abcdef"
     assert terminal_argv()[0] == "/bin/sh"
 }
+
+test "a terminal's output is taken only while the server's connection keeps up, and typing is answered sooner" {
+    assert take_output(0) && take_output(TERM_PENDING_MAX)
+    assert !take_output(TERM_PENDING_MAX + 1)
+    assert output_wait_ms(10_000, 0) == 20
+    assert output_wait_ms(10_000, 9_500) == 5
+    assert output_wait_ms(10_000, 8_999) == 20
+}

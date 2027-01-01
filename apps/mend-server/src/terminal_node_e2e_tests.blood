@@ -59,6 +59,15 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
                 check(mut failures, all.contains("/workspace/repo"), "it opens in the repository: $all")
                 check(mut failures, all.contains("\nagent") || all.contains("\r\nagent"), "it runs as the agent's user: $all")
                 check(mut failures, all.contains("port=8080") && all.contains("term=xterm-256color") && all.contains("proxy=set"), "it has the project's variable, a terminal's TERM and the workspace's proxy: $all")
+                // What typing costs over the real path: server, node and guest.
+                let worst: u64 = 0
+                for i in 0u64..5 {
+                    let at = now_ns()
+                    tn_send(fd, "echo e$i-done\r")?
+                    check(mut failures, ws_until(fd, mut rx, mut lines, "e$i-done\r\n", 30_000), "echo $i comes back")
+                    worst = std.num.max(worst, (now_ns() - at) / 1_000_000)
+                }
+                std.sys.Stdio.eprintln("terminal: the slowest of five echoes through the server, the node and the guest took $worst ms")
                 // A resize reaches the PTY.
                 ws_send(fd, ws_masked(1, std.bytes.of_str(api.resize_frame(30, 100)).view_of()))?
                 tn_send(fd, "stty size\r")?
@@ -83,6 +92,23 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
                 }
                 std.sys.Net.close_quiet(move fd2)
                 second?
+                // A viewer that comes after its node has dialed, as a person far from the server does.
+                let dialed = count_said(server_log, "a machine's connection for a terminal came")
+                let c = call(port, "POST", "/sessions/$sid/terminals", r.key, r#"{"rows":24,"cols":80}"#)?
+                check(mut failures, c.status == 201, "a third terminal: ${c.status} ${c.body}")
+                check(mut failures, wait_said(server_log, "a machine's connection for a terminal came", dialed + 1, 30_000), "its node dials before its viewer comes")
+                // wait: the node's connection waits alone a while, as it does for a viewer far away.
+                sleep_ms(2_000)
+                let (fd3, st3, _, rest3) = ws_open(port, sid, json_field(c.body, "ticket"), key_auth(r.key))?
+                let rx3 = rest3
+                let lines3: Vec<str> = []
+                let third = try {
+                    check(mut failures, st3 == 101, "the late viewer opens: $st3")
+                    tn_send(fd3, "echo late-done\r")?
+                    check(mut failures, ws_until(fd3, mut rx3, mut lines3, "late-done\r\n", 30_000), "a viewer that came after its node dialed has its shell: ${std.text.show(lines3)}")
+                }
+                std.sys.Net.close_quiet(move fd3)
+                third?
                 // Its exit is said, with its status.
                 tn_send(fd, "exit 3\r")?
                 check(mut failures, ws_until(fd, mut rx, mut lines, "close:4000", 30_000), "the shell's exit closes with 4000: ${std.text.show(lines)}")
@@ -106,8 +132,46 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
         }
         check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         if node is .Ok(n) { kill_bg(n) }
+        // A node that started again holds no project variables until the server says them: a
+        // terminal opened before any turn has them all the same.
+        let node2 = try bg_node_with(r, port, rig_path(r, "node2.log"), [], [])
+        let again = try {
+            let sid = sid_of_first(port, r.key)?
+            let deadline = now_ns() + 120_000_000_000
+            let opened = call(port, "POST", "/sessions/$sid/terminals", r.key, r#"{"rows":24,"cols":80}"#)?
+            while now_ns() < deadline && opened.status != 201 {
+                sleep_ms(500)
+                opened = call(port, "POST", "/sessions/$sid/terminals", r.key, r#"{"rows":24,"cols":80}"#)?
+            }
+            check(mut failures, opened.status == 201, "a terminal once the node is back: ${opened.status} ${opened.body}")
+            let (fd, st, _, rest) = ws_open(port, sid, json_field(opened.body, "ticket"), key_auth(r.key))?
+            let rx = rest
+            let lines: Vec<str> = []
+            let talked = try {
+                check(mut failures, st == 101, "it opens: $st")
+                tn_send(fd, "echo \"after=$$APP_PORT\"\r")?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "after=8080", 60_000), "a node started again gives a terminal the project's variable before any turn: ${std.text.show(lines)}")
+            }
+            std.sys.Net.close_quiet(move fd)
+            talked?
+        }
+        check(mut failures, again.is_ok() && node2.is_ok(), "the node started again without I/O errors: ${std.text.show(again)}")
+        if node2 is .Ok(n) { kill_bg(n) }
         kill_bg(srv)
         if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}\nserver said:\n${std.sys.Fs.read_text(server_log) ?? ""}") }
         assert report(failures)
     }
+}
+
+/// How many times `log` says `marker` so far.
+priv fn count_said(log: str, marker: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for l in (std.sys.Fs.read_text(log) ?? "").lines() { if l.contains(marker) { n += 1 } }
+    n
+}
+
+/// The id of the first session the key's person has.
+priv fn sid_of_first(port: u16, key: str) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let l = call(port, "GET", "/sessions", key, "")?
+    json_field(l.body, "id")
 }

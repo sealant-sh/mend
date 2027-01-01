@@ -142,15 +142,23 @@ the server takes the socket over as it does `/node/channel`, and frames it with 
 **Server to node:** not over the node's one channel. The engine is one thread, and `Entries` go to
 the database on it; a busy terminal there would hold up every turn. The `POST` makes a second
 ticket, the node's, and the engine tells the node on its channel
-(`ToNode.Terminal { session, id, inc, rows, cols, ticket }`, nodeproto 23). The node dials back a
+(`ToNode.Terminal { session, id, inc, rows, cols, ticket }`, nodeproto 23), just after the
+session's project variables and secrets (`ToNode.Env`): a node that started again since the
+session's last turn holds none. The node dials back a
 connection of its own, `/node/terminal`, with its token, its protocol version and
 `Mend-Terminal: <id> <ticket>`. The reactor answers it from memory, as it does a viewer's: the
 node the terminal was asked of, once, within 30 s. The server pairs it with the WebSocket and
 copies both ways on the relay thread (below); TCP holds each side back. On it go frames as on the
 channel: `TermIn` (`Input`, `Resize`) to the node, and `TermOut` (`Output`, `Exited` with its code
-or signal, `Failed` with why) back. A node that cannot start it says so on its channel
+or signal, `Failed` with why) back, and a `Beat` either way after `BEAT_MS` of nothing, so that
+`QUIET_MS` of silence is taken for a side gone: a machine that slept, or a server that vanished.
+The node takes the shell's output only while at most 256 KiB waits unsent to the server, so a
+slow line holds the shell back in the guest, not in the node's memory; it reads what is typed all
+the while, so a Ctrl-C still gets through. The node usually dials before the viewer opens its
+WebSocket: its connection is kept while the terminal lives, and one that ends or goes silent
+first is said to the viewer at once. A node that cannot start it says so on its channel
 (`ToServer.TerminalRefused { session, id, why }`: the workspace is not here, or in another
-incarnation, or its 16 workers are busy), and the viewer closes 1011 with those words. So does one
+incarnation, or it runs 16 terminals already), and the viewer closes 1011 with those words. So does one
 that never dials within 30 s. **A reattach is checked** by the server: the id must be a terminal
 of this session, in the workspace's incarnation `inc`; any other is refused as missing. Until
 piece 3 a reattach takes the viewer's place only: the node's connection stays as it was.
@@ -251,7 +259,14 @@ Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
    policy needs a signed-in owner, and the shell's proxy is what the agent's is.
 3. **Lifecycle:** detach and reattach with the journal's last 256 KiB, each row of the table, the
    limits, the audit rows, activity. Tests: each row, the slow viewer, a reattach of another
-   session's id refused.
+   session's id refused. Two things it must cover that piece 2 leaves:
+   - A node that dies leaves its `term-` shells running in their guests with nobody attached:
+     the node's sweep of the guest's list of processes, which the table's first row needs anyway,
+     must stop them when it starts again.
+   - Once the guest waits for room rather than refusing a full input (#2435), a `Write` to a
+     shell that is not reading waits, and its worker waits with it: no output and no Ctrl-C for
+     that terminal meanwhile. It takes more than 1 MiB of unread paste, so it is rare; a write
+     with a deadline, or one sent and not waited for, is the fix.
 4. **`mend shell`:** raw mode, resize, detach and attach, its row in `docs/blood-cli-commands.md`.
 5. **The console** (4.2a): an emulator lazy-loaded outside the first page's budget, with the
    hostile-output rules, its words and pictures.

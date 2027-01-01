@@ -178,8 +178,9 @@ test "a node's ticket opens its terminal's connection once, for the node the ter
     let f = TermBook {}
     assert f.mint(entry("bbbbbbbbbbbbbbbb", "s1", [9], false)) is .Ok(())
     assert !f.spend_node("bbbbbbbbbbbbbbbb", "", [], 2_000)
+    // The node dialed and no viewer yet: listed, so the relay keeps the node's connection.
     let orders = e.orders()
-    assert orders.is_empty()
+    assert orders.len() == 1 && orders[0].node
     assert e.spend("s1", [9], [1, 2, 3], false, 2_000) is .Some(_)
     assert e.orders()[0].node && e.orders()[0].refused == ""
 }
@@ -210,4 +211,19 @@ test "a node's refusal reaches the viewer, only from its own node and only befor
     e.taken("aaaaaaaaaaaaaaaa")
     e.expire(31_000)
     assert e.orders()[0].refused.contains("did not open")
+}
+
+test "a node that dials before its viewer keeps its terminal, and its connection lost first is said to the viewer" {
+    let b = TermBook {}
+    assert b.mint(node_entry("aaaaaaaaaaaaaaaa", "s1", [9], [7])) is .Ok(())
+    assert b.orders().is_empty()
+    assert b.spend_node("aaaaaaaaaaaaaaaa", "n1", [7], 1_500)
+    // The node came first: listed, so the relay keeps its connection, with no viewer yet.
+    assert b.orders().len() == 1 && b.orders()[0].node && b.orders()[0].end is .None
+    b.expire(3_000)
+    assert b.counts("s1") == (1, 1)
+    // Its connection lost before the viewer came: the viewer is told when it comes.
+    b.node_lost("aaaaaaaaaaaaaaaa", "the machine's connection for this terminal ended")
+    assert b.spend("s1", [9], [1, 2, 3], false, 4_000) is .Some(_)
+    assert b.orders()[0].refused == "the machine's connection for this terminal ended"
 }

@@ -365,13 +365,14 @@ pub fn TermIn.problem(m: TermIn) -> Option<str> {
     match m {
         .Input { data } => if data.len() <= MAX_TERM_BYTES { .None } else { .Some("input") },
         .Resize { rows, cols } => if rows >= 1 && rows <= 500 && cols >= 1 && cols <= 1_000 { .None } else { .Some("size") },
+        .Beat => .None,
     }
 }
 
 pub fn TermOut.problem(m: TermOut) -> Option<str> {
     match m {
         .Output { data } => if data.len() <= MAX_TERM_BYTES { .None } else { .Some("output") },
-        .Exited { .. } => .None,
+        .Exited { .. } | .Beat => .None,
         .Failed { why } => if why.len() <= MAX_REASON { .None } else { .Some("failed") },
     }
 }

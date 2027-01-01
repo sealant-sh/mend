@@ -203,6 +203,18 @@ pub fn TermBook.refused_by(mut b: TermBook, id: str, node: str, why: str) -> boo
     false
 }
 
+/// The node's connection of terminal `id` ended, or went silent, before its viewer had it: the
+/// viewer is told, at once or when it comes.
+pub fn TermBook.node_lost(mut b: TermBook, id: str, why: str) {
+    for i in 0u64..b.entries.len() {
+        if b.entries[i].id != id { continue }
+        let e = b.entries[i].clone()
+        if e.refused.is_empty() { e.refused = why.clone() }
+        b.entries[i] = e
+        return
+    }
+}
+
 /// The relay took the viewer of terminal `id`.
 pub fn TermBook.taken(mut b: TermBook, id: str) {
     for i in 0u64..b.entries.len() {
@@ -303,7 +315,9 @@ pub fn TermBook.unchecked(b: TermBook) -> bool {
 /// What the relay thread must do about each connected terminal.
 pub fn TermBook.orders(b: TermBook) -> Vec<TermOrder> {
     let out: Vec<TermOrder> = []
-    for e in b.entries { if e.connected { out.push(TermOrder { id: e.id.clone(), checked: e.checked, end: e.end, node: !e.node.is_empty(), refused: e.refused.clone() }) } }
+    // A terminal whose node dialed before its viewer came is listed too: the relay keeps the
+    // node's connection while it lives.
+    for e in b.entries { if e.connected || e.node_connected { out.push(TermOrder { id: e.id.clone(), checked: e.checked, end: e.end, node: !e.node.is_empty(), refused: e.refused.clone() }) } }
     out
 }
 

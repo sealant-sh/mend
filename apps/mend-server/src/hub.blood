@@ -377,6 +377,8 @@ pub shareable service Hub {
     fn spend_node_ticket(id: str, node: str, ticket: Vec<u8>, now_ms: u64) -> bool
     /// Node `node` could not start terminal `id`, and `why`.
     fn terminal_refused(id: str, node: str, why: str) -> bool
+    /// Terminal `id`'s node connection was lost before its viewer had it.
+    fn terminal_node_lost(id: str, why: str)
     fn note_node_terminal_upgrade(conn: u64, request: u64, id: str)
     fn take_node_terminal_upgrade(conn: u64, request: u64) -> Option<str>
     /// Hands a terminal's node connection to the relay, with the bytes read past its upgrade.
@@ -1101,6 +1103,7 @@ pub layer mend.server.Hub.Memory: Hub {
     }
     fn spend_node_ticket(id: str, node: str, ticket: Vec<u8>, now_ms: u64) -> bool { std.sync.Shared.with_mutex(st, { mut s => s.terms.spend_node(id, node, ticket, now_ms) }) }
     fn terminal_refused(id: str, node: str, why: str) -> bool { std.sync.Shared.with_mutex(st, { mut s => s.terms.refused_by(id, node, why) }) }
+    fn terminal_node_lost(id: str, why: str) { std.sync.Shared.with_mutex(st, { mut s => s.terms.node_lost(id, why) }) }
     fn note_node_terminal_upgrade(conn: u64, request: u64, id: str) {
         std.sync.Shared.with_mutex(st, { mut s =>
             // discard: the list holds 64 here, so the remove cannot fail

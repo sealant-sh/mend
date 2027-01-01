@@ -1119,12 +1119,8 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
         }
         // Terminals asked for since the last turn, each told to its node; one whose node has no
         // channel now is refused at once.
-        for (node, m) in Hub.take_terminal_asks() {
-            match link_of(e, node) {
-                .Some(i) => tell(mut e, i, m),
-                .None => if m is .Terminal { id, .. } { let _ = Hub.terminal_refused(id, node, "the machine the workspace runs on is not connected now") },
-            }
-        }
+        let asks = Hub.take_terminal_asks()
+        if !asks.is_empty() { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { tell_terminals(mut e, asks) } }
         // Each change of where error reports go reaches every node at once, and the operator's
         // page lists the nodes that would send nothing.
         let reports = Hub.reports()
@@ -1332,4 +1328,25 @@ priv fn was_of(lines: str) -> Vec<str> {
     let out: Vec<str> = []
     for l in lines.split("\n") { if !l.is_empty() && out.len() < nodeproto.MAX_REPO_WAS { out.push(l.clone()) } }
     out
+}
+
+/// Tells each terminal asked for to its node, just after the session's project variables and
+/// secrets (`ensure_env`): a node that started again since the session's last turn holds none, and
+/// a shell without them would be silently short of what the agent has. A terminal whose node has
+/// no channel now, or whose variables cannot be read, is refused at once, in words.
+priv fn tell_terminals(mut e: Engine, asks: Vec<(str, nodeproto.ToNode)>) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Clock } {
+    for (node, m) in asks {
+        let .Terminal { session, id, .. } = m else { continue }
+        let .Some(i) = link_of(e, node) else {
+            let _ = Hub.terminal_refused(id, node, "the machine the workspace runs on is not connected now")
+            continue
+        }
+        let sent = try ensure_env(mut e, i, session)
+        if sent is .Err(err) {
+            std.Log.log(.Error, "server.terminal", "a terminal's project variables could not be read: database error ${std.text.show(err)}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.engine.tell_terminals")])
+            let _ = Hub.terminal_refused(id, node, "the server could not read the project's variables; try again")
+            continue
+        }
+        tell(mut e, i, m)
+    }
 }

@@ -38,12 +38,44 @@ priv struct NodeEnd {
     out: std.bytes.Bytes = std.bytes.Bytes.new()
     sent: u64 = 0
     since_ms: u64
+    /// When the node was last heard, and when the server last sent it anything: a beat goes after
+    /// `nodeproto.BEAT_MS` of nothing, and `nodeproto.QUIET_MS` of silence is a node gone.
+    heard_ms: u64
+    said_ms: u64
+}
+
+/// Reads what the node sent into `n`'s decoder, at most a turn's worth, and not while it holds
+/// one already. `false` when the connection ended.
+priv fn NodeEnd.take_in(mut n: NodeEnd, now: u64) -> bool needs { std.sys.Net } {
+    if n.dec.buffered() >= RELAY_READ_PER_TURN { return true }
+    let buf = std.bytes.Bytes.new()
+    let got = try relay_recv(n.raw, mut buf, RELAY_READ_PER_TURN)
+    match got {
+        .Ok(0) => false,
+        .Ok(_) => {
+            n.dec.push(buf.view_of())
+            n.heard_ms = now
+            true
+        },
+        .Err(err) => err.kind is .WouldBlock,
+    }
+}
+
+/// A beat to the node when the server said nothing to it for `nodeproto.BEAT_MS`; and whether
+/// the node is still there, heard within `nodeproto.QUIET_MS`.
+priv fn NodeEnd.beat(mut n: NodeEnd, now: u64) -> bool {
+    if now >= n.said_ms + nodeproto.BEAT_MS {
+        let _ = n.put(.Beat)
+        n.said_ms = now
+    }
+    now < n.heard_ms + nodeproto.QUIET_MS
 }
 
 priv fn NodeEnd.unsent(n: NodeEnd) -> u64 { n.out.len() - n.sent }
 
 /// Queues `m` for the node. `false` when it cannot be framed.
 priv fn NodeEnd.put(mut n: NodeEnd, m: nodeproto.TermIn) -> bool {
+    n.said_ms = std.num.max(n.said_ms, n.heard_ms)
     (try wire.put(mut n.out, nodeproto.encode_term_in(m).view_of(), nodeproto.MAX_FRAME)).is_ok()
 }
 
@@ -271,25 +303,10 @@ priv fn Viewer.resized(mut v: Viewer, rows: u64, cols: u64, now: u64) {
 priv fn Viewer.from_node(mut v: Viewer, now: u64) -> bool needs { std.Log, std.sys.Net } {
     let held = v.node.take()
     let .Some(nn) = move held else { return false }
-    let busy = false
-    let buf = std.bytes.Bytes.new()
-    let got = try relay_recv(nn.raw, mut buf, RELAY_READ_PER_TURN)
-    match got {
-        .Ok(0) => {
-            v.node = .Some(move nn)
-            v.end(api.CLOSE_FAILED, "the machine's connection for this terminal ended", .None, "node_gone", now)
-            return true
-        },
-        .Ok(_) => {
-            nn.dec.push(buf.view_of())
-            busy = true
-        },
-        .Err(err) => if !(err.kind is .WouldBlock) {
-            v.node = .Some(move nn)
-            v.end(api.CLOSE_FAILED, "the machine's connection for this terminal ended", .None, "node_gone", now)
-            return true
-        },
-    }
+    let before = nn.heard_ms
+    let open = nn.take_in(now)
+    let there = nn.beat(now)
+    let busy = nn.heard_ms != before
     let frames: u64 = 0
     while frames < RELAY_FRAMES_PER_TURN && v.closing_ms == 0 {
         let next = try nn.dec.next()
@@ -303,20 +320,32 @@ priv fn Viewer.from_node(mut v: Viewer, now: u64) -> bool needs { std.Log, std.s
         }
         frames += 1
         let decoded = try nodeproto.decode_term_out(body.view_of())
-        match decoded {
-            .Ok(.Output { data }) => if data.len() <= nodeproto.MAX_TERM_BYTES { v.bytes(data.view_of()) },
-            .Ok(.Exited { code, signal }) => {
+        let .Ok(m) = decoded else {
+            v.end(api.CLOSE_FAILED, "the machine sent a frame the server cannot read", .None, "failed", now)
+            break
+        }
+        if m.problem() is .Some(_) {
+            v.end(api.CLOSE_FAILED, "the machine sent a frame the terminal does not allow", .None, "failed", now)
+            break
+        }
+        match m {
+            .Output { data } => v.bytes(data.view_of()),
+            .Exited { code, signal } => {
                 let status: i64 = if signal != 0 { 128 + signal } else { code }
                 v.end(api.Ended.Exit.close_code(), "the shell exited", .Some((api.Ended.Exit, .Some(status))), "exit", now)
             },
-            .Ok(.Failed { why }) => {
+            .Failed { why } => {
                 std.Log.log(.Warn, "server.terminal", "a machine could not go on with a terminal: $why", [.Str(telemetry.TERMINAL_ID, v.id), .Str(telemetry.REASON, "failed")])
                 v.end(api.CLOSE_FAILED, why, .None, "failed", now)
             },
-            .Err(_) => v.end(api.CLOSE_FAILED, "the machine sent a frame the server cannot read", .None, "failed", now),
+            .Beat => (),
         }
     }
     v.node = .Some(move nn)
+    if (!open || !there) && v.closing_ms == 0 {
+        v.end(api.CLOSE_FAILED, if open { "the machine's connection for this terminal went silent" } else { "the machine's connection for this terminal ended" }, .None, "node_gone", now)
+        return true
+    }
     busy
 }
 
@@ -544,7 +573,7 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
                 std.sys.Net.close_quiet(std.os.from_raw(raw))
                 continue
             }
-            let n = NodeEnd { raw, id: id.clone(), since_ms: now }
+            let n = NodeEnd { raw, id: id.clone(), since_ms: now, heard_ms: now, said_ms: now }
             n.dec.push(early.view_of())
             std.Log.log(.Info, "server.terminal", "a machine's connection for a terminal came", [.Str(telemetry.TERMINAL_ID, id)])
             ends.push(n)
@@ -575,13 +604,21 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
             for o in orders { if o.id == vs[i].id { order = .Some(o.clone()) } }
             if vs[i].turn(order, now) { busy = true }
         }
-        // A node connection no terminal wants any more, or whose viewer never came, goes.
+        // A node connection waiting for its viewer is kept while its terminal lives, neither ended
+        // nor refused, and held to its beats: one that ends or goes silent first is told to the
+        // terminal at once, so its viewer is never left waiting.
         let j = ends.len()
         while j > 0 {
             j -= 1
             let wanted = false
             for o in orders { if o.id == ends[j].id && o.end is .None && o.refused.is_empty() { wanted = true } }
-            if wanted && now < ends[j].since_ms + TERM_TAKE_MS + api.TICKET_SECONDS * 1_000 && stop_at == 0 { continue }
+            if wanted && stop_at == 0 {
+                let open = ends[j].take_in(now)
+                let there = ends[j].beat(now)
+                let flushed = ends[j].flush()
+                if open && there && flushed { continue }
+                Hub.terminal_node_lost(ends[j].id, if open && flushed { "the machine's connection for this terminal went silent" } else { "the machine's connection for this terminal ended" })
+            }
             std.sys.Net.close_quiet(std.os.from_raw(ends[j].raw))
             let _gone: Option<NodeEnd> = try ends.remove(j)
         }

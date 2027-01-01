@@ -71,6 +71,7 @@ pub fn words() -> Vec<str> {
         "lost",
         "server_lost",
         "node_gone",
+        "server.engine.tell_terminals",
         "server.feeder.run_feeder",
         "login.unopened",
         "server.gitlend",
