@@ -47,12 +47,7 @@ new ResizeObserver(() => fit.fit()).observe(element);
 let escapeAt = 0;
 term.attachCustomKeyEventHandler((e) => {
   if (e.type !== "keydown") return true;
-  const copy = (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") || (e.metaKey && !e.ctrlKey && e.key.toLowerCase() === "c");
-  if (copy) {
-    post({ t: "copy", text: term.getSelection().slice(0, MAX_COPY) });
-    e.preventDefault();
-    return false;
-  }
+  if (isCopy(e)) return false;
   if (e.key === "Tab" && escapeAt !== 0 && Date.now() - escapeAt < 1_000) {
     escapeAt = 0;
     post({ t: "leave", back: e.shiftKey });
@@ -62,6 +57,24 @@ term.attachCustomKeyEventHandler((e) => {
   escapeAt = e.key === "Escape" ? Date.now() : 0;
   return true;
 });
+
+/** Ctrl+Shift+C, or ⌘C: the terminal's copy, which Ctrl+C alone isn't (that's the shell's interrupt). */
+function isCopy(e: KeyboardEvent): boolean {
+  return (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") || (e.metaKey && !e.ctrlKey && e.key.toLowerCase() === "c");
+}
+
+// Copy is taken at the document, wherever focus is in the frame: a selection made with the mouse
+// may leave focus on the screen reader's rows rather than the emulator's input.
+document.addEventListener(
+  "keydown",
+  (e) => {
+    if (!isCopy(e) || !term.hasSelection()) return;
+    post({ t: "copy", text: term.getSelection().slice(0, MAX_COPY) });
+    e.preventDefault();
+    e.stopPropagation();
+  },
+  true,
+);
 
 window.addEventListener("message", (e) => {
   if (e.source !== parent || e.origin !== consoleOrigin) return;

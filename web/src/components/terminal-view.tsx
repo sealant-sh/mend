@@ -115,11 +115,11 @@ export function TerminalView({ session, runs, working, onConversation }: { reado
       ) : (
         <>
           <div className="flex shrink-0 items-center border-b">
-            <div role="tablist" aria-label="Terminals" className="flex min-w-0 items-center gap-1 overflow-x-auto px-3 lg:px-4">
+            <ul aria-label="Terminals" className="flex min-w-0 items-center gap-1 overflow-x-auto px-3 lg:px-4">
               {panes.map((p, i) => (
                 <TerminalTab key={p.key} n={i + 1} pane={p} chosen={shown === p.key} onChoose={() => setShown(p.key)} onEnd={() => remove(p.key)} />
               ))}
-            </div>
+            </ul>
             <Button variant="ghost" size="sm" className="mr-2 ml-1 shrink-0 max-lg:h-11" disabled={live >= PER_SESSION || !runs} onClick={open}>
               <PlusIcon aria-hidden />
               New terminal
@@ -157,7 +157,7 @@ export function TerminalView({ session, runs, working, onConversation }: { reado
  * its own (the word for a screen reader). Its × ends a live shell at once, as its name says.
  */
 function TerminalTab({ n, pane, chosen, onChoose, onEnd }: { readonly n: number; readonly pane: Pane; readonly chosen: boolean; readonly onChoose: () => void; readonly onEnd: () => void }) {
-  const tab = useRef<HTMLDivElement>(null);
+  const tab = useRef<HTMLLIElement>(null);
   const over = pane.phase.kind === "ended" || pane.phase.kind === "failed";
   // On a phone the tabs scroll: the one chosen comes whole into view, its × too.
   useEffect(() => {
@@ -173,9 +173,9 @@ function TerminalTab({ n, pane, chosen, onChoose, onEnd }: { readonly n: number;
   }, [chosen]);
   const Icon = over ? SquareSlashIcon : SquareTerminalIcon;
   return (
-    <div ref={tab} className={cn("-mb-px flex shrink-0 items-center border-b-2", chosen ? "border-foreground" : "border-transparent")}>
-      <button type="button" role="tab" aria-selected={chosen} onClick={onChoose} className={cn("flex h-9 items-center gap-1.5 px-2 text-row outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:h-11", chosen ? "font-medium text-foreground" : "text-foreground-2 hover:text-foreground", over && "opacity-60")}>
-        <Icon aria-hidden className="size-3.5" />
+    <li ref={tab} className={cn("-mb-px flex shrink-0 items-center border-b-2", chosen ? "border-foreground" : "border-transparent")}>
+      <button type="button" aria-current={chosen ? "true" : undefined} onClick={onChoose} className={cn("flex h-9 items-center gap-1.5 px-2 text-row outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:h-11", chosen && !over ? "font-medium text-foreground" : "text-foreground-2 hover:text-foreground")}>
+        <Icon aria-hidden className={cn("size-3.5", over && "opacity-60")} />
         <span className="max-w-40 truncate">
           Terminal {n}
           {pane.title === "" ? "" : ` · ${pane.title}`}
@@ -185,7 +185,7 @@ function TerminalTab({ n, pane, chosen, onChoose, onEnd }: { readonly n: number;
       <button type="button" aria-label={over ? `Close Terminal ${n}` : `End Terminal ${n}`} title={over ? `Close Terminal ${n}` : `End Terminal ${n}: its shell stops`} onClick={onEnd} className="grid size-7 place-items-center rounded-md text-foreground-2 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:size-11">
         <XIcon aria-hidden className="size-3.5" />
       </button>
-    </div>
+    </li>
   );
 }
 
@@ -316,16 +316,16 @@ const enc = new TextEncoder();
 
 /** The keys a phone's keyboard lacks, as the shell reads them: Ctrl+C first, which people need most. */
 const PHONE_KEYS: ReadonlyArray<{ readonly label: string; readonly name: string; readonly seq: string }> = [
-  { label: "Ctrl+C", name: "Control C", seq: "\u0003" },
-  { label: "Esc", name: "Escape", seq: "\u001b" },
-  { label: "Tab", name: "Tab", seq: "\t" },
-  { label: "←", name: "Left", seq: "\u001b[D" },
-  { label: "↑", name: "Up", seq: "\u001b[A" },
-  { label: "↓", name: "Down", seq: "\u001b[B" },
-  { label: "→", name: "Right", seq: "\u001b[C" },
-  { label: "/", name: "Slash", seq: "/" },
-  { label: "-", name: "Dash", seq: "-" },
-  { label: "|", name: "Pipe", seq: "|" },
+  { label: "Ctrl+C", name: "", seq: "\u0003" },
+  { label: "Esc", name: "", seq: "\u001b" },
+  { label: "Tab", name: "", seq: "\t" },
+  { label: "←", name: "left", seq: "\u001b[D" },
+  { label: "↑", name: "up", seq: "\u001b[A" },
+  { label: "↓", name: "down", seq: "\u001b[B" },
+  { label: "→", name: "right", seq: "\u001b[C" },
+  { label: "/", name: "slash", seq: "/" },
+  { label: "-", name: "dash", seq: "-" },
+  { label: "|", name: "pipe", seq: "|" },
 ];
 
 /** One terminal: its frame, its socket, and what ends it. */
@@ -367,10 +367,8 @@ function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLi
       socket.current = ws;
       let opened = false;
       let ended: { readonly words: Words; readonly why: Why } | null = null;
-      const skip = () => {
-        setSkipped(true);
-        handlers.current.onSaid("Some output was skipped: the terminal shows the latest.");
-      };
+      // Said by its own status line above the terminal, once.
+      const skip = () => setSkipped(true);
       ws.addEventListener("open", () => {
         opened = true;
         handlers.current.onPhase({ kind: "live" });
@@ -459,7 +457,7 @@ function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLi
           if (m.text !== "" && navigator.userActivation?.isActive === true) void navigator.clipboard.writeText(m.text).then(() => handlers.current.onSaid("Copied."));
           return;
         case "leave":
-          if (m.back) box.current?.closest("[role=tabpanel]")?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
+          if (m.back) box.current?.closest("[role=tabpanel]")?.querySelector<HTMLElement>("ul[aria-label=Terminals] [aria-current=true]")?.focus();
           else box.current?.querySelector<HTMLElement>("[data-after-terminal]")?.focus();
           return;
       }
@@ -519,17 +517,17 @@ function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLi
         <div className="flex shrink-0 gap-1 overflow-x-auto border-t px-2 py-1.5" role="group" aria-label="Keys">
           {PHONE_KEYS.map((k) => (
             <Button
-              key={k.name}
+              key={k.label}
               variant="outline"
               size="sm"
               className="h-11 min-w-11 shrink-0"
-              aria-label={k.name}
               onClick={() => {
                 send(k.seq);
                 toFrame({ t: "focus" });
               }}
             >
               {k.label}
+              {k.name === "" ? null : <span className="sr-only"> {k.name}</span>}
             </Button>
           ))}
           <Button
@@ -537,7 +535,6 @@ function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLi
             size="sm"
             className={cn("h-11 min-w-11 shrink-0", ctrlOn && "ring-3 ring-ring/50")}
             aria-pressed={ctrlOn}
-            aria-label="Control, for the next key"
             onClick={() => {
               ctrl.current = !ctrl.current;
               setCtrlOn(ctrl.current);
@@ -545,6 +542,7 @@ function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLi
             }}
           >
             {ctrlOn ? "Ctrl on" : "Ctrl"}
+            <span className="sr-only">, for the next key</span>
           </Button>
         </div>
       ) : null}
