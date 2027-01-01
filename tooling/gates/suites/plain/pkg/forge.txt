@@ -21,6 +21,7 @@ forge.a refusal says why in words of its own, never the answer's body
 forge.a refusal the forge explains plainly has its own words, and the rest say what git said
 forge.a repository's URL in the one form it is matched in, or none for what cannot be brokered
 forge.a repository's owner and name come from its URL, and nothing deeper
+forge.a squash GitLab merged without one is said so; any other merge says nothing more
 forge.a token is 8 to 4,096 visible characters, and only its last four are ever shown
 forge.an answer is read for whose the token is, its scopes and when it lapses, or as no word on it
 forge.git's words keep no part of a login: the token, its Basic form, its base64, or whatever follows Authorization:

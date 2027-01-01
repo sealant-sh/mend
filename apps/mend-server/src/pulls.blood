@@ -460,11 +460,14 @@ priv fn merge_pull(k: LoginKey, p: store.PullRow) -> bool needs { std.Log, sql.D
     }
     let ask = forge.merge_any_ask(place, r, p.number.to_u64(), method, p.merge_head, tk)
     let merged = gh_send(k, ask.ask, ask.body, kind)
+    // GitLab merges a squash the project no longer allows without one, and says merged: said.
+    let note = match merged { .Ok((s, _, b)) => if kind == forge.Kind.GitLab { forge.gl_merged_note(s, b.view_of(), method) } else { "" }, .Err(_) => "" }
     let said: forge.Merged = match merged { .Ok((s, h, b)) => forge.read_merge_any(kind, s, h, b.view_of()), .Err(s) => forge.Merged.Refused(s) }
     match said {
         .Merged(sha) => {
             store.pull_merged_as(p.id, sha)?
-            step(p, "merging", "merged", p.number, p.url, p.base, "", "merged on ${kind.words()} as ${sha[0..std.num.min(sha.len(), 7)]}")?
+            let short = sha[0..std.num.min(sha.len(), 7)]
+            step(p, "merging", "merged", p.number, p.url, p.base, note, if note.is_empty() { "merged on ${kind.words()} as $short" } else { "merged on ${kind.words()} as $short, without a squash: the project no longer allows one" })?
         },
         .Moved => step(p, "merging", "open", p.number, p.url, p.base, "the branch moved since you looked: look again", "not merged: the branch moved")?,
         .Refused(s) => merge_said(p, s)?,

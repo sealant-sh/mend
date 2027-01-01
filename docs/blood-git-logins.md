@@ -76,6 +76,12 @@ takes `#12`, `!12` or `12`. Every word names the forge.
   false`), `GET .../merge_requests/:iid`, and `PUT .../merge_requests/:iid/merge` with `sha` (the
   head the person saw), `squash`, and `should_remove_source_branch: false`. Mend never asks for
   `merge_when_pipeline_succeeds`, `auto_merge` or a merge train.
+- **A squash GitLab did not do is said.** A squash asked of a project whose `squash_option` is
+  `never` is merged without one, and GitLab answers 200 `merged` (`squash_commit_sha` null, a
+  merge commit). Mend asks only the ways it last read the project allows, so this takes the
+  project's option changed between that read and the merge; the person then reads "merged, without
+  a squash: the project no longer allows one" (`forge.gl_merged_note`). Mend does not read the
+  project again before each merge.
 - **The branch it goes into is asked first.** GitLab makes a merge request into a branch that is
   not there (CE 18.0.1 answered 201, `preparing`), where GitHub refuses one (422). So before one is
   made, `GET /projects/:id/repository/branches/:branch`, the name one URL-encoded segment
@@ -131,11 +137,33 @@ takes `#12`, `!12` or `12`. Every word names the forge.
 documentation gives it: `iid`, `web_url`, `state` (`opened`, `closed`, `locked`, `merged`),
 `sha`, `target_branch`, `detailed_merge_status`, `merge_commit_sha`, `squash_commit_sha`; 409 for
 a merge request open for the branch already; for a merge 405 (it cannot be merged now), 409 (the
-`sha` is not its head) and 200 with the merge request. Not confirmed there, and left to the
-GitLab CE job of the draft PR that follows: the exact messages, which Mend reads by status first;
-that a 409 answers a second merge request for one branch on every version; what a squash asked
-of a project whose `squash_option` is `never` answers. Approvals (`not_approved`) are GitLab's
+`sha` is not its head) and 200 with the merge request. Approvals (`not_approved`) are GitLab's
 paid editions only: CE cannot say it.
+
+### What a real GitLab CE answered
+
+GitLab CE 18.0.1 (revision `7f42fade2b3`, the image `gitlab/gitlab-ce:18.0.1-ce.0`), asked on
+2027-01-01 by `tooling/gitlab-ce/capture.py` in a job of draft #2356, each answer read through
+`pkg/forge` by a test tagged `gitlab-ce`, which passed (the run, 53056679664, and its
+`gitlab-ce-answers` artifact; the draft's comment lists them). Its `external_url` was https
+behind plain HTTP, so every `web_url` was https, as Mend takes them.
+
+- `GET /user`: 200, the token's account. `GET /projects/:id`, a project three deep by its
+  encoded path: 200, its default branch, `merge_method` and `squash_option` (`never`: merge alone).
+- A fork's merge request from its own `mend/fix`: listed for the branch with its
+  `source_project_id`, never taken; read by its number, refused; beside the session's, only the
+  session's is found.
+- Made: 201, `preparing`, then `checking`, then `mergeable`. After a push, `unchecked` read through
+  the list stays so; read alone by its number it goes `checking`, then `mergeable`: Mend reads it
+  again by its number.
+- A second for the branch: 409 "Another open merge request already exists for this source
+  branch: !2". Into a branch that is not there: **201**, made (`preparing`), so the branch is asked
+  first: `repository/branches/main` 200, `branches/feature%2Fx` 200, `branches/trunk` 404 "404
+  Branch Not Found".
+- Merge: a head that moved, 409 "SHA does not match HEAD of source branch"; a squash, 200
+  `merged` with `merge_commit_sha` and `squash_commit_sha`; a squash of a project whose
+  `squash_option` is `never`, 200 `merged` with no squash (`squash_commit_sha` null).
+- Refusals: 401 "401 Unauthorized", 403 `insufficient_scope`, 404 "404 Project Not Found".
 
 ### Tests
 
