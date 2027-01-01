@@ -126,3 +126,78 @@ priv fn cut_after(line: str, marker: str) -> str {
         .Err(_) => line.clone(),
     }
 }
+
+/// The line of `log` that holds `marker`, from it on, or "".
+priv fn line_with(log: str, marker: str) -> str {
+    for l in log.lines() { if l.contains(marker) { return cut_after(l, marker) } }
+    ""
+}
+
+// A save and a restore of a session of 8 repositories of 30 MiB each (docs/blood-repositories.md,
+// "3. As built"): the turn that makes the first save, its shipping to the store, and the restore on
+// another machine, each timed. It prints, and fails only when a step does not complete. Tagged
+// `db` and `measure`, which no CI job runs: it runs on a cut-down workflow of its own.
+@tag("db")
+@tag("measure")
+@timeout(ms: 3_600_000)
+test "a save and a restore of a session of 8 repositories of 30 MiB, timed" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "a save and a restore of a session of 8 repositories of 30 MiB, timed"
+        let failures: Vec<str> = []
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let urls: Vec<str> = []
+        let made: Result<(), std.sys.IoError> = try {
+            for i in 1u64..9 {
+                let d = rig_path(r, "m$i")
+                std.sys.Fs.make_dir_all(d)?
+                make_repo(d, "normal", 4)?
+                let _ = sh_run("set -e; cd '$d'; for j in 1 2 3; do head -c 10M /dev/urandom > blob-$$j.bin; git add blob-$$j.bin; git commit -qm \"blob $$j\"; done")?
+                urls.push(d)
+            }
+        }
+        let port = free_port(r)?
+        let s = Saving { r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "$SEVERAL_ENV=1"], node_env: [], sid: "", starts: 0 }
+        let srv = bg_server_env(s)?
+        let node = bg_node_several(r, port, s.node_log, "m1", [])?
+        let b = node_b(r)?
+        let log_b = rig_path(r, "node-b.log")
+        let nb: Option<Bg> = .None
+        let lines: Vec<str> = []
+        let ran = try {
+            check(mut failures, made.is_ok(), "the repositories are made")
+            let p = several_project(port, r.key, "eight", urls, mut failures)?
+            s.sid = session_in(port, r.key, p, mut failures)?
+            let t0 = now_ns()
+            check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+            lines.push("several saves: the first turn, the 8 repositories brought in and its mark saved: ${(now_ns() - t0) / 1_000_000} ms")
+            let since = chain_places(r, s.sid)
+            let _ = in_workspace(r, s.sid, "agent", "cd /workspace/repo && for i in 1 2 3 4 5 6 7 8; do printf 'work\\n' > m$$i/work.txt; done")?
+            let t1 = now_ns()
+            check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed")
+            lines.push("several saves: a turn with a change in each repository, to its end with its mark: ${(now_ns() - t1) / 1_000_000} ms")
+            check(mut failures, wait_shipped(r, s.sid, since, 1_200_000), "everything shipped")
+            lines.push("several saves: that turn's start to everything shipped to the store: ${(now_ns() - t1) / 1_000_000} ms")
+            kill_machine_a(r, node, s.sid)
+            nb = .Some(bg_node_b_several(r, b, port, "m1", log_b)?)
+            check(mut failures, wait_machine_away(port, r.key, "test", 120_000), "the server says node A is not connected")
+            let t2 = now_ns()
+            check(mut failures, turn(s, "third", mut failures)? == "completed", "the turn after the move completed on node B")
+            lines.push("several saves: the turn after the move, restored on node B, to its end: ${(now_ns() - t2) / 1_000_000} ms")
+            let said = std.sys.Fs.read_text(log_b) ?? ""
+            lines.push("several saves: node B ${line_with(said, "restored ")}")
+            let back = in_workspace_b(r, b, s.sid, "agent", "cd /workspace/repo && cat m*/work.txt | wc -l")?
+            check(mut failures, back.stdout.trim() == "8", "each repository's work is back: ${back.stdout}")
+        }
+        for l in lines { std.sys.Stdio.eprintln(l) }
+        check(mut failures, ran.is_ok(), "ran without errors: ${std.text.show(ran)}")
+        if nb is .Some(x) { kill_bg(x) }
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(log_b) ?? ""}") }
+        end_b(r, b)
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}
