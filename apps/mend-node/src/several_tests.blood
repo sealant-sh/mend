@@ -1,0 +1,22 @@
+namespace node
+
+test "the node takes each repository's name only as one plain directory name, each once, whatever the server said" {
+    let ok: Vec<SessRepo> = [SessRepo { name: "api", url: "/a" }, SessRepo { name: "web.ui", url: "/w" }]
+    assert several_names_problem(ok).is_empty()
+    let bads: Vec<Vec<SessRepo>> = [
+        [SessRepo { name: "../etc", url: "/a" }, SessRepo { name: "web", url: "/w" }],
+        [SessRepo { name: "a/b", url: "/a" }, SessRepo { name: "web", url: "/w" }],
+        [SessRepo { name: ".", url: "/a" }, SessRepo { name: "web", url: "/w" }],
+        [SessRepo { name: "", url: "/a" }, SessRepo { name: "web", url: "/w" }],
+        [SessRepo { name: "api\nx", url: "/a" }, SessRepo { name: "web", url: "/w" }],
+        [SessRepo { name: "api", url: "/a" }, SessRepo { name: "api", url: "/w" }],
+    ]
+    for b in bads { assert several_names_problem(b).contains("nothing was brought in") }
+    // A line break in a name is shown as one, not written.
+    assert several_names_problem([SessRepo { name: "api\nx", url: "/a" }]).contains("api\\nx")
+}
+
+test "a repository that did not come in is said by its name, and how it came: cloned or brought in" {
+    assert several_failed_words("web", "https://x.test/acme/web", "git clone said no") == "web couldn't be cloned: git clone said no"
+    assert several_failed_words("api", "/src/api", "no repository at /src/api") == "api couldn't be brought in: no repository at /src/api"
+}

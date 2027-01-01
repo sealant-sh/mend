@@ -22,6 +22,9 @@ pub struct Want {
     /// The repository's earlier addresses (`Run.repo_was`): a workspace that holds one of them
     /// follows `repo`, in its record and its `origin`.
     pub repo_was: Vec<str> = []
+    /// Every repository of a session of several, each into `/workspace/repo/<name>`; none for a
+    /// project of one, whose code is `repo`, in `REPO` (docs/blood-repositories.md).
+    pub repos: Vec<SessRepo> = []
     pub user: str
     /// What a new workspace may reach. One that exists keeps its own.
     pub access: runtime.Access = runtime.Access {}
@@ -224,7 +227,8 @@ pub fn follow_origin(mut c: guesthost.Conn<runtime.Channel>, w: Want) needs { st
 /// makes it and stops its own workspace, as one that ends during its start. `always:PATH` stops
 /// every start, writing PATH each time: one that ends for the same reason each time.
 priv fn end_in_start_for_test(w: Want) needs { std.Log, runtime.Runtime, std.sys.Fs } {
-    if w.end_in_start.is_empty() { return }
+    // `between:PATH` is a stop between a start's repositories (`end_between_for_test`).
+    if w.end_in_start.is_empty() || w.end_in_start.starts_with("between:") { return }
     let always = w.end_in_start.starts_with("always:")
     let path = if always { w.end_in_start["always:".len()..].clone() } else { w.end_in_start.clone() }
     if !always && (std.sys.Fs.exists(path) ?? true) { return }
@@ -269,10 +273,12 @@ priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, sc
     defer sp.end()
     errdefer sp.mark_error()
     // The proxy has the owner's Git logins before git asks for anything.
-    if !w.git.is_empty() && is_url(w.repo) {
+    if !w.git.is_empty() && (is_url(w.repo) || w.repos.any({ r => is_url(r.url) })) {
         runtime.Runtime.broker(w.id, w.secrets, w.git, w.lend_version, .None) catch { e => fail broke("giving the workspace's proxy the Git login: ${show_runtime(e)}") }
     }
-    let b = bring_code(mut c, w.user, w.repo, scratch_root, KeepAt { root: w.keep_root.clone(), project: w.project.clone(), guest: w.keep_guest.clone(), path: w.keep_path.clone(), workspace: w.id.clone(), tokens: w.keep_tokens.clone(), clone_trace: w.clone_trace.clone() })?
+    let keep = KeepAt { root: w.keep_root.clone(), project: w.project.clone(), guest: w.keep_guest.clone(), path: w.keep_path.clone(), workspace: w.id.clone(), tokens: w.keep_tokens.clone(), clone_trace: w.clone_trace.clone() }
+    // A project of several: each repository into `REPO/<name>` (several.blood). Of one: `REPO`.
+    let b = if w.repos.len() > 1 { bring_all(mut c, w, scratch_root, keep)? } else { bring_code(mut c, w.user, w.repo, scratch_root, keep)? }
     c.keep(keep_of(w.user, if w.worktree.is_empty() { w.id.clone() } else { w.worktree.clone() }, w.epoch)) catch { e => fail guest_failed("telling ${w.id} what to save", e) }
     b
 }
