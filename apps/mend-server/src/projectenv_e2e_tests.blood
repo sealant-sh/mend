@@ -187,7 +187,7 @@ test "mend env load stores a file whole or not at all, in one change: a PEM key 
             let pid = json_field(p.body, "id")
             let s = call(port, "POST", "/sessions", r.key, "{\"project_id\":\"$pid\",\"agent\":\"${test_agent()}\"}")?
             let sid = json_field(s.body, "id")
-            // APP_MODE is a secret already: a file that gives it as a variable is in the other lane.
+            // APP_MODE is a secret already: a file that gives it stays one unless told otherwise.
             let mode = call(port, "POST", "/projects/$pid/env", r.key, r#"{"changes":[{"name":"APP_MODE","lane":"secret","value":"dev-secret"}],"revision":0}"#)?
             check(mut failures, mode.status == 200, "APP_MODE is set as a secret: ${mode.status} ${mode.body}")
             let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
@@ -198,25 +198,30 @@ test "mend env load stores a file whole or not at all, in one change: a PEM key 
             let r1 = sh_run("$at env load '$refused' --project loaded --yes")?
             check(mut failures, r1.status == (std.sys.Exit.Code { code: 2 }) && r1.stdout.contains("MEND_ORIGIN is refused") && r1.stderr.contains("nothing was stored"), "a file with a refused name stores nothing: ${r1.stdout}${r1.stderr}")
             check(mut failures, r1.stderr.contains("To store the rest") && r1.stderr.contains("--skip MEND_ORIGIN") && r1.stderr.contains("--project id:"), "and says the command that stores the rest: ${r1.stderr}")
-            // A name in the other lane: the server refuses all of it, and names it.
+            // A secret named in --variables: a secret never moves to the variables, so all of it is
+            // refused, the name said, and the command that keeps it a secret given.
             let other = pe_file(r, "other.env", "APP_MODE=dev\nAPP_PORT=8080\n")?
-            let r2 = sh_run("$at env load '$other' --project loaded --yes")?
-            check(mut failures, r2.status == (std.sys.Exit.Code { code: 2 }) && r2.stderr.contains("nothing in") && r2.stderr.contains("APP_MODE is one of the project's secrets"), "a file with a name in the other lane stores nothing, and names it: ${r2.stdout}${r2.stderr}")
+            let r2 = sh_run("$at env load '$other' --project loaded --variables APP_MODE --yes")?
+            check(mut failures, r2.status == (std.sys.Exit.Code { code: 2 }) && r2.stdout.contains("APP_MODE is refused: it is a secret now, and a secret never moves to the variables") && r2.stderr.contains("nothing was stored") && r2.stderr.contains("--secrets APP_MODE"), "a file that would make a secret a variable stores nothing, and names it: ${r2.stdout}${r2.stderr}")
             let still = call(port, "GET", "/projects/$pid/env", r.key, "")?
             check(mut failures, still.body.contains("\"revision\":1,") && !still.body.contains("SIGNING_KEY") && !still.body.contains("APP_PORT"), "after both refusals the project is as it was: ${still.body}")
-            // Whole: one change, one revision, one event.
-            let good = pe_file(r, "good.env", "APP_PORT=8080\nAPP_URL=https://$${HOST}/x\n")?
+            // Whole: one change, one revision, one event. APP_MODE, a secret now that nothing about
+            // looks like one, stays a secret, and nothing is asked.
+            let good = pe_file(r, "good.env", "APP_PORT=8080\nAPP_URL=https://$${HOST}/x\nAPP_MODE=prod\n")?
             let r3 = sh_run("$at env load '$good' --project loaded --yes")?
-            check(mut failures, r3.status == (std.sys.Exit.Code { code: 0 }) && r3.stderr.contains("stored 3 in project loaded, at revision 2, as one change"), "the file is stored whole, as one change: ${r3.stdout}${r3.stderr}")
+            check(mut failures, r3.status == (std.sys.Exit.Code { code: 0 }) && r3.stderr.contains("stored 4 in project loaded, at revision 2, as one change"), "the file is stored whole, as one change: ${r3.stdout}${r3.stderr}")
+            check(mut failures, r3.stdout.contains("APP_MODE  a secret, as it is now"), "a secret now stays one: ${r3.stdout}")
             check(mut failures, r3.stdout.contains("SIGNING_KEY  a secret, given direct: its name looks like a secret's") && r3.stdout.contains("APP_URL  a variable; it holds a $$ that other tools would expand"), "the plan routes the key as a secret and says what is not expanded: ${r3.stdout}")
             check(mut failures, !r3.stdout.contains("MIIB") && !r3.stderr.contains("MIIB"), "the plan shows no value")
             let after = call(port, "GET", "/projects/$pid/env", r.key, "")?
             check(mut failures, after.body.contains("\"revision\":2,") && after.body.contains("\"SIGNING_KEY\"") && after.body.contains("\"APP_PORT\"") && !after.body.contains("AkBmadeup") && !after.body.contains("MIIB"), "the key is a secret, and no line of it a variable: ${after.body}")
+            let held = std.json.decode<api.ProjectEnv>(after.body) ?? api.ProjectEnv { project: "", revision: 0 }
+            check(mut failures, held.secrets.any({ e => e.name == "APP_MODE" }) && !held.variables.any({ e => e.name == "APP_MODE" }) && !after.body.contains("prod"), "APP_MODE is a secret still, with no variable of its name: ${after.body}")
             let told: Vec<Seen> = []
             let _ = read_stream(port, r.key, sid, .None, mut told, 2_000, { _ => false })?
             let events: Vec<Seen> = []
             for e in told { if e.kind == "project.env_changed" { events.push(e.clone()) } }
-            check(mut failures, events.len() == 2 && events[1].data.contains("\"count\": 3") && events[1].data.contains("3 of the project's variables and secrets changed"), "the session is told once for the load, with how many: ${std.text.show(events)}")
+            check(mut failures, events.len() == 2 && events[1].data.contains("\"count\": 4") && events[1].data.contains("4 of the project's variables and secrets changed"), "the session is told once for the load, with how many: ${std.text.show(events)}")
         }
         check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         kill_bg(srv)
