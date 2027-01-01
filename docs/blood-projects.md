@@ -26,8 +26,9 @@ before any code for them is written. What was open on it is decided (the orchest
 Three new `access` actions, each with rows in `decide`'s table and `access`-tagged tests, and each
 written with its audit row in the same transaction:
 
-- **`RenameProject`**: the project's creator, or an owner who sees it, as `ShareProject`. A key is
-  enough, as it is for `share`: a rename changes what lists show, and nothing else.
+- **`RenameProject`**: the project's creator, or an owner who sees it (not `ShareProject`'s rule,
+  which is an owner's alone). A key is enough, as it is for `share`: a rename changes what lists
+  show, and nothing else.
 - **`ChangeRepository`**: the same people, signed in (`needs_sign_in`), as `ChangeNetwork` is: a key
   left on a laptop must not be able to point a project's fetches and pushes somewhere else.
 - **`DeleteProject`**: signed in too. Its creator, while every session in it is theirs; otherwise an
@@ -53,7 +54,7 @@ that is known: it tells an unrelated repository apart, not the same repository f
 nothing here (the page, the answer, the words) says more than "shares history with". A repository
 that shares none is refused: make a new project.
 
-`POST /projects/{id}/repositories/{n}` `{url}`, and `mend project address <project> <url>`
+`POST /projects/{id}/address` `{url, repository}`, and `mend project address <project> <url>`
 (repository 1, the only one a session takes, unless `--repository N`).
 
 ### Checked first, as a new project's address is
@@ -76,10 +77,13 @@ cheapest first:
    address guard (`Dial.public_only`, and `--forge-host`), with the asker's own Git login for that
    host when they have one, or none. If any tip it advertises is a base commit or a landed commit,
    it shares history.
-3. **The history holds a known commit.** The new address's default branch is fetched into the
-   project's repository, under `refs/mend/probe/<change>`, commits only (`--filter=tree:0`, no
-   tags), with a deadline and a byte bound. If any base commit is then reachable from it, it shares
-   history. The probe ref is deleted either way.
+3. **The history holds a known commit.** Every branch of the new address (`refs/heads/*`) is
+   fetched, commits only (`--filter=tree:0`, no tags), into a bare repository made for the check
+   and deleted on every way out, never the project's own repository on the server, whose partial
+   objects and promisor config would follow it. It is bounded in time and in bytes: git has no flag
+   for the bytes, so it runs under `RLIMIT_FSIZE`, and the pack is one file. A known commit that
+   the repository then holds is in the fetched history: one `cat-file --batch-check` asks for them
+   all, with `GIT_NO_LAZY_FETCH` so nothing is fetched to answer it.
 
 If none of these shows it, the change is refused in words: "… shares no history with this
 project's sessions: if it is another repository, make a new project for it." If the new address
