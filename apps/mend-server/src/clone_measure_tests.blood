@@ -34,7 +34,7 @@ priv fn cm_repo(repo: str, shape: str) -> str needs { std.sys.Process, std.sys.E
 }
 
 /// One shape: `n` new sessions on a node of a rig of its own. Each start's line goes in `lines`.
-priv fn cm_shape(kit: Kit, shape: str, n: u64, out: str, mut lines: Vec<str>, mut failures: Vec<str>) needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } fails { store.ControlError, std.sys.IoError, std.sys.Nonzero } {
+priv fn cm_shape(kit: Kit, shape: str, n: u64, out: str, serial: bool, mut lines: Vec<str>, mut failures: Vec<str>) needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } fails { store.ControlError, std.sys.IoError, std.sys.Nonzero } {
     let r = new_rig(kit)?
     let repo = rig_path(r, "repo")
     std.sys.Fs.make_dir_all(repo)?
@@ -42,12 +42,14 @@ priv fn cm_shape(kit: Kit, shape: str, n: u64, out: str, mut lines: Vec<str>, mu
     make_repo(repo, "normal", 4)?
     lines.push(cm_repo(repo, shape))
     let port = free_port(r)?
-    let label = "${r.kit.runtime}-$shape"
+    let label = "${r.kit.runtime}-$shape-${if serial { "serial" } else { "new" }}"
     let server_log = rig_path(r, "server.log")
     let node_log = rig_path(r, "node.log")
     let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
     check(mut failures, wait_listening(server_log, port, 1, 60_000), "$label: the server listens")
-    let node = try bg_node_with(r, port, node_log, [], ["MEND_NODE_VM_MEMORY_MIB=2048"])
+    let nenv: Vec<str> = ["MEND_NODE_VM_MEMORY_MIB=2048"]
+    if serial { nenv.push("MEND_NODE_TEST_POUR_SERIAL=1") }
+    let node = try bg_node_with(r, port, node_log, [], nenv)
     let ran = try {
         for i in 0..n {
             let sid = session_on(port, r.key, repo, mut failures)?
@@ -61,6 +63,9 @@ priv fn cm_shape(kit: Kit, shape: str, n: u64, out: str, mut lines: Vec<str>, mu
             let ins = said_numbers(node_log, "came in in ", " ms")
             let gits = said_numbers(node_log, "git cloned the bundle in ", " ms")
             lines.push("$label start $i: bundle ${sizes.get_cloned(i) ?? "?"} MiB, in ${ins.get_cloned(i) ?? "?"} ms, cloned in ${gits.get_cloned(i) ?? "?"} ms; prompt to settled $first ms")
+            // Where the bundle's time went: waiting on git, or putting its pieces in the guest.
+            let split = sh_out("grep -o 'of it, [^\"]*waiting for room' '$node_log' | sed -n '${i + 1}p'")
+            lines.push("$label start $i: ${split.trim()}")
         }
     }
     check(mut failures, ran.is_ok() && node.is_ok(), "$label: ran without I/O errors: ${std.text.show(ran)}")
@@ -69,7 +74,7 @@ priv fn cm_shape(kit: Kit, shape: str, n: u64, out: str, mut lines: Vec<str>, mu
         kill_bg(b)
     }
     kill_bg(srv)
-    if !out.is_empty() { let _ = sh_out("mkdir -p '$out' && cp '$node_log' '$out/$label-node.log'") }
+    if !out.is_empty() { let _ = sh_out("mkdir -p '$out' && cp '$node_log' '$out/$label-node.log' && cp '$server_log' '$out/$label-server.log'") }
     end_rig(r)
 }
 
@@ -91,8 +96,11 @@ test "measured: a repository on the node's machine cloned into new workspaces, f
         for s in shapes.split(",") {
             let shape = s.trim()
             if shape.is_empty() { continue }
-            let done: Option<()> = try cm_shape(kit, shape, n, out, mut lines, mut failures)
-            if done is .None { failures.push("$shape: the shape broke before its starts were done") }
+            // MEASURING DRAFT: the old serial pour, then the new one, in the same run.
+            for serial in [true, false] {
+                let done: Option<()> = try cm_shape(kit, shape, n, out, serial, mut lines, mut failures)
+                if done is .None { failures.push("$shape: the shape broke before its starts were done") }
+            }
         }
         for l in lines { std.sys.Stdio.eprintln("measured: $l") }
         assert report(failures)

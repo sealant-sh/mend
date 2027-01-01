@@ -141,6 +141,52 @@ priv fn pour(mut c: guesthost.Conn<runtime.Channel>, name: str, path: str, mut t
     result
 }
 
+/// MEASURING DRAFT ONLY: the pour before pieces of one Write each and git read on a thread of its own.
+priv fn pour_serial(mut c: guesthost.Conn<runtime.Channel>, name: str, path: str, mut times: PourTimes) -> Poured needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.sys.command("git")
+    cmd.args = bundle_args(path)
+    let started = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
+    let child = match move started {
+        .Ok(ch) => ch,
+        .Err(e) => return .Cut { why: "cannot run git: ${std.text.show(e.kind)}", bytes: 0 },
+    }
+    child.close_stdin()
+    let piece = std.bytes.Bytes.with_capacity(BUNDLE_PIECE)
+    let bytes: u64 = 0
+    let eof = false
+    while !eof {
+        let r0 = std.sys.Clock.now()
+        let n = try child.read_stdout_some(mut piece)
+        times.git_ns += std.sys.Clock.now() - r0
+        match n {
+            .Ok(0) => eof = true,
+            .Ok(_) => {},
+            .Err(e) => {
+                child.abort()
+                return .Cut { why: "reading git's bundle: ${std.text.show(e.kind)}", bytes }
+            },
+        }
+        if piece.len() >= BUNDLE_PIECE || (eof && piece.len() > 0) {
+            let p0 = std.sys.Clock.now()
+            let wrote = try c.write_input_counted(name, piece.view_of(), mut times.waits)
+            times.put_ns += std.sys.Clock.now() - p0
+            times.pieces += 1
+            if wrote is .Err(e) {
+                child.abort()
+                return .Cut { why: "the workspace took no more of it: ${show_error(e)}", bytes }
+            }
+            bytes += piece.len()
+            piece.truncate(0)
+        }
+    }
+    let out = try child.close()
+    match out {
+        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) => .Whole { bytes },
+        .Ok(o) => .Cut { why: "git bundle create: ${std.text.show(o.status)}: ${o.stderr.trim()}", bytes },
+        .Err(e) => .Cut { why: "git bundle create: ${std.text.show(e.kind)}", bytes },
+    }
+}
+
 /// Whether a process's words say a disk was full.
 priv fn disk_full(r: Ran) -> bool {
     let text = r.err.to_str() ?? ""
@@ -154,9 +200,10 @@ priv fn mib(bytes: u64) -> str { "${bytes / 1_048_576} MiB" }
 /// closed, and so may be cloned, only once git has exited 0: a bundle git cut short (an object
 /// it could not read, the repository repacked under it) never is. Then the guest's process is
 /// stopped, what it wrote removed, and git's own words said. Returns the bundle's size.
-priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str, mut times: PourTimes) -> u64 needs { std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Broke } {
+priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str, mut times: PourTimes, serial: bool) -> u64 needs { std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Broke } {
     let name = exec_start(mut c, user, ["sh", "-c", "umask 077 && exec cat > \"$1\"", "mend-bundle", to.clone()], "/", [])?
-    match pour(mut c, name, path, mut times) {
+    let poured = if serial { pour_serial(mut c, name, path, mut times) } else { pour(mut c, name, path, mut times) }
+    match poured {
         .Whole { bytes } => {
             c.done(.CloseInput { name: name.clone() }) catch { e => fail guest_failed("the end of the bundle", e) }
             let wrote = exec_wait(mut c, name, "cat")?
@@ -195,7 +242,7 @@ priv fn is_shallow(path: str) -> bool needs { std.sys.Process } {
 /// Puts the code from `repo` at `REPO` in the workspace, cloned there by `git` as `user`, and
 /// returns the commit it starts from. A path on this machine goes in as a bundle of its branches.
 /// Run again after a crash, it starts over.
-pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) -> str needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, serial: bool = false) -> str needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     // A start cut short (a node that died mid-stream) may have left its bundle, under a name of
     // its own, up to the repository's size: it goes with the clone.
     need(exec(mut c, user, ["sh", "-c", "rm -rf \"$1\" /tmp/mend-code-*.bundle", "mend-clear", REPO], "/", [])?, "clear $REPO and any bundle left in /tmp")?
@@ -216,7 +263,8 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) 
         let bundle = "/tmp/mend-code-${random_hex(6)?}.bundle"
         let t0 = std.sys.Clock.now()
         let times = PourTimes {}
-        let bytes = send_bundle(mut c, user, path, bundle, mut times)?
+        let bytes = send_bundle(mut c, user, path, bundle, mut times, serial)?
+        if serial { std.Log.log(.Info, "node.start", "MEND_NODE_TEST_POUR_SERIAL: the bundle went in by the old serial pour") }
         let t1 = std.sys.Clock.now()
         let cloned = exec(mut c, user, ["git", "clone", "--quiet", bundle.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?
         let _ = exec(mut c, user, ["rm", "-f", bundle], "/", [])?
