@@ -9,7 +9,7 @@ before any code for them is written. What was open on it is decided (the orchest
 
 - A project is a row, `projects`, and its repositories are rows of their own, `repositories`: an
   ordered list of `url`s, each kept as it was typed, with `named_by`, `reach` and a `name`
-  (docs/blood-repositories.md). A session takes exactly one repository for now.
+  (docs/blood-repositories.md). A session of several repositories is refused until they are offered (docs/blood-repositories.md).
 - **Names are never a key.** Checkpoint repositories (`<repos>/<project>.git`), store objects
   (`projects/<project>/…`) and landing branches (`mend/<name>`) are all named by ids. Commands the
   server's words print name a project as `id:` and eight characters of its id (#2383), so a rename

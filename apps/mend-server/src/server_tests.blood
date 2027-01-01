@@ -83,12 +83,13 @@ test "another person's key gets 404 on every session route, the same as a missin
             for _ in 0u64..9 { big.push(mib) }
             big.push("\"}")
             check(mut failures, refused_status(port, "/sessions/$sid/prompts", ada, big)? == 413, "a body over 8 MiB: 413")
-            // A project with no repository, or two, cannot have a session yet.
-            for repos in ["[]", r#"["https://example.com/a.git","https://example.com/b.git"]"#] {
+            // A project with no repository, or two, cannot have a session yet, each said as
+            // `session_repos_refusal` says it.
+            for (repos, n) in [("[]", 0i64), (r#"["https://example.com/a.git","https://example.com/b.git"]"#, 2i64)] {
                 let other = call(port, "POST", "/projects", ada, "{\"name\":\"x\",\"repositories\":$repos}")?
                 let oid = json_field(other.body, "id")
                 let refused = call(port, "POST", "/sessions", ada, "{\"project_id\":\"$oid\"}")?
-                check(mut failures, refused.status == 400 && refused.body.contains("exactly one repository"), "a project with repositories $repos: ${refused.status} ${refused.body}")
+                check(mut failures, refused.status == 400 && refused.body.contains(session_repos_refusal(n, false)), "a project with repositories $repos: ${refused.status} ${refused.body}")
             }
             check(mut failures, call(port, "POST", "/sessions/$sid/prompts", ada, "{\"text\":")?.status == 400, "broken JSON: 400")
             check(mut failures, call(port, "POST", "/sessions/$sid/prompts", ada, r#"{"text":"   "}"#)?.status == 400, "an empty prompt: 400")
