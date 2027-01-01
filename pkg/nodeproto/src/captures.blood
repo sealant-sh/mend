@@ -221,7 +221,7 @@ pub struct StatusAnswer {
 }
 
 /// One removal the server's ledger issued to this node: remove workspace `workspace`, in its
-/// incarnation `inc`, on `basis` (`saved` or `discarded`), under `token`.
+/// incarnation `inc`, on `basis` (`saved`, `discarded` or `never_held`), under `token`.
 @derive(std.Json, Eq, Show)
 pub struct RemovalAsk {
     pub session: str
@@ -231,7 +231,7 @@ pub struct RemovalAsk {
     pub basis: str
 }
 
-/// A discarded workspace's asks up to `upto` are to be fenced: delivered no more.
+/// A discarded or abandoned workspace's asks up to `upto` are to be fenced: delivered no more.
 @derive(std.Json, Eq, Show)
 pub struct FenceAsk {
     pub session: str
@@ -263,6 +263,11 @@ pub struct RemovedWord {
     pub token: u64
     pub outcome: str
     pub why: str = ""
+    /// A refusal of a `never_held` removal on something this node holds for good (`kept`): it is
+    /// not asked again until its owner discards it. `disagree`: what it holds says it held the
+    /// worktree (its lease's file, a base), which the server's ledger says it never did.
+    pub kept: bool = false
+    pub disagree: bool = false
 }
 
 /// `POST /node/fenced`: the node delivers no ask at or below `upto` of that incarnation.

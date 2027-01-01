@@ -52,6 +52,9 @@ pub fn move_session(id: str, from: str, to: str, reason: str) -> Option<Vec<str>
     sql.tx({ mut tx =>
         let .Some(now) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return .None }
         if now != from { return .None }
+        // Never onto a node whose workspace of the session the server abandoned and has not
+        // removed yet: decided under the session's lock, as the abandon is.
+        if !to.is_empty() && abandoned_on(tx, id, to)? { return .None }
         let _ = tx.exec(sql"UPDATE sessions SET node_id = $to, moved_at = CASE WHEN $from = '' THEN moved_at ELSE now() END, restore_state = '', restore_why = '' WHERE id = $id::uuid")?
         let settled: Vec<str> = []
         if from.is_empty() { return .Some(settled) }
@@ -103,9 +106,16 @@ pub fn take_placed(session: str, node: str, holder: str, restored: Option<Vec<He
             return Taken.Lease(.Held { epoch: w.epoch.to_u64().to_u32(), heads: now, taken: false })
         }
         if placed != node { return Taken.NotHere }
+        // The workspace's row, made now if no ask made it before, holds the epoch it took: a
+        // row at 0 never took the worktree (`abandon_never_held`). One the server abandoned takes
+        // nothing.
+        let ws = live_or_new(tx, session, node)?
+        if ws.never_held { return Taken.NotHere }
         let wid = w.id.clone()
         let r = tx.query_one<TakeRow>(sql"UPDATE worktrees SET epoch = epoch + 1, holder = $holder WHERE id = $wid::uuid RETURNING epoch, heads::text AS heads")?
-        note_epoch(tx, session, node, r.epoch)?
+        let wsid = ws.id.clone()
+        let ep = r.epoch
+        let _ = tx.exec(sql"UPDATE workspaces SET epoch = $ep WHERE id = $wsid::uuid")?
         Taken.Lease(.Held { epoch: r.epoch.to_u64().to_u32(), heads: decode_heads(r.heads), taken: true })
     })?
 }

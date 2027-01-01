@@ -216,3 +216,47 @@ test "the bounds reach past the deepest planted bugs: a second token, and a seco
     caught(statuses, "takes_old_status", "unsaved work removed")
 }
 
+
+/// A workspace that never held the worktree, with the session placed here and away again, a take
+/// while placed here, the server's abandon, two asks, one remover and two tokens.
+priv fn moves() -> LedgerModel { LedgerModel { removers: 1, askers: 2, max_tokens: 2, max_statuses: 2, moves: true } }
+
+@timeout(ms: 300_000)
+test "never held: an abandoned workspace is never removed where the session is placed, nor once it took the worktree" {
+    let r = explored(moves())
+    dbg(r.space.states_len())
+    r.verdict.assert_proved()
+}
+
+@timeout(ms: 120_000)
+test "the model catches a placement onto a node whose workspace is abandoned and not removed yet" {
+    let m = moves()
+    m.place_over_abandon = true
+    caught(m, "place_over_abandon", "never-held removed where placed")
+}
+
+@timeout(ms: 120_000)
+test "the model catches an abandon decided on a placement read outside the move's lock" {
+    let m = moves()
+    m.abandon_while_placed = true
+    caught(m, "abandon_while_placed", "never-held removed where placed")
+}
+
+@timeout(ms: 120_000)
+test "the model catches an abandon of a workspace that took the worktree" {
+    let m = moves()
+    m.abandon_held = true
+    caught(m, "abandon_held", "removed while it holds the worktree")
+    caught_alone(m, "abandon_held", "unsaved work removed")
+}
+
+@timeout(ms: 300_000)
+test "never held: its owner may discard it after it was abandoned, and it goes as discarded" {
+    let r = explored(moves())
+    let both = false
+    for i in 0u64..r.space.states_len() {
+        if r.space.get_cloned(i) is .Some(s) && s.row.never_held && s.row.discarded && s.row.removal == (removal.Removal.Removed { basis: .Discarded }) { both = true }
+    }
+    assert both
+    r.verdict.assert_proved()
+}

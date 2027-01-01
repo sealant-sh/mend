@@ -24,6 +24,7 @@ node.an agent the guest will not stop is kept, and one it stopped or no longer h
 node.an ended agent's record is removed at the next start once it exited, and kept while it still ends
 node.an export's bundle goes to the server in parts that cover it once, the last shorter
 node.an image is forgotten only when every workspace's record was read: one that cannot be read keeps them all
+node.an open for a withdrawn login that did not take it out is made again after a minute, doubling to thirty; a replaced one waits for the next turn
 node.contract gate, ended before acknowledged: the turn starts and ends once, in that order
 node.contract gate, joined again in the middle: the same output and inputs ask for the same writes
 node.contract: a question is opened by both agents and answered once, in each one's words
@@ -38,3 +39,4 @@ node.request keys name the process that asked and the agent's own id, and nothin
 node.the agents a session remembers survive a node restart, and records from before them still read
 node.the node's ledger admits incarnations and asks in rising order, and none after a removal
 node.with every slot taken a session waits in line with its messages, and a failed one goes back
+node.with no turn to run, a changed login opens only a workspace held here; one not held here gets it in its proxy alone

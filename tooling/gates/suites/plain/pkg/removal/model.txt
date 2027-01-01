@@ -1,5 +1,7 @@
 # The tests of pkg/removal/model that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+removal.model.never held: an abandoned workspace is never removed where the session is placed, nor once it took the worktree
+removal.model.never held: its owner may discard it after it was abandoned, and it goes as discarded
 removal.model.the bounds reach past the deepest planted bugs: a second token, and a second status
 removal.model.the model catches a decision to remove unsaved work
 removal.model.the model catches a fence that closes the asks of a workspace nobody discarded
@@ -8,12 +10,15 @@ removal.model.the model catches a label read from the last status over a removal
 removal.model.the model catches a missing workspace relabelling a stopped one (broken-label-unranked)
 removal.model.the model catches a node that acts on a request it said it refused (assumption-send-outlives-bound)
 removal.model.the model catches a node that delivers a late ask
+removal.model.the model catches a placement onto a node whose workspace is abandoned and not removed yet
 removal.model.the model catches a release without the node's answer (broken-release-before-bound)
 removal.model.the model catches a removal as missing without the node's word (broken-missing-without-gone-runtime)
 removal.model.the model catches a removal recorded on an unknown outcome (broken-complete-on-unknown)
 removal.model.the model catches a status older than the newest recorded, taken anyway
 removal.model.the model catches a status that closes asks it does not cover
 removal.model.the model catches a takeover that sends a second request while the first is unknown (broken-release-over-unknown)
+removal.model.the model catches an abandon decided on a placement read outside the move's lock
+removal.model.the model catches an abandon of a workspace that took the worktree
 removal.model.the model catches an ask of a removed workspace (broken-observe-deleted)
 removal.model.the model catches an ask opened while a removal is issued with its hold lapsed (broken-observe-while-issued)
 removal.model.the model catches an ask taken after the owner discarded

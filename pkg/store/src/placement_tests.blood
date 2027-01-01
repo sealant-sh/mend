@@ -57,6 +57,123 @@ test "a restore's take is its last step: only while the heads it restored are th
 }
 
 @tag("db")
+test "a workspace that never held its worktree is abandoned once the session is elsewhere, never placed on again until it is removed, and takes nothing" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("never held") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (_, sid, _) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                // A takes the worktree with no ask before it: its row is made, with the epoch.
+                assert take_placed(sid, "n1", "n1/${workspace_name(sid)}")? is .Lease(_)
+                let a = sql"SELECT epoch FROM workspaces WHERE session_id = $sid::uuid AND node_id = 'n1'".scalar<i64>()?
+                assert a == 1
+                // The session moves to B, which is sent a turn and never takes the worktree.
+                assert move_session(sid, "n1", "n2", "")? is .Some(_)
+                let .Opened { .. } = open_ask(sid, "n2", "turn", "t1")? else { fail sql.Error.NotFound }
+                let bid = sql"SELECT id::text FROM workspaces WHERE session_id = $sid::uuid AND node_id = 'n2'".scalar<str>()?
+                // Placed on B, it is not abandoned; nor A's, which held the worktree.
+                assert !never_held_due(10)?.any({ d => d.id == bid })
+                assert !abandon_never_held(bid)?
+                let aid = sql"SELECT id::text FROM workspaces WHERE session_id = $sid::uuid AND node_id = 'n1'".scalar<str>()?
+                assert !abandon_never_held(aid)?
+                // A comes back, and the session goes back to it: B's is abandoned, once.
+                assert move_back(sid, "n1")?
+                assert never_held_due(10)?.any({ d => d.id == bid })
+                assert abandon_never_held(bid)? && !abandon_never_held(bid)?
+                let b = workspace_row(bid)? ?? fail sql.Error.NotFound
+                assert b.never_held && removal.label(b.row()) == removal.Label.Removing
+                assert open_ask(sid, "n2", "turn", "t2")? is .Waits { .. }
+                // Never placed on B again until it is removed, and B takes nothing.
+                assert move_session(sid, "n1", "n2", "")? == .None
+                assert not_there(sid)?.blocked.contains("n2")
+                let _ = sql"UPDATE sessions SET node_id = 'n2' WHERE id = $sid::uuid".exec()?
+                assert take_placed(sid, "n2", "n2/${workspace_name(sid)}")? == Taken.NotHere
+                assert (placement(sid)? ?? fail sql.Error.NotFound).holder == "n1/${workspace_name(sid)}"
+                let _ = sql"UPDATE sessions SET node_id = 'n1' WHERE id = $sid::uuid".exec()?
+                // Its asks are fenced, and it is removed as never held.
+                assert ask_fences()? == 1
+                let fences = removals_for("n2")?.fences
+                assert fences.len() == 1
+                assert report_fenced(sid, "n2", b.inc, fences[0].upto)?
+                let due = removals_due(600, 10)?
+                assert due.any({ d => d.id == bid })
+                let .Some(token) = authorize_removal(bid, (workspace_row(bid)? ?? fail sql.Error.NotFound).version)? else { fail sql.Error.NotFound }
+                assert issue_removal(bid, token)?
+                let asked = removals_for("n2")?.removals
+                assert asked.len() == 1 && asked[0].basis == "never_held"
+                assert report_removed(sid, "n2", b.inc, token.to_u64(), .Acted)?
+                let gone = workspace_row(bid)? ?? fail sql.Error.NotFound
+                assert gone.basis == "never_held" && removal.label(gone.row()) == removal.Label.NeverHeld
+                let said = sql"SELECT data->>'label' FROM session_events WHERE session_id = $sid::uuid AND kind = 'workspace.removed'".scalar<str>()?
+                assert said == "never_held"
+                // Removed, B may take the session again, in a workspace of its own.
+                assert move_session(sid, "n1", "n2", "")? is .Some(_)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a workspace that never held its worktree, which its node keeps for good, is asked no more until its owner discards it, and then goes" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("never held, kept") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (owner, sid, _) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                assert take_placed(sid, "n1", "n1/${workspace_name(sid)}")? is .Lease(_)
+                assert move_session(sid, "n1", "n2", "")? is .Some(_)
+                let .Opened { .. } = open_ask(sid, "n2", "turn", "t1")? else { fail sql.Error.NotFound }
+                let bid = sql"SELECT id::text FROM workspaces WHERE session_id = $sid::uuid AND node_id = 'n2'".scalar<str>()?
+                assert move_back(sid, "n1")? && abandon_never_held(bid)?
+                assert ask_fences()? == 1
+                let b = workspace_row(bid)? ?? fail sql.Error.NotFound
+                assert report_fenced(sid, "n2", b.inc, removals_for("n2")?.fences[0].upto)?
+                let .Some(token) = authorize_removal(bid, (workspace_row(bid)? ?? fail sql.Error.NotFound).version)? else { fail sql.Error.NotFound }
+                assert issue_removal(bid, token)?
+                // Node B keeps it for good, on what it holds: asked no more, however long it waits.
+                assert report_removed(sid, "n2", b.inc, token.to_u64(), .Refused { why: "its record says the session's code or saves are in it", kept: true })?
+                let kept = workspace_row(bid)? ?? fail sql.Error.NotFound
+                assert kept.kept_held && kept.removal == "none" && kept.kept_why.contains("its record says")
+                let _ = sql"UPDATE workspaces SET refused_at = now() - interval '1 hour', evidence_at = now() - interval '1 hour' WHERE id = $bid::uuid".exec()?
+                assert !removals_due(0, 10)?.any({ d => d.id == bid })
+                assert move_session(sid, "n1", "n2", "")? == .None
+                // Its owner discards it: it goes, as discarded, and the session may go to node B.
+                let wid = bid.clone()
+                sql.tx({ mut tx =>
+                    let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
+                    let select = ws_select()
+                    let w = tx.query_one<WsRow>(sql"${sql.frag(select)} WHERE id = $wid::uuid FOR UPDATE")?
+                    discard_row(tx, owner, sid, w, "whatever is in it")?
+                })?
+                assert removals_due(0, 10)?.any({ d => d.id == bid })
+                let .Some(t2) = authorize_removal(bid, (workspace_row(bid)? ?? fail sql.Error.NotFound).version)? else { fail sql.Error.NotFound }
+                assert issue_removal(bid, t2)?
+                assert removals_for("n2")?.removals[0].basis == "discarded"
+                assert report_removed(sid, "n2", b.inc, t2.to_u64(), .Acted)?
+                assert (workspace_row(bid)? ?? fail sql.Error.NotFound).basis == "discarded"
+                assert move_session(sid, "n1", "n2", "")? is .Some(_)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
 test "a move settles what the old node may have, the lease goes only to the node the session is on, and each node's log counts alone" {
     provide { std.sys.Host } {
         let .Some(url) = test_database_url("placement") else {

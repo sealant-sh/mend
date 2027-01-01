@@ -54,6 +54,8 @@ store.a test database holding an event of a known kind no client can read fails 
 store.a turn steps through its lease and a restart keeps a turn that was being sent
 store.a turn the server settles closes its requests, open and answered, and no answer waits behind ones whose turn is gone
 store.a waiting summary says who must act and why: an owner, the operator, a machine, the server, or a reason it does not know
+store.a workspace that never held its worktree is abandoned once the session is elsewhere, never placed on again until it is removed, and takes nothing
+store.a workspace that never held its worktree, which its node keeps for good, is asked no more until its owner discards it, and then goes
 store.after a restore with touches from the future, old cursors are stale and a new one does not send those rows at every look
 store.an empty install's first person is the operator and owns an organization of their own, and the next is neither
 store.an export says each state it moves to in its session's record, once, and one asked again under its operation id is the one there
@@ -90,6 +92,7 @@ store.the idle stop: due after its time with nothing asked, stops as a person's 
 store.the last owner stays, and leaving one's only organization is refused
 store.the lease: the first holder takes it, keeps its epoch, and another takes it only by force with the heads
 store.the migrations make every table, apply once and stay recorded
+store.the store's abandon of a workspace that never held its worktree, and its placement, take the model's every step
 store.the store's ledger writers take the model's every step, from every state of the small space
 store.the store's ledger writers take the model's steps along seeded walks at the full bounds
 store.two asks of one branch moments apart, into the default branch and into it by name, are one pull request, and a row that would be a second is settled as the one there

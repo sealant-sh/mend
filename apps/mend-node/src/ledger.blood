@@ -17,6 +17,10 @@ pub struct RemovalRec {
     pub why: str = ""
     pub told: bool = false
     pub session: str = ""
+    /// A refusal of a `never_held` removal for good, and one that says the server's ledger and
+    /// this node disagree (`nodeproto.RemovedWord`).
+    pub kept: bool = false
+    pub disagree: bool = false
 }
 
 @derive(std.Json, Eq, Show)
