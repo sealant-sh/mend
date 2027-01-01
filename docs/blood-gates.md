@@ -229,6 +229,9 @@ and terminal measures) take the same switch for the test database (`server_datab
 `harness_tests.blood`). On 1 January 2027 a `blood test --tag db` typed inside `pkg/store` ran all
 283 db tests of the workspace: a tag names no target. The rigs skipped, but these ran against the
 person's Postgres. Now each skips at its start in `server_db_refusal`'s words, before any database.
+`gates.py starts` fails on a line of the server's, outside harness_tests.blood, that takes the
+store's `test_database_url` or `database_unset` straight: one test ("terminal adopt", from #2455)
+had come in that way.
 The store's own db tests need no switch: they may run on a person's machine, as
 `blood test store --tag db`.
 
