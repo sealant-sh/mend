@@ -742,6 +742,17 @@ priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, bod
         let lines = asked.body.lines()
         say(if lines.is_empty() { "  body: (none)" } else { "  body: ${clean_text(lines[0])}${if lines.len() > 1 { " (and ${lines.len() - 1} more lines)" } else { "" }}" })
     }
+    // One already open for the branch is the one there: what the person gave and it does not
+    // have was not used, and is said, naming only what they gave (on stderr with --json too).
+    let unused: Vec<str> = []
+    if !title.trim().is_empty() && title.trim() != asked.title.trim() { unused.push("--title") }
+    if body is .Some(b) && b.trim() != asked.body.trim() { unused.push("--body") }
+    if !unused.is_empty() && asked.state != "asked" && asked.number > 0 {
+        let k = forge.kind_named(asked.forge)
+        let given = std.text.join(unused, " and ")
+        let page = if asked.url.is_empty() { "" } else { ". Change ${if unused.len() == 1 { "it" } else { "them" }} on its page: ${clean_text(asked.url)}" }
+        say("a ${forge.noun(k)} is already open for ${clean_text(asked.head)} (${forge.numbered(k, asked.number.to_i64())}), so your $given ${if unused.len() == 1 { "was" } else { "were" }} not used$page")
+    }
     if !wait {
         if json { out_text("${std.json.encode(asked)}\n") }
         return 0
@@ -807,8 +818,13 @@ priv fn merge_pr(mut io: Io, at: Endpoint, wanted: str, method: str, pull: str, 
     if !json { say("merging $num (${clean_text(p.head)} at ${clean_text(p.head_sha[0..std.num.min(p.head_sha.len(), 7)])}) into ${clean_text(p.base)}${if method.is_empty() { "" } else { " by $method" }}") }
     let draft = std.json.encode(api.MergeDraft { pull: p.id.clone(), method: method.clone(), head: p.head_sha.clone() })
     io.hold = true
-    let asked = call_json<api.PullRequest>(mut io, at.with_operation()?, .Post, api.Route.MergePullRequest.path_for(session.id), draft, 202)?
+    let tried = try call_json<api.PullRequest>(mut io, at.with_operation()?, .Post, api.Route.MergePullRequest.path_for(session.id), draft, 202)
     io.hold = false
+    let asked = match move tried {
+        .Ok(a) => a,
+        .Err(Trouble.Status { status, code, message }) if code == "moved" => fail Trouble.Status { status, code, message: "not merged: $message. See what is there now with mend pr $short --show, then merge again." },
+        .Err(t) => fail t,
+    }
     if !wait {
         if json { out_text("${std.json.encode(asked)}\n") }
         return 0
@@ -818,7 +834,8 @@ priv fn merge_pr(mut io: Io, at: Endpoint, wanted: str, method: str, pull: str, 
         let now = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session.id), "", 200)?
         let .Some(x) = now.pull_requests.find { y => y.id == asked.id } else { fail Trouble.Status { status: 404, code: "not_found", message: "the ${forge.noun(k)} is no longer there" } }
         if x.state != "merging" {
-            let why = if !x.merge_why.is_empty() { "not merged: ${x.merge_why}" } else { x.why.clone() }
+            let moved = x.merge_why.starts_with("the branch moved") || x.merge_why.starts_with("its base is now")
+            let why = if !x.merge_why.is_empty() { "not merged: ${x.merge_why}${if moved { ". See what is there now with mend pr $short --show, then merge again." } else { "" }}" } else { x.why.clone() }
             if json { out_text("${std.json.encode(x)}\n") } else { say(clean_text(if why.is_empty() { x.words } else { "${x.words} · $why" })) }
             return if x.state == "merged" { 0 } else { 1 }
         }

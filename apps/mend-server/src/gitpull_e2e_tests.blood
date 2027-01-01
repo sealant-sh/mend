@@ -208,9 +208,14 @@ test "a pull request on GitHub from a landing: made once with the commit's words
                 let before = count_of(gh_pulls(f), "\"number\"")
                 let shown = sh_run("$at pr $sid --show --title 'Shown only' </dev/null")?
                 check(mut failures, shown.status == (std.sys.Exit.Code { code: 0 }) && "${shown.stdout}${shown.stderr}".contains("Shown only") && count_of(gh_pulls(f), "\"number\"") == before, "66: mend pr --show says what it would send, and GitHub gets nothing: ${shown.stdout}${shown.stderr}")
-                // The open one the test asked for before is closed first: an open one for the branch
-                // is the one there, and asking again finds it (row 65 asks for a new one).
+                // An open one is the one there: a title given now is not used, and said so, with
+                // where to change it; asked with nothing given, nothing of the kind is said.
                 let open_now = count_of(gh_pulls(f), "\"number\"")
+                let kept = sh_run("$at pr $sid --title 'Another title' </dev/null")?
+                check(mut failures, kept.status == (std.sys.Exit.Code { code: 0 }) && kept.stderr.contains("is already open for mend/first (#$open_now), so your --title was not used. Change it on its page: https://"), "65: mend pr --title with one open says the title was not used, and where to change it: ${kept.stderr}")
+                let plain = sh_run("$at pr $sid </dev/null")?
+                check(mut failures, plain.status == (std.sys.Exit.Code { code: 0 }) && !plain.stderr.contains("not used"), "65: mend pr with nothing given says nothing was left unused: ${plain.stderr}")
+                // The open one is closed: row 65 asks for a new one.
                 check(mut failures, gh_set(f, open_now, "closed", false), "the stand-in closes #$open_now")
                 let seen_closed = wait_for_ms(120_000, { => closed_last(port, r.key, sid) })
                 check(mut failures, seen_closed, "the server reads #$open_now closed")
@@ -218,6 +223,15 @@ test "a pull request on GitHub from a landing: made once with the commit's words
                 check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }) && gh_pulls(f).contains("\"title\": \"From the CLI\"") && gh_pulls(f).contains("By mend pr."), "65: mend pr asks for one with that title and body: ${made.stdout}${made.stderr} ${gh_pulls(f)}")
                 let merged = sh_run("$at pr $sid --merge --method merge </dev/null")?
                 check(mut failures, merged.status == (std.sys.Exit.Code { code: 0 }), "67: mend pr --merge: ${merged.stdout}${merged.stderr}")
+                // A landing after the ask moves the branch: not merged, and the words say how to look.
+                let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'again for a new one\n' >> landed.txt")?
+                let _ = sh_run("$at land $sid --as first </dev/null")?
+                let fresh = sh_run("$at pr $sid --title 'To be moved' </dev/null")?
+                check(mut failures, fresh.status == (std.sys.Exit.Code { code: 0 }), "65: a new one is asked: ${fresh.stdout}${fresh.stderr}")
+                let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'moved on\n' >> landed.txt")?
+                let _ = sh_run("$at land $sid --as first </dev/null")?
+                let moved = sh_run("$at pr $sid --merge --method merge </dev/null")?
+                check(mut failures, moved.status != (std.sys.Exit.Code { code: 0 }) && moved.stderr.contains("the branch moved since you looked") && moved.stderr.contains("See what is there now with mend pr ") && moved.stderr.contains(" --show, then merge again."), "67: mend pr --merge after the branch moved says how to look: ${moved.stdout}${moved.stderr}")
                 let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'landed with --pr\\n' >> landed.txt")?
                 let with_pr = sh_run("$at land $sid --as second --pr --title 'Landed with --pr' </dev/null")?
                 check(mut failures, with_pr.status == (std.sys.Exit.Code { code: 0 }) && gh_pulls(f).contains("\"title\": \"Landed with --pr\""), "64: mend land --pr lands and asks for one: ${with_pr.stdout}${with_pr.stderr}")

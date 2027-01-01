@@ -117,7 +117,7 @@ takes `#12`, `!12` or `12`. Every word names the forge.
   the console has one path; `methods` keeps the codes alone.
 - **Merging**, read first as on GitHub, then:
   - `locked` is GitLab in the middle of a merge of it: back to open, "GitLab is merging it
-    already: look again in a moment", and never asked to merge it again; a refresh while it is
+    already", and never asked to merge it again; a refresh while it is
     locked says "GitLab is merging it now";
   - `checking`, `unchecked`, `preparing` and `approvals_syncing` are GitLab still finding out:
     neither mergeable nor blocked, so it is read again in five seconds, within its ten minutes,
@@ -625,7 +625,8 @@ columns, and `merging`, which is live as asked and open are).
   merger's own Git login.
 - **The head the person saw.** The ask names it (`head`, the view's `head_sha`). The server
   refuses at once when its last read of GitHub's head is another (409 `moved`: "the branch moved
-  since you looked: look again"), and sends that same head to GitHub as `sha`, so nothing newer
+  since you looked"; `mend` adds "See what is there now with mend pr <s> --show, then merge
+  again.", and the console its own words), and sends that same head to GitHub as `sha`, so nothing newer
   than what they saw is merged: a push on GitHub since then is a 409 there, and back to open in
   the same words.
 - **A method never guessed.** A pull request keeps the methods its repository allows, read with
@@ -642,7 +643,7 @@ columns, and `merging`, which is live as asked and open are).
   that login acts for.
 - **The base the person saw.** GitHub's answer says the branch a pull request is into
   (`base.ref`), and a refresh keeps it on the row. Retargeted since the person looked, a merge is
-  refused, back to open: "its base is now main: look again".
+  refused, back to open: "its base is now main", to which `mend` adds the same command.
 - **A merge ends, and never happens late.** Ten minutes after it was asked it is never merged:
   - read past them (the server stopped for hours, say), it is read first, so a merge that did
     happen is found, and otherwise goes back to open with no merge asked of GitHub: "it was not
