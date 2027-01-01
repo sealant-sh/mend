@@ -52,7 +52,7 @@ test("an upgrade under an open page says Mend was updated, and a reload opens th
 test("a console half copied stops nothing: the server starts, says why at Error, and its pages say how to fix it", async ({ page, server, scratch }) => {
   const half = join(scratch, "half");
   cpSync(BUILD_A, half, { recursive: true });
-  const js = readdirSync(join(half, "assets")).find((f) => f.endsWith(".js") && f.startsWith("index-")) ?? "";
+  const js = readdirSync(join(half, "assets")).find((f) => f.endsWith(".js") && f.startsWith("main-")) ?? "";
   truncateSync(join(half, "assets", js), 100);
   await server.restart(half);
   // The API answers as ever.

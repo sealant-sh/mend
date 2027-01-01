@@ -1,0 +1,43 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- button "Done 1"
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Fix the cart total" [level=1]
+  - paragraph: checkout · Codex
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change"
+    - tab "Saves"
+    - tab "Terminal" [selected]
+  - tabpanel "Terminal":
+    - heading "A shell in this session's workspace" [level=2]
+    - paragraph: It opens in the repository, as the agent's user, with the project's variables.
+    - list:
+      - listitem: "The agent runs as the same user and can read what you type here: don't type your own passwords or tokens."
+      - listitem: Programs you start end when the workspace stops. Files you change in the repository are saved with it.
+      - listitem: Your changes show in Change once the next turn ends, or when you land.
+    - button "Open a terminal"
+    - status

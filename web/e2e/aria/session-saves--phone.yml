@@ -8,6 +8,7 @@
     - tab "Conversation"
     - tab "Change"
     - tab "Saves" [selected]
+    - tab "Terminal"
   - tabpanel "Saves":
     - paragraph: Saved 2 minutes ago. It saves as it goes.
     - paragraph: "If nothing more is asked of it, it stops on its own at DAY, TIME. Nothing is lost: its work is saved first, and the next prompt goes on from where it stopped. A process started in it, a dev server too, stops with it."

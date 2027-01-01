@@ -163,3 +163,62 @@ test "an Accept-Encoding takes a coding only when it names it without q=0" {
     assert !accepts_coding("", "gzip")
     assert accepts_coding("identity, gzip;q=1", "gzip")
 }
+
+priv const FRAME_HTML: str = "<!doctype html><title>Terminal</title>"
+priv const FRAME_JS: str = "console.log('the terminal')"
+priv const FRAME_CSS: str = ".xterm{}"
+
+/// A build with the terminal's frame: its page, script and stylesheet named as the frame's files.
+priv fn frame_build(dir: str, frame: Vec<str>) needs { std.sys.Fs } {
+    console_put("$dir/index.html", INDEX)
+    console_put("$dir/assets/app-1a2b.js", APP)
+    console_put("$dir/terminal.html", FRAME_HTML)
+    console_put("$dir/assets/terminal-9f8e.js", FRAME_JS)
+    console_put("$dir/assets/terminal-9f8e.css", FRAME_CSS)
+    let m = ConsoleManifest {
+        format: CONSOLE_FORMAT,
+        build: "test-build",
+        api: api.API_REVISION,
+        files: [entry_of("index.html", INDEX, "", ""), entry_of("assets/app-1a2b.js", APP, "", ""), entry_of("terminal.html", FRAME_HTML, "", ""), entry_of("assets/terminal-9f8e.js", FRAME_JS, "", ""), entry_of("assets/terminal-9f8e.css", FRAME_CSS, "", "")],
+        frame: frame.clone(),
+    }
+    console_put("$dir/manifest.json", std.json.encode(m))
+}
+
+test "the terminal's frame is its own page under its own policy, and only its files say any origin may load them" {
+    provide { std.sys.MemFs } {
+        frame_build("/web", ["assets/terminal-9f8e.css", "assets/terminal-9f8e.js", "terminal.html"])
+        let c = load_console("/web")
+        assert c is .Ready { .. }
+        // The console's pages may frame a page of their own origin, and nothing else.
+        assert console_has(console_page_for(c, "", ""), "Content-Security-Policy: $CONSOLE_CSP")
+        assert CONSOLE_CSP.contains("frame-src 'self'")
+        let page = console_frame_for(c, "", "")
+        assert page.status == 200 && console_body(page) == FRAME_HTML
+        assert console_has(page, "Content-Security-Policy: $FRAME_CSP")
+        assert FRAME_CSP.contains("connect-src 'none'") && FRAME_CSP.contains("frame-ancestors 'self'") && FRAME_CSP.contains("trusted-types 'none'") && FRAME_CSP.contains("sandbox allow-scripts") && !FRAME_CSP.contains("allow-same-origin")
+        // Framed by the console: no DENY, and no window of its own.
+        assert !console_has(page, "X-Frame-Options: DENY") && !page.headers.contains("Cross-Origin-Opener-Policy")
+        for name in ["terminal-9f8e.js", "terminal-9f8e.css"] {
+            let r = console_asset_for(c, name, "", "")
+            assert r.status == 200 && console_has(r, "Access-Control-Allow-Origin: *")
+        }
+        // The console's own files never carry it.
+        let app = console_asset_for(c, "app-1a2b.js", "", "")
+        assert app.status == 200 && !app.headers.contains("Access-Control-Allow-Origin")
+    }
+}
+
+test "a frame the build doesn't hold, or without its page, is a console not served" {
+    provide { std.sys.MemFs } {
+        frame_build("/missing", ["assets/terminal-0000.js", "terminal.html"])
+        assert console_why(load_console("/missing")).contains("terminal's frame that is not in the build")
+        frame_build("/pageless", ["assets/terminal-9f8e.js"])
+        assert console_why(load_console("/pageless")).contains("without its page")
+        // A build with no frame serves the console, and no frame page.
+        whole_build("/plain", api.API_REVISION)
+        let plain = load_console("/plain")
+        assert plain is .Ready { .. }
+        assert console_frame_for(plain, "", "").status == 404
+    }
+}

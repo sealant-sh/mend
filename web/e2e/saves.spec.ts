@@ -84,15 +84,22 @@ test("the tabs go round with the arrow keys, and Home and End go to the ends", a
   await signIn(page, server, ada);
   await page.goto(`${server.url}/s/${sid}`);
   const conversation = page.getByRole("tab", { name: "Conversation" });
+  // The owner's last tab is the terminal's; before it, Saves.
+  const terminal = page.getByRole("tab", { name: "Terminal" });
   await conversation.click();
   await conversation.press("ArrowLeft");
+  await expect(terminal).toBeFocused();
+  await expect(terminal).toHaveAttribute("aria-selected", "true");
+  await terminal.press("ArrowLeft");
   await expect(savesTab(page)).toBeFocused();
   await expect(savesTab(page)).toHaveAttribute("aria-selected", "true");
   await savesTab(page).press("ArrowRight");
+  await expect(terminal).toBeFocused();
+  await terminal.press("ArrowRight");
   await expect(conversation).toBeFocused();
   await conversation.press("End");
-  await expect(savesTab(page)).toBeFocused();
-  await savesTab(page).press("Home");
+  await expect(terminal).toBeFocused();
+  await terminal.press("Home");
   await expect(conversation).toBeFocused();
 });
 

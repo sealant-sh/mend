@@ -160,6 +160,27 @@ priv fn containers_of(id: str) -> Vec<str> needs { std.sys.Process } {
     }
 }
 
+/// The install's containers still running after a stop, and what Docker said at the first look.
+/// `docker ps` reads a copy of each container's state that the daemon updates only after a
+/// `docker stop` has returned: in moby 28's exit handler (`handleContainerExit`), `SetStopped`
+/// wakes the stop's waiters, and only then does `CheckpointTo` update the replica `ps` lists from,
+/// while `docker inspect` reads the container itself under its lock. So a look straight after a
+/// stop may see "running" for a container that has stopped. This looks for up to 10 s; what is
+/// still running after that is running, and the check stays red.
+priv fn running_after_stop(id: str) -> (Vec<str>, str) needs { std.sys.Process, std.sys.Clock } {
+    let t0 = std.sys.Clock.now()
+    let first = ""
+    loop {
+        let cs = containers_of(id)
+        let running: Vec<str> = []
+        for c in cs { if c.ends_with(" running") { running.push(c.clone()) } }
+        let at = (std.sys.Clock.now() - t0) / 1_000_000
+        if first.is_empty() { first = "at the first look, $at ms after the start answered: ps said $cs, then inspect said ${postgres_times(id)}" }
+        if running.is_empty() || at >= 10_000 { return (running, "$first; after $at ms ps said $cs") }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
 priv fn volumes_of(id: str) -> Vec<str> needs { std.sys.Process } {
     let out = try sh_out("docker volume ls --quiet --filter label=$INSTALL_LABEL=$id")
     match out {
@@ -665,9 +686,8 @@ priv fn refused_start(s: Site, args: Vec<str>, words: str, mut failures: Vec<str
     check(mut failures, keepers_of(s.state).is_empty() && find_parts(s.state).is_empty(), "it started no process: $words")
     let id = site_id(s)
     if !id.is_empty() {
-        let running: Vec<str> = []
-        for c in containers_of(id) { if c.ends_with(" running") { running.push(c.clone()) } }
-        check(mut failures, running.is_empty(), "it left no container running: $running")
+        let (running, said) = running_after_stop(id)
+        check(mut failures, running.is_empty(), "it left no container running: $running ($said)")
     }
 }
 
@@ -733,9 +753,8 @@ test "each missing requirement is said in one plain message, and nothing is left
             check(mut failures, r.code == 1 && r.err.contains("mend-node stopped as it started") && !r.err.contains("Stopping what it had started failed too"), "a node that cannot start is reported, and what it started is stopped: $r")
             check(mut failures, keepers_of(bad_runtime.state).is_empty() && find_parts(bad_runtime.state).is_empty(), "the failed start stopped what it started")
             let id = site_id(bad_runtime)
-            let running: Vec<str> = []
-            for c in containers_of(id) { if c.ends_with(" running") { running.push(c.clone()) } }
-            check(mut failures, running.is_empty(), "the failed start stopped Postgres again: $running, after it said: $r")
+            let (running, said) = running_after_stop(id)
+            check(mut failures, running.is_empty(), "the failed start stopped Postgres again: $running ($said), after it said: $r")
             let left_bad = end_site(bad_runtime)
             check(mut failures, left_bad.is_empty(), "nothing is left of the failed start: $left_bad")
             // With everything there, it starts.
@@ -946,9 +965,8 @@ test "a database a newer Mend made is refused plainly, and nothing is left start
             let refused = start_site(s)?
             check(mut failures, refused.code == 1 && refused.err.contains("the database was made by a newer mend-server: it has migration 9999 and this one (0.1.0-blood) knows up to ${store.newest_known()}"), "an older Mend refuses the newer database: $refused")
             check(mut failures, keepers_of(s.state).is_empty() && find_parts(s.state).is_empty(), "the refused start left no process")
-            let running: Vec<str> = []
-            for c in containers_of(id) { if c.ends_with(" running") { running.push(c.clone()) } }
-            check(mut failures, running.is_empty(), "the refused start stopped Postgres again: $running (${postgres_times(id)}); it said $refused")
+            let (running, said) = running_after_stop(id)
+            check(mut failures, running.is_empty(), "the refused start stopped Postgres again: $running ($said); it said $refused")
         }
         let left = end_site(s)
         check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")

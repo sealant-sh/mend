@@ -8,6 +8,7 @@
     - tab "Conversation"
     - tab "Change" [selected]
     - tab "Saves"
+    - tab "Terminal"
   - tabpanel "Change":
     - paragraph
     - text: Show
