@@ -133,7 +133,7 @@ priv fn take_call(word: nodeproto.ToolWord, owner: str, org: str, keep: Option<K
             }
             let when = std.sys.Clock.wall().ns / 1_000_000_000
             let busy = not_done("another landing of the session is under way: wait for it to end, then call again. Nothing was done")
-            match store.start_tool_call(g, session, word.op, turn, branch, when, std.num.min(word.n, std.i64.MAX.to_u64()).to_i64(), busy)? {
+            match store.start_tool_call(g, session, word.op, turn, branch, when, std.num.min(word.n, std.i64.MAX.to_u64()).to_i64(), busy, DECLINED_TURN_OVER, DECLINED_GONE)? {
                 .Gone => refuse_call(word, turn, "the session is gone: nothing was done")?,
                 .Busy(l) => {
                     std.Log.log(.Info, "server.tools", "session $session: its agent's call of land found landing ${l.id} under way", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.OUTCOME, "refused")])

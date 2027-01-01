@@ -411,8 +411,10 @@ pub enum ToolStart {
 /// (`UseTool`, the session's owner), from capture `mark_n` the node saved for it: the call and its
 /// landing in one transaction, so a server that stops leaves neither or both. The landing starts
 /// at `deriving`, its checkpoint marked `by_tool`; the same rules as `start_landing`, one at a
-/// time, and a call that finds another under way is answered `busy` in the same transaction.
-pub fn start_tool_call(g: access.Grant, id: str, op: str, turn: str, branch: str, when: i64, mark_n: i64, busy: str) -> ToolStart needs { sql.Db } fails { sql.Error } {
+/// time, and a call that finds another under way is answered `busy` in the same transaction. A
+/// landing still asking whose turn is over is not under way: it ends first, with `over` or `gone`
+/// (`end_asks_of_ended_turns`), so a person who stops the agent and says "now push it" is asked.
+pub fn start_tool_call(g: access.Grant, id: str, op: str, turn: str, branch: str, when: i64, mark_n: i64, busy: str, over: str, gone: str) -> ToolStart needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.UseTool || g.subject() != id || mark_n <= 0 { return ToolStart.Gone }
     let by = g.person()
     let b = without_nul(busy)
@@ -421,6 +423,7 @@ pub fn start_tool_call(g: access.Grant, id: str, op: str, turn: str, branch: str
         if !hold(tx, g)? { return ToolStart.Gone }
         let took = tx.scalar_opt<str>(sql"INSERT INTO tool_calls (session_id, op, tool, turn_id, state) VALUES ($id::uuid, $op, 'land', $turn::uuid, 'working') ON CONFLICT DO NOTHING RETURNING op")?
         if took.is_none() { return ToolStart.Repeat }
+        end_asks_of_ended_turns(tx, id, over, gone)?
         let select = landing_select()
         if tx.query_opt<LandingRow>(sql"${sql.frag(select)} WHERE l.session_id = $id::uuid AND l.state IN ('marking', 'deriving', 'committing', 'asking', 'pushing')")? is .Some(l) {
             let _ = tx.exec(sql"UPDATE tool_calls SET state = 'done', result = $b, done_at = now() WHERE session_id = $id::uuid AND op = $op")?
@@ -434,6 +437,23 @@ pub fn start_tool_call(g: access.Grant, id: str, op: str, turn: str, branch: str
         let _ = append_event(tx, id, turn, "landing.started", sql"jsonb_build_object('landing', $made::text, 'branch', $branch::text)")?
         ToolStart.Started(tx.query_one<LandingRow>(sql"${sql.frag(select)} WHERE l.id = $made::uuid")?)
     })?
+}
+
+@derive(sql.Row)
+priv struct StaleAsk { id: str, branch: str, why: str }
+
+/// Ends, in `tx`, each landing of session `id` by its agent's call that still asks although its
+/// turn is over and its ask was closed or never made: nobody can answer it now, and the lander
+/// would end it so at its next look (`step_asking`, with the same words). One whose person
+/// answered is the lander's: a yes given in time still pushes.
+priv fn end_asks_of_ended_turns(tx: sql.Tx, id: str, over: str, gone: str) needs { sql.Db } fails { sql.Error } {
+    let stale = tx.query_as<StaleAsk>(sql"SELECT l.id::text AS id, l.branch, coalesce(r.why, '') AS why FROM landings l JOIN turns t ON t.id = l.turn_id LEFT JOIN agent_requests r ON r.landing_id = l.id WHERE l.session_id = $id::uuid AND l.state = 'asking' AND l.by_tool AND t.phase = 'settled' AND (r.id IS NULL OR r.state = 'closed')")?
+    for x in stale {
+        let words = if x.why == gone { gone } else { over }
+        let lid = x.id.clone()
+        let moved = tx.scalar_opt<str>(sql"UPDATE landings SET state = 'declined', why = $words, done_at = now() WHERE id = $lid::uuid AND state = 'asking' RETURNING id::text")?
+        if moved is .Some(_) { landing_ended(tx, id, lid, x.branch, "declined", "", words)? }
+    }
 }
 
 /// Whether turn `turn` of session `id` already had a landing by its agent's call to `branch` of
