@@ -133,7 +133,7 @@ pub fn run_terminal_keeper(root: str, jobs: std.sync.Channel<TermJob>, up: std.s
             .Ok(j) => j,
             .Err(_) => return,
         }
-        if job.kind == "sweep" { sweep_terminals(root, job.first, job.unattached_ms, job.gap_ms, up) } else { stop_terminal(root, job.id, job.why, up) }
+        if job.kind == "sweep" { sweep_terminals(root, job.first, job.unattached_ms, job.gap_ms, up, jobs) } else { stop_terminal(root, job.id, job.why, up) }
     }
 }
 
@@ -186,8 +186,8 @@ pub fn stop_terminal(root: str, id: str, why: str, up: std.sync.Channel<Up>) nee
         },
         .Err(_) => if workspace_not_running(rec.ws) { "gone" } else { "failed" },
     }
-    if outcome == "failed" {
-        std.Log.log(.Warn, "node.terminal", "a terminal's shell could not be stopped: its record is kept, and the next sweep tries again", fields)
+    if outcome == "failed" || outcome == "stopping" {
+        std.Log.log(.Warn, "node.terminal", "a terminal's shell could not be stopped, or its end did not come: its record is kept, and the next sweep tries again", fields)
         return
     }
     forget_if_detached(root, id, up)
@@ -208,18 +208,27 @@ priv fn forget_if_detached(root: str, id: str, up: std.sync.Channel<Up>) needs {
     let _ = up.send(.TermEnded { session: r.session.clone(), id: id.clone(), why: r.stop_why.clone() })
 }
 
-/// Stops each of `names` at once, then waits once, up to the guest's grace and a little more, for
-/// those to `forget` to exit, and forgets them. What became of each, in order (`stop_outcome`).
+/// Stops each of `names` at once, then waits once, up to the guest's grace and a little more,
+/// for each to exit, and with `forget` forgets those that did. Each is attached to from its
+/// journal's end first: the guest says an exit only to a client attached to the process. What
+/// became of each, in order: `stopped` (its exit came), `gone` (it had ended, or the guest no
+/// longer has it), `stopping` (stopped, its exit not come in time) or `failed` (it may still run).
 pub fn stop_shells<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, names: Vec<str>, forget: bool) -> Vec<str> needs { std.Log, std.sys.Clock } {
     let out: Vec<str> = []
     let waiting: Vec<str> = []
     for name in names {
+        // From the end: its old output does not come first, only what is left and its exit.
+        let attached = try c.attach(name, 18_446_744_073_709_551_615)
+        if attached is .Err(.Refused { error: .UnknownProcess }) {
+            out.push("gone")
+            continue
+        }
         let stopped = try c.done(.Stop { name: name.clone(), grace_ms: 5_000 })
         let o = stop_outcome(stopped)
         if o == "failed" { std.Log.log(.Warn, "node.terminal", "a terminal's shell could not be stopped: ${std.text.show(stopped)}", []) }
-        if o == "stopped" && forget { waiting.push(name.clone()) }
+        if o == "stopped" { waiting.push(name.clone()) }
         if o == "gone" && forget { let _ = try c.done(.Remove { name: name.clone() }) } // discard: a shell not forgotten now is forgotten when the guest starts again
-        out.push(o)
+        out.push(if o == "stopped" { "stopping" } else { o })
     }
     let deadline = now_ms() + 7_000
     while !waiting.is_empty() && now_ms() < deadline {
@@ -228,7 +237,8 @@ pub fn stop_shells<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, nam
             .Ok(.Some(.Exited { name, .. })) => {
                 if waiting.contains(name) {
                     waiting.retain { w => w != name }
-                    let _ = try c.done(.Remove { name: name.clone() }) // discard: a shell not forgotten now is forgotten when the guest starts again
+                    for i in 0..names.len() { if names[i] == name { out[i] = "stopped" } }
+                    if forget { let _ = try c.done(.Remove { name: name.clone() }) } // discard: a shell not forgotten now is forgotten when the guest starts again
                 }
             },
             .Ok(_) => (),
@@ -239,39 +249,42 @@ pub fn stop_shells<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, nam
 }
 
 /// The session's terminals stopped before its final save freezes the workspace, through the
-/// slot's own guest connection, all at once and waited for once: attached ones' workers say
-/// `stopped` to their viewers; detached ones are said ended to the server here.
+/// slot's own guest connection, all at once and waited for once, attached ones too, so none is
+/// still ending at the freeze: attached ones' workers say `stopped` to their viewers and forget
+/// them; detached ones are forgotten and said ended to the server here.
 pub fn stop_terminals_for_save(root: str, session: str, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { std.Log, std.sys.Clock, std.sys.Fs } {
     let ids: Vec<str> = []
-    let detached: Vec<str> = []
+    let detached: Vec<bool> = []
     for r in term_records(root) {
         if r.session != session { continue }
         let changed = try term_change(root, r.id, .Stopping { why: "stopped" })
         let .Ok((.Some(now), _)) = changed else { continue }
         ids.push(now.id.clone())
-        if !now.attached { detached.push(terminal_process(now.id)) }
+        detached.push(!now.attached)
     }
     if ids.is_empty() { return }
     let names: Vec<str> = []
     for id in ids { names.push(terminal_process(id)) }
-    // Every one is stopped at once; the detached ones, which no worker waits on, are waited for
-    // here, together.
+    let t0 = now_ms()
     let outcomes = stop_shells(mut c, names, false)
-    let deadline = now_ms() + 7_000
-    let waiting = detached.clone()
-    for i in 0..names.len() { if outcomes[i] != "stopped" { waiting.retain { w => w != names[i] } } }
-    while !waiting.is_empty() && now_ms() < deadline {
-        let e = try c.next(200)
-        match e {
-            .Ok(.Some(.Exited { name, .. })) => waiting.retain { w => w != name },
-            .Ok(_) => (),
-            .Err(_) => break,
-        }
-    }
     for i in 0..ids.len() {
-        if outcomes[i] == "failed" || waiting.contains(names[i]) { continue }
-        if detached.contains(names[i]) { let _ = try c.done(.Remove { name: names[i].clone() }) } // discard: a shell not forgotten now is forgotten when the guest starts again
+        if outcomes[i] != "stopped" && outcomes[i] != "gone" { continue }
+        if detached[i] { let _ = try c.done(.Remove { name: names[i].clone() }) } // discard: a shell not forgotten now is forgotten when the guest starts again
         forget_if_detached(root, ids[i], up)
+    }
+    std.Log.log(.Info, "node.terminal", "a session's terminals were stopped for its final save", [.Str(telemetry.SESSION_ID, session), .Uint(telemetry.DURATION_MS, now_ms() - t0), .Uint(telemetry.COUNT, ids.len())])
+}
+
+/// Runs the stops waiting on the keeper's channel now; a sweep found there is dropped, as this one
+/// does its work.
+priv fn take_waiting_stops(root: str, jobs: std.sync.Channel<TermJob>, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Threads } {
+    loop {
+        let got = std.sync.Channel.try_recv(jobs)
+        let job = match move got {
+            .Ok(j) => j,
+            .Err(_) => return,
+        }
+        if job.kind != "sweep" { stop_terminal(root, job.id, job.why, up) }
     }
 }
 
@@ -280,7 +293,7 @@ pub fn stop_terminals_for_save(root: str, session: str, mut c: guesthost.Conn<ru
 /// shell of a running workspace that no record names, a dead node's leftover. It never starts,
 /// thaws or wakes a workspace: a guest that does not answer at once is left alone, and a frozen
 /// one refuses the stop, which is left as it is.
-pub fn sweep_terminals(root: str, first: bool, limit: u64, gap: u64, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Threads } {
+pub fn sweep_terminals(root: str, first: bool, limit: u64, gap: u64, up: std.sync.Channel<Up>, jobs: std.sync.Channel<TermJob>) needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Threads } {
     let now = wall_ms()
     for r in term_records(root) {
         let swept = try term_change(root, r.id, .Swept { now, limit, gap })
@@ -288,10 +301,13 @@ pub fn sweep_terminals(root: str, first: bool, limit: u64, gap: u64, up: std.syn
         if !why.is_empty() { stop_terminal(root, r.id, why, up) }
     }
     if !first { return }
-    let wsroot = std.path.join(root, "workspaces")
-    let entries: Vec<std.sys.DirEntry> = (try std.sys.Fs.list(wsroot)).ok() ?? []
-    for e in entries {
-        let ws = e.name.clone()
+    // The runtime's one list: only what runs is visited, and none that does not waits its second.
+    let listed_ws = try runtime.Runtime.list()
+    let running: Vec<str> = []
+    if listed_ws is .Ok(all) { for w in all { if w.state == runtime.State.Running { running.push(w.id.clone()) } } }
+    for ws in running {
+        // Stops that came meanwhile go first: a sweep after a start never holds them up.
+        take_waiting_stops(root, jobs, up)
         let fenced = match load_ledger(root, ws) { .Some(l) => l.fence_inc != 0 && l.fence_inc == l.inc, .None => false }
         if fenced { continue }
         let reached = try connect(ws, 1_000)

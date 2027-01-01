@@ -237,13 +237,17 @@ and catches the sweep that wrote back a stale copy. Stops and the sweep run on a
 own, beside the 16 terminals' workers, so a stop never waits for a terminal to end; one the
 keeper's queue has no room for waits in the link, never dropped. A stop that fails (no guest, or a
 refusal other than "not running") keeps the record, and the next sweep tries again, unless the
-workspace is known not to run. The leftover pass looks each shell's record up again just before
-it stops one. The sweep runs at the node's start,
+workspace is known not to run. Whoever stops a shell attaches to it first, from its journal's end,
+since the guest says an exit only to a client attached to the process: so it hears the shell end
+at its hang-up and forgets it then, rather than waiting out the stop's 7 s. The leftover pass looks
+each shell's record up again just before it stops one; it visits only the workspaces the
+runtime's one list says run, and the stops that come meanwhile go between two of them. The sweep runs at the node's start,
 over every running workspace's list of processes, and every 30 s after, over the records only. It
 never starts, thaws or wakes a workspace: a guest that does not answer at once, a fenced one or a
 frozen one is left alone. Limits count shells, detached ones among them, on the node (16) and on
 the server (4 for a session), across either side starting again. A final save stops the session's
-terminals just before its freeze, in a function of its own, all at once and waited for once. What
+terminals just before its freeze, in a function of its own, all at once and waited for once,
+attached ones too, so none is still ending when the freeze comes. What
 is typed goes to the guest a piece at a time, in order, without waiting on the shell: a piece
 refused for want of room goes again before the next, and while a megabyte waits the server's
 connection is read no more. A resize is sent without waiting for its answer, which would drop the

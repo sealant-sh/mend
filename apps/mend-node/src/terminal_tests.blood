@@ -36,11 +36,13 @@ test "an agent, and the node's own commands, page nothing: the image's less woul
 }
 
 /// A guest in memory for a terminal's shells: it answers each call at once, and a `Stop` with the
-/// shell's exit after its reply, as `mend-guest` does for a shell that ends at the hang-up.
+/// shell's exit after its reply, as `mend-guest` does for a shell that ends at the hang-up: to a
+/// client attached to that shell only, as the real one does.
 priv struct TermGuest {
     inbox: wire.Decoder
     out: std.bytes.Bytes
     calls: Vec<guestproto.Request> = []
+    attached: Vec<str> = []
 }
 
 impl guesthost.Stream for TermGuest {
@@ -49,8 +51,10 @@ impl guesthost.Stream for TermGuest {
         while (try g.inbox.next()).ok() is .Some(.Some(body)) {
             let .Ok(call) = try guestproto.decode_call(body.view_of()) else { fail guesthost.Closed { why: "bad call" } }
             g.calls.push(call.request.clone())
-            wire.put(mut g.out, guestproto.encode_event(.Reply { id: call.id, reply: .Done }).view_of(), guesthost.FRAME_MAX) catch { _ => fail guesthost.Closed { why: "frame" } }
-            if call.request is .Stop { name, .. } {
+            let reply: guestproto.Reply = if call.request is .Attach { from, .. } { .Attached { first: 0, next: from, dropped: 0 } } else { .Done }
+            wire.put(mut g.out, guestproto.encode_event(.Reply { id: call.id, reply }).view_of(), guesthost.FRAME_MAX) catch { _ => fail guesthost.Closed { why: "frame" } }
+            if call.request is .Attach { name, .. } { g.attached.push(name.clone()) }
+            if call.request is .Stop { name, .. } && g.attached.contains(name) {
                 wire.put(mut g.out, guestproto.encode_event(.Exited { name: name.clone(), seq: 0, exit: .Signal { signal: 1, core: false } }).view_of(), guesthost.FRAME_MAX) catch { _ => fail guesthost.Closed { why: "frame" } }
             }
         }
@@ -93,11 +97,15 @@ test "a resize while typing leaves the input's reply to its input, so what is ty
     }
 }
 
-test "the shells of a save's stop are stopped all at once, then waited for once" {
+test "the shells of a save's stop are stopped all at once, their exits heard, and waited for once" {
     provide { std.sys.Host, std.Log.Null } {
         let c = term_guest()
+        let t0 = std.sys.Clock.now()
         let outcomes = stop_shells(mut c, ["term-a", "term-b", "term-c"], true)
+        let ms = (std.sys.Clock.now() - t0) / 1_000_000
         assert outcomes == ["stopped", "stopped", "stopped"]
+        // Their exits came to this connection, so nothing waited out the 7 s.
+        assert ms < 2_000
         let g = c.into_stream()
         let order: Vec<str> = []
         for r in g.calls {
