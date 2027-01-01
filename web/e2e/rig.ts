@@ -90,7 +90,11 @@ export interface Postgres {
 
 export const startPostgres = async (): Promise<Postgres> => {
   const name = `mend-web-e2e-${process.pid}-${randomBytes(3).toString("hex")}`;
-  execFileSync("docker", ["run", "-d", "--rm", "--name", name, "-e", "POSTGRES_USER=mend", "-e", "POSTGRES_PASSWORD=mend-e2e", "-e", "POSTGRES_DB=mend", "-p", "127.0.0.1::5432", "postgres:18-alpine"], { stdio: "pipe" });
+  // On the host's network, on a port of this worker's: a container on Docker's bridge adds an
+  // interface, and its address comes a moment later, while the other worker's browser is loading;
+  // Chromium drops what it loads on any change of the machine's interfaces (ERR_NETWORK_CHANGED).
+  const port = await freePort();
+  execFileSync("docker", ["run", "-d", "--rm", "--network", "host", "--name", name, "-e", "POSTGRES_USER=mend", "-e", "POSTGRES_PASSWORD=mend-e2e", "-e", "POSTGRES_DB=mend", "postgres:18-alpine", "-c", `port=${port}`, "-c", "listen_addresses=127.0.0.1"], { stdio: "pipe" });
   const stop = () => {
     try {
       execFileSync("docker", ["rm", "-f", name], { stdio: "pipe" });
@@ -99,12 +103,10 @@ export const startPostgres = async (): Promise<Postgres> => {
     }
   };
   try {
-    const mapped = execFileSync("docker", ["port", name, "5432/tcp"], { encoding: "utf8" }).trim().split("\n")[0] ?? "";
-    const port = Number.parseInt(mapped.split(":").at(-1) ?? "", 10);
-    // Ready inside, and through the mapped port: the server connects through the port.
+    // Ready on its port, over TCP: the server connects there.
     await waitFor("postgres to take connections", () => {
       try {
-        execFileSync("docker", ["exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "mend"], { stdio: "pipe" });
+        execFileSync("docker", ["exec", name, "pg_isready", "-h", "127.0.0.1", "-p", String(port), "-U", "mend"], { stdio: "pipe" });
         return true;
       } catch {
         return false;
@@ -117,12 +119,12 @@ export const startPostgres = async (): Promise<Postgres> => {
       database: (prefix: string) => {
         n += 1;
         const db = `${prefix}_${process.pid}_${n}`.replace(/[^a-z0-9_]/g, "_");
-        execFileSync("docker", ["exec", name, "psql", "-h", "127.0.0.1", "-U", "mend", "-d", "mend", "-c", `CREATE DATABASE ${db}`], { stdio: "pipe" });
+        execFileSync("docker", ["exec", name, "psql", "-h", "127.0.0.1", "-p", String(port), "-U", "mend", "-d", "mend", "-c", `CREATE DATABASE ${db}`], { stdio: "pipe" });
         return `postgres://mend:mend-e2e@127.0.0.1:${port}/${db}`;
       },
       sql: (url: string, statement: string) => {
         const db = new URL(url).pathname.slice(1);
-        return execFileSync("docker", ["exec", name, "psql", "-h", "127.0.0.1", "-U", "mend", "-d", db, "-v", "ON_ERROR_STOP=1", "-At", "-c", statement], { encoding: "utf8" }).trim();
+        return execFileSync("docker", ["exec", name, "psql", "-h", "127.0.0.1", "-p", String(port), "-U", "mend", "-d", db, "-v", "ON_ERROR_STOP=1", "-At", "-c", statement], { encoding: "utf8" }).trim();
       },
       stop,
     };
