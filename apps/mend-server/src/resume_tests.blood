@@ -246,6 +246,16 @@ priv fn stop_b_workspace(r: Rig, b: NodeB, sid: str) needs { std.sys.Env, std.sy
     let _ = try sh_run("'${r.kit.docker}' stop --time 5 'mend-$owner-$ws' >/dev/null 2>&1; true")
 }
 
+/// The workspaces of a Saves body (`GET /sessions/{id}/saves`) that are on node `node`, each as
+/// its JSON's text.
+priv fn on_node(body: str, node: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in body.split("{\"node\":\"") {
+        if part.starts_with("$node\"") { out.push(part.clone()) }
+    }
+    out
+}
+
 /// Waits until `q`, one text from the rig's database, reads `want`.
 priv fn wait_db_text(r: Rig, q: str, want: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let deadline = now_ns() + ms * 1_000_000
@@ -771,7 +781,9 @@ test "a machine back after another's restore failed, or while another restores, 
             // kept waiting for its machine's word, and it goes as never held too.
             let sv = saves_body(port, r.key, s.sid)
             check(mut failures, !sv.contains("another workspace took over"), "node B's workspace is not kept as stale: $sv")
-            check(mut failures, !sv.contains("kept until its machine says how it went"), "node B's workspace is not kept for its machine's word: $sv")
+            // Node B's workspaces alone: node A's, with its turn's ask open, rightly waits for its word.
+            let node_b_id = db_text(r, "SELECT node_id FROM workspaces WHERE session_id = '${s.sid}'::uuid AND node_id <> '$node_a_id' ORDER BY inc DESC LIMIT 1")
+            check(mut failures, !node_b_id.is_empty() && !on_node(sv, node_b_id).any({ w => w.contains("kept until its machine says how it went") }), "node B's workspace is not kept for its machine's word: $sv")
             // Node B refuses its removal on its own record, for good, saying so as an error; the
             // server asks no more, and its owner may discard it.
             let kept_q = "SELECT coalesce(string_agg(kept_held::text, ','), '') FROM workspaces WHERE session_id = '${s.sid}'::uuid AND node_id <> '$node_a_id' AND removal <> 'removed'"
@@ -780,7 +792,6 @@ test "a machine back after another's restore failed, or while another restores, 
             check(mut failures, wait_said(s.server_log, "ledger.disagree", 1, 60_000), "and so does the server")
             let sv2 = saves_body(port, r.key, s.sid)
             check(mut failures, sv2.contains("its machine keeps it: its record says the session's code or saves are in it") && sv2.contains("\"can\":[\"discard\"]"), "the person reads that node B keeps it, and why, and may discard it: $sv2")
-            let node_b_id = db_text(r, "SELECT node_id FROM workspaces WHERE session_id = '${s.sid}'::uuid AND node_id <> '$node_a_id' AND removal <> 'removed'")
             let preview = call(port, "POST", "/sessions/${s.sid}/discard", r.key, "{\"node\": \"$node_b_id\"}")?
             let code = (preview.body.split("\"code\":\"").get_cloned(1) ?? "").split("\"").get_cloned(0) ?? ""
             check(mut failures, preview.status == 200 && code.len() == 6, "its owner is told what discarding it loses: ${preview.status} ${preview.body}")
