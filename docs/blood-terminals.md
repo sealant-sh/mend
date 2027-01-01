@@ -20,7 +20,9 @@ skill: what is quoted here is what each state must say, not its wording.
   fifth is refused in words.
 - **Closing the tab, coming back.** Closing the page detaches: the shell keeps running for
   10 minutes with nobody attached, and opening the terminal again within them attaches to it and
-  shows the recent screen (below). After them the node stops it (HUP, then KILL after 5 s).
+  shows the recent screen (below). After them the node stops it (HUP, then KILL after 5 s), and
+  everything the shell started goes with it, a job run with nohup too. A shell that exits by
+  itself (`exit`, Ctrl-D) leaves its background jobs running, as a terminal's shell does.
 - **The workspace stopped or moved** ends every terminal of the session; the tab says why.
 - **The phone:** the same terminal at the phone's width, with a row of the keys a phone lacks
   (Esc, Tab, Ctrl, arrows); usable for a short command.

@@ -271,6 +271,9 @@ priv fn forget(mut g: Guest, i: u64) needs { Sys } {
     let key = g.procs[i].key
     for c in mut g.clients { c.atts.retain { a => a.key != key } }
     let p = g.procs.remove(i) ?? return
+    // A shell on a terminal that a stop hung up ends at once, and is forgotten before its grace is
+    // out: the KILL still due goes to its session now, or a job it started with nohup runs on.
+    if p.pty && p.kill_at is .Some(_) { let _ = Sys.kill_session(p.pid, SIGKILL) }
     if p.cur_fd >= 0 { let _ = Sys.close(p.cur_fd) }
     if p.prev_fd >= 0 { let _ = Sys.close(p.prev_fd) }
     let _ = Sys.unlink(cpath(journal_path(g.dir, p.name, p.journal.cur.gen)).view_of())
