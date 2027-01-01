@@ -93,6 +93,7 @@ export const startPostgres = async (): Promise<Postgres> => {
   // On the host's network, on a port of this worker's: a container on Docker's bridge adds an
   // interface, and its address comes a moment later, while the other worker's browser is loading;
   // Chromium drops what it loads on any change of the machine's interfaces (ERR_NETWORK_CHANGED).
+  // On a Mac, Docker Desktop needs host networking turned on for this (web/README.md).
   const port = await freePort();
   execFileSync("docker", ["run", "-d", "--rm", "--network", "host", "--name", name, "-e", "POSTGRES_USER=mend", "-e", "POSTGRES_PASSWORD=mend-e2e", "-e", "POSTGRES_DB=mend", "postgres:18-alpine", "-c", `port=${port}`, "-c", "listen_addresses=127.0.0.1"], { stdio: "pipe" });
   const stop = () => {

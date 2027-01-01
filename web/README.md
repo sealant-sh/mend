@@ -33,7 +33,9 @@ makes the same archive, byte for byte.
 - `pnpm -C web build` fails over the first load's budget: 250 KiB of JavaScript gzipped
   (`scripts/budget.mjs`).
 - `MEND_SERVER_BIN=… pnpm -C web e2e`: the browser suite, a real Chromium against a real
-  `mend-server` and a Postgres container of its own (`e2e/rig.ts`). Each test fails on any error
+  `mend-server` and a Postgres container of its own (`e2e/rig.ts`), on the host's network: on a
+  Mac, turn on host networking in Docker Desktop's settings (Resources, Network) before running
+  it. Each test fails on any error
   the console writes, any request the content policy blocks, and any axe violation where it
   checks. `e2e/states.spec.ts` photographs every state in light and dark at 1280 and 390 px into
   `e2e/.out/states`, with a contact sheet (`index.html`); CI keeps them as the `console-states`
