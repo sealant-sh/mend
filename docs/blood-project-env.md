@@ -425,7 +425,8 @@ their own machine, and the organization's owners' machines. The page says so bes
 - **The console** sends no delivery from Replace and import, and a Brokered secret's row says where
   it goes in the words `mend env` uses ("Brokered, as mend_sec_…, in the authorization header to
   api.stripe.com, for GET and paths /v1/."), with each host the policy does not reach now; Replace
-  over one says it stays brokered. Setting a secret Brokered from the console is 4.2a's, later.
+  over one says it stays brokered. Setting a secret Brokered from the console: see "As built (the
+  console's stand-in)".
 - **A Direct secret made Brokered** says what that does not undo, as a variable made a secret does:
   "Its value until now was in the workspace's environment, where the agent could read it and write
   it to a file, and a running agent holds it until its next message. If that matters, change it
@@ -444,6 +445,30 @@ their own machine, and the organization's owners' machines. The page says so bes
   lines, environments, as root and as the agent), a log or a file of the rig; that search finds, in
   the same run, a canary file it writes and the placeholder in the agent's environment, so a search
   that broke cannot pass. The secrets scan plants a Brokered one beside the Direct one.
+
+## As built (the console's stand-in)
+
+- **What the agent gets** is asked in Add a secret and Replace, under the value: "The value itself"
+  (Direct) or "A stand-in, never the value" (Brokered), each said in words that need neither name.
+  A new secret starts at the value itself; a name like an API key's or a token's says "This looks like
+  an API key. A stand-in keeps it from the agent." Replace starts at how the secret is now and sends
+  no `delivery` unless that changes.
+- **Where it goes**: hosts (a web address pasted whole gives its host, said: "Taken as
+  api.stripe.com."; its path never becomes a limit), the header (`Authorization` unless changed), and
+  ports, methods and paths folded under "Limit it further", which folding never clears. The example
+  follows the header (`Authorization: Bearer $NAME`, else `X-Api-Key: $NAME`), one sentence says where
+  the value will go, and the warning says a host that sends back what it receives hands the value to
+  the workspace. A value under 8 bytes or of more than one line is said as it is typed; a host a
+  Restricted policy doesn't list is said too, with the policy's change for an owner.
+- **"Where it goes…"** on a Brokered secret's row changes its rule with no value while it only narrows
+  (`keep`), and asks for the value, saying why, the moment it would widen. The console's copy of
+  `projectenv.value_needed` and the server's are held to one file of cases both sides' tests read
+  (`pkg/projectenv/testdata/reach.json`).
+- **Once saved** it says what happens next and teaches the variable ("Send it as `Authorization: Bearer
+  $STRIPE_API_KEY`"), with the stand-in itself to copy for a tool that can't read a variable, which
+  stops working if the secret is removed and made again.
+- **A header is said capitalised** (`projectenv.header_shown`: `Authorization`, `X-Api-Key`) in the
+  console and in `mend env`; the server keeps it lower-case, as the proxy compares it.
 
 ## Settled
 

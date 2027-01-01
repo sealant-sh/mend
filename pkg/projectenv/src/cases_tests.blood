@@ -78,3 +78,44 @@ test "every routing case in the file web's tests read too goes to its lane, for 
         assert std.text.join(wrong, "\n") == ""
     }
 }
+
+@derive(std.Json)
+priv struct CaseReach {
+    brokered: bool
+    header: str = ""
+    hosts: Vec<str> = []
+    ports: Vec<u64> = []
+    methods: Vec<str> = []
+    paths: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct ReachCase {
+    case: str
+    old: CaseReach
+    new: CaseReach
+    why: str
+}
+
+@derive(std.Json)
+priv struct ReachCases {
+    about: str
+    cases: Vec<ReachCase>
+}
+
+priv fn reach_of(r: CaseReach) -> Reach { Reach { brokered: r.brokered, header: r.header.clone(), hosts: r.hosts.clone(), ports: r.ports.clone(), methods: r.methods.clone(), paths: r.paths.clone() } }
+
+test "every case in the file web's tests read too of where a secret goes says whether its value is needed, in the server's words" {
+    provide { std.sys.Host } {
+        let text: Option<str> = .None
+        for c in ["pkg/projectenv/testdata/reach.json", "testdata/reach.json"] { if text is .None && (std.sys.Fs.exists(c) ?? false) { text = .Some(std.sys.Fs.read_text(c)?) } }
+        let all = std.json.decode<ReachCases>(text ?? fail std.sys.IoError { kind: .NotFound, path: "pkg/projectenv/testdata/reach.json" })?
+        assert all.cases.len() >= 14
+        let wrong: Vec<str> = []
+        for c in all.cases {
+            let why = value_needed(reach_of(c.old), reach_of(c.new))
+            if why != c.why { wrong.push("${c.case}: \"$why\"") }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}

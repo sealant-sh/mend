@@ -186,8 +186,8 @@ describe("an import's plan", () => {
 describe("a Brokered secret in the console", () => {
   const brokered: EnvEntry = { name: "STRIPE_KEY", delivery: "brokered", placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", header: "authorization", hosts: ["api.stripe.com", "files.stripe.com"], ports: [443], methods: ["GET"], paths: ["/v1/"] };
   it("says where it goes in the words mend env uses, and each host the policy does not reach", () => {
-    expect(deliveryWords(brokered)).toBe("Brokered, as mend_sec_abcdefghijklmnopqrstuvwx, in the authorization header to api.stripe.com, files.stripe.com, for GET and paths /v1/.");
-    expect(reachWords({ name: "K", header: "x-api-key", hosts: ["a.example"], ports: [8443] })).toBe("in the x-api-key header to a.example on port 8443, for any method and any path");
+    expect(deliveryWords(brokered)).toBe("Brokered, as mend_sec_abcdefghijklmnopqrstuvwx, in the Authorization header to api.stripe.com, files.stripe.com, for GET and paths /v1/.");
+    expect(reachWords({ name: "K", header: "x-api-key", hosts: ["a.example"], ports: [8443] })).toBe("in the X-Api-Key header to a.example on port 8443, for any method and any path");
     expect(deliveryWords({ ...brokered, unreached: ["files.stripe.com"] })).toContain("does not reach files.stripe.com now, so the proxy sends it nowhere there.");
     expect(deliveryWords({ name: "D", delivery: "direct" })).toBe("Direct: in the environment of the agent and what it runs.");
   });

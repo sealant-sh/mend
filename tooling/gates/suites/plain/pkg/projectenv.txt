@@ -1,6 +1,7 @@
 # The tests of pkg/projectenv that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 projectenv.a .env file is read as entries, and each line it cannot read is said with why, never what it holds
+projectenv.a header's name is said capitalised, each part between hyphens
 projectenv.a name is a shell's, and never Mend's own, the workspace's or one the agents read
 projectenv.a name that looks like a secret's is routed to the secrets, as main's import routes it
 projectenv.a placeholder is mend_sec_ and 24 letters and digits, and nothing else reads as one
@@ -9,6 +10,7 @@ projectenv.a secret never opens a host: under Restricted, each of its hosts must
 projectenv.a value holds any bytes but NUL, up to 32 KiB, and a project at most 200 entries and 256 KiB
 projectenv.a value that other tools would expand is told apart, since nothing expands it here
 projectenv.every .env case in the file web's tests read too parses as it says
+projectenv.every case in the file web's tests read too of where a secret goes says whether its value is needed, in the server's words
 projectenv.every routing case in the file web's tests read too goes to its lane, for its reason
 projectenv.lanes and deliveries have codes of their own, and nothing else reads as one
 projectenv.where a secret goes may narrow with no value, and needs its value given again to go anywhere more

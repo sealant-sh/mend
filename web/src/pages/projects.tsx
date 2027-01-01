@@ -306,7 +306,7 @@ export function ProjectPage({ id, me }: { readonly id: string; readonly me: Me }
           />
         </SettingSection>
         <NetworkSection project={p.id} owner={owner} ask={networkAsk} />
-        <EnvSection project={p.id} />
+        <EnvSection project={p.id} owner={owner} onNetwork={() => setNetworkAsk((n) => n + 1)} />
         <DeleteSection p={p} />
       </div>
     </div>

@@ -26,7 +26,7 @@ import { sentence } from "#/lib/words.ts";
  * reads it again every few seconds until each is on it.
  */
 
-const networkQuery = (project: string) =>
+export const networkQuery = (project: string) =>
   queryOptions({
     queryKey: ["network", project],
     queryFn: () => read(getNetwork(project)),

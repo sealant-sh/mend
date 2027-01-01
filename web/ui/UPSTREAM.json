@@ -49,6 +49,7 @@
   "changed": {
     "package.json": "exact versions in place of main's catalog:, main's resolved ones; no gallery, lint or test scripts, and only the dependencies the copied files import",
     "README.md": "a first paragraph says where the copy comes from and how it is checked",
-    "tsconfig.json": "extends web/tsconfig.base.json in place of main's @mend/typescript package; only src is included"
+    "tsconfig.json": "extends web/tsconfig.base.json in place of main's @mend/typescript package; only src is included",
+    "src/components/ui/alert-dialog.tsx": "AlertDialogCancel is 44 px high on a phone (max-lg:h-11), as every other button of a dialog is there, so no dialog has to say it"
   }
 }

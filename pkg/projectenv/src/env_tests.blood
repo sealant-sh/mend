@@ -89,6 +89,13 @@ test "lanes and deliveries have codes of their own, and nothing else reads as on
     assert delivery_of(Delivery.Direct.code()) == .Some(.Direct) && delivery_of(Delivery.Brokered.code()) == .Some(.Brokered) && delivery_of("") is .None
 }
 
+test "a header's name is said capitalised, each part between hyphens" {
+    assert header_shown("authorization") == "Authorization"
+    assert header_shown("x-api-key") == "X-Api-Key"
+    assert header_shown("X-API-KEY") == "X-API-KEY"
+    assert header_shown("") == ""
+}
+
 priv fn reach(header: str, hosts: Vec<str>, ports: Vec<u64>) -> Reach { Reach { brokered: true, header: header.clone(), hosts: hosts.clone(), ports: ports.clone() } }
 
 test "where a secret goes may narrow with no value, and needs its value given again to go anywhere more" {

@@ -199,15 +199,15 @@ test "mend env shows where a Brokered secret goes and the placeholder the worksp
     let e = api.ProjectEnv { project: "p1", revision: 3, secrets: [s] }
     let text = env_text("web", e)
     assert text.contains("  STRIPE_KEY  brokered, set 2027-01-01T00:00:00Z\n")
-    assert text.contains("    as mend_sec_abcdefghijklmnopqrstuvwx, in the authorization header to api.stripe.com, files.stripe.com, for GET and paths /v1/\n")
+    assert text.contains("    as mend_sec_abcdefghijklmnopqrstuvwx, in the Authorization header to api.stripe.com, files.stripe.com, for GET and paths /v1/\n")
     assert text.contains("does not reach files.stripe.com now, so the proxy sends it nowhere there")
     let wide = api.EnvEntry { name: "K", delivery: "brokered", placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", header: "x-api-key", hosts: ["a.example"], ports: [8443] }
-    assert rule_text(wide) == "as mend_sec_abcdefghijklmnopqrstuvwx, in the x-api-key header to a.example on port 8443, for any method and any path"
+    assert rule_text(wide) == "as mend_sec_abcdefghijklmnopqrstuvwx, in the X-Api-Key header to a.example on port 8443, for any method and any path"
     // A Direct secret says no rule.
     let direct = api.ProjectEnv { project: "p1", revision: 3, secrets: [api.EnvEntry { name: "D", delivery: "direct", set_at: "t" }] }
     assert !env_text("web", direct).contains(" as ")
     let said = brokered_words(api.EnvEntry { name: "STRIPE_KEY", delivery: "brokered", placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", header: "authorization", hosts: ["api.stripe.com"], ports: [443] })
-    assert said.contains("holds mend_sec_abcdefghijklmnopqrstuvwx in its place as $$STRIPE_KEY") && said.contains("only in the authorization header to api.stripe.com, for any method and any path.")
+    assert said.contains("holds mend_sec_abcdefghijklmnopqrstuvwx in its place as $$STRIPE_KEY") && said.contains("only in the Authorization header to api.stripe.com, for any method and any path.")
     // What a host there can do with it, once.
     assert said.contains(TRUSTED_HOSTS) && said.split(TRUSTED_HOSTS).len() == 2
 }
