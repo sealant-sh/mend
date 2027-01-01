@@ -150,6 +150,20 @@ pub fn tool_call_ok(c: ToolCall) -> bool {
     op_ok(c.op) && !c.tool.is_empty() && c.tool.len() <= MAX_TOOL && c.arguments.len() <= MAX_TOOL_BYTES
 }
 
+/// Whether a guest's `Calls` is within bounds as a whole: at most `MAX_TOOL_CALLS`, each within
+/// bounds, at most `MAX_HELD_BYTES` of arguments, and no op twice.
+pub fn tool_calls_ok(calls: Vec<ToolCall>) -> bool {
+    if calls.len() > MAX_TOOL_CALLS { return false }
+    let held: u64 = 0
+    let ops: Vec<str> = []
+    for c in calls {
+        if !tool_call_ok(c) || ops.contains(c.op) { return false }
+        held += c.arguments.len()
+        ops.push(c.op.clone())
+    }
+    held <= MAX_HELD_BYTES
+}
+
 /// Whether `h` can name a chain's capture: a chain name of 1 to 64 of `a-z`, `0-9`, `-` and
 /// `_`, and a 32-byte id.
 pub fn head_ok(h: Head) -> bool {

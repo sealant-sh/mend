@@ -1098,6 +1098,9 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
         let lends = (s.login is .Some(l) && !l.brokered.is_empty()) || (s.git is .Some(g) && !g.lends.is_empty())
         if lends && now_ms() > s.brokered_ms + BROKER_AGAIN_MS { if s.login is .Some(l) { put_brokered(mut s, l)? } else { let _ = broker_all(mut s) catch { e => fail Lost { why: "giving the workspace's proxy the Git login: ${show_runtime(e)}" } } } }
         advance(mut s, mut r, mut c, up)?
+        // The agent's calls of Mend's tools, while it is up: in a turn or between turns, since a
+        // call given up must be told too.
+        tend_tools(mut s, mut c) catch { b => fail b }
         match pump(mut c, mut r.follow, mut r.out, PUMP_MS)? {
             .Idle => {},
             .Lost { why } => {

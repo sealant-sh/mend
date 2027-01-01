@@ -130,10 +130,9 @@ priv struct Guest {
     /// The tools socket's listener, -1 when there is none.
     tools_listen: i32 = -1
     tool_clients: Vec<ToolClient> = []
-    /// The calls held until the node answers them, and the ops of those whose caller went away,
-    /// to be said once.
+    /// The calls held until the node answers them. One whose caller went away is dropped: the node
+    /// sees it missing from the next `Calls`.
     calls: Vec<guestproto.ToolCall> = []
-    calls_gone: Vec<str> = []
     dir: str
     opts: Options
     euid: i64
@@ -571,10 +570,7 @@ priv fn handle(mut g: Guest, ci: u64, id: u64, req: guestproto.Request, now: u64
         },
         .Status => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
         .Close { .. } => return g.sv.handle(mut g.clients, g.clients[ci].key, id, req, now, running(g)),
-        .ToolCalls => {
-            let gone = std.mem.take(mut g.calls_gone)
-            return .Some(.Calls { calls: g.calls.clone(), gone })
-        },
+        .ToolCalls => return .Some(.Calls { calls: g.calls.clone() }),
         .ToolDone { op, result } => {
             tool_done(mut g, op, result)
             return .Some(.Done)
@@ -1117,7 +1113,6 @@ priv fn on_tool_client(mut g: Guest, ti: u64, now: u64) needs { std.Log, Sys } {
             g.tool_clients[ti].op = op.clone()
             // A call made again, by a caller that lost its connection, is the same call.
             if (g.calls.find { k => k.op == op }) is .None { g.calls.push(call) }
-            g.calls_gone.retain { o => o != op }
             std.Log.log(.Info, "guest.tools", "took a tool call", [.Str(telemetry.OUTCOME, "taken")])
         },
         .Err(why) => answer_tool(mut g.tool_clients[ti], tools.call_result(why, true)),
@@ -1131,24 +1126,26 @@ priv fn take_call(g: Guest, line: [u8], now: u64) -> Result<guestproto.ToolCall,
     let .Ok(v) = parsed else { return .Err("a tool call is one line of JSON") }
     let op = match try v.get("op") { .Ok(.Str { value }) => value, _ => return .Err("a tool call names its op") }
     if !guestproto.op_ok(op) { return .Err("an op is 8 to ${guestproto.MAX_OP} of letters, digits, '.', '_' and '-'") }
-    let tool = match try v.get("tool") { .Ok(.Str { value }) => value, _ => return .Err("a tool call names its tool") }
-    if tool.is_empty() || tool.len() > guestproto.MAX_TOOL { return .Err("no such tool") }
+    let name = match try v.get("tool") { .Ok(.Str { value }) => value, _ => return .Err("a tool call names its tool") }
+    let .Some(tool) = tools.tool_named(name) else { return .Err("Mend has no tool called that") }
     let arguments = match try v.get("arguments") { .Ok(a) => a.encode(), .Err(_) => "{}" }
-    if arguments.len() > guestproto.MAX_TOOL_BYTES { return .Err("a call's arguments are at most ${guestproto.MAX_TOOL_BYTES} bytes") }
-    .Ok(guestproto.ToolCall { op, tool, arguments, at_ms: now })
+    let most = std.num.min(tool.max_arguments(), guestproto.MAX_TOOL_BYTES)
+    if arguments.len() > most { return .Err("a call of ${tool.name()} takes at most $most bytes of arguments") }
+    // All the calls held fit one answer to the node, whatever each holds.
+    let held: u64 = 0
+    for k in g.calls { if k.op != op { held += k.arguments.len() } }
+    if held + arguments.len() > guestproto.MAX_HELD_BYTES { return .Err("the workspace holds as many tool calls as it can now: wait for one to end") }
+    .Ok(guestproto.ToolCall { op, tool: tool.name(), arguments, at_ms: now })
 }
 
-/// A tool connection closed before its answer: its call is given up, and the node is told once.
+/// A tool connection closed before its answer: its call is given up, and the node sees it gone.
 priv fn tool_client_gone(mut g: Guest, ti: u64) {
     let op = g.tool_clients[ti].op.clone()
     g.tool_clients[ti].dead = true
     if op.is_empty() || g.tool_clients[ti].done { return }
     // Another connection may have made the same call again.
     if (g.tool_clients.find { c => !c.dead && c.op == op }) is .Some(_) { return }
-    if (g.calls.find { k => k.op == op }) is .Some(_) {
-        g.calls.retain { k => k.op != op }
-        if !g.calls_gone.contains(op) { g.calls_gone.push(op) }
-    }
+    g.calls.retain { k => k.op != op }
 }
 
 /// The node's answer to call `op`: written to each connection that made it, and the call
@@ -1159,8 +1156,8 @@ priv fn tool_done(mut g: Guest, op: str, result: str) needs { std.Log } {
     // said as one, never passed on to break the caller's lines.
     let parsed = try std.json.decode_value_bytes(std.bytes.of_str(result).view_of(), 32)
     let line = match parsed {
-        .Ok(v) => v.encode(),
-        .Err(_) => {
+        .Ok(v) if result.len() <= guestproto.MAX_RESULT_BYTES => v.encode(),
+        _ => {
             std.Log.log(.Warn, "guest.tools", "the node's answer to a call is not JSON", [.Str(telemetry.ERROR_KIND, "bad_answer"), .Str(telemetry.ERROR_PLACE, "guest.tools.done")])
             tools.call_result("Mend's answer to this call could not be read: whether it was done is not known; ask the person", true)
         },

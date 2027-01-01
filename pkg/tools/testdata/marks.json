@@ -1,5 +1,5 @@
 {
-  "about": "What a person is shown of text an agent wrote, before they say yes (docs/blood-git-logins.md, 8): each control (C0 but the newline, DEL, C1), each character that changes direction and each that takes no width is shown as ⟨U+XXXX⟩ in place, each byte that is not UTF-8 as ⟨0xXX⟩, and everything else as it is. pkg/tools's tests (`visible`) and web's read this same file, so `mend answer` and the console can't differ. `hex` is the text's bytes; `shown` what a person reads; `hidden` whether anything was marked.",
+  "about": "What a person is shown of text an agent wrote, before they say yes (docs/blood-git-logins.md, 8): each control (C0 but the newline, DEL, C1), the line and paragraph separators, each character that changes direction, takes no width or looks blank, and each selector that can carry text no one sees is shown as ⟨U+XXXX⟩ in place; U+FE0F is left as it is only right after a character that is not itself one of these, and marked anywhere else, so a run of them cannot carry text; each byte that is not UTF-8 is ⟨0xXX⟩; everything else is as it is. pkg/tools's tests (`visible`, `has_hidden`) and web's read this same file, so `mend answer` and the console can't differ. `hex` is the text's bytes; `shown` what a person reads; `hidden` whether anything was marked.",
   "cases": [
     {
       "case": "plain text and a newline stay as they are",
@@ -41,6 +41,72 @@
       "case": "word joiner, invisible operators, soft hyphen, CGJ, Mongolian vowel separator, BOM",
       "hex": "e281a0e281a1e281a4c2adcd8fe1a08eefbbbf78",
       "shown": "⟨U+2060⟩⟨U+2061⟩⟨U+2064⟩⟨U+00AD⟩⟨U+034F⟩⟨U+180E⟩⟨U+FEFF⟩x",
+      "hidden": true
+    },
+    {
+      "case": "the line and paragraph separators",
+      "hex": "6f6e65e280a874776fe280a97468726565",
+      "shown": "one⟨U+2028⟩two⟨U+2029⟩three",
+      "hidden": true
+    },
+    {
+      "case": "U+2065 and the deprecated format characters U+206A to U+206F",
+      "hex": "61e281a5e281aae281abe281ace281ade281aee281af62",
+      "shown": "a⟨U+2065⟩⟨U+206A⟩⟨U+206B⟩⟨U+206C⟩⟨U+206D⟩⟨U+206E⟩⟨U+206F⟩b",
+      "hidden": true
+    },
+    {
+      "case": "interlinear annotation U+FFF9 to U+FFFB",
+      "hex": "61efbfb962efbfba63efbfbb64",
+      "shown": "a⟨U+FFF9⟩b⟨U+FFFA⟩c⟨U+FFFB⟩d",
+      "hidden": true
+    },
+    {
+      "case": "the Hangul fillers and the empty Braille pattern look blank",
+      "hex": "e1859fe185a0e385a4efbea0e2a080",
+      "shown": "⟨U+115F⟩⟨U+1160⟩⟨U+3164⟩⟨U+FFA0⟩⟨U+2800⟩",
+      "hidden": true
+    },
+    {
+      "case": "Mongolian's variation selectors U+180B to U+180D and U+180F",
+      "hex": "e1a0a0e1a08be1a08ce1a08de1a08f",
+      "shown": "ᠠ⟨U+180B⟩⟨U+180C⟩⟨U+180D⟩⟨U+180F⟩",
+      "hidden": true
+    },
+    {
+      "case": "musical formatting U+1D173 to U+1D17A",
+      "hex": "f09d85b3f09d85b4f09d85b5f09d85b6f09d85b7f09d85b8f09d85b9f09d85ba",
+      "shown": "⟨U+1D173⟩⟨U+1D174⟩⟨U+1D175⟩⟨U+1D176⟩⟨U+1D177⟩⟨U+1D178⟩⟨U+1D179⟩⟨U+1D17A⟩",
+      "hidden": true
+    },
+    {
+      "case": "variation selectors U+FE00 to U+FE0E, after a letter too",
+      "hex": "61efb88062efb88e63efb88d",
+      "shown": "a⟨U+FE00⟩b⟨U+FE0E⟩c⟨U+FE0D⟩",
+      "hidden": true
+    },
+    {
+      "case": "the supplementary variation selectors U+E0100 to U+E01EF",
+      "hex": "78f3a08480f3a087af79",
+      "shown": "x⟨U+E0100⟩⟨U+E01EF⟩y",
+      "hidden": true
+    },
+    {
+      "case": "U+FE0F after an ordinary emoji or a character is left as it is",
+      "hex": "e29da4efb88f206f6b20e298baefb88f",
+      "shown": "❤️ ok ☺️",
+      "hidden": false
+    },
+    {
+      "case": "a run of U+FE0F is marked after the first",
+      "hex": "e29da4efb88fefb88fefb88f",
+      "shown": "❤️⟨U+FE0F⟩⟨U+FE0F⟩",
+      "hidden": true
+    },
+    {
+      "case": "U+FE0F at the start, after a hidden character, or after a bad byte is marked",
+      "hex": "efb88f61e2808befb88fffefb88f",
+      "shown": "⟨U+FE0F⟩a⟨U+200B⟩⟨U+FE0F⟩⟨0xFF⟩⟨U+FE0F⟩",
       "hidden": true
     },
     {

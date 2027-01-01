@@ -1,0 +1,133 @@
+namespace node
+
+// The agent's calls of Mend's tools, as the node carries them (docs/blood-git-logins.md, 8). The
+// guest holds each call until the node answers it (`ToolCalls`, `ToolDone`). While the agent runs,
+// the slot looks every `TOOLS_LOOK_MS`:
+// - a call it has not taken: it saves the files as they are now (a mark, on the turn's own
+//   connection), keeps the call in the session's record, and posts it (`POST /node/tools`) with
+//   the mark's capture and the session's tools token, which never reaches the workspace;
+// - a call it took and the server has not answered: posted again every `TOOL_AGAIN_MS`, under the
+//   same op, which the server answers with where it stands;
+// - a call it took that the guest holds no more: given up, and the server told so. The guest drops
+//   a call whose caller went away; a guest that started again holds none, so all are given up.
+// The record is the session's own file, so a node that starts again knows which calls it took, and
+// gives up those the guest dropped meanwhile. The server answers a repeat of an op with its first
+// answer, so a cut never makes two of anything.
+
+/// How often a running agent's calls are looked for, and how often one that waits is asked after.
+priv const TOOLS_LOOK_MS: u64 = 500
+priv const TOOL_AGAIN_MS: u64 = 2_000
+/// The longest wait between two posts of a call the server did not hear.
+priv const TOOL_BACKOFF_MS: u64 = 30_000
+/// How long one post may take: it is on the slot's own thread.
+priv const TOOL_POST_MS: u64 = 5_000
+
+/// The session's tools token and the tools it may call, as the server sent them: in memory only,
+/// never shown, as a login's files are; it goes out only in the body of a post.
+@derive(Eq, Show)
+pub struct ToolsNow {
+    pub token: nodeproto.ToolsToken
+    pub tools: Vec<str>
+}
+
+/// Whether call `r` is due to be posted.
+priv fn tool_due(r: ToolOpRec, now: u64) -> bool { now >= r.next_ms }
+
+/// What the agent is told when Mend's tools cannot take its call at all.
+priv fn refused_call(why: str) -> str { tools.call_result(why, true) }
+
+/// Looks after the agent's tool calls, on the connection the slot has while the agent is up.
+pub fn tend_tools(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { std.Log, ossl.Sys, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Broke } {
+    let now = now_ms()
+    if now < s.tools_look_ms { return }
+    s.tools_look_ms = now + TOOLS_LOOK_MS
+    let looked = try c.tool_calls()
+    let .Ok(calls) = looked else {
+        // A guest that cannot say is asked again at the next look; its calls wait meanwhile.
+        return
+    }
+    if !guestproto.tool_calls_ok(calls) {
+        std.Log.log(.Warn, "node.tools", "session ${s.st.session}: its guest holds calls out of bounds; none is taken", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.ERROR_KIND, "invalid"), .Str(telemetry.ERROR_PLACE, "node.tools.tend")])
+        return
+    }
+    let changed = false
+    // Those it took that the guest holds no more were given up.
+    for r in mut s.st.tool_ops {
+        if r.state == "taken" && (calls.find { k => k.op == r.op }) is .None {
+            r.state = "gone"
+            r.next_ms = 0
+            changed = true
+            std.Log.log(.Info, "node.tools", "session ${s.st.session}: the agent gave up a call of ${r.tool}", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.OUTCOME, "gone")])
+        }
+    }
+    for k in calls {
+        if (s.st.tool_ops.find { r => r.op == k.op }) is .Some(_) { continue }
+        let allowed = match s.tools { .Some(t) => t.tools.contains(k.tool), .None => false }
+        if !allowed {
+            let _ = try c.tool_done(k.op, refused_call("Mend's tool ${k.tool} is not on for this session: nothing was done")) // discard: a call not answered now is answered at the next look
+            continue
+        }
+        // The files as they are now, saved first: what is asked about is the work as the call
+        // found it. A save that fails is posted with why, so the server says it and ends the call.
+        let (n, why) = if s.st.moved || lease_fenced(s.cfg.ctx.root, s.st.workspace) { (0u64, "another workspace took over") } else { mark_now(mut c) }
+        s.st.tool_ops.push(ToolOpRec { op: k.op.clone(), tool: k.tool.clone(), arguments: k.arguments.clone(), n, why: why.clone(), state: "taken" })
+        changed = true
+        std.Log.log(.Info, "node.tools", "session ${s.st.session}: took a call of ${k.tool}: capture $n${if why.is_empty() { "" } else { " ($why)" }}", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.OUTCOME, "taken")])
+    }
+    if changed { save(s)? }
+    post_due(mut s, mut c, now)?
+}
+
+/// Posts each call that is due, in order; after a post the server did not hear, no more this look.
+priv fn post_due(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, now: u64) needs { std.Log, ossl.Sys, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Broke } {
+    let .Some(t) = s.tools.clone() else {
+        // No token here yet (a node that started again before the server sent it): they wait.
+        return
+    }
+    let done: Vec<str> = []
+    for i in 0u64..s.st.tool_ops.len() {
+        let r = s.st.tool_ops[i].clone()
+        if !tool_due(r, now) { continue }
+        let word = nodeproto.ToolWord { session: s.st.session.clone(), op: r.op.clone(), tool: r.tool.clone(), arguments: r.arguments.clone(), n: r.n, why: r.why.clone(), gone: r.state == "gone", token: std.Redacted.new(t.token.token.clone()) }
+        let said = try post_json<nodeproto.ToolWord, nodeproto.ToolState>(s.cfg.reach, "/node/tools", word, TOOL_POST_MS)
+        match said {
+            .Ok(st) => {
+                if st.state == "done" {
+                    if r.state == "taken" {
+                        let result = if st.result.len() > guestproto.MAX_RESULT_BYTES { refused_call("Mend's answer to this call was too long to give: whether it was done isn't known: check the session's landings or ask the person") } else { st.result.clone() }
+                        let gave = try c.tool_done(r.op, result)
+                        // An answer the guest did not take is given again at the next look: the
+                        // server answers the op the same way.
+                        if gave is .Err(_) { continue }
+                    }
+                    done.push(r.op.clone())
+                    std.Log.log(.Info, "node.tools", "session ${s.st.session}: a call of ${r.tool} is answered", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.OUTCOME, "answered")])
+                } else {
+                    s.st.tool_ops[i].next_ms = now + TOOL_AGAIN_MS
+                    s.st.tool_ops[i].tries = 0
+                }
+            },
+            .Err(a) => {
+                if a.status >= 400 && a.status < 500 {
+                    // The server's answer: it will not take the call. The agent is told so.
+                    std.Log.log(.Warn, "node.tools", "session ${s.st.session}: the server refused a call of ${r.tool}: ${a.status}", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.ERROR_KIND, "refused"), .Str(telemetry.ERROR_PLACE, "node.tools.post")])
+                    if r.state == "taken" {
+                        let gave = try c.tool_done(r.op, refused_call("Mend's server refused the call: nothing was done"))
+                        if gave is .Err(_) { continue }
+                    }
+                    done.push(r.op.clone())
+                    continue
+                }
+                let wait = std.num.min(TOOL_AGAIN_MS << std.num.min(r.tries + 1, 4), TOOL_BACKOFF_MS)
+                s.st.tool_ops[i].next_ms = now + wait
+                s.st.tool_ops[i].tries = r.tries + 1
+                std.Log.log(.Warn, "node.tools", "session ${s.st.session}: the server did not hear a call of ${r.tool} (${a.status}); it is posted again", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.ERROR_KIND, "unreachable"), .Str(telemetry.ERROR_PLACE, "node.tools.post")])
+                break
+            },
+        }
+    }
+    if !done.is_empty() {
+        s.st.tool_ops.retain { r => !done.contains(r.op) }
+        save(s)?
+    }
+}

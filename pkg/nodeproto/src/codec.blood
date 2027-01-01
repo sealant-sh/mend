@@ -292,6 +292,11 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
             }
             .None
         },
+        .Tools { session, token, tools } => {
+            if !is_uuid(session) || tools.len() > MAX_TOOLS || (tools.is_empty() != token.token.is_empty()) || token.token.len() > 512 { return .Some("tools") }
+            for t in tools { if t.is_empty() || t.len() > 64 { return .Some("tools") } }
+            .None
+        },
     }
 }
 
@@ -299,6 +304,6 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
 pub fn ToNode.session(m: ToNode) -> str {
     match m {
         .Welcome { .. } | .Beat | .Reports { .. } => "",
-        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } | .Answer { session, .. } | .Login { session, .. } | .Git { session, .. } | .Network { session, .. } | .Env { session, .. } => session.clone(),
+        .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } | .Answer { session, .. } | .Login { session, .. } | .Git { session, .. } | .Network { session, .. } | .Env { session, .. } | .Tools { session, .. } => session.clone(),
     }
 }

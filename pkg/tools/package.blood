@@ -5,6 +5,6 @@ Package {
     // arguments, the marks that make hidden characters visible, and which files a forge runs. Pure.
     caps: []
     // Its tests read the marks' cases web's read too (testdata/marks.json).
-    test_caps: [.Fs]
+    test_caps: [.Fs, .Clock]
     deps: []
 }

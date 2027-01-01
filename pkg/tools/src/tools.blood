@@ -9,6 +9,9 @@ pub enum Tool { Land }
 
 pub fn Tool.name(t: Tool) -> str { match t { .Land => "land" } }
 
+/// The most bytes of arguments, as JSON, a call of `t` takes: a name, for `land`.
+pub fn Tool.max_arguments(t: Tool) -> u64 { match t { .Land => 65_536 } }
+
 /// The tool named `name`, or `None`.
 pub fn tool_named(name: str) -> Option<Tool> { if name == "land" { .Some(.Land) } else { .None } }
 

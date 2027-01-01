@@ -135,20 +135,16 @@ priv fn TRig.ask(r: TRig, req: guestproto.Request) -> guestproto.Reply needs { S
     got?
 }
 
-/// The calls and the ops said gone since the first look, once `ok` holds of them, within 20 s.
-priv fn TRig.calls_when(r: TRig, ok: (Vec<guestproto.ToolCall>, Vec<str>) -> bool) -> (Vec<guestproto.ToolCall>, Vec<str>) needs { Sys } {
+/// The calls the guest holds, once `ok` holds of them, within 20 s.
+priv fn TRig.calls_when(r: TRig, ok: Vec<guestproto.ToolCall> -> bool) -> Vec<guestproto.ToolCall> needs { Sys } {
     let calls: Vec<guestproto.ToolCall> = []
-    let gone: Vec<str> = []
     for _ in 0..1000 {
         let rep = r.ask(.ToolCalls) ?? guestproto.Reply.Done
-        if rep is .Calls { calls: c, gone: g } {
-            calls = c.clone()
-            for o in g { gone.push(o.clone()) }
-        }
-        if ok(calls.clone(), gone.clone()) { break }
+        if rep is .Calls { calls: c } { calls = c.clone() }
+        if ok(calls.clone()) { break }
         let _ = Sys.sleep_ms(20)
     }
-    (calls, gone)
+    calls
 }
 
 /// What the tools socket answers line `line`, sent as any process of the workspace might.
@@ -186,7 +182,7 @@ priv fn answered_one_line(r: TRig, mut bad: Vec<str>) needs { std.sys.Process, S
     ck(mut bad, r.answer(1).contains("\"serverInfo\""), "initialize answered")
     ck(mut bad, r.answer(2).contains("\"name\":\"land\""), "tools/list answered")
     // The call is the guest's until the node answers: the agent has no answer meanwhile.
-    let (calls, _) = r.calls_when({ c, _ => c.len() == 1 })
+    let calls = r.calls_when({ c => c.len() == 1 })
     if calls.len() != 1 {
         bad.push("one call waits, not ${calls.len()}")
         return
@@ -196,7 +192,7 @@ priv fn answered_one_line(r: TRig, mut bad: Vec<str>) needs { std.sys.Process, S
     ck(mut bad, calls[0].op.starts_with("tool-") && calls[0].op.len() == 29, "the op is tool- and 24 hex digits: ${calls[0].op}")
     ck(mut bad, !r.out().contains("\"id\":3"), "no answer before the node's")
     // A call asked for again is the same one, still waiting.
-    let (again, _) = r.calls_when({ c, _ => c.len() == 1 })
+    let again = r.calls_when({ c => c.len() == 1 })
     ck(mut bad, again.len() == 1 && again[0].op == calls[0].op, "the same call, asked again")
     // An answer that is not one line of JSON is said as unreadable, never passed on.
     ck(mut bad, r.ask(.ToolDone { op: calls[0].op.clone(), result: "{\"content\":\n[" })? is .Done, "the bad answer taken")
@@ -206,7 +202,7 @@ priv fn answered_one_line(r: TRig, mut bad: Vec<str>) needs { std.sys.Process, S
     ck(mut bad, r.ask(.ToolDone { op: calls[0].op.clone(), result: tools.call_result("again", false) })? is .Done, "an answer again taken")
     // The next call waits while one is under way, and the one after it is refused at once.
     r.go("second")
-    let (next, _) = r.calls_when({ c, _ => c.len() == 1 && c[0].arguments.contains("fix-two") })
+    let next = r.calls_when({ c => c.len() == 1 && c[0].arguments.contains("fix-two") })
     if next.len() != 1 || next[0].op == calls[0].op {
         bad.push("the second call waits with an op of its own")
         return
@@ -216,7 +212,7 @@ priv fn answered_one_line(r: TRig, mut bad: Vec<str>) needs { std.sys.Process, S
     ck(mut bad, r.ask(.ToolDone { op: next[0].op.clone(), result: tools.call_result("landed as mend/fix-two\nline two", false) })? is .Done, "the answer taken")
     let second = r.answer(4)
     ck(mut bad, second.contains("landed as mend/fix-two\\nline two") && second.contains("\"isError\":false"), "the answer, whole on one line: $second")
-    let (left, _) = r.calls_when({ c, _ => c.is_empty() })
+    let left = r.calls_when({ c => c.is_empty() })
     ck(mut bad, left.is_empty(), "no call left")
     r.go("close")
     ck(mut bad, till_sh("test \"$$(cat '${r.dir}/agent.exit' 2>/dev/null)\" = 0"), "the agent's side ends well")
@@ -245,7 +241,7 @@ priv fn given_up(r: TRig, mut bad: Vec<str>) needs { std.sys.Process, Sys } fail
         bad.push("the agent did not start")
         return
     }
-    let (calls, _) = r.calls_when({ c, _ => c.len() == 1 })
+    let calls = r.calls_when({ c => c.len() == 1 })
     if calls.len() != 1 {
         bad.push("one call waits, not ${calls.len()}")
         return
@@ -253,30 +249,27 @@ priv fn given_up(r: TRig, mut bad: Vec<str>) needs { std.sys.Process, Sys } fail
     let op = calls[0].op.clone()
     r.go("cancel")
     ck(mut bad, r.answer(6).contains("\"result\":{}"), "a ping answered after the cancel")
-    let (after, gone) = r.calls_when({ c, g => c.is_empty() && g.contains(op) })
-    ck(mut bad, after.is_empty() && gone == [op.clone()], "the cancelled call said gone")
-    // Said once: the next read has it no more.
-    let (_, gone_again) = r.calls_when({ _, _ => true })
-    ck(mut bad, gone_again.is_empty(), "gone said once")
+    let after = r.calls_when({ c => c.is_empty() })
+    ck(mut bad, after.is_empty(), "the cancelled call is held no more")
     ck(mut bad, r.ask(.ToolDone { op: op.clone(), result: tools.call_result("landed", false) })? is .Done, "a late answer taken")
     ck(mut bad, !r.out().contains("\"id\":3"), "no answer to a cancelled call")
     // The agent ending gives up its call the same way.
     r.go("again")
-    let (second, _) = r.calls_when({ c, _ => c.len() == 1 })
+    let second = r.calls_when({ c => c.len() == 1 })
     if second.len() != 1 {
         bad.push("the next call waits")
         return
     }
-    let op2 = second[0].op.clone()
+    ck(mut bad, second[0].op != op, "the next call has an op of its own")
     r.go("close")
-    let (_, gone2) = r.calls_when({ c, g => c.is_empty() && g.contains(op2) })
-    ck(mut bad, gone2 == [op2.clone()], "the call of an agent that ended said gone")
+    let gone = r.calls_when({ c => c.is_empty() })
+    ck(mut bad, gone.is_empty(), "the call of an agent that ended is held no more")
     ck(mut bad, till_sh("test \"$$(cat '${r.dir}/agent.exit' 2>/dev/null)\" = 0"), "the agent's side ends well")
 }
 
 @tag("guest-bin")
 @timeout(ms: 180_000)
-test "a call the agent cancels, or whose agent ends, is said gone to the node once, and its late answer changes nothing" {
+test "a call the agent cancels, or whose agent ends, is held no more, and its late answer changes nothing" {
     provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = tools_bin() else {
             std.test.skip("needs MEND_GUEST_BIN, a built mend-guest")
@@ -298,8 +291,11 @@ priv fn within_bounds(r: TRig, mut bad: Vec<str>) needs { std.sys.Process, Sys }
     ck(mut bad, said(r, "{\"op\":\"short\",\"tool\":\"land\"}").contains("8 to 64"), "a short op refused")
     ck(mut bad, said(r, "{\"op\":\"tool-../../etc\",\"tool\":\"land\"}").contains("8 to 64"), "an op of other characters refused")
     ck(mut bad, said(r, "{\"op\":\"tool-aaaaaaaa\"}").contains("names its tool"), "no tool refused")
-    let (calls, gone) = r.calls_when({ _, _ => true })
-    ck(mut bad, calls.is_empty() && gone.is_empty(), "nothing refused waits")
+    let calls = r.calls_when({ _ => true })
+    ck(mut bad, calls.is_empty(), "nothing refused waits")
+    ck(mut bad, said(r, "{\"op\":\"tool-aaaaaaaa\",\"tool\":\"push\"}").contains("no tool called"), "a tool Mend has not refused")
+    let long = "x".repeat(70_000)
+    ck(mut bad, said(r, "{\"op\":\"tool-aaaaaaaa\",\"tool\":\"land\",\"arguments\":{\"name\":\"$long\"}}").contains("at most 65536 bytes"), "a call's arguments bounded by its tool")
     // The socket is anyone's in the workspace to connect to, in a directory only the guest writes.
     ck(mut bad, tsh_ok("test \"$$(stat -c %a '${r.dir}/tools')\" = 755 && test \"$$(stat -c %a '$sock')\" = 666"), "the modes of the socket and its directory")
 }

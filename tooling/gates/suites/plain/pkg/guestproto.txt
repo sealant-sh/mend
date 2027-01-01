@@ -2,6 +2,7 @@
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 guestproto.a boot with a hostname the guest cannot take is refused
 guestproto.a file write names what is wrong with it
+guestproto.a guest's calls are taken only within bounds as a whole
 guestproto.a head names a chain plainly and an id of 32 bytes
 guestproto.a keep names two roots apart, absolute and plain, and a user
 guestproto.a start is checked before anything runs
@@ -14,5 +15,6 @@ guestproto.every request survives encoding
 guestproto.names are short and safe as file names
 guestproto.random bytes never trap the decoder
 guestproto.the encoding of a call is pinned
+guestproto.the most tool calls a guest holds, each its largest, fit one frame with room to spare
 guestproto.the network a guest is given comes back as it went, and one it cannot use is refused
 guestproto.truncated and padded messages are refused

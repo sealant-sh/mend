@@ -2,15 +2,23 @@ namespace tools
 
 // Which files of a change the forge runs: workflows, CI configuration and the like, which a push to
 // any branch can start with the repository's secrets. It fails safe: it starts broad, folds case,
-// and counts a path reached through a symlink as the path it reaches, and a symlink whose target is
-// one of them. It covers the forge's own files only: a repository whose checks run on each push
-// also runs the tests, scripts and package files the change touched.
+// counts a run directory's own name (a file, a symlink or a submodule put there), counts a path
+// reached through a symlink as the path it reaches, a symlink whose target is one of them, and
+// each path at or under where a symlink at or under a run path leads, whether or not a forge
+// follows that link. It covers the forge's own files only: a repository whose checks run on each
+// push also runs the tests, scripts and package files the change touched.
 
-/// The directories any file under which the forge runs, lower-cased, each with its slash.
-pub const RUN_DIRS: [str; 7] = [".github/", ".gitlab/", ".circleci/", ".buildkite/", ".azure-pipelines/", ".woodpecker/", ".devcontainer/"]
+/// The directories any file under which the forge runs, lower-cased, by their names.
+pub const RUN_DIRS: [str; 9] = [".github", ".gitlab", ".circleci", ".buildkite", ".azure-pipelines", ".woodpecker", ".devcontainer", ".forgejo", ".gitea"]
 
 /// The files at the repository's root the forge runs, lower-cased.
-pub const RUN_FILES: [str; 8] = [".gitlab-ci.yml", ".gitlab-ci.yaml", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".travis.yml", ".drone.yml", ".woodpecker.yml", "cloudbuild.yaml"]
+pub const RUN_FILES: [str; 14] = [
+    ".gitlab-ci.yml", ".gitlab-ci.yaml", "azure-pipelines.yml", "azure-pipelines.yaml", "bitbucket-pipelines.yml", ".travis.yml", ".drone.yml",
+    ".woodpecker.yml", ".woodpecker.yaml", "cloudbuild.yaml", "cloudbuild.yml", ".appveyor.yml", "appveyor.yml", ".cirrus.yml",
+]
+
+/// How many symlinks deep a path is followed: past that it is read as it stands.
+pub const LINK_DEPTH: u64 = 8
 
 /// One path of a change, and, for a symlink, the path it points at, as the commit holds it.
 @derive(Eq, Show)
@@ -19,45 +27,52 @@ pub struct Changed {
     pub link: str = ""
 }
 
-/// Whether the forge runs path `p` of the repository, whatever its case.
+/// Whether the forge runs path `p` of the repository, whatever its case: a run directory, anything
+/// under one, or a run file.
 pub fn runs(p: str) -> bool {
-    let l = ascii_lower(p)
-    for d in RUN_DIRS { if l.starts_with(d) { return true } }
+    let l = ascii_lower(normal(p))
+    for d in RUN_DIRS { if l == d || l.starts_with("$d/") { return true } }
     for f in RUN_FILES { if l == f { return true } }
     if l.starts_with("jenkinsfile") && !l.contains("/") { return true }
     false
 }
 
-/// The paths of `changed` the forge runs, in its order: each that `runs`, each reached through a
-/// symlinked directory of the change that resolves to one (`links` holds every symlink of the
-/// commit's tree, path and target), each symlink whose target does, and each of `included` (the
-/// local files `.gitlab-ci.yml` includes; `included_unread` when they could not be read, which
-/// makes every changed YAML file count).
-pub fn forge_runs(changed: Vec<Changed>, links: Vec<Changed>, included: Vec<str>, included_unread: bool) -> Vec<str> {
-    let out: Vec<str> = []
-    for c in changed {
-        let real = resolve(c.path, links)
-        let hit = runs(c.path) || runs(real) || (!c.link.is_empty() && runs(resolve(join_link(c.path, c.link), links)))
-            || (included.find { i => ascii_lower(normal(i)) == ascii_lower(real) || ascii_lower(normal(i)) == ascii_lower(c.path) }) is .Some(_)
-            || (included_unread && (ascii_lower(c.path).ends_with(".yml") || ascii_lower(c.path).ends_with(".yaml")))
-        if hit && !out.contains(c.path) { out.push(c.path.clone()) }
-    }
-    out
+/// A commit's symlinks, read once: each one's path, lower-cased and normal, to where it leads, the
+/// same way; and where those at or under a run path lead, followed through the others.
+pub struct Links {
+    at: Map<str, str>
+    led: Vec<str>
 }
 
-/// `p` with each of its leading directories that is a symlink of `links` replaced by its target,
-/// as far as 8 links deep (past that it is left as it is, which `runs` reads as it stands).
-pub fn resolve(p: str, links: Vec<Changed>) -> str {
-    let now = normal(p)
-    for _ in 0u64..8 {
+/// `links` (every symlink of the commit's tree, path and target) read once.
+pub fn links_of(links: Vec<Changed>) -> Links {
+    let at: Map<str, str> = Map.new()
+    for l in links {
+        let p = ascii_lower(normal(l.path))
+        if !p.is_empty() { at.insert(p, ascii_lower(normal(join_link(l.path, l.link)))) }
+    }
+    let k = Links { at, led: [] }
+    for l in links {
+        if !runs(l.path) { continue }
+        let t = resolve_in(k, join_link(l.path, l.link))
+        if !t.is_empty() && !k.led.contains(t) { k.led.push(t) }
+    }
+    k
+}
+
+/// `p`, lower-cased and normal, with each leading directory that is a symlink replaced by where it
+/// leads, as far as `LINK_DEPTH` links.
+pub fn resolve_in(k: Links, p: str) -> str {
+    let now = ascii_lower(normal(p))
+    for _ in 0u64..LINK_DEPTH {
+        let parts = std.text.split(now, "/")
+        let pre = ""
         let moved = false
-        for l in links {
-            let dir = normal(l.path)
-            if dir.is_empty() { continue }
-            if now == dir || now.starts_with("$dir/") {
-                let target = normal(join_link(l.path, l.link))
-                let rest: str = now[dir.len()..].clone()
-                now = if target.is_empty() { normal(rest) } else { normal("$target$rest") }
+        for i in 0u64..parts.len() {
+            pre = if i == 0 { parts[0].clone() } else { "$pre/${parts[i]}" }
+            if k.at.get_view(pre) is .Some(t) {
+                let rest: str = now[pre.len()..].clone()
+                now = normal("$t$rest")
                 moved = true
                 break
             }
@@ -65,6 +80,34 @@ pub fn resolve(p: str, links: Vec<Changed>) -> str {
         if !moved { break }
     }
     now
+}
+
+/// Whether `p` (lower-cased and normal) is at or under where a symlink at or under a run path leads.
+priv fn led_to(k: Links, p: str) -> bool {
+    for t in k.led { if p == t || p.starts_with("$t/") { return true } }
+    false
+}
+
+/// The paths of `changed` the forge runs, in its order: each that `runs`; each reached through a
+/// symlinked directory that resolves to one (`links` holds every symlink of the commit's tree,
+/// path and target); each symlink whose target does; each at or under where a symlink at or under
+/// a run path leads; and each of `included` (the local files `.gitlab-ci.yml` includes;
+/// `included_unread` when they could not be read, which makes every changed YAML file count).
+pub fn forge_runs(changed: Vec<Changed>, links: Vec<Changed>, included: Vec<str>, included_unread: bool) -> Vec<str> {
+    let k = links_of(links)
+    let inc: Vec<str> = []
+    for i in included { inc.push(ascii_lower(normal(i))) }
+    let out: Vec<str> = []
+    for c in changed {
+        let lp = ascii_lower(normal(c.path))
+        let real = resolve_in(k, c.path)
+        let hit = runs(lp) || runs(real) || (!c.link.is_empty() && runs(resolve_in(k, join_link(c.path, c.link))))
+            || led_to(k, lp) || led_to(k, real)
+            || inc.contains(lp) || inc.contains(real)
+            || (included_unread && (lp.ends_with(".yml") || lp.ends_with(".yaml")))
+        if hit && !out.contains(c.path) { out.push(c.path.clone()) }
+    }
+    out
 }
 
 /// Where symlink `at` pointing at `target` leads, relative to the repository's root.

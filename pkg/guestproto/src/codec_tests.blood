@@ -46,6 +46,44 @@ priv fn every_request() -> Vec<Request> {
 
 priv fn sample_call() -> ToolCall { ToolCall { op: "tool-0123456789abcdef01234567", tool: "land", arguments: "{\"name\":\"x\"}", at_ms: 12 } }
 
+test "the most tool calls a guest holds, each its largest, fit one frame with room to spare" {
+    // The held bytes go to as few calls as they fill, the rest with the longest op and name.
+    let calls: Vec<ToolCall> = []
+    let left = MAX_HELD_BYTES
+    for i in 0u64..MAX_TOOL_CALLS {
+        let n = std.num.min(left, MAX_TOOL_BYTES)
+        left -= n
+        let op = "op${i}-${"o".repeat(MAX_OP - 4 - "$i".len())}"
+        calls.push(ToolCall { op, tool: "t".repeat(MAX_TOOL), arguments: "\\".repeat(n / 2), at_ms: std.u64.MAX })
+    }
+    assert tool_calls_ok(calls)
+    let body = encode_event(.Reply { id: std.u64.MAX, reply: .Calls { calls } })
+    assert body.len() + 64 * 1_024 < wire.DEFAULT_MAX
+    // An answer at its longest fits too.
+    let done = encode_call(Call { id: std.u64.MAX, request: .ToolDone { op: "o".repeat(MAX_OP), result: "r".repeat(MAX_RESULT_BYTES) } })
+    assert done.len() < wire.DEFAULT_MAX
+}
+
+test "a guest's calls are taken only within bounds as a whole" {
+    let c = sample_call()
+    let big = sample_call()
+    big.arguments = "x".repeat(MAX_TOOL_BYTES)
+    let two = big.clone()
+    two.op = "tool-bbbbbbbbbbbbbbbbbbbbbbbb"
+    let three = big.clone()
+    three.op = "tool-cccccccccccccccccccccccc"
+    assert tool_calls_ok([big.clone(), two.clone()])
+    assert !tool_calls_ok([big, two, three])
+    assert !tool_calls_ok([c.clone(), c.clone()])
+    let many: Vec<ToolCall> = []
+    for i in 0u64..(MAX_TOOL_CALLS + 1) {
+        let x = sample_call()
+        x.op = "tool-${"$i".repeat(8)}"
+        many.push(x)
+    }
+    assert !tool_calls_ok(many)
+}
+
 test "a tool call is taken only within bounds" {
     assert tool_call_ok(sample_call())
     let c = sample_call()
@@ -90,7 +128,7 @@ priv fn every_event() -> Vec<Event> {
         .Reply { id: 13, reply: .Failed { error: .NotRestored { detail: "x" } } },
         .Reply { id: 14, reply: .Status { saved: true, taken: 4, seq: 9, why: "", closed: true } },
         .Reply { id: 15, reply: .Failed { error: .Superseded } },
-        .Reply { id: 16, reply: .Calls { calls: [sample_call()], gone: ["tool-aaaaaaaaaaaaaaaaaaaaaaaa"] } },
+        .Reply { id: 16, reply: .Calls { calls: [sample_call()] } },
     ]
 }
 

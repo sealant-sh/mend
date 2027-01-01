@@ -70,3 +70,40 @@ test "the files a forge runs are found broadly, whatever their case, and through
     assert runs(normal("./.github//workflows/../workflows/a.yml")) && runs(normal("x/../.circleci/config.yml"))
     assert !runs("src/github/x.ts") && !runs("readme.md")
 }
+
+test "a path counts where a symlink at or under a run path leads, and a run directory's own name counts" {
+    // A workflow already in the repository that is a link to a script: the change edits the script.
+    let wf: Vec<Changed> = [Changed { path: ".github/workflows/ci.yml", link: "../../scripts/ci.yml" }]
+    assert forge_runs([Changed { path: "scripts/ci.yml" }, Changed { path: "scripts/other.sh" }], wf, [], false) == ["scripts/ci.yml"]
+    // `.github` made a link in the change itself: the link counts, and where it leads does.
+    let dir: Vec<Changed> = [Changed { path: ".github", link: "ci" }]
+    assert forge_runs([Changed { path: ".github", link: "ci" }, Changed { path: "ci/workflows/x.yml" }, Changed { path: "cid/x.yml" }], dir, [], false) == [".github", "ci/workflows/x.yml"]
+    // A submodule or a file put at a run directory's name counts, in any case.
+    assert forge_runs([Changed { path: ".GITHUB" }, Changed { path: ".gitea" }, Changed { path: ".forgejo/workflows/a.yml" }], [], [], false) == [".GITHUB", ".gitea", ".forgejo/workflows/a.yml"]
+    // A link under a run directory whose target is a directory: all under it counts.
+    let deep: Vec<Changed> = [Changed { path: ".gitlab/ci", link: "../build" }]
+    assert forge_runs([Changed { path: "build/jobs/test.yml" }, Changed { path: "builder/x" }], deep, [], false) == ["build/jobs/test.yml"]
+    // Followed through a chain of links too.
+    let chain: Vec<Changed> = [Changed { path: ".github/workflows", link: "../wf" }, Changed { path: "wf", link: "real/wf" }]
+    assert forge_runs([Changed { path: "real/wf/ci.yml" }], chain, [], false) == ["real/wf/ci.yml"]
+    // The rest of the root files, by name.
+    for f in ["azure-pipelines.yaml", ".woodpecker.yaml", "cloudbuild.yml", ".appveyor.yml", "AppVeyor.yml", ".cirrus.yml"] { assert runs(f) }
+    assert !runs("docs/appveyor.yml")
+}
+
+test "the files a forge runs are found in a large change with many links at once" {
+    provide { std.sys.Host } {
+        let links: Vec<Changed> = []
+        for i in 0u64..5_000 { links.push(Changed { path: "vendor/pkg$i/link", link: "../../lib/mod$i" }) }
+        links.push(Changed { path: ".github/workflows/ci.yml", link: "../../scripts/ci.yml" })
+        let changed: Vec<Changed> = []
+        for i in 0u64..10_000 { changed.push(Changed { path: "src/part${i % 97}/deep/file$i.ts" }) }
+        changed.push(Changed { path: "scripts/ci.yml" })
+        let start = std.sys.Clock.now()
+        let got = forge_runs(changed, links, [], false)
+        let ms = (std.sys.Clock.now() - start) / 1_000_000
+        let _ = dbg("10,000 changed paths and 5,001 links: $ms ms")
+        assert got == ["scripts/ci.yml"]
+        assert ms < 10_000
+    }
+}

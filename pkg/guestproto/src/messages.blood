@@ -4,12 +4,17 @@ namespace guestproto
 /// agent's tool calls (`ToolCalls`, `ToolDone`), which a guest before it would not take.
 pub const VERSION: u8 = 7
 
-/// The most tool calls a guest holds at once, and the longest of a call's op, tool, arguments and
-/// result.
+/// The most tool calls a guest holds at once; the longest op and tool name; the most bytes of
+/// arguments one call holds (as JSON: a pull request's description of GitHub's 65,536 characters,
+/// each escaped at its longest), and all the calls it holds together; and the longest answer. A
+/// `Calls` holding the most of each fits a frame with room to spare (`codec_tests`), so no call a
+/// workspace makes can cut the node's connection.
 pub const MAX_TOOL_CALLS: u64 = 16
 pub const MAX_OP: u64 = 64
 pub const MAX_TOOL: u64 = 64
-pub const MAX_TOOL_BYTES: u64 = 1_048_576
+pub const MAX_TOOL_BYTES: u64 = 393_216
+pub const MAX_HELD_BYTES: u64 = 786_432
+pub const MAX_RESULT_BYTES: u64 = 65_536
 
 /// One call of the agent's to one of Mend's tools, as the guest holds it until the node answers:
 /// its operation id (the same for each try of it), the tool, its arguments as JSON, and when the
@@ -369,8 +374,9 @@ pub enum Reply {
     /// disk before it answers. `why` says what keeps it from saved, for logs. `closed` answers
     /// `Close`.
     Status { saved: bool, taken: u64, seq: u64, why: str, closed: bool }
-    /// The calls `ToolCalls` asked for.
-    Calls { calls: Vec<ToolCall>, gone: Vec<str> }
+    /// The calls `ToolCalls` asked for: every one the guest holds. One the node took that is not
+    /// here any more was given up (its caller went away or cancelled, or the guest started again).
+    Calls { calls: Vec<ToolCall> }
 }
 
 /// A message from the guest.

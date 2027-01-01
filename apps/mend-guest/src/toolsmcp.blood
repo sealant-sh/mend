@@ -34,7 +34,7 @@ pub fn tools_serve(dir: str) -> u8 needs { std.Log, Sys } {
                 answer.clear()
             } else if n <= 0 {
                 std.Log.log(.Warn, "guest.tools", "the guest's tools socket closed before an answer came", [.Str(telemetry.ERROR_KIND, "tools_gone"), .Str(telemetry.ERROR_PLACE, "guest.tools.serve")])
-                if !out_line(tools.result_line(call_id, tools.call_result("the workspace's tools went away before an answer came: nothing is known to have been done; call again", true))) { break }
+                if !out_line(tools.result_line(call_id, tools.call_result("the workspace's tools went away before an answer came: whether it was pushed isn't known: check the session's landings or ask the person before calling again", true))) { break }
                 let _ = Sys.close(call_fd)
                 call_fd = -1
                 call_id = ""
