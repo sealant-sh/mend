@@ -28,6 +28,25 @@ pub fn branch_args(path: str) -> Vec<str> { ["-C", path.clone(), "symbolic-ref",
 /// say the branch twice: the option holds for every name after it.)
 pub fn head_args(path: str) -> Vec<str> { ["-C", path.clone(), "rev-parse", "--verify", "-q", "HEAD^{commit}"] }
 
+/// The repository's object format, `sha1` or `sha256`: both of the pack's repositories, this
+/// machine's and the workspace's, are made in it, or neither indexes nor reads the pack.
+pub fn format_args(path: str) -> Vec<str> { ["-C", path.clone(), "rev-parse", "--show-object-format"] }
+
+/// The format git said, or why not.
+pub fn object_format(said: str) -> Result<str, str> {
+    let f = said.trim()
+    if f == "sha1" || f == "sha256" { .Ok(f) } else { .Err("the repository's object format is '$f', which a workspace cannot take") }
+}
+
+/// Where the node makes what it needs on this machine for a start (the pack's index), in its own
+/// state directory: 0700, and cleared when the node starts to serve (`clear_scratch`).
+pub fn scratch_dir(root: str) -> str { std.path.join(root, "scratch") }
+
+/// Whether git's words for something done on this machine say its disk was full.
+pub fn host_full(why: str) -> bool {
+    why.contains("No space left on device") || why.contains("Disk quota exceeded")
+}
+
 /// A ref and the object it names.
 @derive(Eq, Show)
 pub struct Tip {

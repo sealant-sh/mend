@@ -57,10 +57,15 @@ test "a repository on the node's machine comes in whole, with what came in befor
         let node_log = rig_path(r, "node.log")
         let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
         check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        // What a node that died mid-start leaves in its scratch: a pack of a project's code.
+        let left = std.path.join(rig_path(r, "state"), "scratch/pack-leftover0/objects/pack")
+        std.sys.Fs.make_dir_all(left)?
+        std.sys.Fs.write(std.path.join(left, "pack-left.pack"), std.bytes.of_str("a project's code, left"))?
         let node = try bg_node_with(r, port, node_log, [], [])
         let ran = try {
             // Read once the node is serving: before that the pid may still be its starting shell.
             check(mut failures, wait_said(node_log, "this machine is", 1, 60_000), "the node is connected to its server")
+            check(mut failures, !(std.sys.Fs.exists(std.path.join(rig_path(r, "state"), "scratch/pack-leftover0")) ?? true) && wait_said(node_log, "removed what earlier starts left in", 1, 10_000), "what an earlier start left in the node's scratch is gone before it serves, and it says so")
             let before = match node { .Ok(b) => peak_kib(b.pid), .Err(_) => 0 }
             let sid = session_on(port, r.key, repo, mut failures)?
             let turn = prompt(port, r.key, sid, "start", mut failures)?
@@ -85,6 +90,7 @@ test "a repository on the node's machine comes in whole, with what came in befor
             // one pack with its index, and nothing of the pack's coming in left beside them.
             let branch = sh_out("git -C '$repo' symbolic-ref --short HEAD")
             check(mut failures, in_ws(r, sid, "cd /workspace/repo && git symbolic-ref --short HEAD && git config branch.$branch.remote && git config branch.$branch.merge && git rev-parse --abbrev-ref origin/HEAD && git status --porcelain | wc -l") == "$branch\norigin\nrefs/heads/$branch\norigin/$branch\n0", "HEAD's branch is checked out, tracking origin's, as a clone leaves it")
+            check(mut failures, sh_out("ls -A '${rig_path(r, "state")}/scratch' 2>/dev/null | wc -l") == "0", "nothing of the pack is left in the node's scratch: ${sh_out("ls -la '${rig_path(r, "state")}/scratch' 2>&1")}")
             check(mut failures, in_ws(r, sid, "ls /workspace/repo/.git/objects/pack | sed 's/-[0-9a-f]*\\././' | sort | tr '\\n' ' '") == "pack.idx pack.pack", "one pack and its index, nothing else left in the pack directory: ${in_ws(r, sid, "ls -la /workspace/repo/.git/objects/pack")}")
             // A shallow clone on the machine: its session says what to do, not git's words.
             let small = rig_path(r, "small")

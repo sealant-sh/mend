@@ -310,11 +310,17 @@ Of git's clone of the bundle, about 80% was `index-pack` in the workspace: 740 m
 on 4 cores, and on 2 vCPUs a microVM's slower still. The workspace no longer indexes anything.
 The node (`pack.blood`, `code.blood`):
 
-1. reads the repository's branches and tags, and HEAD (`refs_args`, `head_args`, `read_refs`);
+1. reads the repository's branches and tags, HEAD's branch and commit (`refs_args`,
+   `branch_args`, `head_args`, `read_refs`), and its object format (`format_args`): both
+   repositories below are made in it, so a SHA-256 repository goes in as its bundle did before;
 2. has git pack what they reach (`pack-objects --revs`, the same threshold as the bundle had).
    It streams the pack into the workspace a piece at a time, as the bundle went. Each piece also
-   goes to a `git index-pack --stdin` in a bare repository of the node's own, in a directory of
-   its temp dir (0700), which indexes it with all the machine's cores while it streams;
+   goes to a `git index-pack --stdin`, on a task of its own at most `INDEX_BEHIND` pieces (16 MiB)
+   behind, in a bare repository of the node's own in its state directory (`scratch_dir`, 0700),
+   never this machine's temp dir. It indexes the pack with all the machine's cores while it
+   streams. A node that died mid-start leaves a project's code there: `mend-node serve` removes
+   whatever is there under its lock, before it serves anything (`clear_scratch`). A full disk of
+   this machine is said to be this machine's, not the workspace's, and leaves nothing;
 3. hashes what it sends. The guest hashes what it writes (`HASHED_WRITE`: `tee` into `sha1sum`),
    and the pack is kept only when the two agree. The same goes for the index, which follows
    (1.1 MiB for 82 MiB of pack);

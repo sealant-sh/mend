@@ -16,6 +16,7 @@ node.a project's Brokered secret joins the proxy's one set, never opening a host
 node.a project's variables and secrets wake no slot, go with the seat before the turn, and reach a slot that has the session at once
 node.a prompt sent as its session gives its slot back is never lost, whatever the timing
 node.a proxy is given a new version at once, whatever came of the last; only a failed try of the same version waits
+node.a repository's format is one a workspace takes, and a full disk of this machine is told apart
 node.a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while
 node.a served workspace of another runtime is told how to keep its work, never to remove it
 node.a slot waits only for this start's word on its own image, through a few failed tries

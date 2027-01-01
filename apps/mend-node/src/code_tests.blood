@@ -36,9 +36,10 @@ test "a bundle has every branch and tag, a big text file's loose versions keep t
         let refs = match read_refs(refs_said, branch_said, head_said) { .Ok(r) => r, .Err(why) => fail std.sys.IoError { kind: .Other { code: 0 }, path: why } }
         std.sys.Fs.write("$d/input", std.bytes.of_str(pack_input(refs)))?
         std.sys.Fs.write("$d/updates", std.bytes.of_str(ref_updates(refs)))?
-        let name = pack_name(bsh("git init -q --bare '$d/scratch' && git ${quoted(pack_args("$d/src"))} < '$d/input' | tee '$d/p.pack' | git -C '$d/scratch' index-pack --stdin")?)
+        let format = match object_format(bsh("git ${quoted(format_args("$d/src"))}")?) { .Ok(f) => f, .Err(why) => fail std.sys.IoError { kind: .Other { code: 0 }, path: why } }
+        let name = pack_name(bsh("git init -q --bare --object-format=$format '$d/scratch' && git ${quoted(pack_args("$d/src"))} < '$d/input' | tee '$d/p.pack' | git -C '$d/scratch' index-pack --stdin")?)
         std.sys.Fs.write("$d/place.sh", std.bytes.of_str(PLACE_SCRIPT))?
-        let _ = bsh("git init -q '$d/ws' && cp '$d/scratch/objects/pack/pack-$name.idx' '$d/p.idx' && sh -c \"$$(cat '$d/place.sh')\" '$d/ws' '$d/p.pack' '$d/p.idx' $name '${refs.branch}' ${refs.head} '$d/src' '${short_branch(refs.branch)}' < '$d/updates' && git -C '$d/ws' reset -q --hard")?
+        let _ = bsh("git init -q --object-format=$format '$d/ws' && cp '$d/scratch/objects/pack/pack-$name.idx' '$d/p.idx'&& sh -c \"$$(cat '$d/place.sh')\" '$d/ws' '$d/p.pack' '$d/p.idx' $name '${refs.branch}' ${refs.head} '$d/src' '${short_branch(refs.branch)}' < '$d/updates' && git -C '$d/ws' reset -q --hard")?
         let checked_out = bsh("git -C '$d/ws' symbolic-ref HEAD; git -C '$d/ws' config branch.main.merge; git -C '$d/ws' config remote.origin.url; git -C '$d/ws' status --porcelain | wc -l")?
         let heads = bsh("git -C '$d/src' for-each-ref --format='%(objectname) %(refname:strip=2)' refs/heads")?
         let cloned = bsh("git -C '$d/ws' for-each-ref --format='%(objectname) %(refname:strip=3)' refs/remotes/origin | grep -v ' HEAD$$'")?
@@ -72,6 +73,36 @@ priv fn quoted(args: Vec<str>) -> str {
     let out: Vec<str> = []
     for a in args { out.push("'$a'") }
     std.text.join(out, " ")
+}
+
+@tag("git")
+@timeout(ms: 120_000)
+test "a SHA-256 repository goes in in its own format, as its bundle went before" {
+    provide { std.sys.Host } {
+        let d = bsh("mktemp -d \"$${TMPDIR:-/tmp}/mend-sha256.XXXXXX\"")?
+        defer { let _ = bsh_ok("rm -rf '$d'") }
+        let _ = bsh("git init -q --object-format=sha256 -b main '$d/src' && cd '$d/src' && echo one > a && git add -A && git commit -qm one && git branch side && echo two > a && git commit -qam two && git tag v1")?
+        let format = match object_format(bsh("git ${quoted(format_args("$d/src"))}")?) { .Ok(f) => f, .Err(why) => fail std.sys.IoError { kind: .Other { code: 0 }, path: why } }
+        let refs = match read_refs(bsh("git ${quoted(refs_args("$d/src"))}")?, bsh("git ${quoted(branch_args("$d/src"))} || true")?, bsh("git ${quoted(head_args("$d/src"))}")?) { .Ok(r) => r, .Err(why) => fail std.sys.IoError { kind: .Other { code: 0 }, path: why } }
+        std.sys.Fs.write("$d/input", std.bytes.of_str(pack_input(refs)))?
+        std.sys.Fs.write("$d/updates", std.bytes.of_str(ref_updates(refs)))?
+        std.sys.Fs.write("$d/place.sh", std.bytes.of_str(PLACE_SCRIPT))?
+        let name = pack_name(bsh("git init -q --bare --object-format=$format '$d/scratch' && git ${quoted(pack_args("$d/src"))} < '$d/input' | tee '$d/p.pack' | git -C '$d/scratch' index-pack --stdin")?)
+        let _ = bsh("git init -q --object-format=$format '$d/ws' && cp '$d/scratch/objects/pack/pack-$name.idx' '$d/p.idx' && sh -c \"$$(cat '$d/place.sh')\" '$d/ws' '$d/p.pack' '$d/p.idx' $name '${refs.branch}' ${refs.head} '$d/src' '${short_branch(refs.branch)}' < '$d/updates' && git -C '$d/ws' reset -q --hard")?
+        let said = bsh("git -C '$d/ws' rev-parse --show-object-format; git -C '$d/ws' rev-parse HEAD; git -C '$d/ws' for-each-ref --format='%(refname)' | tr '\\n' ' '; git -C '$d/ws' fsck --strict --no-dangling 2>&1; echo \"fsck $$?\"")?
+        assert format == "sha256" && name.len() == 64
+        assert said == "sha256\n${refs.head}\nrefs/heads/main refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/side refs/tags/v1 fsck 0"
+    }
+}
+
+test "a repository's format is one a workspace takes, and a full disk of this machine is told apart" {
+    assert format_args("/srv/repo") == ["-C", "/srv/repo", "rev-parse", "--show-object-format"]
+    assert object_format("sha1\n") == .Ok("sha1") && object_format("sha256\n") == .Ok("sha256")
+    assert object_format("sha3\n") is .Err(_) && object_format("") is .Err(_)
+    assert host_full("git index-pack on this machine: Code { code: 128 }: fatal: unable to write: No space left on device")
+    assert host_full("mkdir: cannot create directory: Disk quota exceeded")
+    assert !host_full("git pack-objects: fatal: unable to read 1234")
+    assert scratch_dir("/var/lib/mend-node") == "/var/lib/mend-node/scratch"
 }
 
 test "the pack's git looks for no delta for a loose file of 8 MiB or more, reads its tips on its input and writes the pack on its output" {

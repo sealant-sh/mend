@@ -148,7 +148,7 @@ pub fn open_workspace(ctx: Ctx, wanted: Want) -> (WorkspaceRecord, guesthost.Con
         } else {
             std.Log.log(.Info, "node.slot", "bringing ${w.repo} into ${w.id}")
             end_in_start_for_test(w)
-            try start_clone(mut c, w, ctx.runtime, parent)
+            try start_clone(mut c, w, ctx.runtime, scratch_dir(ctx.root), parent)
         }
         let brought = w.from.is_empty()
         match based {
@@ -237,7 +237,7 @@ priv fn start_guest(w: Want, rt: str, parent: Option<std.log.SpanContext>) -> gu
 }
 
 /// The session's repository cloned into the workspace, and the guest told what to save.
-priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, parent: Option<std.log.SpanContext>) -> str needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, scratch_root: str, parent: Option<std.log.SpanContext>) -> str needs { std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     let sp = std.Log.span_at(.Info, "node.start", parent, "start.clone", [.Str(telemetry.RUNTIME, rt), .Str(telemetry.SESSION_ID, w.session)])
     defer sp.end()
     errdefer sp.mark_error()
@@ -245,7 +245,7 @@ priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, pa
     if !w.git.is_empty() && is_url(w.repo) {
         runtime.Runtime.broker(w.id, w.secrets, w.git, w.lend_version, .None) catch { e => fail broke("giving the workspace's proxy the Git login: ${show_runtime(e)}") }
     }
-    let b = bring_code(mut c, w.user, w.repo)?
+    let b = bring_code(mut c, w.user, w.repo, scratch_root)?
     c.keep(keep_of(w.user, if w.worktree.is_empty() { w.id.clone() } else { w.worktree.clone() }, w.epoch)) catch { e => fail guest_failed("telling ${w.id} what to save", e) }
     b
 }

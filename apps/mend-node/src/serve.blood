@@ -864,6 +864,9 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str, q: telemetry.export
         std.sys.Fs.close_quiet(move lock_fd)
         fail broke("another mend-node serve runs on ${cfg.ctx.root}")
     }
+    // What a start of a node that died left on this machine (a pack of a project's code), before
+    // anything is served.
+    if clear_scratch(cfg.ctx.root) { std.Log.log(.Info, "node", "removed what earlier starts left in ${scratch_dir(cfg.ctx.root)}") }
     let node_id: str = cfg.ctx.node.clone()
     std.Log.log(.Info, "node", "node $node_id serving ${srv.origin}", [.Str(telemetry.NODE_ID, node_id)])
     // This start's word on its image, before any slot reads it: the file of an earlier start, an
