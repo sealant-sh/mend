@@ -269,6 +269,10 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
       // As the server wrote them, with a full stop: they begin with a host, whose case is its own.
       // The command that helps, where one does, comes apart from the words, to copy whole.
       return note(c, e.seq, e.kind, /[.!?]$/.test(e.data.words) ? e.data.words : `${e.data.words}.`, e.data.agent_own === undefined || e.data.agent_own === "" ? "warning" : "plain", e.data.command ?? "");
+    case "project.env_changed":
+      // When a change of the project's variables and secrets applies, in the server's words:
+      // from the session's next message. Never a value, which the event does not hold.
+      return note(c, e.seq, e.kind, e.data.words === "" ? "The project's variables and secrets changed." : sentence(e.data.words));
   }
 };
 

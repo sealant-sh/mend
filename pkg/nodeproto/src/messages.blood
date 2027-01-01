@@ -2,8 +2,9 @@ namespace nodeproto
 
 /// The message version. Server and node refuse each other's messages when it differs. 15: a
 /// removal on the basis `never_held`, which a node before it would act on as a discard, without
-/// its own checks. 16: `RefusedHost.detail`, a move's new address.
-pub const VERSION: u8 = 16
+/// its own checks. 16: `RefusedHost.detail`, a move's new address. 17: a project's variables and
+/// secrets (`ToNode.Env`), which a node before it would not give the agent.
+pub const VERSION: u8 = 17
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
 pub const PATH: str = "/node/channel"
@@ -216,9 +217,27 @@ pub enum ToNode {
     /// 6b). `standard` or `restricted` with `hosts`. The node stores it before anything else and
     /// gives it to the workspace's proxy, and takes none at or behind the one it stored.
     Network { session: str, serial: u64, mode: str, hosts: Vec<NetHost> }
+    /// The session's project's variables and Direct secrets, whole, at the project's `revision`
+    /// (docs/blood-project-env.md): each goes in the environment the agent's process starts with,
+    /// and a new revision starts it again before its next turn. Sent before a turn's `Run` when the
+    /// channel holds another revision. The node keeps them in memory only.
+    Env { session: str, revision: u64, env: Vec<EnvVar> }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
+
+/// A variable of a project's, or a Direct secret's value: never shown, since one body carries
+/// either.
+@derive(bind.Pack, Eq, Show)
+pub struct EnvVar {
+    pub name: str
+    @std.Show(show: hidden) pub value: str
+}
+
+/// The most variables and secrets one `Env` holds, and the bytes of one value: the project's own
+/// limits (`projectenv`).
+pub const MAX_ENV_VARS: u64 = 200
+pub const MAX_ENV_VALUE: u64 = 32_768
 
 /// A host a Restricted policy allows, checked and normalized by the server as the proxy compares
 /// it: on `ports`, and only under `paths` when any are given.

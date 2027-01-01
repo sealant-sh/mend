@@ -101,6 +101,9 @@ pub fn take_placed(session: str, node: str, holder: str, restored: Option<Vec<He
         let .Some(placed) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $session::uuid FOR UPDATE")? else { return Taken.NotHere }
         let .Some(w) = tx.query_opt<TakeRow2>(sql"SELECT id::text AS id, epoch, holder, heads::text AS heads FROM worktrees WHERE session_id = $session::uuid FOR UPDATE")? else { return Taken.NotHere }
         let now = decode_heads(w.heads)
+        // Placed elsewhere and not held here: said first, as no restore of the heads there are
+        // now could take it, and `Moved` has a node make its workspace again for them.
+        if placed != node && w.holder != holder { return Taken.NotHere }
         if restored is .Some(r) && heads_key(r) != heads_key(now) { return Taken.Moved { heads: now } }
         if w.holder == holder && w.epoch > 0 {
             return Taken.Lease(.Held { epoch: w.epoch.to_u64().to_u32(), heads: now, taken: false })

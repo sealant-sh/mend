@@ -326,6 +326,7 @@ jobs:
           MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
+          MEND_TEST_KEEP_LOGS: ${{ runner.temp }}/kept-logs
         run: |
           set -e
           . "$RUNNER_TEMP/s3.env"
@@ -351,6 +352,15 @@ jobs:
           # A Restricted session with nothing listed, on an API key at the stand-in's own endpoint
           # and port, saved and moved to another node (docs/blood-git-logins.md, 6c).
           python3 -I tooling/gates/gates.py run restricted-move --test-timeout 2400
+      # What `keep_logs` kept of each resume test (its server's and nodes' logs), when one failed.
+      - name: Keep the logs the tests kept
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kept-logs-resume
+          path: ${{ runner.temp }}/kept-logs
+          retention-days: 14
+          if-no-files-found: ignore
       - name: Remove the S3 store
         if: always()
         run: docker rm -fv mend-ci-s3 || true
@@ -411,6 +421,7 @@ jobs:
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
           MEND_CRASH_ROUNDS: "20"
+          MEND_TEST_KEEP_LOGS: ${{ runner.temp }}/kept-logs
         run: |
           set -e
           . "$RUNNER_TEMP/s3.env"
@@ -418,6 +429,15 @@ jobs:
           MEND_TEST_AGENT=claude python3 -I tooling/gates/gates.py run agents-crash
           MEND_TEST_AGENT=claude python3 -I tooling/gates/gates.py run agents-join
           MEND_TEST_AGENT=claude python3 -I tooling/gates/gates.py run resume --label agents-resume
+      # What `keep_logs` kept of each resume test (its server's and nodes' logs), when one failed.
+      - name: Keep the logs the tests kept
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kept-logs-agents
+          path: ${{ runner.temp }}/kept-logs
+          retention-days: 14
+          if-no-files-found: ignore
       - name: Remove the S3 store
         if: always()
         run: docker rm -fv mend-ci-s3 || true
@@ -1250,10 +1270,20 @@ jobs:
           MEND_NODE_KERNEL: ${{ runner.temp }}/vm/kernel/vmlinux
           MEND_NODE_CLOUD_HYPERVISOR: ${{ runner.temp }}/vm/cloud-hypervisor
           MEND_NODE_MKE2FS: ${{ runner.temp }}/vm/e2fsprogs/mke2fs
+          MEND_TEST_KEEP_LOGS: ${{ runner.temp }}/kept-logs
         run: |
           set -e
           MEND_NODE_TEST_RUNTIME=vm python3 -I tooling/gates/gates.py run resume-vm --test-timeout 2400
           MEND_NODE_TEST_RUNTIME=docker MEND_NODE_TEST_RUNTIME_B=vm python3 -I tooling/gates/gates.py run resume-dies --label resume-docker-vm --test-timeout 1200
+      # What `keep_logs` kept of each resume test (its server's and nodes' logs), when one failed.
+      - name: Keep the logs the tests kept
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kept-logs-resume-vm
+          path: ${{ runner.temp }}/kept-logs
+          retention-days: 14
+          if-no-files-found: ignore
 
   # A workspace goes once its work is saved, in microVMs. A skipped test fails it.
   removal-vm:

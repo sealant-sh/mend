@@ -237,6 +237,8 @@ pub enum Seen {
     /// The workspace's proxy refused something, in the server's words, with the command that helps
     /// ("" for none); `own` says the agent called it for its own use.
     NetRefused { words: str, command: str, own: bool }
+    /// The session was deleted: nothing more comes of it, so following ends.
+    Deleted { lost: str }
     /// An event of a kind this version of mend does not know: a newer server's, skipped.
     /// `first` says it is the first such this command met, so it is time to say so.
     Unknown { kind: str, first: bool }
@@ -286,6 +288,8 @@ pub fn Follow.take(mut f: Follow, e: SseEvent) -> Seen {
         f.waited = w.reason.clone()
         return .Waiting { reason: w.reason.clone() }
     }
+    // A deleted session ends every turn of it: following ends, whichever turn it was.
+    if ev is .Deleted(d) { return .Deleted { lost: d.lost.clone() } }
     // A refusal outside any turn is the followed turn's to say too, as a wait is.
     if ev is .NetRefused(n) && (n.turn_id.is_empty() || n.turn_id == f.turn_id) {
         return .NetRefused { words: n.words.clone(), command: n.command.clone(), own: !n.agent_own.is_empty() }

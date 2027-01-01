@@ -92,6 +92,8 @@ priv fn run(cmd: Cmd, verbose: bool = false) -> u8 needs { std.sys.Env, std.sys.
         .ServerPassword { words } => server_password(words),
         .ServerStart { runtime, image, port, replay_agents, boot, wait } => if boot { server_boot(StartOptions { runtime: runtime.clone(), image: image.clone(), port: port.to_u64(), replay_agents, wait }) } else { server_start(StartOptions { runtime: runtime.clone(), image: image.clone(), port: port.to_u64(), replay_agents, wait }) },
         .Connect { agent, api_key, endpoint, from_file } => connect(agent, api_key, endpoint, from_file),
+        // A secret's value is read before the login is, as a login's is.
+        .EnvSet { project, name, secret: true, .. } => env_secret(project, name),
         .Node { args } => node_passthrough(args),
         .ServerStop => server_stop(),
         .ServerStatus => server_status(),
@@ -162,6 +164,11 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
             .Recover { session, chain, choice, n, confirm, json } => recover(mut io, at, session, chain, choice, n, confirm, json)?,
             .ProjectStore { project, json } => project_store(mut io, at, project, json)?,
             .ProjectGit { project, answer, repository } => project_git(mut io, at, project, answer, repository)?,
+            .Env { project, json } => env_list(mut io, at, project, json)?,
+            .EnvSet { project, name, value, variable, .. } => env_set(mut io, at, project, name, value, variable)?,
+            .EnvSecretReady { project, name } => env_set_secret(mut io, at, project, name, secret)?,
+            .EnvRemove { project, name } => env_remove(mut io, at, project, name)?,
+            .EnvLoad { project, file, secrets, all_secret, yes } => env_load(mut io, at, project, file, secrets, all_secret, yes)?,
             .Diff { session, turn } => diff(mut io, at, session, turn)?,
             .Checkpoints { session, json } => checkpoints(mut io, at, session, json)?,
             .Land { session, name, json, wait, pr, base, title, body } => {
@@ -993,12 +1000,21 @@ priv fn detached(short: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
+/// What `mend` says when the session it follows is deleted: that, and what went with it as the
+/// server says, on one line.
+pub fn deleted_text(lost: str) -> str {
+    let what = clean_text(lost).replace("\r", " ").replace("\n", " ").trim()
+    if what.is_empty() { "the session was deleted: there is nothing more to follow." } else { "the session was deleted, and with it $what: there is nothing more to follow." }
+}
+
 /// How one connection of a follow ended.
 priv enum Leg {
     Settled { outcome: str, reason: str }
     Lost { why: str }
     /// An event this mend knows and cannot read: following stops before it.
     Broken { kind: str, why: str, seq: u64 }
+    /// The session was deleted while it was followed.
+    Deleted { lost: str }
 }
 
 /// Follows turn `f.turn_id` to its end, reconnecting after the last event seen whenever the
@@ -1049,6 +1065,12 @@ priv fn follow(mut io: Io, at: Endpoint, mut f: Follow, short: str, json: bool) 
                 if outcome == "completed" { return 0 }
                 let why = if reason.is_empty() { "" } else { ": ${clean_text(reason)}" }
                 if outcome == "interrupted" { say("the turn was interrupted$why.") } else { say("the turn failed$why.") }
+                return 1
+            },
+            .Deleted { lost } => {
+                out.clean.finish(mut std.bytes.Bytes.new())
+                out.end_line()
+                say(deleted_text(lost))
                 return 1
             },
             .Broken { kind, why, seq } => {
@@ -1121,6 +1143,7 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
                     say(if reason.contains("machine") { "waiting for a machine: ${clean_text(reason)}." } else { "waiting: ${clean_text(reason)}." })
                 },
                 .Settled { outcome, reason } => return .Settled { outcome: outcome.clone(), reason: reason.clone() },
+                .Deleted { lost } => return .Deleted { lost: lost.clone() },
                 .Item { item } => if !json {
                     let line = item_line(item)
                     if !line.is_empty() {

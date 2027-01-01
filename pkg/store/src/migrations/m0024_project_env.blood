@@ -1,0 +1,22 @@
+namespace store
+
+/// A project's variables and secrets (docs/blood-project-env.md). A variable's value is kept as it
+/// is; a secret's is sealed by the server under its master key, and `value` is empty. Each change
+/// moves the project's `env_revision`, which a workspace's agent is started again at when it is
+/// behind.
+pub const M0024_PROJECT_ENV: str = r#"
+ALTER TABLE projects ADD COLUMN env_revision bigint NOT NULL DEFAULT 0 CHECK (env_revision >= 0);
+CREATE TABLE project_env (
+    project_id uuid NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+    name text NOT NULL CHECK (length(name) BETWEEN 1 AND 128),
+    lane text NOT NULL CHECK (lane IN ('variable', 'secret')),
+    value text NOT NULL DEFAULT '' CHECK (length(value) <= 32768),
+    sealed bytea,
+    delivery text NOT NULL DEFAULT 'direct' CHECK (delivery IN ('direct', 'brokered')),
+    bytes bigint NOT NULL DEFAULT 0 CHECK (bytes >= 0),
+    set_by uuid REFERENCES people (id),
+    set_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (project_id, name),
+    CHECK ((lane = 'secret') = (sealed IS NOT NULL))
+);
+"#

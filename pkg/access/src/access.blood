@@ -80,6 +80,8 @@ pub enum Action {
     CreateSession
     /// Share it with the organization, or make it private again.
     ShareProject
+    /// Its name, changed: what lists show, and nothing else.
+    RenameProject
     /// Make a private project of a person who left one's own.
     TakeOver
     /// Read its network policy, and how far the workspaces running now have it: anyone who sees
@@ -88,6 +90,12 @@ pub enum Action {
     /// Change its network policy: an organization's owner who sees it, signed in, never by key,
     /// since a wider policy is a way out of every workspace of the project.
     ChangeNetwork
+    /// Read its variables' names and values and its secrets' names and how each is delivered
+    /// (never a secret's value): anyone who sees the project (docs/blood-project-env.md).
+    ReadEnv
+    /// Add, change, rename or remove its variables and secrets: its creator, or an organization's
+    /// owner who sees it.
+    ChangeEnv
     // A session's.
     ReadSession
     /// Send a turn, or interrupt one.
@@ -141,7 +149,7 @@ pub enum Action {
 
 pub fn Action.all() -> Vec<Action> {
     [.ListProjects, .CreateProject, .ListSessions, .ReadOrg, .Invite, .ListInvites, .RevokeInvite, .ReadAudit, .ListOrphans,
-     .ReadProject, .AnswerGit, .CreateSession, .ShareProject, .TakeOver, .ReadNetwork, .ChangeNetwork,
+     .ReadProject, .AnswerGit, .CreateSession, .ShareProject, .RenameProject, .TakeOver, .ReadNetwork, .ChangeNetwork, .ReadEnv, .ChangeEnv,
      .ReadSession, .Steer, .StopSession, .Land, .MergePullRequest, .Export, .Discard, .DeleteSession, .Recover,
      .ChangeRole, .RemoveMember, .Leave, .ResetLink,
      .ListKeys, .CreateKey, .RevokeKey, .ChangePassword, .SignOut, .SwitchOrg, .ApproveMachine, .ConnectLogin, .ListLogins, .RemoveLogin,
@@ -156,7 +164,7 @@ pub enum Kind { Org, Project, Session, Member, Own, Machine, Server }
 pub fn Action.kind(a: Action) -> Kind {
     match a {
         .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .Invite | .ListInvites | .RevokeInvite | .ReadAudit | .ListOrphans | .ListMachines => .Org,
-        .ReadProject | .AnswerGit | .CreateSession | .ShareProject | .TakeOver | .ReadNetwork | .ChangeNetwork => .Project,
+        .ReadProject | .AnswerGit | .CreateSession | .ShareProject | .RenameProject | .TakeOver | .ReadNetwork | .ChangeNetwork | .ReadEnv | .ChangeEnv => .Project,
         .ReadSession | .Steer | .StopSession | .Land | .MergePullRequest | .Export | .Discard | .DeleteSession | .Recover | .AnswerRequest => .Session,
         .ChangeRole | .RemoveMember | .Leave | .ResetLink => .Member,
         .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .SignOut | .SwitchOrg | .ApproveMachine | .ConnectLogin | .ListLogins | .RemoveLogin => .Own,
@@ -248,9 +256,13 @@ priv fn decide_person(a: Actor, act: Action, t: Target) -> Verdict {
             }
             if !sees { return .Hidden }
             match act {
-                .ReadProject | .AnswerGit | .CreateSession | .ReadNetwork => .Allow,
+                .ReadProject | .AnswerGit | .CreateSession | .ReadNetwork | .ReadEnv => .Allow,
+                // Its creator's, and an owner's who sees it.
+                .ChangeEnv => if owner || creator == a.person { .Allow } else { .Refused },
                 // Its creator chose when they made it; after that only an owner who sees it.
                 .ShareProject | .ChangeNetwork => if owner { .Allow } else { .Refused },
+                // Its creator, who named it, or an owner who sees it (docs/blood-projects.md).
+                .RenameProject => if owner || a.person == creator { .Allow } else { .Refused },
                 _ => .Hidden,
             }
         },

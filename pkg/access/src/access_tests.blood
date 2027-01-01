@@ -13,6 +13,8 @@ priv enum Who {
     Owner
     /// Its owners, of a project they see.
     OwnerWhoSees
+    /// The project's creator, or its owners who see it.
+    CreatorOrOwnerWhoSees
     /// The session's owner.
     SessionOwner
     /// The session's owner, or an owner of the organization, who need not see it.
@@ -44,8 +46,9 @@ priv fn table() -> Vec<(Action, Who, Else, bool)> {
     [
         (.ListProjects, .Member, .Hidden, true), (.CreateProject, .Member, .Hidden, true), (.ListSessions, .Member, .Hidden, true), (.ReadOrg, .Member, .Hidden, true),
         (.Invite, .Owner, .Hidden, false), (.ListInvites, .Owner, .Hidden, true), (.RevokeInvite, .Owner, .Hidden, true), (.ReadAudit, .Owner, .Hidden, true), (.ListOrphans, .Owner, .Hidden, true),
-        (.ReadProject, .Member, .Refused, true), (.AnswerGit, .Member, .Refused, true), (.CreateSession, .Member, .Refused, true), (.ShareProject, .OwnerWhoSees, .Refused, true), (.TakeOver, .OwnerOfOrphan, .Refused, true),
+        (.ReadProject, .Member, .Refused, true), (.AnswerGit, .Member, .Refused, true), (.CreateSession, .Member, .Refused, true), (.ShareProject, .OwnerWhoSees, .Refused, true), (.RenameProject, .CreatorOrOwnerWhoSees, .Refused, true), (.TakeOver, .OwnerOfOrphan, .Refused, true),
         (.ReadNetwork, .Member, .Refused, true), (.ChangeNetwork, .OwnerWhoSees, .Refused, false),
+        (.ReadEnv, .Member, .Refused, true), (.ChangeEnv, .CreatorOrOwnerWhoSees, .Refused, true),
         (.ReadSession, .Member, .Refused, true), (.Steer, .SessionOwner, .Refused, true), (.StopSession, .SessionOwnerOrOwner, .Refused, true), (.Land, .SessionOwner, .Refused, true), (.MergePullRequest, .SessionOwner, .Refused, true),
         (.Export, .SessionOwner, .Refused, true), (.Discard, .SessionOwner, .Refused, true), (.DeleteSession, .SessionOwner, .Refused, true), (.Recover, .SessionOwner, .Refused, true),
         (.ChangeRole, .Owner, .Hidden, false), (.RemoveMember, .OwnerOfOther, .OwnersRefused, true), (.Leave, .Themselves, .OwnersRefused, true), (.ResetLink, .OwnerOfPlainMember, .OwnersRefused, false),
@@ -134,6 +137,7 @@ priv fn expected_person(c: Case, act: Action, who: Who, others: Else) -> Verdict
         .Member => sees,
         .Owner => c.owner,
         .OwnerWhoSees => c.owner && sees,
+        .CreatorOrOwnerWhoSees => (c.owner || c.creator) && sees,
         .SessionOwner => c.session_owner,
         .SessionOwnerOrOwner => c.session_owner || c.owner,
         .Themselves => c.themselves,

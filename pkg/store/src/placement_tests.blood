@@ -12,7 +12,7 @@ priv fn sending_turn(owner: str, sid: str, text: str) -> str needs { sql.Db } fa
 priv fn hj(chain: str, n: u64, id: str) -> HeadJson { HeadJson { chain: chain.clone(), id: id.clone(), n, kind: "auto" } }
 
 @tag("db")
-test "a restore's take is its last step: only while the heads it restored are the worktree's, all of them, and only while the session is placed there" {
+test "a restore's take is its last step: only while the heads it restored are the worktree's, all of them, and only while the session is placed there, which is said first" {
     provide { std.sys.Host } {
         let .Some(url) = test_database_url("restored take") else {
             assert database_unset()
@@ -31,7 +31,7 @@ test "a restore's take is its last step: only while the heads it restored are th
                 assert move_session(sid, "n1", "n2", "")? is .Some(_)
                 // B restored an older head of the code: nothing taken, and the heads there are now.
                 let old: Vec<HeadJson> = [hj("repo", 3, "a0"), hj("home", 2, "bb"), hj("bulk-linux-aarch64-gnu", 1, "cc")]
-                assert take_placed(sid, "n2", "n2/s-b", .Some(old))? == Taken.Moved { heads: heads.clone() }
+                assert take_placed(sid, "n2", "n2/s-b", .Some(old.clone()))? == Taken.Moved { heads: heads.clone() }
                 // Only what its own platform restores: the peek's whole list is what it must send.
                 let own: Vec<HeadJson> = [hj("repo", 4, "aa"), hj("home", 2, "bb")]
                 assert take_placed(sid, "n2", "n2/s-b", .Some(own))? is .Moved { .. }
@@ -40,6 +40,9 @@ test "a restore's take is its last step: only while the heads it restored are th
                 assert move_session(sid, "n2", "n1", "")? is .Some(_)
                 let same: Vec<HeadJson> = [hj("home", 2, "bb"), hj("bulk-linux-aarch64-gnu", 1, "cc"), hj("repo", 4, "aa")]
                 assert take_placed(sid, "n2", "n2/s-b", .Some(same.clone()))? == Taken.NotHere
+                // Its heads moved too: it is told the session is elsewhere, not to restore again,
+                // which would make its workspace again for a take that cannot be.
+                assert take_placed(sid, "n2", "n2/s-b", .Some(old))? == Taken.NotHere
                 assert (placement(sid)? ?? fail sql.Error.NotFound).holder == "n1/s-a"
                 // Placed on B again: every head, in any order, takes it, under the next epoch.
                 assert move_session(sid, "n1", "n2", "")? is .Some(_)

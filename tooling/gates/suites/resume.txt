@@ -9,4 +9,5 @@ mend.server.a session resumes on another node after a stop that said saved
 mend.server.a session resumes on another node after its machine dies without a final save
 mend.server.a session whose code was never saved starts again from its repository, with its conversation
 mend.server.a takeover killed on the new node and on the server, and the old node back after it: one take, no agent on half a tree, and the session goes on
+mend.server.an earlier start's workspace, with nothing of the session's, whose next restore finds the heads moved: made again, and the turn runs
 mend.server.heads that move between a restore and its take: nothing taken, the workspace made again for the heads there are, and taken once

@@ -9,7 +9,7 @@ pub fn is_people_route(r: api.Route) -> bool {
     match r {
         .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation
         | .GetOrg | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
-        | .Audit | .Departed | .ShareProject | .TakeOver | .NetworkPolicy | .SetNetwork | .ListKeys | .CreateKey | .RevokeKey
+        | .Audit | .Departed | .ShareProject | .RenameProject | .TakeOver | .NetworkPolicy | .SetNetwork | .ListKeys | .CreateKey | .RevokeKey
         | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm
         | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorPeople | .OperatorReset | .OperatorDisable => true,
         _ => false,
@@ -57,6 +57,7 @@ pub fn people_access(r: api.Route) -> RouteAccess {
         .Audit => .Asks { action: .ReadAudit, subject: .Caller },
         .Departed => .Asks { action: .ListOrphans, subject: .Caller },
         .ShareProject => .Asks { action: .ShareProject, subject: .Path },
+        .RenameProject => .Asks { action: .RenameProject, subject: .Path },
         .TakeOver => .Asks { action: .TakeOver, subject: .Path },
         .NetworkPolicy => .Asks { action: .ReadNetwork, subject: .Path },
         .SetNetwork => .Asks { action: .ChangeNetwork, subject: .Path },
@@ -205,9 +206,20 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
         .ShareProject => {
             let d = match move read_body<api.ShareDraft>(req) { .Ok(d) => d, .Err(r) => return r }
             match store.set_shared(g, d.shared)? {
-                .Done => done(if d.shared { "shared" } else { "private" }),
+                // Who a project's secrets reach changes with it: said where it is shared.
+                .Done => if d.shared && store.project_has_secrets(g.subject())? { json_reply(200, api.Done { result: "shared", detail: SHARED_SECRETS_WORDS }) } else { done(if d.shared { "shared" } else { "private" }) },
                 .Unchanged => done("unchanged"),
                 .OthersSessions => conflict("others_sessions", "others have sessions in this project, and making it private would hide them from their own work"),
+                .NotFound => not_found(),
+            }
+        },
+        .RenameProject => {
+            let d = match move read_body<api.RenameDraft>(req) { .Ok(d) => d, .Err(r) => return r }
+            let problem = d.problem()
+            if !problem.is_empty() { return error_reply(400, "invalid", problem) }
+            match store.rename_project(g, d.name.trim())? {
+                .Done => done("renamed"),
+                .Unchanged => done("unchanged"),
                 .NotFound => not_found(),
             }
         },

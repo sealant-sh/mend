@@ -256,6 +256,19 @@ pub struct NetworkRefused {
     @std.Json(omit_empty) pub agent_own: str = ""
 }
 
+/// `project.env_changed`: the project's variables and secrets moved to `revision`, by `count`
+/// changes made together; with one, its `change` (`added`, `changed` or `removed`) of `name`.
+/// `words` say how many and when it applies: from the session's next message, whose agent starts
+/// again first. Never a value.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct EnvChanged {
+    pub revision: u64
+    pub count: u64 = 1
+    @std.Json(omit_empty) pub name: str = ""
+    @std.Json(omit_empty) pub change: str = ""
+    pub words: str
+}
+
 /// The most `network.refused` events a turn says, and then one `more` for it.
 pub const NETWORK_REFUSED_PER_TURN: u64 = 20
 
@@ -290,6 +303,7 @@ pub enum Event {
     Placed(WorkspacePlaced)
     ExportMoved(ExportChanged)
     NetRefused(NetworkRefused)
+    EnvMoved(EnvChanged)
 }
 
 /// Every kind this version knows, in the order of `Event`.
@@ -331,10 +345,11 @@ pub enum EventKind {
     Placed
     ExportMoved
     NetRefused
+    EnvMoved
 }
 
 pub fn EventKind.all() -> Vec<EventKind> {
-    [.Queued, .Running, .Text, .Stopping, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed, .ExportMoved, .NetRefused]
+    [.Queued, .Running, .Text, .Stopping, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed, .ExportMoved, .NetRefused, .EnvMoved]
 }
 
 /// The kind as the record names it.
@@ -368,6 +383,7 @@ pub fn EventKind.name(k: EventKind) -> str {
         .ExportMoved => "export.changed",
         .Placed => "workspace.placed",
         .NetRefused => "network.refused",
+        .EnvMoved => "project.env_changed",
     }
 }
 
@@ -402,6 +418,7 @@ pub fn EventKind.schema(k: EventKind) -> std.json.Value {
         .ExportMoved => std.JsonSchema.json_schema<ExportChanged>(),
         .Placed => std.JsonSchema.json_schema<WorkspacePlaced>(),
         .NetRefused => std.JsonSchema.json_schema<NetworkRefused>(),
+        .EnvMoved => std.JsonSchema.json_schema<EnvChanged>(),
     }
 }
 
@@ -436,6 +453,7 @@ pub fn EventKind.type_name(k: EventKind) -> str {
         .ExportMoved => "ExportChanged",
         .Placed => "WorkspacePlaced",
         .NetRefused => "NetworkRefused",
+        .EnvMoved => "EnvChanged",
     }
 }
 
@@ -471,6 +489,7 @@ pub fn EventKind.read(k: EventKind, data: str) -> EventRead {
         .ExportMoved => match try std.json.decode<ExportChanged>(data) { .Ok(v) => .Known(.ExportMoved(v)), .Err(e) => broken(kind, e) },
         .Placed => match try std.json.decode<WorkspacePlaced>(data) { .Ok(v) => .Known(.Placed(v)), .Err(e) => broken(kind, e) },
         .NetRefused => match try std.json.decode<NetworkRefused>(data) { .Ok(v) => .Known(.NetRefused(v)), .Err(e) => broken(kind, e) },
+        .EnvMoved => match try std.json.decode<EnvChanged>(data) { .Ok(v) => .Known(.EnvMoved(v)), .Err(e) => broken(kind, e) },
     }
 }
 

@@ -34,3 +34,62 @@ test "a served workspace of another runtime is told how to keep its work, never 
     assert w.contains("start the node as it was (--runtime docker)") && w.contains("stop the session so its work is saved")
     assert !w.contains("mend-node rm")
 }
+
+// A start whose heads moved before its take makes its workspace again only as the remover would
+// remove it (`held_by_records`, then the guest, in `never_held_why`): one whose records say
+// the session's code, saves, lease or agent are in it, or cannot be read, is kept by both.
+
+test "a workspace whose heads moved is made again only when nothing of the node's records keeps it, as the remover says" {
+    // Nothing of the session's: made again, as an earlier start's failed restore leaves it.
+    for based in [RecordSays.Nothing, RecordSays.No] {
+        for started in [RecordSays.Nothing, RecordSays.No] {
+            assert held_by_records(false, based, started).why.is_empty()
+        }
+    }
+    // Its lease, or a base in its record: kept, for good, the node and the server disagreeing.
+    let leased = held_by_records(true, .No, .No)
+    assert leased.kept && leased.disagree && leased.why.contains("lease")
+    let based = held_by_records(false, .Yes, .No)
+    assert based.kept && based.disagree && based.why.contains("code or saves")
+    // An agent started for it, or a record that cannot be read: kept.
+    assert held_by_records(false, .No, .Yes).why.contains("agent")
+    assert held_by_records(false, .Unreadable, .No).kept
+    assert held_by_records(false, .No, .Unreadable).kept
+}
+
+test "an agent started in a session's earlier workspace keeps no later one: only the workspace's own record says so" {
+    provide { std.sys.Host } {
+        let c = std.sys.command("mktemp")
+        c.args = ["-d", "/tmp/mend-started-XXXXXX"]
+        let root = std.sys.Process.run(c)?.stdout.trim()
+        let ws = "s-1"
+        let checked: Option<()> = try {
+            // The session ran an agent here, in a workspace `mend-node rm` removed since: its
+            // state says started, and the workspace made after it has a record of its own.
+            let st = SessionState { session: "1", workspace: ws.clone(), repo: "r", thread: "", run: "codex-1", run_no: 1, started: true, opened_with: "", writes: 0, writing: false, inputs: [], doomed: false, turns: [], login_hash: "" }
+            std.sys.Fs.make_dir_all(session_dir(root, "1"))?
+            save_state(session_dir(root, "1"), st)?
+            let fresh = WorkspaceRecord { id: ws.clone(), image: "i", repo: "r", user: "agent", base: "" }
+            save_workspace(workspace_dir(root, ws), fresh.clone())?
+            let (lease, based, started) = said_by_records(root, ws)
+            assert !lease && based == .No && started == .No
+            assert held_by_records(lease, based, started).why.is_empty()
+            // Once an agent starts in it, its record says so, and keeps it.
+            let marked = fresh.clone()
+            marked.agent_started = true
+            save_workspace(workspace_dir(root, ws), marked)?
+            let (_, _, started2) = said_by_records(root, ws)
+            assert started2 == .Yes && held_by_records(false, .No, started2).why.contains("agent")
+            // No record at all: nothing said, and a record that cannot be read keeps it.
+            let (_, b3, s3) = said_by_records(root, "s-2")
+            assert b3 == .Nothing && s3 == .Nothing
+            std.sys.Fs.write(std.path.join(workspace_dir(root, ws), "workspace.json"), std.bytes.of_str("{not json"))?
+            let (_, b4, s4) = said_by_records(root, ws)
+            assert b4 == .Unreadable && held_by_records(false, b4, s4).kept
+        }
+        let rm = std.sys.command("rm")
+        rm.args = ["-rf", "--", root]
+        let _: Option<std.sys.Output> = try std.sys.Process.run(rm)
+        assert checked.is_some()
+    }
+}

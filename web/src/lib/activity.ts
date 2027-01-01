@@ -70,10 +70,22 @@ const SAYS: Readonly<Record<string, (e: AuditEvent, d: Detail) => string>> = {
   },
   "access_key.revoked": (e) => (named(e) === "" ? "revoked one of their access keys." : `revoked the access key “${named(e)}”.`),
   "project.visibility_changed": (e, d) => (d["shared"] === true ? `shared ${project(e)} with the organization.` : `made ${named(e) === "" ? "a project" : `the project ${named(e)}`} private.`),
+  // The row holds no name, old or new: who renamed which project, and nothing of what it was.
+  "project.renamed": () => "renamed a project.",
   "project.taken_over": (e) => `took over ${project(e)} from the member who made it, who has left.`,
   "project.network_changed": (e, d) => {
     const mode = text(d, "mode") === "restricted" ? `Restricted, with ${count(num(d, "hosts") ?? 0, "host", "hosts")}` : "Standard";
     return `changed the network policy of ${project(e)} to ${mode}.`;
+  },
+  // Its name and lane, never a value, which the row does not hold.
+  "project.env_changed": (e, d) => {
+    const lane = text(d, "lane") === "secret" ? "secret" : "variable";
+    const name = text(d, "name");
+    const what = text(d, "change");
+    const thing = name === "" ? `a ${lane}` : `the ${lane} ${name}`;
+    if (what === "removed") return `removed ${thing} from ${project(e)}.`;
+    if (what === "changed") return `changed ${thing} of ${project(e)}.`;
+    return `added ${thing} to ${project(e)}.`;
   },
   "git_login.consented": (e, d) => `answered whether their Git login may be used for ${project(e)}: ${text(d, "answer") || "answered"}.`,
   // Written when the stop is asked: whether its save then worked is `GET /org/departed`'s to say.

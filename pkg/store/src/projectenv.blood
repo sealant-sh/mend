@@ -1,0 +1,231 @@
+namespace store
+
+// A project's variables and secrets (docs/blood-project-env.md): `project_env`, and the project's
+// `env_revision`, which every change moves. A secret's value comes here sealed by the server and
+// leaves only to be opened for a node; no read for a person returns it.
+
+/// One entry as a person reads it: a secret's `value` is always "".
+@derive(sql.Row, Eq, Show)
+pub struct EnvRow {
+    pub name: str
+    pub lane: str
+    pub value: str
+    pub delivery: str
+    pub set_by: str
+    pub set_at: str
+}
+
+@derive(Eq, Show)
+pub struct ProjectEnv {
+    pub project: str
+    pub revision: i64
+    /// Whether the project is shared with its organization's members.
+    pub shared: bool
+    pub rows: Vec<EnvRow>
+}
+
+@derive(sql.Row, Copy)
+priv struct EnvHead { revision: i64, shared: bool }
+
+/// Project `g.subject()`'s variables and secrets (`ReadEnv`, or `ChangeEnv`, whose answer is them
+/// as they are), `None` when the grant is for another action or the project is gone.
+pub fn project_env(g: access.Grant) -> Option<ProjectEnv> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ReadEnv && g.action() != access.Action.ChangeEnv { return .None }
+    let id = g.subject()
+    let .Some(h) = sql"SELECT env_revision AS revision, shared FROM projects WHERE id = $id::uuid".query_opt<EnvHead>()? else { return .None }
+    .Some(ProjectEnv { project: id.clone(), revision: h.revision, shared: h.shared, rows: env_rows(id)? })
+}
+
+/// Whether project `project` has any secret: a project shared with some says who they reach.
+pub fn project_has_secrets(project: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM project_env WHERE project_id = $project::uuid AND lane = 'secret')".scalar<bool>()?
+}
+
+priv fn env_rows(project: str) -> Vec<EnvRow> needs { sql.Db } fails { sql.Error } {
+    let at = iso("set_at")
+    sql"SELECT name, lane, CASE WHEN lane = 'variable' THEN value ELSE '' END AS value, delivery, coalesce(set_by::text, '') AS set_by, ${sql.frag(at)} AS set_at FROM project_env WHERE project_id = $project::uuid ORDER BY lane DESC, name".query_as<EnvRow>()?
+}
+
+/// A change of one entry, as the route checked it. `sealed` is a secret's value as the server
+/// sealed it; `value` a variable's. `bytes`: what the entry counts towards the project's limit.
+@derive(Eq, Show)
+pub struct EnvChange {
+    pub name: str
+    pub lane: str = "variable"
+    pub value: str = ""
+    pub sealed: Vec<u8> = []
+    pub delivery: str = "direct"
+    pub bytes: i64 = 0
+    /// Remove the entry, whichever lane it is in.
+    pub remove: bool = false
+}
+
+/// One change of `set_env`'s that cannot be made, and why, in words that hold no value.
+@derive(Eq, Show)
+pub struct EnvFault {
+    pub name: str
+    pub code: str
+    pub why: str
+}
+
+/// What `set_env` did.
+@derive(Eq, Show)
+pub enum EnvSet {
+    /// Done, all of them, at the project's new revision; told to the sessions in `said`.
+    Done { revision: i64, said: Vec<str> = [] }
+    /// The asker read revision `expected`, and another change came first: it is at `now`.
+    Stale { now: i64 }
+    /// None was made: each change at fault, a name to remove that is not there (`absent`) or one
+    /// in the other lane (`other_lane`).
+    Refused { faults: Vec<EnvFault> }
+    /// None was made: the project would be over its limits, in words.
+    Over { why: str }
+    NotFound
+}
+
+@derive(sql.Row)
+priv struct EnvHeld { name: str, lane: str, bytes: i64 }
+
+/// What a change made, for the sessions to be told once it is in.
+priv struct EnvMade {
+    set: EnvSet
+    count: i64 = 0
+    name: str = ""
+    change: str = ""
+}
+
+/// Makes `changes` (`ChangeEnv`, decided again under the project's lock), all or none, if the
+/// project is still at revision `expected`, the one the asker read. Each name is in `changes` once
+/// (the route sees to it). The revision rises by one for all of them, and each change is in the
+/// audit log by name and lane (never a value). Once that is in, each live session of the project is
+/// told with one `project.env_changed` (`say_env_changed`), whose words say how many and when they
+/// apply: never under the project's lock, which a person's action on a session takes after the
+/// session's, so the two never wait on each other. A name is in one lane only: setting it in the
+/// other is refused, as `remove` of a name that is not there is, and every such change is named.
+pub fn set_env(g: access.Grant, changes: Vec<EnvChange>, expected: i64, op: Option<Op> = .None) -> EnvSet needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ChangeEnv { return EnvSet.NotFound }
+    let id = g.subject()
+    let made = change_env(g, changes, expected, op)?
+    let .Done { revision, .. } = made.set else { return made.set }
+    let said = say_env_changed(id, revision, made.count, made.name, made.change)?
+    EnvSet.Done { revision, said }
+}
+
+priv fn change_env(g: access.Grant, changes: Vec<EnvChange>, expected: i64, op: Option<Op>) -> EnvMade needs { sql.Db } fails { sql.Error } {
+    let id = g.subject()
+    let org = g.org()
+    let by = g.person()
+    sql.tx({ mut tx =>
+        // Not FOR UPDATE: a session being made in the project takes its key's share, and never
+        // waits on a change of its variables.
+        let .Some(now) = tx.scalar_opt<i64>(sql"SELECT env_revision FROM projects WHERE id = $id::uuid FOR NO KEY UPDATE")? else { return EnvMade { set: EnvSet.NotFound } }
+        if !hold(tx, g)? { return EnvMade { set: EnvSet.NotFound } }
+        if now != expected { return EnvMade { set: EnvSet.Stale { now } } }
+        let held = tx.query_as<EnvHeld>(sql"SELECT name, lane, bytes FROM project_env WHERE project_id = $id::uuid")?
+        let faults: Vec<EnvFault> = []
+        for c in changes {
+            let lane_now = held.find { h => h.name == c.name }
+            match lane_now {
+                .None => if c.remove { faults.push(EnvFault { name: c.name.clone(), code: "absent", why: "the project has no variable or secret named ${c.name}" }) },
+                .Some(h) => if !c.remove && h.lane != c.lane { faults.push(EnvFault { name: c.name.clone(), code: "other_lane", why: "${c.name} is one of the project's ${h.lane}s: remove it first to make it a ${c.lane}" }) },
+            }
+        }
+        if !faults.is_empty() { return EnvMade { set: EnvSet.Refused { faults } } }
+        // What the project holds once all of them are made.
+        let count: u64 = 0
+        let bytes: u64 = 0
+        for h in held {
+            if (changes.find { c => c.name == h.name }) is .Some(_) { continue }
+            count += 1
+            bytes += if h.bytes < 0 { 0 } else { h.bytes.to_u64() }
+        }
+        for c in changes {
+            if c.remove { continue }
+            count += 1
+            bytes += if c.bytes < 0 { 0 } else { c.bytes.to_u64() }
+        }
+        let over = projectenv.totals_problem(count, bytes)
+        if !over.is_empty() { return EnvMade { set: EnvSet.Over { why: over } } }
+        if !claim_op(tx, by, op, "")? { return EnvMade { set: EnvSet.NotFound } }
+        let next = now + 1
+        for c in changes {
+            let name = c.name.clone()
+            let lane_now: Option<str> = match (held.find { h => h.name == c.name }) { .Some(h) => .Some(h.lane.clone()), .None => .None }
+            let lane = c.lane.clone()
+            if c.remove {
+                let _ = tx.exec(sql"DELETE FROM project_env WHERE project_id = $id::uuid AND name = $name")?
+            } else if c.lane == "secret" {
+                let _ = tx.exec(sql"INSERT INTO project_env (project_id, name, lane, value, sealed, delivery, bytes, set_by, set_at) VALUES ($id::uuid, $name, 'secret', '', ${c.sealed}, ${c.delivery}, ${c.bytes}, $by::uuid, now()) ON CONFLICT (project_id, name) DO UPDATE SET sealed = EXCLUDED.sealed, delivery = EXCLUDED.delivery, bytes = EXCLUDED.bytes, set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at")?
+            } else {
+                let _ = tx.exec(sql"INSERT INTO project_env (project_id, name, lane, value, delivery, bytes, set_by, set_at) VALUES ($id::uuid, $name, 'variable', ${c.value}, 'direct', ${c.bytes}, $by::uuid, now()) ON CONFLICT (project_id, name) DO UPDATE SET value = EXCLUDED.value, bytes = EXCLUDED.bytes, set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at")?
+            }
+            let what = if c.remove { "removed" } else if lane_now is .Some(_) { "changed" } else { "added" }
+            audit(tx, org, by, api.AuditAction.ProjectEnvChanged, id, sql"jsonb_build_object('name', $name::text, 'lane', coalesce($lane_now::text, $lane::text), 'change', $what::text, 'from', $now::bigint, 'revision', $next::bigint)")?
+        }
+        let _ = tx.exec(sql"UPDATE projects SET env_revision = $next WHERE id = $id::uuid")?
+        let n = changes.len().to_i64()
+        let one_name = if n == 1 { changes[0].name.clone() } else { "" }
+        let one_change = if n != 1 { "" } else if changes[0].remove { "removed" } else if (held.find { h => h.name == changes[0].name }) is .Some(_) { "changed" } else { "added" }
+        keep_op(tx, by, op, "", sql"jsonb_build_object('revision', $next::bigint)")?
+        EnvMade { set: EnvSet.Done { revision: next }, count: n, name: one_name, change: one_change }
+    })?
+}
+
+/// Says in each session of project `project_id` that is not deleted that its variables and secrets
+/// moved to `revision` by `count` changes (with one, its `change` of `name`): `project.env_changed`,
+/// each session in a transaction of its own, its row locked first, as every writer of its events
+/// takes it; never under the project's lock. Returns the sessions it was said in.
+pub fn say_env_changed(project_id: str, revision: i64, count: i64, name: str, change: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = sql"SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM sessions WHERE project_id = $project_id::uuid AND deleted_at IS NULL".scalar<str>()?
+    if all.is_empty() { return [] }
+    let words = env_changed_words(if count < 0 { 0 } else { count.to_u64() })
+    let said: Vec<str> = []
+    for sid in all.split(",") {
+        let done = sql.tx({ mut tx =>
+            let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid AND deleted_at IS NULL FOR UPDATE")? else { return false }
+            let _ = append_event(tx, sid, "", "project.env_changed", sql"jsonb_strip_nulls(jsonb_build_object('revision', $revision::bigint, 'count', $count::bigint, 'name', nullif($name::text, ''), 'change', nullif($change::text, ''), 'words', $words::text))")?
+            true
+        })?
+        if done { said.push(sid.clone()) }
+    }
+    said
+}
+
+/// What a session reads when `n` of its project's variables and secrets changed together.
+pub fn env_changed_words(n: u64) -> str {
+    if n == 1 { "the project's variables and secrets changed: this applies from your next message" } else { "$n of the project's variables and secrets changed: this applies from your next message" }
+}
+
+/// One entry as a node is sent it: a variable's value, or a secret's sealed one for the server to
+/// open.
+@derive(sql.Row, Eq, Show)
+pub struct EnvForNode {
+    pub name: str
+    pub lane: str
+    pub value: str
+    pub sealed: Option<Vec<u8>>
+    pub delivery: str
+}
+
+@derive(Eq, Show)
+pub struct SessionEnv {
+    pub project: str
+    pub revision: i64
+    pub rows: Vec<EnvForNode>
+}
+
+/// The variables and secrets of session `session_id`'s project, for the server to send its node:
+/// `None` for a session that is deleted or gone.
+pub fn session_env(session_id: str) -> Option<SessionEnv> needs { sql.Db } fails { sql.Error } {
+    let .Some(p) = sql"SELECT p.id::text AS id FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $session_id::uuid AND s.deleted_at IS NULL".query_opt<IdRow>()? else { return .None }
+    let pid = p.id.clone()
+    let revision = sql"SELECT env_revision FROM projects WHERE id = $pid::uuid".scalar<i64>()?
+    let rows = sql"SELECT name, lane, value, sealed, delivery FROM project_env WHERE project_id = $pid::uuid ORDER BY name".query_as<EnvForNode>()?
+    .Some(SessionEnv { project: pid, revision, rows })
+}
+
+/// Drops project `project`'s variables and secrets, in `tx`, a project's deletion's: whatever else
+/// it keeps until the purge, they go at once (docs/blood-project-env.md). Returns how many.
+pub fn drop_project_env(tx: sql.Tx, project: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    tx.exec(sql"DELETE FROM project_env WHERE project_id = $project::uuid")?
+}

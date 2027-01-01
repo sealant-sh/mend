@@ -908,6 +908,7 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
                             mine.inc = inc
                             mine.ask = ask
                             std.Log.log(.Info, "server.engine", "turn $id sent again to node ${mine.node}", [.Str(telemetry.SESSION_ID, mine.session_id), .Str(telemetry.TURN_ID, id), .Str(telemetry.NODE_ID, mine.node)], telemetry.passed_parent(mine.trace))
+                            ensure_env(mut e, i, mine.session_id)?
                             tell(mut e, i, .Run { session: mine.session_id.clone(), turn: id.clone(), prompt: mine.prompt.clone(), repo: mine.repo.clone(), thread: mine.thread.clone(), inc, ask, agent: mine.agent.clone(), approvals: mine.approvals, trace: mine.trace.clone() })
                         },
                         _ => {
@@ -968,6 +969,8 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         // Only once the ask is open: a prompt that waits (a workspace being removed under the same
         // name) sends nothing, and wakes no slot of the session while the node removes it.
         ensure_network(mut e, i, row.session_id, true)?
+        // And its project's variables and secrets, which its agent starts with.
+        ensure_env(mut e, i, row.session_id)?
         // The server's part of a start: from the prompt queued to its node told, on the database's clock.
         std.Log.log(.Info, "server.engine", "turn ${row.id} sent to node $node, ${row.queued_ms} ms after it was queued", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.TURN_ID, row.id), .Str(telemetry.NODE_ID, node), .Str(telemetry.STATE, "turn.queued"), .Uint(telemetry.DURATION_MS, row.queued_ms.to_u64())], telemetry.passed_parent(row.trace))
         tell(mut e, i, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone(), thread: thread.clone(), inc, ask, agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone() })

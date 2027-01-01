@@ -886,6 +886,89 @@ test "heads that move between a restore and its take: nothing taken, the workspa
 @tag("db")
 @tag("resume")
 @timeout(ms: 2_400_000)
+test "an earlier start's workspace, with nothing of the session's, whose next restore finds the heads moved: made again, and the turn runs" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "an earlier start's workspace whose next restore finds the heads moved"
+        let failures: Vec<str> = []
+        let .Some((s, srv, node)) = saving(name, [], [], mut failures) else {
+            assert node_unset()
+            return
+        }
+        let made_b: Option<NodeB> = try node_b(s.r)
+        let .Some(b) = made_b else {
+            end_saving(s, srv, node, ["node B could not be made"])
+            assert false
+            return
+        }
+        let hold = rig_path(s.r, "take-wait")
+        let nb: Option<Bg> = .None
+        let ran: Option<()> = try {
+            if s.store == "s3" {
+                std.sys.Stdio.eprintln("SKIPPED (not passed): the packs are taken from the disk store; run this test without MEND_TEST_SAVES_STORE=s3")
+                failures.push("the disk store is needed")
+                fail std.sys.IoError { kind: .Other { code: 0 }, path: "s3" }
+            }
+            check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered once")
+            let since = chain_places(s.r, s.sid)
+            let _ = in_workspace(s.r, s.sid, "agent", WORK)?
+            check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed on node A")
+            check(mut failures, wait_shipped(s.r, s.sid, since, 300_000), "node A shipped the work")
+            let (holder_a, epoch_a) = holder_of(s.r, s.sid)
+            kill_machine_a(s.r, node, s.sid)
+            nb = .Some(bg_node_b_with(s.r, b, s.port, ["MEND_NODE_TEST_RESTORE_WAIT_MS=0", "MEND_NODE_TEST_TAKE_WAIT_FILE=$hold"])?)
+            check(mut failures, wait_machine_away(s.port, s.r.key, "test", 120_000), "the server says node A is not connected")
+            // 1. Node B's first start: its restore fails, the store having lost its packs. What it
+            // leaves is a workspace with no base and no lease: nothing of the session's.
+            let packs = store_packs(s)
+            let keep = rig_path(s.r, "packs-kept")
+            let _ = sh_run("mkdir -p '$keep' && cp -p ${std.text.join(packs.map({ p => "'$p'" }), " ")} '$keep/'")?
+            let _ = sh_run("rm -f ${std.text.join(packs.map({ p => "'$p'" }), " ")}")?
+            let o1 = turn_outcome(s, "recall", mut failures)?
+            check(mut failures, o1.starts_with("failed") && o1.contains("no longer has"), "node B's first restore fails, the store having lost its packs: $o1")
+            let rec_b = std.path.join(std.path.join(std.path.join(b.state, "workspaces"), "s-${s.sid.replace("-", "")}"), "workspace.json")
+            let left = sh_run("python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get(\"base\", \"\"))' '$rec_b'")?
+            check(mut failures, left.status == (std.sys.Exit.Code { code: 0 }) && left.stdout.trim().is_empty(), "the first start left its workspace, whose record has no base: ${left.stdout}${left.stderr}")
+            for p in packs {
+                let parts = p.split("/")
+                let base = parts.get_cloned(parts.len() - 1) ?? ""
+                let _ = sh_run("cp -p '$keep/$base' '$p'")?
+            }
+            // 2. The next start restores into it, and the heads move before its take, the session
+            // still placed on node B: that workspace is made again for the heads there are.
+            std.sys.Fs.write(hold, [])?
+            let t = prompt(s.port, s.r.key, s.sid, "recall again", mut failures)?
+            check(mut failures, wait_said(b.log, "restored, and waiting to take the worktree", 1, 180_000), "node B restored, and waits to take the worktree")
+            let moved = db_num(s.r, "WITH prev AS (SELECT c.id, c.n, c.kind FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = '${s.sid}'::uuid AND c.chain = 'repo' ORDER BY c.n DESC OFFSET 1 LIMIT 1) UPDATE worktrees w SET heads = (SELECT jsonb_agg(CASE WHEN h->>'chain' = 'repo' THEN jsonb_build_object('chain', 'repo', 'id', encode(prev.id, 'hex'), 'n', prev.n, 'kind', prev.kind) ELSE h END) FROM jsonb_array_elements(w.heads) h, prev) WHERE w.session_id = '${s.sid}'::uuid AND EXISTS (SELECT 1 FROM prev) RETURNING 1")
+            check(mut failures, moved == 1, "the code's head moved to its previous capture: $moved")
+            std.sys.Fs.remove(hold)?
+            let (text, o2) = settled_text(s, t)
+            check(mut failures, o2 == "completed", "the turn runs once node B made its workspace again for the heads there are: $o2 $text")
+            let b_said = std.sys.Fs.read_text(b.log) ?? ""
+            check(mut failures, b_said.contains("the worktree's heads moved while they were restored; nothing was taken"), "node B's take answered that the heads moved, and took nothing")
+            check(mut failures, b_said.contains("the workspace is made again for the heads there are now"), "node B made the earlier start's workspace again")
+            check(mut failures, !b_said.contains("the workspace is kept, not made again"), "node B did not keep it: nothing of the session's was in it")
+            let takes = b_said.split("took the worktree under epoch").len() - 1
+            check(mut failures, takes == 1, "node B took the worktree once: $takes takes")
+            let (holder_b, epoch_b) = holder_of(s.r, s.sid)
+            check(mut failures, holder_b != holder_a && epoch_b == epoch_a + 1, "the worktree was taken once, by node B: $holder_a $epoch_a, then $holder_b $epoch_b")
+        }
+        check(mut failures, ran.is_some() || !failures.is_empty(), "ran without errors")
+        if nb is .Some(x) { kill_bg(x) }
+        if !failures.is_empty() {
+            // First, so the checks come last in a report that keeps only its end.
+            failures = first_then(failures, "restores and leases:\n${said_lines(b.log.clone(), ["node.restore", "node.slot", "node.remove"])}${said_lines(s.server_log.clone(), ["under epoch", "sent to node", "settled"])}")
+        }
+        keep_logs("earlier-start-moved", [("server.log", s.server_log.clone()), ("node-a.log", s.node_log.clone()), ("node-b.log", b.log.clone())])
+        end_b(s.r, b)
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@tag("resume")
+@timeout(ms: 2_400_000)
 test "a restore the store cannot give says why, takes nothing and runs no agent, and goes on once the store is whole" {
     provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
         let name = "a restore the store cannot give says why"

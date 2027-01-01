@@ -416,7 +416,7 @@ pub fn serve(o: Options, q: telemetry.export.Queue) -> u8 needs { std.Log, std.s
     // A subscription it cannot refresh lapses within days: said now, and refused when connected.
     let no_refresh = refresher_problem(refresher)
     if !no_refresh.is_empty() && logins.is_some() { std.Log.log(.Warn, "server", no_refresh) }
-    if logins is .Some(lk) { logins = .Some(LoginKey { key: lk.key.clone(), git: lk.git.clone(), no_refresh: no_refresh.clone(), forges: Forges { let_through: o.forge_hosts.clone(), ca_file: o.forge_ca_file.clone(), hosts_file: std.sys.Env.var("MEND_SERVER_TEST_HOSTS_FILE") ?? "" } }) }
+    if logins is .Some(lk) { logins = .Some(with_server(lk, no_refresh, Forges { let_through: o.forge_hosts.clone(), ca_file: o.forge_ca_file.clone(), hosts_file: std.sys.Env.var("MEND_SERVER_TEST_HOSTS_FILE") ?? "" })) }
     let wait_s: i64 = std.num.parse_i64(std.sys.Env.var("MEND_SERVER_REQUEST_WAIT_S") ?? "") ?? store.REQUEST_WAIT_S
     // The web console, read whole now. One that cannot be served stops nothing: it is said at
     // Error, and its pages say why.

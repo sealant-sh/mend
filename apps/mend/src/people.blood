@@ -11,7 +11,7 @@ pub const ACCESS_COMMANDS: str = " whoami keys org invite invitations join membe
 
 pub fn is_access_command(first: str, second: str) -> bool {
     if first.is_empty() || first.contains(" ") { return false }
-    if first == "project" { return second == "share" || second == "take-over" || second == "network" }
+    if first == "project" { return second == "share" || second == "rename" || second == "take-over" || second == "network" }
     ACCESS_COMMANDS.contains(" $first ")
 }
 
@@ -37,6 +37,7 @@ pub const ACCESS_HELP: str = """
       mend audit [--json] [--after N]                the organization's audit log, for owners
       mend departed [--json]                         what people who left still have here
       mend project share <project> [--private]
+      mend project rename <project> <name>           what lists and pages call it; nothing else changes
       mend project network <project> [--json]        what its workspaces may reach, and how far
                                                      a change has reached them
       mend project network <project> set standard|restricted [HOST...]
@@ -285,7 +286,7 @@ pub fn access_command(words: Vec<str>, at: Option<Endpoint>) -> u8 needs { std.s
 priv fn access_in(mut io: Io, words: Vec<str>, saved: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Done } {
     let first = words.get_cloned(0) ?? ""
     let second = words.get_cloned(1) ?? ""
-    let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "take-over", "network", "orgs", "people", "org", "disable"]
+    let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "rename", "take-over", "network", "orgs", "people", "org", "disable"]
     let sub = if subs.contains(second) { second.clone() } else { "" }
     let a = parse_words(words, if sub.is_empty() { 1 } else { 2 })?
     if a.switches.contains("--help") {
@@ -502,11 +503,32 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
             // name, id, the start of one, or `id:` as the server's words print it. One to take over
             // is one the person does not see, so it is named by its whole id.
             let id = if sub == "take-over" { need_id(a, 0, "the project's id (mend org lists those you may take over)")? } else { project_id_of(mut io, at, a.operands.get_cloned(0) ?? "")? }
+            if sub == "rename" {
+                let .Some(name) = a.operands.get_cloned(1) else {
+                    say("give the project's new name: mend project rename <project> <name>.")
+                    return 2
+                }
+                if a.operands.len() > 2 {
+                    say("a name with spaces goes in quotes: mend project rename <project> \"my app\".")
+                    return 2
+                }
+                let r = call(mut io, at, .Post, api.Route.RenameProject.path_for(id), std.json.encode(api.RenameDraft { name }))?
+                if r.status == 400 {
+                    let m = std.json.decode<api.ErrorBody>(r.body) ?? api.ErrorBody { error: "", message: "the name was refused" }
+                    say("the server refused the name: ${clean_text(m.message)}.")
+                    return 2
+                }
+                let d = expect<api.Done>(r, 200)?
+                say(if d.result == "unchanged" { "it is called that already." } else { "renamed: lists and pages show the new name. Commands that name it by id: work as before." })
+                return 0
+            }
             if sub == "share" {
                 let shared = !a.switches.contains("--private")
                 let r = call(mut io, at, .Post, api.Route.ShareProject.path_for(id), std.json.encode(api.ShareDraft { shared }))?
                 let d = expect<api.Done>(r, 200)?
                 say(if d.result == "unchanged" { "it already is." } else if shared { "shared with the organization: everyone in it reads its sessions." } else { "private: only you see it." })
+                // Who its secrets reach changes with it: the server says so when it has some.
+                if !d.detail.is_empty() { say(d.detail) }
                 return 0
             }
             if sub == "network" {
