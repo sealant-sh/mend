@@ -1,7 +1,7 @@
 namespace store
 
 @tag("db")
-test "a machine may keep the repository of each live session on it whose owner has access, and of nothing else" {
+test "a machine may keep the repositories of each live session on it whose owner has access, and of nothing else" {
     provide { std.sys.Host } {
         let .Some(url) = test_database_url("kept for a node") else {
             assert database_unset()
@@ -20,25 +20,25 @@ test "a machine may keep the repository of each live session on it whose owner h
                 // On no machine yet: nothing to keep anywhere.
                 assert kept_for_node("n1")?.is_empty()
                 let _ = sql"UPDATE sessions SET node_id = 'n1' WHERE id IN ($mine::uuid, $hers::uuid)".exec()?
-                // The project's first repository, once, though two sessions hold it.
-                assert kept_for_node("n1")? == [KeptRow { project: pid.clone(), repo: "/tmp/repo" }]
+                // Each of the project's repositories, once, though two sessions hold them.
+                assert kept_for_node("n1")? == [KeptRow { project: pid.clone(), repo: "/tmp/repo" }, KeptRow { project: pid.clone(), repo: "/tmp/second" }]
                 assert kept_for_node("n2")?.is_empty()
                 // All connected machines at once: the engine's sweep, one query.
-                assert kept_for_nodes(["n1", "n2"])? == [KeptNodeRow { node: "n1", project: pid.clone(), repo: "/tmp/repo" }]
+                assert kept_for_nodes(["n1", "n2"])? == [KeptNodeRow { node: "n1", project: pid.clone(), repo: "/tmp/repo" }, KeptNodeRow { node: "n1", project: pid.clone(), repo: "/tmp/second" }]
                 assert kept_for_nodes([])?.is_empty()
                 // Its owner leaves: the other session still holds it.
                 let _ = sql"DELETE FROM memberships WHERE person_id = $ada::uuid".exec()?
-                assert kept_for_node("n1")?.len() == 1
+                assert kept_for_node("n1")?.len() == 2
                 // The other's owner disabled too: nothing on it has access any more.
                 let _ = sql"UPDATE people SET disabled_at = now() WHERE id = $carol::uuid".exec()?
                 assert kept_for_node("n1")?.is_empty()
                 let _ = sql"UPDATE people SET disabled_at = NULL WHERE id = $carol::uuid".exec()?
-                assert kept_for_node("n1")?.len() == 1
+                assert kept_for_node("n1")?.len() == 2
                 // Her session deleted: gone with it.
                 let _ = sql"UPDATE sessions SET deleted_at = now() WHERE id = $hers::uuid".exec()?
                 assert kept_for_node("n1")?.is_empty()
                 let _ = sql"UPDATE sessions SET deleted_at = NULL WHERE id = $hers::uuid".exec()?
-                assert kept_for_node("n1")?.len() == 1
+                assert kept_for_node("n1")?.len() == 2
                 // The project deleted: nothing of it is kept anywhere.
                 let _ = sql"UPDATE projects SET deleted_at = now() WHERE id = $pid::uuid".exec()?
                 assert kept_for_node("n1")?.is_empty()
