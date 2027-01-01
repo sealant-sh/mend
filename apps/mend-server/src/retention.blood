@@ -248,7 +248,7 @@ pub fn run_retention(pool: sql.pg.Pool, handle: http.ServerHandle, keep: Option<
             },
             .Err(err) => std.Log.log(.Error, "server.retention", "retention: database error ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.retention.run_retention")]),
         }
-        sleep_ms(tick)
+        nap(handle, tick)
     }
 }
 

@@ -46,6 +46,21 @@ pub fn remover_once(grace: i64) -> u64 needs { std.Log, sql.Db, Hub } fails { sq
     issued
 }
 
+/// Sleeps `ms`, or less once the server is stopping: a thread that sleeps a whole tick holds up
+/// every stop by it, where the server has nothing left to send.
+pub fn nap(handle: http.ServerHandle, ms: u64) needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        if handle.is_done() || handle.is_stopping() { return }
+        let now = std.sys.Clock.now()
+        if now >= until { return }
+        sleep_ms(std.num.min(NAP_STEP_MS, (until - now) / 1_000_000 + 1))
+    }
+}
+
+/// How often `nap` looks whether the server is stopping.
+pub const NAP_STEP_MS: u64 = 50
+
 pub fn run_remover(pool: sql.pg.Pool, handle: http.ServerHandle, grace: i64) needs { std.Log, Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     loop {
         if handle.is_done() || handle.is_stopping() { return }
@@ -54,6 +69,6 @@ pub fn run_remover(pool: sql.pg.Pool, handle: http.ServerHandle, grace: i64) nee
             .Ok(n) => if n > 0 { std.Log.log(.Info, "server.remover", "$n workspaces issued for removal") },
             .Err(err) => std.Log.log(.Error, "server.remover", "the remover failed: database error ${std.text.show(err)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.remover.run_remover")]),
         }
-        sleep_ms(REMOVER_TICK_MS)
+        nap(handle, REMOVER_TICK_MS)
     }
 }
