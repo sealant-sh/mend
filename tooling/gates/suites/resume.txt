@@ -5,6 +5,8 @@ mend.server.a machine that falls silent with its connections open loses the sess
 mend.server.a node cut off while its agent writes loses the session, ships nothing when it is back, and its work becomes a branch
 mend.server.a restore the store cannot give says why, takes nothing and runs no agent, and goes on once the store is whole
 mend.server.a restore whose store misses five of node B's reads asks again, says the session waits for the store, and goes on
+mend.server.a session of several saved on one machine comes back whole on another, its first repository on a branch with no commit and one the person removed said once and not brought in again, none its project gained since, no later start bringing its code in again, and a landing ending refused at once
+mend.server.a session of several whose first repository the person removed comes back on another machine with the rest, says so once, and no later start brings its code in again
 mend.server.a session resumes on another node after a stop that said saved
 mend.server.a session resumes on another node after its machine dies without a final save
 mend.server.a session whose code was never saved starts again from its repository, with its conversation

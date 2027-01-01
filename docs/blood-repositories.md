@@ -99,14 +99,14 @@ the commands and skills carried up. A new pinned version that changes any of tha
 1. **The data, read as before** (below).
 2. **2a: bringing them in, one after another** (below): the layout, the note, the refusal by name,
    each repository's commands and skills carried up by link, and a first and a second start
-   measured at 1, 2 and 8. **2b**: one guest connection for each repository, side by side, only if
-   2a's numbers say the start is the network's and the forge's, not git's on one machine.
-3. Saves and restore, and each repository of a session following its new address
-   (`follow_origin`, which looks only at `REPO` itself today).
+   measured at 1, 2 and 8. **2b** (one guest connection for each repository, side by side) is not
+   built: see "2b: not built" below.
+3. Saves and restore, and each repository of a session following its new address (below).
 3b. A repository's MCP servers, hooks and the rest of its settings, after a half page of its own.
 4. Checkpoints and diffs.
 5. `land` and `pull_request`, and the console. This includes its two reads of the first repository,
-   the saves tab's and the project list's "first and N more".
+   the saves tab's and the project list's "first and N more", and the export of a stale workspace
+   of several, each repository's work: all of these before sessions of several are offered.
 
 Every PR keeps every suite there is passing unchanged: a project with one repository is exactly as
 it was.
@@ -199,11 +199,11 @@ Nothing else changes. A session still needs a project with exactly one repositor
 ### Not built yet
 
 - **A repository's new address** (`follow_origin`, `repo_was`) is followed only for `REPO`
-  itself, so for a session of several it does nothing: PR 3, with each repository's saves and
-  restore, follows each by its own `was`.
-- Saves and restore of each repository (PR 3), its MCP servers and settings (3b), checkpoints and
-  diffs (PR 4), `land`, `pull_request` and the console (PR 5). Sessions of several stay refused
-  until all of these are in.
+  itself, so for a session of several it does nothing: PR 3 follows each by its own `was`
+  (built: "3. As built").
+- Its MCP servers and settings (3b), checkpoints and diffs (PR 4), `land`, `pull_request`, the
+  console and the export of a stale workspace (PR 5). Sessions of several stay refused until all
+  of these are in.
 
 ### Starts measured
 
@@ -242,3 +242,83 @@ What this says:
   clones of a start's new repositories spent it too: 8 first clones took 16.8 s here. It now counts
   only what a look lost (above), so clones of new repositories leave the kept ones after them their
   time.
+
+### 2b: not built
+
+Measured on #2467 (never merged) at b01896bf, in one workspace of 4 cores, each repository 30 MiB
+of random bytes through the proxy from the stand-in forge on the same machine:
+
+| Bare git clones | Time |
+| --- | --- |
+| One | 1.42 to 1.56 s |
+| 8, one after another | 11.36 and 11.77 s |
+| 8, all at once | 5.83 and 5.51 s (all 8 came in) |
+
+All at once is about twice as fast, not eight times: the clones share the machine's cores, with
+TLS through the proxy, git's index-pack and checkout, and the stand-in forge itself. By the rule
+2b was to be built by, that is git's work on one machine, not the network's or the forge's. A
+second start is already fast, about 240 ms a repository from what the machine keeps, so 2b would
+help only a first start, at the cost of a guest connection for each repository and of the failure
+by name, a stop between repositories and the 20 s on the forge holding with looks side by side.
+So it is not built.
+
+**What would change it:** a first start of several from a real forge, on a real node, timed once
+sessions of several are offered. If those clones are bound by the network's latency rather than
+the machine, 2b, or two at a time, is worth building then.
+
+## 3. As built: saves and restore
+
+- **One save holds the whole top directory.** The guest saves `/workspace/repo` as one `repo`
+  chain, as it always did: each `<name>/` with its own `.git` (the reader takes any number of git
+  directories, each read in order and checked again), the note, the links as links, and
+  `.mend-links`; the build files of each go in `bulk-<platform>`, the agent's home in `home`. One
+  mark a turn covers every repository at one moment. Not a chain for each: the guest restores at
+  most 8 chains, a chain's name is `[a-z0-9_-]` of 64 at most, and each would be saved at another
+  moment.
+- **The session's own repositories** (migration 32, `session_repositories`): written in the
+  transaction that makes a session of several, none for a session of one. A turn names them from
+  there (`run_repositories`), each at its address now with its earlier ones, so a session moved to
+  another machine brings in exactly its own, and one its project gained since never joins it. The
+  node takes the list with the session's first turn (`session_repos_after`): each repository's
+  name and place for good, its earlier addresses from every turn, and a new address only from one
+  of them (`follows`), as a session of one does.
+- **A restore** brings the whole top back, as for one repository; the chain's own checks say
+  whether what came back is what was saved. Then the node looks at each repository of the session
+  (`look_restored`, as the agent's own user): at a commit, on a branch with no commit yet, there
+  but unreadable to git, or not there. None fails the restore, which would keep the person out of
+  the rest, and of the means to mend one, at every start:
+  - one git can't read is restored as it was saved, and said once by name: "web is as it was
+    saved, but git can't read its HEAD: …";
+  - one the save did not hold (the person removed it) is said once, "docs was not in the
+    workspace when it was last saved, so it is not there now", and never cloned again;
+  - a branch with no commit is nothing to say.
+  What is said goes on the workspace's record, is said once on the turn that runs, and is then
+  forgotten.
+- **What stops the code being brought in again** is `base` not being empty (`brings_code`), and
+  for several it must never hang on a HEAD: `base` is the first repository's commit, or "HEAD"
+  when it is gone, on a branch with no commit, unreadable or not looked at (`restored_base`). So no
+  later start clears the top directory and brings the code in over what was restored. A project of
+  one keeps its rule: "HEAD" when git says its restored repository has no commit, so a start of it
+  never fails for that, and never brings its code in again over the restore.
+- **A new address** is followed for each repository in its own directory (`follow_origin`), when
+  the workspace opens and before each turn.
+- **Checkpoints**: a mark or final save of a session of several has its checkpoint row written
+  refused as it is registered, "a session of several repositories has no checkpoints yet", with
+  nothing kept for it and nothing for the checkpointer to try. A landing of it, a person's or the
+  agent's `land`, ends at once refused: "this session has several repositories, and landing them
+  isn't offered yet". PR 4 makes one checkpoint for each repository.
+- **An export** of a stale workspace of several is refused (409 `several`). An export is for work
+  that could not be saved, so it says only what is true: when the code was last saved, that
+  anything done in the workspace since is only there, and that the workspace is left as it is.
+- **Not for several**: `mend-node run --from` (a person's restore of one workspace into another on
+  the same machine) makes a workspace of one repository only, so it keeps its one rule.
+- **Tests.** Plain: `several_tests` (the restore's look read back from any bytes, its words, and
+  `base` never empty whatever the first repository is; the session's repositories), the export's
+  words in `lostwords_tests`. Store, db: migration 32 and its backfill, the session's own list and
+  one its project gained, a new address followed, the refused checkpoint. CI, `resume`:
+  `several_saves_e2e_tests`, a session of three saved on node A and brought back on node B after A
+  dies, once with its first repository on a branch with no commit and another removed, once with
+  its first removed: a turn completes, everything is there, the removed one is said once and not
+  brought in, one the project gained is not there, node B started again clears nothing; and in the
+  first, every checkpoint refused in words, a landing refused within seconds, an export refused in
+  its words.
