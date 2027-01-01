@@ -30,6 +30,35 @@ priv fn rn_wait_said(log: str, what: str, n: u64, ms: u64) -> bool needs { std.s
     }
 }
 
+/// The test errors the node has said so far (`MEND_NODE_TEST_ERROR_MS`), one every 300 ms.
+priv fn rn_errors(log: str) -> u64 needs { std.sys.Fs } { rn_said(log, "a test's error") }
+
+/// Waits up to 30 s until the node has said `more` test errors after now: time for a request it
+/// had already begun, before a change, to be read, counted on the node's own clock and not a sleep.
+priv fn rn_after_errors(log: str, more: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    rn_wait_said(log, "a test's error", rn_errors(log) + more, 30_000)
+}
+
+/// Waits up to 60 s until the node holds an error it has not sent: two test errors said since its
+/// last envelope arrived, with no envelope between. An envelope either opened the error's
+/// minute (and what follows is folded into it) or was that minute's summary (and the next error
+/// goes out fresh, the one after it folded); either way the second is held. The count then.
+priv fn rn_holding(log: str, dir: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let deadline = now_ns() + 60_000_000_000
+    let seen = rn_node_envelopes(dir)
+    let from = rn_errors(log)
+    loop {
+        let now = rn_node_envelopes(dir)
+        if now != seen {
+            seen = now
+            from = rn_errors(log)
+        } else if rn_errors(log) >= from + 2 || now_ns() > deadline {
+            return now
+        }
+        sleep_ms(50)
+    }
+}
+
 /// How many envelopes the stand-in in `dir` read with the node's key.
 priv fn rn_node_envelopes(dir: str) -> u64 needs { std.sys.Process } { re_envelopes(dir, RN_NODE_KEY).1 }
 
@@ -130,6 +159,8 @@ test "a node sends error reports only as its server says: nothing until told, at
             let off = re_set(port, cookie, false, "", 1)?
             check(mut failures, off.status == 200, "off: ${off.status} ${off.body}")
             check(mut failures, rn_wait_said(node_log, "error reports are off", 1, 30_000), "the node was told off")
+            // A request it had begun before the off may still be read: counted once it is.
+            check(mut failures, rn_after_errors(node_log, 2), "the node went on saying its test errors after the off")
             let after_off = rn_node_envelopes(sentry)
             check(mut failures, rn_quiet(sentry, 4_000) == after_off, "off, the node sent nothing more")
             // On again, then the server killed: the node, cut off, stops.
@@ -138,6 +169,7 @@ test "a node sends error reports only as its server says: nothing until told, at
             check(mut failures, rn_wait_said(node_log, "error reports are on, to own", 2, 30_000), "the node was told on again")
             kill_bg(srv)
             check(mut failures, rn_wait_said(node_log, "its channel is gone", 1, 60_000), "cut off, the node said its reports are off")
+            check(mut failures, rn_after_errors(node_log, 2), "the node went on saying its test errors while cut off")
             let cut = rn_node_envelopes(sentry)
             check(mut failures, rn_quiet(sentry, 4_000) == cut, "cut off, the node sent nothing")
             // Back: told again on its hello, and its errors go again (the same error is folded into
@@ -148,7 +180,9 @@ test "a node sends error reports only as its server says: nothing until told, at
             let back = rn_wait_node(sentry, cut, 120_000)
             check(mut failures, back > cut, "back, the node's errors reach its Sentry again: $back envelopes, $cut before")
             // Stopped in order while on: what it holds under the yes is still sent as it ends.
-            let held = rn_node_envelopes(sentry)
+            // Signalled only once it holds an error it has not sent: right after an envelope it may
+            // hold nothing, and then there is nothing a stop could send.
+            let held = rn_holding(node_log, sentry)
             if node is .Ok(n) {
                 let sent = signal_bg(n, 15)
                 check(mut failures, sent.is_empty(), "the node was told to stop: $sent")
