@@ -99,5 +99,6 @@ test "each end of a terminal is said in its own words, with an exit code" {
     assert close_words(4003, "", "s1").0.contains("mend shell s1 opens a new terminal")
     assert close_words(4005, "", "s1").0 == "another viewer attached to this terminal."
     assert close_words(1006, "", "s1").2 && close_words(1001, "", "s1").2
-    assert close_words(1011, "the guest went away", "s1").0 == "the server ended the terminal: the guest went away"
+    assert close_words(1011, "the machine's connection for this terminal ended", "s1").2 && close_words(1005, "", "s1").2
+    assert close_words(1008, "a reason", "s1").0 == "the server ended the terminal: a reason"
 }

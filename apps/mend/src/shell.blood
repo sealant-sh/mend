@@ -18,6 +18,21 @@ priv const SHELL_TOKEN_IN: u64 = 11
 priv const SHELL_TOKEN_NET: u64 = 12
 priv const SHELL_TOKEN_SIG: u64 = 13
 
+/// The longest one try to open or come back to a terminal takes, its POST and its WebSocket each.
+pub const SHELL_TRY_MS: u64 = 5_000
+/// How long a line that came back must stay before a loss of it starts a new minute of coming back.
+pub const SHELL_STEADY_MS: u64 = 5_000
+
+/// What puts the person's terminal back as it was before a program in the shell changed it: out of
+/// the alternate screen (1049, 1047, 47), the cursor shown, every mouse report (1000, 1002, 1003,
+/// 1006, 1015) and bracketed paste (2004) off, normal cursor keys and keypad, colours off. Raw
+/// mode's end does none of this. Written at every way out, and before a replay.
+pub const TERM_RESET: str = "\u{1b}[?1049l\u{1b}[?1047l\u{1b}[?47l\u{1b}[?25h\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l\u{1b}[?1015l\u{1b}[?2004l\u{1b}[?1l\u{1b}>\u{1b}[0m"
+
+/// Before a replay: the resets, then the cursor home and the screen cleared. Not `ESC c`, which
+/// many terminals take as wiping their scrollback too.
+pub const REPLAY_CLEAR: str = "$TERM_RESET\u{1b}[H\u{1b}[2J"
+
 /// What the escapes are, said at `~?`.
 pub const SHELL_ESCAPES: str = "escapes, at the start of a line: ~. detaches (the shell keeps running for 10 minutes), ~? lists these, ~~ sends ~."
 
@@ -33,7 +48,7 @@ pub fn shell_notice(short: str, id: str, again: bool) -> Vec<str> {
 /// The words of a refusal of the terminal's `POST`, from its error code.
 pub fn open_words(code: str, message: str, short: str, id: str) -> str {
     match code {
-        "not_running" => "session $short's workspace is not running, so it has no shell: its next turn starts it.",
+        "not_running" => "session $short's workspace is not running, so it has no shell: mend send $short <prompt> starts it with a turn.",
         "too_many" => "session $short has 4 terminals open, its most: mend shell $short --list shows them, and --close ID closes one.",
         "no_terminal" => if id.is_empty() { "session $short has no such terminal." } else { "session $short has no terminal $id open: mend shell $short --list shows those it has." },
         "not_owner" => "only the session's owner may open its terminals.",
@@ -46,6 +61,16 @@ pub fn open_words(code: str, message: str, short: str, id: str) -> str {
 pub fn newest_detached(list: Vec<api.TerminalView>) -> str {
     for t in list { if !t.attached { return t.terminal.clone() } }
     ""
+}
+
+/// What is said of the detached terminals of `list` other than `except`, so nobody fills the four
+/// without knowing: each still runs, and the way back to it. "" when there are none.
+pub fn detached_words(list: Vec<api.TerminalView>, except: str, short: str) -> str {
+    let others: Vec<str> = []
+    for t in list { if !t.attached && t.terminal != except { others.push(t.terminal.clone()) } }
+    if others.is_empty() { return "" }
+    if others.len() == 1 { return "terminal ${others[0]} still runs, detached: mend shell $short --attach ${others[0]} comes back to it." }
+    "terminals ${std.text.join(others, ", ")} still run, detached: mend shell $short --attach ID comes back to one."
 }
 
 /// The terminal `wanted` names among `list`, by the start of its id: the id, or why not.
@@ -105,6 +130,8 @@ pub fn shell(mut io: Io, at: Endpoint, wanted: str, attach: bool, terminal: str,
         }
     }
     for t in open.terminals { if t.terminal == id && t.attached { say("terminal $id has a viewer now: attaching closes it there, as another viewer attached.") } }
+    let others = detached_words(open.terminals, id, short)
+    if !others.is_empty() { say(others) }
     run_shell(mut io, at, session.id, short, id)
 }
 
@@ -118,10 +145,12 @@ priv struct Line {
     closing: bool = false
 }
 
-/// How a try to open or attach ended: a line, or why not.
+/// How a try to open or attach ended: a line, or why not, or something typed meanwhile, which is
+/// read before the try is made again.
 priv enum Tried {
     Open { line: Line, terminal: str }
     Failed { how: TryEnd }
+    Typed
 }
 
 /// The terminal's `POST`, then its WebSocket. A ticket a server that started again no longer has
@@ -131,10 +160,11 @@ priv fn open_line(mut io: Io, at: Endpoint, session: str, short: str, id: str, r
     let tries: u64 = 0
     loop {
         tries += 1
-        let asked = try call(mut io, at, .Post, api.Route.OpenTerminal.path_for(session), draft)
+        let asked = try call(mut io, at, .Post, api.Route.OpenTerminal.path_for(session), draft, SHELL_TRY_MS)
         let r = match asked {
             .Ok(r) => r,
             .Err(.Unreachable { .. }) => return .Failed { how: .Lost },
+            .Err(.Interrupted) => return .Typed,
             .Err(t) => return .Failed { how: .Refused { words: trouble_words(t) } },
         }
         if r.status != 201 {
@@ -146,7 +176,7 @@ priv fn open_line(mut io: Io, at: Endpoint, session: str, short: str, id: str, r
         let decoded = try std.json.decode<api.TerminalTicket>(r.body)
         let .Ok(ticket) = decoded else { return .Failed { how: .Refused { words: "the server answered a terminal mend could not read." } } }
         let path = api.TERMINAL_PATH.replace("{id}", session)
-        let opened = try open_ws(mut io, at, path, "${api.TERMINAL_PROTOCOL}, ${api.TICKET_OFFER}${ticket.ticket}")
+        let opened = try open_ws(mut io, at, path, "${api.TERMINAL_PROTOCOL}, ${api.TICKET_OFFER}${ticket.ticket}", SHELL_TRY_MS)
         match opened {
             .Ok(.Open { raw, rest }) => {
                 // Written whole, in order: what is typed waits for the line, not the other way round.
@@ -162,6 +192,7 @@ priv fn open_line(mut io: Io, at: Endpoint, session: str, short: str, id: str, r
                 return .Failed { how: .Refused { words: open_words(b.error, b.message, short, id) } }
             },
             .Err(.Unreachable { .. }) => return .Failed { how: .Lost },
+            .Err(.Interrupted) => return .Typed,
             .Err(t) => return .Failed { how: .Refused { words: trouble_words(t) } },
         }
     }
@@ -258,7 +289,7 @@ priv fn line_read(mut l: Line, mut ans: Answers, now: u64) -> Heard needs { std.
                 if text.contains("\"t\":\"replay\"") {
                     // The recent output comes next: the screen starts clean, and the answers the
                     // person's terminal gives to its old questions are not typed.
-                    std.sys.Stdio.write_out(std.bytes.of_str("\u{1b}c").view_of()) ?? ()
+                    std.sys.Stdio.write_out(std.bytes.of_str(REPLAY_CLEAR).view_of()) ?? ()
                     ans.replay()
                 } else if text.contains("\"t\":\"live\"") {
                     ans.live(now)
@@ -321,6 +352,10 @@ priv fn run_shell(mut io: Io, at: Endpoint, session: str, short: str, id: str) -
             say(match how { .Lost => "the server could not be reached.", .NoTerminal => "session $short has no terminal $id open.", .Refused { words } => words.clone() })
             return 1
         },
+        .Typed => {
+            say("the server could not be reached.")
+            return 1
+        },
     }
     for l in shell_notice(short, terminal, !id.is_empty()) { say(l) }
     let watched = try std.sys.Signals.open([.Hup, .Term])
@@ -359,6 +394,10 @@ priv fn run_shell(mut io: Io, at: Endpoint, session: str, short: str, id: str) -
     let size_at = now_ms() + SHELL_SIZE_EVERY_MS
     let back: Option<Reconnect> = .None
     let back_at: u64 = 0
+    // The coming back that brought the line, kept until the line has stayed `SHELL_STEADY_MS`: a
+    // server that takes it and drops it at once goes on with the same one, waits and all.
+    let kept: Option<Reconnect> = .None
+    let steady_at: u64 = 0
     let words = ""
     let code: u8 = 0
     let events: Vec<std.sys.PollEvent> = []
@@ -444,10 +483,34 @@ priv fn run_shell(mut io: Io, at: Endpoint, session: str, short: str, id: str) -
         }
         if done { break }
         if lost {
-            raw_say("connection lost, reconnecting… (~. stops)")
-            back = .Some(Reconnect.new(now, short, terminal))
-            back_at = now
+            // What was half typed went nowhere: `~.` works from here.
+            esc.restart()
+            let again: Option<Reconnect> = if now < steady_at { kept.take() } else { .None }
+            kept = .None
+            match again {
+                .Some(r0) => {
+                    let rr = r0.clone()
+                    match rr.failed(.Lost, now) {
+                        .Wait { at: next } => {
+                            back = .Some(rr)
+                            back_at = next
+                        },
+                        .Stop { words: w, code: c } => {
+                            words = w
+                            code = c
+                            done = true
+                        },
+                    }
+                },
+                .None => {
+                    raw_say("connection lost, reconnecting… (~. stops)")
+                    back = .Some(Reconnect.new(now, short, terminal))
+                    back_at = now
+                },
+            }
+            if done { break }
         }
+        if line is .Some(_) && kept is .Some(_) && now >= steady_at { kept = .None }
         // The window's size, sent when it changed.
         if now >= size_at {
             size_at = now + SHELL_SIZE_EVERY_MS
@@ -461,11 +524,22 @@ priv fn run_shell(mut io: Io, at: Endpoint, session: str, short: str, id: str) -
         let pending: Option<Reconnect> = if line is .None && now >= back_at { back.take() } else { .None }
         if pending is .Some(r0) {
             let rr = r0.clone()
-            match move open_line(mut io, at, session, short, terminal, size.0, size.1) {
+            // Each try is short, and a key typed meanwhile stops it, to be read: `~.` acts at
+            // once, and what is typed while the line is down goes nowhere.
+            io.watch_typing(true)
+            let tried = open_line(mut io, at, session, short, terminal, size.0, size.1)
+            io.watch_typing(false)
+            match move tried {
                 .Open { line: l, .. } => {
                     watch_line(mut p, l.raw)
                     line = .Some(l)
                     back = .None
+                    kept = .Some(rr)
+                    steady_at = now_ms() + SHELL_STEADY_MS
+                },
+                .Typed => {
+                    back = .Some(rr)
+                    back_at = now
                 },
                 .Failed { how } => match rr.failed(how, now_ms()) {
                     .Wait { at: next } => {
@@ -481,7 +555,9 @@ priv fn run_shell(mut io: Io, at: Endpoint, session: str, short: str, id: str) -
             }
         }
     }
-    // The terminal as it was, then the last words on a line of their own.
+    // The terminal as it was: what a program in the shell set, then its line mode; then the last
+    // words on a line of their own.
+    std.sys.Stdio.write_out(std.bytes.of_str(TERM_RESET).view_of()) ?? ()
     let tty2 = std.os.from_raw(0)
     std.sys.Tty.restore(tty2, mode) ?? ()
     let _ = std.os.into_raw(move tty2)

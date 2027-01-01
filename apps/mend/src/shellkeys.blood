@@ -25,6 +25,13 @@ pub struct Escapes {
 
 pub fn Escapes.new(esc: u8) -> Escapes { Escapes { esc } }
 
+/// A line's start from here, whatever was typed before: when the line to the server is lost, what
+/// was half typed goes nowhere, and `~.` must stop the coming back at once.
+pub fn Escapes.restart(mut e: Escapes) {
+    e.line_start = true
+    e.pending = false
+}
+
 /// What the bytes typed do, in order.
 pub fn Escapes.feed(mut e: Escapes, typed: [u8]) -> Vec<KeyAct> {
     let out: Vec<KeyAct> = []
@@ -250,7 +257,9 @@ pub fn close_words(code: u16, reason: str, session: str) -> (str, u8, bool) {
         4003 => ("the session moved to another machine: mend shell $session opens a new terminal there.", 1, false),
         4004 => ("you may no longer use this session's terminals.", 1, false),
         4005 => ("another viewer attached to this terminal.", 1, false),
-        1001 | 1006 => ("", 1, true),
+        // The server stopping, a line cut, a close with no code, or the machine's own line gone
+        // (a machine that slept): the shell runs on, and is come back to.
+        1001 | 1005 | 1006 | 1011 => ("", 1, true),
         _ => (if reason.is_empty() { "the server ended the terminal ($code)." } else { "the server ended the terminal: $reason" }, 1, false),
     }
 }
