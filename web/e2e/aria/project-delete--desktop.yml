@@ -1,0 +1,14 @@
+- alertdialog "Delete “checkout”?":
+  - heading "Delete “checkout”?" [level=2]
+  - paragraph: "It goes with its variables and secrets, and its 3 sessions: their conversations, changes and saves, for everyone in them. This can't be undone. The repository itself isn't touched: branches and pull requests already pushed stay."
+  - group "The sessions, which scroll":
+    - list "Sessions that go with it":
+      - listitem: “Fix the cart total” (1c2d3e4f) Has changes never pushed Its conversation and its 9 turns, with their checkpoints and diffs; its 31 saves, 18 MiB in the store.
+      - listitem: “Tidy the README” (0b1e2f3a) Its conversation and its 2 turns, with their checkpoints and diffs; its 4 saves, 1.2 MiB in the store.
+      - listitem: “Upgrade React” (2d3e4f5a) Its conversation and its 5 turns, with their checkpoints and diffs; its 12 saves, 6 MiB in the store.
+  - paragraph: Bea Example has 1 session in it. It goes too.
+  - group:
+    - text: Type checkout to delete it
+    - textbox "Type checkout to delete it": checkout
+  - button "Keep it"
+  - button "Delete checkout and 3 sessions"

@@ -351,6 +351,16 @@ pub fn project_of(move r: store.ProjectRow) -> api.Project {
     api.Project { id: r.id, name: r.name, repositories, created_at: r.created_at, shared: r.shared }
 }
 
+/// Project `v` with what its reader `a` may do to it, each decided by the same pure `decide` as
+/// that change, from the facts `store.project_targets` read for the whole list at once.
+priv fn with_mays(a: access.Actor, move v: api.Project, targets: Map<str, access.Target>) -> api.Project {
+    let .Some(t) = targets.lookup(v.id) else { return v }
+    v.may_rename = access.decide(a, access.Action.RenameProject, t) == access.Verdict.Allow
+    v.may_change_address = access.decide(a, access.Action.ChangeRepository, t) == access.Verdict.Allow
+    v.may_delete = access.decide(a, access.Action.DeleteProject, t) == access.Verdict.Allow
+    v
+}
+
 pub fn session_of(move r: store.SessionRow) -> api.Session {
     api.Session { id: r.id, project_id: r.project_id, title: r.title, last_seq: seq_of(r.last_seq), created_at: r.created_at, state: r.state, agent: r.agent, approvals: r.approvals }
 }
@@ -377,6 +387,8 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
     let .Some(act) = route_action(route) else { return not_found() }
     let path_id = route_access(route) is .Asks { subject: Subject.Path, .. }
     if path_id && !api.is_uuid(id) { return not_found() }
+    // Who reads the projects, to say what they may do to each.
+    let reader: Option<access.Actor> = if route == api.Route.ListProjects || route == api.Route.CreateProject { .Some(actor.clone()) } else { .None }
     // The grant for everything but a new session, whose project is in its body.
     let g: Option<access.Grant> = if route == api.Route.CreateSession { .None } else {
         match move gate(actor, act, if path_id { id.clone() } else { "" })? {
@@ -396,8 +408,14 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
         },
         .ListProjects => {
             let .Some(g) = g else { return not_found() }
+            let listed: Vec<api.Project> = []
+            for p in move store.list_projects(g)? { listed.push(project_of(move p)) }
+            // One more query for the whole list, never one for each project.
+            let ids: Vec<str> = []
+            for v in listed { ids.push(v.id.clone()) }
+            let targets = store.project_targets(ids)?
             let out: Vec<api.Project> = []
-            for p in move store.list_projects(g)? { out.push(project_of(move p)) }
+            for v in move listed { out.push(match reader { .Some(a) => with_mays(a.clone(), move v, targets), .None => v }) }
             json_reply(200, api.ProjectList { projects: out })
         },
         .CreateProject => {
@@ -409,7 +427,9 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             if !problem.is_empty() { return error_reply(400, "invalid", problem) }
             let .Some(g) = g else { return not_found() }
             let .Some(made) = store.create_project(g, draft.name.trim(), draft.repositories, draft.shared)? else { return not_found() }
-            json_reply(201, project_of(move made))
+            let v = project_of(move made)
+            let targets = store.project_targets([v.id.clone()])?
+            json_reply(201, match reader { .Some(a) => with_mays(a.clone(), move v, targets), .None => v })
         },
         .ListSessions => {
             let out: Vec<api.Session> = []

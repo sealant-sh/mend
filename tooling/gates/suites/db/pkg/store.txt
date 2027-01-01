@@ -20,6 +20,7 @@ store.a key revoked, or a sign-in ended, after its grant was taken does nothing 
 store.a landed session that works on reads as changed since its landing, and not once it lands again or its newest checkpoint holds nothing new
 store.a landing the server ends while the node's word on its mark comes is ended once, and never brought back
 store.a list pages newest first, and a feed from its cursor sends each change after it once, and a reply's pieces not at all
+store.a list's facts for each project are those one project's decision reads, in one query, a project gone left out
 store.a look takes no lock and leaves no mark on the rows it decides by
 store.a mark or final save of the repository is a checkpoint from its register, needed until it is made, and only then
 store.a member following the feed is told nothing of another's private session running a whole turn
@@ -47,6 +48,7 @@ store.a repository's new address is written only as it was checked, never while 
 store.a reset link stops working once its maker could no longer give it, or the password changed
 store.a restore's take is its last step: only while the heads it restored are the worktree's, all of them, and only while the session is placed there, which is said first
 store.a session goes back to the node that still holds its worktree when the node it moved to never took it
+store.a session has changes never pushed when its latest checkpoint's files differ from its start and from what was last landed or exported, and never when it only asked questions
 store.a session is gone to those who saw it by its project when it is made private or deleted, and to no one else
 store.a session's events read in pages cut by bytes in the query: each once, in order, and one larger than a page alone
 store.a session's wait is written when its words change and only then, a hundred looks or two at once alike

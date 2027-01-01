@@ -42,5 +42,7 @@ pub fn answer_deletion(route: api.Route, req: http.Request) -> http.Outcome need
 priv fn deletion_view(p: store.ProjectDeletion) -> api.ProjectDeletion {
     let others: Vec<api.OthersInProject> = []
     for o in p.others { others.push(api.OthersInProject { person: o.person.clone(), name: o.name.clone(), sessions: o.sessions.to_u64() }) }
-    api.ProjectDeletion { sessions: p.sessions.to_u64(), others, busy: p.busy.clone(), unsaved: p.unsaved.clone(), lost: p.lost.clone(), code: p.code.clone(), name: p.name.clone() }
+    let each: Vec<api.DeletionSession> = []
+    for e in p.each { each.push(api.DeletionSession { session: e.session.clone(), label: e.label.clone(), lost: e.lost.clone(), unlanded: e.unlanded }) }
+    api.ProjectDeletion { sessions: p.sessions.to_u64(), others, busy: p.busy.clone(), unsaved: p.unsaved.clone(), lost: p.lost.clone(), code: p.code.clone(), name: p.name.clone(), each }
 }

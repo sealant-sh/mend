@@ -229,3 +229,96 @@ test "a shared project with another member's session is its creator's to delete 
         checked?
     }
 }
+
+/// A made checkpoint of worktree `wid`: tree `tree`, `files` changed against the session's start.
+priv fn made_checkpoint(wid: str, n: i64, tree: str, files: i64, at: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO checkpoints (worktree_id, n, state, algo, commit_id, tree_id, files, made_at) VALUES ($wid::uuid, $n, 'made', 'sha1', 'c0ffee$n', $tree, $files, $at::timestamptz)".exec()?
+}
+
+@tag("db")
+test "a session has changes never pushed when its latest checkpoint's files differ from its start and from what was last landed or exported, and never when it only asked questions" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("unlanded") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (_, carol, _, sid) = two_people()?
+                // No turn: nothing to push.
+                assert !session_unlanded(sid)?
+                whole_turn(carol, sid, "p", 1)?
+                // Turns, and no checkpoint made: the store cannot tell, so it has them.
+                assert session_unlanded(sid)?
+                let wid = (worktree_of(sid)? ?? fail sql.Error.NotFound).id
+                // Questions only: its files never changed from where it started.
+                made_checkpoint(wid, 1, "tree-start", 0, "2027-01-01T10:00:00Z")?
+                assert !session_unlanded(sid)?
+                // Changed, and never landed.
+                made_checkpoint(wid, 2, "tree-two", 3, "2027-01-01T11:00:00Z")?
+                assert session_unlanded(sid)?
+                // Landed from that checkpoint; a landing that failed counts for nothing.
+                let _ = sql"INSERT INTO landings (session_id, by_id, branch, state, checkpoint_n, commit_id, when_secs) VALUES ($sid::uuid, $carol::uuid, 'mend/one', 'pushed', 2, 'cccc', 1)".exec()?
+                assert !session_unlanded(sid)?
+                // Changed again after the landing; a later landing that failed does not cover it.
+                made_checkpoint(wid, 3, "tree-three", 4, "2027-01-01T12:00:00Z")?
+                let _ = sql"INSERT INTO landings (session_id, by_id, branch, state, checkpoint_n, when_secs) VALUES ($sid::uuid, $carol::uuid, 'mend/one', 'failed', 3, 1)".exec()?
+                assert session_unlanded(sid)?
+                // Its work exported as a branch after that checkpoint: pushed.
+                let _ = sql"INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, export_state, export_branch, export_commit, export_asked_at) VALUES ($sid::uuid, 'n1', 'ws-old', 1, 'exported', 'mend/export', 'dddd', '2027-01-01T13:00:00Z'::timestamptz)".exec()?
+                assert !session_unlanded(sid)?
+                // A checkpoint after the export: that export does not hold it.
+                made_checkpoint(wid, 4, "tree-four", 5, "2027-01-01T14:00:00Z")?
+                assert session_unlanded(sid)?
+                // The deletion's preview says so of the session, with its label.
+                let pid = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                let g = grant_signed(carol, .DeleteProject, pid)? ?? fail sql.Error.NotFound
+                let shown = project_deletion(g)? ?? fail sql.Error.NotFound
+                assert shown.each.len() == 1 && shown.each[0].session == sid && shown.each[0].unlanded && shown.each[0].label.contains(sid[0..8])
+                // Landed again from the latest: nothing left unpushed.
+                let _ = sql"INSERT INTO landings (session_id, by_id, branch, state, checkpoint_n, commit_id, when_secs) VALUES ($sid::uuid, $carol::uuid, 'mend/one', 'pushed', 4, 'eeee', 1)".exec()?
+                assert !(project_deletion(g)? ?? fail sql.Error.NotFound).each[0].unlanded
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a list's facts for each project are those one project's decision reads, in one query, a project gone left out" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("project targets") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, sid) = two_people()?
+                let pid = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                let own = p_create_project(ada, "ada's", ["/tmp/repo"])?.id
+                // Another person's session in Carol's project, shared as she made it: a fact her
+                // deletion reads.
+                let _ = sql"UPDATE projects SET shared = true WHERE id = $pid::uuid".exec()?
+                let _ = p_create_session(ada, pid, "")? ?? fail sql.Error.NotFound
+                let gone = "00000000-0000-4000-8000-000000000000"
+                let listed = project_targets([pid.clone(), own.clone(), gone.clone(), "not-a-uuid"])?
+                assert listed.len() == 2 && listed.lookup(gone) is .None
+                let actor = actor_of_person(carol)? ?? fail sql.Error.NotFound
+                for id in [pid.clone(), own.clone()] {
+                    let one = target_of(actor, access.Action.DeleteProject, id)?
+                    std.test.assert_eq("the facts of $id", listed.lookup(id), .Some(one))
+                }
+                assert listed.lookup(pid) is .Some(access.Target.Project { others: true, creator_member: true, shared: true, .. })
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

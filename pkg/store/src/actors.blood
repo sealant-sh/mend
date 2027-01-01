@@ -66,6 +66,30 @@ priv struct ProjectFacts {
 }
 
 @derive(sql.Row)
+priv struct ListedProjectFacts {
+    id: str
+    org: str
+    creator: str
+    shared: bool
+    creator_member: bool
+    others: bool
+}
+
+/// What `access.decide` reads of each project `ids` names, as `target_of` reads one, in one query:
+/// for a list of projects to say what its reader may do to each, decided by the same `decide`. A
+/// project not there (deleted since) is left out.
+pub fn project_targets(ids: Vec<str>) -> Map<str, access.Target> needs { sql.Db } fails { sql.Error } {
+    let out: Map<str, access.Target> = Map.new()
+    let wanted: Vec<str> = []
+    for id in ids { if is_uuid_text(id) { wanted.push(id.clone()) } }
+    if wanted.is_empty() { return out }
+    let list = std.text.join(wanted, ",")
+    let rows = sql"SELECT p.id::text AS id, p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, EXISTS (SELECT 1 FROM memberships m JOIN people x ON x.id = m.person_id WHERE m.organization_id = p.organization_id AND m.person_id = p.owner_id AND x.disabled_at IS NULL) AS creator_member, EXISTS (SELECT 1 FROM sessions o WHERE o.project_id = p.id AND o.owner_id <> p.owner_id AND o.deleted_at IS NULL) AS others FROM projects p WHERE p.id = ANY (string_to_array($list, ',')::uuid[]) AND p.deleted_at IS NULL".query_as<ListedProjectFacts>()?
+    for f in rows { out.insert(f.id.clone(), access.Target.Project { org: f.org.clone(), creator: f.creator.clone(), shared: f.shared, creator_member: f.creator_member, others: f.others }) }
+    out
+}
+
+@derive(sql.Row)
 priv struct MemberFacts {
     role: str
     elsewhere: bool

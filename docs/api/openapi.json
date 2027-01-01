@@ -11033,6 +11033,19 @@
                 "shared": {
                   "type": "boolean",
                   "default": false
+                },
+                "may_rename": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Whether the reader may rename it, change a repository's address, or delete it: each decided\nas the change is (`RenameProject`, `ChangeRepository`, `DeleteProject`), so a client offers\nno change it would be refused."
+                },
+                "may_change_address": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "may_delete": {
+                  "type": "boolean",
+                  "default": false
                 }
               },
               "required": [
@@ -11090,6 +11103,19 @@
             "type": "string"
           },
           "shared": {
+            "type": "boolean",
+            "default": false
+          },
+          "may_rename": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether the reader may rename it, change a repository's address, or delete it: each decided\nas the change is (`RenameProject`, `ChangeRepository`, `DeleteProject`), so a client offers\nno change it would be refused."
+          },
+          "may_change_address": {
+            "type": "boolean",
+            "default": false
+          },
+          "may_delete": {
             "type": "boolean",
             "default": false
           }
@@ -12952,6 +12978,34 @@
             "type": "string",
             "default": "",
             "description": "The project's name, so the person sees it is the one they mean."
+          },
+          "each": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "session": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "lost": {
+                  "type": "string"
+                },
+                "unlanded": {
+                  "type": "boolean",
+                  "default": false
+                }
+              },
+              "required": [
+                "session",
+                "label",
+                "lost"
+              ],
+              "description": "One session a project's deletion takes. `label`: its title and the start of its id, as a person\nknows it. `unlanded`: its latest checkpoint's files differ from where it started and from what was\nlast landed or exported, or the store cannot tell."
+            },
+            "description": "Each session that goes with it, in id order: what goes with it in words, and whether it has\nchanges never pushed (`unlanded`)."
           }
         },
         "required": [

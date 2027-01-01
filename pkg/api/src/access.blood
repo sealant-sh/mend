@@ -258,6 +258,20 @@ pub struct ProjectDeletion {
     pub code: str
     /// The project's name, so the person sees it is the one they mean.
     pub name: str = ""
+    /// Each session that goes with it, in id order: what goes with it in words, and whether it has
+    /// changes never pushed (`unlanded`).
+    pub each: Vec<DeletionSession> = []
+}
+
+/// One session a project's deletion takes. `label`: its title and the start of its id, as a person
+/// knows it. `unlanded`: its latest checkpoint's files differ from where it started and from what was
+/// last landed or exported, or the store cannot tell.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct DeletionSession {
+    pub session: str
+    pub label: str
+    pub lost: str
+    pub unlanded: bool = false
 }
 
 /// `POST /projects/{id}/deletion`: the project deleted, confirming `code` as the preview gave it.

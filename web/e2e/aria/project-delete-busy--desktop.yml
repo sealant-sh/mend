@@ -1,0 +1,13 @@
+- alertdialog "Delete “checkout”?":
+  - heading "Delete “checkout”?" [level=2]
+  - paragraph: "It goes with its variables and secrets, and its 1 session: its conversation, changes and saves, for everyone in it. This can't be undone. The repository itself isn't touched: branches and pull requests already pushed stay."
+  - alert:
+    - text: It can't be deleted now.
+    - link "“Fix the cart total” (1c2d3e4f)":
+      - /url: /s/s1
+    - text: ": a turn of it is running. Stop it from its page, then check again."
+  - group "The sessions, which scroll":
+    - list "Sessions that go with it":
+      - listitem: “Fix the cart total” (1c2d3e4f) Has changes never pushed Its conversation and its 9 turns, with their checkpoints and diffs.
+  - button "Close"
+  - button "Check again"

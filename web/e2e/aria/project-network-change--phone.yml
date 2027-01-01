@@ -4,8 +4,12 @@
   - heading "checkout" [level=1]
   - region "Repository":
     - heading "Repository" [level=2]
+    - paragraph: Name
+    - text: checkout
+    - button "Rename…"
     - paragraph: Repository
     - text: /srv/repos/checkout
+    - button "Change address of /srv/repos/checkout…": Change address…
     - paragraph: Added
     - text: DAY
   - region "Who sees it":
@@ -70,3 +74,7 @@
     - heading "Secrets" [level=3]
     - paragraph: No one reads a secret back, here or in mend. Whoever runs a session's machine can read what the session is given.
     - paragraph: None yet.
+  - region "Delete this project":
+    - heading "Delete this project" [level=2]
+    - paragraph: "It goes with its variables and secrets, and every session in it, for everyone. This can't be undone. The repository itself isn't touched: branches and pull requests already pushed stay."
+    - button "Delete project…"

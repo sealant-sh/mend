@@ -217,8 +217,28 @@ still works but opens more than the change would.
 
 - **`mend project rename|address|delete`**, each on 4.1e's table of commands run as built, with
   `command_tests`' rule for any command the words print.
-- **The project's page in the console:** name, address and delete, each showing the server's words
-  as they come (4.2a).
+- **The project's page in the console:** name, address and delete (4.2a). Each project listed says
+  what its reader may do to it, decided as each change is (`may_rename`, `may_change_address`,
+  `may_delete`), and no control is offered without it; the access walk checks each against
+  `decide`.
+  - **Rename** opens a name field in place. **A new address** is asked on the repository's row; a
+    refusal is said in the console's words around the address as typed, with the way to connect a
+    Git login where one would let it be read; the rules of the network policy the answer names are
+    listed, with a button that opens the policy's change, where each is removed (an owner's).
+  - **Delete** reads the preview in a dialog: what goes, with its variables and secrets; what isn't
+    touched ("The repository itself isn't touched: branches and pull requests already pushed
+    stay."); each session from the preview's `each`, those with changes never pushed first, at most
+    eight in a scroll of their own, then "And N more, M with changes never pushed"; other people's
+    sessions; work not saved, with a switch, never on by default, that must be on; and the
+    project's name to type. The preview's `code` goes with it, so the deletion is of what was shown;
+    `changed` reads it again in place. A project that can't be deleted now names the session, linked
+    to its page, with Check again. The person lands on Projects, told "Deleted checkout and its 3
+    sessions.", with focus there.
+  - **`unlanded`** (`store.session_unlanded`): a session's latest checkpoint's files differ from
+    where it started (`files`) and from the tree its last landing was made from (pushed, or
+    `nothing` new), and no export was asked after that checkpoint; a session with turns and no
+    checkpoint made is one the store cannot tell of, so it has them. Never from its saves.
+    `mend project delete` lists those sessions first, with "has changes never pushed".
 - **`docs/blood-api.md`:** the routes, the new audit kinds, and the `repository_moved` change.
 
 ## Tests it owes

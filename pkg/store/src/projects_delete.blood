@@ -35,11 +35,29 @@ pub struct ProjectDeletion {
     pub each: Vec<SessionLost> = []
 }
 
-/// What goes with one session of a project deleted, in its own words.
+/// What goes with one session of a project deleted, in its own words, with its label and whether
+/// it has changes never pushed (`session_unlanded`).
 @derive(Eq, Show)
 pub struct SessionLost {
     pub session: str
     pub lost: str
+    pub label: str = ""
+    pub unlanded: bool = false
+}
+
+/// Whether session `sid` has changes never pushed, from what the store records and never from its
+/// saves: its latest checkpoint's files differ from where it started (`files`, counted against the
+/// start) and from the tree of the checkpoint its last landing was made from (pushed, or `nothing`
+/// new since), and no export of its work was asked after that checkpoint. A session with turns and
+/// no checkpoint made is one the store cannot tell of: it has them. One with no turn has none.
+pub fn session_unlanded(sid: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT CASE
+        WHEN c.tree_id IS NULL THEN EXISTS (SELECT 1 FROM turns t WHERE t.session_id = $sid::uuid)
+        WHEN c.files = 0 THEN false
+        WHEN c.tree_id = coalesce((SELECT k.tree_id FROM landings l JOIN worktrees w ON w.session_id = l.session_id JOIN checkpoints k ON k.worktree_id = w.id AND k.n = l.checkpoint_n AND k.state = 'made' WHERE l.session_id = $sid::uuid AND l.state IN ('pushed', 'nothing') ORDER BY l.seq DESC LIMIT 1), '') THEN false
+        WHEN EXISTS (SELECT 1 FROM stale_workspaces s WHERE s.session_id = $sid::uuid AND s.export_state = 'exported' AND s.export_asked_at >= c.made_at) THEN false
+        ELSE true END
+      FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT k.tree_id, k.files, k.made_at FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $sid::uuid AND k.state = 'made' ORDER BY k.made_at DESC NULLS LAST, k.n DESC LIMIT 1) c ON true".scalar<bool>()?
 }
 
 @derive(sql.Row)
@@ -78,7 +96,7 @@ pub fn project_deletion(g: access.Grant) -> Option<ProjectDeletion> needs { sql.
         if busy.is_empty() && !busy_of(f).is_empty() { busy = "$label: ${busy_of(f)}" }
         let words = delete_words(f, size, ws.view_of())?
         parts.push("$label: $words")
-        each.push(SessionLost { session: sid.clone(), lost: words })
+        each.push(SessionLost { session: sid.clone(), lost: words.clone(), label: label.clone(), unlanded: session_unlanded(sid)? })
         for w in ws { if unsaved_of(w) { unsaved.push("$label's workspace ${w.name} on ${machine_words(w)}: ${lost_words_of(w)?}") } }
         codes.push("/${delete_code(sid, f, ws.view_of())}")
     }

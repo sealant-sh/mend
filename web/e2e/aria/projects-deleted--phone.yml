@@ -1,0 +1,15 @@
+- main:
+  - heading "Projects" [level=1]
+  - status: Deleted checkout.
+  - heading "No projects yet" [level=2]
+  - text: A project is a repository your sessions work in. Add one to start a session in it.
+  - button "Add project…"
+  - navigation "Tabs":
+    - link "Inbox":
+      - /url: /
+    - link "Projects":
+      - /url: /p
+    - link "Machines":
+      - /url: /m
+    - link "Settings":
+      - /url: /settings

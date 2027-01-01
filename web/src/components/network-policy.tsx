@@ -34,9 +34,16 @@ const networkQuery = (project: string) =>
     refetchInterval: (q) => (settling(q.state.data) ? 2_000 : 30_000),
   });
 
-export function NetworkSection({ project, owner }: { readonly project: string; readonly owner: boolean }) {
+/**
+ * `ask`: a count another part of the page raises to open the change, as a repository's new address
+ * does for the rules that opened its old one; an owner's form opens, and takes focus.
+ */
+export function NetworkSection({ project, owner, ask = 0 }: { readonly project: string; readonly owner: boolean; readonly ask?: number }) {
   const policy = useQuery(networkQuery(project));
   const [changing, setChanging] = useState(false);
+  useEffect(() => {
+    if (ask > 0 && owner) setChanging(true);
+  }, [ask, owner]);
   // The form takes the button's place: focus goes back to it once it is drawn again.
   const opener = useFocusBack<HTMLButtonElement>();
   const close = () => {

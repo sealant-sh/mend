@@ -36,6 +36,12 @@ pub struct Project {
     pub repositories: Vec<str>
     pub created_at: str
     pub shared: bool = false
+    /// Whether the reader may rename it, change a repository's address, or delete it: each decided
+    /// as the change is (`RenameProject`, `ChangeRepository`, `DeleteProject`), so a client offers
+    /// no change it would be refused.
+    pub may_rename: bool = false
+    pub may_change_address: bool = false
+    pub may_delete: bool = false
 }
 
 @derive(std.Json, std.JsonSchema, Eq, Show)
