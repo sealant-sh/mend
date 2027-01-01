@@ -1,0 +1,132 @@
+namespace mend.server
+
+// Measured by hand (tag `measure`): a start from a forge as it is now. The common shape
+// (`tooling/clone-shape.py`, about 82 MiB packed) is a private repository on the stand-in forge
+// (`gitlend_e2e_tests.blood`'s: `git http-backend` over HTTPS, in a container on Docker's bridge),
+// cloned into MEND_MEASURE_N (5) new workspaces one after another, with the person's lent login,
+// through each workspace's proxy. For each start it says when the agent was ready, and, from a
+// second clone of the same address in that workspace, how much of a clone is the network (and the
+// forge's own packing), how much indexing the pack, and how much writing out the files.
+
+priv fn fm_numbers(log: str, before: str, after: str) -> Vec<str> needs { std.sys.Process } {
+    let got = sh_out("grep -o '$before[0-9]*$after' '$log' | sed 's/^$before//; s/$after$$//'")
+    let out: Vec<str> = []
+    for l in got.lines() { if !l.trim().is_empty() { out.push(l.trim()) } }
+    out
+}
+
+/// A clone of `url` in the workspace of `sid`, as the agent, split: the clone without its files
+/// (the network, and the forge packing), its pack indexed again alone, and its files written out.
+priv const SPLIT: str = """
+set -e
+cd /tmp
+rm -rf fm-c fm-p.pack fm-p.idx
+ms() { echo $$(( $$(date +%s%N) / 1000000 )); }
+s=$$(ms)
+git ls-remote "$0" >/dev/null
+a=$$(ms)
+git clone -q --no-checkout "$0" fm-c
+b=$$(ms)
+git -C fm-c checkout -q main
+c=$$(ms)
+cp fm-c/.git/objects/pack/*.pack fm-p.pack
+d=$$(ms)
+git index-pack -o fm-p.idx fm-p.pack >/dev/null
+e=$$(ms)
+echo "ls-remote $$((a - s)) ms, clone without files $$((b - a)) ms, of it indexing $$((e - d)) ms, files $$((c - b)) ms, $$(nproc) cpus, pack $$(( $$(stat -c%s fm-p.pack) / 1048576 )) MiB"
+rm -rf fm-c fm-p.pack fm-p.idx
+"""
+
+@tag("db")
+@tag("measure")
+@tag("forgemeasure")
+@timeout(ms: 3_600_000)
+test "measured: a repository on a forge cloned into new workspaces through their proxies, with a lent login" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "measured: a repository on a forge cloned into new workspaces through their proxies, with a lent login"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE")
+            assert false
+            return
+        }
+        let n = std.num.parse_u64(std.sys.Env.var("MEND_MEASURE_N") ?? "") ?? 5
+        let out = std.sys.Env.var("MEND_MEASURE_OUT") ?? ""
+        let failures: Vec<str> = []
+        let lines: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let f = match try start_lend_forge(r, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r)
+                fail e
+            },
+        }
+        // The common shape's history replaces `main`, and the stand-in agent's files go on top.
+        let shaped = try forge_repo(f.dir, "private/shape", "was=$$(git rev-parse HEAD); python3 -I '${tooling("clone-shape.py")}' | git fast-import --quiet --force; git repack -adfq; git reset -q --hard main; git checkout -q $$was -- .; git commit -qm 'the stand-in'")
+        check(mut failures, shaped.is_ok(), "the common shape is on the forge: ${std.text.show(shaped)}")
+        let image = match try image_trusting(r, f.ca) {
+            .Ok(x) => x,
+            .Err(e) => {
+                end_lend_forge(f)
+                end_rig(r)
+                fail e
+            },
+        }
+        let rk = r.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r.db.clone(), db_url: r.db_url.clone(), key: r.key.clone(), dir: r.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let started: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
+            let node = bg_node_with(r, port, node_log, [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}", "MEND_NODE_VM_MEMORY_MIB=2048"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = started else {
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        let label = "${r.kit.runtime}-forge"
+        let ran: Option<()> = try {
+            let url = "https://forge.test:${f.https}/smart/private/shape.git"
+            connect_test_login(port, r.key, "codex")?
+            let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, g.status == 201, "Ada connects her Git login: ${g.status} ${g.body}")
+            let project = project_on(port, r.key, "shape", url, mut failures)?
+            for i in 0..n {
+                let sid = session_in(port, r.key, project, mut failures)?
+                let t0 = now_ns()
+                let turn = prompt(port, r.key, sid, "start", mut failures)?
+                let seen = read_until_settled(port, r.key, sid, turn, 900_000)?
+                let first = (now_ns() - t0) / 1_000_000
+                let (text, outcome) = turn_text(seen.view_of(), turn)
+                check(mut failures, outcome == "completed", "$label start $i: the turn completed: $outcome $text")
+                let ready = fm_numbers(node_log, "its agent is ready ", " ms after its new workspace was asked for")
+                let split = try in_workspace(r, sid, "agent", "sh -c '${SPLIT.replace("'", "'\\''")}' '$url'")
+                let said = match split { .Ok(o) => "${o.stdout.trim()}${o.stderr.trim()}", .Err(e) => std.text.show(e) }
+                lines.push("$label start $i: agent ready ${ready.get_cloned(i) ?? "?"} ms, prompt to settled $first ms; a clone again in it: $said")
+                let _ = call(port, "POST", "/sessions/$sid/stop", r.key, "")?
+            }
+        }
+        check(mut failures, ran.is_some(), "ran without I/O errors")
+        if !out.is_empty() { let _ = try sh_run("mkdir -p '$out' && cp '$node_log' '$out/$label-node.log' && cp '$server_log' '$out/$label-server.log'") }
+        kill_bg(node)
+        kill_bg(srv)
+        end_lend_forge(f)
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        for l in lines { std.sys.Stdio.eprintln("measured: $l") }
+        assert report(failures)
+    }
+}
