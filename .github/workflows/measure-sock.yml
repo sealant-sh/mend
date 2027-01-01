@@ -1,0 +1,50 @@
+# NEVER MERGED. A measuring run for 4.3a: the guest reached through a socket in a directory mounted
+# in its container, against the guest alone and against docker exec, 82 MiB of 512 KiB Writes, on
+# CI's runner. Runs only on the draft PR of branch `blood-p4-measure-sock`, which is closed after.
+name: Measure sock
+
+on:
+  pull_request:
+    branches: [blood]
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    if: github.head_ref == 'blood-p4-measure-sock'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Blood, musl and socat
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends musl-dev libssl-dev socat
+          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - name: Build the guest and the base image
+        run: |
+          mkdir -p out
+          blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
+          docker build -t mend-base:ci images/base
+      - name: The guest alone, through a mounted socket, and through docker exec
+        shell: bash
+        run: |
+          # The guest runs as the runner's user, so its peer check lets the host's bench in.
+          mkdir -p "$RUNNER_TEMP/msock" && chmod 700 "$RUNNER_TEMP/msock"
+          docker run -d --name mend-bench3 --user "$(id -u):$(id -g)" --network none --cap-drop ALL --security-opt no-new-privileges -v "$RUNNER_TEMP/msock:/run/s" -v "$PWD/out/mend-guest-static:/g:ro" mend-base:ci /g serve --socket /run/s/g.sock --state /tmp/gs
+          sleep 2
+          echo "== the guest alone, in its container"
+          for i in 1 2 3; do docker exec mend-bench3 /g bench --socket /run/s/g.sock --mib 82 --piece 524288; done
+          echo "== from the runner, through the mounted socket"
+          for i in 1 2 3; do ./out/mend-guest-static bench --socket "$RUNNER_TEMP/msock/g.sock" --mib 82 --piece 524288; done
+          echo "== from the runner, through docker exec (socat over pipes, as the node has it)"
+          socat UNIX-LISTEN:"$RUNNER_TEMP/p.sock",fork EXEC:'docker exec -i mend-bench3 /g connect --socket /run/s/g.sock',pipes &
+          sleep 1
+          for i in 1 2 3; do ./out/mend-guest-static bench --socket "$RUNNER_TEMP/p.sock" --mib 82 --piece 524288; done
+          docker rm -f mend-bench3

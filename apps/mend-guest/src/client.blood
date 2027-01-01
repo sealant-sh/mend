@@ -147,6 +147,11 @@ pub fn Conn.call(mut c: Conn, req: guestproto.Request) -> guestproto.Reply needs
 /// Sends `req` and waits up to `ms` for its reply.
 pub fn Conn.call_within(mut c: Conn, req: guestproto.Request, ms: u64) -> guestproto.Reply needs { Sys } fails { Broke } {
     let id = c.send(req)?
+    c.next_reply(id, ms)?
+}
+
+/// The reply to call `id`, sent already, within `ms`.
+pub fn Conn.next_reply(mut c: Conn, id: u64, ms: u64) -> guestproto.Reply needs { Sys } fails { Broke } {
     let deadline = now() + ms
     loop {
         let t = now()

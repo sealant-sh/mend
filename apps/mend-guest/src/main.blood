@@ -37,7 +37,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
     }
 }
 
-priv fn run_command() -> u8 needs { czstd.Sys, capture.disk.Sys, Sys, std.tasks.Tasks, std.Log, std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+priv fn run_command() -> u8 needs { czstd.Sys, capture.disk.Sys, Sys, std.tasks.Tasks, std.Log, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let args = std.os.args()
     let command = if args.is_empty() { "" } else { args[0].clone() }
     {
@@ -97,6 +97,9 @@ priv fn run_command() -> u8 needs { czstd.Sys, capture.disk.Sys, Sys, std.tasks.
         }
         if command == "selftest" && flags_known(args, ["--socket"]) {
             return selftest(flag(args, "--socket"))
+        }
+        if command == "bench" && flags_known(args, ["--socket", "--mib", "--piece"]) {
+            return bench(flag(args, "--socket") ?? "", std.num.parse_u64(flag(args, "--mib") ?? "") ?? 82, std.num.parse_u64(flag(args, "--piece") ?? "") ?? 524_288)
         }
         if command == "vm" && args.len() == 1 { return vm(Options {}) }
         if command == "connect" && flags_known(args, ["--socket", "--vsock", "--port"]) {

@@ -1,0 +1,68 @@
+namespace guest
+
+// MEASURING ONLY, never merged: `mend-guest bench --socket PATH --mib N --piece BYTES` writes N MiB
+// into a `cat > /dev/null` of the guest on PATH, a Write of BYTES at a time, as the node pours a
+// bundle, and says how long sending each took and how long its reply took after.
+
+pub fn bench(socket: str, mib: u64, piece: u64) -> u8 needs { Sys, std.sys.Stdio, std.sys.Clock } {
+    let opened = try Conn.open(socket)
+    let .Ok(c) = opened else {
+        std.sys.Stdio.eprintln("bench: cannot reach $socket")
+        return 1
+    }
+    let name = "bench-${std.sys.Clock.now()}"
+    let started = try c.call(.Start { start: guestproto.Start { name: name.clone(), argv: ["sh", "-c", "exec cat > /dev/null"], env: ["PATH=/usr/bin:/bin"], cwd: "/", user: .Current, io: .Pipes } })
+    if !(started is .Ok(.Started { .. })) {
+        std.sys.Stdio.eprintln("bench: start: ${std.text.show(started)}")
+        return 1
+    }
+    let data: Vec<u8> = []
+    for i in 0..piece { data.push((i % 251).to_u8()) }
+    let total = mib * 1_048_576
+    let calls: u64 = 0
+    let full: u64 = 0
+    let send_ns: u64 = 0
+    let reply_ns: u64 = 0
+    let max_ns: u64 = 0
+    let done: u64 = 0
+    let t0 = std.sys.Clock.now()
+    while done < total {
+        let s0 = std.sys.Clock.now()
+        let sent = try c.send(.Write { name: name.clone(), data: data.clone() })
+        let s1 = std.sys.Clock.now()
+        let .Ok(id) = sent else { return 1 }
+        // The reply to `id`: other events (none here) are skipped.
+        let reply: Option<guestproto.Reply> = .None
+        while reply.is_none() {
+            let got = try c.next_reply(id, 10_000)
+            match move got {
+                .Ok(r) => reply = .Some(r),
+                .Err(b) => {
+                    std.sys.Stdio.eprintln("bench: ${b.why}")
+                    return 1
+                },
+            }
+        }
+        let s2 = std.sys.Clock.now()
+        calls += 1
+        send_ns += s1 - s0
+        reply_ns += s2 - s1
+        if s2 - s0 > max_ns { max_ns = s2 - s0 }
+        match reply {
+            .Some(.Done) => done += piece,
+            .Some(.Failed { error: .InputFull }) => full += 1,
+            .Some(other) => {
+                std.sys.Stdio.eprintln("bench: write: ${std.text.show(other)}")
+                return 1
+            },
+            .None => {
+                std.sys.Stdio.eprintln("bench: no reply")
+                return 1
+            },
+        }
+    }
+    let all = std.sys.Clock.now() - t0
+    std.sys.Stdio.eprintln("bench: $mib MiB in pieces of $piece bytes: ${calls} calls in ${all / 1_000_000} ms, ${all / std.num.max(calls, 1) / 1000} us a call (sending ${send_ns / std.num.max(calls, 1) / 1000} us, the reply after ${reply_ns / std.num.max(calls, 1) / 1000} us), the slowest ${max_ns / 1000} us; input full $full times")
+    let _ = try c.call(.CloseInput { name: name.clone() })
+    0
+}
