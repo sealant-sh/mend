@@ -320,7 +320,11 @@ Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
 `<iframe sandbox="allow-scripts" src="/frame/terminal">`, a page of its own (`web/terminal.html`, a
 second entry of the console's build), with no origin of its own. What a shell prints, the agent's
 or a repository's, then reaches no cookie, no storage and no API even through a hole in the
-emulator. The console keeps the WebSocket and its ticket; the frame never sees either.
+emulator. The console keeps the WebSocket and its ticket; the frame never sees either. Nothing in
+the frame scrolls but xterm's own viewport: its html, body and `#terminal` are `overflow: clip`,
+since a box that is only `hidden` is still scrolled to bring a focused element into view, and a
+narrowed frame's textarea, still at the wide screen's cursor until xterm draws again, shifted every
+row some 70 px left on a phone.
 
 - **Its policy** (`FRAME_CSP`, `apps/mend-server/src/console.blood`): `default-src 'none';
   script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self';

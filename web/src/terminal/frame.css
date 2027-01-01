@@ -1,9 +1,20 @@
-/* The terminal's frame: the emulator fills it. */
+/*
+ * The terminal's frame: the emulator fills it, and nothing in it scrolls but xterm's own viewport.
+ * `clip`, not `hidden`: a box with `overflow: hidden` is still scrolled by the browser to bring a
+ * focused element into view. Narrowed (a phone, a window), xterm's textarea stays where the wide
+ * screen's cursor was until it draws again, past the frame's edge; focused or typed into then, the
+ * body scrolled it into view and every row sat some 70 px left, the start of each line hidden.
+ * A clipped box can't be scrolled at all.
+ */
+html,
+body,
+#terminal {
+  overflow: clip;
+}
 html,
 body {
   margin: 0;
   height: 100%;
-  overflow: hidden;
   /* Until the console's theme comes: the frame is kept hidden until then anyway. */
   background: transparent;
 }

@@ -578,9 +578,16 @@ test("a shell that ended while the line was down is said so, and nothing is trie
   const r = await routed(page, server);
   await signIn(page, server, ada);
   await openOne(page, server, sid);
-  // The page's line lost, and the shell ended meanwhile (its server side closed with 1000, which
-  // stops it): the attach that follows is refused, no_terminal.
-  await dropLine(r.sockets[0], r.ups[0], 1000);
+  // The shell ends while the page's line is down: its server side closed with 1000 (which stops
+  // it) and not passed on, then, once the server has it gone, the page's line lost. The attach
+  // that follows is refused, no_terminal.
+  const up = r.ups[0];
+  if (up === undefined) throw new Error("no socket");
+  up.onClose(() => {});
+  await up.close({ code: 1000, reason: "" });
+  const op = await signInAs(server, ada);
+  await expect.poll(async () => (await op.get<{ terminals: unknown[] }>(`/sessions/${sid}/terminals`)).body.terminals.length).toBe(0);
+  await dropLine(r.sockets[0]);
   await expect(page.getByRole("tabpanel").getByText("The shell ended while the connection was down.", { exact: true })).toBeVisible();
   await expect(page.getByRole("list", { name: "Terminals" }).getByRole("button", { name: /Terminal 1.*ended/ })).toBeVisible();
   const asked: string[] = [];
@@ -706,4 +713,81 @@ test("a line that stood its few seconds and drops again is tried at once, as a n
   await page.clock.runFor(5_500);
   await dropLine(line.sockets[1]);
   await expect.poll(() => asked.length).toBe(2);
+});
+
+/**
+ * Where the terminal's rows are drawn in its frame: the first row's left edge and the right edge
+ * of the last column.
+ */
+const rowsPlace = (page: Page) =>
+  shownFrame(page)
+    .locator("body")
+    .evaluate(() => {
+      const screen = document.querySelector(".xterm-screen")?.getBoundingClientRect();
+      const first = document.querySelector(".xterm-rows > div")?.getBoundingClientRect();
+      return { left: first?.left ?? -1, right: screen?.right ?? Number.POSITIVE_INFINITY, width: innerWidth };
+    });
+
+test("the terminal's rows stay whole in its frame through widths, phone and keyboard, and nothing scrolls them sideways", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  await signIn(page, server, ada);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openOne(page, server, sid);
+  await typeIn(page, `agent@s-${"f".repeat(32)}:/workspace/repo$ ${"q".repeat(60)}\r`);
+  for (const [w, h] of [
+    [900, 700],
+    [1280, 800],
+    [390, 844],
+    [390, 500],
+  ] as const) {
+    const sizes = ((await shownFrame(page).locator(".xterm-rows").textContent()) ?? "").split("size ").length;
+    await page.setViewportSize({ width: w, height: h });
+    // The stand-in answers the resize first ("size R C"): typed after it, the line comes back whole.
+    await expect.poll(async () => ((await shownFrame(page).locator(".xterm-rows").textContent()) ?? "").split("size ").length).toBeGreaterThan(sizes);
+    await typeIn(page, `echo at ${w} wide\r`);
+    await expect(shownFrame(page).locator(".xterm-rows")).toContainText(`echo at ${w} wide`);
+    const at = await rowsPlace(page);
+    // The frame's own padding (8 px) before the first column; the last column inside the frame.
+    expect(at.left, `${w}×${h}: the first column at ${at.left}`).toBeGreaterThanOrEqual(8);
+    expect(at.right, `${w}×${h}: the last column at ${at.right} of ${at.width}`).toBeLessThanOrEqual(at.width);
+  }
+});
+
+test("narrowed with the cursor far right, a focus before xterm draws again shifts nothing", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  await signIn(page, server, ada);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openOne(page, server, sid);
+  // A real node's prompt, alone on the cursor's row: its cell 58 columns in, about 460 px.
+  await shownFrame(page).locator(".xterm-helper-textarea").focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.type(`agent@s-${"f".repeat(32)}:/workspace/repo$ `);
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("workspace/repo$");
+  await page.setViewportSize({ width: 390, height: 844 });
+  // Before xterm draws again its textarea is still where the wide screen's cursor was, past the
+  // narrowed frame's edge. Focused there, the browser scrolls what holds it to bring it into view,
+  // at once: read in the same turn, before a render can move it back (which, the overflow gone,
+  // scrolls it back by itself; a real node's picture kept the shift).
+  const at = await shownFrame(page)
+    .locator("body")
+    .evaluate(() => {
+      const t = document.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea");
+      if (t === null) throw new Error("no textarea");
+      t.style.left = "452px";
+      t.blur();
+      t.focus();
+      const across = {
+        html: document.documentElement.scrollLeft,
+        body: document.body.scrollLeft,
+        terminal: document.getElementById("terminal")?.scrollLeft ?? -1,
+        first: document.querySelector(".xterm-rows > div")?.getBoundingClientRect().left ?? -1,
+      };
+      // And below the frame's foot, as a keyboard shortening it leaves it: nothing scrolls down.
+      t.style.top = `${innerHeight + 200}px`;
+      t.blur();
+      t.focus();
+      const down = document.documentElement.scrollTop + document.body.scrollTop + (document.getElementById("terminal")?.scrollTop ?? 0);
+      return { ...across, down };
+    });
+  expect(at).toEqual({ html: 0, body: 0, terminal: 0, first: 8, down: 0 });
 });

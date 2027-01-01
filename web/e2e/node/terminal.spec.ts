@@ -60,6 +60,42 @@ const atPrompt = async (page: Page, gone: string) => {
     .toBe(true);
 };
 
+/**
+ * Where the terminal's rows are drawn, and everything that could have moved them: in the frame,
+ * each element scrolled, the rows', screen's and accessibility rows' boxes; in the page, the
+ * iframe's box and each element scrolled.
+ */
+const placeOf = async (page: Page) => {
+  const frame = await shown(page)
+    .locator("body")
+    .evaluate(() => {
+      const box = (s: string) => {
+        const r = document.querySelector(s)?.getBoundingClientRect();
+        return r === undefined ? null : { left: r.left, right: r.right, width: r.width };
+      };
+      const all = [document.documentElement, document.body, ...document.querySelectorAll<HTMLElement>("body *")];
+      const scrolled = all.filter((e) => e.scrollLeft !== 0 || e.scrollTop !== 0).map((e) => `${e.tagName.toLowerCase()}${e.id === "" ? "" : `#${e.id}`}.${[...e.classList].join(".")} ${e.scrollLeft},${e.scrollTop}`);
+      const a11yRight = Math.max(0, ...[...document.querySelectorAll(".xterm-accessibility-tree > div")].map((d) => d.getBoundingClientRect().right));
+      return {
+        width: innerWidth,
+        firstLeft: document.querySelector(".xterm-rows > div")?.getBoundingClientRect().left ?? -1,
+        screenRight: document.querySelector(".xterm-screen")?.getBoundingClientRect().right ?? Number.POSITIVE_INFINITY,
+        rows: box(".xterm-rows"),
+        screen: box(".xterm-screen"),
+        accessibility: box(".xterm-accessibility"),
+        a11yRight,
+        htmlScrollWidth: document.documentElement.scrollWidth,
+        scrolled,
+      };
+    });
+  const outer = await page.evaluate(() => {
+    const f = document.querySelector("iframe[title^=Terminal]:not(.invisible)")?.getBoundingClientRect();
+    const all = [document.documentElement, document.body, ...document.querySelectorAll<HTMLElement>("body *")];
+    return { iframe: f === undefined ? null : { left: f.left, width: f.width }, scrolled: all.filter((e) => e.scrollLeft !== 0).map((e) => `${e.tagName.toLowerCase()}.${[...e.classList].slice(0, 3).join(".")} ${e.scrollLeft}`) };
+  });
+  return { frame, outer };
+};
+
 /** The terminal's columns, as the shell reads them from its PTY. */
 const columns = async (page: Page, tag: string): Promise<number> => {
   await run(page, `printf '${tag}-%s-cols\\n' "$(tput cols)"`);
@@ -117,7 +153,14 @@ test("the console's terminal on a real shell: typed, read back, coloured, resize
   const wide = await columns(page, "wide");
   await page.setViewportSize({ width: 900, height: 700 });
   await expect.poll(() => columns(page, `narrow${Date.now() % 1000}`)).toBeLessThan(wide);
+  const narrow = await placeOf(page);
+  expect(narrow.frame.firstLeft, `900: ${JSON.stringify(narrow)}`).toBeGreaterThanOrEqual(8);
+  expect(narrow.frame.screenRight, `900: ${JSON.stringify(narrow)}`).toBeLessThanOrEqual(narrow.frame.width);
   await page.setViewportSize({ width: 1280, height: 800 });
+  await expect.poll(() => columns(page, `wide${Date.now() % 1000}`)).toBe(wide);
+  const back = await placeOf(page);
+  expect(back.frame.firstLeft, `1280 again: ${JSON.stringify(back)}`).toBeGreaterThanOrEqual(8);
+  expect(back.frame.screenRight, `1280 again: ${JSON.stringify(back)}`).toBeLessThanOrEqual(back.frame.width);
 
   // A full-screen program the image has, run and left: top, on the alternate screen, then q.
   await run(page, "top -d 1");
@@ -171,6 +214,12 @@ test("the console's terminal on a real shell: typed, read back, coloured, resize
   await page.setViewportSize({ width: 390, height: 500 });
   await expect(page.getByRole("button", { name: "Ctrl+C" })).toBeInViewport();
   await shot(page, "terminal-phone-keyboard-390");
+  // Where the rows are: the first column at or past the frame's 8 px padding, the last inside it.
+  // What the frame and the page hold beside it goes in a file by the picture, to read if they move.
+  const place = await placeOf(page);
+  writeFileSync(join(shots, "terminal-phone-keyboard-390.txt"), `${JSON.stringify(place, null, 2)}\n`);
+  expect(place.frame.firstLeft, JSON.stringify(place)).toBeGreaterThanOrEqual(8);
+  expect(place.frame.screenRight, JSON.stringify(place)).toBeLessThanOrEqual(place.frame.width);
 
   // Ended by its ×: the shell goes, in words.
   await page.setViewportSize({ width: 1280, height: 800 });
