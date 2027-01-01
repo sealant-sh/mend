@@ -1,0 +1,96 @@
+namespace mend.server
+
+// This server's error reports (docs/blood-error-reporting.md): one switch, its operator's, off until
+// they turn it on for the destination the server found, and off again at start whenever that is
+// not the one their yes was for. The export is told through `Hub.set_reports`, and `run_reports`
+// gives it each change at once; a route that changes it answers only once the export has it.
+
+/// Where error reports go at start, from where the export found they may go (`found`, and the
+/// operator's own Sentry's `host`) and the setting as it is kept: on only while the destination is
+/// the one the yes was for.
+pub fn reports_at_start(found: telemetry.export.ReportsTo, host: str, s: store.ErrorReporting) -> Reports {
+    let base = Reports { found, host: if found is .Own { host.clone() } else { "" } }
+    if found is .Off { return Reports { why_off: if s.on { "changed_destination" } else { "none_found" }, ..base } }
+    if !s.on { return Reports { why_off: "never_on", ..base } }
+    let agreed = telemetry.export.ReportsTo.parse(s.agreed) ?? .Off
+    if agreed != found || (found is .Own && s.host != host) { return Reports { why_off: "changed_destination", ..base } }
+    Reports { to: found, why_off: "", ..base }
+}
+
+/// Reads the setting and says where reports go from now on. A setting that cannot be read leaves
+/// them off, and says so.
+pub fn start_reports(found: telemetry.export.ReportsTo, host: str) needs { std.Log, sql.Db, Hub } {
+    let read = try store.error_reporting()
+    let r = match read {
+        .Ok(s) => {
+            let r = reports_at_start(found, host, s)
+            if s.on && r.to is .Off {
+                std.Log.log(.Warn, "server.reports", "error reports are off: the server now sends them elsewhere than where its operator agreed to (agreed ${s.agreed}, found ${found.name()}); the operator can turn them on again for where they go now", [.Str(telemetry.OUTCOME, "reports.off"), .Str(telemetry.STATE, found.name())])
+            }
+            r
+        },
+        .Err(e) => {
+            std.Log.log(.Error, "server.reports", "error reports are off: the setting could not be read: ${std.text.show(e)}", [.Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.reports.start")])
+            Reports { found, host: if found is .Own { host.clone() } else { "" }, why_off: "unread" }
+        },
+    }
+    let _ = Hub.set_reports(r)
+}
+
+/// Gives the export each change of where reports go, at once, until the server stops.
+pub fn run_reports(q: telemetry.export.Queue, handle: http.ServerHandle) needs { Hub, std.sys.Clock } {
+    let given: u64 = 0
+    loop {
+        let r = Hub.reports()
+        if r.gen != given {
+            q.set_reports(r.to)
+            given = r.gen
+            Hub.note_reports_applied(given)
+        }
+        if handle.is_done() || handle.is_stopping() {
+            // Stopping: nothing more is reported.
+            q.set_reports(.Off)
+            return
+        }
+        sleep_ms(REPORTS_TICK_MS)
+    }
+}
+
+/// How often `run_reports` looks for a change, and how long a route waits for the export to have it.
+pub const REPORTS_TICK_MS: u64 = 20
+pub const REPORTS_GIVEN_MS: u64 = 2_000
+
+priv fn operator_view(r: Reports, s: store.ErrorReporting) -> api.OperatorReports needs { Hub } {
+    let c = Hub.export_counts()
+    api.OperatorReports {
+        to: r.to.name(), agreed: s.agreed.clone(), found: r.found.name(), why_off: r.why_off.clone(), host: r.host.clone(),
+        changed_by: s.changed_by.clone(), changed_secs: s.changed_secs, revision: s.revision,
+        sent: c.sent_errors, failed: c.failed_errors, withheld: c.withheld_errors, last_failure: Hub.export_last_failure(),
+    }
+}
+
+/// `GET /server/error-reporting`, `GET` and `POST /operator/error-reporting`.
+pub fn answer_reports(route: api.Route, g: access.Grant, req: http.Request) -> http.Outcome needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
+    if route == .ServerReports { return json_reply(200, api.ReportsView { to: Hub.reports().to.name() }) }
+    if route == .OperatorReports { return json_reply(200, operator_view(Hub.reports(), store.error_reporting()?)) }
+    let d = match move read_body<api.ReportsDraft>(req) { .Ok(d) => d, .Err(r) => return r }
+    let now = Hub.reports()
+    if d.on {
+        if now.found is .Off { return error_reply(409, "no_sentry", "this server has no Sentry to send error reports to: name one with SENTRY_DSN or --sentry-dsn-file, and start it again") }
+        // The yes is for the destination the operator was shown: another found since is not it.
+        if d.to != now.found.name() { return error_reply(409, "changed", "the server now sends error reports elsewhere than what you were shown: look again, and say yes to where they go now") }
+    }
+    let to = if d.on { now.found.name() } else { "" }
+    match store.set_error_reporting(g, d.on, to, now.host, d.revision)? {
+        .Done { .. } => {},
+        .Changed => return error_reply(409, "changed", "error reporting was changed since you looked: look again"),
+        .NotFound => return not_found(),
+    }
+    let next = Reports { to: if d.on { now.found } else { .Off }, why_off: if d.on { "" } else { "never_on" }, ..now }
+    let gen = Hub.set_reports(next)
+    // Answered only once the export has it: from now on, nothing more leaves after an "off".
+    let until = now_ms() + REPORTS_GIVEN_MS
+    while Hub.reports_applied() < gen && now_ms() < until { sleep_ms(5) }
+    std.Log.log(.Info, "server.reports", if d.on { "error reports are on, to ${now.found.name()}" } else { "error reports are off" }, [.Str(telemetry.OUTCOME, if d.on { "reports.on" } else { "reports.off" }), .Str(telemetry.STATE, next.to.name())])
+    json_reply(200, operator_view(Hub.reports(), store.error_reporting()?))
+}

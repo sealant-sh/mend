@@ -826,6 +826,7 @@ pub fn AuditRow.subject_name(r: AuditRow) -> str {
         .SessionOwner => r.session_owner.clone(),
         .Organization => r.org_name.clone(),
         .Invitation => "",
+        .Server => "",
     }
 }
 

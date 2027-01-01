@@ -259,7 +259,7 @@ pub fn slot_rows(held: Vec<(str, u64)>) -> Vec<(str, u64, u64)> {
 pub fn run_export_beat(q: telemetry.export.Queue, main: http.ServerHandle) needs { std.Log, Hub, std.sys.Clock } {
     let l = telemetry.export.Losses.new()
     while !(main.is_stopping() || main.is_done()) {
-        Hub.note_export(q.counts())
+        Hub.note_export(q.counts(), q.last_error())
         l.check(q, std.sys.Clock.now() / 1_000_000)
         for _ in 0u64..10 {
             if main.is_stopping() || main.is_done() { break }

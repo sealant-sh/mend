@@ -65,6 +65,9 @@ pub enum Body {
     OrgMade
     LimitDraft
     OperatorPeople
+    ReportsView
+    OperatorReports
+    ReportsDraft
     ApprovalDraft
     ApprovalStarted
     PollDraft
@@ -101,7 +104,7 @@ pub enum Body {
 }
 
 pub fn Body.all() -> Vec<Body> {
-    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .RenameDraft, .ProjectDeletion, .DeletionDraft, .ProjectDeleted, .AddressDraft, .AddressAnswer, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .PullRequestPreview, .MergeWay, .MergeDraft, .NetworkPolicy, .NetworkDraft, .ProjectEnv, .EnvDraft, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .RecordPage, .ChangeList, .ErrorBody]
+    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .RenameDraft, .ProjectDeletion, .DeletionDraft, .ProjectDeleted, .AddressDraft, .AddressAnswer, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ReportsView, .OperatorReports, .ReportsDraft, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .PullRequestPreview, .MergeWay, .MergeDraft, .NetworkPolicy, .NetworkDraft, .ProjectEnv, .EnvDraft, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .RecordPage, .ChangeList, .ErrorBody]
 }
 
 /// The body's name, as the API document's `components.schemas` holds it.
@@ -167,6 +170,9 @@ pub fn Body.name(b: Body) -> str {
         .OrgMade => "OrgMade",
         .LimitDraft => "LimitDraft",
         .OperatorPeople => "OperatorPeople",
+        .ReportsView => "ReportsView",
+        .OperatorReports => "OperatorReports",
+        .ReportsDraft => "ReportsDraft",
         .ApprovalDraft => "ApprovalDraft",
         .ApprovalStarted => "ApprovalStarted",
         .PollDraft => "PollDraft",
@@ -266,6 +272,9 @@ pub fn Body.schema(b: Body) -> std.json.Value {
         .OrgMade => std.JsonSchema.json_schema<OrgMade>(),
         .LimitDraft => std.JsonSchema.json_schema<LimitDraft>(),
         .OperatorPeople => std.JsonSchema.json_schema<OperatorPeople>(),
+        .ReportsView => std.JsonSchema.json_schema<ReportsView>(),
+        .OperatorReports => std.JsonSchema.json_schema<OperatorReports>(),
+        .ReportsDraft => std.JsonSchema.json_schema<ReportsDraft>(),
         .ApprovalDraft => std.JsonSchema.json_schema<ApprovalDraft>(),
         .ApprovalStarted => std.JsonSchema.json_schema<ApprovalStarted>(),
         .PollDraft => std.JsonSchema.json_schema<PollDraft>(),
@@ -367,6 +376,9 @@ pub fn Body.reads(b: Body, text: str) -> bool {
         .OrgMade => reads_as<OrgMade>(text),
         .LimitDraft => reads_as<LimitDraft>(text),
         .OperatorPeople => reads_as<OperatorPeople>(text),
+        .ReportsView => reads_as<ReportsView>(text),
+        .OperatorReports => reads_as<OperatorReports>(text),
+        .ReportsDraft => reads_as<ReportsDraft>(text),
         .ApprovalDraft => reads_as<ApprovalDraft>(text),
         .ApprovalStarted => reads_as<ApprovalStarted>(text),
         .PollDraft => reads_as<PollDraft>(text),

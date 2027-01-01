@@ -8,7 +8,7 @@ pub const DATABASE_ENV: str = "MEND_DATABASE_URL"
 pub const USAGE: str = """
     usage:
       mend-server [--listen ADDR:PORT] [--metrics-port PORT] [--database-url URL | --database-url-file FILE]
-                  [--store DIR|s3 --store-key-file FILE] [--repos DIR] [--origin URL] [--web DIR]
+                  [--store DIR|s3 --store-key-file FILE] [--sentry-dsn-file FILE] [--repos DIR] [--origin URL] [--web DIR]
                   [--forge-host HOST]... [--forge-ca-file FILE]
       mend-server create-person --name NAME [--key-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server create-node --name NAME [--token-file FILE] [--database-url URL | --database-url-file FILE]
@@ -90,6 +90,12 @@ pub struct Options {
     pub database_url_on_argv: bool = false
     /// Whether a trace is kept: `MEND_TRACE_SAMPLE`, read with the export's configuration.
     pub sampler: telemetry.export.Sampler = telemetry.export.Sampler.all()
+    /// `--sentry-dsn-file`: the operator's own Sentry's DSN, in a file (0600) in place of `SENTRY_DSN`.
+    pub sentry_dsn_file: str = ""
+    /// Where error reports may go, as the export found at start, and the operator's own Sentry's
+    /// host: what the setting's yes must match (docs/blood-error-reporting.md).
+    pub reports_found: telemetry.export.ReportsTo = .Off
+    pub reports_host: str = ""
     /// For `create-person` and `create-node`: the file the key or token is read from.
     pub secret_file: str = ""
     /// Where saves are kept: a directory, or `s3` for the bucket `MEND_S3_*` names. Empty: none.
@@ -216,6 +222,8 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             o.database_url_on_argv = true
         } else if flag == "--database-url-file" && o.database_url.expose().is_empty() {
             o.database_url_file = value.to_owned()
+        } else if flag == "--sentry-dsn-file" && o.command is .Serve {
+            o.sentry_dsn_file = value.to_owned()
         } else if flag == "--store" && o.command is .Serve {
             o.store = value.to_owned()
         } else if flag == "--store-key-file" && o.command is .Serve {
@@ -304,8 +312,21 @@ pub fn main() -> u8 {
         if o.database_url.expose().is_empty() { o.database_url = std.Redacted.new(std.sys.Env.var(DATABASE_ENV) ?? "") }
         let t = telemetry.Setup.from_env("mend-server", VERSION)
         // Only the server exports: the other commands are run by a person, who reads them.
+        // The operator's own DSN, from a file rather than the environment, when they name one.
+        let file_dsn: std.Redacted<str> = if o.sentry_dsn_file.is_empty() { std.Redacted.new("") } else {
+            let private = private_file_problem(o.sentry_dsn_file, "the Sentry DSN file")
+            if !private.is_empty() {
+                std.sys.Stdio.eprintln("mend-server: $private")
+                return 1
+            }
+            let .Some(dsn) = read_first_line(o.sentry_dsn_file) else {
+                std.sys.Stdio.eprintln("mend-server: cannot read a Sentry DSN from ${o.sentry_dsn_file}")
+                return 1
+            }
+            std.Redacted.new(dsn)
+        }
         let c: telemetry.export.Config = if o.command is .Serve {
-            match try telemetry.export.Config.from_env("mend-server", VERSION) {
+            match try telemetry.export.Config.from_env_with("mend-server", VERSION, file_dsn) {
                 .Ok(c) => c,
                 .Err(e) => {
                     std.sys.Stdio.eprintln("mend-server: ${e.why}")
@@ -319,6 +340,8 @@ pub fn main() -> u8 {
         c.codes.append_move(route_codes())
         c.codes.append_move(login_reasons())
         o.sampler = telemetry.export.Sampler.of(c)
+        o.reports_found = c.destination()
+        o.reports_host = c.own_host()
         let q = telemetry.export.Queue.of(c)
         let code = provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()), telemetry.export.Export(q, c.min_level) } {
             // The worker sends what the queue holds; it never logs, so nothing it does comes back.

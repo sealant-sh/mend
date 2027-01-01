@@ -386,6 +386,10 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
     }
     match route {
         .Health => json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }),
+        .ServerReports | .OperatorReports | .SetReports => {
+            let .Some(g) = g else { return not_found() }
+            answer_reports(route, g, req)?
+        },
         .ListMachines | .ChangeMachine | .EvictMachine | .SessionMachines => {
             let .Some(g) = g else { return not_found() }
             answer_machines(route, g, req)?
