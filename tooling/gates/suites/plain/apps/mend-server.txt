@@ -12,9 +12,11 @@ mend.server.a change by file: statuses, renames, binary files and counts, in git
 mend.server.a console that cannot be served says why, and its pages say how to fix it, at 503
 mend.server.a database URL gets another database name
 mend.server.a deleted project's repositories go by their names, another project's stay, and a directory that cannot be listed is not done
+mend.server.a detached terminal its owner closes frees its place at once, and its stop is for its node
 mend.server.a failure's log is its last lines, saying how many were left out, each record in brief
 mend.server.a file the build does not have is 404 and never cached, whatever its name
 mend.server.a head that is not the commit the landing pushed is said, on either forge, and one that is says nothing
+mend.server.a hello ends every terminal its node had taken and no longer names, and none still being opened
 mend.server.a landing's name is a short lowercase one
 mend.server.a list of a change past its bound is refused in words, never shown as a change with no files
 mend.server.a manifest that names a path outside the build, or no index.html, is refused
@@ -49,6 +51,7 @@ mend.server.a server's close frame holds its code and a reason cut to 123 bytes 
 mend.server.a session waiting on its machines' workspace image reads what is happening, by name, and that it goes on by itself
 mend.server.a session whose work is the commit it started from has nothing to land
 mend.server.a session's own machines are named to its owner alone; a colleague and the record get no name and no numbers
+mend.server.a stop kept for a node that was away is said again at its hello while it holds the shell, and is done when it does not
 mend.server.a stream is fed from its cursor, once, and a fill that read before a change keeps it behind
 mend.server.a ticket opens its terminal once, for its session and its credential, before it expires
 mend.server.a turn says at most its bound and then that more was refused, and the next turn says what is new again
@@ -56,7 +59,7 @@ mend.server.a value is a person's own login only by the login's secret values, n
 mend.server.a viewer attaches again only to a connected terminal of the same session and incarnation, and a new ticket replaces its viewer
 mend.server.a viewer that goes without closing detaches a node's terminal, which stays in the list and the limits, and a stand-in's ends
 mend.server.a viewer the relay never took ends its terminal within the time it has, and an attach that never arrived leaves the viewer there
-mend.server.a viewer's end detaches only when it went without closing, or the server stops
+mend.server.a viewer's end detaches when it went without closing, the server stops, or the line to its machine dropped
 mend.server.a viewer's frame the protocol does not allow closes it with the right code
 mend.server.a viewer's frames: bytes, a resize, a ping, and a partial frame left for later
 mend.server.a wait is said in seconds, then in minutes

@@ -676,4 +676,7 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
 /// Whether a viewer that ended for `why` only detaches its node terminal, whose shell runs on: it
 /// went without closing it (its connection dropped, a close other than 1000, silence), or the
 /// server is stopping. Any other end is the terminal's.
-pub fn detaches(why: str) -> bool { why == "closed" || why == "gone" || why == "server_stopping" }
+/// Whether a viewer that ended `why` leaves its terminal detached, its shell running on its node:
+/// it went, the server is stopping, or the line to the node dropped (a machine asleep, a cut
+/// line). The node's next hello ends it if the node no longer holds it (`TermBook.unnamed`).
+pub fn detaches(why: str) -> bool { why == "closed" || why == "gone" || why == "server_stopping" || why == "node_gone" }

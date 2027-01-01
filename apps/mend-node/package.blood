@@ -34,5 +34,5 @@ Package {
         Dep { name: "objstore", caps: [.Clock, .Fs, .Net, .Random], allow_ffi: true }
         Dep { name: "ossl", caps: [.Random], allow_ffi: true }
     ]
-    test_deps: [Dep { name: "testkill", caps: [.Fs, .Process] }]
+    test_deps: [Dep { name: "testkill", caps: [.Fs, .Process] }, Dep { name: "verify", source: .Blood }]
 }

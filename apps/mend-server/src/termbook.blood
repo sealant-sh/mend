@@ -49,6 +49,8 @@ pub struct TermEntry {
     pub node_ticket: Vec<u8> = []
     pub node_until_ms: u64 = 0
     pub node_connected: bool = false
+    /// Its node's connection came once: the node took it, and its hellos name it while its shell runs.
+    pub dialed: bool = false
     /// Why its node could not start it, in a person's words, once it said so: the viewer is told.
     pub refused: str = ""
     /// Its viewer went without closing it: its shell runs on, on its node, with nobody attached,
@@ -191,7 +193,10 @@ pub fn TermBook.spend_node(mut b: TermBook, id: str, node: str, ticket: Vec<u8>,
         if e.node_ticket.is_empty() || e.node.is_empty() { return false }
         let fits = e.node == node && std.crypto.ct_eq(e.node_ticket.view_of(), ticket.view_of()) && now_ms < e.node_until_ms && e.end is .None && e.refused.is_empty()
         e.node_ticket = []
-        if fits { e.node_connected = true }
+        if fits {
+            e.node_connected = true
+            e.dialed = true
+        }
         b.entries[i] = e
         return fits
     }
@@ -464,6 +469,25 @@ pub fn TermBook.ended_by(mut b: TermBook, id: str, node: str, why: str, now_ms: 
         }
     }
     false
+}
+
+/// Node `node` named in its hello every terminal it holds: each the book has on it that the node
+/// had taken, and the hello does not name, ended there (the node started again without it, or
+/// said its end while the channel was down). A detached one's end is recorded now; an attached
+/// one's viewer is told. One still being opened, whose node has not dialed, waits for its ticket.
+/// Returns their ids.
+pub fn TermBook.unnamed(mut b: TermBook, node: str, named: Vec<str>, now_ms: u64) -> Vec<str> {
+    let ids: Vec<str> = []
+    let attached: Vec<str> = []
+    for e in b.entries {
+        if e.node != node || e.node.is_empty() || !(e.dialed || e.detached) || e.end is .Some(_) || named.contains(e.id) { continue }
+        ids.push(e.id.clone())
+        if e.connected && !e.detached { attached.push(e.id.clone()) }
+    }
+    for id in ids {
+        if attached.contains(id) { b.node_lost(id, "the machine no longer has this terminal's shell") } else { b.closed(id, now_ms, 0, 0, "lost") }
+    }
+    ids
 }
 
 /// Whether the book holds terminal `id`.

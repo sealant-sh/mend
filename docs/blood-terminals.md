@@ -217,25 +217,38 @@ grew 37 MiB. With a terminal open and idle, the server's CPU was the same 0.4 % 
 | No key typed for 12 hours | stopped, attached or not, and the tab says so |
 | The session stopped, or a final save | every terminal of the session is stopped before the save freezes the workspace |
 | The session moved | its terminals end with the old workspace's agent |
-| The node started again | the shell keeps running (the guest owns it); the node names it in its hello (`Hello.terminals`), and the server keeps it. A shell no record names, a node before it left, is stopped by the node's first sweep |
+| The node started again | the shell keeps running (the guest owns it); the node names it in its hello (`Hello.terminals`), unattached, since no viewer's connection outlives it, and the server keeps it. A terminal the node had taken and its hello does not name ended there, whether its machine lost it or its end was said while the channel was down: it is recorded `lost`, and an attached one's viewer is told. A shell no record names, a node before it left, is stopped by the node's first sweep |
+| The line to its machine dropped | a machine asleep, a cut line: the viewer's connection ends, and the terminal is detached, not closed, so it stays in the list and the limits. Its owner may close it there, which frees its place at once; the stop waits for the node's next hello. Saying in the list that its machine is away is 3b's |
 | The server stopped | each viewer closes with 1001; once the relay and the feeder have both stopped, `terminal.closed` is written for each as `server_stopping`, and for each unused ticket as never connected |
 | The server died | nothing is written as it dies: the next server to hold the engine lease writes `terminal.closed` as `server_lost` for each terminal opened in the last two days that has none |
 | The server started again | the WebSocket drops; the node names its terminals in its hello, and the server decides again for each: the session still runs there, in that incarnation, and whoever opened it (the server's own `terminal.opened` row, never the node's word) still owns it. It keeps those, detached, and stops the rest. A terminal it finds open in its audit and no node names within 15 minutes is recorded `server_lost` |
-| The owner removed, disabled, or their key revoked | checked each second, as event streams are (`recheck_streams`), for detached terminals too: closed, and the shell stopped on its node; a node away meanwhile is told at its hello |
+| The owner removed, disabled, or their key revoked | checked each second, as event streams are (`recheck_streams`), for detached terminals too: closed, and the shell stopped on its node. Every stop is kept by the server until its node has heard it, by saying the terminal ended or by a hello that does not name it: a node away meanwhile is told at its hello, and a terminal closed while its node was away is never kept again |
 
 **Activity:** only an attached terminal with a key typed in the last hour touches the session's
 `active_at` (the feeder, once a minute), so a forgotten `top` does not keep a session from its
 idle stop.
 
 **On the node.** Each terminal has a record on the node's disk, written before its shell starts
-(no ticket, no variable; "last typed" at most once a minute). The sweep runs at the node's start,
+(no ticket, no variable; "last typed" at most once a minute). Its worker, a stop and the sweep each
+change it with one pure transition (`term_step`) taken whole under the records' lock, a no-op on a
+record that is gone; a model of the three interleaved (`termrec_model_tests.blood`) proves that a
+removed record never comes back, a detached one is never attached again, and a stop's word stays,
+and catches the sweep that wrote back a stale copy. Stops and the sweep run on a keeper of their
+own, beside the 16 terminals' workers, so a stop never waits for a terminal to end; one the
+keeper's queue has no room for waits in the link, never dropped. A stop that fails (no guest, or a
+refusal other than "not running") keeps the record, and the next sweep tries again, unless the
+workspace is known not to run. The leftover pass looks each shell's record up again just before
+it stops one. The sweep runs at the node's start,
 over every running workspace's list of processes, and every 30 s after, over the records only. It
 never starts, thaws or wakes a workspace: a guest that does not answer at once, a fenced one or a
 frozen one is left alone. Limits count shells, detached ones among them, on the node (16) and on
 the server (4 for a session), across either side starting again. A final save stops the session's
-terminals just before its freeze, in a function of its own. What is typed goes to the guest a
-piece at a time, in order, without waiting on the shell: a piece refused for want of room goes
-again before the next, and while a megabyte waits the server's connection is read no more.
+terminals just before its freeze, in a function of its own, all at once and waited for once. What
+is typed goes to the guest a piece at a time, in order, without waiting on the shell: a piece
+refused for want of room goes again before the next, and while a megabyte waits the server's
+connection is read no more. A resize is sent without waiting for its answer, which would drop the
+answer to the input in flight. Input after the shell ended is dropped, and its exit is what the
+viewer is told.
 
 ## Is it saved?
 

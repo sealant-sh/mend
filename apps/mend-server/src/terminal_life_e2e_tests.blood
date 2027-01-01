@@ -38,11 +38,11 @@ priv fn tl_open(port: u16, key: str, sid: str) -> (i32, str, Vec<u8>) needs { st
         return (0, term, [])
     }
     let rx = rest
-    let lines: Vec<str> = []
+    let sc = tn_screen()
     let wrote = try {
         // A word the typed line does not hold: the terminal echoes what is typed.
         tn_send(fd, "echo $$$$ > ${tl_pid(term)}; printf '%s-%s\\n' pid written\r")?
-        ws_until(fd, mut rx, mut lines, "pid-written", 60_000)
+        tn_until(fd, mut rx, mut sc, "pid-written", 60_000)
     }
     let ok = match wrote { .Ok(b) => b, .Err(_) => false }
     let raw = std.os.into_raw(move fd)
@@ -177,8 +177,8 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
             if d != 0 {
                 let fd = std.os.from_raw(d)
                 let rx = rest
-                let lines: Vec<str> = []
-                check(mut failures, ws_until(fd, mut rx, mut lines, "close:4002", 90_000), "the attached terminal closes with 4002 at the stop: ${std.text.show(lines)}")
+                let sc = tn_screen()
+                check(mut failures, tn_until(fd, mut rx, mut sc, "close:4002", 90_000), "the attached terminal closes with 4002 at the stop: ${std.text.show(tn_frames(sc))}")
                 std.sys.Net.close_quiet(move fd)
             }
             check(mut failures, tl_until(r, sid, te, "gone", 90_000) || tl_alive(r, sid, te) == "?", "the detached one's shell ends at the stop")

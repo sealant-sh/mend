@@ -292,7 +292,55 @@ test "a node's word ends only its own terminals, and activity is an attached ter
     assert c.active_sessions(10_000 + 3_600_000).is_empty()
 }
 
-test "a viewer's end detaches only when it went without closing, or the server stops" {
-    assert detaches("closed") && detaches("gone") && detaches("server_stopping")
-    assert !detaches("exit") && !detaches("access") && !detaches("node_gone") && !detaches("protocol") && !detaches("refused")
+test "a viewer's end detaches when it went without closing, the server stops, or the line to its machine dropped" {
+    assert detaches("closed") && detaches("gone") && detaches("server_stopping") && detaches("node_gone")
+    assert !detaches("exit") && !detaches("access") && !detaches("protocol") && !detaches("refused")
+}
+
+test "a hello ends every terminal its node had taken and no longer names, and none still being opened" {
+    let b = TermBook {}
+    // Detached: its machine slept, or its end was said while the channel was down.
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    b.detached("aaaaaaaaaaaaaaaa", 5_000, 0, 0)
+    // Attached, its node's connection still up as far as the server knows.
+    open_on_node(mut b, "bbbbbbbbbbbbbbbb", "s1")
+    // Named in the hello: it goes on.
+    open_on_node(mut b, "cccccccccccccccc", "s2")
+    b.detached("cccccccccccccccc", 5_000, 0, 0)
+    // Still being opened: its node has not dialed, and may write its record only after.
+    assert b.mint(node_entry("dddddddddddddddd", "s2", [5], [6])) is .Ok(())
+    // Another node's.
+    let other = node_entry("eeeeeeeeeeeeeeee", "s3", [7], [8])
+    other.node = "n2"
+    other.detached = true
+    b.entries.push(other)
+    let ended = b.unnamed("n1", ["cccccccccccccccc"], 6_000)
+    assert ended == ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]
+    // The detached one's end is recorded now, as lost, and its place is free.
+    let ends = b.take_ends()
+    assert ends.len() == 1 && ends[0].terminal == "aaaaaaaaaaaaaaaa" && ends[0].why == "lost"
+    assert !b.holds("aaaaaaaaaaaaaaaa")
+    // The attached one's viewer is told.
+    let told = false
+    for o in b.orders() { if o.id == "bbbbbbbbbbbbbbbb" && o.refused == "the machine no longer has this terminal's shell" { told = true } }
+    assert told
+    assert b.holds("cccccccccccccccc") && b.holds("dddddddddddddddd") && b.holds("eeeeeeeeeeeeeeee")
+}
+
+test "a detached terminal its owner closes frees its place at once, and its stop is for its node" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    b.detached("aaaaaaaaaaaaaaaa", 5_000, 0, 0)
+    let st = b.stop("aaaaaaaaaaaaaaaa", "closed", 6_000)
+    assert st == .Some(TermStop { node: "n1", session: "s1", id: "aaaaaaaaaaaaaaaa", why: "closed" })
+    assert b.counts("s1") == (0, 0) && b.of_session("s1").is_empty()
+}
+
+test "a stop kept for a node that was away is said again at its hello while it holds the shell, and is done when it does not" {
+    let a = TermStop { node: "n1", session: "s1", id: "aaaaaaaaaaaaaaaa", why: "closed" }
+    let b = TermStop { node: "n1", session: "s1", id: "bbbbbbbbbbbbbbbb", why: "access" }
+    let c = TermStop { node: "n2", session: "s2", id: "cccccccccccccccc", why: "moved" }
+    let (again, kept) = stops_at_hello([a.clone(), b, c.clone()], "n1", ["aaaaaaaaaaaaaaaa"])
+    assert again == [a.clone()]
+    assert kept == [a.clone(), c.clone()]
 }

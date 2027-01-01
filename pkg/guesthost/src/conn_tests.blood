@@ -227,7 +227,20 @@ test "input the guest refuses for another reason ends it in words" {
     let h = HeldInput {}
     h.push([1, 2, 3])
     h.flight = .Some((7, 3))
-    let r = h.replied(7, .Failed { error: .UnknownProcess }, 0)
+    let r = h.replied(7, .Failed { error: .System { errno: 5 } }, 0)
     assert r is .Err(_)
     assert h.replied(8, .Done, 0) is .Ok(())
+}
+
+test "input for a process that ended is dropped, and nothing more is sent, so its exit is what is said" {
+    for error in [guestproto.Error.NotRunning, guestproto.Error.InputClosed, guestproto.Error.UnknownProcess] {
+        let h = HeldInput {}
+        h.push([1, 2, 3])
+        h.flight = .Some((7, 3))
+        assert h.replied(7, .Failed { error: error.clone() }, 0) is .Ok(())
+        assert h.gone() && h.pending() == 0 && h.ids().is_empty()
+        // What is typed after the exit goes nowhere.
+        h.push([4, 5])
+        assert h.pending() == 0
+    }
 }

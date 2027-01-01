@@ -13,6 +13,11 @@ pub fn words() -> Vec<str> {
         "refused",
         "exit",
         "closed",
+        // A terminal's record that could not be written, and where.
+        "fs.error",
+        "node.terminal.stop",
+        "node.terminal.forget",
+        "node.terminal.unattach_all",
         "again",
         "code_later",
         "docker",

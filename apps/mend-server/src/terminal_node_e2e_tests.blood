@@ -20,6 +20,12 @@ priv fn TnScreen.new() -> TnScreen { TnScreen { out: std.bytes.Bytes.new() } }
 /// The shell's bytes as text, whatever they are.
 priv fn TnScreen.text(s: TnScreen) -> str { std.text.from_utf8_lossy(s.out.view_of()) }
 
+/// A viewer's screen for another file of this package's tests, whose methods it cannot call.
+priv fn tn_screen() -> TnScreen { TnScreen.new() }
+
+/// The frames other than the shell's bytes, labelled (`close:4002`), for another file's report.
+priv fn tn_frames(s: TnScreen) -> Vec<str> { s.frames.clone() }
+
 /// Reads frames until `want` is in the shell's text, or is one of the other frames (`close:4000`),
 /// within `ms`.
 priv fn tn_until(fd: std.os.Fd, mut rx: Vec<u8>, mut s: TnScreen, want: str, ms: u64) -> bool needs { std.sys.Net, std.sys.Clock } {

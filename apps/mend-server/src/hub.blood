@@ -373,6 +373,8 @@ pub shareable service Hub {
     /// A terminal a node still holds after the server started again, adopted detached.
     fn adopt_terminal(e: TermEntry) -> bool
     fn terminal_holds(id: str) -> bool
+    /// Terminals on `node` it had taken that its hello does not name: ended (`TermBook.unnamed`).
+    fn terminals_unnamed(node: str, named: Vec<str>, now_ms: u64) -> Vec<str>
     /// Every terminal the book holds, by id.
     fn terminal_ids() -> Vec<str>
     /// Sessions with an attached terminal typed in within the hour.
@@ -1144,6 +1146,7 @@ pub layer mend.server.Hub.Memory: Hub {
         })
     }
     fn terminal_holds(id: str) -> bool { std.sync.Shared.with_mutex(st, { mut s => s.terms.holds(id) }) }
+    fn terminals_unnamed(node: str, named: Vec<str>, now_ms: u64) -> Vec<str> { std.sync.Shared.with_mutex(st, { mut s => s.terms.unnamed(node, named, now_ms) }) }
     fn terminal_ids() -> Vec<str> {
         std.sync.Shared.with_mutex(st, { mut s =>
             let out: Vec<str> = []

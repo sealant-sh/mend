@@ -1,0 +1,227 @@
+namespace node
+
+// A terminal's record, explored with its three writers interleaved, each change one `term_step`
+// taken whole under the records' lock: its worker (opens it, detaches it or removes it at the
+// shell's exit), a stop the server asked for (marks it, then forgets it when nobody is attached),
+// and the sweep (a pass, then the stop its pass decided, then the same forgetting). A record that
+// was removed never comes back, one whose viewer went is never attached again, and a stop's word,
+// once written, stays until the record goes.
+
+priv const TM_SWEEP: u64 = 30_000
+priv const TM_PASSES: u8 = 4
+
+@derive(Copy, Eq, Hash)
+priv struct TermWorld {
+    present: bool
+    attached: bool
+    stopping: bool
+    /// How many passes found nobody attached, and how many passes were made.
+    unatt: u8
+    passes: u8
+    /// 0 not begun, 1 its shell runs with a viewer, 2 detached, 3 ended.
+    worker: u8
+    /// The server's stop: 0 none, 1 marked, 2 done.
+    stop: u8
+    /// The sweep: 0 idle, 1 read (the planted bug's stale copy), 2 a stop decided, 3 marked.
+    sweep: u8
+    snap_attached: bool
+    removed: bool
+    detached: bool
+    marked: bool
+}
+
+@derive(Copy, Eq, Hash)
+priv enum TermAct {
+    Open
+    Detach
+    Exit
+    StopMark
+    StopForget
+    Sweep
+    SweepWrite
+    SweepMark
+    SweepForget
+}
+
+@derive(Copy)
+priv struct TermModel {
+    /// The sweep of before: it reads the record, and writes back what it read, `attached` with it,
+    /// over whatever changed meanwhile.
+    stale_sweep: bool = false
+}
+
+impl verify.Named<TermAct> for TermModel {
+    fn action_name(_m: TermModel, a: TermAct) -> str {
+        match a {
+            .Open => "open",
+            .Detach => "detach",
+            .Exit => "exit",
+            .StopMark => "stop mark",
+            .StopForget => "stop forget",
+            .Sweep => "sweep",
+            .SweepWrite => "sweep write",
+            .SweepMark => "sweep mark",
+            .SweepForget => "sweep forget",
+        }
+    }
+}
+
+priv fn tm_rec(w: TermWorld) -> Option<TermRecord> {
+    if !w.present { return .None }
+    .Some(TermRecord {
+        id: "0123456789abcdef", session: "s", ws: "w", inc: 1, opened_ms: 1, attached: w.attached,
+        unattached_ms: w.unatt.to_u64() * TM_SWEEP, last_pass_ms: if w.passes == 0 { 0 } else { w.passes.to_u64() * TM_SWEEP + 1 },
+        stop_why: if w.stopping { "access" } else { "" },
+    })
+}
+
+/// The world after the record became `r`.
+priv fn tm_with(w: TermWorld, r: Option<TermRecord>) -> TermWorld {
+    let n = w
+    match r {
+        .Some(x) => {
+            n.present = true
+            n.attached = x.attached
+            n.stopping = !x.stop_why.is_empty()
+            n.unatt = (x.unattached_ms / TM_SWEEP).to_u8()
+        },
+        .None => {
+            if w.present { n.removed = true }
+            n.present = false
+            n.attached = false
+            n.stopping = false
+            n.unatt = 0
+        },
+    }
+    n
+}
+
+priv fn tm_apply(w: TermWorld, c: TermChange) -> (TermWorld, str) {
+    let (r, why) = term_step(tm_rec(w), c)
+    (tm_with(w, r), why)
+}
+
+/// `forget_if_detached`: the record goes when nobody is attached to it.
+priv fn tm_forget(w: TermWorld) -> TermWorld {
+    if w.present && !w.attached { return tm_apply(w, .Remove).0 }
+    w
+}
+
+priv fn tm_now(w: TermWorld) -> u64 { (w.passes.to_u64() + 1) * TM_SWEEP + 1 }
+
+impl verify.Model<TermWorld, TermAct> for TermModel {
+    fn init(_m: TermModel, mut out: Vec<TermWorld>) {
+        out.push(TermWorld { present: false, attached: false, stopping: false, unatt: 0, passes: 0, worker: 0, stop: 0, sweep: 0, snap_attached: false, removed: false, detached: false, marked: false })
+    }
+
+    fn actions(_m: TermModel, _s: TermWorld, mut out: Vec<TermAct>) {
+        out.push(.Open)
+        out.push(.Detach)
+        out.push(.Exit)
+        out.push(.StopMark)
+        out.push(.StopForget)
+        out.push(.Sweep)
+        out.push(.SweepWrite)
+        out.push(.SweepMark)
+        out.push(.SweepForget)
+    }
+
+    fn step(m: TermModel, s: TermWorld, a: TermAct) -> Option<TermWorld> {
+        match a {
+            .Open => {
+                if s.worker != 0 { return .None }
+                let rec = TermRecord { id: "0123456789abcdef", session: "s", ws: "w", inc: 1, opened_ms: 1, attached: true }
+                let (n, _) = tm_apply(s, .Open { rec })
+                let k = n
+                k.worker = 1
+                .Some(k)
+            },
+            .Detach => {
+                if s.worker != 1 { return .None }
+                let (n, _) = tm_apply(s, .Detach)
+                let k = n
+                k.worker = 2
+                k.detached = true
+                .Some(k)
+            },
+            .Exit => {
+                // Its shell exits, on its own or stopped, while its viewer is attached.
+                if s.worker != 1 { return .None }
+                let (n, _) = tm_apply(s, .Remove)
+                let k = n
+                k.worker = 3
+                .Some(k)
+            },
+            .StopMark => {
+                if s.stop != 0 || s.worker == 0 { return .None }
+                let (n, _) = tm_apply(s, .Stopping { why: "access" })
+                let k = n
+                k.stop = 1
+                if s.present { k.marked = true }
+                .Some(k)
+            },
+            .StopForget => {
+                if s.stop != 1 { return .None }
+                let k = tm_forget(s)
+                k.stop = 2
+                .Some(k)
+            },
+            .Sweep => {
+                if s.sweep != 0 || s.passes >= TM_PASSES { return .None }
+                if m.stale_sweep {
+                    let k = s
+                    k.sweep = 1
+                    k.snap_attached = s.attached
+                    return .Some(k)
+                }
+                let (n, why) = tm_apply(s, .Swept { now: tm_now(s), limit: 2 * TM_SWEEP, gap: 3 * TM_SWEEP })
+                let k = n
+                k.passes += 1
+                if !why.is_empty() && n.present { k.sweep = 2 }
+                .Some(k)
+            },
+            .SweepWrite => {
+                if s.sweep != 1 { return .None }
+                // The stale copy: the pass made on what was read, `attached` and all.
+                let k = s
+                if s.present { k.attached = s.snap_attached }
+                let (n, why) = tm_apply(k, .Swept { now: tm_now(s), limit: 2 * TM_SWEEP, gap: 3 * TM_SWEEP })
+                let j = n
+                j.passes += 1
+                j.sweep = if !why.is_empty() && n.present { 2 } else { 0 }
+                .Some(j)
+            },
+            .SweepMark => {
+                if s.sweep != 2 { return .None }
+                let (n, _) = tm_apply(s, .Stopping { why: "unattached" })
+                let k = n
+                k.sweep = 3
+                if s.present { k.marked = true }
+                .Some(k)
+            },
+            .SweepForget => {
+                if s.sweep != 3 { return .None }
+                let k = tm_forget(s)
+                k.sweep = 0
+                .Some(k)
+            },
+        }
+    }
+
+    fn check(_m: TermModel, s: TermWorld, mut broken: Vec<verify.FailureId>) {
+        if s.detached && s.attached { broken.push(verify.FailureId.invariant("state", .Custom("attached after detach"))) }
+        if s.removed && s.present { broken.push(verify.FailureId.invariant("state", .Custom("came back"))) }
+        if s.marked && s.present && !s.stopping { broken.push(verify.FailureId.invariant("state", .Custom("stop lost"))) }
+    }
+}
+
+@timeout(ms: 300_000)
+test "a terminal's record, changed by its worker, a stop and the sweep in any order, never comes back, never attaches again and never loses its stop" {
+    verify.spec<TermModel, TermWorld, TermAct>(TermModel {}).try_explore(.{ name: "termrec" }).verdict.assert_proved()
+}
+
+@timeout(ms: 300_000)
+test "the model catches a sweep that writes back a stale copy of the record" {
+    let p = verify.spec<TermModel, TermWorld, TermAct>(TermModel { stale_sweep: true }).try_explore(.{ name: "termrec" }).verdict
+    verify.breaks("stale_sweep", p, .{ op: .Some("state"), kind: .Some(.Custom("attached after detach")) }).assert_caught()
+}
