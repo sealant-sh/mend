@@ -377,3 +377,80 @@ test "an image of the node's own that no workspace names any more is forgotten a
         assert report(failures)
     }
 }
+
+/// A docker for `fails_pull`: a pull of it fails with a long log ending in the build's cause, as a
+/// failed build of a workspace image does; every other call is the real docker's.
+priv const LONG_LOG_DOCKER: str = r##"#!/bin/sh
+# The node pulls as `pull --quiet IMAGE`: matched by its words, whatever the flags.
+if [ "$1" = "pull" ] && case " $* " in *" mend-test-long-log:fails "*) true ;; *) false ;; esac; then
+  i=0
+  while [ "$i" -lt 200 ]; do
+    echo "#5 0.$i step $i of the build: downloading and unpacking a layer, a line of progress"
+    i=$((i+1))
+  done >&2
+  echo 'ERROR: failed to solve: process "/bin/sh -c apt-get install -y nothing" did not complete successfully: exit code: 100' >&2
+  exit 1
+fi
+exec REAL_DOCKER "$@"
+"##
+
+@tag("db")
+@timeout(ms: 1_800_000)
+test "a workspace image that fails with a long log leaves its machine connected, its session going on, and says the log's last lines" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "a workspace image that fails with a long log leaves its machine connected"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let docker = rig_path(r, "long-log-docker")
+        std.sys.Fs.write(docker, std.bytes.of_str(LONG_LOG_DOCKER.replace("REAL_DOCKER", "'${r.kit.docker}'")))?
+        let _ = sh_out("chmod 0755 '$docker'")
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let first = try bg_node_with(r, port, rig_path(r, "node1.log"), [], [])
+        let second: Option<Bg> = .None
+        let ran = try {
+            let old = session_on(port, r.key, repo, mut failures)?
+            let t1 = prompt(port, r.key, old, "start", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, old, t1, 600_000)?.view_of(), t1)
+            check(mut failures, o1 == "completed", "the first turn completed: $o1")
+            if first is .Ok(n) { kill_bg(n) }
+            // The node started again on an image whose pull fails with a long log, through that docker.
+            let c = node_command(r, port)
+            let argv: Vec<str> = [r.kit.node.clone()]
+            for a in c.args { argv.push(if a == r.kit.image { "mend-test-long-log:fails" } else { a.clone() }) }
+            let env: Vec<str> = []
+            for e in c.env ?? [] { env.push(if e.starts_with("MEND_NODE_DOCKER=") { "MEND_NODE_DOCKER=$docker" } else { e.clone() }) }
+            let cuts_before = count_of(std.sys.Fs.read_text(server_log) ?? "", "disconnected")
+            second = .Some(start_bg(argv, env, rig_path(r, "node2.log"))?)
+            // The machine says its image failed, with the log's last lines.
+            let deadline = now_ns() + 300_000_000_000
+            let listed = loop {
+                let l = call(port, "GET", "/machines", r.key, "")?.body
+                if l.contains("\"image_state\":\"failed\"") || now_ns() > deadline { break l }
+                sleep_ms(500)
+            }
+            check(mut failures, listed.contains("\"image_state\":\"failed\"") && listed.contains("exit code: 100") && listed.contains("…"), "the machine's image failed, and the person reads the build's last lines, cut where the middle went: $listed")
+            // Its session goes on, on the workspace that is here, over the seconds the node says so.
+            let t2 = prompt(port, r.key, old, "again", mut failures)?
+            let (_, o2) = turn_text(read_until_settled(port, r.key, old, t2, 300_000)?.view_of(), t2)
+            check(mut failures, o2 == "completed", "the session's turn completed on the machine whose new image failed: $o2")
+            let said = std.sys.Fs.read_text(server_log) ?? ""
+            check(mut failures, count_of(said, "disconnected") == cuts_before && !said.contains("a message with a bad image"), "the machine was never cut off: ${count_of(said, "disconnected") - cuts_before} times")
+        }
+        check(mut failures, ran.is_ok() && first.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if second is .Some(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("the node started again said:\n${std.sys.Fs.read_text(rig_path(r, "node2.log")) ?? ""}\nthe server said:\n${std.sys.Fs.read_text(server_log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}

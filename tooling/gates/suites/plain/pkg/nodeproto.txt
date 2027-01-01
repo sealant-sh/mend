@@ -2,15 +2,18 @@
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 nodeproto.Git logins name a host, a port and repositories, their value never shows, and one may hold none
 nodeproto.a Run's earlier addresses are bounded, none empty, and none the address it gives
+nodeproto.a moved repository's new address is said only as the server takes it back, else the move is said without it
 nodeproto.a network policy names a serial from 1, a mode it knows, and hosts within bounds
 nodeproto.a node token and an access key cannot be mistaken for each other
 nodeproto.a project's Brokered secret names one header, its hosts, and its ports, methods and paths within bounds, and never shows its value
 nodeproto.a project's variables and secrets name each once, hold no NUL, keep to the project's limits, and never show a value
+nodeproto.a reason too long for the server is kept to its head and its end, where a cause is, and said cut, on character boundaries
 nodeproto.a refusal names a known kind, a host the proxy read, and something to say
 nodeproto.a terminal's messages carry its id, its size and a ticket that never shows, and refuse what they may not hold
 nodeproto.a terminal's stop and end say one of the words a terminal ends in
 nodeproto.a truncated, extended or other-version message is refused, never half read
 nodeproto.a turn's trace is a traceparent or nothing
+nodeproto.each reason the node takes from docker, the guest, the agent or a login, too long as it came, goes to the server clipped, and the server takes it
 nodeproto.every message survives encoding and passes its own checks
 nodeproto.ids, sizes and positions are checked
 nodeproto.logins never place a file out of the home, and answers name a known decision

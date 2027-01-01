@@ -79,6 +79,7 @@ node.an ended agent's record is removed at the next start once it exited, and ke
 node.an export's bundle goes to the server in parts that cover it once, the last shorter
 node.an idle agent's wait ends for a stop only once no login change is due, as a drain needs
 node.an image is forgotten only when every workspace's record was read: one that cannot be read keeps them all
+node.an item the agent named nothing goes to the server under one word, which it takes, not as an empty id it refuses
 node.an open for a withdrawn login that did not take it out is made again after a minute, doubling to thirty; a replaced one waits for the next turn
 node.contract gate, ended before acknowledged: the turn starts and ends once, in that order
 node.contract gate, joined again in the middle: the same output and inputs ask for the same writes
