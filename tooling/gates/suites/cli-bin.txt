@@ -6,6 +6,7 @@ mend.an event mend knows and cannot read stops following, non-zero, and says the
 mend.mend node execs mend-node in its place: its pid, its arguments and environment, its exit, nothing more open, and an exec that fails says why
 mend.mend shell comes back to a line that drops or closes 1011, and what was typed while it was down never reaches the shell
 mend.mend shell never spins on a server that takes its line and drops it, and ~. in the middle of a line stops the coming back at once
+mend.mend shell sends the window's size within a second of its change, and a size changed while the line was down goes with the coming back
 mend.mend shell shows the replay and the shell, types what is typed, masked, and exits with the shell's status
 mend.mend shell's ~. detaches, and --attach, --list and --close
 mend.the key is never sent on to where a redirect points

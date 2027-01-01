@@ -20,6 +20,11 @@ priv struct ShSeen {
     opens: u64 = 0
     /// How long after its last step's keys the CLI exited, in ms.
     exit_after_ms: u64 = 0
+    /// The resize frames the CLI sent, and when each came, in ms.
+    resizes: Vec<str> = []
+    resized_at: Vec<u64> = []
+    /// When each `stty` step ran, in ms.
+    stty_at: Vec<u64> = []
 }
 
 /// Keys typed once `after` has shown `times` times, `wait_ms` later.
@@ -27,7 +32,9 @@ priv struct ShStep {
     after: str
     times: u64 = 1
     wait_ms: u64 = 0
-    keys: str
+    keys: str = ""
+    /// In place of keys: `stty` run on the CLI's pty, as a window resized is (`rows 30 cols 100`).
+    stty: str = ""
 }
 
 /// What the stand-in does with each line.
@@ -54,6 +61,18 @@ priv struct ShPlan {
     refuse_then: Vec<str> = []
     /// The first line is closed with this code just after its prompt.
     close_first: u16 = 0
+    /// The 101 answers a key other than the one the CLI sent.
+    wrong_accept: bool = false
+}
+
+/// The `Sec-WebSocket-Accept` a server owes the request whose head is `head`.
+priv fn sh_accept(head: str) -> str {
+    for l in head.lines() {
+        if !l.starts_with("Sec-WebSocket-Key: ") { continue }
+        let key = l[19..].clone()
+        return http.websocket_accept_key(key.trim())
+    }
+    ""
 }
 
 priv fn sh_answer(head: str) -> str {
@@ -107,7 +126,8 @@ priv fn sh_run(cli: str, root: str, args: str, steps: Vec<ShStep>, plan: ShPlan,
     let saved = try save_login(config, Saved { server: "http://127.0.0.1:$port", key: TEST_KEY })
     check(mut failures, saved.is_ok(), "a login was saved for the stand-in")
     let cmd = std.sys.command("script")
-    cmd.args = ["-qfec", "$cli $args", "/dev/null"]
+    // The pty's name first, for the steps that resize it.
+    cmd.args = ["-qfec", "tty > '$root/tty'; exec $cli $args", "/dev/null"]
     cmd.env = .Some(env.clone())
     let spawned = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })
     let .Ok(child) = move spawned else {
@@ -162,7 +182,8 @@ priv fn sh_run(cli: str, root: str, args: str, steps: Vec<ShStep>, plan: ShPlan,
                             seen.opens += 1
                             seen.lines.push("")
                             // The head and the first frames, in one send unless the plan splits them.
-                            let hello = std.bytes.Bytes.from_vec(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Protocol: ${api.TERMINAL_PROTOCOL}\r\n\r\n"))
+                            let accept = if plan.wrong_accept { "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" } else { sh_accept(head) }
+                            let hello = std.bytes.Bytes.from_vec(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: $accept\r\nSec-WebSocket-Protocol: ${api.TERMINAL_PROTOCOL}\r\n\r\n"))
                             if plan.split || plan.drop_each {
                                 sh_send(conn, hello)
                                 hello = std.bytes.Bytes.new()
@@ -220,6 +241,13 @@ priv fn sh_run(cli: str, root: str, args: str, steps: Vec<ShStep>, plan: ShPlan,
                                 let k = seen.lines.len() - 1
                                 seen.lines[k] = "${seen.lines[k]}$t"
                             }
+                            if frame.opcode == 1 {
+                                let t = std.text.from_utf8_lossy(frame.payload.view_of())
+                                if t.contains("\"resize\"") {
+                                    seen.resizes.push(t.clone())
+                                    seen.resized_at.push(now_ns() / 1_000_000)
+                                }
+                            }
                             if frame.opcode == 8 && seen.closed == 0 {
                                 let p = frame.payload.clone()
                                 seen.closed = if p.len() >= 2 { (p[0].to_u16() << 8) | p[1].to_u16() } else { 1005 }
@@ -257,7 +285,13 @@ priv fn sh_run(cli: str, root: str, args: str, steps: Vec<ShStep>, plan: ShPlan,
                 let s = steps[step].clone()
                 if step_seen_at == 0 && out_of(mine).split(s.after).len() > s.times { step_seen_at = now }
                 if step_seen_at != 0 && now >= step_seen_at + s.wait_ms {
-                    mine.child.write_all(std.bytes.of_str(s.keys).view_of())?
+                    if s.stty.is_empty() {
+                        mine.child.write_all(std.bytes.of_str(s.keys).view_of())?
+                    } else {
+                        // As a window resized: the pty's size changes under the CLI.
+                        let _ = std.sys.run_argvs([["sh", "-c", "stty -F \"$$(cat '$root/tty')\" ${s.stty}"]], 1)?
+                        seen.stty_at.push(now_ns() / 1_000_000)
+                    }
                     last_keys_at = now
                     step += 1
                     step_seen_at = 0
@@ -322,6 +356,11 @@ test "mend shell shows the replay and the shell, types what is typed, masked, an
         let ran3 = try sh_run(cli, "$root-ended", "shell 0b9f", [], ShPlan { end_in_hello: true }, mut seen3, mut failures)
         check(mut failures, ran3 is .Ok(r) && r.code == 3 && r.out.contains("the shell exited (3)") && !r.out.contains("reconnecting"), "a shell's end that came with the handshake is its end: ${std.text.show(ran3)}")
         check(mut failures, seen3.opens == 1, "and nothing was come back to: ${seen3.opens}")
+        // A 101 that answers another key is not this WebSocket: refused, in words.
+        let seen4 = ShSeen {}
+        let ran4 = try sh_run(cli, "$root-accept", "shell 0b9f", [], ShPlan { wrong_accept: true }, mut seen4, mut failures)
+        check(mut failures, ran4 is .Ok(r) && r.code == 1 && r.out.contains("could not read"), "a switch with a wrong Sec-WebSocket-Accept is refused: ${std.text.show(ran4)}")
+        std.sys.Fs.remove_tree("$root-accept") ?? ()
         std.sys.Fs.remove_tree("$root-split") ?? ()
         std.sys.Fs.remove_tree("$root-ended") ?? ()
         assert check_all(failures)
@@ -479,6 +518,39 @@ test "mend shell never spins on a server that takes its line and drops it, and ~
         std.sys.Fs.remove_tree("$root-h") ?? ()
         std.sys.Fs.remove_tree(root) ?? ()
         std.sys.Fs.remove_tree("$root-m") ?? ()
+        assert check_all(failures)
+    }
+}
+
+@tag("bin")
+@timeout(ms: 180_000)
+test "mend shell sends the window's size within a second of its change, and a size changed while the line was down goes with the coming back" {
+    provide { std.sys.Host } {
+        let name = "mend shell sends the window's size within a second of its change, and a size changed while the line was down goes with the coming back"
+        let .Some(cli) = needs_cli(name) else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        assert needs_script(name)
+        let failures: Vec<str> = []
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-shell-z-${std.sys.Process.pid()}")
+        let seen = ShSeen {}
+        let steps: Vec<ShStep> = [
+            ShStep { after: "standin$$", stty: "rows 30 cols 100" },
+            // A second and a half later the line drops; the window changes while it is down.
+            ShStep { after: "standin$$", wait_ms: 1_500, keys: "ls\r" },
+            ShStep { after: "reconnecting", stty: "rows 40 cols 120" },
+            ShStep { after: "standin$$", times: 2, keys: "hello\r" },
+        ]
+        let ran = try sh_run(cli, root, "shell 0b9f", steps, ShPlan { drop_first_on: "ls", away_ms: 2_500, exit_on: "hello" }, mut seen, mut failures)
+        match ran {
+            .Ok(r) => check(mut failures, r.code == 3, "it ran to the shell's end: $r"),
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        check(mut failures, seen.resizes.len() >= 1 && seen.resizes[0].contains("\"rows\":30") && seen.resizes[0].contains("\"cols\":100"), "the new size was sent as a resize: ${std.text.show(seen.resizes)}")
+        check(mut failures, seen.resized_at.len() >= 1 && seen.stty_at.len() >= 1 && seen.resized_at[0] >= seen.stty_at[0] && seen.resized_at[0] < seen.stty_at[0] + 1_000, "within a second: ${std.text.show(seen.resized_at)} after ${std.text.show(seen.stty_at)}")
+        check(mut failures, seen.posts.len() == 2 && seen.posts[1].contains("\"rows\":40") && seen.posts[1].contains("\"cols\":120"), "the coming back asks for the size the window has now: ${std.text.show(seen.posts)}")
+        std.sys.Fs.remove_tree(root) ?? ()
         assert check_all(failures)
     }
 }

@@ -512,6 +512,21 @@ pub fn Events.read(mut e: Events, mut io: Io, mut out: Vec<SseEvent>) -> Got nee
     .Some
 }
 
+/// Whether a `101`'s head says `Sec-WebSocket-Accept` for the key `ws_key` was sent with: the one
+/// value RFC 6455 allows, and no other of that header.
+pub fn accepts(head: [u8], ws_key: str) -> bool {
+    let want = http.websocket_accept_key(ws_key)
+    let found: Vec<str> = []
+    for line in std.text.from_utf8_lossy(head).lines() {
+        let at = (try line.find(":")).ok() ?? line.len()
+        if at >= line.len() { continue }
+        if std.text.ascii_lower_str(line[0..at].trim()) != "sec-websocket-accept" { continue }
+        let value = line[at + 1..].clone()
+        found.push(value.trim().clone())
+    }
+    found.len() == 1 && found[0] == want
+}
+
 /// What opening a terminal's WebSocket gave: the connection (its raw descriptor, the caller's to
 /// close) with the bytes read past the `101`; or the status and body of a refusal.
 pub enum Opened {
@@ -524,9 +539,10 @@ pub enum Opened {
 pub fn open_ws(mut io: Io, at: Endpoint, path: str, protocols: str, ms: u64 = REQUEST_MS) -> Opened needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { Trouble } {
     let deadline = now_ms() + ms
     let nonce = std.sys.Random.bytes(16) catch { _ => fail Trouble.Unreachable { why: "there is no randomness for the connection's key" } }
+    let ws_key = std.enc.base64_str(nonce.view_of(), .Standard)
     let req = std.bytes.Bytes.new()
     req.push_str("GET $path HTTP/1.1\r\nHost: ${at.server.host}\r\nUser-Agent: mend/$VERSION\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n")
-    req.push_str("Sec-WebSocket-Key: ${std.enc.base64_str(nonce.view_of(), .Standard)}\r\nSec-WebSocket-Protocol: $protocols\r\n")
+    req.push_str("Sec-WebSocket-Key: $ws_key\r\nSec-WebSocket-Protocol: $protocols\r\n")
     if !at.key.is_empty() {
         req.push_str("Authorization: Bearer ")
         req.push_str(at.key)
@@ -540,6 +556,8 @@ pub fn open_ws(mut io: Io, at: Endpoint, path: str, protocols: str, ms: u64 = RE
         send_all(mut io, fd, req, deadline)?
         let (head, raw) = read_head(mut io, fd, deadline)?
         if head.status == 101 {
+            // A switch that answers another key is not this request's WebSocket (RFC 6455, 4.1).
+            if !accepts(raw.view_of()[0..head.body_start], ws_key) { fail Trouble.Garbled }
             let rest: Vec<u8> = raw.view_of()[head.body_start..].to_vec()
             let none: str = ""
             (101u16, rest, none)
