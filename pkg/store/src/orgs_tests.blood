@@ -369,7 +369,7 @@ test "a disabled account's keys and reset links are revoked for good, its logins
                 assert claim_refresh("test", 60)? is .None
                 assert account_for_login("carol")? is .None
                 // As an account a version before this one disabled: its key still live in its row.
-                sql"UPDATE access_keys SET revoked_at = NULL, revoked_why = NULL WHERE person_id = $carol::uuid".exec()?
+                sql"UPDATE access_keys SET revoked_at = NULL, revoked_why = '' WHERE person_id = $carol::uuid".exec()?
                 sql"UPDATE password_resets SET revoked_at = NULL WHERE person_id = $carol::uuid".exec()?
                 // Enabled: her login and memberships are back, her logins lent again; no old secret opens anything.
                 let .Done { credentials: late } = enable_person(op, carol)? else { fail sql.Error.NotFound }
