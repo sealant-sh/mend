@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { DIRECT, goesSentence, headerShown, hostsOf, listOf, looksLikeKey, normalized, portsOf, type Reach, reachOf, ruleProblem, sameReach, sendsAs, standInValueProblem, unreachedBy, valueNeeded } from "./brokered.ts";
+import { DIRECT, goesSentence, headerShown, hostsOf, listOf, looksLikeKey, normalized, portsOf, type Reach, reachOf, ruleProblem, sameReach, sendsAs, standInValue, standInValueProblem, unreachedBy, valueNeeded } from "./brokered.ts";
 
 interface CaseReach {
   readonly brokered: boolean;
@@ -64,6 +64,12 @@ describe("a secret kept from the agent, as it is typed", () => {
     expect(standInValueProblem("short")).toBe("a value kept from the agent is at least 8 bytes");
     expect(standInValueProblem("sk_test_madeup_long")).toBe("");
     expect(standInValueProblem("sk_test\nmadeup")).toBe("a value kept from the agent is one line: it goes in one header");
+    // One final line break, as a key pasted from a terminal brings, is taken off, as mend env set does; only one.
+    expect(standInValue("sk_test_madeup_0123\n")).toBe("sk_test_madeup_0123");
+    expect(standInValue("sk_test_madeup_0123\r\n")).toBe("sk_test_madeup_0123");
+    expect(standInValue("sk_test_madeup_0123")).toBe("sk_test_madeup_0123");
+    expect(standInValueProblem("sk_test_madeup_0123\n")).toBe("");
+    expect(standInValueProblem("sk_test_madeup_0123\n\n")).toBe("a value kept from the agent is one line: it goes in one header");
   });
 
   it("notices a name like an API key's or a token's", () => {

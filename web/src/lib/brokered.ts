@@ -135,8 +135,17 @@ export const ruleProblem = (r: Reach): string => {
   return "";
 };
 
-/** Why `value` can't be kept from the agent (`egress.brokered_value_problem`, said as it is typed): "" when it can. */
-export const standInValueProblem = (value: string): string => {
+/**
+ * A stand-in's value as it is checked and sent: one final line break (`\n` or `\r\n`) taken off, and
+ * nothing else, as `mend env set` takes a secret from standard input (`secret_value`). A key copied
+ * from a terminal or a dashboard often brings one, which the dots would hide. A Direct secret's value
+ * is kept exactly as given: a PEM file's last newline matters.
+ */
+export const standInValue = (value: string): string => (value.endsWith("\r\n") ? value.slice(0, -2) : value.endsWith("\n") ? value.slice(0, -1) : value);
+
+/** Why `value` can't be kept from the agent (`egress.brokered_value_problem`, said as it is typed, after `standInValue`): "" when it can. */
+export const standInValueProblem = (typed: string): string => {
+  const value = standInValue(typed);
   const bytes = new TextEncoder().encode(value).length;
   if (value === "") return "";
   if (bytes < 8) return "a value kept from the agent is at least 8 bytes";

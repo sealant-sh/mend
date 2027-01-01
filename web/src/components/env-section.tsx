@@ -19,7 +19,7 @@ import { networkQuery } from "#/components/network-policy.tsx";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { SettingSection } from "#/components/settings/settings-page.tsx";
 import { type Answer, deliveryWords, reachWords, type EnvChange, type EnvEntry, envRefusal, expands, nameProblem, parseDotenv, planOf, secretWhy, settle, stopsReading, type Unread, valueProblem } from "#/lib/env.ts";
-import { DEFAULT_HEADER, DIRECT as DIRECT_REACH, goesSentence, headerShown, hostsOf, listOf, looksLikeKey, normalized, portsOf, type Reach, reachOf, ruleProblem, sameReach, sendsAs, standInValueProblem, unreachedBy, valueNeeded } from "#/lib/brokered.ts";
+import { DEFAULT_HEADER, DIRECT as DIRECT_REACH, goesSentence, headerShown, hostsOf, listOf, looksLikeKey, normalized, portsOf, type Reach, reachOf, ruleProblem, sameReach, sendsAs, standInValue, standInValueProblem, unreachedBy, valueNeeded } from "#/lib/brokered.ts";
 import { who } from "#/lib/people.ts";
 import { failureOf, orgQuery, read } from "#/lib/queries.ts";
 import { day } from "#/lib/time.ts";
@@ -347,16 +347,18 @@ function SecretForm({ project, env, was, carried, mode = "value", owner, onNetwo
     setPending(true);
     const rule = kind === "brokered" ? { delivery: "brokered", header: next.header, hosts: [...next.hosts], ...(ports.ports.length === 0 ? {} : { ports: [...next.ports] }), ...(next.methods.length === 0 ? {} : { methods: [...next.methods] }), ...(next.paths.length === 0 ? {} : { paths: [...next.paths] }) } : {};
     const moved = from !== "" && from === n;
+    // A stand-in's value loses one final line break, as mend env set's does; a Direct one is sent as given.
+    const given = kind === "brokered" ? standInValue(value) : value;
     // With no delivery the server keeps how a secret is delivered now: a replaced value alone sends none.
     const unchanged = was !== undefined && kind === (old.brokered ? "brokered" : "direct") && sameReach(reach, old);
     const item: EnvChange =
       mode === "reach"
-        ? { name: n, lane: "secret", ...rule, ...(needs === "" ? { keep: true } : { value }) }
+        ? { name: n, lane: "secret", ...rule, ...(needs === "" ? { keep: true } : { value: given }) }
         : unchanged
-          ? { name: n, lane: "secret", value }
+          ? { name: n, lane: "secret", value: given }
           : kind === "brokered"
-            ? { name: n, lane: "secret", value, ...rule, ...(moved ? { move: true } : {}) }
-            : { name: n, lane: "secret", value, ...(was !== undefined ? { delivery: "direct" } : {}), ...(moved ? { move: true } : {}) };
+            ? { name: n, lane: "secret", value: given, ...rule, ...(moved ? { move: true } : {}) }
+            : { name: n, lane: "secret", value: given, ...(was !== undefined ? { delivery: "direct" } : {}), ...(moved ? { move: true } : {}) };
     const changes: EnvChange[] = [item];
     if (from !== "" && !moved) changes.unshift({ name: from, remove: true });
     const f = await send(env, changes);

@@ -69,8 +69,10 @@ test("a secret kept from the agent: chosen in words, its value's limits said as 
   // A value the proxy would refuse is said as it is typed.
   await form.getByLabel("Value", { exact: true }).fill("short");
   await expect(form).toContainText("A value kept from the agent is at least 8 bytes.");
-  await form.getByLabel("Value", { exact: true }).fill("sk_test_madeup_0123456789");
+  // Pasted with its line break, as a terminal copies a key: taken off, never said to be a second line.
+  await form.getByLabel("Value", { exact: true }).fill("sk_test_madeup_0123456789\n");
   await expect(form).not.toContainText("at least 8 bytes");
+  await expect(form).not.toContainText("is one line");
   // The example follows the header: Bearer only in Authorization.
   await expect(form).toContainText("Authorization: Bearer $STRIPE_API_KEY");
   await form.getByLabel("Header", { exact: true }).fill("X-Api-Key");
@@ -92,6 +94,21 @@ test("a secret kept from the agent: chosen in words, its value's limits said as 
   await expect(env).toContainText("It stops working if the secret is removed and made again.");
   await expect(env.getByRole("button", { name: "Copy the stand-in" })).toBeVisible();
   expect(await page.content()).not.toContain("sk_test_madeup_0123456789");
+});
+
+test("a value given as the value itself keeps its own last line break, as a PEM file's must", async ({ page, server, ada }) => {
+  const { id } = await project(server, ada);
+  const posts = await sent(page, id);
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/p/${id}`);
+  const env = page.getByRole("region", { name: "Variables and secrets" });
+  await env.getByRole("button", { name: "Add a secret" }).click();
+  const form = page.getByRole("form", { name: "Add a secret" });
+  await form.getByLabel("Name", { exact: true }).fill("SIGNING_PEM");
+  await form.getByLabel("Value", { exact: true }).fill("-----BEGIN PRIVATE KEY-----\nMIIBmadeup\n-----END PRIVATE KEY-----\n");
+  await form.getByRole("button", { name: "Save the secret" }).click();
+  await expect(env.getByRole("list", { name: "Secrets" })).toContainText("SIGNING_PEM");
+  expect(posts.at(-1)).toEqual({ changes: [{ name: "SIGNING_PEM", lane: "secret", value: "-----BEGIN PRIVATE KEY-----\nMIIBmadeup\n-----END PRIVATE KEY-----\n" }], revision: 0 });
 });
 
 test("where a secret goes narrows with no value, and widening asks for it again, saying why", async ({ page, server, ada }) => {
