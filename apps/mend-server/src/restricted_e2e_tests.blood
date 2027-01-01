@@ -8,6 +8,11 @@ namespace mend.server
 // takes the workspace's own `Authorization` off; under Standard, and where the owner listed the
 // host, there is no such binding, and the workspace does there what it did before.
 
+/// The workspace's own token for the forge, as a person might put it in their git: one of this
+/// test's alone. `LEND_TOKEN` is a marker the Git tests search every command line for, and this
+/// test puts its token on git's.
+priv const OWN_TOKEN: str = "ghp_madeupowntoken0002"
+
 /// What a fetch of `repo` (a path under `smart/`) from inside session `sid`'s workspace said, with
 /// the workspace's own `Authorization` when `own` is not "": git's last line and its status.
 priv fn fetch_in(r: Rig, f: LendForge, sid: str, repo: str, own: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
@@ -90,8 +95,10 @@ test "a Restricted project keeps its own repositories, fetched with no login and
         check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
         let ran: Option<()> = try {
             let base = "https://forge.test:${f.https}/smart"
-            // The workspace's own token for the forge, as a person might put it in their git.
-            let own = lend_basic()
+            // The workspace's own token for the forge, as a person might put it in their git: this
+            // forge's private repositories take it (the stand-in reads `smart-token` at each request).
+            std.sys.Fs.write(std.path.join(f.dir, "smart-token"), std.bytes.of_str(OWN_TOKEN))?
+            let own = forge.basic_auth(.GitHub, OWN_TOKEN)
             connect_test_login(port, r.key, "codex")?
             let me = call(port, "GET", "/auth/me", r.key, "")?
             check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")

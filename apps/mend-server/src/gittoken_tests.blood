@@ -235,3 +235,14 @@ priv fn token_ws_words() needs { std.sys.Stdio } {
     let forms = token_forms()
     assert forms.len() >= 3 && forms.any({ x => x.0 == "git_token_b64" })
 }
+
+test "the pattern a test searches for the Git token with holds none of the token's forms, and matches each" {
+    let pat = token_pattern()
+    for (name, form) in token_forms() { std.test.assert_eq(name, pat.contains(form), false) }
+    // Taking the brackets out gives back what it matches: the token, and its Basic form.
+    let plain = pat.replace("[", "").replace("]", "")
+    let parts = plain.split("|")
+    assert parts.len() == 2
+    assert parts[0] == LEND_TOKEN && parts[1] == lend_basic().replace("Basic ", "")
+    assert bracketed("ab+c", [0]) == "[a]b[+]c"
+}
