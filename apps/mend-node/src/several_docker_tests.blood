@@ -1,0 +1,83 @@
+namespace node
+
+// The pinned Claude Code and Codex in a workspace of two repositories as the node lays it out
+// (docs/blood-repositories.md, "What the agents load"): the note as `note_text` writes it, and the
+// links as `link_plan` plans them and `LINKS_MAKE` makes them, in the workspace image
+// ($MEND_NODE_TEST_IMAGE), with no network, a made-up home and login, and stand-in models that keep
+// every request (testdata/several/run.sh). A new pinned version that stops loading any of it fails
+// here. Tagged `docker`.
+
+priv fn several_dir() -> str needs { std.sys.Fs } {
+    for c in ["apps/mend-node/testdata/several", "testdata/several"] {
+        if std.sys.Fs.exists(c) ?? false { return c.clone() }
+    }
+    ""
+}
+
+priv fn read_out(out: str, name: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(std.path.join(out, name)) ?? "" }
+
+@tag("docker")
+@timeout(ms: 900_000)
+test "the pinned Claude Code and Codex, started above two repositories as the node lays them out, read the note and load a repository's commands and skills through their links" {
+    provide { std.sys.Host } {
+        let image = std.sys.Env.var("MEND_NODE_TEST_IMAGE") ?? ""
+        if image.is_empty() || several_dir().is_empty() || !testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "").is_empty() {
+            std.test.skip("needs docker and MEND_NODE_TEST_IMAGE, the workspace image with the pinned agents, and a run that may start and signal processes (MEND_TEST_MAY_KILL=1: gates.py run sets it)")
+            return
+        }
+        let scripts = match sh_out("cd '${several_dir()}' && pwd") { .Ok(d) => d, .Err(why) => { std.sys.Stdio.eprintln(why); assert false; return } }
+        // The image's agent (uid 1000) writes here whoever runs the test.
+        let dirs = match sh_out("i=$$(mktemp -d \"$${TMPDIR:-/tmp}/mend-several-in.XXXXXX\") && o=$$(mktemp -d \"$${TMPDIR:-/tmp}/mend-several-out.XXXXXX\") && chmod 0755 \"$$i\" && chmod 0777 \"$$o\" && printf '%s %s' \"$$i\" \"$$o\"") { .Ok(d) => d, .Err(why) => { std.sys.Stdio.eprintln(why); assert false; return } }
+        let parts = dirs.split(" ")
+        let inp = parts[0].clone()
+        let out = parts[1].clone()
+        // The note and the links, as the node makes them for this layout.
+        let note = note_text([RepoNote { name: "api", branch: "main", rules: [NOTE_FILE.clone()] }, RepoNote { name: "web", branch: "main" }])
+        let (links, skipped) = link_plan(REPO, ["api", "web"], [
+            Found { kind: .Commands, repo: "api", name: "", real: "$REPO/api/.claude/commands" },
+            Found { kind: .ClaudeSkill, repo: "api", name: "check", real: "$REPO/api/.claude/skills/check" },
+            Found { kind: .AgentsSkill, repo: "api", name: "ccheck", real: "$REPO/api/.agents/skills/ccheck" },
+        ])
+        assert skipped.is_empty() && links.len() == 3
+        let pairs: Vec<str> = []
+        for l in links {
+            pairs.push(l.at.clone())
+            pairs.push(l.to.clone())
+        }
+        for (name, text) in [("note", note.clone()), ("links.sh", LINKS_MAKE.clone()), ("pairs", "${std.text.join(pairs, "\n")}\n")] {
+            std.sys.Fs.write(std.path.join(inp, name), std.bytes.of_str(text)) catch { e => { std.sys.Stdio.eprintln("$name: ${std.text.show(e.kind)}"); assert false; return } }
+        }
+        let _ = sh_out("chmod 0644 '$inp'/*")
+        let rand = match sh_out("od -An -N4 -tx4 /dev/urandom | tr -d ' '") { .Ok(x) => x, .Err(_) => "0" }
+        let run = "docker run --rm --name 'mend-test-several-$rand' --network none -v '$scripts:/t:ro' -v '$inp:/in:ro' -v '$out:/out' '$image' sh /t/run.sh"
+        let ran = sh_out(run)
+        let exits = read_out(out, "exits")
+        let failures: Vec<str> = []
+        check_that(mut failures, ran.is_ok(), "the container ran: ${std.text.show(ran.err())}")
+        check_that(mut failures, exits.contains("links exit 0") && exits.contains("claude exit 0") && exits.contains("codex exit 0"), "the links were made and both agents ran: $exits ${read_out(out, "links.out")}")
+        // Claude Code: the note from its first request; api's command and skill, found through the
+        // links; the skill's own file read through its link; api's rules when it read them.
+        check_that(mut failures, read_out(out, "claude-req-1.json").contains("This project has several repositories"), "Claude Code read the note from its first request")
+        let init = read_out(out, "claude.out").lines().get_cloned(0) ?? ""
+        check_that(mut failures, init.contains("hello") && init.contains("api-check"), "Claude Code found api's command and its skill through their links: $init")
+        check_that(mut failures, read_out(out, "claude-req-3.json").contains("MARK-API-HELPER"), "api's skill's own file is read through its link")
+        check_that(mut failures, read_out(out, "claude-req-4.json").contains("MARK-API-AGENTS"), "api's rules reached the model once it read them")
+        // Codex: the note and api's skill through its link, from its first request; its turn done.
+        let c1 = read_out(out, "codex/req-1.json")
+        check_that(mut failures, c1.contains("This project has several repositories") && c1.contains("MARK-API-CSKILL"), "Codex read the note and api's skill through its link from its first request")
+        check_that(mut failures, read_out(out, "codex/req-2.json").contains("MARK-API-AGENTS"), "Codex read api's rules when the note sent it there")
+        check_that(mut failures, read_out(out, "codex/rpc.log").contains("== turn completed"), "Codex finished its turn in a directory that is no git repository")
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("--- links\n${read_out(out, "links.ls")}--- claude\n${read_out(out, "claude.err")}--- codex\n${read_out(out, "codex/drive.err")}---")
+        }
+        assert failures.is_empty()
+    }
+}
+
+/// `failures` with `what` added when `ok` is false.
+priv fn check_that(mut failures: Vec<str>, ok: bool, what: str) needs { std.sys.Stdio } {
+    if !ok {
+        std.sys.Stdio.eprintln("check failed: $what")
+        failures.push(what.clone())
+    }
+}
