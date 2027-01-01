@@ -2,7 +2,7 @@ import type { Page, Route } from "@playwright/test";
 
 import { invite, signInAs } from "./api.ts";
 import { expect, expectAccessible, test } from "./fixtures.ts";
-import { madeUpPassword, type Person, type Server } from "./rig.ts";
+import { machineNamed, madeUpPassword, type Person, type Server } from "./rig.ts";
 
 /**
  * The two choices on a session's saves that lose work: discarding a workspace's unsaved work, and
@@ -162,10 +162,11 @@ test("work left behind on two machines, under the one name a session's workspace
 
 test("work left behind offers its export first in the discard dialog", async ({ page, server, ada, pg }) => {
   const { sid } = await session(server, ada);
-  pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved) VALUES ('${sid}', 'mac-mini', 's-left-1', 1, 2)`);
+  const mini = machineNamed(pg, server.db, "mac-mini");
+  pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved) VALUES ('${sid}', '${mini}', 's-left-1', 1, 2)`);
   await page.route(
     (url) => url.pathname === `/sessions/${sid}/discard`,
-    (r) => json(r, 200, { result: "preview", node: "mac-mini", workspace: "s-left-1", label: "kept", lost: LOST_1, code: "a1b2c3" }),
+    (r) => json(r, 200, { result: "preview", node: mini, machine: "mac-mini", workspace: "s-left-1", label: "kept", lost: LOST_1, code: "a1b2c3" }),
   );
   // The server offers discard on a stale workspace later (`can`); the page reads it from `can`.
   await page.route(
@@ -193,7 +194,8 @@ test("work left behind offers its export first in the discard dialog", async ({ 
 
 test("work whose export is on its way can't be discarded till it's done, and then the dialog names its branch", async ({ page, server, ada, pg }) => {
   const { sid } = await session(server, ada);
-  pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved, export_ask, export_state, export_branch) VALUES ('${sid}', 'mac-mini', 's-left-1', 1, 2, 1, 'asked', 'mend/export/1a2b3c4d-1')`);
+  const mini = machineNamed(pg, server.db, "mac-mini");
+  pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved, export_ask, export_state, export_branch) VALUES ('${sid}', '${mini}', 's-left-1', 1, 2, 1, 'asked', 'mend/export/1a2b3c4d-1')`);
   await page.route(
     (url) => url.pathname === `/sessions/${sid}/saves`,
     async (r) => {
@@ -205,7 +207,7 @@ test("work whose export is on its way can't be discarded till it's done, and the
   );
   await page.route(
     (url) => url.pathname === `/sessions/${sid}/discard`,
-    (r) => json(r, 200, { result: "preview", node: "mac-mini", workspace: "s-left-1", label: "kept", lost: LOST_1, code: "a1b2c3" }),
+    (r) => json(r, 200, { result: "preview", node: mini, machine: "mac-mini", workspace: "s-left-1", label: "kept", lost: LOST_1, code: "a1b2c3" }),
   );
   await signIn(page, server, ada);
   await page.goto(`${server.url}/s/${sid}`);

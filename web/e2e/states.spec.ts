@@ -8,7 +8,7 @@ import { sessionWithChange } from "./changes.ts";
 import { githubSession, openPull, pushed } from "./landings.ts";
 import { BUILD_A } from "./builds.ts";
 import { expect, expectAccessible, test, type Fixtures } from "./fixtures.ts";
-import { madeUpPassword, type Person, type Postgres, type Server } from "./rig.ts";
+import { machineNamed, madeUpPassword, type Person, type Postgres, type Server } from "./rig.ts";
 import { STATES_DIR } from "./sheet.ts";
 
 /**
@@ -685,12 +685,14 @@ const STATES: ReadonlyArray<State> = [
   },
   {
     name: "session-saves-left",
-    says: "Work left on another machine, its export as a branch asked and on its way",
+    says: "Work left on another machine, named, its export as a branch asked and on its way",
     reach: async ({ page, server, ada, pg }) => {
       const op = await signInAs(server, ada);
       const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
       const sid = (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
-      pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved, since) VALUES ('${sid}', 'mac-mini', 's-left-1', 1, 3, now() - interval '3 hours'), ('${sid}', 'mac-mini', 's-left-2', 2, 1, now() - interval '20 minutes')`);
+      // A workspace's row holds its machine's id, as `report_stale` writes it; the page names the machine.
+      const mini = machineNamed(pg, server.db, "mac-mini");
+      pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved, since) VALUES ('${sid}', '${mini}', 's-left-1', 1, 3, now() - interval '3 hours'), ('${sid}', '${mini}', 's-left-2', 2, 1, now() - interval '20 minutes')`);
       // A fixed branch, so the picture is the same on every run (the server names it from the session's id).
       pg.sql(server.db, `UPDATE stale_workspaces SET export_ask = 1, export_state = 'asked', export_branch = 'mend/export/1a2b3c4d-1', export_asked_at = now() WHERE session_id = '${sid}' AND workspace = 's-left-1'`);
       await signIn(page, server, ada);
@@ -706,14 +708,15 @@ const STATES: ReadonlyArray<State> = [
       const op = await signInAs(server, ada);
       const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
       const sid = (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
-      // A kept workspace and its preview, as the server answers; the rig runs no machine to keep one.
+      // A kept workspace and its preview, as the server answers, its machine by id and by name; the
+      // rig runs no machine to keep one.
       await page.route(
         (url) => url.pathname === `/sessions/${sid}/saves`,
-        (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ state: "live", label: "saving as it goes", last_secs: 60, workspaces: [{ node: "mac-mini", workspace: "s-old-1", inc: 1, label: "kept", words: "kept: not confirmed saved", can: ["discard"] }] }) }),
+        (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ state: "live", label: "saving as it goes", last_secs: 60, workspaces: [{ node: "7a2c4e6f-1b3d-4f5a-8c9e-0d1f2a3b4c5d", machine: "mac-mini", workspace: "s-old-1", inc: 1, label: "kept", words: "kept: not confirmed saved", can: ["discard"] }] }) }),
       );
       await page.route(
         (url) => url.pathname === `/sessions/${sid}/discard`,
-        (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "preview", node: "mac-mini", workspace: "s-old-1", label: "kept", lost: "What this workspace on mac-mini did after its last save, at 14:05 UTC, is nowhere else: discarding it loses that for good. Any commits, branches or stashes made in it since go with it, as nothing pushed them anywhere Mend keeps. The session's saves, and its branch, stay as they are.", code: "a1b2c3" }) }),
+        (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "preview", node: "7a2c4e6f-1b3d-4f5a-8c9e-0d1f2a3b4c5d", machine: "mac-mini", workspace: "s-old-1", label: "kept", lost: "What this workspace on mac-mini did after its last save, at 14:05 UTC, is nowhere else: discarding it loses that for good. Any commits, branches or stashes made in it since go with it, as nothing pushed them anywhere Mend keeps. The session's saves, and its branch, stay as they are.", code: "a1b2c3" }) }),
       );
       await signIn(page, server, ada);
       await page.goto(`${server.url}/s/${sid}`);

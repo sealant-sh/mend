@@ -32,19 +32,19 @@
     - tab "Change"
     - tab "Saves" [selected]
   - tabpanel "Saves":
-    - paragraph: Nothing is saved here yet, and earlier work is only on another machine.
+    - paragraph: Nothing is saved here yet, and earlier work is only on mac-mini.
     - region "Work left on other machines":
       - heading "Work left on other machines" [level=2]
       - list:
         - listitem:
-          - text: Work left on another machine 3 hours ago
-          - paragraph: "Another workspace took this session over 3 hours ago. What this one did after its last save isn't in Mend's store: it's kept on that machine, as it was."
-          - paragraph: "Asked for mend/export/1a2b3c4d-1 of /srv/repos/checkout: it waits for that machine to send the work."
+          - text: Work left on mac-mini 3 hours ago
+          - paragraph: "Another workspace took this session over 3 hours ago. What this one did after its last save isn't in Mend's store: it's kept on mac-mini, as it was."
+          - paragraph: "Asked for mend/export/1a2b3c4d-1 of /srv/repos/checkout: it waits for mac-mini to send the work."
           - status
         - listitem:
-          - text: Work left on another machine 20 minutes ago
-          - paragraph: "Another workspace took this session over 20 minutes ago. What this one did after its last save isn't in Mend's store: it's kept on that machine, as it was."
-          - paragraph: Export puts that work on a new branch of /srv/repos/checkout, named mend/export/ and a number. Nothing on that machine is removed.
+          - text: Work left on mac-mini 20 minutes ago
+          - paragraph: "Another workspace took this session over 20 minutes ago. What this one did after its last save isn't in Mend's store: it's kept on mac-mini, as it was."
+          - paragraph: Export puts that work on a new branch of /srv/repos/checkout, named mend/export/ and a number. Nothing on mac-mini is removed.
           - button "Export as a branch"
           - status
     - group:
