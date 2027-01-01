@@ -64,6 +64,9 @@ export interface ReportsState {
   readonly detail: string;
   /** `on` opens the dialog, `off` turns them off at once, `null` offers nothing. */
   readonly action: "on" | "off" | null;
+  /** The saved setting is still a yes, for a destination the server no longer finds: offer to
+   * take it back ("Keep them off"), so it cannot turn reports on again when that one is back. */
+  readonly keepOff?: boolean;
 }
 
 const who = (v: OperatorReports): string => (v.changed_by === undefined || v.changed_by === "" ? "Someone" : v.changed_by);
@@ -82,9 +85,9 @@ export const reportsState = (v: OperatorReports): ReportsState => {
     case "switched_off":
       return { label: off, detail: `${who(v)} turned them off${when(v)}. If you turn them on again, this server and its machines send a report of each error to ${found}.`, action: "on" };
     case "changed_destination": {
-      const agreed = v.agreed === "makers" ? "the people who make Mend" : "your own Sentry";
-      if (v.found === "off") return { label: off, detail: `You said yes to sending them to ${agreed}, but this server has no Sentry to send them to now. ${NO_SENTRY_HOW}`, action: null };
-      return { label: off, detail: `You said yes to sending them to ${agreed}, but this server would now send them to ${found}. Turn them on again if that is where they should go.`, action: "on" };
+      const agreed = agreedWords(v.agreed ?? "");
+      if (v.found === "off") return { label: off, detail: `${who(v)} said yes to sending them to ${agreed}, but this server has no Sentry to send them to now. ${NO_SENTRY_HOW} Or keep them off, and the yes is taken back.`, action: null, keepOff: true };
+      return { label: off, detail: `${who(v)} said yes to sending them to ${agreed}, but this server would now send them to ${found}. Turn them on again if that is where they should go, or keep them off, and the yes is taken back.`, action: "on", keepOff: true };
     }
     case "unread":
       return { label: off, detail: "The server couldn't read this setting when it started. Its log says why. Restart it to try again.", action: null };
@@ -156,6 +159,12 @@ export const memberLine = (to: string): Words & { readonly command: string } => 
 
 /** What the section says after turning reports off: one request may already be on its way. */
 export const OFF_SAID = "Error reports are off. One already on its way may still arrive.";
+
+/** Where a yes was for, as the words say it. */
+export const agreedWords = (agreed: string): string => (agreed === "makers" ? "the people who make Mend" : "your own Sentry");
+
+/** What the section says after "Keep them off": off, and the yes taken back. */
+export const keptOffSaid = (agreed: string): string => `Error reports are off, and the yes to sending them to ${agreedWords(agreed)} is taken back.`;
 
 /** The words for a refused change of the switch. */
 export const reportsRefusal = (f: Failure): Words => {

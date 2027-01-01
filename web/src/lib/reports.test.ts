@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Failure } from "#/api/client.ts";
 import type { OperatorReports } from "#/api/generated.ts";
 
-import { ago, codedParts, countsLine, dialogWords, failureOfCode, machinesLine, memberLine, reportsRefusal, reportsState } from "./reports.ts";
+import { ago, codedParts, countsLine, keptOffSaid, dialogWords, failureOfCode, machinesLine, memberLine, reportsRefusal, reportsState } from "./reports.ts";
 
 const view = (over: Partial<OperatorReports> = {}): OperatorReports => ({ to: "off", found: "own", host: "sentry.acme.dev", why_off: "never_on", revision: 0, ...over });
 const refused = (status: number, code: string): Failure => ({ kind: "refused", status, code, message: "", retryAfter: null });
@@ -30,12 +30,17 @@ describe("the error reports section, in each state", () => {
   });
 
   it("says a yes was for another destination, with the one the server would use now, or none", () => {
-    const moved = reportsState(view({ found: "makers", host: "", agreed: "own", why_off: "changed_destination", revision: 3 }));
-    expect(moved.detail).toBe("You said yes to sending them to your own Sentry, but this server would now send them to the people who make Mend, so they can find and fix what goes wrong. Turn them on again if that is where they should go.");
+    const moved = reportsState(view({ found: "makers", host: "", agreed: "own", why_off: "changed_destination", revision: 3, changed_by: "Ada Lovelace (ada)" }));
+    expect(moved.detail).toBe("Ada Lovelace (ada) said yes to sending them to your own Sentry, but this server would now send them to the people who make Mend, so they can find and fix what goes wrong. Turn them on again if that is where they should go, or keep them off, and the yes is taken back.");
     expect(moved.action).toBe("on");
-    const gone = reportsState(view({ found: "off", host: "", agreed: "makers", why_off: "changed_destination", revision: 3 }));
-    expect(gone.detail).toBe("You said yes to sending them to the people who make Mend, but this server has no Sentry to send them to now. To use your own, start the server with SENTRY_DSN set to its DSN, or with --sentry-dsn-file FILE.");
+    expect(moved.keepOff).toBe(true);
+    const gone = reportsState(view({ found: "off", host: "", agreed: "makers", why_off: "changed_destination", revision: 3, changed_by: "Ada Lovelace (ada)" }));
+    expect(gone.detail).toBe("Ada Lovelace (ada) said yes to sending them to the people who make Mend, but this server has no Sentry to send them to now. To use your own, start the server with SENTRY_DSN set to its DSN, or with --sentry-dsn-file FILE. Or keep them off, and the yes is taken back.");
     expect(gone.action).toBeNull();
+    expect(gone.keepOff).toBe(true);
+    // No other state offers to keep them off: there is no yes to take back.
+    for (const why of ["never_on", "switched_off", "none_found", "unread"]) expect(reportsState(view({ why_off: why })).keepOff ?? false).toBe(false);
+    expect(keptOffSaid("own")).toBe("Error reports are off, and the yes to sending them to your own Sentry is taken back.");
   });
 
   it("says a setting that couldn't be read, with nothing to press", () => {

@@ -15,7 +15,7 @@ import { useFocusBack } from "#/components/focus-back.ts";
 import { ShownOnce } from "#/components/shown-once.tsx";
 import { type Account, accountLine, accountName, accountsMatching, FIND_FROM, invitationDays, limitOf, type OperatorOrg, operatorRefusal, orgLine } from "#/lib/operator.ts";
 import { failureOf, read } from "#/lib/queries.ts";
-import { countsLine, dialogWords, machinesLine, OFF_SAID, reportsRefusal, reportsState, SECTION_DESCRIPTION } from "#/lib/reports.ts";
+import { countsLine, dialogWords, keptOffSaid, machinesLine, OFF_SAID, reportsRefusal, reportsState, SECTION_DESCRIPTION } from "#/lib/reports.ts";
 import { meQuery } from "#/lib/session.ts";
 import { day } from "#/lib/time.ts";
 import type { Words } from "#/lib/words.ts";
@@ -401,7 +401,7 @@ function ErrorReports() {
     const r = await setReports({ on, to: on ? v.found : "", revision: v.revision });
     if (r.ok) {
       queryClient.setQueryData(reportsQuery().queryKey, r.data);
-      if (!on) setSaid(OFF_SAID);
+      if (!on) setSaid(v.why_off === "changed_destination" ? keptOffSaid(v.agreed ?? "") : OFF_SAID);
     } else if (r.failure.kind === "refused" && r.failure.code === "not_in_effect") {
       // Kept, and not in effect yet: read again by itself for a few seconds, and said only if
       // it is still not so.
@@ -455,6 +455,11 @@ function ErrorReports() {
               <Button ref={opener.ref} variant="outline" size="sm" className="max-lg:h-11" onClick={() => setAsking(true)} disabled={pending}>
                 Turn on…
               </Button>
+              {state.keepOff === true ? (
+                <Button variant="outline" size="sm" className="max-lg:h-11" onClick={() => void change(false)} disabled={pending}>
+                  Keep them off
+                </Button>
+              ) : null}
               <AlertDialog open={asking} onOpenChange={(o) => setAsking(o)}>
                 <AlertDialogContent>
                   <AlertDialogHeader>
@@ -479,6 +484,10 @@ function ErrorReports() {
           ) : state.action === "off" ? (
             <Button ref={opener.ref} variant="outline" size="sm" className="max-lg:h-11" onClick={() => void change(false)} disabled={pending}>
               Turn off
+            </Button>
+          ) : state.keepOff === true ? (
+            <Button ref={opener.ref} variant="outline" size="sm" className="max-lg:h-11" onClick={() => void change(false)} disabled={pending}>
+              Keep them off
             </Button>
           ) : undefined
         }

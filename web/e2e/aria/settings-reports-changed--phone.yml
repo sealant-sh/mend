@@ -23,5 +23,6 @@
     - heading "Error reports" [level=2]
     - paragraph: When this server or one of its machines hits an error, it can send a report of it to a Sentry. Reports are off until you turn them on.
     - paragraph: Error reports are off.
-    - text: You said yes to sending them to your own Sentry, but this server would now send them to the people who make Mend, so they can find and fix what goes wrong. Turn them on again if that is where they should go.
+    - text: Ada Lovelace (ada) said yes to sending them to your own Sentry, but this server would now send them to the people who make Mend, so they can find and fix what goes wrong. Turn them on again if that is where they should go, or keep them off, and the yes is taken back.
     - button "Turn on…"
+    - button "Keep them off"

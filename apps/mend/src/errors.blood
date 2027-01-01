@@ -49,13 +49,17 @@ pub fn reports_lines(v: api.OperatorReports) -> Vec<str> {
             out.push("${changed_words(v, "off")} If you turn them on again, this server and its machines send a report of each error to $found.")
             can_on = true
         } else if v.why_off == "changed_destination" {
-            let agreed = if v.agreed == "makers" { "the people who make Mend" } else { "your own Sentry" }
+            let agreed = agreed_words(v.agreed)
+            let who = if v.changed_by.is_empty() { "Someone" } else { v.changed_by.clone() }
             if v.found == "off" {
-                out.push("You said yes to sending them to $agreed, but this server has no Sentry to send them to now. $NO_SENTRY_HOW")
+                out.push("$who said yes to sending them to $agreed, but this server has no Sentry to send them to now. $NO_SENTRY_HOW")
             } else {
-                out.push("You said yes to sending them to $agreed, but this server would now send them to $found. Turn them on again if that is where they should go.")
+                out.push("$who said yes to sending them to $agreed, but this server would now send them to $found. Turn them on again if that is where they should go.")
                 can_on = true
             }
+            // The saved yes stays until taken back: it would turn reports on again once that
+            // destination is back.
+            out.push("Keep them off, and the yes is taken back, with mend operator errors off.")
         } else if v.why_off == "unread" {
             out.push("The server couldn't read this setting when it started. Its log says why. Restart it to try again.")
         } else {
@@ -70,6 +74,15 @@ pub fn reports_lines(v: api.OperatorReports) -> Vec<str> {
     if !v.nodes_without.is_empty() { out.push("These machines send no reports: ${std.text.join(v.nodes_without, ", ")}. Their owner said no for them, or they have no Sentry of their own named.") }
     if can_on { out.push("Turn them on with mend operator errors on.") }
     out
+}
+
+/// Where a yes was for, in words.
+pub fn agreed_words(agreed: str) -> str { if agreed == "makers" { "the people who make Mend" } else { "your own Sentry" } }
+
+/// Whether `off` has nothing to change: the saved setting is off already. A yes for a destination
+/// the server no longer finds (`changed_destination`) reads as off, and is still a yes.
+pub fn already_off(v: api.OperatorReports) -> bool {
+    v.to == "off" && (v.why_off == "never_on" || v.why_off == "switched_off" || v.why_off == "none_found")
 }
 
 /// The last failure's code (`sentry:status_503`), in words, or "".
@@ -112,7 +125,7 @@ priv fn operator_errors(mut io: Io, at: Endpoint, a: Args, json: bool) -> u8 nee
         return 2
     }
     if what == "off" {
-        if v.to == "off" {
+        if already_off(v) {
             out_text("Error reports were already off.\n")
             return 0
         }
@@ -157,6 +170,6 @@ priv fn operator_errors(mut io: Io, at: Endpoint, a: Args, json: bool) -> u8 nee
         }
     }
     let _ = expect<api.OperatorReports>(s, 200)?
-    if json { put_json(s.body) } else if on { out_text("Error reports are on.\n") } else { out_text("Error reports are off. One already on its way may still arrive.\n") }
+    if json { put_json(s.body) } else if on { out_text("Error reports are on.\n") } else if v.why_off == "changed_destination" { out_text("Error reports are off, and your yes to sending them to ${agreed_words(v.agreed)} is taken back.\n") } else { out_text("Error reports are off. One already on its way may still arrive.\n") }
     0
 }

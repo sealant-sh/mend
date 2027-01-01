@@ -205,6 +205,21 @@ priv fn re_elsewhere(port: u16, pool: sql.pg.Pool, key: str, pid: str, own: str,
     check(mut failures, re_wait_withheld(port, cookie, 1)? >= 1, "the last error is counted withheld")
     let (e, c) = re_quiet(own, makers, 3_000)
     check(mut failures, e == 2 && c == 0, "the last error went nowhere: $e envelopes, $c connections to the built-in")
+    // The yes is still saved, for the Sentry it no longer finds: kept off, it is taken back.
+    let kept = re_set(port, cookie, false, "", 3)?
+    check(mut failures, kept.status == 200 && json_field(kept.body, "why_off") == "switched_off" && !kept.body.contains("\"agreed\":\"own\""), "kept off, the yes for the operator's own Sentry is taken back: ${kept.status} ${kept.body}")
+}
+
+/// Started again with the operator's DSN after the yes was taken back: off, as it was turned
+/// off, and an error reaches nothing. The yes does not come back with the Sentry it was for.
+priv fn re_kept_off(port: u16, pool: sql.pg.Pool, key: str, pid: str, own: str, makers: str, mut failures: Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let cookie = sign_in_as(port, "http://127.0.0.1:$port", "ada", PASSWORD_ADA)?
+    let (r, v) = re_view(port, cookie)?
+    check(mut failures, v.map({ move x => x.to == "off" && x.found == "own" && x.why_off == "switched_off" && x.agreed.is_empty() && x.revision == 4 }) ?? false, "with its Sentry back, reports stay off, as they were turned off: ${r.body}")
+    check(mut failures, re_fault(pool, port, key, pid)? == 500, "the error after the yes was taken back is made")
+    check(mut failures, re_wait_withheld(port, cookie, 1)? >= 1, "it is counted withheld")
+    let (e, c) = re_quiet(own, makers, 3_000)
+    check(mut failures, e == 2 && c == 0, "with its Sentry back and the yes taken back, nothing was sent: $e envelopes, $c connections to the built-in")
 }
 
 @tag("db")
@@ -303,11 +318,26 @@ test "error reports are off until the operator says yes, go at once to the one d
             },
             .Err(e) => check(mut failures, false, "the run without a DSN started: ${std.text.show(e)}"),
         }
-        // What the server said, in all three runs: the switch's words, and no DSN's key.
-        check(mut failures, logs.len() == 3, "all three runs ended and said what they said")
+        // Started again with the DSN, after the yes was taken back: still off.
+        match move try start_server_env(bin, db_url, ["--sentry-dsn-file", dsn_file.clone()], env.clone()) {
+            .Ok(s) => {
+                let ran = try re_kept_off(s.port, pool, key, pid, own, makers, mut failures)
+                check(mut failures, ran.is_ok(), "the run after the yes was taken back ran without I/O errors: ${std.text.show(ran)}")
+                match try stop_server(move s) {
+                    .Ok((exit, log)) => {
+                        check(mut failures, exit == (std.sys.Exit.Code { code: 0 }), "run ${logs.len() + 1} of the server ended ${std.text.show(exit)} on SIGTERM, not 0")
+                        logs.push(log)
+                    },
+                    .Err(_) => (),
+                }
+            },
+            .Err(e) => check(mut failures, false, "the run after the yes was taken back started: ${std.text.show(e)}"),
+        }
+        // What the server said, in all four runs: the switch's words, and no DSN's key.
+        check(mut failures, logs.len() == 4, "all four runs ended and said what they said")
         // Only the run whose built-in destination is the test's says it was replaced.
         let replaced = logs.map({ l => l.contains("reports.makers_replaced") })
-        check(mut failures, replaced == [false, false, true], "the run with the test's built-in destination said it was replaced, and only it: ${std.text.show(replaced)}")
+        check(mut failures, replaced == [false, false, true, false], "the run with the test's built-in destination said it was replaced, and only it: ${std.text.show(replaced)}")
         let said = std.text.join(logs, "\n")
         check(mut failures, !said.contains(RE_OWN_KEY) && !said.contains(RE_MAKERS_KEY), "no DSN's key is in what the server said")
         check(mut failures, said.contains("reports.on") && said.contains("reports.off"), "the server said when reports went on and off")

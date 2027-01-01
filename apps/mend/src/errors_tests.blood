@@ -13,10 +13,12 @@ test "mend operator errors says each state, and how to turn them on only when it
     assert none == ["Error reports are off.", "This server has no Sentry to send them to. To use your own, start the server with SENTRY_DSN set to its DSN, or with --sentry-dsn-file FILE."]
     let off = reports_lines(api.OperatorReports { changed_by: "Ada Lovelace (ada)", changed_secs: 7_200, ..rv("off", "makers", "switched_off") })
     assert off[1] == "Ada Lovelace (ada) turned them off 2 hours ago. If you turn them on again, this server and its machines send a report of each error to the people who make Mend, so they can find and fix what goes wrong."
-    let moved = reports_lines(api.OperatorReports { agreed: "own", ..rv("off", "makers", "changed_destination") })
-    assert moved[1].starts_with("You said yes to sending them to your own Sentry, but this server would now send them to the people who make Mend")
+    let moved = reports_lines(api.OperatorReports { agreed: "own", changed_by: "Ada Lovelace (ada)", ..rv("off", "makers", "changed_destination") })
+    assert moved[1].starts_with("Ada Lovelace (ada) said yes to sending them to your own Sentry, but this server would now send them to the people who make Mend")
+    assert moved.contains("Keep them off, and the yes is taken back, with mend operator errors off.")
     let gone = reports_lines(api.OperatorReports { agreed: "makers", ..rv("off", "off", "changed_destination") })
-    assert gone.len() == 2 && gone[1].contains("has no Sentry to send them to now")
+    assert gone.len() == 3 && gone[1].starts_with("Someone said yes") && gone[1].contains("has no Sentry to send them to now")
+    assert gone[2] == "Keep them off, and the yes is taken back, with mend operator errors off."
     let unread = reports_lines(rv("off", "own", "unread"))
     assert unread.len() == 2 && unread[1].starts_with("The server couldn't read this setting")
 }
@@ -42,4 +44,16 @@ test "mend operator errors on says where and what a report holds before it asks"
     let makers = std.text.join(reports_before_on(rv("off", "makers", "never_on")), " ")
     assert makers.contains("also leave out ids, ports and process ids") && makers.contains("mend node install -- --no-error-reports")
     assert !makers.contains("It also holds ids")
+}
+
+test "mend operator errors off skips only a setting already off: a yes for a destination gone is still taken back" {
+    assert already_off(rv("off", "own", "never_on"))
+    assert already_off(rv("off", "own", "switched_off"))
+    assert already_off(rv("off", "off", "none_found"))
+    // Off on the server, and still a yes in the setting: off must post, or it turns on again.
+    assert !already_off(api.OperatorReports { agreed: "own", ..rv("off", "makers", "changed_destination") })
+    assert !already_off(api.OperatorReports { agreed: "makers", ..rv("off", "off", "changed_destination") })
+    assert !already_off(rv("off", "own", "unread"))
+    assert !already_off(rv("own", "own", ""))
+    assert agreed_words("makers") == "the people who make Mend" && agreed_words("own") == "your own Sentry"
 }
