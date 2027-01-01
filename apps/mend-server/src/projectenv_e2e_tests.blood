@@ -394,17 +394,20 @@ test "a project's Brokered secret: the workspace holds its placeholder, and the 
             // - command lines: anyone reads every process's; each finds its own script's canary there.
             // - environments: reading another user's `/proc/<pid>/environ` takes CAP_SYS_PTRACE, which
             //   the workspace has not, so root's search covers root's processes, and it finds the
-            //   marker it exported in its own; the agent's covers the agent's, and it finds that
+            //   marker its shell started with in its own; the agent's covers the agent's, and it finds that
             //   marker and the placeholder in the agent's own process.
             // Between them, every file, command line and environment is searched by a search shown to
             // find something there.
             for user in ["root", "agent"] {
                 let canary = "mend-scan-canary-$user-8f2e61"
-                let script = "export MEND_SCAN_MARK='$canary'; c=$$(mktemp /tmp/mend-scan.XXXXXX) && printf '%s\\n' \"$$MEND_SCAN_MARK\" > \"$$c\"; echo \"canary: $$c\"; grep -rlaE --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev '$PB_PATTERN|mend-scan-canar[y]-$user-8f2e61' / 2>/dev/null | sed 's/^/file: /'; for p in /proc/[0-9]*; do tr '\\000' '\\n' < $$p/environ 2>/dev/null | sed 's/^/env: /'; tr '\\000' ' ' < $$p/cmdline 2>/dev/null | sed 's/^/cmd: /'; echo; done | grep -E '$PB_PATTERN|APP_API_KEY=mend_sec_|mend-scan-canar[y]-$user-8f2e61'; rm -f \"$$c\"; true"
-                let found = match try in_workspace(r, sid, user, script) { .Ok(o) => o.stdout.trim(), .Err(e) => "no answer: ${std.text.show(e.kind)}" }
+                // The marker is in the shell's environment from its start (`in_workspace_env`): an
+                // `export` would put it only in children that happen to run as the loop reads them.
+                // The script holds the canary itself too, for its own command line.
+                let script = ": '$canary'; c=$$(mktemp /tmp/mend-scan.XXXXXX) && printf '%s\\n' \"$$MEND_SCAN_MARK\" > \"$$c\"; echo \"canary: $$c\"; grep -rlaE --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev '$PB_PATTERN|mend-scan-canar[y]-$user-8f2e61' / 2>/dev/null | sed 's/^/file: /'; for p in /proc/[0-9]*; do tr '\\000' '\\n' < $$p/environ 2>/dev/null | sed 's/^/env: /'; tr '\\000' ' ' < $$p/cmdline 2>/dev/null | sed 's/^/cmd: /'; echo; done | grep -E '$PB_PATTERN|APP_API_KEY=mend_sec_|mend-scan-canar[y]-$user-8f2e61'; rm -f \"$$c\"; true"
+                let found = match try in_workspace_env(r, sid, user, ["MEND_SCAN_MARK=$canary"], script) { .Ok(o) => o.stdout.trim(), .Err(e) => "no answer: ${std.text.show(e.kind)}" }
                 let lines = found.lines()
                 let saw_file = lines.any({ l => l.starts_with("file: /tmp/mend-scan.") })
-                let saw_cmd = lines.any({ l => l.starts_with("cmd: ") && l.contains("MEND_SCAN_MARK='$canary'") })
+                let saw_cmd = lines.any({ l => l.starts_with("cmd: ") && l.contains(": '$canary';") })
                 let saw_env = lines.any({ l => l == "env: MEND_SCAN_MARK=$canary" })
                 let saw_placeholder = lines.any({ l => l == "env: APP_API_KEY=$placeholder" })
                 let sees = if user == "agent" { saw_file && saw_cmd && saw_env && saw_placeholder } else { saw_file && saw_cmd && saw_env }
