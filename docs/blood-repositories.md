@@ -131,7 +131,11 @@ Migration 31 (`m0031_repository_names.blood`):
   - the packs a machine keeps (`kept.blood`).
 
   Before, these read the first repository three ways: `position = 1`, `min(position)` and
-  `ORDER BY position LIMIT 1`.
+  `ORDER BY position LIMIT 1`. The view is a `NOT EXISTS` of a lower position, so Postgres folds it
+  into each query and reads the index on (project_id, position). A `DISTINCT ON` view is read and
+  sorted whole wherever it is joined. With 5,000 projects of two repositories each, a page of 50
+  turns took 162.8 ms with `DISTINCT ON` and 0.39 ms with `NOT EXISTS`, and a machine's kept packs
+  1.59 ms and 0.027 ms (best of five, `EXPLAIN ANALYZE`, Postgres 17.12).
 - **`checkpoints.repository`** and **`landings.repository`**: the position of the repository each is
   of, 1 for every one there is. Nothing reads them yet.
 

@@ -64,10 +64,12 @@ END $$;
 CREATE TRIGGER repositories_named BEFORE INSERT ON repositories FOR EACH ROW EXECUTE FUNCTION repositories_named();
 
 -- A project's first repository, by its position: every read of one repository takes it here.
+-- Written so Postgres folds it into the query around it and reads the index on (project_id,
+-- position): a `DISTINCT ON` view is read and sorted whole each time it is joined.
 CREATE VIEW first_repositories AS
-  SELECT DISTINCT ON (project_id) id, project_id, url, name, position
-  FROM repositories
-  ORDER BY project_id, position;
+  SELECT r.id, r.project_id, r.url, r.name, r.position
+  FROM repositories r
+  WHERE NOT EXISTS (SELECT 1 FROM repositories x WHERE x.project_id = r.project_id AND x.position < r.position);
 
 -- Which repository of its project a checkpoint and a landing are of: 1, the first, for all there are.
 ALTER TABLE checkpoints ADD COLUMN repository integer NOT NULL DEFAULT 1 CHECK (repository >= 1);
