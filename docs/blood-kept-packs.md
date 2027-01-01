@@ -164,6 +164,14 @@ fast:**
   proxy's policy on it (a listed host let through, another answered 403), and the bridge on it (the
   fetch's host let through, another closed, and the bridge ending with its input).
 
+  The `kept-vm` suite (`keptvm_e2e_tests`, a step of CI's `vm` job) runs the starts end to end on
+  real microVMs, against the stand-in forge:
+  - a first start clones, and the background keeps the repository through this socket;
+  - the second start takes the kept pack: the forge is asked for the refs and for no pack, and the
+    guest's repository is at the forge's main, whole by `git fsck`, and clean;
+  - a start whose listing hangs spends its 20 s and then clones;
+  - a repository on the machine's own disk is kept by its first start and taken by the second.
+
 ### A first start costs what it cost before: measured 1 January 2027
 
 The evidence for "never more than today" is a first start with keeping on against the same start
