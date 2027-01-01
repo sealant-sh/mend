@@ -53,6 +53,8 @@ describe("the organization's activity in words", () => {
     expect(activityWords(row("project.network_changed", { mode: "restricted", hosts: 1 }, { subject_name: "" }))).toBe("Ada Lovelace (ada) changed the network policy of a private project to Restricted, with 1 host.");
     expect(activityWords(row("project.env_changed", { name: "STRIPE_KEY", lane: "secret", change: "added", from: 1, revision: 2 }, { subject_name: "" }))).toBe("Ada Lovelace (ada) added the secret STRIPE_KEY to a private project.");
     expect(activityWords(row("project.env_changed", { name: "PORT", lane: "variable", change: "removed", from: 2, revision: 3 }, { subject_name: "" }))).toBe("Ada Lovelace (ada) removed the variable PORT from a private project.");
+    // A rename names neither name, whoever reads it.
+    expect(activityWords(row("project.renamed", {}, { subject_name: "checkout" }))).toBe("Ada Lovelace (ada) renamed a project.");
   });
 
   it("says what each change did from its details", () => {

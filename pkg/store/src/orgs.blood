@@ -448,7 +448,7 @@ pub fn rename_project(g: access.Grant, name: str) -> Renamed needs { sql.Db } fa
         if !hold(tx, g)? { return Renamed.NotFound }
         if now == name { return Renamed.Unchanged }
         let _ = tx.exec(sql"UPDATE projects SET name = $name WHERE id = $id::uuid")?
-        audit(tx, org, by, "project.renamed", id, sql"'{}'::jsonb")?
+        audit(tx, org, by, api.AuditAction.ProjectRenamed, id, sql"'{}'::jsonb")?
         Renamed.Done
     })?
 }

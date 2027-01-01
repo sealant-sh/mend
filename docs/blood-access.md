@@ -262,8 +262,8 @@ listed action is written somewhere. Rows keep the code they were written with. A
 `invitation.accepted`, `member.added`, `member.role_changed`, `member.removed`, `member.left`,
 `member.password_reset_issued`, `recovery.password_reset_issued`, `account.password_changed`,
 `account.disabled`, `access_key.created`, `access_key.revoked`, `project.visibility_changed`,
-`project.renamed` (no name, old or new), `project.taken_over`, `project.network_changed` (its mode, how many hosts and the revisions, never a
-host), `project.env_changed` (a variable or a secret added, changed or removed: its name, its lane,
+`project.renamed` (no name, old or new), `project.taken_over`, `project.network_changed` (its
+mode, how many hosts and the revisions, never a host), `project.env_changed` (a variable or a secret added, changed or removed: its name, its lane,
 the revision it went from and to, never a value), `git_login.consented` (a person's answer about
 their own Git login for a project: its project, the answer and how many repositories, never a URL),
 `session.stopped_no_access`, and a machine's `machine.paired`, `machine.renamed`, `machine.drained`,

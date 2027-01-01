@@ -70,6 +70,8 @@ const SAYS: Readonly<Record<string, (e: AuditEvent, d: Detail) => string>> = {
   },
   "access_key.revoked": (e) => (named(e) === "" ? "revoked one of their access keys." : `revoked the access key “${named(e)}”.`),
   "project.visibility_changed": (e, d) => (d["shared"] === true ? `shared ${project(e)} with the organization.` : `made ${named(e) === "" ? "a project" : `the project ${named(e)}`} private.`),
+  // The row holds no name, old or new: who renamed which project, and nothing of what it was.
+  "project.renamed": () => "renamed a project.",
   "project.taken_over": (e) => `took over ${project(e)} from the member who made it, who has left.`,
   "project.network_changed": (e, d) => {
     const mode = text(d, "mode") === "restricted" ? `Restricted, with ${count(num(d, "hosts") ?? 0, "host", "hosts")}` : "Standard";
