@@ -1097,6 +1097,10 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
         // is due: a drain withdraws the session's login before it stops it, so that the workspace
         // is emptied of it before it is saved (`advance` stops the agent for it, and `drive` takes
         // it out), and a final save must never come first.
+        if !has_work(s) && s.stop_ask > 0 && s.stop_said_up != s.stop_ask {
+            s.stop_said_up = s.stop_ask
+            std.Log.log(.Info, "node.drive", "session ${s.st.session}: stop ${s.stop_ask} pending with the agent up: a login change due ${login_stale(s)}", [.Str(telemetry.SESSION_ID, s.st.session)])
+        }
         if has_work(s) {
             idle_since = now_ms()
         } else if ends_idle_wait(s.release, s.stop_ask > 0, login_stale(s), now_ms() > idle_since + s.cfg.idle_ms) {

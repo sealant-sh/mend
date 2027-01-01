@@ -452,7 +452,11 @@ priv fn machine_drained(e: Engine, node: str) -> bool {
 /// the workspace's proxy. Nothing when it holds none.
 priv fn withdraw_login(mut e: Engine, i: u64, session_id: str, agent: str, why: str) needs { std.Log, sql.Db, std.sys.Clock } fails { sql.Error } {
     let held = e.links[i].logins.lookup(session_id) ?? "none"
-    if held == "none" || held == "replay" { return }
+    if held == "none" || held == "replay" {
+        std.Log.log(.Info, "server.engine", "session $session_id: no login to withdraw from node ${e.links[i].node} (it holds ${held})", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.NODE_ID, e.links[i].node)])
+        return
+    }
+    std.Log.log(.Info, "server.engine", "session $session_id: its login withdrawn from node ${e.links[i].node}: $why", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.NODE_ID, e.links[i].node)])
     tell(mut e, i, .Login { session: session_id.clone(), agent: agent.clone(), version: store.next_login_version()?, files: [], env: [], args: [], brokered: [], refused: why.clone() })
     e.links[i].logins.insert(session_id.clone(), "none")
 }

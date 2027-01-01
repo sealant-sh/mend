@@ -71,14 +71,12 @@ priv fn whole_session(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys
         check(mut failures, after.contains("it runs on box") && after.contains("laptop: it is drained"), "the session says where it runs and why not the laptop: $after")
     }
     if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    // What the drained laptop and the server did of its stop, its login and its workspace, read
+    // before the lab is ended (which takes its files), and printed last and compact: a failure
+    // report keeps its tail.
+    let drain_words = if failures.is_empty() { "" } else { drained_said(l, machines) }
     end_lab(l, machines, failures)
-    // What the drained laptop did of its stop, its login and its workspace, printed last and
-    // compact: a failure report keeps its tail, and these are what says why a drain did not end.
-    if !failures.is_empty() {
-        for m in machines {
-            if m.name == "laptop" { std.sys.Stdio.eprintln("the laptop said of its slot, login, saves and removal:\n${tail_of(said_lines(m.log, ["node.slot", "node.drive", "node.ship", "node.remove", "final save", "withdrawn", "overtaken", "removed", "removal"]), 30)}") }
-        }
-    }
+    if !drain_words.is_empty() { std.sys.Stdio.eprintln(drain_words) }
     report(failures)
 }
 
@@ -128,13 +126,20 @@ priv fn idle_drain(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dn
         check(mut failures, text2.contains("history: one") && outcome2 == "completed", "the session went on on the other machine with its conversation: $outcome2, $text2")
     }
     if ran is .Err(e) { failures.push("the test broke: ${std.text.show(e)}") }
+    let drain_words = if failures.is_empty() { "" } else { drained_said(l, machines) }
     end_lab(l, machines, failures)
-    if !failures.is_empty() {
-        for m in machines {
-            if m.name == "laptop" { std.sys.Stdio.eprintln("the laptop said of its slot, login, saves and removal:\n${tail_of(said_lines(m.log, ["node.slot", "node.drive", "node.ship", "node.remove", "final save", "withdrawn", "overtaken", "removed", "removal"]), 30)}") }
-        }
-    }
+    if !drain_words.is_empty() { std.sys.Stdio.eprintln(drain_words) }
     report(failures)
+}
+
+/// What the laptop and the server said of a drain: the laptop's slot, drive, ship and removal lines
+/// and the engine's login lines, compact, the last of each.
+priv fn drained_said(l: Lab, machines: Vec<Machine>) -> str needs { std.sys.Fs } {
+    let out = "the server said of logins and stops:\n${tail_of(said_lines(l.server_log, ["login withdrawn", "no login to withdraw", "stopped", "final save"]), 12)}"
+    for m in machines {
+        if m.name == "laptop" { out.push("\nthe laptop said of its slot, login, saves and removal:\n${tail_of(said_lines(m.log, ["node.slot", "node.drive", "node.ship", "node.remove", "final save", "withdrawn", "overtaken", "pending", "removed", "removal"]), 30)}") }
+    }
+    out
 }
 
 priv fn linux_mode(path: str) -> str needs { std.sys.Process } {

@@ -1,5 +1,23 @@
 namespace node
 
+test "a stop's final save waits for a withdrawn login only while the workspace still holds it and the login step would open it now" {
+    // An idle session drained: the withdrawal and the stop taken together, the login still in the
+    // workspace, the workspace held and not yet saved. The login goes first.
+    assert withdraw_first_of(StopLogin { here: true, withdrawn: true, stale: true, version: 9, tried: 0, step: IdleLogin.Open })
+    // The agent up when drained: `advance` stopped it and `drive` took the login out before the
+    // stop was looked at, so nothing of it is left. The save now.
+    assert !withdraw_first_of(StopLogin { here: true, withdrawn: true, stale: false, version: 9, tried: 0, step: IdleLogin.Nothing })
+    // Its final save made first (the other order): never opened again for it, only its proxy.
+    assert !withdraw_first_of(StopLogin { here: true, withdrawn: true, stale: true, version: 9, tried: 0, step: IdleLogin.ProxyOnly })
+    // Paused after failed opens, tried at this version, or a login not withdrawn: the save now.
+    assert !withdraw_first_of(StopLogin { here: true, withdrawn: true, stale: true, version: 9, tried: 0, step: IdleLogin.Nothing })
+    assert !withdraw_first_of(StopLogin { here: true, withdrawn: true, stale: true, version: 9, tried: 9, step: IdleLogin.Open })
+    assert !withdraw_first_of(StopLogin { here: true, withdrawn: false, stale: true, version: 9, tried: 0, step: IdleLogin.Open })
+    // Moved to another machine, or its worktree fenced: never opened here again, so the save now,
+    // whatever the login step says.
+    assert !withdraw_first_of(StopLogin { here: false, withdrawn: true, stale: true, version: 9, tried: 0, step: IdleLogin.Open })
+}
+
 test "an idle agent's wait ends for a stop only once no login change is due, as a drain needs" {
     // A stop pending, nothing else: the save begins at once.
     assert ends_idle_wait(false, true, false, false)

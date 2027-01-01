@@ -177,6 +177,10 @@ priv struct Slot {
     tools_busy: Map<str, u64> = Map.new()
     /// A stop a newer turn overtook, not yet said in the record (`say_overtaken`).
     overtaken: u64 = 0
+    /// The stop whose decision was last said in the record (`withdraw_first`).
+    stop_said: u64 = 0
+    /// The stop last said in the record as met with the agent up (`pump_run`).
+    stop_said_up: u64 = 0
     /// The highest ask delivered to the guest, in this slot, since its last final save: a turn
     /// whose ask is not above it needs no delivery of its own.
     delivered: u64 = 0
@@ -691,7 +695,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // A login withdrawn from a held workspace goes out of it before its final save: a drain
         // sends the withdrawal and then the stop, and both are taken here together when the
         // agent was idle. The withdrawal's open runs first; the stop is saved on the next pass.
-        if s.stop_ask > 0 && !withdraw_first(s) {
+        if s.stop_ask > 0 && !withdraw_first(mut s) {
             final_save(mut s)
             continue
         }
@@ -1278,15 +1282,48 @@ pub fn final_saved(lease: Option<LeaseFile>) -> bool {
     match lease { .Some(l) => l.frozen && l.stop_ask > 0, .None => false }
 }
 
+/// What a pending stop's final save is decided on: whether the slot's login is a withdrawn one,
+/// whether the workspace still holds any of it (`login_stale`), the withdrawal's version and the
+/// last one the slot tried, and the login step it would take now.
+@derive(Copy, Eq, Show)
+pub struct StopLogin {
+    /// The session still runs here: not moved, and its workspace's worktree not fenced.
+    pub here: bool
+    pub withdrawn: bool
+    pub stale: bool
+    pub version: u64
+    pub tried: u64
+    pub step: IdleLogin
+}
+
 /// Whether a pending stop's final save waits for a withdrawn login to be taken out of the
-/// workspace first: the login is withdrawn, not yet out, and the slot's login step would open the
-/// workspace for it now. One paused after failed opens, or for a workspace not held here, does not
-/// hold the save up.
-priv fn withdraw_first(s: Slot) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    let .Some(l) = s.login else { return false }
-    if l.refused.is_empty() || !login_stale(s) || l.version == s.withdraw_tried { return false }
+/// workspace first: the session still runs here, the login is withdrawn, not yet out, not tried
+/// at this version, and the slot's login step would open the workspace for it now. One that moved
+/// or whose worktree is fenced is never opened again here, so its save never waits for an open;
+/// nor does one paused after failed opens, or a workspace not held here or that its final save
+/// froze.
+pub fn withdraw_first_of(k: StopLogin) -> bool { k.here && k.withdrawn && k.stale && k.version != k.tried && k.step == IdleLogin.Open }
+
+/// The facts of `withdraw_first_of`, read from slot `s` now.
+priv fn stop_login(s: Slot) -> StopLogin needs { std.sys.Fs, std.sys.Clock } {
     let lease = load_lease(workspace_dir(s.cfg.ctx.root, s.st.workspace))
-    idle_login_step(true, held_from(record_now(s.cfg, s.st.workspace), lease.is_some()), s.login_open_failed, now_ms() - std.num.min(s.login_open_failed_ms, now_ms()), final_saved(lease)) == IdleLogin.Open
+    let (withdrawn, version) = match s.login { .Some(l) => (!l.refused.is_empty(), l.version), .None => (false, 0u64) }
+    let stale = login_stale(s)
+    let step = idle_login_step(withdrawn && stale && version != s.withdraw_tried, held_from(record_now(s.cfg, s.st.workspace), lease.is_some()), s.login_open_failed, now_ms() - std.num.min(s.login_open_failed_ms, now_ms()), final_saved(lease))
+    let here = !s.st.moved && !lease_fenced(s.cfg.ctx.root, s.st.workspace)
+    StopLogin { here, withdrawn, stale, version, tried: s.withdraw_tried, step }
+}
+
+/// Whether a pending stop's final save waits for the withdrawn login to go first, said once for
+/// each stop with what it was decided on, so a drain can be read from the node's record alone.
+priv fn withdraw_first(mut s: Slot) -> bool needs { std.Log, std.sys.Fs, std.sys.Clock } {
+    let k = stop_login(s)
+    let first = withdraw_first_of(k)
+    if s.stop_said != s.stop_ask {
+        s.stop_said = s.stop_ask
+        std.Log.log(.Info, "node.slot", "session ${s.st.session}: stop ${s.stop_ask} pending: runs here ${k.here}, login withdrawn ${k.withdrawn}, still in the workspace ${k.stale}, version ${k.version} (tried ${k.tried}), step ${std.text.show(k.step)}: ${if first { "the login goes first" } else { "the final save now" }}", [.Str(telemetry.SESSION_ID, s.st.session)])
+    }
+    first
 }
 
 /// The pending stop is overtaken by a newer turn: it is never made, and the server hears so
