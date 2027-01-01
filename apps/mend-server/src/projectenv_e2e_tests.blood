@@ -189,6 +189,7 @@ test "mend env load stores a file whole or not at all, in one change: a PEM key 
             let refused = pe_file(r, "refused.env", "MEND_ORIGIN=x\nAPP_PORT=8080\n")?
             let r1 = sh_run("$at env load '$refused' --project loaded --yes")?
             check(mut failures, r1.status == (std.sys.Exit.Code { code: 2 }) && r1.stdout.contains("MEND_ORIGIN is refused") && r1.stderr.contains("nothing was stored"), "a file with a refused name stores nothing: ${r1.stdout}${r1.stderr}")
+            check(mut failures, r1.stderr.contains("To store the rest") && r1.stderr.contains("--skip MEND_ORIGIN") && r1.stderr.contains("--project id:"), "and says the command that stores the rest: ${r1.stderr}")
             // A name in the other lane: the server refuses all of it, and names it.
             let other = pe_file(r, "other.env", "APP_MODE=dev\nAPP_PORT=8080\n")?
             let r2 = sh_run("$at env load '$other' --project loaded --yes")?

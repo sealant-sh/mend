@@ -248,7 +248,19 @@ their own machine, and the organization's owners' machines. The page says so bes
   and nothing after it is read, so no line of a key becomes an entry of its own. An escape in double
   quotes that is not one (`\d`) keeps its backslash. A value with `$NAME` or `${NAME}` is stored as
   it stands, and the plan says so beside it. `mend env load` stores the file whole or not at all: a
-  name refused or a line not read stores nothing, and says each.
+  name refused or a line not read stores nothing, and says each, with the command that stores the
+  rest (`api.env_load_command`): `--skip NAME[,NAME]` leaves names out, `--rename OLD=NEW[,..]`
+  stores one under another name (an agent's own `OPENAI_API_KEY` as `MYAPP_OPENAI_API_KEY`), and
+  `--skip-unread` leaves out the lines not read, except after a quote that never closes, which no
+  choice gets past. The plan lists what is skipped and renamed, and why each secret is one.
+- **A URL with a password in it is a secret**, whatever its name: a value holding
+  `scheme://user:pass@…` or `scheme://:pass@…`, percent-encoded or not, is routed to the secrets
+  (`projectenv.url_password`), and `mend env set NAME=VALUE` with one is refused as a name that looks
+  like a secret's is, unless `--variable`.
+- **The cases** of the `.env` reader and of the routing are one file, `pkg/projectenv/testdata/
+  dotenv.json`, which `pkg/projectenv`'s tests and the console's read alike: `parse` cases (a file's
+  text, the entries it gives, the lines it does not read, with why) and `route` cases (a name and a
+  value, the lane, and why).
 - **A secret from standard input** loses one final newline, and nothing else; bytes that are not
   UTF-8 are said to be so.
 - **The words for the agents' own names** give the way that works: "OPENAI_API_KEY is read by the

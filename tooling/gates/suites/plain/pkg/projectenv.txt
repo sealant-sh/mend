@@ -6,4 +6,6 @@ projectenv.a name that looks like a secret's is routed to the secrets, as main's
 projectenv.a quoted value is read to its closing quote across lines, as a PEM key is, and one that never closes stops the reading
 projectenv.a value holds any bytes but NUL, up to 32 KiB, and a project at most 200 entries and 256 KiB
 projectenv.a value that other tools would expand is told apart, since nothing expands it here
+projectenv.every .env case in the file web's tests read too parses as it says
+projectenv.every routing case in the file web's tests read too goes to its lane, for its reason
 projectenv.lanes and deliveries have codes of their own, and nothing else reads as one

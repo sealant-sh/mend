@@ -2,5 +2,7 @@ Package {
     name: "projectenv"
     version: "0.1.0"
     caps: []
+    // Its tests read the .env cases web's read too (testdata/dotenv.json).
+    test_caps: [.Fs]
     deps: []
 }

@@ -20,6 +20,20 @@ pub fn git_answer_command(answer: str, project: str, repository: str = "") -> st
     "mend project git $answer ${shell_word(project)}$one"
 }
 
+/// The `mend env load` that stores file `file` in project `project` (a `project_ref`) with the
+/// choices given: `secrets` and `all_secret` as the person gave them, `skip` names left out,
+/// `rename` pairs (`OLD=NEW`) stored under another name, and `skip_unread` to leave out the lines
+/// that are not read. The refusal of a load prints it, filled in.
+pub fn env_load_command(file: str, project: str, secrets: Vec<str>, all_secret: bool, skip: Vec<str>, rename: Vec<str>, skip_unread: bool) -> str {
+    let out = "mend env load ${shell_word(file)} --project ${shell_word(project)}"
+    if !secrets.is_empty() { out.push(" --secrets ${shell_word(std.text.join(secrets, ","))}") }
+    if all_secret { out.push(" --all-secret") }
+    if !skip.is_empty() { out.push(" --skip ${shell_word(std.text.join(skip, ","))}") }
+    if !rename.is_empty() { out.push(" --rename ${shell_word(std.text.join(rename, ","))}") }
+    if skip_unread { out.push(" --skip-unread") }
+    out
+}
+
 /// The command that connects a login for `agent` (`codex` or `claude`).
 pub fn agent_connect_command(agent: str) -> str { "mend connect ${shell_word(agent)}" }
 
