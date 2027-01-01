@@ -7,4 +7,5 @@ Package {
     // Its tests read the marks' cases web's read too (testdata/marks.json).
     test_caps: [.Fs, .Clock]
     deps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }

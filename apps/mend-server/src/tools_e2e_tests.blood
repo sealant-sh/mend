@@ -63,7 +63,10 @@ priv fn tools_db_text(db_url: str, q: str) -> str needs { ossl.Sys, std.sys.Net,
 }
 
 /// The session's tools token, made as the server makes it, from the rig's master key.
-priv fn rig_tools_token(s: Saving) -> str needs { ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+priv fn rig_tools_token(s: Saving) -> str needs { ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } { rig_token_for(s, s.sid) }
+
+/// The token the server would make for session `sid` of the rig's organization.
+priv fn rig_token_for(s: Saving, sid: str) -> str needs { ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let hex = (std.sys.Fs.read_text(rig_path(s.r, "master.key")) ?? "").trim()
     let master: Vec<u8> = []
     let i: u64 = 0
@@ -74,12 +77,12 @@ priv fn rig_tools_token(s: Saving) -> str needs { ossl.Sys, std.sys.Fs, std.sys.
     }
     let .Some(k) = login_key(master.view_of()) else { return "" }
     let org = tools_db_text(s.r.db_url, "SELECT p.organization_id::text FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = '${s.sid}'::uuid")
-    tools_token(k, org, s.sid, ["land"]).expose().to_owned()
+    tools_token(k, org, sid, ["land"]).expose().to_owned()
 }
 
 /// A post of a tool call, as a node makes it, with node token `node`.
-priv fn post_tool(s: Saving, node: str, op: str, token: str, gone: bool) -> Reply needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
-    let body = "{\"session\":${std.json.encode(s.sid)},\"op\":${std.json.encode(op)},\"tool\":\"land\",\"arguments\":\"{}\",\"n\":0,\"why\":\"\",\"gone\":$gone,\"token\":${std.json.encode(token)}}"
+priv fn post_tool(s: Saving, node: str, op: str, token: str, gone: bool, tool: str = "land") -> Reply needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let body = "{\"session\":${std.json.encode(s.sid)},\"op\":${std.json.encode(op)},\"tool\":${std.json.encode(tool)},\"arguments\":\"{}\",\"n\":0,\"why\":\"\",\"gone\":$gone,\"token\":${std.json.encode(token)}}"
     call(s.port, "POST", "/node/tools", node, body)?
 }
 
@@ -134,6 +137,10 @@ priv fn land_asked(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dn
         let mine = (std.sys.Fs.read_text(rig_path(s.r, "token")) ?? "").trim()
         let wrong = post_tool(s, mine, op, "0".repeat(64), false)?
         check(mut failures, wrong.status == 403, "the session's node with another token is refused: ${wrong.status} ${wrong.body}")
+        let theirs = post_tool(s, mine, op, rig_token_for(s, "00000000-0000-4000-8000-000000000000"), false)?
+        check(mut failures, theirs.status == 403, "another session's token is refused: ${theirs.status} ${theirs.body}")
+        let unlisted = post_tool(s, mine, "tool-unlisted000000000000000", token, false, "push")?
+        check(mut failures, unlisted.status == 200 && unlisted.body.contains("\"done\"") && unlisted.body.contains("no tool called push"), "a tool not listed is answered, not done: ${unlisted.status} ${unlisted.body}")
         let ok = answer_publish(s, q.id, "accept")?
         check(mut failures, ok.status == 200, "the owner says yes: ${ok.status} ${ok.body}")
         let landed = wait_over(s, ask.landing, 240_000)

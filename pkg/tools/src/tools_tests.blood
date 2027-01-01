@@ -156,3 +156,19 @@ test "the secrets search reads 16 MiB against hundreds of values at once" {
         assert ms < 30_000
     }
 }
+
+test "random lines never trap MCP's reader, and each is a message, a notification or said bad" {
+    verify.property(seed: 11, trials: 2_000) { mut t =>
+        let n = t.uint_span(0, 96)
+        let bytes: Vec<u8> = []
+        let pieces: Vec<str> = ["{", "}", "\"jsonrpc\":\"2.0\"", "\"id\":", "\"method\":", "\"params\":", ",", "\"", "null", "[", "]", "1e999", "\\u0000", "\u{202E}"]
+        for _ in 0..n {
+            if t.uint_span(0, 3) == 0 { bytes.push(t.draw<u8>()) } else {
+                let p = pieces[t.uint_span(0, pieces.len() - 1)]
+                for b in std.bytes.of_str(p) { bytes.push(b) }
+            }
+        }
+        let m = read_line(bytes.view_of())
+        m is .Request { .. } || m is .Notification { .. } || m is .Bad { .. }
+    }
+}
