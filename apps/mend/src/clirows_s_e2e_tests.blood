@@ -484,13 +484,14 @@ test "cli rows S: each command that needs only a server, run as built" {
             let lv = as(cli, dan, ["leave"], "")?
             check(mut failures, lv.code != 0 && lv.err.contains("only organization"), "19: mend leave from one's only organization is refused in words: $lv")
             // Ada is the last owner of both of hers, so Bob, a member, joins the second and
-            // leaves it, with the first to be in.
+            // leaves it, with the first to be in. His reset (21) ended his key with every sign-in,
+            // so he joins by his login and password, as an account that exists does.
             let bi_args: Vec<str> = ["invite"]
             for x in p { bi_args.push(x.clone()) }
             let binv = link_in("${as(cli, ada, bi_args, "")?.out}")
             let bob2_file = std.path.join(root, "bob2.join")
             std.sys.Fs.write(bob2_file, std.bytes.of_str("$binv\nbob-pass-new-0123456\n"))?
-            let jb = as(cli, bob, ["join", "--as-me", "--login", "bob", "--password-file", bob2_file.clone()], "")?
+            let jb = as(cli, bob, ["join", "--name", "Bob", "--login", "bob", "--password-file", bob2_file.clone()], "")?
             let lva = as(cli, bob, ["leave"], "")?
             check(mut failures, ok(jb) && ok(lva), "19: mend leave, with another organization to be in: $jb / $lva")
             // 3: the browser's approval, done as a browser does: signed in on the page, then approved.
