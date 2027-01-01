@@ -1,0 +1,76 @@
+namespace mend.server
+
+// The console's terminal on a real node (docs/blood-terminals.md, "The console"): the server with
+// the console's build, a node and a Docker workspace, then a real browser through the console
+// (web/e2e/node, Playwright) typing in a real shell, reading its output back, a coloured listing
+// and diff, a resize reaching the PTY, and top and vi run and left. The browser's pictures are its
+// by-product, kept by CI a short while. Everything in them is made up: the person, the project and
+// its repository. It starts a server, a node and containers, so CI runs it (suite `console-node`).
+
+/// The console's build (`pnpm -C web build`'s `dist`), and the console's source, to run its browser suite from.
+priv const WEB_DIST_ENV: str = "MEND_WEB_DIST"
+priv const WEB_DIR_ENV: str = "MEND_WEB_DIR"
+
+@tag("db")
+@tag("console-node")
+@timeout(ms: 900_000)
+test "the console's terminal on a real node: typed in a real shell and read back, coloured, resized, and top and vi run and left, in a browser" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "the console's terminal on a real node: typed in a real shell and read back, coloured, resized, and top and vi run and left, in a browser"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let dist = std.sys.Env.var(WEB_DIST_ENV) ?? ""
+        let web = std.sys.Env.var(WEB_DIR_ENV) ?? ""
+        if dist.is_empty() || web.is_empty() || !(std.sys.Fs.exists(std.path.join(dist, "manifest.json")) ?? false) {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" drives the console in a browser; set $WEB_DIST_ENV to its build and $WEB_DIR_ENV to web/, with Playwright's Chromium installed")
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        // A made-up project: a cart, its build script, and the stand-in agents.
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let made = sh_run("set -e; cd ${quote(repo)}; mkdir -p src scripts; printf 'export const total = (items) => items.length;\\n' > src/cart.ts; printf '#!/bin/sh\\nexec node build.js\\n' > scripts/build.sh; chmod +x scripts/build.sh; printf '# Checkout\\n\\nThe cart and its total.\\n' > README.md; git add -A; git commit -qm 'The cart and its build'")?
+        check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the made-up project is committed: ${made.stderr}")
+        // A person who signs in with a password: made up, for this database alone.
+        let key_file = rig_path(r, "ada.key")
+        std.sys.Fs.write(key_file, std.bytes.of_str("${r.key}\n"))?
+        let password = "made-up-${r.db}"
+        let set = sh_run("printf '%s\\n' ${quote(password)} | ${quote(r.kit.server)} set-password --key-file ${quote(key_file)} --login ada --database-url ${quote(r.db_url)}")?
+        check(mut failures, set.status == (std.sys.Exit.Code { code: 0 }), "Ada has a password: ${set.stderr}")
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let browser_log = rig_path(r, "browser.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--web", dist.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], [])
+        let ran = try {
+            connect_test_login(port, r.key, test_agent())?
+            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"checkout\",\"repositories\":[${std.json.encode(repo)}]}")?
+            let pid = json_field(p.body, "id")
+            let s = call(port, "POST", "/sessions", r.key, "{\"project_id\":\"$pid\",\"agent\":\"${test_agent()}\",\"title\":\"Fix the cart total\"}")?
+            let sid = json_field(s.body, "id")
+            // Its workspace runs once a turn ran there.
+            let t1 = prompt(port, r.key, sid, "Fix the cart total.", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
+            check(mut failures, o1 == "completed", "the first turn completed: $o1")
+            // The browser, through the console: its own run, its output in a file of the rig's.
+            let line = "cd ${quote(web)} && MEND_E2E_NODE_URL=${quote("http://127.0.0.1:$port")} MEND_E2E_NODE_LOGIN=ada MEND_E2E_NODE_PASSWORD=${quote(password)} MEND_E2E_NODE_SESSION=${quote(sid)} pnpm exec playwright test --config e2e/node/playwright.config.ts > ${quote(browser_log)} 2>&1"
+            let b = sh_run(line)?
+            check(mut failures, b.status == (std.sys.Exit.Code { code: 0 }), "the browser's run passed:\n${tn_tail(browser_log, 80)}")
+            // The workspace's own agent goes on beside it.
+            let t2 = prompt(port, r.key, sid, "And the tax.", mut failures)?
+            let (_, o2) = turn_text(read_until_settled(port, r.key, sid, t2, 300_000)?.view_of(), t2)
+            check(mut failures, o2 == "completed", "the agent's next turn completes after the terminal: $o2")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node's last lines:\n${tn_tail(node_log, 60)}\nserver's last lines:\n${tn_tail(server_log, 60)}") }
+        assert report(failures)
+    }
+}

@@ -6,6 +6,8 @@ import { defineConfig } from "@playwright/test";
  */
 export default defineConfig({
   testDir: "e2e",
+  // A real node's: run by the Blood test that starts it (e2e/node/playwright.config.ts).
+  testIgnore: ["node/**"],
   outputDir: "e2e/.out/results",
   snapshotPathTemplate: "{testDir}/aria/{arg}{ext}",
   globalSetup: "./e2e/global-setup.ts",

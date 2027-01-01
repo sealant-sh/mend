@@ -1,0 +1,137 @@
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { expect, type FrameLocator, type Page, test } from "@playwright/test";
+
+/**
+ * The console's terminal on a real shell, in a Docker workspace on a real node: typed, its output
+ * read back, coloured, resized, and a full-screen program run and left, in the light and the dark
+ * and on a phone with its keyboard open. The Blood test `console_node_e2e_tests.blood` starts the
+ * server, the node and the workspace, and names them here; the pictures are this test's
+ * by-product, kept by CI a short while. Everything in them is made up: the person, the project, its
+ * repository. Nothing of the environment is printed.
+ */
+
+const need = (name: string): string => {
+  const v = process.env[name];
+  if (v === undefined || v === "") throw new Error(`${name} is not set: this run is the Blood test console_node_e2e_tests.blood's, which starts the server and the node`);
+  return v;
+};
+const url = need("MEND_E2E_NODE_URL");
+const login = need("MEND_E2E_NODE_LOGIN");
+const password = need("MEND_E2E_NODE_PASSWORD");
+const session = need("MEND_E2E_NODE_SESSION");
+
+const shots = join(dirname(fileURLToPath(import.meta.url)), "..", ".out", "node");
+mkdirSync(shots, { recursive: true });
+const shot = (page: Page, name: string) => page.screenshot({ path: join(shots, `${name}.png`) });
+
+const shown = (page: Page): FrameLocator => page.locator("iframe[title^=Terminal]:visible").contentFrame();
+const rows = (page: Page) => shown(page).locator(".xterm-rows");
+
+/** A line typed into the shell. */
+const run = async (page: Page, line: string) => {
+  await shown(page).locator(".xterm-helper-textarea").focus();
+  await page.keyboard.type(line);
+  await page.keyboard.press("Enter");
+};
+
+/** A mark the shell prints once what came before it ran: `printf '%s-%s\n' a b` prints `a-b`, which the typed line doesn't hold. */
+const mark = async (page: Page, a: string, b: string) => {
+  await run(page, `printf '%s-%s\\n' ${a} ${b}`);
+  await expect(rows(page)).toContainText(`${a}-${b}`);
+};
+
+/** The terminal's columns, as the shell reads them from its PTY. */
+const columns = async (page: Page, tag: string): Promise<number> => {
+  await run(page, `printf '${tag}-%s-cols\\n' "$(tput cols)"`);
+  const re = new RegExp(`${tag}-(\\d+)-cols`);
+  await expect(rows(page)).toContainText(re);
+  const m = re.exec((await rows(page).textContent()) ?? "");
+  return Number(m?.[1] ?? "0");
+};
+
+/** The terminal drawn in the light or the dark: the frame's page takes the theme's background. */
+const themed = async (page: Page, scheme: "light" | "dark") => {
+  await page.emulateMedia({ colorScheme: scheme });
+  await expect
+    .poll(async () => {
+      const bg = await shown(page)
+        .locator("body")
+        .evaluate((b) => getComputedStyle(b).backgroundColor);
+      const [r = 0, g = 0, bl = 0] = (bg.match(/\d+/g) ?? []).map(Number);
+      return r + g + bl > 382 ? "light" : "dark";
+    })
+    .toBe(scheme);
+};
+
+test("the console's terminal on a real shell: typed, read back, coloured, resized, a full-screen program run and left", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto(`${url}/sign-in`);
+  await page.getByLabel("Login").fill(login);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("link", { name: "Home" })).toBeVisible();
+  await page.goto(`${url}/s/${session}`);
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await page.getByRole("button", { name: "Open a terminal" }).click();
+
+  // Typed, run by the shell in the repository as the agent's user, and read back.
+  await mark(page, "ready", "1");
+  await run(page, "pwd; id -un");
+  await expect(rows(page)).toContainText("/workspace/repo");
+  await expect(rows(page)).toContainText("agent");
+
+  // Coloured output: a listing and a diff, drawn in the terminal's own colours.
+  await run(page, "printf 'export const total = (items) => items.reduce((n, i) => n + i.price * i.qty, 0);\\n' > src/cart.ts");
+  await run(page, "clear; ls --color=always -l src scripts; git --no-pager diff --color=always");
+  await mark(page, "shown", "2");
+  await expect(rows(page)).toContainText("build.sh");
+  await expect(rows(page)).toContainText("+export const total");
+  expect(await shown(page).locator(".xterm-rows span[class*='xterm-fg-']").count()).toBeGreaterThan(0);
+  await themed(page, "light");
+  await shot(page, "terminal-colours-light-1280");
+  await themed(page, "dark");
+  await shot(page, "terminal-colours-dark-1280");
+
+  // Resized: the window narrower, the PTY with it.
+  const wide = await columns(page, "wide");
+  await page.setViewportSize({ width: 900, height: 700 });
+  await expect.poll(() => columns(page, `narrow${Date.now() % 1000}`)).toBeLessThan(wide);
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  // A full-screen program the image has, run and left: top, on the alternate screen, then q.
+  await run(page, "top -d 1");
+  await expect(rows(page)).toContainText("load average");
+  await shot(page, "terminal-top-dark-1280");
+  await shown(page).locator(".xterm-helper-textarea").focus();
+  await page.keyboard.press("q");
+  await mark(page, "after", "top");
+  await expect(rows(page)).not.toContainText("load average");
+
+  // And vi, in the light: a file open, then :q! back to the shell.
+  await themed(page, "light");
+  await run(page, "vi src/cart.ts");
+  await expect(rows(page)).toContainText('"src/cart.ts"');
+  await shot(page, "terminal-vi-light-1280");
+  await shown(page).locator(".xterm-helper-textarea").focus();
+  await page.keyboard.press("Escape");
+  await page.keyboard.type(":q!");
+  await page.keyboard.press("Enter");
+  await mark(page, "after", "vi");
+
+  // A phone, its keyboard open: the page shortened as a keyboard shortens it, the key row above.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await run(page, "clear; git --no-pager log --oneline --color=always -3");
+  await mark(page, "phone", "3");
+  await page.setViewportSize({ width: 390, height: 500 });
+  await expect(page.getByRole("button", { name: "Ctrl+C" })).toBeInViewport();
+  await shot(page, "terminal-phone-keyboard-390");
+
+  // Ended by its ×: the shell goes, in words.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole("button", { name: "End Terminal 1" }).click();
+  await expect(page.getByRole("button", { name: "Open a terminal" })).toBeVisible();
+});
