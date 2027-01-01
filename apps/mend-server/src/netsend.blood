@@ -43,12 +43,13 @@ priv fn ensure_network(mut e: Engine, i: u64, session_id: str, always: bool = fa
 /// sent its policy now. One query for all of them.
 priv fn sweep_network(mut e: Engine) needs { std.Log, sql.Db, std.sys.Clock } fails { sql.Error } {
     let held: Vec<(u64, str, u64)> = []
+    let seen: Set<str> = Set.new()
     let ids: Vec<str> = []
     for i in 0..e.links.len() {
         if e.links[i].replaced || !e.links[i].hello { continue }
         for sid in e.links[i].network.keys_view() {
             held.push((i, sid.clone(), e.links[i].network.lookup(sid) ?? 0))
-            if !ids.contains(sid) { ids.push(sid.clone()) }
+            if seen.insert_str_view(sid) { ids.push(sid.clone()) }
         }
     }
     if ids.is_empty() { return }

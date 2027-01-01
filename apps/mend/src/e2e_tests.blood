@@ -134,7 +134,8 @@ priv fn start_server_env(bin: str, url: str, port: u16, extra: Vec<str>, env: Ve
 /// Sends `signal` to the server, waits for it to end, and returns its log.
 priv fn end_server(move s: Srv, signal: i32) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let Srv { child, port: _, log } = move s
-    let _ = try std.sys.Process.kill(child.pid().to_u64(), signal)
+    // A held child, signalled only while it runs: one reaped has given its pid back.
+    let _ = testkill.signal_child(mut child, signal)
     let closed = try child.close()
     let text = srv_log(log)
     // A log that is not there is gone already.
@@ -224,7 +225,7 @@ priv fn finish_cli(move c: Cli, ms: u64) -> Ran needs { std.sys.Process, std.sys
     }
     let _ = polled
     let Cli { child, out, err } = move mine
-    if status is .None { let _ = try std.sys.Process.kill(child.pid().to_u64(), 9) }
+    if status is .None { let _ = testkill.signal_child(mut child, 9) }
     let rest = child.close()?
     let code: u8 = match status {
         .Some(.Code { code }) => code,
@@ -240,7 +241,7 @@ priv fn run_cli(bin: str, env: Vec<str>, args: Vec<str>, stdin: str) -> Ran need
     finish_cli(spawn_cli(bin, env, args, stdin)?, 60_000)?
 }
 
-priv fn signal_cli(c: Cli, sig: i32) needs { std.sys.Process } { let _ = try std.sys.Process.kill(c.child.pid().to_u64(), sig) }
+priv fn signal_cli(mut c: Cli, sig: i32) needs { std.sys.Process } { let _ = testkill.signal_child(mut c.child, sig) }
 
 /// The text of every `turn.text` line of `mend attach --json`, in order, and whether their
 /// sequence numbers only ever rose.
@@ -626,10 +627,10 @@ priv fn ctrl_c_while_sending(cli: str, env: Vec<str>, config: pg.Config, short: 
     }
     let waiting = try until_prompt_waits(mut c, config, 30_000)
     check(mut failures, waiting is .Ok(true), "the prompt reached the server and waits on the lock")
-    signal_cli(c, 2)
+    signal_cli(mut c, 2)
     let told = try pump_until(mut c, 30_000, { _, err => err.contains("Press Ctrl-C again") })
     check(mut failures, told is .Ok(true), "the first Ctrl-C said it waits for the answer: ${err_of(c)}")
-    if presses > 1 { signal_cli(c, 2) } else { unlock_now(mut held) }
+    if presses > 1 { signal_cli(mut c, 2) } else { unlock_now(mut held) }
     let t0 = now_ns()
     let finished = try finish_cli(move c, 30_000)
     let took = (now_ns() - t0) / 1_000_000
@@ -665,7 +666,7 @@ test "Ctrl-C detaches and leaves the agent working; while a prompt is being sent
             let c = spawn_cli(cli, env, ["codex", "one two three four five six seven eight nine ten"], "")?
             let some = try pump_until(mut c, 300_000, { out, _ => !out.is_empty() })
             check(mut failures, some is .Ok(true), "the reply began")
-            signal_cli(c, 2)
+            signal_cli(mut c, 2)
             let detached = finish_cli(move c, 30_000)?
             let short = attach_id(detached.err)
             check(mut failures, detached.code == 1 && detached.err.contains("keeps working") && !short.is_empty() && detached.err.contains("mend stop $short"), "Ctrl-C detached and said how to come back: $detached")

@@ -286,8 +286,10 @@ export interface Settled {
   readonly stopped: boolean;
 }
 
+// A secret goes with no delivery: the server keeps how one is delivered now, so an import never
+// makes a Brokered secret Direct, and a name new to the secrets is Direct.
 const changeOf = (name: string, p: Planned, move = false): EnvChange =>
-  p.lane === "secret" ? { name, lane: "secret", value: p.value, delivery: "direct", ...(move ? { move: true } : {}) } : { name, lane: "variable", value: p.value };
+  p.lane === "secret" ? { name, lane: "secret", value: p.value, ...(move ? { move: true } : {}) } : { name, lane: "variable", value: p.value };
 
 /**
  * A plan with the person's answers: each entry that can be stored, in its lane (a secret Direct);
@@ -315,9 +317,22 @@ export const settle = (plan: ReadonlyArray<Planned>, answers: Readonly<Record<st
   return { changes, leftOut, unanswered, stopped };
 };
 
-/** How a secret reaches the workspace, in words. */
-export const deliveryWords = (delivery: string | undefined): string =>
-  delivery === "brokered" ? "Brokered: Mend keeps it out of the workspace, and sets it in one header for the hosts it names." : "Direct: in the environment of the agent and what it runs.";
+/** Where a Brokered secret goes, in the words `mend env` uses (`reach_text`). */
+export const reachWords = (e: EnvEntry): string => {
+  const ports = e.ports ?? [];
+  const on = ports.length === 0 || (ports.length === 1 && ports[0] === 443) ? "" : ` on port ${ports.join(", ")}`;
+  const methods = (e.methods ?? []).length === 0 ? "any method" : (e.methods ?? []).join(", ");
+  const paths = (e.paths ?? []).length === 0 ? "any path" : `paths ${(e.paths ?? []).join(", ")}`;
+  return `in the ${e.header ?? ""} header to ${(e.hosts ?? []).join(", ")}${on}, for ${methods} and ${paths}`;
+};
+
+/** How a secret reaches the workspace, in words: a Brokered one as `mend env` says it, with each
+ * host the project's policy does not reach now. */
+export const deliveryWords = (e: EnvEntry): string => {
+  if (e.delivery !== "brokered") return "Direct: in the environment of the agent and what it runs.";
+  const gone = (e.unreached ?? []).length === 0 ? "" : ` The project's network policy does not reach ${(e.unreached ?? []).join(", ")} now, so the proxy sends it nowhere there.`;
+  return `Brokered, as ${e.placeholder ?? ""}, ${reachWords(e)}.${gone}`;
+};
 
 /** A refusal of a change, in words: the server's own, which name every change at fault. */
 export const envRefusal = (f: Failure): Words & { readonly stale: boolean } => {

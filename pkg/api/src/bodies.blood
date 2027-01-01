@@ -821,8 +821,14 @@ pub struct EnvDraft {
 }
 
 /// One change of `EnvDraft`. `lane` is `variable` or `secret`; a secret's `delivery` is `direct`
-/// (the only one this version takes). `value` is held as a secret from the body on, a variable's
-/// too, since one body carries either; `remove` removes `name` whichever lane it is in. `move`
+/// (its value in the workspace's environment) or `brokered` (the workspace holds a placeholder, and
+/// its proxy puts the value in `header` of the requests to `hosts` on `ports`, with `methods` and
+/// under `paths` when they are given). A secret's change with no `delivery` keeps how it is
+/// delivered now, its rule and placeholder too, and is Direct only for a name new to the secrets:
+/// a new value alone is just that, and an explicit `direct` makes a Brokered secret Direct. `value`
+/// is held as a secret from the body on, a variable's too, since one body carries either. `keep`:
+/// keep a Brokered secret's value and change only where it goes, which is refused with 409
+/// `value_needed` unless it only narrows. `remove` removes `name` whichever lane it is in. `move`
 /// (`moves`) sets a secret over a variable of the same name, which it replaces in the same change,
 /// at one revision, never without either: someone who finds a password in a variable takes it out
 /// of everyone's sight. Without it a name in the other lane is refused (`other_lane`). Only a
@@ -832,7 +838,13 @@ pub struct EnvItem {
     pub name: str
     pub lane: str = "variable"
     pub value: std.Redacted<str> = std.Redacted.new("")
-    pub delivery: str = "direct"
+    pub delivery: str = ""
+    pub header: str = ""
+    pub hosts: Vec<str> = []
+    pub ports: Vec<u64> = []
+    pub methods: Vec<str> = []
+    pub paths: Vec<str> = []
+    pub keep: bool = false
     pub remove: bool = false
     @std.Json(rename: "move") pub moves: bool = false
 }
@@ -842,12 +854,21 @@ pub const ENV_CHANGES_MAX: u64 = 400
 
 /// One of a project's variables or secrets as anyone who sees the project reads it: a secret's
 /// `value` is never here, only how it is delivered, who set it last (`set_by`, a person's id) and
-/// when.
+/// when. A Brokered secret says where it goes, and the `placeholder` the workspace holds in its
+/// place; `unreached` names each of its hosts the project's network policy does not reach now, where
+/// the proxy sends it nowhere.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct EnvEntry {
     pub name: str
     @std.Json(omit_empty) pub value: str = ""
     @std.Json(omit_empty) pub delivery: str = ""
+    @std.Json(omit_empty) pub placeholder: str = ""
+    @std.Json(omit_empty) pub header: str = ""
+    @std.Json(omit_empty) pub hosts: Vec<str> = []
+    @std.Json(omit_empty) pub ports: Vec<u64> = []
+    @std.Json(omit_empty) pub methods: Vec<str> = []
+    @std.Json(omit_empty) pub paths: Vec<str> = []
+    @std.Json(omit_empty) pub unreached: Vec<str> = []
     @std.Json(omit_empty) pub set_by: str = ""
     @std.Json(omit_empty) pub set_at: str = ""
 }

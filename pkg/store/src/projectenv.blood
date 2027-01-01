@@ -1,8 +1,10 @@
 namespace store
 
 // A project's variables and secrets (docs/blood-project-env.md): `project_env`, and the project's
-// `env_revision`, which every change moves. A secret's value comes here sealed by the server and
-// leaves only to be opened for a node; no read for a person returns it.
+// `env_revision`, which every change moves, and `env_direct_revision`, which only a change of what
+// an agent's environment holds moves. A secret's value comes here sealed by the server and leaves
+// only to be opened for a node; no read for a person returns it. A Brokered secret's `rule` says
+// where the workspace's proxy puts it, and its `placeholder` is what the workspace holds instead.
 
 /// One entry as a person reads it: a secret's `value` is always "".
 @derive(sql.Row, Eq, Show)
@@ -11,6 +13,10 @@ pub struct EnvRow {
     pub lane: str
     pub value: str
     pub delivery: str
+    /// A Brokered secret's rule, as JSON (`egress.BrokeredRule`'s fields), and the placeholder the
+    /// workspace holds in its place; "" for any other.
+    pub rule: str = ""
+    pub placeholder: str = ""
     pub set_by: str
     pub set_at: str
 }
@@ -43,7 +49,7 @@ pub fn project_has_secrets(project: str) -> bool needs { sql.Db } fails { sql.Er
 
 priv fn env_rows(project: str) -> Vec<EnvRow> needs { sql.Db } fails { sql.Error } {
     let at = iso("set_at")
-    sql"SELECT name, lane, CASE WHEN lane = 'variable' THEN value ELSE '' END AS value, delivery, coalesce(set_by::text, '') AS set_by, ${sql.frag(at)} AS set_at FROM project_env WHERE project_id = $project::uuid ORDER BY lane DESC, name".query_as<EnvRow>()?
+    sql"SELECT name, lane, CASE WHEN lane = 'variable' THEN value ELSE '' END AS value, delivery, coalesce(rule::text, '') AS rule, placeholder, coalesce(set_by::text, '') AS set_by, ${sql.frag(at)} AS set_at FROM project_env WHERE project_id = $project::uuid ORDER BY lane DESC, name".query_as<EnvRow>()?
 }
 
 /// A change of one entry, as the route checked it. `sealed` is a secret's value as the server
@@ -60,6 +66,12 @@ pub struct EnvChange {
     pub remove: bool = false
     /// A secret that replaces a variable of the same name, in the same change (`EnvItem.moves`).
     pub moves: bool = false
+    /// A Brokered secret's rule, as JSON, and its placeholder: the one it has, or a new one.
+    pub rule: str = ""
+    pub placeholder: str = ""
+    /// Keep the secret's sealed value, and change only where it goes (the route checked that
+    /// this only narrows it): `sealed` and `bytes` are not read.
+    pub keep_value: bool = false
 }
 
 /// One change of `set_env`'s that cannot be made, and why, in words that hold no value.
@@ -86,7 +98,16 @@ pub enum EnvSet {
 }
 
 @derive(sql.Row)
-priv struct EnvHeld { name: str, lane: str, bytes: i64 }
+priv struct EnvHeld { name: str, lane: str, delivery: str, bytes: i64 }
+
+/// Whether change `c` of an entry held as `held` changes what an agent's environment holds: a
+/// variable, a Direct secret, or a Brokered secret's placeholder coming or going. A Brokered
+/// secret that stays Brokered keeps its placeholder, and its value is the proxy's alone.
+priv fn moves_direct(held: Option<EnvHeld>, c: EnvChange) -> bool {
+    if c.remove { return true }
+    let .Some(h) = held else { return true }
+    !(h.delivery == "brokered" && c.delivery == "brokered")
+}
 
 /// What a change made, for the sessions to be told once it is in.
 priv struct EnvMade {
@@ -123,13 +144,16 @@ priv fn change_env(g: access.Grant, changes: Vec<EnvChange>, expected: i64, op: 
         let .Some(now) = tx.scalar_opt<i64>(sql"SELECT env_revision FROM projects WHERE id = $id::uuid FOR NO KEY UPDATE")? else { return EnvMade { set: EnvSet.NotFound } }
         if !hold(tx, g)? { return EnvMade { set: EnvSet.NotFound } }
         if now != expected { return EnvMade { set: EnvSet.Stale { now } } }
-        let held = tx.query_as<EnvHeld>(sql"SELECT name, lane, bytes FROM project_env WHERE project_id = $id::uuid")?
+        let held = tx.query_as<EnvHeld>(sql"SELECT name, lane, delivery, bytes FROM project_env WHERE project_id = $id::uuid")?
         let faults: Vec<EnvFault> = []
         for c in changes {
             let lane_now = held.find { h => h.name == c.name }
             match lane_now {
-                .None => if c.remove { faults.push(EnvFault { name: c.name.clone(), code: "absent", why: "the project has no variable or secret named ${c.name}" }) },
-                .Some(h) => if !c.remove && h.lane != c.lane && !(c.moves && h.lane == "variable" && c.lane == "secret") { faults.push(EnvFault { name: c.name.clone(), code: "other_lane", why: other_lane_words(c.name, h.lane) }) },
+                .None => if c.remove || c.keep_value { faults.push(EnvFault { name: c.name.clone(), code: "absent", why: "the project has no variable or secret named ${c.name}" }) },
+                .Some(h) => {
+                    if !c.remove && h.lane != c.lane && !(c.moves && h.lane == "variable" && c.lane == "secret") { faults.push(EnvFault { name: c.name.clone(), code: "other_lane", why: other_lane_words(c.name, h.lane) }) }
+                    else if c.keep_value && h.delivery != "brokered" { faults.push(EnvFault { name: c.name.clone(), code: "value_needed", why: "${c.name} is not Brokered: give its value to change where it goes" }) }
+                },
             }
         }
         if !faults.is_empty() { return EnvMade { set: EnvSet.Refused { faults } } }
@@ -144,28 +168,34 @@ priv fn change_env(g: access.Grant, changes: Vec<EnvChange>, expected: i64, op: 
         for c in changes {
             if c.remove { continue }
             count += 1
-            bytes += if c.bytes < 0 { 0 } else { c.bytes.to_u64() }
+            let b = if c.keep_value { match (held.find { h => h.name == c.name }) { .Some(h) => h.bytes, .None => 0 } } else { c.bytes }
+            bytes += if b < 0 { 0 } else { b.to_u64() }
         }
         let over = projectenv.totals_problem(count, bytes)
         if !over.is_empty() { return EnvMade { set: EnvSet.Over { why: over } } }
         if !claim_op(tx, by, op, "")? { return EnvMade { set: EnvSet.NotFound } }
         let next = now + 1
+        let direct = false
         for c in changes {
+            let held_now: Option<EnvHeld> = match (held.find { h => h.name == c.name }) { .Some(h) => .Some(EnvHeld { name: h.name.clone(), lane: h.lane.clone(), delivery: h.delivery.clone(), bytes: h.bytes }), .None => .None }
+            if moves_direct(held_now, c) { direct = true }
             let name = c.name.clone()
             let lane_now: Option<str> = match (held.find { h => h.name == c.name }) { .Some(h) => .Some(h.lane.clone()), .None => .None }
             // A removal names no lane: it is audited in the lane it was held in.
             let lane = if c.remove { lane_now.clone() ?? c.lane.clone() } else { c.lane.clone() }
             if c.remove {
                 let _ = tx.exec(sql"DELETE FROM project_env WHERE project_id = $id::uuid AND name = $name")?
+            } else if c.keep_value {
+                let _ = tx.exec(sql"UPDATE project_env SET rule = nullif(${c.rule}, '')::jsonb, set_by = $by::uuid, set_at = now() WHERE project_id = $id::uuid AND name = $name")?
             } else if c.lane == "secret" {
-                let _ = tx.exec(sql"INSERT INTO project_env (project_id, name, lane, value, sealed, delivery, bytes, set_by, set_at) VALUES ($id::uuid, $name, 'secret', '', ${c.sealed}, ${c.delivery}, ${c.bytes}, $by::uuid, now()) ON CONFLICT (project_id, name) DO UPDATE SET lane = 'secret', value = '', sealed = EXCLUDED.sealed, delivery = EXCLUDED.delivery, bytes = EXCLUDED.bytes, set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at")?
+                let _ = tx.exec(sql"INSERT INTO project_env (project_id, name, lane, value, sealed, delivery, rule, placeholder, bytes, set_by, set_at) VALUES ($id::uuid, $name, 'secret', '', ${c.sealed}, ${c.delivery}, nullif(${c.rule}, '')::jsonb, ${c.placeholder}, ${c.bytes}, $by::uuid, now()) ON CONFLICT (project_id, name) DO UPDATE SET lane = 'secret', value = '', sealed = EXCLUDED.sealed, delivery = EXCLUDED.delivery, rule = EXCLUDED.rule, placeholder = EXCLUDED.placeholder, bytes = EXCLUDED.bytes, set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at")?
             } else {
                 let _ = tx.exec(sql"INSERT INTO project_env (project_id, name, lane, value, delivery, bytes, set_by, set_at) VALUES ($id::uuid, $name, 'variable', ${c.value}, 'direct', ${c.bytes}, $by::uuid, now()) ON CONFLICT (project_id, name) DO UPDATE SET value = EXCLUDED.value, bytes = EXCLUDED.bytes, set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at")?
             }
             let what = env_change_of(c, lane_now)
             audit(tx, org, by, api.AuditAction.ProjectEnvChanged, id, sql"jsonb_build_object('name', $name::text, 'lane', $lane::text, 'change', $what::text, 'from', $now::bigint, 'revision', $next::bigint)")?
         }
-        let _ = tx.exec(sql"UPDATE projects SET env_revision = $next WHERE id = $id::uuid")?
+        let _ = tx.exec(sql"UPDATE projects SET env_revision = $next, env_direct_revision = CASE WHEN $direct THEN $next ELSE env_direct_revision END WHERE id = $id::uuid")?
         let n = changes.len().to_i64()
         let one_name = if n == 1 { changes[0].name.clone() } else { "" }
         let one_change = if n != 1 { "" } else { env_change_of(changes[0], match (held.find { h => h.name == changes[0].name }) { .Some(h) => .Some(h.lane.clone()), .None => .None }) }
@@ -225,23 +255,38 @@ pub struct EnvForNode {
     pub value: str
     pub sealed: Option<Vec<u8>>
     pub delivery: str
+    pub rule: str = ""
+    pub placeholder: str = ""
 }
 
 @derive(Eq, Show)
 pub struct SessionEnv {
     pub project: str
     pub revision: i64
+    /// The revision of what the agent's environment holds: the agent starts again only for another.
+    pub direct_revision: i64 = 0
     pub rows: Vec<EnvForNode>
 }
+
+@derive(sql.Row, Copy)
+priv struct EnvRevisions { revision: i64, direct_revision: i64 }
 
 /// The variables and secrets of session `session_id`'s project, for the server to send its node:
 /// `None` for a session that is deleted or gone.
 pub fn session_env(session_id: str) -> Option<SessionEnv> needs { sql.Db } fails { sql.Error } {
     let .Some(p) = sql"SELECT p.id::text AS id FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $session_id::uuid AND s.deleted_at IS NULL".query_opt<IdRow>()? else { return .None }
     let pid = p.id.clone()
-    let revision = sql"SELECT env_revision FROM projects WHERE id = $pid::uuid".scalar<i64>()?
-    let rows = sql"SELECT name, lane, value, sealed, delivery FROM project_env WHERE project_id = $pid::uuid ORDER BY name".query_as<EnvForNode>()?
-    .Some(SessionEnv { project: pid, revision, rows })
+    let r = sql"SELECT env_revision AS revision, env_direct_revision AS direct_revision FROM projects WHERE id = $pid::uuid".query_one<EnvRevisions>()?
+    let rows = sql"SELECT name, lane, value, sealed, delivery, coalesce(rule::text, '') AS rule, placeholder FROM project_env WHERE project_id = $pid::uuid ORDER BY name".query_as<EnvForNode>()?
+    .Some(SessionEnv { project: pid, revision: r.revision, direct_revision: r.direct_revision, rows })
+}
+
+/// The revision of the variables and secrets of each session of `ids` that is not deleted, for the
+/// engine's sweep: a session whose project's revision moved since its node was sent them is sent
+/// them again at once, for its Brokered secrets.
+pub fn session_env_revisions(ids: Vec<str>) -> Vec<SessionRevision> needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return [] }
+    sql"SELECT s.id::text AS id, p.env_revision AS revision FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id::text IN ${sql.list(ids)} AND s.deleted_at IS NULL".query_as<SessionRevision>()?
 }
 
 /// Drops project `project`'s variables and secrets, in `tx`, a project's deletion's: whatever else

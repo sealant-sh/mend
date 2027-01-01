@@ -114,11 +114,48 @@ test.describe("on a server that keeps secrets", () => {
     await expect(env.getByRole("list", { name: "Secrets" })).toContainText("DATABASE_URL");
     await expect(env).toContainText("None yet: ports, modes, switches and public addresses go here.");
     // One change, the server's own move: at the revision read, never without either.
-    expect(sent.at(-1)).toEqual({ changes: [{ name: "DATABASE_URL", lane: "secret", value: "postgres://app:madeup-password@db/app", delivery: "direct", move: true }], revision: 1 });
+    expect(sent.at(-1)).toEqual({ changes: [{ name: "DATABASE_URL", lane: "secret", value: "postgres://app:madeup-password@db/app", move: true }], revision: 1 });
     // The value is in no address and no storage, and gone from the page with its form.
     expect(page.url()).not.toContain("madeup-password");
     expect(await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }))).not.toContain("madeup-password");
     expect(await page.content()).not.toContain("madeup-password");
+  });
+
+  test("a Brokered secret's row says where it goes, as mend env says it, and Replace keeps it Brokered there", async ({ page, server, ada }) => {
+    const { op, id } = await project(server, ada);
+    // Made Brokered through the API, as `mend env set --brokered` makes one.
+    const made = await fetch(`${server.url}/projects/${id}/env`, {
+      method: "POST",
+      headers: { Cookie: op.cookie, Origin: server.url, "Content-Type": "application/json", "Mend-Operation": crypto.randomUUID() },
+      body: JSON.stringify({ changes: [{ name: "STRIPE_KEY", lane: "secret", delivery: "brokered", value: "sk_madeup_brokered_console_0001", header: "Authorization", hosts: ["api.stripe.com"], methods: ["GET"], paths: ["/v1/"] }], revision: 0 }),
+    });
+    expect(made.status).toBe(200);
+    const placeholder = ((await made.json()) as { secrets: { placeholder?: string }[] }).secrets[0]?.placeholder ?? "";
+    expect(placeholder).toMatch(/^mend_sec_[a-z0-9]{24}$/);
+    const sent: unknown[] = [];
+    await page.route(
+      (url) => url.pathname === `/projects/${id}/env`,
+      (r) => {
+        if (r.request().method() === "POST") sent.push(r.request().postDataJSON());
+        return r.fallback();
+      },
+    );
+    await signIn(page, server, ada);
+    await page.goto(`${server.url}/p/${id}`);
+    const env = page.getByRole("region", { name: "Variables and secrets" });
+    const list = env.getByRole("list", { name: "Secrets" });
+    await expect(list).toContainText(`Brokered, as ${placeholder}, in the authorization header to api.stripe.com, for GET and paths /v1/.`);
+    await env.getByRole("button", { name: "Replace STRIPE_KEY…" }).click();
+    const form = page.getByRole("form", { name: "Replace STRIPE_KEY" });
+    await form.getByLabel("Its new value", { exact: true }).fill("sk_madeup_brokered_console_0002");
+    await form.getByRole("button", { name: "Replace it" }).click();
+    await expect(env.getByRole("status")).toHaveText("STRIPE_KEY's new value is saved. It stays brokered, in the authorization header to api.stripe.com, for GET and paths /v1/, and reaches running workspaces at once. It is never shown again.");
+    // No delivery went: the server kept it Brokered, its placeholder and rule too.
+    expect(sent.at(-1)).toEqual({ changes: [{ name: "STRIPE_KEY", lane: "secret", value: "sk_madeup_brokered_console_0002" }], revision: 1 });
+    await expect(list).toContainText(`Brokered, as ${placeholder}, in the authorization header to api.stripe.com, for GET and paths /v1/.`);
+    const now = await op.get<{ secrets: { name: string; delivery?: string; placeholder?: string; hosts?: string[] }[] }>(`/projects/${id}/env`);
+    expect(now.body.secrets.find((s) => s.name === "STRIPE_KEY")).toMatchObject({ delivery: "brokered", placeholder, hosts: ["api.stripe.com"] });
+    expect(await page.content()).not.toContain("sk_madeup_brokered_console");
   });
 
   test("an import moves a name the project holds as a variable to the secrets, once asked, with a way back", async ({ page, server, ada }) => {

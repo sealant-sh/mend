@@ -1,0 +1,35 @@
+namespace egress
+
+test "a Brokered secret's rule is checked as the proxy takes it: one header, named hosts, ports, methods and paths" {
+    let r = brokered_rule(" Authorization ", ["API.Stripe.com", "api.stripe.com"], [], ["get", "post"], ["/v1/"])?
+    assert r == BrokeredRule { header: "authorization", hosts: ["api.stripe.com"], ports: [443], methods: ["GET", "POST"], paths: ["/v1/"] }
+    let refused = [
+        try brokered_rule("", ["api.stripe.com"], [], [], []),
+        try brokered_rule("host", ["api.stripe.com"], [], [], []),
+        try brokered_rule("proxy-authorization", ["api.stripe.com"], [], [], []),
+        try brokered_rule("x key", ["api.stripe.com"], [], [], []),
+        try brokered_rule("authorization", [], [], [], []),
+        try brokered_rule("authorization", ["*.stripe.com"], [], [], []),
+        try brokered_rule("authorization", ["10.0.0.5"], [], [], []),
+        try brokered_rule("authorization", ["api.stripe.com"], [0], [], []),
+        try brokered_rule("authorization", ["api.stripe.com"], [70_000], [], []),
+        try brokered_rule("authorization", ["api.stripe.com"], [], ["GE T"], []),
+        try brokered_rule("authorization", ["api.stripe.com"], [], [], ["v1/"]),
+        try brokered_rule("authorization", ["api.stripe.com"], [], [], ["/v1/../admin"]),
+    ]
+    for x in refused { assert x is .Err(_) }
+    let words = try brokered_rule("host", ["api.stripe.com"], [], [], [])
+    assert words is .Err(e) && e.message == "header: host frames or routes a request, and no secret goes in it"
+    let many: Vec<str> = []
+    for i in 0u64..17 { many.push("h$i.example.com") }
+    assert (try brokered_rule("authorization", many, [], [], [])) is .Err(_)
+}
+
+test "a Brokered secret's value is one the proxy takes: 8 bytes or more, one header line, apart from its placeholder" {
+    let ph = "mend_sec_abcdefghijklmnopqrstuvwx"
+    assert brokered_value_problem("sk_live_madeup_0001", ph) == ""
+    assert brokered_value_problem("short", ph) != ""
+    assert brokered_value_problem("abcdefghij", ph) == "a Brokered secret's value and its placeholder may not hold each other"
+    assert brokered_value_problem("line\nbreak-value", ph) != ""
+    assert brokered_value_problem("x".repeat(8193), ph) != ""
+}

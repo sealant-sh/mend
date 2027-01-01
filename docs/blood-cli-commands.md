@@ -58,7 +58,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `env` | `--json` `--project` | | S | object | cli rows S |
 | `env load` | `--all-secret` `--move` `--project` `--rename` `--secrets` `--skip` `--skip-unread` `--variables` `--yes` | | S | | cli rows S |
 | `env rm` | `--project` | | S | | cli rows S |
-| `env set` | `--move` `--project` `--secret` `--variable` | | S | | cli rows S |
+| `env set` | `--brokered` `--direct` `--header` `--host` `--keep` `--method` `--move` `--path` `--port` `--project` `--secret` `--variable` | | S | | cli rows S |
 | `export` | | `--json`: the resume test reads the branch from the repository; `--no-wait`: the export is waited for | N | object | a node cut off while its agent writes |
 | `invitations` | `--json` | | S | indented | cli rows S |
 | `invitations revoke` | | | S | | cli rows S |

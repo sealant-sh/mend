@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ProjectEnv } from "#/api/generated.ts";
 
-import { envRefusal, expands, looksSecret, nameProblem, parseDotenv, planOf, renameOf, secretWhy, settle, urlPassword, valueProblem } from "./env.ts";
+import { deliveryWords, type EnvEntry, envRefusal, expands, looksSecret, nameProblem, parseDotenv, planOf, reachWords, renameOf, secretWhy, settle, urlPassword, valueProblem } from "./env.ts";
 
 /**
  * The same rules as `pkg/projectenv`: the console reads a name and a `.env` file as the server and
@@ -127,7 +127,7 @@ describe("an import's plan", () => {
     expect(plan[1]).toMatchObject({ name: "STRIPE_KEY", lane: "variable", moves: false, rename: "" });
     expect(plan[1]?.refused).toBe("STRIPE_KEY is a secret now: remove it first, or make this a secret too.");
     const s = settle(plan, { DATABASE_URL: "move", STRIPE_KEY: "out" }, [], {});
-    expect(s).toEqual({ changes: [{ name: "DATABASE_URL", lane: "secret", value: "postgres://app:madeup@db/app", delivery: "direct", move: true }], leftOut: 1, unanswered: 0, stopped: false });
+    expect(s).toEqual({ changes: [{ name: "DATABASE_URL", lane: "secret", value: "postgres://app:madeup@db/app", move: true }], leftOut: 1, unanswered: 0, stopped: false });
     // A move asked of one with nothing to move is no answer; and a server that keeps no secrets offers none.
     expect(settle(plan, { STRIPE_KEY: "move" }, [], {}).unanswered).toBe(2);
     expect(planOf(parsed.entries, { ...held, keeps_secrets: false }, {})[0]?.moves).toBe(false);
@@ -153,7 +153,7 @@ describe("an import's plan", () => {
     expect(settle(plan, {}, parsed.unread, {})).toEqual({
       changes: [
         { name: "PORT", lane: "variable", value: "8080" },
-        { name: "GITHUB_TOKEN", lane: "secret", value: "ghp_madeup", delivery: "direct" },
+        { name: "GITHUB_TOKEN", lane: "secret", value: "ghp_madeup" },
       ],
       leftOut: 0,
       unanswered: 3,
@@ -165,7 +165,7 @@ describe("an import's plan", () => {
     expect(all.unanswered).toBe(0);
     expect(all.leftOut).toBe(2);
     expect(all.changes.map((c) => c.name)).toEqual(["PORT", "MYAPP_OPENAI_API_KEY", "GITHUB_TOKEN"]);
-    expect(all.changes[1]).toEqual({ name: "MYAPP_OPENAI_API_KEY", lane: "secret", value: "sk-madeup", delivery: "direct" });
+    expect(all.changes[1]).toEqual({ name: "MYAPP_OPENAI_API_KEY", lane: "secret", value: "sk-madeup" });
   });
 
   it("can't be saved after a quote that never closes, whatever is answered", () => {
@@ -180,5 +180,21 @@ describe("an import's plan", () => {
     expect(f("stale", "…").stale).toBe(true);
     expect(f("other_lane", "nothing was changed: PORT is a variable; remove it first").detail).toBe("PORT is a variable; remove it first.");
     expect(f("no_logins", "…").title).toBe("This server keeps no secrets.");
+  });
+});
+
+describe("a Brokered secret in the console", () => {
+  const brokered: EnvEntry = { name: "STRIPE_KEY", delivery: "brokered", placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", header: "authorization", hosts: ["api.stripe.com", "files.stripe.com"], ports: [443], methods: ["GET"], paths: ["/v1/"] };
+  it("says where it goes in the words mend env uses, and each host the policy does not reach", () => {
+    expect(deliveryWords(brokered)).toBe("Brokered, as mend_sec_abcdefghijklmnopqrstuvwx, in the authorization header to api.stripe.com, files.stripe.com, for GET and paths /v1/.");
+    expect(reachWords({ name: "K", header: "x-api-key", hosts: ["a.example"], ports: [8443] })).toBe("in the x-api-key header to a.example on port 8443, for any method and any path");
+    expect(deliveryWords({ ...brokered, unreached: ["files.stripe.com"] })).toContain("does not reach files.stripe.com now, so the proxy sends it nowhere there.");
+    expect(deliveryWords({ name: "D", delivery: "direct" })).toBe("Direct: in the environment of the agent and what it runs.");
+  });
+  it("is replaced or imported with no delivery, so the server keeps it Brokered", () => {
+    const plan = planOf(parseDotenv("STRIPE_KEY=sk_madeup_rotated_0001\n").entries, now({ secrets: [brokered] }), {});
+    const s = settle(plan, {}, [], {});
+    expect(s.changes).toEqual([{ name: "STRIPE_KEY", lane: "secret", value: "sk_madeup_rotated_0001" }]);
+    expect(s.changes.every((c) => !("delivery" in c))).toBe(true);
   });
 });

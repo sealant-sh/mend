@@ -10562,7 +10562,7 @@
             ]
           },
           "409": {
-            "description": "Conflict: stale, other_lane, absent, refused, over, operation_reused",
+            "description": "Conflict: stale, other_lane, absent, refused, value_needed, over, operation_reused",
             "content": {
               "application/json": {
                 "schema": {
@@ -10575,6 +10575,7 @@
               "other_lane",
               "absent",
               "refused",
+              "value_needed",
               "over",
               "operation_reused"
             ]
@@ -13843,6 +13844,45 @@
                   "type": "string",
                   "default": ""
                 },
+                "placeholder": {
+                  "type": "string",
+                  "default": ""
+                },
+                "header": {
+                  "type": "string",
+                  "default": ""
+                },
+                "hosts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "methods": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "unreached": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
                 "set_by": {
                   "type": "string",
                   "default": ""
@@ -13855,7 +13895,7 @@
               "required": [
                 "name"
               ],
-              "description": "One of a project's variables or secrets as anyone who sees the project reads it: a secret's\n`value` is never here, only how it is delivered, who set it last (`set_by`, a person's id) and\nwhen."
+              "description": "One of a project's variables or secrets as anyone who sees the project reads it: a secret's\n`value` is never here, only how it is delivered, who set it last (`set_by`, a person's id) and\nwhen. A Brokered secret says where it goes, and the `placeholder` the workspace holds in its\nplace; `unreached` names each of its hosts the project's network policy does not reach now, where\nthe proxy sends it nowhere."
             }
           },
           "secrets": {
@@ -13874,6 +13914,45 @@
                   "type": "string",
                   "default": ""
                 },
+                "placeholder": {
+                  "type": "string",
+                  "default": ""
+                },
+                "header": {
+                  "type": "string",
+                  "default": ""
+                },
+                "hosts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "methods": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "unreached": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
                 "set_by": {
                   "type": "string",
                   "default": ""
@@ -13886,7 +13965,7 @@
               "required": [
                 "name"
               ],
-              "description": "One of a project's variables or secrets as anyone who sees the project reads it: a secret's\n`value` is never here, only how it is delivered, who set it last (`set_by`, a person's id) and\nwhen."
+              "description": "One of a project's variables or secrets as anyone who sees the project reads it: a secret's\n`value` is never here, only how it is delivered, who set it last (`set_by`, a person's id) and\nwhen. A Brokered secret says where it goes, and the `placeholder` the workspace holds in its\nplace; `unreached` names each of its hosts the project's network policy does not reach now, where\nthe proxy sends it nowhere."
             }
           },
           "reach": {
@@ -13932,7 +14011,50 @@
                 },
                 "delivery": {
                   "type": "string",
-                  "description": "A secret's: `direct`, in the workspace's environment."
+                  "description": "A secret's: `direct`, in the workspace's environment, or `brokered`, put in by the workspace's proxy."
+                },
+                "header": {
+                  "type": "string",
+                  "default": "",
+                  "description": "A Brokered secret's header."
+                },
+                "hosts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "default": [],
+                  "description": "A Brokered secret's hosts: names, never addresses or wildcards."
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "default": [],
+                  "description": "A Brokered secret's ports: 443 when none are given."
+                },
+                "methods": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "default": [],
+                  "description": "The methods a Brokered secret goes with: any when none are given."
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "default": [],
+                  "description": "The path prefixes a Brokered secret goes to: any when none are given."
+                },
+                "keep": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Keep a Brokered secret's value and change only where it goes: only narrowing it."
                 },
                 "remove": {
                   "type": "boolean",

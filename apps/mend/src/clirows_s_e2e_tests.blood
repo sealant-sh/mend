@@ -143,6 +143,15 @@ priv fn bare(w: str) -> str {
     w[from..to].clone()
 }
 
+/// How secret `name` of a project's env `body` is delivered, with its placeholder and hosts, as one
+/// line to compare: "" when it has none.
+priv fn brokered_of(body: str, name: str) -> str {
+    let v: Option<api.ProjectEnv> = try std.json.decode<api.ProjectEnv>(body)
+    let .Some(e) = v else { return "" }
+    let .Some(s) = e.secrets.find { x => x.name == name } else { return "" }
+    "${s.delivery} ${s.placeholder} ${std.text.show(s.hosts)}"
+}
+
 /// The names of a project's `kind` (`variables` or `secrets`) in its env `body`, each between
 /// commas: ",A,B,".
 priv fn env_names(body: str, kind: str) -> str {
@@ -405,6 +414,39 @@ test "cli rows S: each command that needs only a server, run as built" {
             check(mut failures, ok(m3) && m3.out.contains("moved from the variables (--move)") && m3.err.contains("LOAD_A was a variable") && env_names(env6, "secrets").contains(",LOAD_A,") && !env_names(env6, "variables").contains(",LOAD_A,") && !env6.contains("rows-load-pw"), "env load --move moves it in one change: $m3 / $env6")
             let er = as(cli, ada, ["env", "rm", "--project", "web", "APP_MODE"], "")?
             check(mut failures, ok(er) && !env_names(api_get(root, port, ada_key, "/projects/$web_id/env")?, "variables").contains(",APP_MODE,"), "env rm: $er")
+            // A Brokered secret from standard input, never read back; narrowed with --keep, which
+            // reads no value; widened with --keep, refused with the way on; and its list line.
+            let b1 = as(cli, ada, ["env", "set", "--project", "web", "ROWS_API_KEY", "--brokered", "--header", "Authorization", "--host", "api.rows.example,files.rows.example", "--port", "443,8443", "--method", "GET,POST", "--path", "/v1/"], "brokered-for-rows-0000\n")?
+            let envb = api_get(root, port, ada_key, "/projects/$web_id/env")?
+            check(mut failures, ok(b1) && b1.err.contains("Given brokered") && b1.err.contains("as $$ROWS_API_KEY") && envb.contains("\"placeholder\":\"mend_sec_") && envb.contains("files.rows.example") && envb.contains("8443") && envb.contains("/v1/") && !envb.contains("brokered-for-rows"), "env set --brokered --header --host --port --method --path: $b1 / $envb")
+            let b2 = as(cli, ada, ["env", "set", "--project", "web", "ROWS_API_KEY", "--secret", "--brokered", "--header", "Authorization", "--host", "api.rows.example", "--method", "GET", "--path", "/v1/", "--keep"], "")?
+            let envk = api_get(root, port, ada_key, "/projects/$web_id/env")?
+            check(mut failures, ok(b2) && b2.err.contains("keeping its value") && !envk.contains("files.rows.example") && !envk.contains("8443"), "env set --brokered --keep narrows where it goes: $b2 / $envk")
+            let b3 = as(cli, ada, ["env", "set", "--project", "web", "ROWS_API_KEY", "--brokered", "--header", "Authorization", "--host", "api.rows.example,new.rows.example", "--keep"], "")?
+            check(mut failures, !ok(b3) && b3.err.contains("new.rows.example") && b3.err.contains("without --keep") && !api_get(root, port, ada_key, "/projects/$web_id/env")?.contains("new.rows.example"), "env set --keep that widens is refused: $b3")
+            // A Direct secret made Brokered: said what that does not undo.
+            let bd = as(cli, ada, ["env", "set", "--project", "web", "MY_SECRET", "--brokered", "--header", "Authorization", "--host", "api.rows.example"], "s3cret-for-rows-0001\n")?
+            check(mut failures, ok(bd) && bd.err.contains("Its value until now was in the workspace's environment") && bd.err.contains("change it where it was issued"), "env set --brokered over a Direct secret says what it does not undo: $bd")
+            // A Brokered key rotated with --secret, and by a load: it stays Brokered, its placeholder
+            // and rule as they were; --direct is the one way to make it Direct.
+            let before = brokered_of(api_get(root, port, ada_key, "/projects/$web_id/env")?, "ROWS_API_KEY")
+            let rs = as(cli, ada, ["env", "set", "--project", "web", "ROWS_API_KEY", "--secret"], "rotated-for-rows-0002\n")?
+            let after_set = brokered_of(api_get(root, port, ada_key, "/projects/$web_id/env")?, "ROWS_API_KEY")
+            check(mut failures, ok(rs) && rs.err.contains("It stays brokered") && rs.err.contains("api.rows.example") && before.starts_with("brokered mend_sec_") && after_set == before, "env set --secret rotates a Brokered key and keeps it Brokered: $rs / $before / $after_set")
+            std.sys.Fs.write(dotenv, std.bytes.of_str("ROWS_API_KEY=rotated-by-load-0003\n"))?
+            let rl = as(cli, ada, ["env", "load", "--project", "web", dotenv.clone(), "--yes"], "")?
+            let after_load = brokered_of(api_get(root, port, ada_key, "/projects/$web_id/env")?, "ROWS_API_KEY")
+            check(mut failures, ok(rl) && rl.out.contains("ROWS_API_KEY  a secret, as it is now: brokered") && after_load == before, "env load rotates a Brokered key and keeps it Brokered: $rl / $after_load")
+            let rd = as(cli, ada, ["env", "set", "--project", "web", "MY_SECRET", "--direct"], "s3cret-for-rows-0002\n")?
+            let after_direct = brokered_of(api_get(root, port, ada_key, "/projects/$web_id/env")?, "MY_SECRET")
+            check(mut failures, ok(rd) && rd.err.contains("It was brokered: its value is now in the workspace's environment, where the agent can read it") && after_direct == "direct  []", "env set --direct makes a Brokered secret Direct, and says where its value is now: $rd / $after_direct")
+            // A variable moved straight to a Brokered secret, in one change.
+            let hv = as(cli, ada, ["env", "set", "--project", "web", "ROWS_HOOK=hook-plain-0000"], "")?
+            let hm = as(cli, ada, ["env", "set", "--project", "web", "ROWS_HOOK", "--brokered", "--header", "Authorization", "--host", "hook.rows.example", "--move"], "hook-brokered-for-rows-0000\n")?
+            let envh = api_get(root, port, ada_key, "/projects/$web_id/env")?
+            check(mut failures, ok(hv) && ok(hm) && hm.err.contains("moved ROWS_HOOK to the secrets") && hm.err.contains("Given brokered") && brokered_of(envh, "ROWS_HOOK").starts_with("brokered mend_sec_") && !env_names(envh, "variables").contains(",ROWS_HOOK,") && !envh.contains("hook-brokered-for-rows"), "env set --brokered --move moves a variable straight to a Brokered secret: $hm / $envh")
+            let bl = as(cli, ada, ["env", "--project", "web"], "")?
+            check(mut failures, ok(bl) && bl.out.contains("  ROWS_API_KEY  brokered, set ") && bl.out.contains("in the authorization header to api.rows.example, for GET and paths /v1/") && !bl.out.contains("brokered-for-rows"), "env lists a Brokered secret's rule: $bl")
             json_same(cli, ada, ["env", "--project", "web"], "LOAD_A", "env", mut failures)?
             // A project renamed, read back by the API; the same name again is said unchanged; and
             // back, since the rows after this name it.

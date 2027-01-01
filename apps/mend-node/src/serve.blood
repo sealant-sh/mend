@@ -352,8 +352,8 @@ priv fn route(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: str
 /// A project's variables and secrets for `session`: kept in its book, in memory only, and given to
 /// its slot now when it has one, or with the seat it is given next, before its turn. They wake no
 /// slot by themselves.
-priv fn on_env(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: str, revision: u64, move env: Vec<nodeproto.EnvVar>) {
-    let m: SlotMsg = .Env { env: EnvNow { revision, vars: env } }
+priv fn on_env(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: str, move now: EnvNow) {
+    let m: SlotMsg = .Env { env: now }
     let b = book_of(mut d, session)
     let mine = b
     mine.env = .Some(m.clone())
@@ -432,7 +432,7 @@ priv fn on_server(mut c: Chan, mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMs
             // remover lets go. The book keeps it, and the next slot started for the session takes it.
             if seated || net_wakes(d.root, workspace_of(session)) { route(mut d, inboxes, session, m) }
         },
-        .Env { session, revision, env } => on_env(mut d, inboxes, session, revision, move env),
+        .Env { session, revision, env, direct_revision, brokered, version } => on_env(mut d, inboxes, session, EnvNow { revision, vars: env, direct_revision, brokered, version }),
         .Moved { session } => route(mut d, inboxes, session, .Moved),
         .Export { session, ask, branch, inc, wask } => route(mut d, inboxes, session, .Export { ask, branch, inc, wask }),
         .Noop { session, inc, ask } => route(mut d, inboxes, session, .Noop { inc, ask }),

@@ -265,10 +265,15 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
             }
             .None
         },
-        .Env { session, env, .. } => {
-            if !is_uuid(session) || env.len() > MAX_ENV_VARS { return .Some("env") }
+        .Env { session, env, brokered, .. } => {
+            if !is_uuid(session) || env.len() > MAX_ENV_VARS || brokered.len() > MAX_ENV_VARS { return .Some("env") }
             for v in env {
                 if v.name.is_empty() || v.name.len() > 128 || v.name.contains("=") || v.name.contains("\u{0}") || v.value.len() > MAX_ENV_VALUE || v.value.contains("\u{0}") { return .Some("env") }
+            }
+            for b in brokered {
+                if b.placeholder.len() < 16 || b.headers.len() != 1 || b.hosts.is_empty() || b.hosts.len() > 16 || b.ports.len() > 16 || b.methods.len() > 16 || b.paths.len() > 16 || b.value.len() > MAX_ENV_VALUE { return .Some("env") }
+                for port in b.ports { if port == 0 || port > 65535 { return .Some("env") } }
+                for p in b.paths { if !p.starts_with("/") || p.len() > 1_024 { return .Some("env") } }
             }
             .None
         },

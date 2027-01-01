@@ -247,7 +247,7 @@ priv fn route_contract(r: Route) -> Contract {
         .NetworkPolicy => on_id([ok(200, .NetworkPolicy)], .None, []),
         .SetNetwork => on_id([ok(200, .NetworkPolicy)], .Json(.NetworkDraft), [f(400, "invalid"), f(409, "stale")]),
         .ProjectEnv => on_id([ok(200, .ProjectEnv)], .None, []),
-        .SetEnv => with_op(on_id([ok(200, .ProjectEnv)], .Json(.EnvDraft), [f(400, "invalid"), f(409, "stale"), f(409, "other_lane"), f(409, "absent"), f(409, "refused"), f(409, "over"), f(503, "no_logins")])),
+        .SetEnv => with_op(on_id([ok(200, .ProjectEnv)], .Json(.EnvDraft), [f(400, "invalid"), f(409, "stale"), f(409, "other_lane"), f(409, "absent"), f(409, "refused"), f(409, "value_needed"), f(409, "over"), f(503, "no_logins")])),
         .ListMachines => plain([ok(200, .MachineList)], .None, []),
         .ChangeMachine => on_id([ok(200, .MachineChanged)], .Json(.MachineChange), [f(409, "removing")]),
         .EvictMachine => on_id([ok(200, .MachineChanged)], .None, []),

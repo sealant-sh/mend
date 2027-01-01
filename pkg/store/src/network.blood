@@ -56,6 +56,13 @@ pub fn set_network(g: access.Grant, mode: str, hosts: str, host_count: i64, expe
     })?
 }
 
+/// Project `project`'s network policy, for the server's own check of a Brokered secret's hosts and
+/// the words a person reads of them: Standard at revision 0 when no owner changed it.
+pub fn project_network(project: str) -> Option<NetworkRow> needs { sql.Db } fails { sql.Error } {
+    let changed = iso("n.changed_at")
+    sql"SELECT p.id::text AS project, coalesce(n.mode, 'standard') AS mode, coalesce(n.hosts, '[]'::jsonb)::text AS hosts, coalesce(n.revision, 0) AS revision, coalesce(n.changed_by::text, '') AS changed_by, coalesce(${sql.frag(changed)}, '') AS changed_at FROM projects p LEFT JOIN network_policies n ON n.project_id = p.id WHERE p.id = $project::uuid".query_opt<NetworkRow>()?
+}
+
 /// The network policy of the project of session `session_id`, as the engine sends it to the
 /// session's node: Standard at revision 0 when no owner changed it.
 pub fn session_network(session_id: str) -> Option<NetworkRow> needs { sql.Db } fails { sql.Error } {

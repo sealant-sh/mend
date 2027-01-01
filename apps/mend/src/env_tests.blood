@@ -174,3 +174,61 @@ test "--move and --variables read as they are written, and a name is not in --se
     let both = match try parse_args(["env", "load", "--secrets", "A,B", "--variables", "B"]) { .Ok(_) => "", .Err(u) => u.message.clone() }
     assert both.contains("B is in both --secrets and --variables")
 }
+
+priv fn env_usage(args: Vec<str>) -> str { match try parse_args(args) { .Ok(_) => "", .Err(u) => u.message.clone() } }
+
+test "mend env set --brokered takes where the proxy puts a secret, and --keep only with it" {
+    let got = parse_args(["env", "set", "STRIPE_KEY", "--brokered", "--header", "Authorization", "--host", "api.stripe.com, files.stripe.com", "--port", "443,8443", "--method", "GET,POST", "--path", "/v1/"])?
+    assert got == Cmd.EnvSet { project: "", name: "STRIPE_KEY", value: "", secret: true, rule: EnvRule { brokered: true, header: "Authorization", hosts: ["api.stripe.com", "files.stripe.com"], ports: [443, 8443], methods: ["GET", "POST"], paths: ["/v1/"] } }
+    // --secret beside it says the same; --keep reads no value.
+    let kept = parse_args(["env", "set", "STRIPE_KEY", "--secret", "--brokered", "--header=Authorization", "--host=api.stripe.com", "--keep"])?
+    assert kept == Cmd.EnvSet { project: "", name: "STRIPE_KEY", value: "", secret: true, rule: EnvRule { brokered: true, header: "Authorization", hosts: ["api.stripe.com"], keep: true } }
+    assert env_usage(["env", "set", "STRIPE_KEY", "--secret", "--host", "api.stripe.com"]) == "--header, --host, --port, --method, --path and --keep go with --brokered."
+    assert env_usage(["env", "set", "STRIPE_KEY", "--secret", "--keep"]) == "--header, --host, --port, --method, --path and --keep go with --brokered."
+    assert env_usage(["env", "set", "STRIPE_KEY", "--brokered", "--host", "api.stripe.com"]).contains("names the header the proxy puts its value in and the hosts it goes to")
+    assert env_usage(["env", "set", "STRIPE_KEY", "--brokered", "--header", "Authorization"]).contains("--header Authorization --host api.example.com")
+    assert env_usage(["env", "set", "STRIPE_KEY", "--brokered", "--header", "Authorization", "--host", "api.stripe.com", "--port", "https"]) == "--port takes port numbers, such as 443,8443."
+    assert env_usage(["env", "set", "STRIPE_KEY", "--brokered", "--variable", "--header", "Authorization", "--host", "a.example"]) == "a name is a variable or a secret, not both."
+    let inline = env_usage(["env", "set", "STRIPE_KEY=sk_live_madeup", "--brokered", "--header", "Authorization", "--host", "api.stripe.com"])
+    assert inline.contains("never given on the command line") && !inline.contains("sk_live_madeup")
+    assert help_for("env set") is .Some(h) && h.contains("--brokered") && h.contains("Authorization: Bearer $$NAME")
+}
+
+test "mend env shows where a Brokered secret goes and the placeholder the workspace holds, and each host the policy does not reach" {
+    let s = api.EnvEntry { name: "STRIPE_KEY", delivery: "brokered", placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", header: "authorization", hosts: ["api.stripe.com", "files.stripe.com"], ports: [443], methods: ["GET"], paths: ["/v1/"], unreached: ["files.stripe.com"], set_at: "2027-01-01T00:00:00Z" }
+    let e = api.ProjectEnv { project: "p1", revision: 3, secrets: [s] }
+    let text = env_text("web", e)
+    assert text.contains("  STRIPE_KEY  brokered, set 2027-01-01T00:00:00Z\n")
+    assert text.contains("    as mend_sec_abcdefghijklmnopqrstuvwx, in the authorization header to api.stripe.com, files.stripe.com, for GET and paths /v1/\n")
+    assert text.contains("does not reach files.stripe.com now, so the proxy sends it nowhere there")
+    let wide = api.EnvEntry { name: "K", delivery: "brokered", placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", header: "x-api-key", hosts: ["a.example"], ports: [8443] }
+    assert rule_text(wide) == "as mend_sec_abcdefghijklmnopqrstuvwx, in the x-api-key header to a.example on port 8443, for any method and any path"
+    // A Direct secret says no rule.
+    let direct = api.ProjectEnv { project: "p1", revision: 3, secrets: [api.EnvEntry { name: "D", delivery: "direct", set_at: "t" }] }
+    assert !env_text("web", direct).contains(" as ")
+    let said = brokered_words(api.EnvEntry { name: "STRIPE_KEY", delivery: "brokered", placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", header: "authorization", hosts: ["api.stripe.com"], ports: [443] })
+    assert said.contains("holds mend_sec_abcdefghijklmnopqrstuvwx in its place as $$STRIPE_KEY") && said.contains("only in the authorization header to api.stripe.com, for any method and any path.")
+    // What a host there can do with it, once.
+    assert said.contains(TRUSTED_HOSTS) && said.split(TRUSTED_HOSTS).len() == 2
+}
+
+test "mend env set --direct makes a secret Direct, and --secret alone sends no delivery" {
+    assert parse_args(["env", "set", "STRIPE_KEY", "--direct"])? == Cmd.EnvSet { project: "", name: "STRIPE_KEY", value: "", secret: true, rule: EnvRule { direct: true } }
+    assert parse_args(["env", "set", "STRIPE_KEY", "--secret", "--direct"])? == Cmd.EnvSet { project: "", name: "STRIPE_KEY", value: "", secret: true, rule: EnvRule { direct: true } }
+    assert parse_args(["env", "set", "STRIPE_KEY", "--secret"])? == Cmd.EnvSet { project: "", name: "STRIPE_KEY", value: "", secret: true }
+    assert env_usage(["env", "set", "STRIPE_KEY", "--direct", "--brokered", "--header", "Authorization", "--host", "a.example"]) == "a secret is given direct or brokered, not both."
+    assert env_usage(["env", "set", "STRIPE_KEY", "--direct", "--host", "a.example"]) == "--header, --host, --port, --method, --path and --keep go with --brokered."
+    assert env_usage(["env", "set", "STRIPE_KEY", "--direct", "--variable"]) == "a name is a variable or a secret, not both."
+    assert help_for("env set") is .Some(h) && h.contains("NAME --direct") && h.contains("a Brokered one stays Brokered")
+    // A load's plan says a secret that is Brokered now stays so.
+    let parsed = projectenv.parse_dotenv("STRIPE_KEY=sk_madeup_rotated_plan\nOTHER_SECRET=x\n")
+    let held = EnvHeldNames { secrets: ["STRIPE_KEY"], brokered: ["STRIPE_KEY"] }
+    let text = env_plan_text(".env", "web", env_plan(parsed.entries, LoadChoices {}, held), parsed.unread, false)
+    assert text.contains("  STRIPE_KEY  a secret, as it is now: brokered\n") && text.contains("  OTHER_SECRET  a secret, given direct: ") && !text.contains("sk_madeup_rotated_plan")
+}
+
+test "--move goes with --brokered and --direct, so a variable moves straight to either" {
+    let got = parse_args(["env", "set", "ROWS_HOOK", "--brokered", "--header", "Authorization", "--host", "hook.example", "--move"])?
+    assert got == Cmd.EnvSet { project: "", name: "ROWS_HOOK", value: "", secret: true, moves: true, rule: EnvRule { brokered: true, header: "Authorization", hosts: ["hook.example"] } }
+    assert parse_args(["env", "set", "ROWS_HOOK", "--direct", "--move"])? == Cmd.EnvSet { project: "", name: "ROWS_HOOK", value: "", secret: true, moves: true, rule: EnvRule { direct: true } }
+}

@@ -40,3 +40,105 @@ test "a container's programs are sent to the forwarder in both spellings, and on
     assert env.contains("https_proxy=http://127.0.0.1:9") && !env.contains("https_proxy=http://127.0.0.1:3128")
     assert env.contains("HTTPS_PROXY=http://127.0.0.1:3128")
 }
+
+test "a JDK store gets the workspace CA under an alias of its own, with the store's own password, once" {
+    let alias = java_alias(CA)
+    assert alias.starts_with("mend-workspace-") && alias.len() == "mend-workspace-".len() + 16
+    // The same CA, however it ends, has the same alias; another CA another.
+    assert java_alias(CA.trim()) == alias && java_alias("-----BEGIN CERTIFICATE-----\nother\n-----END CERTIFICATE-----\n") != alias
+    let s = JavaStore { keytool: "/usr/lib/jvm/j17/bin/keytool", store: "/etc/ssl/certs/java/cacerts" }
+    assert keytool_has_argv(s, alias) == ["/usr/lib/jvm/j17/bin/keytool", "-list", "-alias", alias.clone(), "-keystore", "/etc/ssl/certs/java/cacerts", "-storepass", "changeit"]
+    assert keytool_argv(s, alias, CA_FILE) == ["/usr/lib/jvm/j17/bin/keytool", "-importcert", "-noprompt", "-alias", alias.clone(), "-file", "/etc/mend/ca.pem", "-keystore", "/etc/ssl/certs/java/cacerts", "-storepass", "changeit"]
+    let marks = "$alias /etc/ssl/certs/java/cacerts\n"
+    assert java_trusted(marks, alias, "/etc/ssl/certs/java/cacerts")
+    assert !java_trusted(marks, alias, "/opt/java/openjdk/lib/security/cacerts") && !java_trusted(marks, "mend-workspace-0000000000000000", "/etc/ssl/certs/java/cacerts")
+}
+
+/// A JDK under `root` at `home`, whose keytool writes its arguments to `<root>/ran` and exits
+/// `code`, and whose store is a file of its own, or a link to `shared` when it is not "".
+priv fn fake_jdk(root: str, home: str, code: u8, shared: str, has: bool = false) needs { std.sys.Fs, Sys } fails { std.sys.IoError } {
+    let dir = "$root$home"
+    std.sys.Fs.make_dir_all(std.path.join(dir, "bin"))?
+    std.sys.Fs.make_dir_all(std.path.join(dir, "lib/security"))?
+    let tool = std.path.join(dir, "bin/keytool")
+    // `-list` exits 0 when the store holds the alias (`has`), as keytool's does; an import, `code`.
+    let listed: u8 = if has { 0 } else { 1 }
+    std.sys.write_text(tool, "#!/bin/sh\necho \"$$0 $$*\" >> $root/ran\nif [ \"$$1\" = -list ]; then exit $listed; fi\nexit $code\n")?
+    let _ = Sys.chmod(cpath(tool).view_of(), 0o755)
+    let store = std.path.join(dir, "lib/security/cacerts")
+    if shared.is_empty() { std.sys.write_text(store, "a store")? } else { std.sys.Fs.symlink(shared, store)? }
+}
+
+test "each JDK the image has gets the workspace CA from its own keytool, a shared store once, and a second boot adds nothing" {
+    let buf = log.Ring.Buffer.new(64)
+    defer buf.close()
+    provide { std.sys.Host, Sys, std.Log.Null, log.Ring(buf) } {
+        let dir = std.r#test.TempDir.with_prefix("mend-guest-java")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        // Debian's JDKs share /etc/ssl/certs/java/cacerts; Temurin's has its own; one is no JDK.
+        std.sys.Fs.make_dir_all("$root/etc/ssl/certs/java")?
+        std.sys.write_text("$root/etc/ssl/certs/java/cacerts", "debian's store")?
+        fake_jdk(root, "/usr/lib/jvm/java-17-openjdk-amd64", 0, "$root/etc/ssl/certs/java/cacerts")?
+        fake_jdk(root, "/usr/lib/jvm/java-21-openjdk-amd64", 0, "$root/etc/ssl/certs/java/cacerts")?
+        fake_jdk(root, "/opt/java/openjdk", 0, "")?
+        std.sys.Fs.make_dir_all("$root/usr/lib/jvm/not-a-jdk")?
+        let done = trust_java(root, CA, CA_FILE, "")
+        assert done.len() == 2
+        let ran = std.sys.Fs.read_text("$root/ran")?
+        let alias = java_alias(CA)
+        assert ran.contains("$root/usr/lib/jvm/java-17-openjdk-amd64/bin/keytool -importcert -noprompt -alias $alias -file /etc/mend/ca.pem -keystore $root/etc/ssl/certs/java/cacerts -storepass changeit")
+        assert ran.contains("$root/opt/java/openjdk/bin/keytool -importcert -noprompt -alias $alias -file /etc/mend/ca.pem -keystore $root/opt/java/openjdk/lib/security/cacerts")
+        // The shared store once: not again by the second JDK that names it.
+        assert !ran.contains("java-21-openjdk-amd64/bin/keytool")
+        assert (buf.snapshot().filter({ r => r.target == "guest.net" && r.msg.contains("added the workspace CA to the JDK store") })).len() == 2
+        // A second boot finds both marked, and runs no keytool.
+        std.sys.write_text("$root/ran", "")?
+        assert trust_java(root, CA, CA_FILE, "").len() == 2
+        assert std.sys.Fs.read_text("$root/ran")? == ""
+        // An image with no JDK runs nothing.
+        let none = std.r#test.TempDir.with_prefix("mend-guest-nojava")?
+        defer std.r#test.TempDir.close(move none)?
+        assert trust_java(none.path(), CA, CA_FILE, "").is_empty()
+    }
+}
+
+test "a keytool that fails is said with its exit code, and stops nothing; $JAVA_HOME is a JDK too" {
+    let buf = log.Ring.Buffer.new(64)
+    defer buf.close()
+    provide { std.sys.Host, Sys, std.Log.Null, log.Ring(buf) } {
+        let dir = std.r#test.TempDir.with_prefix("mend-guest-java-fails")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        fake_jdk(root, "/srv/jdk8", 1, "")?
+        let done = trust_java(root, CA, CA_FILE, "/srv/jdk8")
+        assert done.is_empty()
+        assert std.sys.Fs.read_text("$root/ran")?.contains("$root/srv/jdk8/bin/keytool -importcert")
+        let recs = buf.snapshot()
+        assert recs.any({ r => r.target == "guest.net" && r.msg.contains("keytool exited with 1, so Java does not trust the hosts the proxy reads") && r.fields.any({ f => f.key == telemetry.ERROR_PLACE && f.value is .Str(v) && v == "guest.net.trust_java" }) })
+        // Not marked: the next boot tries again.
+        assert !((try std.sys.Fs.read_text("$root$JAVA_TRUSTED")).ok() ?? "").contains("jdk8")
+    }
+}
+
+test "a store that holds the workspace CA already, its marks lost, is taken as trusted, with no import and no warning" {
+    let buf = log.Ring.Buffer.new(64)
+    defer buf.close()
+    provide { std.sys.Host, Sys, std.Log.Null, log.Ring(buf) } {
+        let dir = std.r#test.TempDir.with_prefix("mend-guest-java-held")?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        // Its import would fail, as keytool's of an alias there already does.
+        fake_jdk(root, "/opt/java/openjdk", 1, "", true)?
+        let done = trust_java(root, CA, CA_FILE, "")
+        assert done == ["$root/opt/java/openjdk/lib/security/cacerts"]
+        let ran = std.sys.Fs.read_text("$root/ran")?
+        assert ran.contains("keytool -list -alias ${java_alias(CA)}") && !ran.contains("-importcert")
+        let recs = buf.snapshot()
+        assert recs.any({ r => r.target == "guest.net" && r.msg.contains("holds the workspace CA already") })
+        assert !recs.any({ r => r.msg.contains("does not trust") })
+        // Marked again: the next boot runs nothing.
+        std.sys.write_text("$root/ran", "")?
+        assert trust_java(root, CA, CA_FILE, "").len() == 1 && std.sys.Fs.read_text("$root/ran")? == ""
+    }
+}

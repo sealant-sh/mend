@@ -41,12 +41,23 @@ pub fn open_env(k: LoginKey, project: str, name: str, sealed: [u8]) -> std.Redac
 }
 
 /// The project's variables and secrets as anyone who sees it reads them: never a secret's value.
-pub fn env_view(e: store.ProjectEnv) -> api.ProjectEnv {
+pub fn env_view(e: store.ProjectEnv, net: Option<store.NetworkRow> = .None) -> api.ProjectEnv {
     let variables: Vec<api.EnvEntry> = []
     let secrets: Vec<api.EnvEntry> = []
+    let (restricted, allowed) = net_allows(net)
     for r in e.rows {
         if r.lane == "secret" {
-            secrets.push(api.EnvEntry { name: r.name.clone(), delivery: r.delivery.clone(), set_by: r.set_by.clone(), set_at: r.set_at.clone() })
+            let entry = api.EnvEntry { name: r.name.clone(), delivery: r.delivery.clone(), set_by: r.set_by.clone(), set_at: r.set_at.clone() }
+            if rule_of(r.rule) is .Some(rule) {
+                entry.placeholder = r.placeholder.clone()
+                entry.header = rule.header.clone()
+                entry.hosts = rule.hosts.clone()
+                entry.ports = rule.ports.clone()
+                entry.methods = rule.methods.clone()
+                entry.paths = rule.paths.clone()
+                entry.unreached = projectenv.unreached(rule.hosts, rule.ports, restricted, allowed)
+            }
+            secrets.push(entry)
         } else {
             variables.push(api.EnvEntry { name: r.name.clone(), value: r.value.clone(), set_by: r.set_by.clone(), set_at: r.set_at.clone() })
         }
@@ -59,10 +70,42 @@ pub fn env_view(e: store.ProjectEnv) -> api.ProjectEnv {
 /// a change is) and whether this server keeps secrets (`logins`: its master key).
 priv fn env_answer(g: access.Grant, may: bool, logins: Option<LoginKey>) -> http.Outcome needs { sql.Db } fails { sql.Error } {
     let .Some(e) = store.project_env(g)? else { return not_found() }
-    let v = env_view(e)
+    let v = env_view(e, store.project_network(g.subject())?)
     v.may_change = may
     v.keeps_secrets = match logins { .Some(k) => k.env.len() == 32, .None => false }
     json_reply(200, v)
+}
+
+/// A Brokered secret's rule as it is kept (`project_env.rule`).
+@derive(std.Json, Eq, Show)
+pub struct RuleDoc {
+    pub header: str
+    pub hosts: Vec<str>
+    pub ports: Vec<u64> = [443]
+    pub methods: Vec<str> = []
+    pub paths: Vec<str> = []
+}
+
+/// The rule kept as `text`, `None` for "" (a Direct secret) or one that does not read.
+pub fn rule_of(text: str) -> Option<RuleDoc> {
+    if text.is_empty() { return .None }
+    try std.json.decode<RuleDoc>(text)
+}
+
+/// Whether a project's network policy is Restricted, and the hosts it allows on their ports.
+pub fn net_allows(net: Option<store.NetworkRow>) -> (bool, Vec<projectenv.Allowed>) {
+    let .Some(n) = net else { return (false, []) }
+    if n.mode != "restricted" { return (false, []) }
+    let hosts: Option<Vec<api.NetworkHost>> = try std.json.decode<Vec<api.NetworkHost>>(n.hosts)
+    let out: Vec<projectenv.Allowed> = []
+    for h in hosts ?? [] { out.push(projectenv.Allowed { host: h.host.clone(), ports: if h.ports.is_empty() { [443] } else { h.ports.clone() } }) }
+    (true, out)
+}
+
+/// Where a kept secret goes now, as `projectenv.Reach`.
+priv fn reach_of(r: store.EnvRow) -> projectenv.Reach {
+    let .Some(rule) = rule_of(r.rule) else { return projectenv.Reach { brokered: false } }
+    projectenv.Reach { brokered: true, header: rule.header.clone(), hosts: rule.hosts.clone(), ports: rule.ports.clone(), methods: rule.methods.clone(), paths: rule.paths.clone() }
 }
 
 /// Which of a person's own logins a value is, or holds.
@@ -117,26 +160,104 @@ pub fn own_login_words(which: str) -> str {
     }
 }
 
+/// How secret change `d` is delivered, and the rule it goes with. A delivery it gives is the one;
+/// with none, the secret is delivered as `held` is now, with its rule when `d` names none, so a
+/// new value alone rotates a Brokered secret and leaves it Brokered; a name new to the secrets, a
+/// variable moved to them too, is Direct. A rule with a Direct secret is a fault, said. Pure.
+priv fn delivery_for(d: api.EnvItem, held: Option<store.EnvRow>) -> Result<(api.EnvItem, projectenv.Delivery), Unmade> {
+    let out = d.clone()
+    let names_rule = !d.header.is_empty() || !d.hosts.is_empty() || !d.ports.is_empty() || !d.methods.is_empty() || !d.paths.is_empty()
+    if !d.delivery.is_empty() {
+        let .Some(v) = projectenv.delivery_of(d.delivery) else { return .Err(.Fault("a secret is delivered direct or brokered")) }
+        if v == projectenv.Delivery.Direct && names_rule { return .Err(.Fault("a Direct secret's value is in the workspace's environment, and goes nowhere else: a header and hosts go with brokered")) }
+        return .Ok((out, v))
+    }
+    let kept: Option<store.EnvRow> = match held { .Some(h) => if h.lane == "secret" { .Some(h.clone()) } else { .None }, .None => .None }
+    let .Some(h) = kept else {
+        if names_rule { return .Err(.Fault("a header and hosts go with a Brokered secret: give its delivery as brokered")) }
+        return .Ok((out, projectenv.Delivery.Direct))
+    }
+    if h.delivery != "brokered" {
+        if names_rule { return .Err(.Fault("${d.name} is Direct: give its delivery as brokered to say where it goes")) }
+        return .Ok((out, projectenv.Delivery.Direct))
+    }
+    if !names_rule {
+        let .Some(rule) = rule_of(h.rule) else { return .Err(.Reply(error_reply(500, "internal", "the rule kept for ${d.name} does not read"))) }
+        out.header = rule.header.clone()
+        out.hosts = rule.hosts.clone()
+        out.ports = rule.ports.clone()
+        out.methods = rule.methods.clone()
+        out.paths = rule.paths.clone()
+    }
+    .Ok((out, projectenv.Delivery.Brokered))
+}
+
+/// Where a secret's change sends it, apart from its value: its rule as kept, and its placeholder.
+priv struct Routed {
+    rule: str = ""
+    placeholder: str = ""
+}
+
+/// Where secret change `d` of `delivery` sends the value, or why it cannot: its rule checked, each
+/// of its hosts reached by the project's policy `net` (a secret never opens a host), the
+/// placeholder `held` has kept, else `fresh`; and, when `d.keep` asks to keep the value, whether
+/// the change only narrows where it goes. Pure.
+priv fn route_secret(d: api.EnvItem, delivery: projectenv.Delivery, held: Option<store.EnvRow>, net: Option<store.NetworkRow>, fresh: str) -> Result<Routed, Unmade> {
+    let name = d.name.clone()
+    let was = match held { .Some(h) => reach_of(h), .None => projectenv.Reach { brokered: false } }
+    let out = Routed {}
+    let now = projectenv.Reach { brokered: false }
+    if delivery == projectenv.Delivery.Brokered {
+        let rule = match try egress.brokered_rule(d.header, d.hosts, d.ports, d.methods, d.paths) {
+            .Ok(r) => r,
+            .Err(e) => return .Err(.Fault(e.message)),
+        }
+        let ports: Vec<u64> = []
+        for p in rule.ports { ports.push(p.to_u64()) }
+        let (restricted, allowed) = net_allows(net)
+        let off = projectenv.unreached(rule.hosts, ports, restricted, allowed)
+        if !off.is_empty() {
+            return .Err(.Fault("a secret never opens a host, and this project's network policy does not reach ${std.text.join(off, ", ")}: an owner allows it in the policy first"))
+        }
+        out.rule = std.json.encode(RuleDoc { header: rule.header.clone(), hosts: rule.hosts.clone(), ports: ports.clone(), methods: rule.methods.clone(), paths: rule.paths.clone() })
+        now = projectenv.Reach { brokered: true, header: rule.header.clone(), hosts: rule.hosts.clone(), ports, methods: rule.methods.clone(), paths: rule.paths.clone() }
+        out.placeholder = match held { .Some(h) => h.placeholder.clone(), .None => "" }
+        if out.placeholder.is_empty() { out.placeholder = fresh.clone() }
+        if out.placeholder.is_empty() { return .Err(.Reply(error_reply(503, "unavailable", "no placeholder was made"))) }
+    }
+    if d.keep {
+        let .Some(h) = held else { return .Err(.Fault("the project has no secret named $name whose value could be kept")) }
+        if !was.brokered { return .Err(.Needed("$name is Direct: give its value to change where it goes")) }
+        let why = projectenv.value_needed(was, now)
+        if !why.is_empty() { return .Err(.Needed("$why, so give ${h.name}'s value again")) }
+    }
+    .Ok(out)
+}
+
 /// Why a change cannot be made, or the reply that refuses every change at once (503: no key).
 priv enum Unmade {
     Fault(str)
+    /// It would send the value somewhere more with the value kept: 409 `value_needed`.
+    Needed(str)
     Reply(http.Outcome)
 }
 
 /// What change `d` of a project's variables and secrets is, checked: its value sealed when it is a
 /// secret, and refused when it is one of the person's own logins, in either lane (a variable's is
-/// read by everyone who sees the project).
-priv fn env_change(d: api.EnvItem, g: access.Grant, logins: Option<LoginKey>) -> Result<store.EnvChange, Unmade> needs { sql.Db, ossl.Sys } fails { sql.Error } {
+/// read by everyone who sees the project). `held` is the entry as the asker read it, at the revision
+/// the change goes at; `net` the project's network policy now.
+priv fn env_change(d: api.EnvItem, g: access.Grant, logins: Option<LoginKey>, held: Option<store.EnvRow>, net: Option<store.NetworkRow>) -> Result<store.EnvChange, Unmade> needs { sql.Db, ossl.Sys } fails { sql.Error } {
     let name = d.name.clone()
     let np = projectenv.name_problem(name)
     if !np.is_empty() { return .Err(.Fault(np)) }
     if d.remove { return .Ok(store.EnvChange { name, remove: true }) }
     let .Some(lane) = projectenv.lane_of(d.lane) else { return .Err(.Fault("a lane is variable or secret")) }
     if d.moves && lane != projectenv.Lane.Secret { return .Err(.Fault("only a variable moves, to the secrets: a secret made a variable would show what was hidden")) }
+    if d.keep && lane != projectenv.Lane.Secret { return .Err(.Fault("only a secret's value is kept: a variable's is given")) }
     let value = d.value.expose()
     let vp = projectenv.value_problem(std.bytes.of_str(value).view_of())
     if !vp.is_empty() { return .Err(.Fault(vp)) }
-    if logins is .Some(k) {
+    if !d.keep && logins is .Some(k) {
         match own_login(k, g.person(), value)? {
             .None => (),
             .Git => return .Err(.Fault(own_login_words("git"))),
@@ -145,19 +266,36 @@ priv fn env_change(d: api.EnvItem, g: access.Grant, logins: Option<LoginKey>) ->
         }
     }
     let bytes = (name.len() + value.len()).to_i64()
-    match lane {
-        .Variable => .Ok(store.EnvChange { name, lane: "variable", value: value.to_owned(), bytes }),
-        .Secret => {
-            let .Some(delivery) = projectenv.delivery_of(d.delivery) else { return .Err(.Fault("a secret is delivered direct")) }
-            if delivery == projectenv.Delivery.Brokered { return .Err(.Fault("this server cannot broker a secret yet: give it as direct, which puts its value in the workspace, where the agent can read it")) }
-            let .Some(k) = logins else { return .Err(.Reply(error_reply(503, "no_logins", "this server keeps no secrets: start it with --store-key-file, whose master key seals them"))) }
-            let sealed = match try seal_env(k, g.subject(), name, d.value) {
-                .Ok(s) => s,
-                .Err(e) => return .Err(.Reply(error_reply(500, "internal", e.why))),
-            }
-            .Ok(store.EnvChange { name, lane: "secret", sealed, delivery: delivery.code(), bytes, moves: d.moves })
-        },
+    if lane == projectenv.Lane.Variable { return .Ok(store.EnvChange { name, lane: "variable", value: value.to_owned(), bytes }) }
+    let (d, delivery) = match delivery_for(d, held) {
+        .Ok(x) => x,
+        .Err(u) => return .Err(u),
     }
+    let .Some(k) = logins else { return .Err(.Reply(error_reply(503, "no_logins", "this server keeps no secrets: start it with --store-key-file, whose master key seals them"))) }
+    // A placeholder is made only for a secret newly Brokered; one the workspace holds stays.
+    let fresh = ""
+    let held_placeholder = match held { .Some(h) => h.placeholder.clone(), .None => "" }
+    if delivery == projectenv.Delivery.Brokered && held_placeholder.is_empty() {
+        let r = (try ossl.random(24)).ok() ?? return .Err(.Reply(error_reply(503, "unavailable", "no randomness")))
+        fresh = projectenv.placeholder_of(r.view_of())
+    }
+    let routed = match route_secret(d, delivery, held, net, fresh) {
+        .Ok(r) => r,
+        .Err(u) => return .Err(u),
+    }
+    let rule_text = routed.rule.clone()
+    let placeholder = routed.placeholder.clone()
+    if d.keep { return .Ok(store.EnvChange { name, lane: "secret", delivery: delivery.code(), rule: rule_text, placeholder, keep_value: true, moves: d.moves }) }
+    if delivery == projectenv.Delivery.Brokered {
+        // What the proxy refuses would take every secret of the workspace's with it.
+        let bad = egress.brokered_value_problem(value, placeholder)
+        if !bad.is_empty() { return .Err(.Fault(bad)) }
+    }
+    let sealed = match try seal_env(k, g.subject(), name, d.value) {
+        .Ok(s) => s,
+        .Err(e) => return .Err(.Reply(error_reply(500, "internal", e.why))),
+    }
+    .Ok(store.EnvChange { name, lane: "secret", sealed, delivery: delivery.code(), rule: rule_text, placeholder, bytes, moves: d.moves })
 }
 
 /// How change `i` is named in a refusal: by its name, or by its place when the name is not one,
@@ -168,8 +306,14 @@ priv fn env_label(i: u64, name: str) -> str { if projectenv.shaped(name) { name.
 priv fn env_changes(d: api.EnvDraft, g: access.Grant, logins: Option<LoginKey>) -> Result<Vec<store.EnvChange>, http.Outcome> needs { sql.Db, ossl.Sys } fails { sql.Error } {
     if d.changes.is_empty() { return .Err(error_reply(400, "invalid", "no change was given")) }
     if d.changes.len() > api.ENV_CHANGES_MAX { return .Err(error_reply(400, "invalid", "at most ${api.ENV_CHANGES_MAX} changes go at once")) }
+    // What the asker read: a change is checked against the entries at its revision, and the store
+    // makes it only if the project is still there.
+    let .Some(read) = store.project_env(g)? else { return .Err(not_found()) }
+    if read.revision != d.revision.to_i64() { return .Err(error_reply(409, "stale", "the project's variables and secrets changed since they were read: they are at revision ${read.revision} now; read them again, and decide again. Nothing was changed")) }
+    let net = store.project_network(g.subject())?
     let out: Vec<store.EnvChange> = []
     let faults: Vec<str> = []
+    let needed: Vec<str> = []
     let seen: Vec<str> = []
     for i in 0u64..d.changes.len() {
         let item = d.changes[i].clone()
@@ -179,13 +323,16 @@ priv fn env_changes(d: api.EnvDraft, g: access.Grant, logins: Option<LoginKey>) 
             continue
         }
         seen.push(item.name.clone())
-        match move env_change(item, g, logins)? {
+        let held: Option<store.EnvRow> = match (read.rows.find { r => r.name == item.name }) { .Some(r) => .Some(r.clone()), .None => .None }
+        match move env_change(item, g, logins, held, net)? {
             .Ok(c) => out.push(c),
             .Err(.Fault(why)) => faults.push("$label: $why"),
+            .Err(.Needed(why)) => needed.push("$label: $why"),
             .Err(.Reply(r)) => return .Err(r),
         }
     }
     if !faults.is_empty() { return .Err(error_reply(400, "invalid", "nothing was changed. ${std.text.join(faults, "; ")}")) }
+    if !needed.is_empty() { return .Err(error_reply(409, "value_needed", "nothing was changed. ${std.text.join(needed, "; ")}")) }
     .Ok(out)
 }
 
@@ -240,13 +387,17 @@ pub fn answer_env(route: api.Route, req: http.Request, g: access.Grant, logins: 
     }
 }
 
-/// Gives the node on channel `i` session `session_id`'s project's variables and Direct secrets,
-/// whole, before each of its turns: the node keeps them in memory only, and may have let the
-/// session go since the last. Each secret is opened from its seal for this one message; one that
-/// does not open is left out, and said.
+/// Gives the node on channel `i` session `session_id`'s project's variables and secrets, whole: the
+/// variables, the Direct secrets and each Brokered one's placeholder for the agent's environment, and
+/// the Brokered secrets for the workspace's proxy. Before each of its turns, since the node keeps
+/// them in memory only and may have let the session go; and at once when they changed
+/// (`sweep_env`). Each secret is opened from its seal for this one message; one that does not open
+/// is left out, and said. The Brokered secrets go at a version of the server's one sequence, a new
+/// one only when the project's revision moved, so the proxy is given them again only then.
 priv fn ensure_env(mut e: Engine, i: u64, session_id: str) needs { std.Log, sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
     let .Some(env) = store.session_env(session_id)? else { return }
     let vars: Vec<nodeproto.EnvVar> = []
+    let brokered: Vec<nodeproto.Brokered> = []
     let unopened: Vec<str> = []
     let key = e.login_key.clone()
     for r in env.rows {
@@ -254,25 +405,75 @@ priv fn ensure_env(mut e: Engine, i: u64, session_id: str) needs { std.Log, sql.
             vars.push(nodeproto.EnvVar { name: r.name.clone(), value: r.value.clone() })
             continue
         }
-        if r.delivery != "direct" { continue }
         let .Some(k) = key else {
             unopened.push(r.name.clone())
             continue
         }
         let .Some(sealed) = r.sealed else { continue }
         let opened = try open_env(k, env.project, r.name, sealed.view_of())
-        match move opened {
-            .Ok(v) => vars.push(nodeproto.EnvVar { name: r.name.clone(), value: v.expose().to_owned() }),
+        let value = match move opened {
+            .Ok(v) => v,
             .Err(err) => {
-                std.Log.log(.Warn, "server.env", "a project's secret ${r.name} cannot be opened, so the session's agent starts without it: ${err.why}", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.ERROR_KIND, "env.unopened"), .Str(telemetry.ERROR_PLACE, "server.env.send")])
+                std.Log.log(.Warn, "server.env", "a project's secret ${r.name} cannot be opened, so the session's workspace goes without it: ${err.why}", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.ERROR_KIND, "env.unopened"), .Str(telemetry.ERROR_PLACE, "server.env.send")])
                 unopened.push(r.name.clone())
+                continue
             },
+        }
+        if r.delivery == "brokered" {
+            let .Some(rule) = rule_of(r.rule) else {
+                std.Log.log(.Error, "server.env", "a project's Brokered secret ${r.name} has a rule that does not read, so it is not sent", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.ERROR_KIND, "store.unreadable"), .Str(telemetry.ERROR_PLACE, "server.env.send")])
+                continue
+            }
+            // The workspace holds the placeholder; the proxy puts the value in its place.
+            vars.push(nodeproto.EnvVar { name: r.name.clone(), value: r.placeholder.clone() })
+            brokered.push(nodeproto.Brokered { placeholder: r.placeholder.clone(), value: value.expose().to_owned(), headers: [rule.header.clone()], hosts: rule.hosts.clone(), ports: rule.ports.clone(), methods: rule.methods.clone(), paths: rule.paths.clone() })
+        } else {
+            vars.push(nodeproto.EnvVar { name: r.name.clone(), value: value.expose().to_owned() })
         }
     }
     if key.is_none() && !unopened.is_empty() {
-        std.Log.log(.Warn, "server.env", "this server keeps no master key, so the session's agent starts without its project's ${unopened.len()} secret(s)", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.ERROR_KIND, "env.unopened"), .Str(telemetry.ERROR_PLACE, "server.env.send")])
+        std.Log.log(.Warn, "server.env", "this server keeps no master key, so the session's workspace goes without its project's ${unopened.len()} secret(s)", [.Str(telemetry.SESSION_ID, session_id), .Str(telemetry.ERROR_KIND, "env.unopened"), .Str(telemetry.ERROR_PLACE, "server.env.send")])
+    }
+    let sent = e.links[i].env.lookup(session_id)
+    let version = match e.links[i].env_version.lookup(session_id) {
+        .Some(v) => if sent == .Some(env.revision) { v } else { store.next_login_version()? },
+        .None => store.next_login_version()?,
     }
     let n = vars.len()
-    tell(mut e, i, .Env { session: session_id.clone(), revision: if env.revision < 0 { 0 } else { env.revision.to_u64() }, env: vars })
-    std.Log.log(.Debug, "server.env", "sent a session's workspace its project's variables and secrets at revision ${env.revision}, $n of them", [.Str(telemetry.SESSION_ID, session_id), .Int(telemetry.REVISION, env.revision)])
+    let b = brokered.len()
+    tell(mut e, i, .Env { session: session_id.clone(), revision: if env.revision < 0 { 0 } else { env.revision.to_u64() }, env: vars, direct_revision: if env.direct_revision < 0 { 0 } else { env.direct_revision.to_u64() }, brokered, version })
+    e.links[i].env.insert(session_id.clone(), env.revision)
+    e.links[i].env_version.insert(session_id.clone(), version)
+    std.Log.log(.Debug, "server.env", "sent a session's workspace its project's variables and secrets at revision ${env.revision}, $n for its environment and $b for its proxy", [.Str(telemetry.SESSION_ID, session_id), .Int(telemetry.REVISION, env.revision)])
+}
+
+/// Every channel's sessions whose project's variables and secrets moved since they were sent: each
+/// is sent them again now, so a Brokered secret changed, added or removed reaches the workspace's
+/// proxy at once, in a running turn too. One query for all of them; a session it no longer
+/// answers for (deleted) is forgotten on every channel.
+priv fn sweep_env(mut e: Engine) needs { std.Log, sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
+    let held: Vec<(u64, str, i64)> = []
+    let seen: Set<str> = Set.new()
+    let ids: Vec<str> = []
+    for i in 0..e.links.len() {
+        if e.links[i].replaced || !e.links[i].hello { continue }
+        for sid in e.links[i].env.keys_view() {
+            held.push((i, sid.clone(), e.links[i].env.lookup(sid) ?? 0))
+            if seen.insert_str_view(sid) { ids.push(sid.clone()) }
+        }
+    }
+    if ids.is_empty() { return }
+    let now: Map<str, i64> = Map.new()
+    for r in move store.session_env_revisions(ids)? { now.insert(r.id.clone(), r.revision) }
+    for (i, sid, revision) in held {
+        let .Some(want) = now.lookup(sid) else {
+            let _ = e.links[i].env.remove(sid)
+            let _ = e.links[i].env_version.remove(sid)
+            continue
+        }
+        if want == revision { continue }
+        let there = (store.placement(sid)? ?? store.Placement { id: "", node_id: "", holder: "" }).node_id
+        if there != e.links[i].node { continue }
+        ensure_env(mut e, i, sid)?
+    }
 }

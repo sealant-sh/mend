@@ -179,3 +179,17 @@ test "a project's rules go to the proxy with their ports and paths at the node's
     let none = egress.Policy.from_json(closed)?
     assert none.rules.is_empty() && none.secrets.is_empty()
 }
+
+test "a project's Brokered secret goes with its methods and paths, and never opens its host under Restricted" {
+    let s: Vec<Secret> = [Secret { placeholder: "mend_sec_abcdefghijklmnopqrstuvwx", value: "sk_live_madeup_value", headers: ["authorization"], hosts: ["api.stripe.com"], methods: ["GET"], paths: ["/v1/"], opens: false }]
+    let doc = std.json.decode<egress.PolicyDoc>(policy_with(Access { restricted: true }, "C", "K", s, [], 3))?
+    assert doc.secrets.len() == 1 && doc.secrets[0].id == "env-1" && doc.secrets[0].methods == ["GET"] && doc.secrets[0].paths == ["/v1/"]
+    assert doc.allow.is_empty()
+    let p = egress.Policy.from_json(policy_with(Access { restricted: true }, "C", "K", s, [], 3))?
+    assert !p.restricted_allows("api.stripe.com", 443)
+    // Where the policy reaches the host, the proxy reads its TLS, to put the value in.
+    let listed = policy_with(Access { restricted: true, rules: [Rule { host: "api.stripe.com", ports: [443] }] }, "C", "K", s, [], 3)
+    let q = egress.Policy.from_json(listed)?
+    assert q.restricted_allows("api.stripe.com", 443) && q.intercepts("api.stripe.com", 443)
+    assert q.secret_ids("api.stripe.com", 443) == ["env-1"]
+}

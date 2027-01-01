@@ -1,0 +1,41 @@
+namespace mend.server
+
+// What a search of a workspace for a secret's values decides from what it printed: the tests that
+// search a workspace (`projectenv_e2e_tests.blood`) print one line for each thing found, `file:
+// PATH` for a file that holds the pattern, `cmd: …` for a command line and `env: …` for one
+// variable of a process's environment, and `canary: PATH` for the file the search wrote itself.
+
+/// The leaks in `lines`, what a search of a workspace printed: each `file:` line but the one of the
+/// search's own canary file (named by its `canary:` line), since a file that holds the pattern is
+/// named and no more; and each other line that holds one of `values`. The canary file and the
+/// pattern, which the search's own command line holds, are not leaks. Pure.
+pub fn scan_leaks(lines: Vec<str>, values: Vec<str>) -> Vec<str> {
+    let canary = ""
+    for l in lines { if l.starts_with("canary: ") { canary = l["canary: ".len()..].clone() } }
+    let out: Vec<str> = []
+    for l in lines {
+        if l.starts_with("canary: ") { continue }
+        if l.starts_with("file: ") {
+            if canary.is_empty() || l != "file: $canary" { out.push(l.clone()) }
+            continue
+        }
+        if (values.find { v => !v.is_empty() && l.contains(v) }) is .Some(_) { out.push(l.clone()) }
+    }
+    out
+}
+
+test "a search's leaks: any file but its own canary, and any line that holds a value, never the pattern" {
+    let values: Vec<str> = ["sk_test_madeup_scan_one_0001", "sk_test_madeup_scan_two_0002"]
+    let pattern = "sk_test_madeup_scan_(on[e]_0001|tw[o]_0002)"
+    // Its own canary file, the marker, the placeholder, and its own command line with the pattern.
+    let clean: Vec<str> = ["canary: /tmp/mend-scan.AbC123", "file: /tmp/mend-scan.AbC123", "env: MEND_SCAN_MARK=mend-scan-canary-root-8f2e61", "env: APP_API_KEY=mend_sec_abcdefghijklmnopqrstuvwx", "cmd: sh -c export MEND_SCAN_MARK='mend-scan-canary-root-8f2e61'; grep -rlaE '$pattern' /"]
+    assert scan_leaks(clean, values).is_empty()
+    // A file that holds a value is named by its path alone, and is a leak.
+    let in_file: Vec<str> = ["canary: /tmp/mend-scan.AbC123", "file: /tmp/mend-scan.AbC123", "file: /workspace/repo/.env.local"]
+    assert scan_leaks(in_file, values) == ["file: /workspace/repo/.env.local"]
+    // So is any file when the search said no canary: nothing is taken for its own.
+    assert scan_leaks(["file: /tmp/mend-scan.AbC123"], values) == ["file: /tmp/mend-scan.AbC123"]
+    // A value in an environment or on a command line is a leak.
+    let env: Vec<str> = ["canary: /tmp/mend-scan.AbC123", "env: STRIPE_KEY=sk_test_madeup_scan_one_0001", "cmd: curl -H Authorization: Bearer sk_test_madeup_scan_two_0002 https://api.example"]
+    assert scan_leaks(env, values) == ["env: STRIPE_KEY=sk_test_madeup_scan_one_0001", "cmd: curl -H Authorization: Bearer sk_test_madeup_scan_two_0002 https://api.example"]
+}

@@ -195,6 +195,8 @@ priv struct Slot {
     git_tried: Tried = Tried {}
     /// The base commit this slot said, once its workspace was open with a turn to run.
     base_said: str = ""
+    /// The last try of giving the project's Brokered secrets to the workspace's proxy.
+    env_tried: Tried = Tried {}
     /// The version of the last withdrawn login this slot opened the workspace for, to take the
     /// login out of it: once for each.
     withdraw_tried: u64 = 0
@@ -226,6 +228,11 @@ pub fn NetNow.access(n: NetNow) -> runtime.Access { runtime.Access { restricted:
 pub struct EnvNow {
     pub revision: u64
     pub vars: Vec<nodeproto.EnvVar>
+    /// The revision of what the agent's environment holds: another starts it again.
+    pub direct_revision: u64 = 0
+    /// The Brokered secrets for the workspace's proxy, at `version` of the server's one sequence.
+    pub brokered: Vec<nodeproto.Brokered> = []
+    pub version: u64 = 0
 }
 
 /// The Git logins as the server sent them: see `nodeproto.ToNode.Git`.
@@ -693,6 +700,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // used) is taken out of a workspace that holds it at once, even an idle one.
         // Git logins the server lent or took back reach the proxy at once, even an idle one's.
         sync_git(mut s)?
+        sync_env(mut s)?
         // A project's network policy reaches the proxy at once too, and is said when it did.
         sync_network(mut s, up)
         let due = login_stale(s) && s.login is .Some(l) && l.version != s.withdraw_tried
