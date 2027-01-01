@@ -371,6 +371,25 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
         check(mut failures, wait_said(rig_path(r, "node2.log"), "connected to", 1, 60_000), "the node connects again")
         check(mut failures, tl_alive(r, sid, kept) == "alive", "a detached shell outlives its node starting again")
         check(mut failures, tl_listed(port, r.key, sid, kept) == "detached", "and the server still lists it")
+        // The built `mend shell`, as a person runs it, in the pty `script` gives it: typed in, then
+        // its line dropped by the server starting again, come back to, typed in again, and left
+        // with ~.. Its keys are files the test writes once the screen shows what they wait for. It
+        // starts here and is waited on after `kept` is left again, so its opening adds nothing to
+        // `kept`'s time detached, which the node's sweep ends at 20 s.
+        let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+        check(mut failures, !cli.is_empty(), "MEND_CLI_BIN names the built mend")
+        let shd = rig_path(r, "shell")
+        let sh_out = std.path.join(shd, "out")
+        let shell_bg: Option<Bg> = .None
+        if !cli.is_empty() {
+            std.sys.Fs.make_dir_all(shd)?
+            let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' TERM=xterm '$cli'"
+            let _ = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
+            // wait: the keys' side stays open 5 s after its last, so mend's ~. is read before its input ends.
+            let runner = "w() { until [ -e \"$shd/$$1\" ]; do sleep 0.2; done; cat \"$shd/$$1\"; }\n(w k1; w k2; w k3; sleep 5) | script -qfec \"$at shell $sid\" /dev/null > '$sh_out' 2>&1\necho $$? > '$shd/done'\n"
+            std.sys.Fs.write(std.path.join(shd, "run.sh"), std.bytes.of_str(runner))?
+            shell_bg = .Some(start_bg(["sh", std.path.join(shd, "run.sh")], [], std.path.join(shd, "log"))?)
+        }
         // Attached to again on the node started again, then left again.
         let (kn, kn_why, knrx) = tl_attach(port, r.key, sid, kept, 24)?
         check(mut failures, kn != 0, "a detached terminal is attached to again after its node started again: $kn_why")
@@ -382,6 +401,7 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
             check(mut failures, seen, "its shell answers after the node started again")
         }
         tl_drop(kn)
+        let kept_left = now_ns()
         check(mut failures, tl_listed_until(port, r.key, sid, kept, "detached", 30_000), "and left again, it is detached")
         // An attached terminal whose shell prints, as a dev server does, while the server dies: the
         // node's send breaks, which only detaches it, and its shell runs on.
@@ -397,45 +417,19 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
             check(mut failures, tn_until(fd, mut rxp, mut sc, "tick-tock", 30_000), "its shell prints")
             let _ = std.os.into_raw(move fd)
         }
-        // The built `mend shell`, as a person runs it, in the pty `script` gives it: typed in, then
-        // its line dropped by the server starting again, come back to, typed in again, and left
-        // with ~.. Its keys are files the test writes once the screen shows what they wait for.
-        let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
-        check(mut failures, !cli.is_empty(), "MEND_CLI_BIN names the built mend")
-        let shd = rig_path(r, "shell")
-        let sh_out = std.path.join(shd, "out")
-        let shell_bg: Option<Bg> = .None
-        if !cli.is_empty() {
-            std.sys.Fs.make_dir_all(shd)?
-            let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' TERM=xterm '$cli'"
-            let _ = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
-            // wait: the keys' side stays open 5 s after its last, so mend's ~. is read before its input ends.
-            let runner = "w() { until [ -e \"$shd/$$1\" ]; do sleep 0.2; done; cat \"$shd/$$1\"; }\n(w k1; w k2; w k3; sleep 5) | script -qfec \"$at shell $sid\" /dev/null > '$sh_out' 2>&1\necho $$? > '$shd/done'\n"
-            std.sys.Fs.write(std.path.join(shd, "run.sh"), std.bytes.of_str(runner))?
-            shell_bg = .Some(start_bg(["sh", std.path.join(shd, "run.sh")], [], std.path.join(shd, "log"))?)
+        if shell_bg is .Some(_) {
+            let opened_at = now_ns()
             check(mut failures, tl_file_until(sh_out, "can read what you type", 60_000), "mend shell opens a terminal and says the agent can read what is typed: ${std.text.show(std.sys.Fs.read_text(sh_out) ?? "")}")
             std.sys.Fs.write(std.path.join(shd, "k1"), std.bytes.of_str("printf '%s-%s\\n' one shell\r"))?
             check(mut failures, tl_file_until(sh_out, "one-shell", 30_000), "what is typed in mend shell runs in the workspace's shell")
+            std.sys.Stdio.eprintln("terminal: mend shell's opening and first key waited ${(now_ns() - opened_at) / 1_000_000} ms here, beyond what it took beside the attach to kept")
         }
         // The server starts again: the node says what it holds, and the server keeps it.
         kill_bg(srv)
         let srv2 = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], rig_path(r, "server2.log"))?
         let after_server = try {
             check(mut failures, wait_listening(rig_path(r, "server2.log"), port, 1, 60_000), "the server listens again")
-            if shell_bg is .Some(_) {
-                // mend shell came back, by attaching with a replay, which clears the screen first.
-                check(mut failures, tl_file_until(sh_out, "reconnecting", 30_000) && tl_file_until(sh_out, "\u{1b}[H\u{1b}[2J", 60_000), "mend shell comes back to its terminal after the server started again: ${std.text.show(std.sys.Fs.read_text(sh_out) ?? "")}")
-                std.sys.Fs.write(std.path.join(shd, "k2"), std.bytes.of_str("printf '%s-%s\\n' two shell\r"))?
-                check(mut failures, tl_file_until(sh_out, "two-shell", 30_000), "and its shell answers there")
-                std.sys.Fs.write(std.path.join(shd, "k3"), std.bytes.of_str("\r~."))?
-                check(mut failures, tl_file_until(std.path.join(shd, "done"), "0", 30_000), "~. ends mend shell, exiting 0: ${std.text.show(std.sys.Fs.read_text(std.path.join(shd, "done")) ?? "")}")
-                let said = std.sys.Fs.read_text(sh_out) ?? ""
-                check(mut failures, said.contains("detached from") && said.contains("--attach"), "and says how to come back: ${std.text.show(said)}")
-                let id_at = (try said.find("terminal ")).ok() ?? 0
-                let shell_term = if said.len() >= id_at + 25 { said[id_at + 9..id_at + 25].clone() } else { "" }
-                check(mut failures, tl_listed_until(port, r.key, sid, shell_term, "detached", 30_000), "its terminal is left detached, its shell running: $shell_term")
-                let _ = call(port, "POST", "/sessions/$sid/terminals/$shell_term/close", r.key, "")?
-            }
+            std.sys.Stdio.eprintln("terminal: kept was left ${(now_ns() - kept_left) / 1_000_000} ms before the server's start again was checked; the node's sweep ends it at 20000")
             check(mut failures, tl_listed_until(port, r.key, sid, kept, "detached", 60_000), "a server started again lists the terminal its node still holds")
             check(mut failures, tl_alive(r, sid, kept) == "alive", "and its shell runs on")
             if pr != 0 {
@@ -455,6 +449,22 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
             }
             tl_drop(ks)
             check(mut failures, tl_listed_until(port, r.key, sid, kept, "detached", 30_000), "and left again, it is detached")
+            // mend shell, come back to meanwhile: checked after kept's, which the sweep's 20 s holds
+            // to, and before the sweep is waited on. Its own terminal stayed attached.
+            if shell_bg is .Some(_) {
+                // mend shell came back, by attaching with a replay, which clears the screen first.
+                check(mut failures, tl_file_until(sh_out, "reconnecting", 30_000) && tl_file_until(sh_out, "\u{1b}[H\u{1b}[2J", 60_000), "mend shell comes back to its terminal after the server started again: ${std.text.show(std.sys.Fs.read_text(sh_out) ?? "")}")
+                std.sys.Fs.write(std.path.join(shd, "k2"), std.bytes.of_str("printf '%s-%s\\n' two shell\r"))?
+                check(mut failures, tl_file_until(sh_out, "two-shell", 30_000), "and its shell answers there")
+                std.sys.Fs.write(std.path.join(shd, "k3"), std.bytes.of_str("\r~."))?
+                check(mut failures, tl_file_until(std.path.join(shd, "done"), "0", 30_000), "~. ends mend shell, exiting 0: ${std.text.show(std.sys.Fs.read_text(std.path.join(shd, "done")) ?? "")}")
+                let said = std.sys.Fs.read_text(sh_out) ?? ""
+                check(mut failures, said.contains("detached from") && said.contains("--attach"), "and says how to come back: ${std.text.show(said)}")
+                let id_at = (try said.find("terminal ")).ok() ?? 0
+                let shell_term = if said.len() >= id_at + 25 { said[id_at + 9..id_at + 25].clone() } else { "" }
+                check(mut failures, tl_listed_until(port, r.key, sid, shell_term, "detached", 30_000), "its terminal is left detached, its shell running: $shell_term")
+                let _ = call(port, "POST", "/sessions/$sid/terminals/$shell_term/close", r.key, "")?
+            }
             // Nobody comes back: the node's sweep ends it, and the server frees its place.
             check(mut failures, tl_until(r, sid, kept, "gone", 90_000), "a terminal nobody attaches to ends")
             check(mut failures, tl_listed_until(port, r.key, sid, kept, "absent", 30_000), "and leaves the list")
@@ -488,6 +498,12 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
         if node2 is .Ok(n) { kill_bg(n) }
         if shell_bg is .Some(b) { kill_bg(b) }
         kill_bg(srv2)
+        if !failures.is_empty() {
+            // Each terminal's ends on the node, and why, so a log cut in the middle still says them.
+            let ends: Vec<str> = []
+            for l in (std.sys.Fs.read_text(rig_path(r, "node2.log")) ?? "").lines() { if l.contains("node.terminal") && (l.contains("ended") || l.contains("detached") || l.contains("stopped") || l.contains("forgotten")) { ends.push(l.clone()) } }
+            std.sys.Stdio.eprintln("node's terminal ends:\n${std.text.join(ends, "\n")}")
+        }
         if !failures.is_empty() { std.sys.Stdio.eprintln("node's last lines:\n${tn_tail(rig_path(r, "node2.log"), 60)}\nserver's last lines:\n${tn_tail(rig_path(r, "server2.log"), 60)}") }
         assert report(failures)
     }
