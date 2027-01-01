@@ -164,14 +164,18 @@ test "a bundle git cuts short is never cloned: the turn fails with git's words, 
             let all = std.text.join(seen.map { e => e.data.clone() }, "\n")
             check(mut failures, outcome != "completed", "the turn did not complete: $outcome")
             check(mut failures, all.contains("did not come in whole") && all.contains("and was not cloned") && all.contains("unable to read"), "the turn says the pack was cut short, with git's own words: $outcome $text")
+            // Its turn answered, the slot opens the workspace again with no turn to run, to put the
+            // login the failed start never put there in place: it brings no code in. Waited for,
+            // so what follows is seen after it, never in a race with it.
+            let reopened = until_ms(120_000, { => (std.sys.Fs.read_text(node_log) ?? "").contains("has no code yet and is opened with no turn to run") })
+            check(mut failures, reopened, "the workspace was opened again with no turn to run, and brought no code in")
             // The workspace is left running, with nothing of the bundle and no clone in it.
             check(mut failures, in_ws(r, sid, "test -e /workspace/repo && echo left || echo gone") == "gone", "what came in of the pack is removed, with the repository it was going into")
             check(mut failures, in_ws(r, sid, "test -e /workspace/repo/.git && echo cloned || echo none") == "none", "nothing was cloned from it")
             // No start makes a bundle in /tmp any more: what came in of the pack was in the
-            // repository, gone with it. (`bring_code` still clears a bundle an older node left.
-            // Its check was dropped: after a failed start the slot may open the workspace again
-            // by itself, bringing the code in before this test's next turn, whose start then
-            // brings nothing and clears nothing.)
+            // repository, gone with it. One an older node left is cleared by the next start that
+            // brings the code in: this session's next turn.
+            check(mut failures, in_ws(r, sid, "head -c 4096 /dev/zero > /tmp/mend-code-older.bundle && echo planted") == "planted", "an older node's bundle is planted in /tmp")
             // The object put back, the session's next turn brings the code in again, whole.
             check(mut failures, sh_out("cd '$repo' && cp '$kept' '$object' && echo back") == "back", "the object is put back")
             let again = prompt(port, r.key, sid, "again", mut failures)?
@@ -182,6 +186,7 @@ test "a bundle git cuts short is never cloned: the turn fails with git's words, 
             let head = sh_out("git -C '$repo' rev-parse HEAD")
             check(mut failures, in_ws(r, sid, "git -C /workspace/repo rev-parse HEAD") == head, "its clone is at the repository's commit")
             check(mut failures, in_ws(r, sid, "ls /workspace/repo/.git/objects/pack | grep -c '^tmp-' || true") == "0", "nothing of either start's pack is left beside the one that went in")
+            check(mut failures, in_ws(r, sid, "ls /tmp | grep -c '^mend-code-' || true") == "0", "the older node's bundle is gone after the start that brought the code in")
         }
         check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         if node is .Ok(n) { kill_bg(n) }

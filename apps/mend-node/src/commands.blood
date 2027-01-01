@@ -38,6 +38,10 @@ pub struct Want {
     /// The workspace comes back from the session's registered saves (`restore_from_server`):
     /// no code is brought in, and nothing is said of what to keep until the restore says it.
     pub no_code: bool = false
+    /// Opened with no turn to run (a changed login put in place): a workspace whose code is not
+    /// in it yet (a start that failed) gets none now, and is told nothing of what to save. The
+    /// next turn that runs brings it in, as its start would have.
+    pub code_later: bool = false
     /// The `traceparent` of the turn the workspace is made for, '' for none: its runner and its
     /// proxy start under it, and each step of its start (`start.image` and the rest).
     pub trace: str = ""
@@ -141,7 +145,11 @@ pub fn open_workspace(ctx: Ctx, wanted: Want) -> (WorkspaceRecord, guesthost.Con
         // Its code is in it already: nothing is cloned or restored.
         std.Log.span_at(.Info, "node.start", parent, "start.clone", [.Str(telemetry.RUNTIME, ctx.runtime), .Str(telemetry.SESSION_ID, w.session)]).end_with(.Ok, [.Str(telemetry.OUTCOME, "skipped")])
     }
-    if rec.base.is_empty() && !w.no_code {
+    if rec.base.is_empty() && !w.no_code && !brings_code(w, rec.base) {
+        std.Log.log(.Info, "node.slot", "workspace ${w.id} has no code yet and is opened with no turn to run: none is brought in until a turn runs", [.Str(telemetry.SESSION_ID, w.session), .Str(telemetry.STATE, "code_later")])
+        std.Log.span_at(.Info, "node.start", parent, "start.clone", [.Str(telemetry.RUNTIME, ctx.runtime), .Str(telemetry.SESSION_ID, w.session)]).end_with(.Ok, [.Str(telemetry.OUTCOME, "later")])
+    }
+    if brings_code(w, rec.base) {
         let based = if !w.from.is_empty() {
             std.Log.log(.Info, "node.slot", "restoring ${w.id} from the saves of ${w.from}")
             try start_restore_local(mut c, w, ctx.runtime, parent)
@@ -170,6 +178,11 @@ pub fn open_workspace(ctx: Ctx, wanted: Want) -> (WorkspaceRecord, guesthost.Con
     if !w.repo_was.is_empty() && is_url(w.repo) { follow_origin(mut c, w) }
     (rec, c)
 }
+
+/// Whether a start brings its code in (cloned, or restored from another workspace's saves): only
+/// into a workspace with none yet (`base`), not one restored from the server's saves, and only
+/// with a turn to run (`Want.code_later`).
+pub fn brings_code(w: Want, base: str) -> bool { base.is_empty() && !w.no_code && !w.code_later }
 
 /// Sets the workspace's `origin` to `w.repo` when it is one of the repository's earlier addresses:
 /// a workspace made before the change, or restored from saves made before it. An `origin` the agent

@@ -24,6 +24,7 @@ node.a slot waits only for this start's word on its own image, through a few fai
 node.a start's clearing removes the repository and a bundle a node before the pack left, and nothing else of the temp dir
 node.a unit runs serve with each word quoted as systemd reads it
 node.a workspace follows its repository's new address only from one of its earlier ones
+node.a workspace opened with no turn to run brings no code in; a turn's start brings it into one with none, and none into one that holds it
 node.a workspace that was here before this start is never made again, whatever its record says
 node.a workspace whose heads moved is made again only when nothing of the node's records keeps it, as the remover says
 node.a workspace with no lease is left as it is, and a lease's writers each change their own part
