@@ -181,7 +181,7 @@ named `term-<id>`: `bash -l` when the image has bash, else `sh -l`, as the agent
 `PATH`, the language) with `TERM=xterm-256color`, and the project's variables, Direct secrets and
 Brokered placeholders the node holds for the session. The agent's own login is left out: it is
 the agent's; so is its `PAGER=cat`. The guest adds the workspace's proxy, so the network policy holds for it as for the
-agent. When the terminal ends the node stops the shell (TERM, then KILL after 5 s) and forgets it.
+agent. When the terminal ends the node stops the shell (HUP, then TERM and KILL after 5 s) and forgets it.
 The node finds its terminals in the guest's own list of processes by that name.
 
 **Limits.** Input: 64 KiB a frame, under the guest's 1 MiB queue. Output: 32 KiB a frame. A viewer
