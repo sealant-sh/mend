@@ -18,6 +18,8 @@ test "every command reads its flags and operands" {
     assert parsed(["project", "add", "--name", "web", "git@x:a/b.git", "https://x/c"])?
         == Cmd.ProjectAdd { name: "web", repositories: ["git@x:a/b.git", "https://x/c"], json: false }
     assert parsed(["project", "add", "--name=web"])? == Cmd.ProjectAdd { name: "web", repositories: [], json: false }
+    assert parsed(["project", "add", "--shared", "https://x/c"])? == Cmd.ProjectAdd { name: "", repositories: ["https://x/c"], json: false, shared: true }
+    assert (try parsed(["project", "add", "--shared=yes", "https://x/c"])) is .Err(_)
     assert parsed(["project", "ls", "--json"])? == Cmd.ProjectList { json: true }
     assert parsed(["codex", "fix", "the", "bug"])? == Cmd.Codex { project: "", prompt: .Some("fix the bug"), json: false }
     assert parsed(["codex", "--project", "web", "--json", "hi"])? == Cmd.Codex { project: "web", prompt: .Some("hi"), json: true }

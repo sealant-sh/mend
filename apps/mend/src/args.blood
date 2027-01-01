@@ -12,7 +12,8 @@ pub enum Cmd {
     Access { words: Vec<str> }
     /// `mend server password [--login NAME]`: sets the local person's password.
     ServerPassword { words: Vec<str> }
-    ProjectAdd { name: str, repositories: Vec<str>, json: bool }
+    /// `mend project add [--name N] [--shared] [--json] <url>...`: `shared`, seen by every member.
+    ProjectAdd { name: str, repositories: Vec<str>, json: bool, shared: bool = false }
     ProjectList { json: bool }
     /// `mend codex` and `mend claude`: `prompt` is `None` when it comes from standard input.
     /// With `approvals` (`--ask`) the agent asks before it acts.
@@ -149,7 +150,7 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
-        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" {
+        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" || flag == "--shared" {
             if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
             w.switches.push(flag)
             continue
@@ -305,13 +306,13 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
         if sub == "" || sub == "--help" || sub == "-h" { return .Help { topic: "project" } }
         if sub == "add" {
             let topic = "project add"
-            let w = words(args, 2, topic, ["--name", "--json"])?
+            let w = words(args, 2, topic, ["--name", "--json", "--shared"])?
             if w.help { return .Help { topic } }
             let name = w.name ?? ""
             if w.operands.is_empty() && name.is_empty() {
                 fail usage("project add needs a repository URL, or a name with --name.", topic)
             }
-            return .ProjectAdd { name, repositories: w.operands, json: w.json }
+            return .ProjectAdd { name, repositories: w.operands, json: w.json, shared: w.switches.contains("--shared") }
         }
         if sub == "ls" || sub == "list" {
             let topic = "project ls"
@@ -584,7 +585,7 @@ pub const MAIN_HELP: str = """
     Usage:
       mend login <server url> [--key-stdin]
       mend whoami, mend org, mend keys, mend invite, mend join, mend members ...
-      mend project add [--name <name>] <repository url>...
+      mend project add [--name <name>] [--shared] <repository url>...
       mend project ls [--json]
       mend codex [--project <name or id>] [--ask] [--json] [<prompt>]
       mend claude [--project <name or id>] [--ask] [--json] [<prompt>]
@@ -697,7 +698,7 @@ pub fn help_for(topic: str) -> Option<str> {
             """,
         "project" => """
             Usage:
-              mend project add [--name <name>] [--json] <repository url>...
+              mend project add [--name <name>] [--shared] [--json] <repository url>...
               mend project ls [--json]
               mend project git allow|without <project> [--repository <url>]
 
@@ -715,10 +716,13 @@ pub fn help_for(topic: str) -> Option<str> {
 
             """,
         "project add" => """
-            Usage: mend project add [--name <name>] [--json] <repository url>...
+            Usage: mend project add [--name <name>] [--shared] [--json] <repository url>...
 
             Adds a project with the given repositories. Without --name, the project is named
-            after the first repository.
+            after the first repository. It is yours alone to see unless --shared, with which
+            every member of the organization sees it, its sessions, their changes and records;
+            only a session's owner acts on a session. After it is made, an owner of the
+            organization may share it or make it private (mend project share).
 
             """,
         "project ls" => """

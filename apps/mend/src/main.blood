@@ -146,7 +146,7 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
     if verbose && !at.trace_id().is_empty() { std.sys.Stdio.eprintln("mend: trace ${at.trace_id()}") }
     let code = try {
         match cmd {
-            .ProjectAdd { name, repositories, json } => project_add(mut io, at, name, repositories, json)?,
+            .ProjectAdd { name, repositories, json, shared } => project_add(mut io, at, name, repositories, json, shared)?,
             .ProjectList { json } => project_list(mut io, at, json)?,
             .Codex { project, json, agent, approvals, .. } => codex(mut io, at, project, prompt, json, agent, approvals)?,
             .Answer { session, request, decision, answers, json } => answer(mut io, at, session, request, decision, answers, json)?,
@@ -315,13 +315,13 @@ priv fn when(iso: str) -> str {
 }
 
 /// `mend project add`.
-priv fn project_add(mut io: Io, at: Endpoint, name: str, repositories: Vec<str>, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+priv fn project_add(mut io: Io, at: Endpoint, name: str, repositories: Vec<str>, json: bool, shared: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     let n = if name.is_empty() { name_from_url(repositories.get_cloned(0) ?? "") } else { name.clone() }
     if n.trim().is_empty() {
         say("cannot make a project name from ${clean_text(repositories.get_cloned(0) ?? "")}. Give one with --name.")
         fail done(2)
     }
-    let draft = api.ProjectDraft { name: n.trim(), repositories: repositories.clone() }
+    let draft = api.ProjectDraft { name: n.trim(), repositories: repositories.clone(), shared }
     let problem = draft.problem()
     if !problem.is_empty() {
         say("the project is not usable: $problem.")
@@ -335,7 +335,7 @@ priv fn project_add(mut io: Io, at: Endpoint, name: str, repositories: Vec<str>,
     } else {
         let count = made.repositories.len()
         let repos = if count == 1 { "1 repository" } else { "$count repositories" }
-        say("added project ${clean_text(made.name)} (${short_ids([made.id.clone()]).get_cloned(0) ?? ""}) with $repos.")
+        say("added project ${clean_text(made.name)} (${short_ids([made.id.clone()]).get_cloned(0) ?? ""}) with $repos, ${if made.shared { "shared with the organization" } else { "yours alone to see" }}.")
     }
     0
 }
