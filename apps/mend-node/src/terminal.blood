@@ -373,7 +373,7 @@ pub fn run_terminal(srv: Server, token_file: str, root: str, job: TermJob, up: s
     let c = match move connected {
         .Ok(c) => c,
         .Err(b) => {
-            let _ = up.send(.TermRefused { session: job.session.clone(), id: job.id.clone(), why: "the workspace's guest does not answer: ${b.why}", att: job.att })
+            let _ = up.send(.TermRefused { session: job.session.clone(), id: job.id.clone(), why: nodeproto.clip_keep_end("the workspace's guest does not answer: ${b.why}", nodeproto.MAX_REASON), att: job.att })
             return
         },
     }

@@ -93,3 +93,13 @@ test "a workspace whose code came back with no commit never tells the server HEA
     // It still has its code: no later start brings it in again.
     assert !brings_code(Want { id: "w", image: "i", repo: "/a", user: "agent" }, RESTORED_NO_COMMIT)
 }
+
+test "an item the agent named nothing goes to the server under one word, which it takes, not as an empty id it refuses" {
+    let raw: nodeproto.Body = .Item { id: "", kind: "command", status: "started", agent_type: "", title: "", text: "ls", failed: false, data: "", cut: false }
+    assert raw.problem() is .Some(_)
+    let built = item_body(agent.Item { id: "", kind: .Command, text: "ls", data: "" }, "started")
+    assert built.problem() is .None
+    assert built is .Item { id, .. } && id == nodeproto.UNNAMED_ITEM
+    // One the agent named keeps its name.
+    assert item_body(agent.Item { id: "call_1", kind: .Command, text: "ls", data: "" }, "finished") is .Item { id, .. } && id == "call_1"
+}

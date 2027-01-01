@@ -80,7 +80,7 @@ pub fn prepare_image_loop(cfg: Serve, stop: std.sync.Channel<u8>) needs { std.Lo
             .Err(b) => {
                 let wait = image_backoff_ms(tries)
                 tries += 1
-                save_image_state(root, ImageState { image: cfg.image.clone(), state: "failed", start: cfg.start.clone(), why: b.why.clone(), since_ms: since, next_ms: now_ms() + wait, tries })
+                save_image_state(root, ImageState { image: cfg.image.clone(), state: "failed", start: cfg.start.clone(), why: nodeproto.clip_keep_end(b.why, nodeproto.MAX_REASON), since_ms: since, next_ms: now_ms() + wait, tries })
                 std.Log.log(.Error, "node.image", "the workspace image ${cfg.image} could not be prepared: ${b.why}; it is tried again in ${wait / 1_000} s", [.Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "node.image.prepare_image_loop"), .Uint(telemetry.ATTEMPT, tries)])
                 match move stop.recv_timeout(wait * 1_000_000) {
                     .Err(.Timeout) => {},

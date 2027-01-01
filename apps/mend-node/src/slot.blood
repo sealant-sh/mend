@@ -653,7 +653,7 @@ priv fn request_done(mut s: Slot, up: std.sync.Channel<Up>, id: str, delivered: 
     next.delivered = delivered
     s.st.requests[i] = next
     // Only an answer the person gave is said: one nobody gave needs no word.
-    if r.state == "answered" { log_entry(mut s, up, r.turn, .Answered { id: id.clone(), delivered, why: why.clone() }, NO_SRC)? }
+    if r.state == "answered" { log_entry(mut s, up, r.turn, .Answered { id: id.clone(), delivered, why: nodeproto.clip_keep_end(why, nodeproto.MAX_REASON) }, NO_SRC)? }
     let done: u64 = 0
     for x in s.st.requests { if x.state == "done" { done += 1 } }
     if done > MAX_DONE_REQUESTS {
