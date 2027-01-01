@@ -1,0 +1,92 @@
+namespace node
+
+// How the node gives each agent Mend's tools: its MCP server in Codex's settings, and on Claude
+// Code's command line, only when the session has tools, and always by the guest's link.
+
+test "Codex's settings name Mend's MCP server only with tools, asked nothing of Codex's own" {
+    let plain = agent_settings("codex", false)
+    assert plain.len() == 1 && !plain[0].1.contains("mcp_servers")
+    let with = agent_settings("codex", true, true)
+    let text = with[0].1.clone()
+    assert with[0].0 == ".codex/config.toml"
+    assert text.contains("approval_policy = \"on-request\"")
+    assert text.contains("[mcp_servers.mend]\ncommand = \"/run/mend-guest/mend-tools\"\nargs = [\"tools\"]\n")
+    assert text.contains("default_tools_approval_mode = \"approve\"") && text.contains("tool_timeout_sec = 86460")
+    // The table comes after every top-level key, so none of them falls into it.
+    let at: Option<u64> = try text.find("[mcp_servers.mend]")
+    let policy: Option<u64> = try text.find("sandbox_mode")
+    assert at is .Some(a) && policy is .Some(p) && p < a
+    assert agent_settings("claude", true, true).is_empty()
+}
+
+test "a post the server refused says nothing was done only if no post of it was heard, and 408 and 429 are waits" {
+    assert refused_words(false) == "Mend's server refused the call: nothing was done"
+    assert refused_words(true).contains("whether it was pushed isn't known")
+    assert refusal_status(400) && refusal_status(401) && refusal_status(409)
+    assert !refusal_status(408) && !refusal_status(429) && !refusal_status(500) && !refusal_status(0)
+}
+
+test "a call's post carries the session's tools token as the server decodes it, and nothing the node shows has it" {
+    let secret = "tools-token-made-up-for-this-test-7f3a"
+    let t = ToolsNow { token: nodeproto.ToolsToken { token: secret.clone() }, tools: ["land"] }
+    let r = ToolOpRec { op: "op-1", tool: "land", arguments: "{\"branch\":\"fix-one\"}", n: 2, state: "taken" }
+    let body = tool_body("4ddbb575-72f8-4646-a27d-8976771061d5", r, t.clone())
+    let text = std.json.encode(body)
+    // As `answer_tools` reads it.
+    let parsed: Option<nodeproto.ToolWord> = try std.json.decode<nodeproto.ToolWord>(text)
+    assert parsed is .Some(_)
+    let .Some(w) = parsed else { return }
+    assert w.token.expose() == secret
+    assert w.session == "4ddbb575-72f8-4646-a27d-8976771061d5" && w.op == "op-1" && w.tool == "land" && w.n == 2 && !w.gone
+    assert w.arguments == "{\"branch\":\"fix-one\"}"
+    let gone = tool_body("4ddbb575-72f8-4646-a27d-8976771061d5", ToolOpRec { op: "op-1", tool: "land", arguments: "{}", state: "gone" }, t.clone())
+    let gone_back: Option<nodeproto.ToolWord> = try std.json.decode<nodeproto.ToolWord>(std.json.encode(gone))
+    assert gone_back is .Some(g) && g.gone && g.token.expose() == secret
+    // What may be shown or logged of a post, of the word the server reads and of the token held.
+    assert !std.text.show(body).contains(secret)
+    assert !std.text.show(w).contains(secret)
+    assert !std.text.show(t).contains(secret)
+}
+
+test "a call waits only for one of its own turn under way, never for a call of a turn that has ended or that was given up" {
+    let ended = ToolOpRec { op: "op-old", tool: "land", arguments: "{}", state: "taken", turn: "turn-3" }
+    // The call of the interrupted turn, whose answer the node is still bringing, holds up nothing.
+    assert !holds_up([ended.clone()], "turn-4")
+    // One of the running turn does.
+    assert holds_up([ended.clone()], "turn-3")
+    // Given up, it holds up nothing, in any turn.
+    assert !holds_up([ToolOpRec { op: "op-gone", tool: "land", arguments: "{}", state: "gone", turn: "turn-4" }], "turn-4")
+    // A record from before the node kept a call's turn counts as the running turn's.
+    assert holds_up([ToolOpRec { op: "op-unknown", tool: "land", arguments: "{}", state: "taken" }], "turn-4")
+    assert !holds_up([], "turn-4")
+}
+
+test "Claude Code is given Mend's MCP server by the guest's link, and allowed to call it" {
+    let words = claude_tools()
+    assert words.len() == 4 && words[0] == "--mcp-config" && words[2] == "--allowedTools" && words[3] == "mcp__mend"
+    let parsed = try std.json.decode_value_bytes(std.bytes.of_str(words[1]).view_of(), 8)
+    assert parsed is .Ok(_)
+    assert words[1] == "{\"mcpServers\":{\"mend\":{\"command\":\"/run/mend-guest/mend-tools\",\"args\":[\"tools\"],\"timeout\":86460000}}}"
+}
+
+test "the replay agents' scripts, land: included, are bash that parses" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let at = dir.path()
+        let parsed = try {
+            let all = true
+            for which in ["codex", "claude"] {
+                let path = std.path.join(at, "$which.sh")
+                std.sys.Fs.write(path, std.bytes.of_str(replay_script(which)))?
+                let c = std.sys.command("bash")
+                c.args = ["-n", path.clone()]
+                let st = std.sys.Process.run_status(c)?
+                if st.status != (std.sys.Exit.Code { code: 0 }) { all = false }
+            }
+            all
+        }
+        dir.close()?
+        assert parsed?
+        assert replay_script("codex").contains("land:*)") && replay_script("codex").contains("mcp_servers.mend")
+    }
+}

@@ -31,6 +31,20 @@ pub struct LandCfg {
     /// shorter for tests).
     pub pull_read_secs: i64 = PULL_READ_SECS
     pub mark_wait: i64 = MARK_WAIT_SECS
+    /// For tests: a landing of an agent's call about to push writes this file and waits until it
+    /// is gone, at most two minutes, so a test sees it `pushing` (`MEND_SERVER_TEST_PUSH_HOLD`).
+    pub push_hold: str = ""
+}
+
+/// For tests: holds landing `l` before its push while `cfg.push_hold` says so.
+priv fn hold_push(cfg: LandCfg, l: store.LandingRow) needs { std.Log, std.sys.Fs } {
+    if cfg.push_hold.is_empty() || !l.by_tool { return }
+    std.Log.log(.Warn, "server.landing", "holding landing ${l.id} before its push, as MEND_SERVER_TEST_PUSH_HOLD says")
+    let _ = try std.sys.Fs.write(cfg.push_hold, std.bytes.of_str("${l.id}\n")) // discard: a test hook; the test waits for this file and fails on its own when it never comes
+    for _ in 0..1_200 {
+        if !(std.sys.Fs.exists(cfg.push_hold) ?? false) { return }
+        sleep_ms(100)
+    }
 }
 
 priv fn die_here(cfg: LandCfg, point: str) needs { std.Log, std.sys.Process } {
@@ -58,17 +72,24 @@ pub fn landing_view(l: store.LandingRow, repo: str) -> api.Landing {
         "marking" => "waiting for the workspace to save its work",
         "deriving" => "making checkpoint ${l.checkpoint_n} into a commit",
         "committing" => "committing what the session left uncommitted",
+        "asking" => "waiting for the person's answer to the agent's call: ${short(l.commit_id)} to ${l.branch}",
         "pushing" => "putting ${short(l.commit_id)} on ${l.branch}",
         "pushed" => if l.mend_commit { "pushed · ${l.branch} · ${short(l.commit_id)} · Mend's commit, for the work left uncommitted" } else { "pushed · ${l.branch} · ${short(l.commit_id)} · the agent's own commit" },
         "nothing" => "nothing new · ${l.why}",
         "refused" => "not landed · ${l.why}",
+        "declined" => "not landed · ${l.why}",
         _ => "landing failed · ${l.why} · land again to try again",
     }
     api.Landing {
         id: l.id.clone(), branch: l.branch.clone(), state: l.state.clone(), words, why: l.why.clone(), checkpoint: if l.checkpoint_n > 0 { l.checkpoint_n.to_u64() } else { 0 },
         commit: l.commit_id.clone(), mend_commit: l.mend_commit, repository: repo.clone(), asked_at: l.asked_at.clone(), done_at: l.done_at.clone(),
+        by: if l.by_tool { "tool" } else { "person" },
     }
 }
+
+/// What a landing of an agent's call says when the Git login it would push under is not the one
+/// its person said yes to.
+pub const LOGIN_CHANGED: str = "the Git login changed since this was asked: nothing was pushed; the agent can call land again, and its person is asked again"
 
 priv fn short(c: str) -> str { if c.len() > 12 { c[0..12].clone() } else { c.clone() } }
 
@@ -172,6 +193,11 @@ pub fn step_landing(k: Keeping, r: Repos, cfg: LandCfg, logins: Option<LoginKey>
             if !store.landing_step(l.id, "deriving", "committing", "", l.mark_n, l.checkpoint_n, "", false)? { return }
             "committing"
         },
+        // An agent's call waits for the person: asked once, then moved on by the answer.
+        "asking" => {
+            step_asking(r, logins, c, l)?
+            "asking"
+        },
         s => s,
     }
     if next == "committing" {
@@ -195,6 +221,8 @@ pub fn pusher_once(r: Repos, cfg: LandCfg, logins: Option<LoginKey>) -> bool nee
         pushed?
     }
     if taken? { return true }
+    // What an agent's call asks its person, made here, off the lander (`asker.blood`).
+    if asker_once(r, logins)? { return true }
     // Exports to a URL whose bundle the server holds (`exports.blood`), on the same pushers.
     let exports = store.uploaded_exports()?
     let sent = try first_taken(exports) { e =>
@@ -361,7 +389,8 @@ priv fn commit_landing(r: Repos, cfg: LandCfg, c: store.ChangeOf, l: store.Landi
         }
     }
     die_here(cfg, "committed")
-    let _ = store.landing_step(l.id, "committing", "pushing", "", l.mark_n, l.checkpoint_n, commit, mine)?
+    // An agent's call asks the person first, about exactly this commit (`step_asking`).
+    let _ = store.landing_step(l.id, "committing", if l.by_tool { "asking" } else { "pushing" }, "", l.mark_n, l.checkpoint_n, commit, mine)?
 }
 
 priv fn fail_commit(l: store.LandingRow, why: str) -> bool needs { sql.Db } fails { sql.Error } {
@@ -370,6 +399,7 @@ priv fn fail_commit(l: store.LandingRow, why: str) -> bool needs { sql.Db } fail
 
 priv fn push_landing(r: Repos, cfg: LandCfg, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return }
+    hold_push(cfg, l)
     let dir = repo_of_checkpoint(r, c.project_id, cp)
     let refname = "refs/mend/landed/${l.session_id}/${l.seq}"
     let by_url = gitrepo.is_url(c.repo)
@@ -378,6 +408,20 @@ priv fn push_landing(r: Repos, cfg: LandCfg, logins: Option<LoginKey>, c: store.
     // changed may finish.
     let (target, login): (str, Result<gitrepo.Login, str>) = if !by_url { (c.repo.clone(), .Ok(gitrepo.Login {})) } else {
         let d = push_decision(l.by_id, l.session_id, c.repo)?
+        // An agent's call pushes under the login its person said yes to, and no other.
+        if l.by_tool {
+            let asked = match store.publish_request_of(l.id)? {
+                .Some(q) => match (try std.json.decode<api.PublishAsk>(q.data)).ok() { .Some(a) => a.login.clone(), .None => "" },
+                .None => "",
+            }
+            let now = match d.login { .Some(gl) => gl.account.clone(), .None => "" }
+            if asked != now {
+                let _ = store.landing_step(l.id, "pushing", "refused", LOGIN_CHANGED, l.mark_n, l.checkpoint_n, l.commit_id, l.mend_commit)?
+                std.Log.log(.Warn, "server.landing", "landing ${l.id} of session ${l.session_id}: the Git login changed since it was asked; nothing pushed", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, "refused")])
+                Hub.changed(l.session_id)
+                return
+            }
+        }
         let t = match d.url { .Some(u) => u.text(), .None => c.repo.clone() }
         let lg: Result<gitrepo.Login, str> = match logins {
             .Some(k) => push_login(k, r.git, d, l.session_id),

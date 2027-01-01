@@ -210,10 +210,18 @@ asking on and with it off:
     are text the agent wrote, and the public reads them: a link, a claim, a mention that pages a
     team, or a Direct secret the agent read from its environment.
 - **Whatever the asking is**, the server looks for a value of the project's secrets (Direct or
-  Brokered), or a login the server keeps for anyone, in:
+  Brokered), every Git login the server keeps for anyone, and the session owner's own Codex and
+  Claude logins (the likeliest to leak: a copy of one is in the workspace), in:
   - a branch name, a title or a description;
-  - a landed change.
+  - everything the push sends, as git would send it (`rev-list --objects` of the commit, not its
+    base, each object read by one `cat-file --batch`): every file of every commit, so a key
+    committed and removed again is found, a PEM across its lines, a secret in a binary file;
+    every commit's message; every directory the push sends, which holds every name in it, so a
+    file named after a secret is found even when its content is one the base already has (an
+    empty file), as is a second name for a file the base holds.
 
+  The search fails closed: what cannot be listed or read whole (over 64 MiB, or git failing), a
+  secret that cannot be opened, or a server with no master key, refuses the publish in words.
   It refuses a publish that holds one, in words that name where, never the value. This is a net,
   not a guarantee: a value encoded, split, or changed in any way gets through, and the ask is
   what a person reads. Values shorter than 8 bytes are left out of the search, or a secret set to
@@ -231,9 +239,10 @@ by running them with no network:
   - **The config:** the node already writes that file in the agent's home (`agent_settings`, with
     `approval_policy` and `sandbox_mode`). The person's own `~/.codex/config.toml` never reaches a
     workspace. So our server goes in that file as `[mcp_servers.mend]`:
-    - `command = "/.mend-guest"` in Docker, or `/init` in a microVM, with `args = ["tools"]`;
+    - `command = "/run/mend-guest/mend-tools"`, with `args = ["tools"]`: a link the guest makes
+      to its own program, which is `/.mend-guest` in Docker and `/init` in a microVM;
     - `default_tools_approval_mode = "approve"` (Mend asks, not Codex);
-    - a `tool_timeout_sec` as long as a request may wait.
+    - `tool_timeout_sec = 86460`, as long as a request may wait and a minute.
   - **The repository's own:** a repository's `.codex/config.toml` is read only for a project
     marked trusted in `$CODEX_HOME/config.toml`. Tried: it is listed only once
     `[projects."<path>"] trust_level = "trusted"` is there. The node marks none, so a repository's
@@ -259,37 +268,71 @@ by running them with no network:
     So `--strict-mcp-config` isn't needed. 8a's test holds that ours always wins, at both places.
     If a later version changes that, the node passes `--strict-mcp-config` with ours and the
     repository's own servers listed together, theirs under their own names, and `mend` refused.
-  - **What we pass:** `{"mcpServers": {"mend": {"command": "/.mend-guest", "args": ["tools"]}}}`,
-    its timeout as long as a request may wait, and `mcp__mend` allowed by name, so Claude doesn't
-    ask itself.
-  - **To be checked:** the pinned binary has a per-server tool-call timeout that overrides
-    `MCP_TOOL_TIMEOUT`, "Hard wall-clock limit per call; progress notifications do not extend it".
-    Its strings name `toolTimeoutSec`, though the help text says milliseconds. The first PR's test
-    proves the key and the unit with a slow tool, before anything relies on it.
+  - **What we pass:** `{"mcpServers": {"mend": {"command": "/run/mend-guest/mend-tools", "args":
+    ["tools"], "timeout": 86460000}}}`, and `mcp__mend` allowed by name (`--allowedTools`), so
+    Claude doesn't ask itself.
+  - **Its wait, measured** with the pinned binary, a stand-in of the Messages API and a tool that
+    answers late, with no network:
+    - `MCP_TOOL_TIMEOUT` is in milliseconds: at 5000, a call that takes 10 s is cut at 5 s, and
+      Claude is told "MCP server … timed out after 5s".
+    - The per-server key is `timeout`, in milliseconds, and it wins over `MCP_TOOL_TIMEOUT`: at
+      20000 the same call is answered. `toolTimeoutMs` and `toolTimeoutSec` are not read.
+    - `timeout: 86460000` holds as given: a 20 s call is answered with `MCP_TOOL_TIMEOUT` at 5000.
+    - With nothing set at all, a call of 25 minutes was answered: the default is longer than that,
+      and longer than any test waits.
+    - The node's test (`tools_wait_tests`, `docker`) holds it with the node's exact words: a call
+      of 6 s under `MCP_TOOL_TIMEOUT` at 3000 is answered, and the same words without our
+      `timeout` are cut at 3 s.
 
 ### How it's built
 
 - **The server in the workspace** is `mend-guest tools`: a stdio MCP server the agent starts as
   its child, so it runs as the `agent` user. It holds no token and no login. It lists the tools
-  without asking anyone. For a call, it sends the guest daemon `{tool, arguments, op}` over a
-  second Unix socket, `tools.sock`, beside the control socket in the guest's state directory
-  (`/var/lib/mend-guest` in Docker). That socket takes the agent's uid, as the control socket
-  does not, and only tool calls.
-  - `op` is an operation id it makes once for each call.
-  - The guest passes the call to the node over the control channel: guestproto 7, `ToolCall`, and
-    its answer `ToolResult`.
+  without asking anyone, and takes one call at a time. For a call, it sends the guest daemon
+  `{tool, arguments, op}` over a second Unix socket, `/run/mend-guest/tools.sock`: the directory
+  is root's and 0755, the socket 0666, so any process of the workspace can call, and none can put
+  another socket in its place. (The guest's state directory is root's alone, 0700: the agent
+  could not reach a socket there.) It takes only tool calls.
+  - `op` is an operation id it makes once for each call, 96 random bits.
+  - The guest holds each call until the node answers it: guestproto 7, `ToolCalls` (every call it
+    holds) and `ToolDone` (the answer, one line of JSON, or said unreadable). One call holds at
+    most 64 KiB of arguments for `land` (384 KiB for any tool), all of them together 768 KiB,
+    and an answer 64 KiB, so the most a guest holds always fits one frame to the node. A caller
+    that goes away gives its call up: it is missing from the next `ToolCalls`.
 - **The node** holds the session's tools token: `ToNode.Tools {session, token, tools}`, node
   protocol 22, sent with `Run`, in memory only, as the env is. The token never reaches the guest.
   - **First it saves:** on its connection to the guest it takes a mark, as `mark_live` does
     between turns, while the agent waits in the call. A save that fails ends the call there, with
-    its words.
-  - **Then it posts** the call, with the mark's capture number, the token and the call's `op` as
-    `Mend-Operation`: `POST /node/tools`, on the node's own TLS and token.
-- **The server** checks the token:
-  - it is for this organization, this session, and a tool it lists;
-  - it isn't revoked. It is revoked when the session ends or its owner leaves the organization.
+    its words. One call at a time: another, while one is taken, is answered at once, with no save;
+    and two saves for tools are 10 s apart at least.
+  - **Then it posts** the call, with the mark's capture number, the token and the call's `op`, in
+    the body of `POST /node/tools`, on the node's own TLS and token, and again every 2 s to read
+    where it stands. It keeps the calls it took in the session's record on its disk: a node that
+    starts again reads them back, and a call missing from the guest's `ToolCalls` (its caller went
+    away, or the guest started again) is posted as `gone`.
+  - **The token waits:** a call that comes before the node has a token waits in the guest; the
+    server sends `Tools` again with each turn it tells a node that came back.
+- **The server** checks the node and the token:
+  - the node's own token, and the session placed on that node now: another node with a copied
+    token is refused;
+  - the token: an HMAC, under a key of the master key's ("mend tools 1"), of the organization, the
+    session and the tools it lists. The server keeps none and makes it again to check one.
   - Then `access.decide` again, on a new action `UseTool`, for the session's owner, with the
-    rights they hold now. A person who may not land may not have their agent land.
+    rights they hold now: a session that ended, or an owner who left, stops it. A person who may
+    not land may not have their agent land.
+  - The call and its landing are taken in one transaction, so a server stopped between them
+    leaves neither or both; a call with no landing is answered, not done.
+  - What is asked is made on the pushers' threads, never the lander's, so one session's large
+    change holds up no one's landing; a landing that waits for its person is left out of the
+    lander's look until the answer comes.
+  - The files a forge runs are found among every changed path, not only those the ask shows;
+    links that cannot be read make every changed file count, and the ask says so. Links to one
+    target are one object, read once, so `CLAUDE.md -> AGENTS.md` in many directories is read,
+    not taken as unreadable. The ask shows
+    how many commits the push sends and the paths earlier ones hold that the change as a whole
+    does not. It is at most 256 KiB, the files shown cut first, each cut said with its count.
+  - At the push, the Git login must be the account the ask named, or nothing is pushed: "the Git
+    login changed since this was asked". A yes taken just before the turn ends stands.
   - It makes the capture a checkpoint (`made_by: tool`), through the same steps as a landing's
     `deriving`, and runs the secrets search.
   - Then it opens an `agent_requests` row of kind `publish`, holding the commit, the branch, the
@@ -311,11 +354,24 @@ by running them with no network:
   - **While the call waits on the person**, a repeat waits on the same request, never a second
     one.
   - **If the turn ends**, the request is closed, the call cancelled, and nothing is published.
-- **Numbers:** node protocol 22, or the next free when it lands; guestproto 7. Migration 29:
-  - `session_tool_tokens` (hashed, revocable);
-  - `project_tool_settings` (the owner's switch, at a revision);
-  - `person_tool_settings` (each person's);
-  - the `publish` request's kept values, beside its `agent_requests` row.
+- **In 8a:** the landing's states `asking` (its commit made, waiting for the person) and
+  `declined`, with `by_tool` and its turn; a checkpoint's `by_tool`; a `publish` request names its
+  landing, and its answer goes to the landing, never to a node. `accept` and `decline` only.
+  - **The answer's words**, what the agent reads: "The person declined: nothing was pushed or
+    opened."; "Nobody answered in time: nothing was published."; "The turn ended before anyone
+    answered: nothing was pushed."
+  - **The same work under the same name, declined in the turn** (the checkpoint's tree, since a
+    call made again lands the same files as a commit of its own time) is refused without asking:
+    "The person declined this already: change something, or ask them what they'd like."
+  - **The session's own branch:** "mend/x is the branch this session's workspace works on, which a
+    landing never overwrites: call land with another name."
+  - **"See the change"** is the diff of exactly the asked checkpoint, `GET /sessions/{id}/diff?
+    checkpoint=N` and `change?checkpoint=N`, which answer while the turn runs; `mend diff
+    <session> --checkpoint N`.
+  - **Every ask says:** "If this repository runs checks on each push, this code runs there."
+- **Numbers:** node protocol 22, guestproto 7. Migration 29 (8a): the landing's states and
+  `by_tool`, `tool_calls` by (session, op), a `publish` request's landing. The switches' tables
+  come with 8c.
 
 ### Tests owed, and the order of PRs
 

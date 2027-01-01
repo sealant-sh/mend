@@ -18,10 +18,34 @@ sandbox_mode = "danger-full-access"
 
 """
 
-/// The settings each agent's home gets, as (path under the home, content). Never a login.
-pub fn agent_settings(which: str, approvals: bool) -> Vec<(str, str)> {
+/// How long an agent waits in a call of Mend's tools: as long as a request may wait, and a minute.
+pub const TOOL_WAIT_S: u64 = 86_460
+
+/// Mend's MCP server in Codex's settings (docs/blood-git-logins.md, 8): Codex asks nothing of its
+/// own for its tools, since Mend asks the person, on the server.
+pub fn codex_tools() -> str {
+    "[mcp_servers.mend]\ncommand = \"${guestproto.TOOLS_COMMAND}\"\nargs = [\"tools\"]\ndefault_tools_approval_mode = \"approve\"\ntool_timeout_sec = $TOOL_WAIT_S\n"
+}
+
+/// Mend's MCP server as Claude Code takes it (`--mcp-config`), and the words that give it and let
+/// Claude call it without asking of its own. A repository's own servers load beside it, and one it
+/// names `mend` does not shadow it (tried with the pinned version: the page's section 8). Its
+/// `timeout` is the pinned version's per-server limit on one call, in milliseconds, over
+/// `MCP_TOOL_TIMEOUT` and its default (measured with 2.1.358: `tools_e2e_tests`).
+pub fn claude_tools() -> Vec<str> { claude_tools_with(guestproto.TOOLS_COMMAND, ["tools"]) }
+
+/// `claude_tools` with another command in Mend's server's place: for the test of the wait.
+pub fn claude_tools_with(command: str, args: Vec<str>) -> Vec<str> {
+    let config = "{\"mcpServers\":{\"mend\":{\"command\":${std.json.encode(command)},\"args\":${std.json.encode(args)},\"timeout\":${TOOL_WAIT_S * 1_000}}}}"
+    ["--mcp-config", config, "--allowedTools", "mcp__mend"]
+}
+
+/// The settings each agent's home gets, as (path under the home, content). Never a login. With
+/// `tools`, Codex's names Mend's MCP server.
+pub fn agent_settings(which: str, approvals: bool, tools: bool = false) -> Vec<(str, str)> {
     if which == "claude" { return [] }
-    [(".codex/config.toml", if approvals { CODEX_CONFIG_ASKS } else { CODEX_CONFIG })]
+    let base = if approvals { CODEX_CONFIG_ASKS } else { CODEX_CONFIG }
+    [(".codex/config.toml", if tools { "$base${codex_tools()}" } else { base.clone() })]
 }
 
 /// The words of a command from `$name`, or `fallback`.

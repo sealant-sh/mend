@@ -158,6 +158,7 @@ priv fn route_contract(r: Route) -> Contract {
                 f(413, "too_large"), f(503, "making"), f(503, "busy"), f(503, "too_slow"), f(503, "no_store"),
             ])
             c.query.push(Query { name: "turn", required: false, kind: "integer", description: "The change turn N made, against the checkpoint before it; without it, against the commit the session started from." })
+            c.query.push(Query { name: "checkpoint", required: false, kind: "integer", description: "The change as checkpoint N holds it, against the commit the session started from, while a turn runs too: the checkpoint an agent's call asks about. Not with `turn`." })
             c.query.push(Query { name: "path", required: false, kind: "string", description: "Only this file's diff, at most 1 MiB, by its path in `GET /sessions/{id}/change` (a renamed file's new one); a path that is not text is in the whole diff only." })
             c.faults.push(f(400, "path_not_text"))
             c.faults.push(f(404, "no_file"))
@@ -280,6 +281,7 @@ priv fn route_contract(r: Route) -> Contract {
                 f(503, "making"), f(503, "busy"), f(503, "too_slow"), f(503, "no_store"),
             ])
             c.query.push(Query { name: "turn", required: false, kind: "integer", description: "The change turn N made, against the checkpoint before it; without it, against the commit the session started from." })
+            c.query.push(Query { name: "checkpoint", required: false, kind: "integer", description: "The change as checkpoint N holds it, against the commit the session started from, while a turn runs too: the checkpoint an agent's call asks about. Not with `turn`." })
             c
         },
     }

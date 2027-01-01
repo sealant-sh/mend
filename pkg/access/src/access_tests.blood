@@ -51,7 +51,7 @@ priv fn table() -> Vec<(Action, Who, Else, bool)> {
         (.ReadProject, .Member, .Refused, true), (.AnswerGit, .Member, .Refused, true), (.CreateSession, .Member, .Refused, true), (.ShareProject, .OwnerWhoSees, .Refused, true), (.RenameProject, .CreatorOrOwnerWhoSees, .Refused, true), (.DeleteProject, .CreatorAloneOrOwnerWhoSees, .Refused, false), (.ChangeRepository, .CreatorOrOwnerWhoSees, .Refused, false), (.TakeOver, .OwnerOfOrphan, .Refused, true),
         (.ReadNetwork, .Member, .Refused, true), (.ChangeNetwork, .OwnerWhoSees, .Refused, false),
         (.ReadEnv, .Member, .Refused, true), (.ChangeEnv, .CreatorOrOwnerWhoSees, .Refused, true),
-        (.ReadSession, .Member, .Refused, true), (.Steer, .SessionOwner, .Refused, true), (.StopSession, .SessionOwnerOrOwner, .Refused, true), (.Land, .SessionOwner, .Refused, true), (.MergePullRequest, .SessionOwner, .Refused, true),
+        (.ReadSession, .Member, .Refused, true), (.Steer, .SessionOwner, .Refused, true), (.StopSession, .SessionOwnerOrOwner, .Refused, true), (.Land, .SessionOwner, .Refused, true), (.UseTool, .SessionOwner, .Refused, true), (.MergePullRequest, .SessionOwner, .Refused, true),
         (.Export, .SessionOwner, .Refused, true), (.Discard, .SessionOwner, .Refused, true), (.DeleteSession, .SessionOwner, .Refused, true), (.Recover, .SessionOwner, .Refused, true),
         (.ChangeRole, .Owner, .Hidden, false), (.RemoveMember, .OwnerOfOther, .OwnersRefused, true), (.Leave, .Themselves, .OwnersRefused, true), (.ResetLink, .OwnerOfPlainMember, .OwnersRefused, false),
         (.ListKeys, .Oneself, .Hidden, false), (.CreateKey, .Oneself, .Hidden, false), (.RevokeKey, .Oneself, .Hidden, false), (.ChangePassword, .Oneself, .Hidden, false), (.SignOut, .Oneself, .Hidden, false),

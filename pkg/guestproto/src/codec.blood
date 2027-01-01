@@ -133,6 +133,37 @@ pub fn keep_problem(k: Keep) -> Option<str> {
     .None
 }
 
+/// Whether `op` can be a tool call's op: 8 to `MAX_OP` of letters, digits, `.`, `_` and `-`.
+pub fn op_ok(op: str) -> bool {
+    if op.len() < 8 || op.len() > MAX_OP { return false }
+    for i in 0u64..op.len() {
+        let b = op.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Whether a call a guest says it holds is within bounds: the node takes no other, and no more
+/// than `MAX_TOOL_CALLS` of them.
+pub fn tool_call_ok(c: ToolCall) -> bool {
+    op_ok(c.op) && !c.tool.is_empty() && c.tool.len() <= MAX_TOOL && c.arguments.len() <= MAX_TOOL_BYTES
+}
+
+/// Whether a guest's `Calls` is within bounds as a whole: at most `MAX_TOOL_CALLS`, each within
+/// bounds, at most `MAX_HELD_BYTES` of arguments, and no op twice.
+pub fn tool_calls_ok(calls: Vec<ToolCall>) -> bool {
+    if calls.len() > MAX_TOOL_CALLS { return false }
+    let held: u64 = 0
+    let ops: Vec<str> = []
+    for c in calls {
+        if !tool_call_ok(c) || ops.contains(c.op) { return false }
+        held += c.arguments.len()
+        ops.push(c.op.clone())
+    }
+    held <= MAX_HELD_BYTES
+}
+
 /// Whether `h` can name a chain's capture: a chain name of 1 to 64 of `a-z`, `0-9`, `-` and
 /// `_`, and a 32-byte id.
 pub fn head_ok(h: Head) -> bool {

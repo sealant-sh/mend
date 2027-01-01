@@ -173,6 +173,28 @@ pub struct ReqRec {
     @std.Json(omit_empty) pub values: Vec<str> = []
 }
 
+/// A call of the agent's to one of Mend's tools this node took from its guest and the server has
+/// not answered (tools.blood): `taken` while the agent waits in it, `gone` once the guest holds it
+/// no more and the server is to be told. When it is next posted, and how many posts in a row the
+/// server did not hear.
+@derive(std.Json, Eq, Show)
+pub struct ToolOpRec {
+    pub op: str
+    pub tool: str
+    pub arguments: str
+    /// The mark the node took for it, 0 with `why` when the save failed.
+    pub n: u64 = 0
+    @std.Json(omit_empty) pub why: str = ""
+    pub state: str
+    pub next_ms: u64 = 0
+    pub tries: u64 = 0
+    /// A post of it was heard: the server may have acted on it since.
+    pub heard: bool = false
+    /// The turn that was running when the node took it: a call of a turn that has ended holds up
+    /// no call of the next one. Empty in a record from before it was kept.
+    @std.Json(omit_empty) pub turn: str = ""
+}
+
 /// The most requests a session keeps once they are done, so a repeated answer is known.
 pub const MAX_DONE_REQUESTS: u64 = 256
 
@@ -246,6 +268,8 @@ pub struct SessionState {
     /// Agent processes stopped, or exited, that the guest still keeps a record of: each is removed
     /// before the next one starts, once it has exited, so restarts do not fill the guest's table.
     @std.Json(omit_empty) pub ended: Vec<str> = []
+    /// The agent's tool calls this node took and the server has not answered.
+    @std.Json(omit_empty) pub tool_ops: Vec<ToolOpRec> = []
 }
 
 pub fn session_dir(root: str, session: str) -> str { std.path.join(std.path.join(root, "sessions"), session) }

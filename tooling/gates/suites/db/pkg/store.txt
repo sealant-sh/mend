@@ -2,6 +2,7 @@
 # Written by `gates.py lists --update db`; read by `gates.py run db`.
 store.GetSession reads the session, its turns and its requests in one snapshot: no turn shown is newer than the cursor
 store.a Brokered secret keeps its rule and placeholder, its value changes the proxy's alone, and where it goes narrows with its value kept
+store.a call of the next turn is taken once the turn of a landing still asking is over, unless its person said yes in time
 store.a capture registered a day after its upload keeps its manifest, whenever the deletes of that upload come
 store.a cursor that is not one is refused, and another cluster's is stale
 store.a database migrated past what this program knows is refused, and an older one is migrated
@@ -18,6 +19,7 @@ store.a feed never misses a change whose transaction commits after a later one's
 store.a grant taken before its person was removed does nothing after
 store.a key revoked, or a sign-in ended, after its grant was taken does nothing after
 store.a landed session that works on reads as changed since its landing, and not once it lands again or its newest checkpoint holds nothing new
+store.a landing that asks is a live one: the database keeps one of a session at a time
 store.a landing the server ends while the node's word on its mark comes is ended once, and never brought back
 store.a list pages newest first, and a feed from its cursor sends each change after it once, and a reply's pieces not at all
 store.a list's facts for each project are those one project's decision reads, in one query, a project gone left out
@@ -71,6 +73,7 @@ store.a workspace that never held its worktree is abandoned once the session is 
 store.a workspace that never held its worktree, which its node keeps for good, is asked no more until its owner discards it, and then goes
 store.a workspace's machine is said by its name, and a discard finds it by that name or its id
 store.after a restore with touches from the future, old cursors are stale and a new one does not send those rows at every look
+store.an agent's call of land starts one landing, asks once, takes only yes or no, and knows what was declined in its turn
 store.an empty install's first person is the operator and owns an organization of their own, and the next is neither
 store.an export says each state it moves to in its session's record, once, and one asked again under its operation id is the one there
 store.an export that ended without the work holds no discard, and a discarded workspace has nothing to export

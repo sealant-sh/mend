@@ -1,0 +1,117 @@
+namespace tools
+
+// Text the agent wrote, as a person is shown it before saying yes: each character that would hide
+// what the text is, or where it goes, is shown as a visible mark with its code point, in place.
+// Those are the controls (C0, DEL, C1), the line and paragraph separators, the characters that
+// change direction, those that take no width or look like none, and the selectors that can carry
+// text no one sees. Everything else is as it is. The cases are `testdata/marks.json`, which the
+// console's tests read too.
+
+/// Whether code point `c` is one a person can't see, or that changes how what follows reads.
+pub fn hidden(c: u32) -> bool {
+    if c < 0x20 && c != 0x0A { return true }
+    if c == 0x7F || (c >= 0x80 && c <= 0x9F) { return true }
+    // Direction: embeddings and overrides, isolates, and the marks.
+    if c >= 0x202A && c <= 0x202E { return true }
+    if c >= 0x2066 && c <= 0x2069 { return true }
+    if c == 0x061C { return true }
+    // Lines and paragraphs that end where no newline is.
+    if c == 0x2028 || c == 0x2029 { return true }
+    // No width: spaces, joiners, marks, the word joiner, invisible operators and the deprecated
+    // format characters, interlinear annotation, the BOM.
+    if c >= 0x200B && c <= 0x200F { return true }
+    if c >= 0x2060 && c <= 0x206F { return true }
+    if c >= 0xFFF9 && c <= 0xFFFB { return true }
+    if c == 0x00AD || c == 0x034F || c == 0x180E || c == 0xFEFF { return true }
+    // Blank to look at: the Hangul fillers and the empty Braille pattern.
+    if c == 0x115F || c == 0x1160 || c == 0x3164 || c == 0xFFA0 || c == 0x2800 { return true }
+    // Selectors that change nothing a person reads: Mongolian's, musical formatting, and the
+    // variation selectors. U+FE0F is `visible`'s own case: it follows ordinary emoji.
+    if (c >= 0x180B && c <= 0x180D) || c == 0x180F { return true }
+    if c >= 0x1D173 && c <= 0x1D17A { return true }
+    if (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0xE0100 && c <= 0xE01EF) { return true }
+    // Tags, which carry text no one sees.
+    if c >= 0xE0000 && c <= 0xE007F { return true }
+    false
+}
+
+/// The emoji presentation selector, left as it is right after a character that is not itself
+/// hidden, and marked anywhere else, so a run of them can't carry text.
+pub const EMOJI_SELECTOR: u32 = 0xFE0F
+
+/// Whether code point `c`, after `before` (a code point, or none: the text's start or a byte that is
+/// not UTF-8), is marked.
+priv fn marked(c: u32, before: Option<u32>) -> bool {
+    if c == EMOJI_SELECTOR { return match before { .Some(b) => hidden(b), .None => true } }
+    hidden(c)
+}
+
+/// `text` with each hidden character shown as `⟨U+XXXX⟩`, and each byte that is not UTF-8 as
+/// `⟨0xXX⟩`. A newline stays one; a tab is a control, marked.
+pub fn visible(text: [u8]) -> str {
+    let out = ""
+    let i: u64 = 0
+    let before: Option<u32> = .None
+    while i < text.len() {
+        let (c, n) = decode_at(text, i)
+        if n == 0 {
+            out.push("⟨0x${hex2(text[i])}⟩")
+            before = .None
+            i += 1
+            continue
+        }
+        if marked(c, before) { out.push("⟨U+${hex4(c)}⟩") } else { out.push(std.text.from_utf8_lossy(text[i..i + n])) }
+        before = .Some(c)
+        i += n
+    }
+    out
+}
+
+/// Whether `text` holds a character `visible` marks, or bytes that are not UTF-8.
+pub fn has_hidden(text: [u8]) -> bool {
+    let i: u64 = 0
+    let before: Option<u32> = .None
+    while i < text.len() {
+        let (c, n) = decode_at(text, i)
+        if n == 0 || marked(c, before) { return true }
+        before = .Some(c)
+        i += n
+    }
+    false
+}
+
+/// The code point at `i` and its length, or length 0 where the bytes there are not UTF-8
+/// (overlong, a surrogate, past U+10FFFF, or cut off).
+priv fn decode_at(b: [u8], i: u64) -> (u32, u64) {
+    let b0 = b[i].to_u32()
+    if b0 < 0x80 { return (b0, 1) }
+    let (n, min, first) = if b0 >= 0xC2 && b0 <= 0xDF { (2u64, 0x80u32, b0 & 0x1F) } else if b0 >= 0xE0 && b0 <= 0xEF { (3u64, 0x800u32, b0 & 0x0F) } else if b0 >= 0xF0 && b0 <= 0xF4 { (4u64, 0x10000u32, b0 & 0x07) } else { return (0, 0) }
+    if i + n > b.len() { return (0, 0) }
+    let c = first
+    for k in 1u64..n {
+        let x = b[i + k].to_u32()
+        if x & 0xC0 != 0x80 { return (0, 0) }
+        c = (c << 6) | (x & 0x3F)
+    }
+    if c < min || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF) { return (0, 0) }
+    (c, n)
+}
+
+priv fn hex_digit(v: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    digits[v.to_u64()..v.to_u64() + 1].clone()
+}
+
+priv fn hex2(b: u8) -> str { "${hex_digit((b >> 4).to_u32())}${hex_digit((b & 15).to_u32())}" }
+
+/// At least four hex digits, as code points are written.
+priv fn hex4(c: u32) -> str {
+    let out = ""
+    let shift: u32 = if c > 0xFFFFF { 20 } else if c > 0xFFFF { 16 } else { 12 }
+    loop {
+        out.push(hex_digit((c >> shift) & 15))
+        if shift == 0 { break }
+        shift -= 4
+    }
+    out
+}

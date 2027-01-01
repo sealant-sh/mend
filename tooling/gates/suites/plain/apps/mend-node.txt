@@ -1,8 +1,12 @@
 # The tests of apps/mend-node that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+node.Claude Code is given Mend's MCP server by the guest's link, and allowed to call it
 node.Claude Code keeps its own traffic to itself under Restricted alone, and a person's own setting wins
+node.Codex's settings name Mend's MCP server only with tools, asked nothing of Codex's own
 node.a Brokered change seconds after another reaches the proxy at once; only a failed try of the same version waits
 node.a Git set put in the proxy is done at its own version, whatever the agent login's is
+node.a call waits only for one of its own turn under way, never for a call of a turn that has ended or that was given up
+node.a call's post carries the session's tools token as the server decodes it, and nothing the node shows has it
 node.a changed network policy waits a few seconds for the logins its proxy holds, then goes without them
 node.a child started while SIGTERM and SIGINT are watched blocks no signal, whichever way it starts
 node.a failed preparation tries again further and further apart, at most ten minutes
@@ -13,6 +17,7 @@ node.a new conversation id is a version 4 UUID
 node.a new state directory is for its owner alone
 node.a node keeps what is named, and forgets its own a day after it was last named, never before
 node.a node's own fetch the store did not give is asked for again within the same wait, and the person is told only after a second miss or 5 s
+node.a post the server refused says nothing was done only if no post of it was heard, and 408 and 429 are waits
 node.a project's Brokered secret joins the proxy's one set, never opening a host, and a new value leaves the agent as it is
 node.a project's variables and secrets wake no slot, go with the seat before the turn, and reach a slot that has the session at once
 node.a prompt sent as its session gives its slot back is never lost, whatever the timing
@@ -54,5 +59,6 @@ node.the agents a session remembers survive a node restart, and records from bef
 node.the names git index-pack and sha1sum give are read only when they are names
 node.the node's ledger admits incarnations and asks in rising order, and none after a removal
 node.the pack's git looks for no delta for a loose file of 8 MiB or more, reads its tips on its input and writes the pack on its output
+node.the replay agents' scripts, land: included, are bash that parses
 node.with every slot taken a session waits in line with its messages, and a failed one goes back
 node.with no turn to run, a changed login opens only a workspace held here; one not held here gets it in its proxy alone

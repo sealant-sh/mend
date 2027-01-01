@@ -181,7 +181,8 @@ pub struct LandingStarted {
 }
 
 /// `landing.ended`: landing `landing` is over, once, whichever way it ended. `state` is `pushed`,
-/// `nothing`, `refused` or `failed`; `commit` what was pushed; `reason` is written for the person,
+/// `nothing`, `refused`, `declined` (an agent's call of `land` the person said no to, that nobody
+/// answered in time, or whose turn ended first) or `failed`; `commit` what was pushed; `reason` is written for the person,
 /// never what git said.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct LandingEnded {

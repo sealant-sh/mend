@@ -1,0 +1,456 @@
+namespace mend.server
+
+// The agent's calls of Mend's tools end to end (docs/blood-git-logins.md, 8): the real server with
+// a store, a real node, Docker workspaces (microVMs with MEND_NODE_TEST_RUNTIME=vm) and the
+// scripted Codex, which calls `land` through Mend's MCP server as an agent does (`land:<name>` in
+// its prompt): started as its child by the command the node wrote in its settings, through the
+// guest's tools socket, the node, and `POST /node/tools`. What landed is asked of real git in the
+// project's repository; what the agent was told is what its MCP server answered it.
+
+/// Waits until session `s` asks its person a `publish` request, open, other than `not`.
+priv fn wait_publish(s: Saving, not: Vec<str>, ms: u64) -> Option<api.AgentRequest> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let body = (try call(s.port, "GET", "/sessions/${s.sid}", s.r.key, "")).ok().map { move r => r.body } ?? ""
+        let d: Option<api.SessionDetail> = try std.json.decode<api.SessionDetail>(body)
+        if d is .Some(x) {
+            if (x.requests.find { q => q.kind == "publish" && q.state == "open" && !not.contains(q.id) }) is .Some(q) { return .Some(q.clone()) }
+        }
+        if now_ns() > deadline { return .None }
+        sleep_ms(250)
+    }
+}
+
+/// Waits until landing `id` of session `s` is over, declined included. Returns it.
+priv fn wait_over(s: Saving, id: str, ms: u64) -> Option<api.Landing> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let body = (try call(s.port, "GET", "/sessions/${s.sid}/landings", s.r.key, "")).ok().map { move r => r.body } ?? ""
+        let v: Option<api.LandingList> = try std.json.decode<api.LandingList>(body)
+        if v is .Some(l) && (l.landings.find { x => x.id == id }) is .Some(x) {
+            if store.landing_done(x.state) { return .Some(x.clone()) }
+        }
+        if now_ns() > deadline { return .None }
+        sleep_ms(250)
+    }
+}
+
+/// The `n`-th answer (1 first) the agent was given for its calls of `land` to `name`, once it came.
+priv fn land_result(s: Saving, name: str, n: u64, ms: u64) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let got = try in_workspace(s.r, s.sid, "agent", "sed -n '${n}p' \"$$HOME/land-results/$name\" 2>/dev/null")
+        if got is .Ok(o) && !o.stdout.trim().is_empty() { return o.stdout.trim() }
+        if now_ns() > deadline { return "" }
+        sleep_ms(500)
+    }
+}
+
+priv fn answer_publish(s: Saving, request: str, decision: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    call(s.port, "POST", "/sessions/${s.sid}/answer", s.r.key, "{\"request\":${std.json.encode(request)},\"decision\":${std.json.encode(decision)}}")?
+}
+
+/// A text the rig's database answers; "" when it cannot be read.
+priv fn tools_db_text(db_url: str, q: str) -> str needs { ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let got: Result<str, sql.Error> = try {
+        let cfg = (try store.pg_config(db_url)).ok() ?? fail sql.Error.NotFound
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg))?
+        let t = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sql"${sql.frag(q)}".scalar_opt<str>() }
+        provide { tls.Disabled } { pool.close() }
+        t? ?? ""
+    }
+    match move got { .Ok(t) => t, .Err(_) => "" }
+}
+
+/// The session's tools token, made as the server makes it, from the rig's master key.
+priv fn rig_tools_token(s: Saving) -> str needs { ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } { rig_token_for(s, s.sid) }
+
+/// The token the server would make for session `sid` of the rig's organization.
+priv fn rig_token_for(s: Saving, sid: str) -> str needs { ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let hex = (std.sys.Fs.read_text(rig_path(s.r, "master.key")) ?? "").trim()
+    tools_token_of(hex, tools_session_org(s.r.db_url, s.sid), sid)
+}
+
+/// The organization session `sid` is of, as the database says.
+priv fn tools_session_org(db_url: str, sid: str) -> str needs { ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    tools_db_text(db_url, "SELECT p.organization_id::text FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = '$sid'::uuid")
+}
+
+/// The tools token a server with master key `hex` (in hex) makes for session `sid` of `org`.
+priv fn tools_token_of(hex: str, org: str, sid: str) -> str needs { ossl.Sys } {
+    let master: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < hex.len() {
+        let n = std.num.parse_u64_radix(hex[i..i + 2], 16) ?? 0
+        master.push(n.to_u8())
+        i += 2
+    }
+    let .Some(k) = login_key(master.view_of()) else { return "" }
+    if org.is_empty() { return "" }
+    tools_token(k, org, sid, ["land"]).expose().to_owned()
+}
+
+/// A post of a tool call, as a node makes it, with node token `node`.
+priv fn post_tool(s: Saving, node: str, op: str, token: str, gone: bool, tool: str = "land") -> Reply needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let body = "{\"session\":${std.json.encode(s.sid)},\"op\":${std.json.encode(op)},\"tool\":${std.json.encode(tool)},\"arguments\":\"{}\",\"n\":0,\"why\":\"\",\"gone\":$gone,\"token\":${std.json.encode(token)}}"
+    call(s.port, "POST", "/node/tools", node, body)?
+}
+
+/// `text` as printf's octal escapes, so a script can hold it without its words being on any
+/// process's command line: printf, a shell builtin, gives it back.
+priv fn printf_octal(text: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(text).view_of() {
+        let v = b.to_u64()
+        out.push("\\${(v >> 6) & 7}${(v >> 3) & 7}${v & 7}")
+    }
+    out
+}
+
+/// A look for `needle` in every file of the workspace and in every process's environment and
+/// command line. The needle is given to grep on its standard input, never as a word of any
+/// command, so the look never finds itself; a process it finds is said by its pid and program.
+priv fn look_for(needle: str) -> str {
+    "n=\"$$(printf '${printf_octal(needle)}')\"; printf '%s\\n' \"$$n\" | grep -rlaF -f - / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev 2>/dev/null; for p in /proc/[0-9]*; do printf '%s\\n' \"$$n\" | grep -aqF -f - $$p/environ $$p/cmdline 2>/dev/null && echo \"$$p $$(tr '\\000' '\\n' < $$p/cmdline 2>/dev/null | head -1)\"; done; true"
+}
+
+/// When a test of the tools failed: what failed, and what each side said of the call, so the next
+/// run is never guesswork.
+priv fn tools_said(s: Saving, failures: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    if failures.is_empty() { return }
+    std.sys.Stdio.eprintln("failed:\n  ${std.text.join(failures, "\n  ")}")
+    let inside = try in_workspace(s.r, s.sid, "agent", "echo '== config.toml'; cat \"$$HOME/.codex/config.toml\" 2>&1; echo '== /run/mend-guest'; ls -la /run/mend-guest 2>&1; echo '== answers'; for f in \"$$HOME\"/land-results/*; do echo \"-- $$f\"; cat \"$$f\"; done 2>&1; echo '== mcp lines'; for f in /tmp/fake-codex.land-*; do echo \"-- $$f\"; cat \"$$f\"; done 2>&1")
+    match inside {
+        .Ok(o) => std.sys.Stdio.eprintln("the workspace holds:\n${o.stdout}${o.stderr}"),
+        .Err(e) => std.sys.Stdio.eprintln("the workspace could not be read: ${std.text.show(e.kind)}"),
+    }
+    let ends = tools_db_text(s.r.db_url, "SELECT string_agg(e.seq::text || ' ' || e.kind || ' ' || e.data::text, E'\\n' ORDER BY e.seq) FROM session_events e WHERE e.session_id = '${s.sid}'::uuid AND e.kind IN ('turn.settled', 'turn.stopping', 'save.settled')")
+    std.sys.Stdio.eprintln("how each turn and save ended:\n$ends")
+    for (part, file) in [("node", s.node_log.clone()), ("server", s.server_log.clone())] {
+        let text = std.sys.Fs.read_text(file) ?? ""
+        let lines: Vec<str> = []
+        for l in text.lines() { if l.contains("tools") || l.contains("Tools") || l.contains("land") || l.contains("node.slot") { lines.push(l.clone()) } }
+        std.sys.Stdio.eprintln("the $part said of tools and landings (${lines.len()} lines):\n${std.text.join(lines, "\n")}")
+    }
+}
+
+/// An agent's call of `land` is asked of the session's owner with the checkpoint it saved, which
+/// "See the change" reads while the turn runs; a yes pushes that checkpoint, whatever the
+/// workspace holds by then, and the agent is told what was pushed. Only the node the session is
+/// on, with the session's token, is heard; a `gone` after the call was answered changes nothing.
+priv fn land_asked(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, landing_env(600), [], mut failures) else { return node_unset() }
+    let project = rig_path(s.r, "repo")
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let made = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'asked\\n' > asked.txt")?
+        check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the agent's work is made: ${made.stderr}")
+        let t = prompt(s.port, s.r.key, s.sid, "now land:fix-one", mut failures)?
+        let .Some(q) = wait_publish(s, [], 240_000) else {
+            failures.push("no publish request came")
+            fail std.sys.IoError { kind: .NotFound, path: "publish" }
+        }
+        let .Some(ask) = q.publish else {
+            failures.push("the publish request says nothing of what it asks: ${std.text.show(q)}")
+            fail std.sys.IoError { kind: .NotFound, path: "publish" }
+        }
+        check(mut failures, q.ask == "approval" && q.turn_id == t, "an approval in the running turn: ${std.text.show(q)}")
+        check(mut failures, ask.tool == "land" && ask.branch == "mend/fix-one" && ask.checkpoint > 0 && !ask.commit.is_empty(), "it asks to land mend/fix-one from a checkpoint: ${std.text.show(ask)}")
+        check(mut failures, (ask.files.find { f => f.path == "asked.txt" }) is .Some(_) && ask.forge_runs.is_empty(), "it names the files, and none a forge runs: ${std.text.show(ask.files)}")
+        let cps = checkpoints_body(s)
+        check(mut failures, cps.contains("\"made_by\":\"tool\""), "the call's checkpoint is the tool's: $cps")
+        // Changed after the ask: never what is pushed.
+        let later = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'later\\n' > later.txt")?
+        check(mut failures, later.status == (std.sys.Exit.Code { code: 0 }), "a file is changed after the ask")
+        // "See the change", while the turn runs.
+        let d = call(s.port, "GET", "/sessions/${s.sid}/diff?checkpoint=${ask.checkpoint}", s.r.key, "")?
+        check(mut failures, d.status == 200 && d.body.contains("asked.txt") && !d.body.contains("later.txt"), "the diff of the asked checkpoint, while the turn runs: ${d.status} ${d.body}")
+        let ch = call(s.port, "GET", "/sessions/${s.sid}/change?checkpoint=${ask.checkpoint}", s.r.key, "")?
+        check(mut failures, ch.status == 200 && ch.body.contains("asked.txt"), "its files: ${ch.status} ${ch.body}")
+        // Yes or no only.
+        let each = answer_publish(s, q.id, "accept_for_session")?
+        check(mut failures, each.status == 400 && each.body.contains("asked on its own"), "accept for the session is refused: ${each.status} ${each.body}")
+        // Only the node the session is on, with the session's token.
+        let token = rig_tools_token(s)
+        let op = tools_db_text(s.r.db_url, "SELECT op FROM tool_calls WHERE session_id = '${s.sid}'::uuid LIMIT 1")
+        check(mut failures, !token.is_empty() && !op.is_empty(), "the rig can make the session's token and read the call's op")
+        let cmd = std.sys.command(s.r.kit.server)
+        cmd.args = ["create-node", "--name", "other", "--database-url", s.r.db_url.clone()]
+        let made_other: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        let other = match made_other { .Some(o) => o.stdout.trim(), .None => "" }
+        check(mut failures, !other.is_empty(), "a second node is made")
+        let by_other = post_tool(s, other, op, token, false)?
+        check(mut failures, by_other.status == 409 && by_other.body.contains("another node"), "another node of the organization, with the token, is refused: ${by_other.status} ${by_other.body}")
+        let mine = (std.sys.Fs.read_text(rig_path(s.r, "token")) ?? "").trim()
+        let wrong = post_tool(s, mine, op, "0".repeat(64), false)?
+        check(mut failures, wrong.status == 403, "the session's node with another token is refused: ${wrong.status} ${wrong.body}")
+        let theirs = post_tool(s, mine, op, rig_token_for(s, "00000000-0000-4000-8000-000000000000"), false)?
+        check(mut failures, theirs.status == 403, "another session's token is refused: ${theirs.status} ${theirs.body}")
+        let unlisted = post_tool(s, mine, "tool-unlisted000000000000000", token, false, "push")?
+        check(mut failures, unlisted.status == 200 && unlisted.body.contains("\"done\"") && unlisted.body.contains("no tool called push"), "a tool not listed is answered, not done: ${unlisted.status} ${unlisted.body}")
+        let ok = answer_publish(s, q.id, "accept")?
+        check(mut failures, ok.status == 200, "the owner says yes: ${ok.status} ${ok.body}")
+        let landed = wait_over(s, ask.landing, 240_000)
+        check(mut failures, landed is .Some(l) && l.state == "pushed" && l.by == "tool", "the landing pushed: ${std.text.show(landed)}")
+        check(mut failures, git_ok(project, "cat-file -e refs/heads/mend/fix-one:asked.txt") && !git_ok(project, "cat-file -e refs/heads/mend/fix-one:later.txt"), "mend/fix-one holds the checkpoint asked about, not what came after: ${git_in(project, "ls-tree -r --name-only refs/heads/mend/fix-one")}")
+        let told = land_result(s, "fix-one", 1, 120_000)
+        check(mut failures, told.contains("Pushed mend/fix-one") && told.contains("\"isError\":false"), "the agent is told what was pushed: $told")
+        let _ = read_until_settled(s.port, s.r.key, s.sid, t, 240_000)?
+        // A `gone` after the call was answered changes nothing.
+        let after = post_tool(s, mine, op, token, true)?
+        check(mut failures, after.status == 200 && after.body.contains("\"done\""), "gone after done is answered done: ${after.status} ${after.body}")
+        let still = wait_over(s, ask.landing, 10_000)
+        check(mut failures, still is .Some(l) && l.state == "pushed", "and the landing still says it pushed: ${std.text.show(still)}")
+        // The token the node posted every call with is in neither's records.
+        for (part, file) in [("node", s.node_log.clone()), ("server", s.server_log.clone())] {
+            let text = std.sys.Fs.read_text(file) ?? ""
+            check(mut failures, !text.is_empty() && !token.is_empty() && !text.contains(token), "the $part's records never hold the session's tools token")
+        }
+    }
+    if ran is .Err(e) { failures.push("the test stopped: ${std.text.show(e.kind)} ${e.path}") }
+    tools_said(s, failures)
+    end_saving(s, srv, node, failures)
+    failures.is_empty()
+}
+
+/// A no is told to the agent and lands nothing; the same work under the same name is not asked
+/// again in the turn; and an ask still open when its turn ends is closed, its landing declined.
+priv fn land_declined(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, landing_env(600), [], mut failures) else { return node_unset() }
+    let project = rig_path(s.r, "repo")
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'work\\n' > work.txt")?
+        let t = prompt(s.port, s.r.key, s.sid, "land:fix-two land:fix-two", mut failures)?
+        let .Some(q) = wait_publish(s, [], 240_000) else {
+            failures.push("no publish request came")
+            fail std.sys.IoError { kind: .NotFound, path: "publish" }
+        }
+        let no = answer_publish(s, q.id, "decline")?
+        check(mut failures, no.status == 200, "the owner says no: ${no.status} ${no.body}")
+        let first = land_result(s, "fix-two", 1, 120_000)
+        check(mut failures, first.contains("The person declined: nothing was pushed or opened.") && first.contains("\"isError\":true"), "the agent is told no: $first")
+        let second = land_result(s, "fix-two", 2, 120_000)
+        check(mut failures, second.contains("declined this already"), "the same work and name are not asked again: $second")
+        check(mut failures, wait_publish(s, [q.id.clone()], 3_000) is .None, "and no second ask came")
+        check(mut failures, !git_ok(project, "rev-parse --verify --quiet refs/heads/mend/fix-two"), "nothing was pushed")
+        let _ = read_until_settled(s.port, s.r.key, s.sid, t, 240_000)?
+        // An ask still open when its turn ends.
+        let t2 = prompt(s.port, s.r.key, s.sid, "land:fix-three", mut failures)?
+        let .Some(q2) = wait_publish(s, [q.id.clone()], 240_000) else {
+            failures.push("no publish request came for fix-three")
+            fail std.sys.IoError { kind: .NotFound, path: "publish" }
+        }
+        let .Some(ask2) = q2.publish else { fail std.sys.IoError { kind: .NotFound, path: "publish" } }
+        let stop = call(s.port, "POST", "/sessions/${s.sid}/interrupt", s.r.key, "")?
+        check(mut failures, stop.status == 200 || stop.status == 202, "the turn is interrupted: ${stop.status} ${stop.body}")
+        let _ = read_until_settled(s.port, s.r.key, s.sid, t2, 240_000)?
+        let over = wait_over(s, ask2.landing, 120_000)
+        check(mut failures, over is .Some(l) && l.state == "declined" && l.why.contains("turn ended"), "the landing is declined when its turn ends: ${std.text.show(over)}")
+        let late = answer_publish(s, q2.id, "accept")?
+        check(mut failures, late.status == 409, "a yes after the turn is over is refused: ${late.status} ${late.body}")
+        check(mut failures, !git_ok(project, "rev-parse --verify --quiet refs/heads/mend/fix-three"), "nothing was pushed for it")
+        let told = land_result(s, "fix-three", 1, 120_000)
+        check(mut failures, told.contains("turn ended"), "the agent's call is answered: $told")
+    }
+    if ran is .Err(e) { failures.push("the test stopped: ${std.text.show(e.kind)} ${e.path}") }
+    tools_said(s, failures)
+    end_saving(s, srv, node, failures)
+    failures.is_empty()
+}
+
+/// Whether file `path` is there within `ms`.
+priv fn appears(path: str, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if std.sys.Fs.exists(path) ?? false { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(200)
+    }
+}
+
+/// The landings of session `s` to `branch` by an agent's call.
+priv fn tool_landings(s: Saving, branch: str) -> Vec<api.Landing> needs { std.sys.Net, std.sys.Clock } {
+    let body = (try call(s.port, "GET", "/sessions/${s.sid}/landings", s.r.key, "")).ok().map { move r => r.body } ?? ""
+    let v: Option<api.LandingList> = try std.json.decode<api.LandingList>(body)
+    let out: Vec<api.Landing> = []
+    if v is .Some(l) { for x in l.landings { if x.branch == branch && x.by == "tool" { out.push(x.clone()) } } }
+    out
+}
+
+/// A call's ask, once it came, and its landing; or a failure said.
+priv fn ask_for(s: Saving, not: Vec<str>, what: str, mut failures: Vec<str>) -> Option<(api.AgentRequest, api.PublishAsk)> needs { std.sys.Net, std.sys.Clock } {
+    let .Some(q) = wait_publish(s, not, 240_000) else {
+        failures.push("no publish request came for $what")
+        return .None
+    }
+    let .Some(a) = q.publish.clone() else {
+        failures.push("the publish request for $what says nothing of what it asks")
+        return .None
+    }
+    .Some((q, a))
+}
+
+/// Every way an ask ends, with one open each time: a push under way that the agent gives up goes
+/// on and says what it did; a node stopped and started again mid-call makes one landing, never two;
+/// a discard waits for the ask; a session stopped, and an agent that dies, each close it, and
+/// nothing is pushed. No token is anywhere in the workspace.
+priv fn land_ends(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+    let failures: Vec<str> = []
+    let hold_env: Vec<str> = landing_env(600)
+    let .Some((s0, srv, node0)) = saving(name, hold_env, [], mut failures) else { return node_unset() }
+    let s = s0
+    let node = node0
+    let hold = rig_path(s.r, "push.hold")
+    // The hold is the server's own: a server started again with it knows where it is.
+    let _ = try std.sys.Fs.write(rig_path(s.r, "push.hold.path"), std.bytes.of_str(hold)) // a note for whoever reads the rig's directory
+    let project = rig_path(s.r, "repo")
+    let seen: Vec<str> = []
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let token = rig_tools_token(s)
+        let mine = (std.sys.Fs.read_text(rig_path(s.r, "token")) ?? "").trim()
+        // 1. The node stopped and started again while the call waits: one landing, one answer.
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'cut\\n' > cut.txt")?
+        let t1 = prompt(s.port, s.r.key, s.sid, "land:fix-cut", mut failures)?
+        if ask_for(s, seen, "fix-cut", mut failures) is .Some((q, a)) {
+            seen.push(q.id.clone())
+            kill_bg(node)
+            node = bg_node_with(s.r, s.port, s.node_log, [], s.node_env.clone())?
+            sleep_ms(5_000) // wait: the node back posts the call again; nothing marks the moment it did
+            let ok = answer_publish(s, q.id, "accept")?
+            check(mut failures, ok.status == 200, "the owner says yes after the node came back: ${ok.status} ${ok.body}")
+            let over = wait_over(s, a.landing, 240_000)
+            check(mut failures, over is .Some(l) && l.state == "pushed", "it pushed: ${std.text.show(over)}")
+            check(mut failures, tool_landings(s, "mend/fix-cut").len() == 1, "one landing of the call, never two: ${std.text.show(tool_landings(s, "mend/fix-cut"))}")
+            let told = land_result(s, "fix-cut", 1, 120_000)
+            check(mut failures, told.contains("Pushed mend/fix-cut"), "the agent is told it pushed, after the node came back: $told")
+            check(mut failures, land_result(s, "fix-cut", 2, 3_000).is_empty(), "and told once")
+        }
+        let _ = read_until_settled(s.port, s.r.key, s.sid, t1, 240_000)?
+        // 2. A push under way the agent gives up: it goes on, and says what it did.
+        kill_bg(srv)
+        s.server_env.push("MEND_SERVER_TEST_PUSH_HOLD=$hold")
+        srv = bg_server_env(s)?
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'held\\n' > held.txt")?
+        let t2 = prompt(s.port, s.r.key, s.sid, "land:fix-held", mut failures)?
+        if ask_for(s, seen, "fix-held", mut failures) is .Some((q, a)) {
+            seen.push(q.id.clone())
+            let _ = answer_publish(s, q.id, "accept")?
+            check(mut failures, appears(hold, 120_000), "the push is held")
+            let op = tools_db_text(s.r.db_url, "SELECT op FROM tool_calls WHERE landing_id = '${a.landing}'::uuid")
+            let gone = post_tool(s, mine, op, token, true)?
+            check(mut failures, gone.status == 200 && gone.body.contains("\"done\""), "gone while pushing is answered: ${gone.status} ${gone.body}")
+            let mid = tool_landings(s, "mend/fix-held")
+            check(mut failures, mid.len() == 1 && mid[0].state == "pushing", "and the push is not undone: ${std.text.show(mid)}")
+            let _ = try std.sys.Fs.remove(hold) // the test's hold, made by the server in the rig's directory: the push goes on
+            let over = wait_over(s, a.landing, 240_000)
+            check(mut failures, over is .Some(l) && l.state == "pushed", "the push went on and says it pushed: ${std.text.show(over)}")
+            check(mut failures, git_ok(project, "cat-file -e refs/heads/mend/fix-held:held.txt"), "mend/fix-held is in the project's repository")
+        }
+        let _ = read_until_settled(s.port, s.r.key, s.sid, t2, 240_000)?
+        // 2b. A call waits, its turn is interrupted, and a prompt that calls `land` comes at
+        // once, as a person stops the agent and says "now push it": the new call is asked, never
+        // refused for the one whose turn ended and whose answer the node is still bringing.
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'int\\n' > int.txt")?
+        let ti = prompt(s.port, s.r.key, s.sid, "land:fix-int", mut failures)?
+        if ask_for(s, seen, "fix-int", mut failures) is .Some((q, _)) {
+            seen.push(q.id.clone())
+            let int = call(s.port, "POST", "/sessions/${s.sid}/interrupt", s.r.key, "")?
+            check(mut failures, int.status == 200 || int.status == 202, "the turn with the call is interrupted: ${int.status} ${int.body}")
+            let _ = read_until_settled(s.port, s.r.key, s.sid, ti, 240_000)?
+            let tn = prompt(s.port, s.r.key, s.sid, "land:fix-next", mut failures)?
+            if ask_for(s, seen, "fix-next", mut failures) is .Some((q2, a2)) {
+                seen.push(q2.id.clone())
+                check(mut failures, a2.branch == "mend/fix-next", "the new call is asked, for its own branch: ${std.text.show(a2)}")
+                let no = answer_publish(s, q2.id, "decline")?
+                check(mut failures, no.status == 200, "and its ask is answered: ${no.status} ${no.body}")
+            }
+            let told = land_result(s, "fix-next", 1, 120_000)
+            check(mut failures, !told.contains("already under way"), "the new call was not refused for the one of the ended turn: $told")
+            let _ = read_until_settled(s.port, s.r.key, s.sid, tn, 240_000)?
+        }
+        // 3. A discard waits for an ask; a stop closes it, and nothing is pushed.
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'stop\\n' > stop.txt")?
+        let t3 = prompt(s.port, s.r.key, s.sid, "land:fix-stop", mut failures)?
+        if ask_for(s, seen, "fix-stop", mut failures) is .Some((q, a)) {
+            seen.push(q.id.clone())
+            let preview = call(s.port, "POST", "/sessions/${s.sid}/discard", s.r.key, "{}")?
+            let code = json_field(preview.body, "code")
+            let busy = call(s.port, "POST", "/sessions/${s.sid}/discard", s.r.key, "{\"confirm\": \"$code\"}")?
+            check(mut failures, busy.status == 409 && busy.body.contains("\"busy\""), "a discard while the ask waits is refused as busy: ${busy.status} ${busy.body}")
+            check(mut failures, wait_publish(s, [], 3_000) is .Some(_), "and the ask still waits")
+            let stopped = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+            check(mut failures, stopped.status == 200 || stopped.status == 202, "the session is stopped: ${stopped.status} ${stopped.body}")
+            let over = wait_over(s, a.landing, 240_000)
+            check(mut failures, over is .Some(l) && l.state == "declined" && l.why.contains("turn ended"), "the stop declines its ask: ${std.text.show(over)}")
+            check(mut failures, !git_ok(project, "rev-parse --verify --quiet refs/heads/mend/fix-stop"), "nothing was pushed")
+        }
+        let _ = read_until_settled(s.port, s.r.key, s.sid, t3, 240_000)?
+        // The stop's final save holds every process still until a turn comes: the next prompt
+        // once it is saved, as a person's after a stop (removal's `prompt_in_grace`).
+        let (saved, saves) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
+        check(mut failures, saved, "the stop says saved: $saves")
+        let (ws_saved, labels) = wait_label(s, 1, "saved", 60_000)
+        check(mut failures, ws_saved, "the workspace reads saved: $labels")
+        // 4. The agent dies while its call waits: the ask is closed, and nothing is pushed.
+        let t4 = prompt(s.port, s.r.key, s.sid, "land:fix-die", mut failures)?
+        if ask_for(s, seen, "fix-die", mut failures) is .Some((q, a)) {
+            seen.push(q.id.clone())
+            // The turn thawed the workspace: the agent's files can be written again.
+            let made = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'die\\n' > die.txt")?
+            check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the workspace takes writes again once the turn runs: ${made.stderr}")
+            let die = in_workspace(s.r, s.sid, "agent", "touch /workspace/repo/codex-die")?
+            check(mut failures, die.status == (std.sys.Exit.Code { code: 0 }), "the agent is told to die: ${die.stderr}")
+            let over = wait_over(s, a.landing, 240_000)
+            check(mut failures, over is .Some(l) && l.state == "declined", "an agent that dies declines its ask: ${std.text.show(over)}")
+            check(mut failures, !git_ok(project, "rev-parse --verify --quiet refs/heads/mend/fix-die"), "nothing was pushed")
+        }
+        let _ = read_until_settled(s.port, s.r.key, s.sid, t4, 240_000)?
+        let cleared = in_workspace(s.r, s.sid, "agent", "rm -f /workspace/repo/codex-die")?
+        check(mut failures, cleared.status == (std.sys.Exit.Code { code: 0 }), "the agent's die mark is cleared: ${cleared.stderr}")
+        // 5. No token anywhere in the workspace: its files, and every process's words, as root
+        // and as the agent, whose own environment root cannot read. First a canary, planted in a
+        // file and in a process's environment, proves the look finds what is there.
+        let canary = "mend-look-canary-5b1d9e7a"
+        let planted = in_workspace(s.r, s.sid, "agent", "c=\"$$(printf '${printf_octal(canary)}')\"; printf '%s\\n' \"$$c\" > /tmp/look-canary; env LOOK_CANARY=\"$$c\" sleep 60 > /dev/null 2>&1 & true")?
+        check(mut failures, planted.status == (std.sys.Exit.Code { code: 0 }), "the canary is planted: ${planted.stderr}")
+        let seen = in_workspace(s.r, s.sid, "agent", look_for(canary))?
+        check(mut failures, seen.stdout.contains("/tmp/look-canary") && seen.stdout.contains(" sleep"), "the look finds the canary in a file and in a process: ${seen.stdout}${seen.stderr}")
+        let as_root = in_workspace(s.r, s.sid, "root", look_for(token))?
+        let as_agent = in_workspace(s.r, s.sid, "agent", look_for(token))?
+        // A look the workspace refused prints nothing: it has to have run to say anything.
+        check(mut failures, as_root.status == (std.sys.Exit.Code { code: 0 }) && as_agent.status == (std.sys.Exit.Code { code: 0 }), "the workspace was looked in, as root and as the agent: ${as_root.stderr}${as_agent.stderr}")
+        check(mut failures, !token.is_empty() && as_root.stdout.trim().is_empty() && as_agent.stdout.trim().is_empty(), "no tools token in the workspace: ${as_root.stdout}${as_agent.stdout}")
+    }
+    if ran is .Err(e) { failures.push("the test stopped: ${std.text.show(e.kind)} ${e.path}") }
+    tools_said(s, failures)
+    end_saving(s, srv, node, failures)
+    failures.is_empty()
+}
+
+@tag("landing")
+@timeout(ms: 1_500_000)
+test "an agent's call of land is asked of its owner, and a yes pushes exactly the checkpoint asked about" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert land_asked("land asked")
+    }
+}
+
+@tag("landing")
+@timeout(ms: 1_500_000)
+test "an agent's call of land a person declines lands nothing, is not asked again, and an ask ends with its turn" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert land_declined("land declined")
+    }
+}
+
+@tag("landing")
+@timeout(ms: 2_400_000)
+test "an ask ends every way, a node stopped mid-call makes one landing, and no token is in the workspace" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert land_ends("land ends")
+    }
+}

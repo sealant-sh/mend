@@ -1,0 +1,51 @@
+namespace mend.server
+
+// A session's tools token (docs/blood-git-logins.md, 8): an HMAC, under a key of the server's
+// master key's, of the organization, the session and the tools its agent may call. The server
+// keeps none: it makes the same again to check one. It is sent to the session's node alone
+// (`ToNode.Tools`) and never reaches the workspace. It is not enough by itself: a call also
+// needs the node's own token, the session placed on that node, and its owner allowed `UseTool`
+// now, so a session that ended or an owner who left stops it.
+
+/// The tools an agent is given.
+pub const AGENT_TOOLS: [str; 1] = ["land"]
+
+/// The token of session `session` of organization `org` for `tools`, in hex.
+pub fn tools_token(k: LoginKey, org: str, session: str, tools: Vec<str>) -> std.Redacted<str> needs { ossl.Sys } {
+    let text = "mend tools token\u{0}$org\u{0}$session\u{0}${std.text.join(tools, ",")}"
+    let mac = (try ossl.hmac_sha256(k.tools.view_of(), std.bytes.of_str(text).view_of())).ok() ?? []
+    if mac.is_empty() { return std.Redacted.new("") }
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in mac {
+        let x = b.to_u64()
+        out.push(digits[(x >> 4)..(x >> 4) + 1])
+        out.push(digits[(x & 15)..(x & 15) + 1])
+    }
+    std.Redacted.new(out)
+}
+
+/// Whether `given` is the token of session `session` of `org` for `tools`, compared in time that
+/// does not depend on where they differ.
+pub fn tools_token_ok(k: LoginKey, org: str, session: str, tools: Vec<str>, given: str) -> bool needs { ossl.Sys } {
+    let want = tools_token(k, org, session, tools)
+    let a = std.bytes.of_str(want.expose())
+    let b = std.bytes.of_str(given)
+    if a.is_empty() || a.len() != b.len() { return false }
+    let diff: u8 = 0
+    for i in 0u64..a.len() { diff = diff | (a[i] ^ b[i]) }
+    diff == 0
+}
+
+/// Gives the node on channel `i` session `session_id`'s tools token: before each turn's `Run`, and
+/// again when a turn is told again (a node that came back): it keeps the token in memory only. A
+/// server with no master key gives no tools.
+priv fn ensure_tools(mut e: Engine, i: u64, session_id: str) needs { std.Log, sql.Db, ossl.Sys, std.sys.Clock } fails { sql.Error } {
+    let .Some(k) = e.login_key.clone() else { return }
+    let .Some((_, org)) = store.session_owner_of(session_id)? else { return }
+    let tools: Vec<str> = []
+    for t in AGENT_TOOLS { tools.push(t.clone()) }
+    let token = tools_token(k, org, session_id, tools)
+    if token.expose().is_empty() { return }
+    tell(mut e, i, .Tools { session: session_id.clone(), token: nodeproto.ToolsToken { token: token.expose().to_owned() }, tools })
+}

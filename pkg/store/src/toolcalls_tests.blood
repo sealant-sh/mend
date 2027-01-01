@@ -1,0 +1,235 @@
+namespace store
+
+// An agent's call of `land` in the store (docs/blood-git-logins.md, 8): the call by its op, the
+// landing it starts, the `publish` request that asks the person, the answers it takes, and what a
+// turn knows was declined. Tagged `db`.
+
+@tag("db")
+test "an agent's call of land starts one landing, asks once, takes only yes or no, and knows what was declined in its turn" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("tool calls") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let .Some(turn) = p_queue_prompt(ada, sid, "land it")? else { fail sql.Error.NotFound }
+                let tid = turn.id.clone()
+                // No call is taken outside a running turn.
+                assert running_turn(sid)? == ""
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = $tid::uuid".exec()?
+                assert running_turn(sid)? == tid
+                // A refused call by its op, once, its first answer standing.
+                let no = "tool-refused0000000000000000"
+                assert tool_call_done(sid, no, "land", tid, "{\"isError\":true}")?
+                assert !tool_call_done(sid, no, "land", tid, "{\"isError\":false}")?
+                let refused = tool_call(sid, no)? ?? fail sql.Error.NotFound
+                assert refused.state == "done" && refused.result == "{\"isError\":true}"
+                let .Some(g) = grant_as(ada, .UseTool, sid)? else { fail sql.Error.Decode }
+                // Only `UseTool` starts one, from the capture the node saved: the call and its
+                // landing together, once.
+                let op = "tool-0123456789abcdef01234567"
+                let .Some(land) = grant_as(ada, .Land, sid)? else { fail sql.Error.Decode }
+                assert start_tool_call(land, sid, op, tid, "mend/x", 1_700_000_000, 3, "busy", "over", "gone")? == ToolStart.Gone
+                assert start_tool_call(g, sid, op, tid, "mend/x", 1_700_000_000, 0, "busy", "over", "gone")? == ToolStart.Gone
+                assert tool_call(sid, op)? is .None
+                let .Started(l) = start_tool_call(g, sid, op, tid, "mend/x", 1_700_000_000, 3, "busy", "over", "gone")? else { fail sql.Error.Decode }
+                assert l.state == "deriving" && l.by_tool && l.turn_id == tid && l.checkpoint_n == 3
+                let call = tool_call(sid, op)? ?? fail sql.Error.NotFound
+                assert call.state == "working" && call.landing_id == l.id
+                assert start_tool_call(g, sid, op, tid, "mend/x", 1_700_000_000, 3, "busy", "over", "gone")? == ToolStart.Repeat
+                // One landing at a time, a person's or the agent's: another call is answered busy.
+                let other = "tool-other000000000000000000"
+                assert start_tool_call(g, sid, other, tid, "mend/y", 1_700_000_000, 4, "the busy words", "over", "gone")? is .Busy(_)
+                let b = tool_call(sid, other)? ?? fail sql.Error.NotFound
+                assert b.state == "done" && b.result == "the busy words" && b.landing_id == ""
+                assert p_start_landing(sid, ada, "mend/z", false, 1_700_000_000, 0)? is .Busy(_)
+                // Its checkpoint is the tool's.
+                assert (checkpoint_of(sid, 3)? ?? fail sql.Error.NotFound).by_tool
+                let commit = "c".repeat(40)
+                assert landing_step(l.id, "deriving", "committing", "", 3, 3, "", false)?
+                assert landing_step(l.id, "committing", "asking", "", 3, 3, commit, true)?
+                // Not asked yet: the askers', not the lander's, whose look it never fills.
+                assert open_landings()?.find { x => x.id == l.id } is .None
+                assert asks_due()?.find { x => x.id == l.id } is .Some(_)
+                // The ask, once, said in the turn's record with what it asks.
+                let rid = "publish-${l.id}"
+                // What it asks, as a client reads it in `turn.request`.
+                let ask = std.json.encode(api.PublishAsk { tool: "land", landing: l.id.clone(), branch: "mend/x", repository: "/tmp/repo", login: "", checkpoint: 3, commit: commit.clone(), saved_at: "2027-01-01T00:00:00Z", files: [] })
+                assert open_publish_request(sid, tid, l.id, rid, "The agent wants to push mend/x", ask, 3_600)?
+                assert open_publish_request(sid, tid, l.id, rid, "The agent wants to push mend/x", ask, 3_600)?
+                assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'turn.request' AND data->'request'->>'kind' = 'publish' AND data->'request'->'publish'->>'branch' = 'mend/x'".scalar<i64>()? == 1
+                let q = publish_request_of(l.id)? ?? fail sql.Error.NotFound
+                assert q.kind == "publish" && q.state == "open" && q.landing_id == l.id && q.data.contains("mend/x")
+                // Never given to a node: its landing acts on the answer.
+                assert answers_due()?.find { x => x.id == rid } is .None
+                // Yes or no, and nothing else.
+                let .Some(ans) = grant_as(ada, .AnswerRequest, sid)? else { fail sql.Error.Decode }
+                assert answer_request(ans, sid, rid, "accept_for_session", [], "owner")? is .Invalid { .. }
+                assert answer_request(ans, sid, rid, "cancel", [], "owner")? is .Invalid { .. }
+                assert answer_request(ans, sid, rid, "accept", [AnswerDoc { question: "q", answer: "a" }], "owner")? is .Invalid { .. }
+                // Waiting for the answer: neither the askers' nor the lander's.
+                assert asks_due()?.find { x => x.id == l.id } is .None
+                assert open_landings()?.find { x => x.id == l.id } is .None
+                assert answer_request(ans, sid, rid, "decline", [], "owner")? == .Taken
+                // Answered: the lander's again.
+                assert open_landings()?.find { x => x.id == l.id } is .Some(_)
+                let a = publish_request_of(l.id)? ?? fail sql.Error.NotFound
+                assert a.state == "answered" && a.decision == "decline" && a.by_person
+                assert answers_due()?.find { x => x.id == rid } is .None
+                assert landing_step(l.id, "asking", "declined", "The person declined: nothing was pushed or opened.", 3, 3, commit, true)?
+                publish_acted(sid, rid)?
+                assert (publish_request_of(l.id)? ?? fail sql.Error.NotFound).state == "delivered"
+                assert sql"SELECT data->>'reason' FROM session_events WHERE session_id = $sid::uuid AND kind = 'landing.ended' AND data->>'state' = 'declined'".scalar<str>()? == "The person declined: nothing was pushed or opened."
+                // The same work and name, declined in this turn; other work or another name, not.
+                let tree = "t".repeat(40)
+                let _ = sql"UPDATE checkpoints k SET tree_id = $tree FROM worktrees w WHERE w.id = k.worktree_id AND w.session_id = $sid::uuid AND k.n = 3".exec()?
+                assert declined_in_turn(sid, tid, "mend/x", tree)?
+                assert !declined_in_turn(sid, tid, "mend/x", "d".repeat(40))?
+                assert !declined_in_turn(sid, tid, "mend/w", tree)?
+                assert !declined_in_turn(sid, tid, "mend/x", "")?
+                // Answered once.
+                assert finish_tool_call(sid, op, "{\"isError\":true}")?
+                assert !finish_tool_call(sid, op, "{\"isError\":false}")?
+                let done = tool_call(sid, op)? ?? fail sql.Error.NotFound
+                assert done.state == "done" && done.result == "{\"isError\":true}"
+                // A second ask given up by the agent closes, said in the record.
+                let .Started(l2) = start_tool_call(g, sid, "tool-second00000000000000000", tid, "mend/x", 1_700_000_000, 5, "busy", "over", "gone")? else { fail sql.Error.Decode }
+                assert landing_step(l2.id, "deriving", "committing", "", 5, 5, "", false)?
+                assert landing_step(l2.id, "committing", "asking", "", 5, 5, "e".repeat(40), true)?
+                let rid2 = "publish-${l2.id}"
+                assert open_publish_request(sid, tid, l2.id, rid2, "again", ask, 3_600)?
+                close_publish_request(sid, rid2, "the agent gave up the call")?
+                assert (publish_request_of(l2.id)? ?? fail sql.Error.NotFound).state == "closed"
+                assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'turn.request_closed' AND data->>'request_id' = $rid2".scalar<i64>()? == 1
+                assert landing_step(l2.id, "asking", "declined", "gone", 5, 5, "e".repeat(40), true)?
+                // A yes taken just before the turn ends stands: the landing acts on it.
+                let .Started(l4) = start_tool_call(g, sid, "tool-fourth00000000000000000", tid, "mend/u", 1_700_000_000, 7, "busy", "over", "gone")? else { fail sql.Error.Decode }
+                assert landing_step(l4.id, "deriving", "committing", "", 7, 7, "", false)?
+                assert landing_step(l4.id, "committing", "asking", "", 7, 7, "f".repeat(40), true)?
+                let rid4 = "publish-${l4.id}"
+                let ask4 = std.json.encode(api.PublishAsk { tool: "land", landing: l4.id.clone(), branch: "mend/u", repository: "/tmp/repo", login: "", checkpoint: 7, commit: "f".repeat(40), saved_at: "2027-01-01T00:00:00Z", files: [] })
+                assert open_publish_request(sid, tid, l4.id, rid4, "yes just in time", ask4, 3_600)?
+                assert answer_request(ans, sid, rid4, "accept", [], "owner")? == .Taken
+                sql.tx({ mut tx => close_turn_requests(tx, tid)? })?
+                let kept = publish_request_of(l4.id)? ?? fail sql.Error.NotFound
+                assert kept.state == "answered" && kept.decision == "accept"
+                assert landing_step(l4.id, "asking", "declined", "x", 7, 7, "f".repeat(40), true)?
+                // A turn that ended asks nothing.
+                let .Started(l3) = start_tool_call(g, sid, "tool-third000000000000000000", tid, "mend/v", 1_700_000_000, 6, "busy", "over", "gone")? else { fail sql.Error.Decode }
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed', settled_at = now() WHERE id = $tid::uuid".exec()?
+                assert !open_publish_request(sid, tid, l3.id, "publish-${l3.id}", "late", "{}", 3_600)?
+                assert publish_request_of(l3.id)? is .None
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a call of the next turn is taken once the turn of a landing still asking is over, unless its person said yes in time" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("tool calls after a turn") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let .Some(g) = grant_as(ada, .UseTool, sid)? else { fail sql.Error.Decode }
+                let ask = std.json.encode(api.PublishAsk { tool: "land", landing: "l", branch: "mend/a", repository: "/tmp/repo", login: "", checkpoint: 3, commit: "c".repeat(40), saved_at: "2027-01-01T00:00:00Z", files: [] })
+                // A call waits on its person, and its turn is interrupted: the ask is closed with
+                // the turn, and the lander has not looked yet.
+                let .Some(t1) = p_queue_prompt(ada, sid, "land:a")? else { fail sql.Error.NotFound }
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = ${t1.id}::uuid".exec()?
+                let .Started(l1) = start_tool_call(g, sid, "tool-first0000000000000000000", t1.id, "mend/a", 1_700_000_000, 3, "busy", "over words", "gone words")? else { fail sql.Error.Decode }
+                assert landing_step(l1.id, "deriving", "committing", "", 3, 3, "", false)?
+                assert landing_step(l1.id, "committing", "asking", "", 3, 3, "c".repeat(40), true)?
+                assert open_publish_request(sid, t1.id, l1.id, "publish-${l1.id}", "asks", ask, 3_600)?
+                sql.tx({ mut tx => close_turn_requests(tx, t1.id)? })?
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'interrupted', settled_at = now() WHERE id = ${t1.id}::uuid".exec()?
+                // A call of the next turn at once: taken, and the old landing ends as the lander
+                // would end it, once, in its record.
+                let .Some(t2) = p_queue_prompt(ada, sid, "land:b")? else { fail sql.Error.NotFound }
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = ${t2.id}::uuid".exec()?
+                let got = start_tool_call(g, sid, "tool-second000000000000000000", t2.id, "mend/b", 1_700_000_000, 5, "busy", "over words", "gone words")?
+                assert got is .Started(_)
+                let old = landing(l1.id)? ?? fail sql.Error.NotFound
+                assert old.state == "declined" && old.why == "over words"
+                assert sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'landing.ended' AND data->>'landing' = ${l1.id} AND data->>'state' = 'declined'".scalar<i64>()? == 1
+                let .Started(l2) = got else { fail sql.Error.Decode }
+                assert landing_step(l2.id, "deriving", "failed", "ended by the test", 5, 5, "", false)?
+                // One the person said yes to before its turn ended is the lander's to push: the
+                // next call waits for it.
+                let .Some(t3) = p_queue_prompt(ada, sid, "land:c")? else { fail sql.Error.NotFound }
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = ${t3.id}::uuid".exec()?
+                let .Started(l3) = start_tool_call(g, sid, "tool-third0000000000000000000", t3.id, "mend/c", 1_700_000_000, 7, "busy", "over words", "gone words")? else { fail sql.Error.Decode }
+                assert landing_step(l3.id, "deriving", "committing", "", 7, 7, "", false)?
+                assert landing_step(l3.id, "committing", "asking", "", 7, 7, "d".repeat(40), true)?
+                let ask3 = std.json.encode(api.PublishAsk { tool: "land", landing: l3.id.clone(), branch: "mend/c", repository: "/tmp/repo", login: "", checkpoint: 7, commit: "d".repeat(40), saved_at: "2027-01-01T00:00:00Z", files: [] })
+                assert open_publish_request(sid, t3.id, l3.id, "publish-${l3.id}", "asks", ask3, 3_600)?
+                let .Some(ans) = grant_as(ada, .AnswerRequest, sid)? else { fail sql.Error.Decode }
+                assert answer_request(ans, sid, "publish-${l3.id}", "accept", [], "owner")? == .Taken
+                sql.tx({ mut tx => close_turn_requests(tx, t3.id)? })?
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'interrupted', settled_at = now() WHERE id = ${t3.id}::uuid".exec()?
+                let .Some(t4) = p_queue_prompt(ada, sid, "land:d")? else { fail sql.Error.NotFound }
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = ${t4.id}::uuid".exec()?
+                assert start_tool_call(g, sid, "tool-fourth000000000000000000", t4.id, "mend/d", 1_700_000_000, 9, "busy", "over words", "gone words")? is .Busy(_)
+                assert (landing(l3.id)? ?? fail sql.Error.NotFound).state == "asking"
+                assert landing_step(l3.id, "asking", "failed", "ended by the test", 7, 7, "d".repeat(40), true)?
+                // A yes is only for what was shown: an ask that does not read as a PublishAsk (one
+                // of a shape this server does not know), or that is another landing's, is never
+                // accepted; a no always is.
+                for k in 0u64..2 {
+                    let .Some(tk) = p_queue_prompt(ada, sid, "land:e$k")? else { fail sql.Error.NotFound }
+                    let _ = sql"UPDATE turns SET phase = 'running' WHERE id = ${tk.id}::uuid".exec()?
+                    let .Started(lk) = start_tool_call(g, sid, "tool-unread${k}0000000000000000000", tk.id, "mend/e$k", 1_700_000_000, 11 + k.to_i64(), "busy", "over words", "gone words")? else { fail sql.Error.Decode }
+                    assert landing_step(lk.id, "deriving", "committing", "", 11 + k.to_i64(), 11 + k.to_i64(), "", false)?
+                    assert landing_step(lk.id, "committing", "asking", "", 11 + k.to_i64(), 11 + k.to_i64(), "e".repeat(40), true)?
+                    let rk = "publish-${lk.id}"
+                    // Round 0: its own ask, then the row's copy made one this server cannot read (the
+                    // record keeps what was shown). Round 1: another landing's ask.
+                    let own = std.json.encode(api.PublishAsk { tool: "land", landing: lk.id.clone(), branch: "mend/e$k", repository: "/tmp/repo", login: "", checkpoint: 11, commit: "e".repeat(40), saved_at: "2027-01-01T00:00:00Z", files: [] })
+                    assert open_publish_request(sid, tk.id, lk.id, rk, "asks", if k == 0 { own } else { ask3 }, 3_600)?
+                    if k == 0 { let _ = sql"UPDATE agent_requests SET data = '{}' WHERE session_id = $sid::uuid AND id = $rk".exec()? }
+                    assert answer_request(ans, sid, rk, "accept", [], "owner")? is .Invalid { .. }
+                    assert answer_request(ans, sid, rk, "decline", [], "owner")? == .Taken
+                    assert landing_step(lk.id, "asking", "declined", "declined by the test", 11 + k.to_i64(), 11 + k.to_i64(), "e".repeat(40), true)?
+                }
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a landing that asks is a live one: the database keeps one of a session at a time" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("one asking") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let .Started(l) = p_start_landing(sid, ada, "mend/x", false, 1_700_000_000, 0)? else { fail sql.Error.Decode }
+                assert landing_step(l.id, "marking", "asking", "", 0, 0, "c".repeat(40), true)?
+                // Even written past the store's own check, a second live one is refused.
+                let by = ada.clone()
+                let second = try sql"INSERT INTO landings (session_id, by_id, branch, when_secs, state) VALUES ($sid::uuid, $by::uuid, 'mend/y', 1, 'marking')".exec()
+                assert second is .Err(_)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

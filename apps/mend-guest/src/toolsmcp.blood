@@ -1,0 +1,162 @@
+namespace guest
+
+// `mend-guest tools`: Mend's MCP server, which the agent starts as its child and speaks to over
+// stdio (docs/blood-git-logins.md, 8). It holds no token and no login. It lists the tools itself,
+// and passes each call to the guest's tools socket, whose answer comes from the node once the
+// person or the server has decided. One call is under way at a time; `ping` and `tools/list` are
+// answered meanwhile, and a call the client cancels is given up.
+
+/// The server's version, as `initialize` says it.
+pub const TOOLS_VERSION: str = "0.1.0"
+
+/// Runs the MCP server on standard input and output until the client closes its input.
+pub fn tools_serve(dir: str) -> u8 needs { std.Log, Sys } {
+    let input = std.bytes.Bytes.new()
+    let buf = std.bytes.Bytes.zeroed(READ_CHUNK)
+    // The call under way: its request id, and the socket its answer comes on.
+    let call_id = ""
+    let call_fd: i32 = -1
+    let answer = std.bytes.Bytes.new()
+    loop {
+        let ready = Sys.poll2(0, call_fd, -1)
+        if ready < 0 { break }
+        if (ready & 2) != 0 && call_fd >= 0 {
+            let n = Sys.read(call_fd, mut buf.slice_mut(0, READ_CHUNK))
+            if n > 0 { answer.push_bytes(buf.view_range(0, n.to_u64())) }
+            let got: Option<u64> = std.bytes.find_byte_opt(answer.view_of(), '\n')
+            if got is .Some(end) {
+                let result = std.text.from_utf8_lossy(answer.view_range(0, end))
+                std.Log.log(.Info, "guest.tools", "a call was answered", [.Str(telemetry.OUTCOME, "answered")])
+                if !out_line(tools.result_line(call_id, result)) { break }
+                let _ = Sys.close(call_fd)
+                call_fd = -1
+                call_id = ""
+                answer.clear()
+            } else if n <= 0 {
+                std.Log.log(.Warn, "guest.tools", "the guest's tools socket closed before an answer came", [.Str(telemetry.ERROR_KIND, "tools_gone"), .Str(telemetry.ERROR_PLACE, "guest.tools.serve")])
+                if !out_line(tools.result_line(call_id, tools.call_result("the workspace's tools went away before an answer came: whether it was pushed isn't known: check the session's landings or ask the person before calling again", true))) { break }
+                let _ = Sys.close(call_fd)
+                call_fd = -1
+                call_id = ""
+                answer.clear()
+            }
+        }
+        if (ready & 1) == 0 { continue }
+        let n = Sys.read(0, mut buf.slice_mut(0, READ_CHUNK))
+        if n <= 0 { break }
+        input.push_bytes(buf.view_range(0, n.to_u64()))
+        loop {
+            let at: Option<u64> = std.bytes.find_byte_opt(input.view_of(), '\n')
+            let .Some(end) = at else {
+                if input.len() > tools.LINE_MAX {
+                    if !out_line(tools.error_line("null", tools.INVALID_REQUEST, "a message is at most ${tools.LINE_MAX} bytes")) { return 0 }
+                    input.clear()
+                }
+                break
+            }
+            let line = input.view_range(0, end).to_vec()
+            let rest = input.view_range(end + 1, input.len()).to_vec()
+            input.clear()
+            input.push_bytes(rest.view_of())
+            if line.is_empty() { continue }
+            match tools.read_line(line.view_of()) {
+                .Bad { id, code, why } => { if !out_line(tools.error_line(id, code, why)) { return 0 } },
+                .Notification { method } => {
+                    // A cancel of the call under way gives it up; MCP answers nothing to it.
+                    if method == "notifications/cancelled" && call_fd >= 0 && cancels(line.view_of(), call_id) {
+                        std.Log.log(.Info, "guest.tools", "the client cancelled its call", [.Str(telemetry.OUTCOME, "cancelled")])
+                        let _ = Sys.close(call_fd)
+                        call_fd = -1
+                        call_id = ""
+                        answer.clear()
+                    }
+                },
+                .Request { id, method, params } => {
+                    let reply = if method == "initialize" {
+                        let asked = match try params.get("protocolVersion") { .Ok(.Str { value }) => value, _ => "" }
+                        tools.result_line(id, tools.initialize_result(asked, TOOLS_VERSION))
+                    } else if method == "ping" {
+                        tools.result_line(id, "{}")
+                    } else if method == "tools/list" {
+                        tools.result_line(id, tools.list_result())
+                    } else if method == "tools/call" {
+                        if call_fd >= 0 {
+                            tools.result_line(id, tools.call_result("one of Mend's tools is already under way in this session: wait for its answer, then call again", true))
+                        } else {
+                            let (fd, immediate) = start_call(dir, params)
+                            if fd >= 0 {
+                                std.Log.log(.Info, "guest.tools", "a call went to the guest", [.Str(telemetry.OUTCOME, "sent")])
+                                call_fd = fd
+                                call_id = id.clone()
+                                ""
+                            } else {
+                                std.Log.log(.Info, "guest.tools", "a call was answered at once, without the guest", [.Str(telemetry.OUTCOME, "refused")])
+                                tools.result_line(id, immediate)
+                            }
+                        }
+                    } else {
+                        tools.error_line(id, tools.METHOD_NOT_FOUND, "no such method: $method")
+                    }
+                    if !reply.is_empty() && !out_line(reply) { return 0 }
+                },
+            }
+        }
+    }
+    if call_fd >= 0 { let _ = Sys.close(call_fd) }
+    0
+}
+
+/// Whether `notifications/cancelled` line `line` names request `id`.
+priv fn cancels(line: [u8], id: str) -> bool {
+    let parsed = try std.json.decode_value_bytes(line, 16)
+    let .Ok(v) = parsed else { return false }
+    let .Ok(p) = try v.get("params") else { return false }
+    match try p.get("requestId") {
+        .Ok(r) => r.encode() == id,
+        .Err(_) => false,
+    }
+}
+
+/// Starts call `params` (`{name, arguments}`) on the tools socket: the socket its answer comes on,
+/// or -1 and the result to answer at once.
+priv fn start_call(dir: str, params: std.json.Value) -> (i32, str) needs { Sys } {
+    let name = match try params.get("name") { .Ok(.Str { value }) => value, _ => "" }
+    let .Some(tool) = tools.tool_named(name) else { return (-1, tools.call_result("Mend has no tool called $name", true)) }
+    let arguments = (try params.get("arguments")).ok() ?? std.json.Value.Null
+    match tool {
+        .Land => {
+            if tools.land_args(arguments) is .Err(why) { return (-1, tools.call_result(why, true)) }
+        },
+    }
+    let op = new_op()
+    if op.is_empty() { return (-1, tools.call_result("the workspace could not make an id for the call: nothing was done", true)) }
+    let fd = Sys.connect(cpath(tools_socket(dir)).view_of())
+    if fd < 0 { return (-1, tools.call_result("Mend's tools can't be reached in this workspace now: nothing was done", true)) }
+    let line = "{\"op\":${std.json.encode(op)},\"tool\":${std.json.encode(tool.name())},\"arguments\":${arguments.encode()}}\n"
+    if !write_fully(fd, std.bytes.of_str(line).view_of()) {
+        let _ = Sys.close(fd)
+        return (-1, tools.call_result("Mend's tools can't be reached in this workspace now: nothing was done", true))
+    }
+    (fd, "")
+}
+
+/// A new operation id: 24 hex digits from the kernel's randomness, or "" without it.
+priv fn new_op() -> str needs { Sys } {
+    let fd = Sys.open_file(cpath("/dev/urandom").view_of())
+    if fd < 0 { return "" }
+    let b = std.bytes.Bytes.zeroed(12)
+    let n = Sys.read(fd, mut b.slice_mut(0, 12))
+    let _ = Sys.close(fd)
+    if n != 12 { return "" }
+    let digits = "0123456789abcdef"
+    let out = "tool-"
+    for i in 0u64..12 {
+        let x = b.view_of()[i].to_u64()
+        out.push(digits[(x >> 4)..(x >> 4) + 1])
+        out.push(digits[(x & 15)..(x & 15) + 1])
+    }
+    out
+}
+
+/// Writes `line` to standard output, whole.
+priv fn out_line(line: str) -> bool needs { Sys } { write_fully(1, std.bytes.of_str(line).view_of()) }

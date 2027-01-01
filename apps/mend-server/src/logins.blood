@@ -20,6 +20,8 @@ pub struct LoginKey {
     pub git: Vec<u8> = []
     /// The key a project's secrets are sealed under ("mend project env 1"), apart from both.
     pub env: Vec<u8> = []
+    /// The key a session's tools token is made under ("mend tools 1"), apart from all three.
+    pub tools: Vec<u8> = []
     /// Why this server cannot refresh a Codex subscription, "" when it can (`refresher_problem`):
     /// connecting one is refused with these words, since it would stop working when it lapses.
     pub no_refresh: str = ""
@@ -42,7 +44,8 @@ pub fn login_key(master: [u8]) -> Option<LoginKey> needs { ossl.Sys } {
     let k = (try ossl.hkdf_sha256([], master, std.bytes.of_str("mend logins 1").view_of(), 32)).ok() ?? return .None
     let g = (try ossl.hkdf_sha256([], master, std.bytes.of_str("mend git logins 1").view_of(), 32)).ok() ?? return .None
     let v = (try ossl.hkdf_sha256([], master, std.bytes.of_str("mend project env 1").view_of(), 32)).ok() ?? return .None
-    .Some(LoginKey { key: k, git: g, env: v })
+    let t = (try ossl.hkdf_sha256([], master, std.bytes.of_str("mend tools 1").view_of(), 32)).ok() ?? return .None
+    .Some(LoginKey { key: k, git: g, env: v, tools: t })
 }
 
 priv fn aad(id: str, owner: str, agent: str, kind: str) -> Vec<u8> {

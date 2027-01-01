@@ -1,0 +1,93 @@
+namespace node
+
+// Claude Code's wait on one of Mend's tools, with the pinned version in the workspace image
+// ($MEND_NODE_TEST_IMAGE) and no network: a stand-in of the Messages API asks for one call of
+// `mend`'s `land`, whose server answers later than the `MCP_TOOL_TIMEOUT` the test sets. Given the
+// words the node gives Claude (`claude_tools_with`, our `timeout` in them), the answer comes back;
+// given the same words without our `timeout`, Claude cuts the call at its limit, which shows the test
+// can fail. With nothing set at all, the pinned 2.1.358 answered a call of 25 minutes, measured by
+// hand (docs/blood-git-logins.md, 8): longer than a test waits. Tagged `docker`.
+
+priv fn wait_dir() -> str needs { std.sys.Fs } {
+    for c in ["apps/mend-node/testdata/claude-wait", "testdata/claude-wait"] {
+        if std.sys.Fs.exists(c) ?? false { return c.clone() }
+    }
+    ""
+}
+
+/// What the model was given back for the call, with Claude Code run under `words` (one to a line),
+/// the tool answering after `secs` s and `MCP_TOOL_TIMEOUT` at `limit_ms`; or, when a step failed,
+/// its command, how it ended and its standard error.
+priv fn claude_run(image: str, name: str, words: Vec<str>, secs: u64, limit_ms: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Fs } {
+    let scripts = match sh_out("cd '${wait_dir()}' && pwd") { .Ok(d) => d, .Err(why) => return .Err(why) }
+    // The image runs Claude Code as its own user (agent, uid 1000), whoever runs the test: on
+    // GitHub's runners uid 1001, whose `mktemp -d` is 0700. The directory is open to every user,
+    // and the words readable by all, so the container reads them and writes its results.
+    let out = match sh_out("d=$$(mktemp -d \"$${TMPDIR:-/tmp}/mend-claude-wait.XXXXXX\") && chmod 0777 \"$$d\" && printf '%s' \"$$d\"") { .Ok(d) => d, .Err(why) => return .Err(why) }
+    let lines: Vec<str> = []
+    for w in words { lines.push(w.clone()) }
+    let words_file = std.path.join(out, "words")
+    std.sys.Fs.write(words_file, std.bytes.of_str("${std.text.join(lines, "\n")}\n")) catch { e => return .Err("$words_file could not be written: ${std.text.show(e.kind)}") }
+    if sh_out("chmod 0644 '$words_file'") is .Err(why) { return .Err(why) }
+    let run = "docker run --rm --name 'mend-test-claude-wait-$name' --network none -v '$scripts:/t:ro' -v '$out:/out' '$image' sh /t/run.sh $secs $limit_ms /out/words"
+    if sh_out(run) is .Err(why) {
+        let claude = std.sys.Fs.read_text(std.path.join(out, "claude.err")) ?? ""
+        return .Err("$why\nClaude Code's standard error: $claude")
+    }
+    // Left in $TMPDIR, with Claude Code's own output beside the results, for whoever reads a failure.
+    .Ok(std.sys.Fs.read_text(std.path.join(out, "results")) ?? "")
+}
+
+/// `script` run by sh: its standard output, or the command, how it ended and its standard error.
+priv fn sh_out(script: str) -> Result<str, str> needs { std.sys.Process } {
+    let o = std.sys.Process.run(sh_command(script)) catch {
+        std.sys.IoError { kind, path } => return .Err("`$script` did not run: ${std.text.show(kind)} $path"),
+        std.sys.Nonzero { output } => return .Err("`$script` ended ${std.text.show(output.status)}: ${output.stderr.trim()}"),
+    }
+    .Ok(o.stdout.trim())
+}
+
+priv fn sh_command(script: str) -> std.sys.Command {
+    let c = std.sys.command("sh")
+    c.args = ["-c", script.clone()]
+    c
+}
+
+@tag("docker")
+@timeout(ms: 600_000)
+test "Claude Code waits for Mend's tool as long as the node says, past a shorter MCP_TOOL_TIMEOUT, and cuts it without" {
+    provide { std.sys.Host } {
+        let image = std.sys.Env.var("MEND_NODE_TEST_IMAGE") ?? ""
+        if image.is_empty() || wait_dir().is_empty() {
+            std.test.skip("needs docker and MEND_NODE_TEST_IMAGE, the workspace image with the pinned Claude Code")
+            return
+        }
+        // The node's own words, with a stand-in in Mend's server's place.
+        let ours = claude_tools_with("perl", ["/t/slow.pl", "@SLOW@"])
+        assert ours[1].contains("\"timeout\":86460000")
+        let given = match claude_run(image, "ours", ours, 6, 3_000) {
+            .Ok(g) => g,
+            .Err(why) => {
+                std.sys.Stdio.eprintln("Claude Code did not run with our words: $why")
+                assert false
+                return
+            },
+        }
+        let _ = dbg(given.clone())
+        assert given.contains("answered after 6 s") && given.contains("exit 0")
+        // The same words without our `timeout`: Claude's own limit cuts the call.
+        let plain: Vec<str> = []
+        for w in ours { plain.push(w.replace(",\"timeout\":86460000", "")) }
+        assert !plain[1].contains("timeout")
+        let cut = match claude_run(image, "plain", plain, 6, 3_000) {
+            .Ok(c) => c,
+            .Err(why) => {
+                std.sys.Stdio.eprintln("Claude Code did not run without our timeout: $why")
+                assert false
+                return
+            },
+        }
+        let _ = dbg(cut.clone())
+        assert cut.contains("timed out after 3s")
+    }
+}

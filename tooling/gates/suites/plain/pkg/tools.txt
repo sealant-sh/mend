@@ -1,0 +1,12 @@
+# The tests of pkg/tools that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+tools.a path counts where a symlink at or under a run path leads, and a run directory's own name counts
+tools.a secret's value is found wherever it is, long enough, and never said
+tools.an MCP line is a request with its id as it came, a notification, or an error JSON-RPC names
+tools.each character that hides what text is or where it goes is shown as its code point, in place
+tools.every case of the marks in the file web's tests read too is shown as it says
+tools.land's arguments are a name, or words that say what it takes
+tools.random lines never trap MCP's reader, and each is a message, a notification or said bad
+tools.the files a forge runs are found broadly, whatever their case, and through a symlink either way
+tools.the files a forge runs are found in a large change with many links at once
+tools.the secrets search reads 16 MiB against hundreds of values at once

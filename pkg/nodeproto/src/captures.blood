@@ -288,3 +288,28 @@ pub struct MarkedWord {
     pub n: u64 = 0
     pub why: str = ""
 }
+
+/// `POST /node/tools`: one call of the agent's to one of Mend's tools, as its guest holds it, under
+/// its operation id `op` (the same for each try). Posted first once the node saved the files as
+/// they are (capture `n` of the `repo` chain, or 0 and `why`), then again to read where it stands,
+/// and with `gone` once the agent gave it up. `token` is the session's (`ToNode.Tools`).
+@derive(std.Json, Show)
+pub struct ToolWord {
+    pub session: str
+    pub op: str
+    pub tool: str
+    /// The call's arguments, as the agent gave them: JSON.
+    pub arguments: str
+    pub n: u64 = 0
+    pub why: str = ""
+    pub gone: bool = false
+    pub token: std.Redacted<str>
+}
+
+/// The server's answer to a `ToolWord`: `waiting` (for the person, or the server's own steps), or
+/// `done` with `result`, the MCP `tools/call` result the agent is given, as JSON.
+@derive(std.Json, Eq, Show)
+pub struct ToolState {
+    pub state: str
+    pub result: str = ""
+}

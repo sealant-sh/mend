@@ -106,7 +106,7 @@ pub struct SessionDetail {
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct PromptDraft { pub text: str }
 
-/// A request as `turn.request` says it.
+/// A request as `turn.request` says it. `publish` is set for kind `publish`, and only then.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct EventRequest {
     pub id: str
@@ -116,6 +116,73 @@ pub struct EventRequest {
     pub reason: str = ""
     pub questions: Vec<Question> = []
     pub deadline: str = ""
+    @std.Json(omit_empty) pub publish: Option<PublishAsk> = .None
+}
+
+/// What a `publish` request asks the person (docs/blood-git-logins.md, 8): the agent called one of
+/// Mend's tools to put its work where others see it. An accept publishes exactly this, whatever
+/// the workspace holds by then: nothing is read again from the workspace or the agent between the
+/// ask and the act. Text the agent wrote is raw, byte for byte: a client shows it with the marks
+/// of `pkg/tools/testdata/marks.json` (the same for `mend answer` and the console), never
+/// rendered.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct PublishAsk {
+    /// `land`, or `pull_request` (a title, a description and a base too).
+    pub tool: str
+    /// The landing that acts on the answer: `asking` until it comes (`GET /sessions/{id}/landings`).
+    pub landing: str
+    /// The branch it pushes, `mend/<name>`: letters, digits, `.`, `_` and `-` only.
+    pub branch: str
+    /// The project's repository, as the project names it (`github.com/acme/app`).
+    pub repository: str
+    /// The session owner's Git login it goes under, as its forge names the account (`ada-gh`).
+    pub login: str
+    /// The checkpoint the call saved the files as they were into, made by `tool`; its commit, and
+    /// when the save was made (UTC, RFC 3339). "See the change" is
+    /// `GET /sessions/{id}/diff?checkpoint=N`, or `mend diff <session> --checkpoint N`.
+    pub checkpoint: u64
+    pub commit: str
+    pub saved_at: str
+    /// The files it changes against the commit the session started from, in git's order, as many
+    /// as the ask holds (`cut` when there are more, `files_count` how many in all).
+    pub files: Vec<ChangedFile>
+    pub cut: bool = false
+    pub files_count: u64 = 0
+    /// The files of the change a forge runs (workflows, CI config), found among every changed file,
+    /// never only those `files` shows: each named in the ask, and asked for even where the asking
+    /// is off. `forge_runs_cut` when there were more than the ask holds (`forge_runs_count` in all).
+    pub forge_runs: Vec<ChangedFile> = []
+    pub forge_runs_cut: bool = false
+    pub forge_runs_count: u64 = 0
+    /// The server could not read where the commit's symlinks lead: every changed file is taken
+    /// as one a forge may run, and the ask says so.
+    pub forge_runs_unknown: bool = false
+    /// How many commits the push sends (the agent's own, and Mend's for work left uncommitted),
+    /// and the paths earlier commits among them hold that the change as a whole does not: a file
+    /// added and removed again is pushed too. `earlier_cut` when there were more than the ask
+    /// holds.
+    pub commits: u64 = 0
+    pub earlier: Vec<str> = []
+    pub earlier_cut: bool = false
+    /// For `pull_request`: the base it goes into, and the title and description as the forge is
+    /// sent them.
+    @std.Json(omit_empty) pub base: str = ""
+    @std.Json(omit_empty) pub title: str = ""
+    @std.Json(omit_empty) pub body: str = ""
+    /// For `pull_request`, read from the title and description by the server: whom it would
+    /// notify (each `@name`, `@org/team`, and each issue or pull request it would close, as
+    /// `Fixes #41`), and each link as its words and its real address.
+    pub notifies: Vec<str> = []
+    pub links: Vec<AskLink> = []
+}
+
+/// A link in text an agent wrote: its words and where it really goes. An image's words are its
+/// alt text, and `image` is set.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct AskLink {
+    pub words: str
+    pub address: str
+    pub image: bool = false
 }
 
 /// What `POST /sessions/{id}/interrupt` did. `result` is `idle` when no turn was open,
@@ -345,7 +412,8 @@ pub struct Checkpoint {
     /// The workspace's HEAD then ("" when it had no commit) and its branch ("" when detached).
     pub head: str = ""
     pub branch: str = ""
-    /// What made it: `turn` (the end of turn `turn`), `landing`, or `final` (a stop's save).
+    /// What made it: `turn` (the end of turn `turn`), `landing`, `tool` (the agent's call of
+    /// one of Mend's tools, mid-turn), or `final` (a stop's save).
     pub made_by: str
     pub turn: u64 = 0
     pub turn_id: str = ""
@@ -376,8 +444,9 @@ pub struct LandDraft {
 pub struct Landing {
     pub id: str
     pub branch: str
-    /// `marking`, `deriving`, `committing`, `pushing` while it goes on; then `pushed`,
-    /// `nothing`, `refused` or `failed`.
+    /// `marking`, `deriving`, `committing`, `asking` (an agent's call waits for the person's
+    /// answer), `pushing` while it goes on; then `pushed`, `nothing`, `refused`, `declined` (the
+    /// person said no, or nobody answered in time, or the turn ended first) or `failed`.
     pub state: str
     /// What it is doing, or what it came to, in a person's words.
     pub words: str
@@ -390,6 +459,8 @@ pub struct Landing {
     pub repository: str = ""
     pub asked_at: str
     pub done_at: str = ""
+    /// `person` (`POST /sessions/{id}/land`) or `tool` (the agent's call of `land`, asked).
+    pub by: str = "person"
 }
 
 @derive(std.Json, std.JsonSchema, Eq, Show)
@@ -419,6 +490,8 @@ pub struct AgentRequest {
     pub questions: Vec<Question> = []
     pub state: str
     pub deadline: str
+    /// For kind `publish`: what it asks, as `turn.request` said it.
+    @std.Json(omit_empty) pub publish: Option<PublishAsk> = .None
 }
 
 /// One answer to a question, by the question's `id`.
@@ -430,7 +503,8 @@ pub struct AnswerPair {
 
 /// `POST /sessions/{id}/answer`: the session owner's answer to request `request`. An approval
 /// takes `decision`: `accept`, `accept_for_session`, `decline` or `cancel`. Questions take
-/// `answers`.
+/// `answers`. A `publish` request takes `accept` or `decline` only: each publish is asked on its
+/// own, so `accept_for_session` is refused (400 `invalid`).
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct AnswerDraft {
     pub request: str

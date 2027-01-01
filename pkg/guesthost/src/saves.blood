@@ -30,6 +30,21 @@ pub fn Conn.mark<S: ?Discard + Stream>(mut c: Conn<S>, ms: u64) -> Vec<guestprot
     }
 }
 
+/// The agent's calls of Mend's tools the guest holds: all of them. One taken before that is not
+/// here any more was given up.
+pub fn Conn.tool_calls<S: ?Discard + Stream>(mut c: Conn<S>) -> Vec<guestproto.ToolCall> needs { std.sys.Clock } fails { Error } {
+    match c.call(.ToolCalls)? {
+        .Calls { calls } => calls,
+        .Failed { error } => fail Error.Refused { error },
+        other => fail Error.Unexpected { reply: std.text.show(other) },
+    }
+}
+
+/// The answer to tool call `op`, for the agent: an MCP `tools/call` result, as JSON.
+pub fn Conn.tool_done<S: ?Discard + Stream>(mut c: Conn<S>, op: str, result: str) needs { std.sys.Clock } fails { Error } {
+    c.done(.ToolDone { op: op.clone(), result: result.clone() })?
+}
+
 pub fn Conn.thaw<S: ?Discard + Stream>(mut c: Conn<S>) needs { std.sys.Clock } fails { Error } {
     c.done(.Thaw)?
 }

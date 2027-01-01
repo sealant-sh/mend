@@ -70,7 +70,7 @@ pub fn change_address(g: access.Grant, n: i64, checked: str, url: str, host_chan
         let .Some(row) = tx.query_opt<RepoNow>(sql"SELECT id::text AS id, url FROM repositories WHERE project_id = $id::uuid AND position = $n FOR UPDATE")? else { return AddressChanged.NotFound }
         if row.url == url { return AddressChanged.Unchanged }
         if row.url != checked { return AddressChanged.Moved }
-        let pushing = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM landings l JOIN sessions s ON s.id = l.session_id WHERE s.project_id = $id::uuid AND l.state IN ('committing', 'pushing'))")?
+        let pushing = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM landings l JOIN sessions s ON s.id = l.session_id WHERE s.project_id = $id::uuid AND l.state IN ('committing', 'asking', 'pushing'))")?
         if pushing { return AddressChanged.Landing }
         let rid = row.id.clone()
         let _ = tx.exec(sql"UPDATE repositories SET url = $url, named_by = $by::uuid, reach = 'unknown', reach_checked_at = NULL WHERE id = $rid::uuid")?

@@ -41,6 +41,8 @@ pub enum SlotMsg {
     Network { net: NetNow }
     /// The project's variables and secrets, newest first.
     Env { env: EnvNow }
+    /// The session's tools token, newest first.
+    Tools { tools: ToolsNow }
     Interrupt { turn: str }
     Ask { turn: str }
     /// A person stopped the session: a final save, under the server's stop `ask`, which is ask
@@ -157,6 +159,14 @@ priv struct Slot {
     noops: Vec<(u64, u64)> = []
     /// Landings' marks to make: their asks.
     marks: Vec<u64> = []
+    /// The session's tools token, in memory only, and when the agent's tool calls are next looked
+    /// for (tools.blood): the calls this node took are in `st.tool_ops`.
+    tools: Option<ToolsNow> = .None
+    tools_look_ms: u64 = 0
+    /// When a save for tools was last made (`TOOL_MARK_GAP_MS`).
+    tools_mark_ms: u64 = 0
+    /// Calls that wait because another of the running turn is under way: when each was first seen.
+    tools_busy: Map<str, u64> = Map.new()
     /// The highest ask delivered to the guest, in this slot, since its last final save: a turn
     /// whose ask is not above it needs no delivery of its own.
     delivered: u64 = 0
@@ -372,7 +382,7 @@ priv fn open_slot(cfg: Serve, session: str, up: std.sync.Channel<Up>) -> Slot ne
 }
 
 /// The turn a log entry about the session as a whole goes under: the first not ended, or "".
-priv fn open_turn_of(s: Slot) -> str {
+pub fn open_turn_of(s: Slot) -> str {
     for r in s.st.turns { if !rec_ended(r) { return r.turn.clone() } }
     ""
 }
@@ -558,6 +568,7 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
         .Login { login } => { s.login = .Some(login.clone()) },
         .Git { git } => { s.git = .Some(git.clone()) },
         .Env { env } => { s.env = .Some(env.clone()) },
+        .Tools { tools } => { s.tools = .Some(tools.clone()) },
         .Network { net } => on_network(mut s, net),
     }
 }

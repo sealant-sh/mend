@@ -1,0 +1,174 @@
+namespace tools
+
+test "an MCP line is a request with its id as it came, a notification, or an error JSON-RPC names" {
+    let r = read_line(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"land\",\"arguments\":{\"name\":\"fix-login\"}}}").view_of())
+    assert r is .Request { id, method, params } && id == "7" && method == "tools/call" && (try params.get("name")) is .Ok(.Str { value }) && value == "land"
+    let s = read_line(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":\"a-1\",\"method\":\"tools/list\"}").view_of())
+    assert s is .Request { id, .. } && id == "\"a-1\""
+    assert read_line(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").view_of()) == .Notification { method: "notifications/initialized" }
+    assert read_line(std.bytes.of_str("not json").view_of()) is .Bad { code, .. } && code == PARSE_ERROR
+    assert read_line(std.bytes.of_str("[1,2]").view_of()) is .Bad { code, .. } && code == INVALID_REQUEST
+    assert read_line(std.bytes.of_str("{\"id\":{\"x\":1},\"method\":\"ping\"}").view_of()) is .Bad { code, .. } && code == INVALID_REQUEST
+    assert read_line(std.bytes.of_str("{\"id\":3}").view_of()) is .Bad { id, code, .. } && id == "3" && code == INVALID_REQUEST
+    let big = "{\"id\":1,\"method\":\"ping\",\"params\":\"${"x".repeat(LINE_MAX)}\"}"
+    assert read_line(std.bytes.of_str(big).view_of()) is .Bad { code, .. } && code == INVALID_REQUEST
+    // Its answers are JSON, each on one line.
+    assert result_line("7", "{}") == "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n"
+    assert error_line("\"a-1\"", METHOD_NOT_FOUND, "no such method") == "{\"jsonrpc\":\"2.0\",\"id\":\"a-1\",\"error\":{\"code\":-32601,\"message\":\"no such method\"}}\n"
+    assert protocol_for("2025-03-26") == "2025-03-26" && protocol_for("1999-01-01") == PROTOCOLS[0]
+    assert (try std.json.decode_value_bytes(std.bytes.of_str(initialize_result("2024-11-05", "0.1.0")).view_of(), 16)) is .Ok(_)
+    assert (try std.json.decode_value_bytes(std.bytes.of_str(list_result()).view_of(), 16)) is .Ok(_)
+    assert call_result("pushed", false, "{\"branch\":\"mend/x\"}").contains("\"isError\":false,\"structuredContent\":{\"branch\":\"mend/x\"}")
+}
+
+test "land's arguments are a name, or words that say what it takes" {
+    let ok = land_args((try std.json.decode_value_bytes(std.bytes.of_str("{\"name\":\"fix-login\"}").view_of(), 8)).ok() ?? std.json.Value.Null)
+    assert ok == .Ok(LandArgs { name: "fix-login" })
+    assert land_args(std.json.Value.Null) is .Err(w) && w.contains("{\"name\": \"fix-login\"}")
+    let no_name = land_args((try std.json.decode_value_bytes(std.bytes.of_str("{\"name\":3}").view_of(), 8)).ok() ?? std.json.Value.Null)
+    assert no_name is .Err(_)
+    assert tool_named("land") == .Some(Tool.Land) && tool_named("pull_request") is .None
+}
+
+test "each character that hides what text is or where it goes is shown as its code point, in place" {
+    assert visible(std.bytes.of_str("src/login.ts").view_of()) == "src/login.ts"
+    // Right-to-left override, as in a file name that reads the other way.
+    assert visible(std.bytes.of_str("src/\u{202E}gnp.exe").view_of()) == "src/⟨U+202E⟩gnp.exe"
+    assert visible(std.bytes.of_str("a\u{200B}b\u{FEFF}c\u{2066}d\u{00AD}e").view_of()) == "a⟨U+200B⟩b⟨U+FEFF⟩c⟨U+2066⟩d⟨U+00AD⟩e"
+    // Controls, a tab among them; a newline stays one.
+    assert visible(std.bytes.of_str("a\tb\u{7F}c\nd\rq").view_of()) == "a⟨U+0009⟩b⟨U+007F⟩c\nd⟨U+000D⟩q"
+    // Tags, which carry text no one sees.
+    assert visible(std.bytes.of_str("x\u{E0041}y").view_of()) == "x⟨U+E0041⟩y"
+    // Bytes that are not UTF-8: each shown as a byte.
+    let raw: Vec<u8> = [0x61, 0xFF, 0x62, 0xC0, 0xAF]
+    assert visible(raw.view_of()) == "a⟨0xFF⟩b⟨0xC0⟩⟨0xAF⟩"
+    // What is seen as it is: letters of any script.
+    assert visible(std.bytes.of_str("ΓΕΙΑ · 日本 · مرحبا").view_of()) == "ΓΕΙΑ · 日本 · مرحبا"
+    assert has_hidden(std.bytes.of_str("a\u{202E}b").view_of()) && !has_hidden(std.bytes.of_str("plain/name.ts").view_of())
+}
+
+test "the files a forge runs are found broadly, whatever their case, and through a symlink either way" {
+    let changed: Vec<Changed> = [
+        Changed { path: "src/login.ts" },
+        Changed { path: ".GitHub/workflows/ci.yml" },
+        Changed { path: ".gitlab-ci.yml" },
+        Changed { path: "Jenkinsfile.release" },
+        Changed { path: "ci/build.yml" },
+        Changed { path: "docs/.github/readme.md" },
+    ]
+    assert forge_runs(changed, [], [], false) == [".GitHub/workflows/ci.yml", ".gitlab-ci.yml", "Jenkinsfile.release"]
+    // A local file .gitlab-ci.yml includes runs too; unread includes make every YAML file count.
+    assert forge_runs(changed, [], ["/ci/build.yml"], false).contains("ci/build.yml")
+    assert forge_runs(changed, [], [], true).contains("ci/build.yml")
+    // A path reached through a symlinked directory is the path it reaches.
+    let links: Vec<Changed> = [Changed { path: "tools", link: ".github" }]
+    assert forge_runs([Changed { path: "tools/workflows/x.yml" }], links, [], false) == ["tools/workflows/x.yml"]
+    // A symlink whose target the forge runs counts as it.
+    assert forge_runs([Changed { path: "run.yml", link: ".github/workflows/real.yml" }], [], [], false) == ["run.yml"]
+    assert forge_runs([Changed { path: "deep/run.yml", link: "../.travis.yml" }], [], [], false) == ["deep/run.yml"]
+    // Paths are read folded: no dot, doubled slash or climb hides one.
+    assert runs(normal("./.github//workflows/../workflows/a.yml")) && runs(normal("x/../.circleci/config.yml"))
+    assert !runs("src/github/x.ts") && !runs("readme.md")
+}
+
+test "a path counts where a symlink at or under a run path leads, and a run directory's own name counts" {
+    // A workflow already in the repository that is a link to a script: the change edits the script.
+    let wf: Vec<Changed> = [Changed { path: ".github/workflows/ci.yml", link: "../../scripts/ci.yml" }]
+    assert forge_runs([Changed { path: "scripts/ci.yml" }, Changed { path: "scripts/other.sh" }], wf, [], false) == ["scripts/ci.yml"]
+    // `.github` made a link in the change itself: the link counts, and where it leads does.
+    let dir: Vec<Changed> = [Changed { path: ".github", link: "ci" }]
+    assert forge_runs([Changed { path: ".github", link: "ci" }, Changed { path: "ci/workflows/x.yml" }, Changed { path: "cid/x.yml" }], dir, [], false) == [".github", "ci/workflows/x.yml"]
+    // A submodule or a file put at a run directory's name counts, in any case.
+    assert forge_runs([Changed { path: ".GITHUB" }, Changed { path: ".gitea" }, Changed { path: ".forgejo/workflows/a.yml" }], [], [], false) == [".GITHUB", ".gitea", ".forgejo/workflows/a.yml"]
+    // A link under a run directory whose target is a directory: all under it counts.
+    let deep: Vec<Changed> = [Changed { path: ".gitlab/ci", link: "../build" }]
+    assert forge_runs([Changed { path: "build/jobs/test.yml" }, Changed { path: "builder/x" }], deep, [], false) == ["build/jobs/test.yml"]
+    // Followed through a chain of links too.
+    let chain: Vec<Changed> = [Changed { path: ".github/workflows", link: "../wf" }, Changed { path: "wf", link: "real/wf" }]
+    assert forge_runs([Changed { path: "real/wf/ci.yml" }], chain, [], false) == ["real/wf/ci.yml"]
+    // A link at a run path to the repository's root: every changed path counts.
+    let root: Vec<Changed> = [Changed { path: ".github/workflows", link: ".." }]
+    assert forge_runs([Changed { path: "src/a.ts" }, Changed { path: "README.md" }], root, [], false) == ["src/a.ts", "README.md"]
+    let abs: Vec<Changed> = [Changed { path: ".gitlab/ci", link: "/" }]
+    assert forge_runs([Changed { path: "x/y" }], abs, [], false) == ["x/y"]
+    // The rest of the root files, by name.
+    for f in ["azure-pipelines.yaml", ".woodpecker.yaml", "cloudbuild.yml", ".appveyor.yml", "AppVeyor.yml", ".cirrus.yml"] { assert runs(f) }
+    assert !runs("docs/appveyor.yml")
+}
+
+test "the files a forge runs are found in a large change with many links at once" {
+    provide { std.sys.Host } {
+        let links: Vec<Changed> = []
+        for i in 0u64..5_000 { links.push(Changed { path: "vendor/pkg$i/link", link: "../../lib/mod$i" }) }
+        links.push(Changed { path: ".github/workflows/ci.yml", link: "../../scripts/ci.yml" })
+        let changed: Vec<Changed> = []
+        for i in 0u64..10_000 { changed.push(Changed { path: "src/part${i % 97}/deep/file$i.ts" }) }
+        changed.push(Changed { path: "scripts/ci.yml" })
+        let start = std.sys.Clock.now()
+        let got = forge_runs(changed, links, [], false)
+        let ms = (std.sys.Clock.now() - start) / 1_000_000
+        let _ = dbg("10,000 changed paths and 5,001 links: $ms ms")
+        assert got == ["scripts/ci.yml"]
+        assert ms < 10_000
+    }
+}
+
+test "a secret's value is found wherever it is, long enough, and never said" {
+    let needles: Vec<Needle> = [
+        Needle { what: "the project's secret DEPLOY_KEY", value: std.Redacted.new("dk_live_0123456789") },
+        Needle { what: "the project's secret SHORT", value: std.Redacted.new("test") },
+        Needle { what: "a Git login the server keeps", value: std.Redacted.new("ghp_aaaaBBBBccccDDDD") },
+        Needle { what: "the project's secret SAME_START", value: std.Redacted.new("dk_live_9999") },
+    ]
+    let places: Vec<(str, Vec<u8>)> = [
+        ("the branch's name", std.bytes.of_str("fix-test")),
+        ("the change", std.bytes.of_str("+KEY=dk_live_0123456789\n+a test\n+tok ghp_aaaaBBBBccccDDDD at the end")),
+        ("a commit's message", std.bytes.of_str("dk_live_9999 and dk_live_0123456789")),
+        ("nothing", []),
+    ]
+    let found = find_secrets(places, needles)
+    assert found == [
+        Found { place: "the change", what: "the project's secret DEPLOY_KEY" },
+        Found { place: "the change", what: "a Git login the server keeps" },
+        Found { place: "a commit's message", what: "the project's secret DEPLOY_KEY" },
+        Found { place: "a commit's message", what: "the project's secret SAME_START" },
+    ]
+    let words = found_words(found)
+    assert words.contains("the project's secret DEPLOY_KEY is in the change") && !words.contains("dk_live")
+    // A value cut at the end of the text is not found.
+    let cut = find_secrets([("the change", std.bytes.of_str("+dk_live_01234567"))], [Needle { what: "x", value: std.Redacted.new("dk_live_0123456789") }])
+    assert cut.is_empty()
+}
+
+test "the secrets search reads 16 MiB against hundreds of values at once" {
+    provide { std.sys.Host } {
+        let needles: Vec<Needle> = []
+        for i in 0u64..300 { needles.push(Needle { what: "s$i", value: std.Redacted.new("secret-value-number-$i-xyz") }) }
+        let text = std.bytes.Bytes.new()
+        let line = std.bytes.of_str("+ some ordinary line of code, secret-value-number-is-not-here\n")
+        while text.len() < 16 * 1_048_576 { text.push_bytes(line.view_of()) }
+        text.push_str("secret-value-number-299-xyz")
+        let start = std.sys.Clock.now()
+        let found = find_secrets([("the change", text.into_vec())], needles)
+        let ms = (std.sys.Clock.now() - start) / 1_000_000
+        let _ = dbg("16 MiB against 300 values: $ms ms")
+        assert found == [Found { place: "the change", what: "s299" }]
+        assert ms < 30_000
+    }
+}
+
+test "random lines never trap MCP's reader, and each is a message, a notification or said bad" {
+    verify.property(seed: 11, trials: 2_000) { mut t =>
+        let n = t.uint_span(0, 96)
+        let bytes: Vec<u8> = []
+        let pieces: Vec<str> = ["{", "}", "\"jsonrpc\":\"2.0\"", "\"id\":", "\"method\":", "\"params\":", ",", "\"", "null", "[", "]", "1e999", "\\u0000", "\u{202E}"]
+        for _ in 0..n {
+            if t.uint_span(0, 3) == 0 { bytes.push(t.draw<u8>()) } else {
+                let p = pieces[t.uint_span(0, pieces.len() - 1)]
+                for b in std.bytes.of_str(p) { bytes.push(b) }
+            }
+        }
+        let m = read_line(bytes.view_of())
+        m is .Request { .. } || m is .Notification { .. } || m is .Bad { .. }
+    }
+}

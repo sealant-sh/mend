@@ -50,6 +50,10 @@ mend.every row's test is on a suite's list, or the row says why it is not run
 mend.following a turn shows each event once, and only that turn's
 mend.id: is an id alone: never a name, and ambiguous when two ids start alike
 mend.items, usage, requests and answers of the followed turn are seen, and a kind no version knows is shown
+mend.mend answer says every commit the push sends, what earlier ones hold, and a forge-run list it could not read
+mend.mend answer shows an agent's call of land in the approved words, every file's name with its marks
+mend.mend answer takes a yes only for a publish it showed, and a no always
+mend.mend diff takes a checkpoint, never with a turn
 mend.mend env load says where each name goes and each line it cannot read, before anything is stored, and never a value
 mend.mend env reads its commands, and a secret's value is never taken from the command line
 mend.mend env set --brokered takes where the proxy puts a secret, and --keep only with it

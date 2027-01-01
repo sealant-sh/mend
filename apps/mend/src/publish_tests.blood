@@ -1,0 +1,71 @@
+namespace mend
+
+// `mend answer`'s words for an agent's call of `land`, and the marks in its file names.
+
+priv fn an_ask() -> api.PublishAsk {
+    api.PublishAsk {
+        tool: "land", landing: "l1", branch: "mend/fix-login", repository: "https://github.com/acme/app.git", login: "ada-gh",
+        checkpoint: 7, commit: "3f9c2e1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", saved_at: "2027-01-01T14:02:09Z",
+        files: [
+            api.ChangedFile { path: "src/login.ts", status: "modified", added: 3, removed: 1, binary: false },
+            api.ChangedFile { path: "invoice\u{202E}txt.exe", status: "added", added: 1, removed: 0, binary: false },
+            api.ChangedFile { path: "n\u{FFFD}", path_hex: "6eff", status: "added", added: 1, removed: 0, binary: false },
+            api.ChangedFile { path: ".github/workflows/ci.yml", status: "modified", added: 1, removed: 1, binary: false },
+        ],
+        forge_runs: [api.ChangedFile { path: ".github/workflows/ci.yml", status: "modified", added: 1, removed: 1, binary: false }],
+    }
+}
+
+test "mend answer shows an agent's call of land in the approved words, every file's name with its marks" {
+    let text = publish_text(an_ask(), "1a2b3c4d")
+    assert text.starts_with("The agent wants to push `mend/fix-login` to https://github.com/acme/app.git, under your Git login `ada-gh`, with the change saved at 14:02 UTC on 2027-01-01 (commit `3f9c2e1`).\n")
+    assert text.contains("\nIf this repository runs checks on each push, this code runs there.\n")
+    assert text.contains("\nIt changes 4 files:\n")
+    assert !text.contains("commits")
+    assert text.contains("  added  invoice⟨U+202E⟩txt.exe\n") && text.contains("  added  n⟨0xFF⟩\n")
+    assert text.contains("\nIt edits a file the forge runs: .github/workflows/ci.yml\n")
+    assert text.contains("\nSee the change: mend diff 1a2b3c4d --checkpoint 7\n")
+    assert text.contains("--accept, or --decline")
+    // No login named: the repository's own path, nobody's login.
+    let bare = an_ask()
+    bare.login = ""
+    bare.repository = ""
+    bare.forge_runs = []
+    let plain = publish_text(bare, "1a2b3c4d")
+    assert plain.starts_with("The agent wants to push `mend/fix-login` to the project's repository, with the change saved at")
+    assert !plain.contains("forge runs")
+}
+
+test "mend answer says every commit the push sends, what earlier ones hold, and a forge-run list it could not read" {
+    let a = an_ask()
+    a.commits = 3
+    a.earlier = ["leak.env", "tmp/\u{200B}x"]
+    a.earlier_cut = true
+    a.files_count = 12_000
+    a.cut = true
+    let text = publish_text(a, "1a2b3c4d")
+    assert text.contains("\nIt changes 12000 files, 4 of them shown:\n")
+    assert text.contains("\nIt pushes 3 commits; earlier ones also hold: leak.env, tmp/⟨U+200B⟩x, and more\n")
+    let u = an_ask()
+    u.forge_runs_unknown = true
+    assert publish_text(u, "1a2b3c4d").contains("every file it changes is taken as one the forge may run")
+    let c = an_ask()
+    c.forge_runs_cut = true
+    c.forge_runs_count = 5
+    assert publish_text(c, "1a2b3c4d").contains("It edits a file the forge runs: .github/workflows/ci.yml, and 4 more")
+}
+
+test "mend answer takes a yes only for a publish it showed, and a no always" {
+    assert publish_refusal(true, "accept") is .None && publish_refusal(true, "decline") is .None
+    assert publish_refusal(false, "decline") is .None
+    assert publish_refusal(false, "accept") == .Some(PUBLISH_UNSHOWN)
+    assert publish_refusal(true, "accept_for_session") is .Some(_) && publish_refusal(false, "cancel") is .Some(_)
+}
+
+test "mend diff takes a checkpoint, never with a turn" {
+    assert parse_args(["diff", "1a2b", "--checkpoint", "7"])? == Cmd.Diff { session: "1a2b", checkpoint: "7" }
+    let both = try parse_args(["diff", "1a2b", "--checkpoint", "7", "--turn", "2"])
+    assert both is .Err(_)
+    let bad = try parse_args(["diff", "1a2b", "--checkpoint", "x"])
+    assert bad is .Err(_)
+}

@@ -437,7 +437,7 @@ pub fn query_param(req: http.Request, name: str) -> str {
 }
 
 priv fn made_by(c: store.CheckpointRow) -> str {
-    if !c.turn_id.is_empty() { "turn" } else if c.kind == "final" { "final" } else { "landing" }
+    if c.by_tool { "tool" } else if !c.turn_id.is_empty() { "turn" } else if c.kind == "final" { "final" } else { "landing" }
 }
 
 priv fn lines_of(s: str) -> Vec<str> {
@@ -455,8 +455,16 @@ pub fn checkpoint_view(c: store.CheckpointRow) -> api.Checkpoint {
     }
 }
 
-/// The two commits a diff is between, and its words, or the reply that refuses it.
-priv fn diff_span(c: store.ChangeOf, turn: str) -> Result<(str, store.CheckpointRow, str), http.Outcome> needs { sql.Db } fails { sql.Error } {
+/// The two commits a diff is between, and its words, or the reply that refuses it: to turn
+/// `turn`'s checkpoint, to checkpoint `checkpoint` itself (what an agent's call asks about, while
+/// the turn runs too), or to the newest.
+priv fn diff_span(c: store.ChangeOf, turn: str, checkpoint: str = "") -> Result<(str, store.CheckpointRow, str), http.Outcome> needs { sql.Db } fails { sql.Error } {
+    if !checkpoint.is_empty() {
+        if !turn.is_empty() { return .Err(error_reply(400, "invalid", "?turn= and ?checkpoint= are not taken together")) }
+        let .Some(n) = query_number(checkpoint) else { return .Err(error_reply(400, "invalid", "?checkpoint= takes a checkpoint's number")) }
+        let .Some(to) = store.checkpoint_of(c.id, n)? else { return .Err(error_reply(404, "no_checkpoint", "the session has no checkpoint $n")) }
+        return .Ok((c.base_commit.clone(), to, ""))
+    }
     if !turn.is_empty() {
         let .Some(n) = query_number(turn) else { return .Err(error_reply(400, "invalid", "?turn= takes a turn's number")) }
         let points = store.turn_points(c.id)?
@@ -497,7 +505,7 @@ pub fn answer_change(route: api.Route, req: http.Request, g: access.Grant, id: s
             json_reply(200, api.CheckpointList { base: c.base_commit.clone(), checkpoints: out })
         },
         .Diff | .Change => {
-            let ends = match move change_ends(c, query_param(req, "turn"), r)? {
+            let ends = match move change_ends(c, query_param(req, "turn"), r, query_param(req, "checkpoint"))? {
                 .Ok(e) => e,
                 .Err(refusal) => return refusal,
             }
@@ -512,6 +520,29 @@ pub fn answer_change(route: api.Route, req: http.Request, g: access.Grant, id: s
         .Land | .Landings => answer_landing(route, req, g, c, k, r)?,
         .AskPullRequest | .PullRequests | .PullRequestPreview | .MergePullRequest => answer_pulls(route, req, g, c, r)?,
         _ => not_found(),
+    }
+}
+
+/// What an agent's call asks the person about, from checkpoint `n` of session `c`: the server's
+/// repository it is in, the commit the session started from, the files it changes (as
+/// `GET .../change?checkpoint=N` reads them, and whether there were more), or why there are none.
+pub struct AskEnds {
+    pub dir: str
+    pub base: str
+    pub files: Vec<api.ChangedFile>
+    pub cut: bool
+}
+
+pub fn ask_ends(c: store.ChangeOf, r: Repos, n: i64) -> Result<AskEnds, str> needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let ends = match move change_ends(c, "", r, "$n")? {
+        .Ok(e) => e,
+        .Err(_) => return .Err("checkpoint $n's change could not be read"),
+    }
+    let dir = ends.dir.clone()
+    let base = ends.base.clone()
+    match change_files_of(r.git, ends) {
+        .Ok((files, cut)) => .Ok(AskEnds { dir, base, files, cut }),
+        .Err(_) => .Err("checkpoint $n's files could not be listed"),
     }
 }
 
@@ -562,8 +593,8 @@ priv struct Ends {
 
 /// The ends of session `c`'s change to turn `turn`'s checkpoint ("" for its latest), or the
 /// answer that says why there is none.
-priv fn change_ends(c: store.ChangeOf, turn: str, r: Repos) -> Result<Ends, http.Outcome> needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
-    let (from, to, behind) = match move diff_span(c, turn)? {
+priv fn change_ends(c: store.ChangeOf, turn: str, r: Repos, checkpoint: str = "") -> Result<Ends, http.Outcome> needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let (from, to, behind) = match move diff_span(c, turn, checkpoint)? {
         .Ok(s) => s,
         .Err(refusal) => return .Err(refusal),
     }

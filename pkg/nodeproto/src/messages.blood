@@ -8,8 +8,9 @@ namespace nodeproto
 /// Brokered secrets in `ToNode.Env`, with the methods and paths a secret goes with, which a node
 /// before it would not give the proxy. 20: the server's word on where error reports go
 /// (`ToNode.Reports`), and where a node can send them (`Hello.sentry`): a node before it sent to a
-/// Sentry of its own whatever its server said.
-pub const VERSION: u8 = 20
+/// Sentry of its own whatever its server said. 22 (21 is other work's): the agent's tools
+/// (`ToNode.Tools`, `POST /node/tools`), which a node before it would not give the agent.
+pub const VERSION: u8 = 22
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
@@ -244,9 +245,23 @@ pub enum ToNode {
     /// nodes"): `off`, `makers` or `own`, the server's switch. Sent after `Welcome` and at each
     /// change. A node is off until it is told, and off again once its channel is gone. Never a DSN.
     Reports { to: str }
+    /// The session's tools token, for the tools its agent may call (docs/blood-git-logins.md, 8):
+    /// the node passes it with each call it posts (`POST /node/tools`), and it never reaches the
+    /// workspace. Sent before each turn's `Run`. The node keeps it in memory only. Empty `tools`
+    /// takes them back.
+    Tools { session: str, token: ToolsToken, tools: Vec<str> }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
+
+/// A session's tools token, never shown.
+@derive(bind.Pack, Eq, Show)
+pub struct ToolsToken {
+    @std.Show(show: hidden) pub token: str
+}
+
+/// The most tools one `Tools` names.
+pub const MAX_TOOLS: u64 = 8
 
 /// A variable of a project's, or a Direct secret's value: never shown, since one body carries
 /// either.

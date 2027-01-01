@@ -39,7 +39,68 @@ priv fn every_request() -> Vec<Request> {
         .Restore { heads: [sample_head()], keep: sample_keep() },
         .ReadObject { space: .Packs, key: [7u8; 32].to_vec(), at: 3, len: 4096 },
         .PutObject { space: .Manifests, key: [8u8; 32].to_vec(), at: 0, data: [1, 2], last: true },
+        .ToolCalls,
+        .ToolDone { op: "tool-0123456789abcdef01234567", result: "{\"content\":[],\"isError\":false}" },
     ]
+}
+
+priv fn sample_call() -> ToolCall { ToolCall { op: "tool-0123456789abcdef01234567", tool: "land", arguments: "{\"name\":\"x\"}", at_ms: 12 } }
+
+test "the most tool calls a guest holds, each its largest, fit one frame with room to spare" {
+    // The held bytes go to as few calls as they fill, the rest with the longest op and name.
+    let calls: Vec<ToolCall> = []
+    let left = MAX_HELD_BYTES
+    for i in 0u64..MAX_TOOL_CALLS {
+        let n = std.num.min(left, MAX_TOOL_BYTES)
+        left -= n
+        let op = "op${i}-${"o".repeat(MAX_OP - 4 - "$i".len())}"
+        calls.push(ToolCall { op, tool: "t".repeat(MAX_TOOL), arguments: "\\".repeat(n / 2), at_ms: std.u64.MAX })
+    }
+    assert tool_calls_ok(calls)
+    let body = encode_event(.Reply { id: std.u64.MAX, reply: .Calls { calls } })
+    assert body.len() + 64 * 1_024 < wire.DEFAULT_MAX
+    // An answer at its longest fits too.
+    let done = encode_call(Call { id: std.u64.MAX, request: .ToolDone { op: "o".repeat(MAX_OP), result: "r".repeat(MAX_RESULT_BYTES) } })
+    assert done.len() < wire.DEFAULT_MAX
+}
+
+test "a guest's calls are taken only within bounds as a whole" {
+    let c = sample_call()
+    let big = sample_call()
+    big.arguments = "x".repeat(MAX_TOOL_BYTES)
+    let two = big.clone()
+    two.op = "tool-bbbbbbbbbbbbbbbbbbbbbbbb"
+    let three = big.clone()
+    three.op = "tool-cccccccccccccccccccccccc"
+    assert tool_calls_ok([big.clone(), two.clone()])
+    assert !tool_calls_ok([big, two, three])
+    assert !tool_calls_ok([c.clone(), c.clone()])
+    let many: Vec<ToolCall> = []
+    for i in 0u64..(MAX_TOOL_CALLS + 1) {
+        let x = sample_call()
+        x.op = "tool-${"$i".repeat(8)}"
+        many.push(x)
+    }
+    assert !tool_calls_ok(many)
+}
+
+test "a tool call is taken only within bounds" {
+    assert tool_call_ok(sample_call())
+    let c = sample_call()
+    for op in ["", "short", "tool-../../etc", "tool-a b c d e", "tool-\u{0}aaaaaaa", "t".repeat(MAX_OP + 1)] {
+        c.op = op.clone()
+        assert !tool_call_ok(c)
+    }
+    c.op = "t".repeat(MAX_OP)
+    assert tool_call_ok(c)
+    c = sample_call()
+    c.tool = ""
+    assert !tool_call_ok(c)
+    c.tool = "l".repeat(MAX_TOOL + 1)
+    assert !tool_call_ok(c)
+    c = sample_call()
+    c.arguments = "x".repeat(MAX_TOOL_BYTES + 1)
+    assert !tool_call_ok(c)
 }
 
 priv fn sample_keep() -> Keep { Keep { repo: "/workspace/repo", home: "/home/agent", user: "agent", worktree: "w1", epoch: 1 } }
@@ -67,6 +128,7 @@ priv fn every_event() -> Vec<Event> {
         .Reply { id: 13, reply: .Failed { error: .NotRestored { detail: "x" } } },
         .Reply { id: 14, reply: .Status { saved: true, taken: 4, seq: 9, why: "", closed: true } },
         .Reply { id: 15, reply: .Failed { error: .Superseded } },
+        .Reply { id: 16, reply: .Calls { calls: [sample_call()] } },
     ]
 }
 
@@ -91,7 +153,7 @@ test "every event survives encoding" {
 // so a toolchain upgrade that changes it fails here instead of between a new host and an old guest.
 test "the encoding of a call is pinned" {
     let got = encode_call(Call { id: 300, request: .Attach { name: "ab", from: 5 } })
-    let want: Vec<u8> = [0x4d, 0x47, 6, 0xac, 0x02, 8, 2, 0x61, 0x62, 5]
+    let want: Vec<u8> = [0x4d, 0x47, 7, 0xac, 0x02, 8, 2, 0x61, 0x62, 5]
     assert got == want
 }
 

@@ -6,6 +6,7 @@ Package {
     deps: [
         Dep { name: "wire", source: .Workspace }
         Dep { name: "guestproto", source: .Workspace }
+        Dep { name: "tools", source: .Workspace, caps: [] }
         Dep { name: "capture", source: .Workspace, caps: [] }
         Dep { name: "capture.format", source: .Workspace, caps: [] }
         Dep { name: "capture.disk", source: .Workspace, caps: [], allow_ffi: true }

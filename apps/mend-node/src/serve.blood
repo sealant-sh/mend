@@ -91,6 +91,8 @@ priv struct Book {
     network: Option<SlotMsg> = .None
     /// The project's variables and secrets the server last sent for it, the same way.
     env: Option<SlotMsg> = .None
+    /// The session's tools token the server last sent, the same way.
+    tools: Option<SlotMsg> = .None
 }
 
 priv fn new_book() -> Book { Book { last: 0, acked: 0, sent: 0, synced: false, pending: [], slot: .None, queue: [], waiting: false, retry_at: 0 } }
@@ -188,6 +190,11 @@ priv fn seat_waiting(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, now: 
         // Its project's variables and secrets before its turn: the agent starts with them.
         let queued_env = (mine.queue.find { m => m is .Env { .. } }) is .Some(_)
         if !queued_env && mine.env is .Some(v) {
+            let _ = inboxes[slot].send(v.clone())
+            seat.sent.push(v.clone())
+        }
+        let queued_tools = (mine.queue.find { m => m is .Tools { .. } }) is .Some(_)
+        if !queued_tools && mine.tools is .Some(v) {
             let _ = inboxes[slot].send(v.clone())
             seat.sent.push(v.clone())
         }
@@ -365,6 +372,17 @@ priv fn on_env(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: st
     if seated { route(mut d, inboxes, session, m) }
 }
 
+/// The session's tools token: kept in its book, in memory only, and given to its slot as `Env` is.
+priv fn on_tools(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: str, move now: ToolsNow) {
+    let m: SlotMsg = .Tools { tools: now }
+    let b = book_of(mut d, session)
+    let mine = b
+    mine.tools = .Some(m.clone())
+    let seated = mine.slot is .Some(_)
+    d.books.insert(session.clone(), mine)
+    if seated { route(mut d, inboxes, session, m) }
+}
+
 /// Whether a policy alone wakes a slot for workspace `ws`: it is here, and no removal of it is
 /// being acted on.
 pub fn net_wakes(root: str, ws: str) -> bool needs { std.sys.Fs } {
@@ -444,6 +462,7 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
             if seated || net_wakes(d.root, workspace_of(session)) { route(mut d, inboxes, session, m) }
         },
         .Env { session, revision, env, direct_revision, brokered, version } => on_env(mut d, inboxes, session, EnvNow { revision, vars: env, direct_revision, brokered, version }),
+        .Tools { session, token, tools } => on_tools(mut d, inboxes, session, ToolsNow { token, tools }),
         .Moved { session } => route(mut d, inboxes, session, .Moved),
         .Export { session, ask, branch, inc, wask } => route(mut d, inboxes, session, .Export { ask, branch, inc, wask }),
         .Noop { session, inc, ask } => route(mut d, inboxes, session, .Noop { inc, ask }),

@@ -1,0 +1,338 @@
+namespace mend.server
+
+// What an agent's call of `land` asks its person, made once its commit is (docs/blood-git-logins.md,
+// 8), on the pushers' threads, never the lander's: one session's large change holds up no one's
+// landing. Before anything is asked, everything the push would send is read as git would send it
+// (`rev-list --objects` of the commit, not its base, read by one `cat-file --batch`): every blob,
+// commit and file name is searched for the project's secrets, the Git logins the server keeps and
+// the session owner's own agent logins. What cannot be read or searched refuses the push in words:
+// the search fails closed. The files a forge runs are found among every changed path, through the
+// commit's links either way; links that cannot be read make every changed file count.
+
+/// The most bytes of git's output the asker reads for one look, and the most links it follows.
+pub const ASK_READ_MAX: u64 = 67_108_864
+pub const ASK_LINKS_MAX: u64 = 100_000
+/// The most bytes an ask's `publish` holds, and the most earlier paths it names.
+pub const ASK_BYTES_MAX: u64 = 262_144
+pub const ASK_EARLIER_MAX: u64 = 200
+
+/// One look of the askers: one landing of an agent's call whose commit is made and that has asked
+/// nothing yet, asked. Whether it did one.
+pub fn asker_once(r: Repos, logins: Option<LoginKey>) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let due = store.asks_due()?
+    first_taken(due) { l =>
+        let slot = "ask:${l.id}"
+        if !Hub.push_begin(slot, PUSHERS) { return false }
+        let done = try ask_one(r, logins, l)
+        Hub.push_end(slot)
+        done?
+    }?
+}
+
+priv fn ask_one(r: Repos, logins: Option<LoginKey>, l: store.LandingRow) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    // Another asker, or the lander, may have moved it on since the read.
+    let .Some(now) = store.landing(l.id)? else { return false }
+    if now.state != "asking" || store.publish_request_of(l.id)? is .Some(_) { return false }
+    let .Some(c) = store.change_by_id(l.session_id)? else { return false }
+    let sp = std.Log.span_at(.Info, "server.tools", .None, "tools.ask", [.Str(telemetry.LANDING_ID, l.id), .Str(telemetry.SESSION_ID, l.session_id)])
+    defer sp.end()
+    errdefer sp.mark_error()
+    ask_publish(r, logins, c, now)?
+    true
+}
+
+/// Landing `l` ends from `asking` as `to`, with `why`, without asking.
+priv fn end_asking(l: store.LandingRow, to: str, why: str) needs { std.Log, sql.Db, Hub } fails { sql.Error } {
+    if store.landing_step(l.id, "asking", to, why, l.mark_n, l.checkpoint_n, l.commit_id, l.mend_commit)? {
+        std.Log.log(.Info, "server.tools", "landing ${l.id} of session ${l.session_id} ends $to without asking: $why", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, to)])
+        Hub.changed(l.session_id)
+    }
+}
+
+/// Asks the person about landing `l`, or refuses it without asking: one the search finds a secret
+/// in, or cannot search, or that the person declined before in the turn.
+pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return end_asking(l, "failed", "its checkpoint is gone")? }
+    if store.declined_in_turn(l.session_id, l.turn_id, l.branch, cp.tree_id)? { return end_asking(l, "refused", DECLINED_AGAIN)? }
+    let ends = match move ask_ends(c, r, l.checkpoint_n)? {
+        .Ok(e) => e,
+        .Err(why) => return end_asking(l, "failed", why)?,
+    }
+    let g = r.git
+    g.timeout_ms = DIFF_TIMEOUT_MS
+    // Every changed path, whatever the list shown holds.
+    let all = match all_changed(g, ends.dir, ends.base, l.commit_id) {
+        .Ok(a) => a,
+        .Err(why) => return end_asking(l, "refused", "nothing was pushed: $why")?,
+    }
+    // What a forge runs, among all of them.
+    let links = commit_links(g, ends.dir, l.commit_id)
+    let unknown = links.is_none()
+    let runs: Vec<str> = match links {
+        .Some(ls) => {
+            let by_path: Map<str, str> = Map.new()
+            for x in ls { by_path.insert(x.path.clone(), x.link.clone()) }
+            let changed: Vec<tools.Changed> = []
+            for p in all { changed.push(tools.Changed { path: p.clone(), link: by_path.lookup(p) ?? "" }) }
+            tools.forge_runs(changed, ls, [], gitlab_includes(g, ends.dir, l.commit_id))
+        },
+        .None => all.clone(),
+    }
+    // Everything the push sends, searched.
+    let pushed = match pushed_objects(g, ends.dir, ends.base, l.commit_id) {
+        .Ok(p) => p,
+        .Err(why) => return end_asking(l, "refused", "nothing was pushed: $why")?,
+    }
+    let needles = match needles_for(logins, c, l)? {
+        .Ok(n) => n,
+        .Err(why) => return end_asking(l, "refused", "nothing was pushed: $why")?,
+    }
+    let places: Vec<(str, Vec<u8>)> = [("the branch's name", std.bytes.of_str(l.branch))]
+    for (what, bytes) in pushed.places { places.push((what.clone(), bytes.clone())) }
+    let found = tools.find_secrets(places, needles)
+    std.Log.log(if found.is_empty() { .Info } else { .Warn }, "server.tools", "landing ${l.id}: searched ${pushed.objects} objects for ${needles.len()} secrets and logins before asking: ${found.len()} found", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Uint(telemetry.COUNT, found.len()), .Str(telemetry.OUTCOME, if found.is_empty() { "clean" } else { "refused" })])
+    if !found.is_empty() { return end_asking(l, "refused", tools.found_words(found))? }
+    let (forge_runs, earlier, earlier_cut) = ask_lists(all, runs, ends.files, pushed.paths)
+    let login = if gitrepo.is_url(c.repo) { match push_decision(l.by_id, l.session_id, c.repo)?.login { .Some(gl) => gl.account.clone(), .None => "" } } else { "" }
+    let ask = api.PublishAsk {
+        tool: "land", landing: l.id.clone(), branch: l.branch.clone(), repository: c.repo.clone(), login,
+        checkpoint: if l.checkpoint_n > 0 { l.checkpoint_n.to_u64() } else { 0 }, commit: l.commit_id.clone(), saved_at: cp.registered_at.clone(),
+        files: ends.files.clone(), cut: ends.cut, files_count: all.len(),
+        forge_runs_count: forge_runs.len(), forge_runs, forge_runs_unknown: unknown,
+        commits: pushed.commits, earlier, earlier_cut,
+    }
+    let data = bounded_ask(ask)
+    let title = "The agent wants to push ${l.branch} to ${if c.repo.is_empty() { "the project's repository" } else { c.repo }}"
+    if !store.open_publish_request(l.session_id, l.turn_id, l.id, "publish-${l.id}", title, data, store.REQUEST_WAIT_S)? {
+        return end_asking(l, "declined", DECLINED_TURN_OVER)?
+    }
+    std.Log.log(.Info, "server.tools", "session ${l.session_id}: landing ${l.id} asks the person, ${all.len()} files, ${pushed.commits} commits", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, "asked")])
+    Hub.changed(l.session_id)
+    Hub.kick()
+}
+
+/// The files a forge runs, as `files` (the change's list as shown) has each, and the paths earlier
+/// commits hold (`pushed_paths`) that the change as a whole (`all`) does not: at most
+/// `ASK_EARLIER_MAX`, and whether that cut them.
+pub fn ask_lists(all: Vec<str>, runs: Vec<str>, files: Vec<api.ChangedFile>, pushed_paths: Vec<str>) -> (Vec<api.ChangedFile>, Vec<str>, bool) {
+    let net: Map<str, bool> = Map.new()
+    for p in all { net.insert(p.clone(), true) }
+    let earlier: Vec<str> = []
+    let earlier_cut = false
+    for p in pushed_paths {
+        if net.contains(p) { continue }
+        net.insert(p.clone(), true)
+        if earlier.len() >= ASK_EARLIER_MAX {
+            earlier_cut = true
+            break
+        }
+        earlier.push(p.clone())
+    }
+    let at: Map<str, u64> = Map.new()
+    for i in 0u64..files.len() { at.insert(files[i].path.clone(), i) }
+    let forge_runs: Vec<api.ChangedFile> = []
+    for p in runs {
+        let shown = match at.lookup(p) { .Some(i) => files[i].clone(), .None => api.ChangedFile { path: p.clone(), status: "changed", added: 0, removed: 0, binary: false } }
+        forge_runs.push(shown)
+    }
+    (forge_runs, earlier, earlier_cut)
+}
+
+/// `ask` as JSON, at most `ASK_BYTES_MAX`: files shown last go first, then the forge-run files,
+/// each cut said (`cut`, `forge_runs_cut`), their true counts kept.
+pub fn bounded_ask(ask: api.PublishAsk) -> str {
+    let a = ask.clone()
+    let text = std.json.encode(a)
+    while text.len() > ASK_BYTES_MAX && !a.files.is_empty() {
+        let drop = std.num.max(1, a.files.len() / 8)
+        for _ in 0..drop { let _ = try a.files.pop() } // discard: the files the ask no longer holds, said by `cut` and `files_count`
+        a.cut = true
+        text = std.json.encode(a)
+    }
+    while text.len() > ASK_BYTES_MAX && !a.forge_runs.is_empty() {
+        let _ = try a.forge_runs.pop() // discard: said by `forge_runs_cut` and `forge_runs_count`
+        a.forge_runs_cut = true
+        text = std.json.encode(a)
+    }
+    while text.len() > ASK_BYTES_MAX && !a.earlier.is_empty() {
+        let _ = try a.earlier.pop() // discard: said by `earlier_cut`
+        a.earlier_cut = true
+        text = std.json.encode(a)
+    }
+    text
+}
+
+/// Every path the change touches, both sides of each rename, as git says them.
+pub fn all_changed(g: gitrepo.Git, dir: str, base: str, commit: str) -> Result<Vec<str>, str> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let d = gitrepo.run(g, dir, ["diff", "--name-only", "--no-renames", "-z", "--no-color", "--no-ext-diff", "--end-of-options", base.clone(), commit.clone(), "--"], "", ASK_READ_MAX, [])
+    if d.code == -2 { return .Err("the change touches more files than the server reads to ask about it") }
+    if !d.ok() { return .Err("the server's git could not list the change's files (${d.why()})") }
+    let out: Vec<str> = []
+    for p in std.text.from_utf8_lossy(d.out.view_of()).split("\u{0}") { if !p.is_empty() { out.push(p.clone()) } }
+    .Ok(out)
+}
+
+/// The symlinks of `commit`'s tree and where each points, or `None` when that cannot be told
+/// whole: git failed, there are more than `ASK_LINKS_MAX`, or a link's target was not read.
+pub fn commit_links(g: gitrepo.Git, dir: str, commit: str) -> Option<Vec<tools.Changed>> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let t = gitrepo.run(g, dir, ["ls-tree", "-r", "-z", "--full-tree", "--end-of-options", commit.clone()], "", ASK_READ_MAX, [])
+    if !t.ok() { return .None }
+    let ids: Vec<str> = []
+    let paths: Vec<str> = []
+    for entry in std.text.from_utf8_lossy(t.out.view_of()).split("\u{0}") {
+        // `<mode> <type> <id>\t<path>`
+        if !entry.starts_with("120000 ") { continue }
+        let tab: Option<u64> = try entry.find("\t")
+        let .Some(at) = tab else { return .None }
+        let head_text: str = entry[0..at].clone()
+        let head = head_text.split(" ")
+        if head.len() < 3 { return .None }
+        ids.push(head[2].clone())
+        paths.push(entry[at + 1..].clone())
+        if ids.len() > ASK_LINKS_MAX { return .None }
+    }
+    if ids.is_empty() { return .Some([]) }
+    let .Some(objs) = batch_read(g, dir, ids) else { return .None }
+    let out: Vec<tools.Changed> = []
+    for i in 0u64..ids.len() {
+        let .Some((kind, body)) = objs.lookup(ids[i]) else { return .None }
+        if kind != "blob" { return .None }
+        out.push(tools.Changed { path: paths[i].clone(), link: std.text.from_utf8_lossy(body.view_of()) })
+    }
+    .Some(out)
+}
+
+/// Objects `ids` of the repository, read by one `cat-file --batch`: each one's type and bytes, or
+/// `None` when any was not read whole. An id named twice (links to one target are one blob) is
+/// asked for once.
+priv fn batch_read(g: gitrepo.Git, dir: str, ids: Vec<str>) -> Option<Map<str, (str, Vec<u8>)>> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let asked: Map<str, bool> = Map.new()
+    let once: Vec<str> = []
+    for id in ids {
+        if asked.contains(id) { continue }
+        asked.insert(id.clone(), true)
+        once.push(id.clone())
+    }
+    let list = "${std.text.join(once, "\n")}\n"
+    let file = (try gitrepo.input_file(g, std.bytes.of_str(list).view_of())).ok() ?? return .None
+    let b = gitrepo.run(g, dir, ["cat-file", "--batch"], file, ASK_READ_MAX, [])
+    let _ = try std.sys.Fs.remove(file) // discard: the list is the server's own, of object ids, in its scratch
+    if !b.ok() { return .None }
+    let out: Map<str, (str, Vec<u8>)> = Map.new()
+    let bytes = b.out.view_of()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let nl: Option<u64> = std.bytes.find_byte_opt(bytes[at..], '\n')
+        let .Some(n) = nl else { return .None }
+        let head = std.text.from_utf8_lossy(bytes[at..at + n]).split(" ")
+        // `<id> missing`, or `<id> <type> <size>`.
+        if head.len() != 3 { return .None }
+        let parsed: Option<u64> = try std.num.parse_u64(head[2])
+        let .Some(size) = parsed else { return .None }
+        let from = at + n + 1
+        if from + size + 1 > bytes.len() { return .None }
+        out.insert(head[0].clone(), (head[1].clone(), bytes[from..from + size].to_vec()))
+        at = from + size + 1
+    }
+    if out.len() != once.len() { return .None }
+    .Some(out)
+}
+
+/// What a push of `commit` over `base` sends, as places to search: each blob (by the path the
+/// commit holds it at), each commit (its message and its author's words), each tree (every name it
+/// holds, a file's whose content the base has too), and the paths; how many commits and objects;
+/// and the blobs' paths.
+pub struct Pushed {
+    pub places: Vec<(str, Vec<u8>)>
+    pub paths: Vec<str>
+    pub commits: u64
+    pub objects: u64
+}
+
+pub fn pushed_objects(g: gitrepo.Git, dir: str, base: str, commit: str) -> Result<Pushed, str> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    // `--not base` only for a base that is a commit: a session that started from nothing sends all.
+    let is_commit = gitrepo.run(g, dir, ["cat-file", "-e", "--end-of-options", "$base^{commit}"], "", 4_096, []).ok()
+    let args: Vec<str> = ["rev-list", "--objects", "--end-of-options", commit.clone()]
+    if is_commit { args.push("^$base") }
+    let l = gitrepo.run(g, dir, args.view_of(), "", ASK_READ_MAX, [])
+    if l.code == -2 { return .Err("the push holds more objects than the server reads to search it") }
+    if !l.ok() { return .Err("the server's git could not list what the push sends (${l.why()})") }
+    let ids: Vec<str> = []
+    let path_of: Map<str, str> = Map.new()
+    for line in std.text.from_utf8_lossy(l.out.view_of()).split("\n") {
+        if line.is_empty() { continue }
+        let sp: Option<u64> = try line.find(" ")
+        let id: str = match sp { .Some(i) => line[0..i].clone(), .None => line.clone() }
+        if id.len() != 40 && id.len() != 64 { return .Err("what the push sends could not be read whole") }
+        ids.push(id.clone())
+        if sp is .Some(i) { path_of.insert(id, line[i + 1..].clone()) }
+    }
+    if ids.is_empty() { return .Ok(Pushed { places: [], paths: [], commits: 0, objects: 0 }) }
+    let .Some(objs) = batch_read(g, dir, ids) else { return .Err("what the push sends is more than the server searches (${ASK_READ_MAX / 1_048_576} MiB), or could not be read whole") }
+    let places: Vec<(str, Vec<u8>)> = []
+    let paths: Vec<str> = []
+    let named: Map<str, bool> = Map.new()
+    let commits: u64 = 0
+    for id in ids {
+        let .Some((kind, body)) = objs.lookup(id) else { return .Err("what the push sends could not be read whole") }
+        let path = path_of.lookup(id) ?? ""
+        if kind == "commit" {
+            commits += 1
+            places.push(("a commit", body.clone()))
+        } else if kind == "blob" {
+            places.push(("the file ${if path.is_empty() { "with no name" } else { path }}", body.clone()))
+            if !path.is_empty() && !named.contains(path) {
+                named.insert(path.clone(), true)
+                paths.push(path.clone())
+            }
+        } else if kind == "tree" {
+            places.push(("the names in ${if path.is_empty() { "the top directory" } else { path }}", body.clone()))
+        }
+    }
+    places.push(("the files' names", std.bytes.of_str(std.text.join(paths, "\n"))))
+    .Ok(Pushed { places, paths, commits, objects: ids.len() })
+}
+
+/// What the push is searched for: each of the project's secrets, every Git login the server keeps,
+/// and the session owner's own agent logins. One that cannot be opened cannot be searched for: the
+/// push is refused, in words that name it, never a value.
+priv fn needles_for(logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) -> Result<Vec<tools.Needle>, str> needs { sql.Db, ossl.Sys } fails { sql.Error } {
+    let .Some(k) = logins else { return .Err("this server keeps no master key, so it cannot search what is pushed") }
+    let needles: Vec<tools.Needle> = []
+    if store.session_env(l.session_id)? is .Some(env) {
+        for row in env.rows {
+            if row.lane == "variable" { continue }
+            let .Some(sealed) = row.sealed else { return .Err("the project's secret ${row.name} could not be read to search for it") }
+            let opened = try open_env(k, env.project, row.name, sealed.view_of())
+            let .Ok(v) = opened else { return .Err("the project's secret ${row.name} could not be opened to search for it") }
+            needles.push(tools.Needle { what: "the project's secret ${row.name}", value: v })
+        }
+    }
+    for gl in store.all_git_logins()? {
+        let opened = try open_git_login(k, gl)
+        let .Ok(v) = opened else { return .Err("a Git login the server keeps could not be opened to search for it") }
+        needles.push(tools.Needle { what: "a Git login the server keeps", value: v })
+    }
+    for agent in ["codex", "claude"] {
+        let .Some(row) = store.login_of(c.owner_id, agent)? else { continue }
+        let opened = try open_login(k, row)
+        let .Ok(plain) = opened else { return .Err("the session owner's ${agent_name(agent)} login could not be opened to search for it") }
+        let secrets = try login_secrets(plain.view_of())
+        let .Ok(vs) = secrets else { return .Err("the session owner's ${agent_name(agent)} login could not be read to search for it") }
+        for v in vs { needles.push(tools.Needle { what: "the session owner's ${agent_name(agent)} login", value: v.clone() }) }
+    }
+    .Ok(needles)
+}
+
+priv fn agent_name(agent: str) -> str { if agent == "claude" { "Claude" } else { "Codex" } }
+
+/// Whether `commit` has a `.gitlab-ci.yml` that includes other files: then every changed YAML file
+/// is taken as one it may run, since the server does not follow includes.
+priv fn gitlab_includes(g: gitrepo.Git, dir: str, commit: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    for name in [".gitlab-ci.yml", ".gitlab-ci.yaml"] {
+        let f = gitrepo.run(g, dir, ["cat-file", "blob", "--end-of-options", "$commit:$name"], "", 1_048_576, [])
+        if f.ok() && std.text.from_utf8_lossy(f.out.view_of()).contains("include") { return true }
+        if f.code == -2 { return true }
+    }
+    false
+}

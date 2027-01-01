@@ -745,7 +745,8 @@ priv fn start_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { s
     s.st.login_version = 0
     save(s)?
     let user: guestproto.User = .Name { name: s.cfg.user.clone() }
-    for (path, text) in agent_settings(which, s.st.approvals) {
+    let tools_on = match s.tools { .Some(t) => !t.tools.is_empty(), .None => false }
+    for (path, text) in agent_settings(which, s.st.approvals, tools_on) {
         c.write_file("${home_of(s.cfg.user)}/$path", std.bytes.of_str(text).view_of(), 384, user) catch { e => fail Lost { why: "writing ${agent_name(which)}'s settings: ${show_error(e)}" } }
     }
     place_login(mut s, mut c)?
@@ -769,6 +770,7 @@ priv fn start_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { s
     }
     let argv = agent_argv(s.cfg, which, s.st.opened_with, !s.st.opened_new, s.st.approvals, home_of(s.cfg.user))
     if s.login is .Some(l) { for a in l.args { argv.push(a.clone()) } }
+    if tools_on && which == "claude" { for a in claude_tools() { argv.push(a.clone()) } }
     let start = guestproto.Start { name: s.st.run.clone(), argv, env: agent_env(s.cfg.user, vars), cwd: REPO, user, io: .Pipes }
     // The workspace's own record says so first, as the remover reads it (`never_held_why`): a
     // process that starts after a record that does not say so would be taken for none.
@@ -1098,6 +1100,9 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
         let lends = (s.login is .Some(l) && !l.brokered.is_empty()) || (s.git is .Some(g) && !g.lends.is_empty())
         if lends && now_ms() > s.brokered_ms + BROKER_AGAIN_MS { if s.login is .Some(l) { put_brokered(mut s, l)? } else { let _ = broker_all(mut s) catch { e => fail Lost { why: "giving the workspace's proxy the Git login: ${show_runtime(e)}" } } } }
         advance(mut s, mut r, mut c, up)?
+        // The agent's calls of Mend's tools, while it is up: in a turn or between turns, since a
+        // call given up must be told too.
+        tend_tools(mut s, mut c) catch { b => fail b }
         match pump(mut c, mut r.follow, mut r.out, PUMP_MS)? {
             .Idle => {},
             .Lost { why } => {

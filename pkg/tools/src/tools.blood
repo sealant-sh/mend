@@ -1,0 +1,39 @@
+namespace tools
+
+// The tools themselves: their names, what `tools/list` says of each, and their arguments read
+// from a call. 8a has one, `land`; `pull_request` is 8b's.
+
+/// A tool's name.
+@derive(Eq, Show, Copy)
+pub enum Tool { Land }
+
+pub fn Tool.name(t: Tool) -> str { match t { .Land => "land" } }
+
+/// The most bytes of arguments, as JSON, a call of `t` takes: a name, for `land`.
+pub fn Tool.max_arguments(t: Tool) -> u64 { match t { .Land => 65_536 } }
+
+/// The tool named `name`, or `None`.
+pub fn tool_named(name: str) -> Option<Tool> { if name == "land" { .Some(.Land) } else { .None } }
+
+/// What `tools/list` answers.
+pub fn list_result() -> str {
+    "{\"tools\":[{\"name\":\"land\",\"description\":${std.json.encode(LAND_WORDS)},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":${std.json.encode(NAME_WORDS)}}},\"required\":[\"name\"],\"additionalProperties\":false},\"annotations\":{\"title\":\"Land the work as a branch\",\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}}]}"
+}
+
+pub const LAND_WORDS: str = "Saves the workspace's files as they are now and pushes them to the project's repository as the branch mend/<name>, under the session owner's Git login. The owner is asked first, and sees the change; the call waits for their answer. Nothing is pushed if they say no, or if nobody answers before the turn ends. Use it when the work is ready for others to see. The commit lands on the commit this session started from; the repository's default branch is never touched."
+
+pub const NAME_WORDS: str = "The branch's name after mend/: a short lowercase name like fix-login, of letters, digits, '.', '_' and '-'."
+
+/// A call's arguments, read: for `land`, the name.
+@derive(Eq, Show)
+pub struct LandArgs { pub name: str }
+
+/// The arguments of a `land` call, or why they are not, in words for the agent.
+pub fn land_args(args: std.json.Value) -> Result<LandArgs, str> {
+    let .Object { .. } = args else { return .Err("land takes an object: {\"name\": \"fix-login\"}") }
+    let name = match try args.get("name") {
+        .Ok(.Str { value }) => value,
+        _ => return .Err("land takes a name: {\"name\": \"fix-login\"}"),
+    }
+    .Ok(LandArgs { name })
+}

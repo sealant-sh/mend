@@ -602,7 +602,7 @@ priv fn delete_words(f: DeleteFacts, size: SessionSize, ws: [WsRow]) -> str need
 }
 
 priv fn delete_facts(tx: sql.Tx, id: str) -> Option<DeleteFacts> needs { sql.Db } fails { sql.Error } {
-    tx.query_opt<DeleteFacts>(sql"SELECT (SELECT count(*) FROM turns t WHERE t.session_id = s.id)::bigint AS turns, (SELECT count(*) FROM turns t WHERE t.session_id = s.id AND t.phase = 'settled')::bigint AS settled, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase IN ('sending', 'running')) AS open, EXISTS (SELECT 1 FROM landings l WHERE l.session_id = s.id AND l.state IN ('marking', 'deriving', 'committing', 'pushing')) AS landing, coalesce((SELECT count(*) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id), 0)::bigint AS captures FROM sessions s WHERE s.id = $id::uuid")?
+    tx.query_opt<DeleteFacts>(sql"SELECT (SELECT count(*) FROM turns t WHERE t.session_id = s.id)::bigint AS turns, (SELECT count(*) FROM turns t WHERE t.session_id = s.id AND t.phase = 'settled')::bigint AS settled, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase IN ('sending', 'running')) AS open, EXISTS (SELECT 1 FROM landings l WHERE l.session_id = s.id AND l.state IN ('marking', 'deriving', 'committing', 'asking', 'pushing')) AS landing, coalesce((SELECT count(*) FROM captures c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = s.id), 0)::bigint AS captures FROM sessions s WHERE s.id = $id::uuid")?
 }
 
 /// Why a session cannot be deleted now.
