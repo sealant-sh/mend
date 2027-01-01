@@ -166,10 +166,18 @@ priv struct Ran {
     err: str
 }
 
-/// An environment with nothing in it but the CLI's own settings, and the file each run of it
-/// notes its words in (`runs_of`), for the rows of docs/blood-cli-commands.md this test runs.
+/// An environment with nothing in it but the CLI's own settings.
 priv fn cli_env(config: str, reconnect_s: u64) -> Vec<str> {
-    ["MEND_CONFIG_DIR=$config", "HOME=$config", "$RECONNECT_ENV=$reconnect_s", "MEND_TEST_ARGV_LOG=${std.path.join(config, "runs.log")}"]
+    ["MEND_CONFIG_DIR=$config", "HOME=$config", "$RECONNECT_ENV=$reconnect_s"]
+}
+
+/// `cli_env`, with the file each run of the CLI notes its words in, in `config`
+/// (`rows_unrun_here`). Only a test that reads it sets it: the first of a name in an environment
+/// is the one taken, so a test that keeps its own log (cli rows S) would lose it to this one.
+priv fn cli_env_noted(config: str, reconnect_s: u64) -> Vec<str> {
+    let env = cli_env(config, reconnect_s)
+    env.push("MEND_TEST_ARGV_LOG=${std.path.join(config, "runs.log")}")
+    env
 }
 
 /// What the rows of docs/blood-cli-commands.md run by the test named `by` say it runs, and it did
@@ -378,7 +386,7 @@ test "a person logs in, adds a project, sends prompts and lists sessions, and er
         let w = new_world(url, server_bin, 20, "0.01")?
         let failures: Vec<str> = []
         let config = w.config.clone()
-        let env = cli_env(config, 60)
+        let env = cli_env_noted(config, 60)
         let srv = start_server(server_bin, w.db_url, 0, [])?
         let port = srv.port
         let node_pid: u64 = 0
@@ -478,7 +486,7 @@ test "a server killed in the middle of a reply and restarted: the turn goes on, 
         }
         let w = new_world(url, server_bin, 120, "0.05")?
         let failures: Vec<str> = []
-        let env = cli_env(w.config, 120)
+        let env = cli_env_noted(w.config, 120)
         let pace: Vec<str> = []
         // Restarted on the same port: one below the range the kernel hands outgoing connections,
         // which a test beside this one could be holding by then (`pkg/testport`).
