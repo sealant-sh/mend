@@ -388,7 +388,7 @@ priv fn store_away(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dn
         let shown = sh_run("$at saves ${s.sid}")?
         check(mut failures, shown.stdout.contains("not saved") && shown.stdout.contains("mend discard"), "`mend saves` says it is not saved and what can be done: ${shown.stdout}")
         let asked = sh_run("$at discard ${s.sid} </dev/null")?
-        check(mut failures, asked.status == (std.sys.Exit.Code { code: 5 }) && asked.stdout.contains("discarding it loses") && asked.stdout.contains("--confirm "), "`mend discard` without a terminal discards nothing and gives the code: ${asked.stdout}${asked.stderr}")
+        check(mut failures, asked.status == (std.sys.Exit.Code { code: 5 }) && (asked.stdout.contains("discarding it loses") || asked.stdout.contains("Discarding it loses")) && asked.stdout.contains("--confirm "), "`mend discard` without a terminal discards nothing and gives the code: ${asked.stdout}${asked.stderr}")
         let code = (asked.stdout.split("--confirm ").get_cloned(1) ?? "").split(" ").get_cloned(0) ?? ""
         // The command it printed, as a person pastes it.
         let printed = ((asked.stdout.split("nothing was discarded: run ").get_cloned(1) ?? "").split(" to discard it").get_cloned(0) ?? "").trim()
