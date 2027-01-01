@@ -201,9 +201,11 @@ bracketed paste, the mouse, the keypad: `replay.blood`), and for the resets that
 (`ESC c`, and `CSI ! p` for the cursor, the keys and the keypad), as `reset` sends after a crashed
 program. It cuts the tail at the first line's start within its first 8 KiB, or else where no
 escape sequence and no character is cut in two, and sends `Replay`, the modes, the tail and
-`Live`. It then jiggles the shell's size, always: one row less (one more with a single row), and
-100 ms later the viewer's, so a full-screen program sees a change and draws itself again (two
-SIGWINCHes at once may be seen as one, and ncurses and Node draw only on a change). A replaced
+`Live`. Once its viewer has the connection (`TermIn.Taken`), and not before, it jiggles the
+shell's size, always: one row less (one more with a single row), and 100 ms later the viewer's, so
+a full-screen program sees a change and draws itself again (two SIGWINCHes at once may be seen as
+one, and ncurses and Node draw only on a change). A viewer that never comes so leaves the one there
+with its own size, and the redraw reaches a viewer that is there. A replaced
 worker stops nothing: it removes the record by its generation first, and stops the shell only if
 that took.
 

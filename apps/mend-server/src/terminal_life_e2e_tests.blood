@@ -245,6 +245,22 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
                 // wait: the old worker's end, had it come after the attach, would have shown by now.
                 sleep_ms(3_000)
                 check(mut failures, tl_listed(port, r.key, sid, tm) == "attached", "and the old connection's end does not detach it")
+                // An attach from a window of another size whose viewer never comes: its node dials
+                // and replays, and the viewer there keeps its own size, since the shell takes the
+                // new one only when its viewer has the connection.
+                let replays = count_said(node_log, "a terminal's recent output was replayed")
+                let ghost = call(port, "POST", "/sessions/$sid/terminals", r.key, "{\"rows\":10,\"cols\":40,\"attach\":\"$tm\"}")?
+                check(mut failures, ghost.status == 201, "an attach from a second window is asked for: ${ghost.status} ${ghost.body}")
+                check(mut failures, wait_said(node_log, "a terminal's recent output was replayed", replays + 1, 30_000), "its node dials and replays for it")
+                // wait: the jiggle, were it done before its viewer came, takes 100 ms after the replay.
+                sleep_ms(1_000)
+                let fd2 = std.os.from_raw(now_fd)
+                let _ = try tn_send(fd2, "stty size | tr ' ' x\r")
+                let rx3: Vec<u8> = []
+                let sc3 = tn_screen()
+                let kept = tn_until(fd2, mut rx3, mut sc3, "24x80", 30_000)
+                let _ = std.os.into_raw(move fd2)
+                check(mut failures, kept, "the viewer there keeps its own size, 24 by 80: ${std.text.show(tn_frames(sc3))}")
             }
             tl_drop(now_fd)
             let _ = call(port, "POST", "/sessions/$sid/terminals/$tm/close", r.key, "")?
