@@ -337,7 +337,7 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .RemoveGitLogin => .Some(.RemoveLogin),
         .AnswerGit => .Some(.AnswerGit),
         .OperatorOrgs | .OperatorPeople => .Some(.OperatorRead),
-        .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable => .Some(.OperatorWrite),
+        .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable | .OperatorEnable => .Some(.OperatorWrite),
         .ListMachines => .Some(.ListMachines),
         .ChangeMachine => .Some(.ManageMachine),
         .EvictMachine => .Some(.EvictMachine),

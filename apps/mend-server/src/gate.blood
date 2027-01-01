@@ -69,7 +69,7 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         | .GetOrg | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
         | .Audit | .Departed | .ShareProject | .RenameProject | .TakeOver | .NetworkPolicy | .SetNetwork | .ListKeys | .CreateKey | .RevokeKey
         | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm
-        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorPeople | .OperatorReset | .OperatorDisable => people_access(r),
+        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorPeople | .OperatorReset | .OperatorDisable | .OperatorEnable => people_access(r),
         .ListMachines => .Asks { action: .ListMachines, subject: .Caller },
         .ChangeMachine => .Asks { action: .ManageMachine, subject: .Path },
         .EvictMachine => .Asks { action: .EvictMachine, subject: .Path },

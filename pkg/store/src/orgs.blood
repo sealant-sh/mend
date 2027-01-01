@@ -734,8 +734,19 @@ pub fn set_org_limit(g: access.Grant, org: str, limit: i64) -> bool needs { sql.
 @derive(Eq, Show)
 pub enum Disabled { Done { credentials: Vec<str> }, Operator, NotFound }
 
-/// The operator disables account `person`: it opens nothing again, its sign-ins end, and its
-/// sessions are stopped and saved (`stop_sessions_without_access`). The operator's own cannot be.
+/// Revokes in `tx` every live key and open reset link of `person`, for `why`, and returns the
+/// keys' credentials, whose streams the caller ends. A disabled account's secrets are revoked for
+/// good, never only held by `disabled_at`: enabling it again revives none of them.
+priv fn revoke_secrets(tx: sql.Tx, person: str, why: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let creds: Vec<str> = []
+    for k in tx.query_as<IdRow>(sql"UPDATE access_keys SET revoked_at = now(), revoked_why = $why WHERE person_id = $person::uuid AND revoked_at IS NULL RETURNING id::text AS id")? { creds.push("key:${k.id}") }
+    let _ = tx.exec(sql"UPDATE password_resets SET revoked_at = now() WHERE person_id = $person::uuid AND used_at IS NULL AND revoked_at IS NULL")?
+    creds
+}
+
+/// The operator disables account `person`: it opens nothing again, its sign-ins end, its keys and
+/// open reset links are revoked, and its sessions are stopped and saved
+/// (`stop_sessions_without_access`). Its memberships stay. The operator's own cannot be.
 pub fn disable_person(g: access.Grant, person: str) -> Disabled needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.OperatorWrite || !is_uuid_text(person) { return Disabled.NotFound }
     let by = g.person()
@@ -746,11 +757,39 @@ pub fn disable_person(g: access.Grant, person: str) -> Disabled needs { sql.Db }
         let _ = tx.exec(sql"UPDATE people SET disabled_at = now() WHERE id = $person::uuid")?
         let creds: Vec<str> = []
         for w in tx.query_as<IdRow>(sql"UPDATE web_sessions SET ended_at = now(), ended_why = 'disabled' WHERE person_id = $person::uuid AND ended_at IS NULL RETURNING id::text AS id")? { creds.push("web:${w.id}") }
-        for k in tx.query_as<IdRow>(sql"SELECT id::text AS id FROM access_keys WHERE person_id = $person::uuid AND revoked_at IS NULL")? { creds.push("key:${k.id}") }
+        for c in revoke_secrets(tx, person, "disabled")? { creds.push(c.clone()) }
         for o in tx.query_as<IdRow>(sql"SELECT organization_id::text AS id FROM memberships WHERE person_id = $person::uuid")? { audit(tx, o.id, by, api.AuditAction.AccountDisabled, person, sql"jsonb_build_object('by', 'operator')")? }
         audit(tx, "", by, api.AuditAction.AccountDisabled, person, sql"'{}'::jsonb")?
         Disabled.Done { credentials: creds }
     })?
+}
+
+pub enum Enabled { Done { credentials: Vec<str> }, NotDisabled, Operator, NotFound }
+
+/// The operator enables disabled account `person` again: its login and password open it, and its
+/// memberships, roles and sessions are as they were (its sessions stopped, going on at their next
+/// prompt). Its old sign-ins, keys and reset links open nothing: those a disable before keys were
+/// revoked on it are revoked here, so this holds whichever version disabled it.
+pub fn enable_person(g: access.Grant, person: str) -> Enabled needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorWrite || !is_uuid_text(person) { return Enabled.NotFound }
+    let by = g.person()
+    sql.tx({ mut tx =>
+        if !hold_operator(tx, g)? { return Enabled.NotFound }
+        let .Some(row) = tx.query_opt<DisabledRow>(sql"SELECT operator, disabled_at IS NOT NULL AS disabled FROM people WHERE id = $person::uuid FOR UPDATE")? else { return Enabled.NotFound }
+        if row.operator { return Enabled.Operator }
+        if !row.disabled { return Enabled.NotDisabled }
+        let creds = revoke_secrets(tx, person, "disabled")?
+        let _ = tx.exec(sql"UPDATE people SET disabled_at = NULL WHERE id = $person::uuid")?
+        for o in tx.query_as<IdRow>(sql"SELECT organization_id::text AS id FROM memberships WHERE person_id = $person::uuid")? { audit(tx, o.id, by, api.AuditAction.AccountEnabled, person, sql"jsonb_build_object('by', 'operator')")? }
+        audit(tx, "", by, api.AuditAction.AccountEnabled, person, sql"'{}'::jsonb")?
+        Enabled.Done { credentials: creds }
+    })?
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct DisabledRow {
+    operator: bool
+    disabled: bool
 }
 
 // The audit log.

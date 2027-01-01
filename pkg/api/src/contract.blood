@@ -223,6 +223,7 @@ priv fn route_contract(r: Route) -> Contract {
         .OperatorPeople => plain([ok(200, .OperatorPeople)], .None, []),
         .OperatorReset => on_id([ok(201, .Link)], .None, []),
         .OperatorDisable => on_id([ok(200, .Done)], .None, [f(409, "operator")]),
+        .OperatorEnable => on_id([ok(200, .Done)], .None, [f(409, "operator"), f(409, "not_disabled")]),
         .AnswerRequest => with_op(on_id([ok(200, .AnswerResult)], .Json(.AnswerDraft), [f(409, "not_waiting")])),
         .ListLogins => plain([ok(200, .LoginList)], .None, []),
         .ConnectLogin => plain([ok(201, .LoginView)], .Json(.LoginDraft), [f(400, "cannot_refresh"), f(503, "no_logins")]),

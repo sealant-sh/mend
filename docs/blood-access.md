@@ -243,6 +243,13 @@ and accounts; makes an organization with its first owner's invitation; invites a
 how many sessions an organization may have open at once (exact under a race: counted under the
 organization's row lock); issues a reset link for any account, recorded in each of its
 organizations' logs; and disables an account, whose streams end and sessions are saved and stopped.
+Disabling revokes the account's keys and open reset links in their rows, never only holding them
+by `disabled_at`; its memberships and roles stay. Enabling it again (`mend operator enable`, `POST
+/operator/people/{id}/enable`) gives back its login and password, its organizations and its
+sessions (stopped, going on at their next prompt), and its agent and Git logins, which are lent
+to nothing while it is disabled; its old sign-ins, keys and reset links stay ended. It revokes what
+a disable before this change left live, so it holds whichever version disabled the account. The
+operator's own account is neither disabled nor enabled.
 None of these reads what an organization holds.
 
 ## The audit log
@@ -261,7 +268,7 @@ listed action is written somewhere. Rows keep the code they were written with. A
 `organization.created`, `organization.limit_set`, `invitation.created`, `invitation.revoked`,
 `invitation.accepted`, `member.added`, `member.role_changed`, `member.removed`, `member.left`,
 `member.password_reset_issued`, `recovery.password_reset_issued`, `account.password_changed`,
-`account.disabled`, `access_key.created`, `access_key.revoked`, `project.visibility_changed`,
+`account.disabled`, `account.enabled`, `access_key.created`, `access_key.revoked`, `project.visibility_changed`,
 `project.renamed` (no name, old or new), `project.taken_over`, `project.network_changed` (its
 mode, how many hosts and the revisions, never a host), `project.env_changed` (a variable or a secret added, changed or removed: its name, its lane,
 the revision it went from and to, never a value), `git_login.consented` (a person's answer about
