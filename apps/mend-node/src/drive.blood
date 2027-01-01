@@ -671,12 +671,27 @@ priv fn start_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { s
     let argv = agent_argv(s.cfg, which, s.st.opened_with, !s.st.opened_new, s.st.approvals, home_of(s.cfg.user))
     if s.login is .Some(l) { for a in l.args { argv.push(a.clone()) } }
     let start = guestproto.Start { name: s.st.run.clone(), argv, env: agent_env(s.cfg.user, vars), cwd: REPO, user, io: .Pipes }
+    // The workspace's own record says so first, as the remover reads it (`never_held_why`): a
+    // process that starts after a record that does not say so would be taken for none.
+    mark_agent_started(s)?
     c.start(start) catch { e => fail Lost { why: "starting ${agent_name(which)}: ${show_error(e)}" } }
     s.agent_ms = now_ms()
     s.st.started = true
     save(s)?
     say_started(s, which)
     s.lost = ""
+}
+
+/// The workspace's record says an agent was started in it. One with no record, or one that
+/// cannot be written, starts no agent.
+priv fn mark_agent_started(s: Slot) needs { std.sys.Fs } fails { Lost } {
+    let dir = workspace_dir(s.cfg.ctx.root, s.st.workspace)
+    let rec = (try load_workspace(dir)).ok() ?? .None
+    let .Some(r) = rec else { fail Lost { why: "workspace ${s.st.workspace} has no record to say an agent started in it" } }
+    if r.agent_started { return }
+    let next = r.clone()
+    next.agent_started = true
+    save_workspace(dir, next) catch { b => fail Lost { why: "writing that an agent started in workspace ${s.st.workspace}: ${b.why}" } }
 }
 
 /// Records why a new agent process started: the session's first, one this slot stopped (and

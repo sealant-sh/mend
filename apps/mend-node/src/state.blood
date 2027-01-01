@@ -78,6 +78,9 @@ pub struct WorkspaceRecord {
     /// Its code has files in Git LFS, which stay pointers in the workspace: Mend fetches no LFS
     /// objects yet.
     pub lfs: bool = false
+    /// An agent was started in this workspace: written before its process starts, and made anew
+    /// with the workspace, so what a session's earlier workspace did never keeps this one.
+    pub agent_started: bool = false
 }
 
 pub fn runtime_of(r: WorkspaceRecord) -> str { if r.runtime.is_empty() { "docker" } else { r.runtime.clone() } }
