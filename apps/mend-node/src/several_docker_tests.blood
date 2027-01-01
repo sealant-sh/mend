@@ -62,10 +62,12 @@ test "the pinned Claude Code and Codex, started above two repositories as the no
         check_that(mut failures, init.contains("hello") && init.contains("api-check"), "Claude Code found api's command and its skill through their links: $init")
         check_that(mut failures, read_out(out, "claude-req-3.json").contains("MARK-API-HELPER"), "api's skill's own file is read through its link")
         check_that(mut failures, read_out(out, "claude-req-4.json").contains("MARK-API-AGENTS"), "api's rules reached the model once it read them")
-        // Codex: the note and api's skill through its link, from its first request; its turn done.
+        // Codex: the note, and api's skill listed through its link, from its first request; its turn done.
         let c1 = read_out(out, "codex/req-1.json")
         check_that(mut failures, c1.contains("This project has several repositories"), "Codex read the note from its first request")
-        check_that(mut failures, c1.contains("MARK-API-CSKILL"), "Codex listed api's skill, through its link, in its first request")
+        // Codex 0.180.0 lists each skill by its own name and file, never its description: api's
+        // is `ccheck`, at its link under the top's `.agents/skills`.
+        check_that(mut failures, c1.contains("/workspace/repo/.agents/skills") && c1.contains("- ccheck: (file: ") && c1.contains("api-ccheck/SKILL.md"), "Codex listed api's skill, through its link, in its first request")
         check_that(mut failures, read_out(out, "codex/req-2.json").contains("MARK-API-AGENTS"), "Codex read api's rules when the note sent it there")
         check_that(mut failures, read_out(out, "codex/rpc.log").contains("== turn completed"), "Codex finished its turn in a directory that is no git repository")
         if !failures.is_empty() {

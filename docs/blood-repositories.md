@@ -85,6 +85,16 @@ image, before any code for this was written.
 | Skills in the repository | `api`'s not listed at the start, but in what reached the model once it worked in `api` (the top's were listed) | `api`'s `.agents/skills` never (the top's loaded) |
 | MCP servers in the repository | `api/.mcp.json`'s never started (the top's connected) | `api/.codex/config.toml`'s never started (the top's did) |
 
+**Linked into the top**, as 2a does, the probe never tried; the `docker` test did (its first run,
+2 January 2027):
+
+- Claude Code 2.1.358 lists a repository's command and skill through their links at the start
+  (`api-check`, by the link's name), and reads a skill's own files through its link.
+- Codex 0.180.0 follows the link in the top's `.agents/skills` and lists the skill from its first
+  request by the skill's own name and its file: `ccheck: (file: r1/api-ccheck/SKILL.md)`, with
+  `r1` the top's `.agents/skills`. It lists no skill's description, its own bundled ones' neither:
+  the model reads a skill's file when it takes it.
+
 Seen and not explained: in the run where `/workspace/repo` was not trusted, Codex wrote to its
 standard error that project-local config, hooks and exec policies in `/workspace/repo/.codex` are
 disabled until the project is trusted, "but skills still load". It still started the MCP server
