@@ -101,9 +101,27 @@ test "cli rows N: each command that needs a turn, run as built" {
             // 53: a final save asked, and not waited for.
             let (svok, svout, sverr) = at_run(at, "stop ${s.sid} --save --no-wait", "")?
             check(mut failures, svok, "53: mend stop --save --no-wait returns at once with where the save is: $svout$sverr")
-            // 48: the approvals. No stand-in agent asks before it acts, so --accept, --decline,
-            // --accept-session and --cancel have nothing to answer: they are not run here.
-            std.sys.Stdio.eprintln("show: 48: mend answer --accept|--accept-session|--decline|--cancel not run: no stand-in agent asks for an approval")
+            // 48: the approvals, for each agent: a session asked before it acts (`--ask`), whose
+            // stand-in asks to run `echo from-the-tool` when the prompt says `tool`. Accepted, it
+            // runs; accepted for the session, it runs and is not asked again; declined, it does not
+            // and the turn goes on; cancelled, the turn ends. What ran is in tool-ran.txt.
+            for agent in ["codex", "claude"] {
+                let known = session_ids(call(s.port, "GET", "/summaries", s.r.key, "")?.body)
+                let bg = rig_path(s.r, "ask-$agent")
+                let (o1, c1) = answered(at, "$agent --ask --json tool", "$bg-1", "", "--accept", s.port, s.r.key, agent, known)?
+                let sid = new_session_of(call(s.port, "GET", "/summaries", s.r.key, "")?.body, agent, known)
+                check(mut failures, !sid.is_empty() && c1 == "0" && o1.contains("turn.request") && o1.contains("completed") && ran_tool(s.r, sid) == "1", "48: $agent: mend answer --accept: asked, ran, completed: $c1 ran ${ran_tool(s.r, sid)} ${said_tail(o1)}")
+                let (o2, c2) = answered(at, "send $sid --json tool", "$bg-2", sid, "--accept-session", s.port, s.r.key, agent, known)?
+                check(mut failures, c2 == "0" && o2.contains("turn.request") && ran_tool(s.r, sid) == "2", "48: $agent: mend answer --accept-session: asked, ran: $c2 ran ${ran_tool(s.r, sid)} ${said_tail(o2)}")
+                let (o3ok, o3, o3err) = at_run(at, "send $sid --json tool", "")?
+                check(mut failures, o3ok && !o3.contains("turn.request") && ran_tool(s.r, sid) == "3", "48: $agent: accepted for the session, it is not asked again, and runs: ran ${ran_tool(s.r, sid)} ${said_tail(o3)}$o3err")
+                let known2 = session_ids(call(s.port, "GET", "/summaries", s.r.key, "")?.body)
+                let (o4, c4) = answered(at, "$agent --ask --json tool", "$bg-4", "", "--decline", s.port, s.r.key, agent, known2)?
+                let sid2 = new_session_of(call(s.port, "GET", "/summaries", s.r.key, "")?.body, agent, known2)
+                check(mut failures, !sid2.is_empty() && c4 == "0" && o4.contains("turn.request") && ran_tool(s.r, sid2) == "0", "48: $agent: mend answer --decline: asked, not run, the turn goes on: $c4 ran ${ran_tool(s.r, sid2)} ${said_tail(o4)}")
+                let (o5, c5) = answered(at, "send $sid2 --json tool", "$bg-5", sid2, "--cancel", s.port, s.r.key, agent, known2)?
+                check(mut failures, c5 != "0" && o5.contains("turn.request") && ran_tool(s.r, sid2) == "0", "48: $agent: mend answer --cancel: asked, not run, the turn ends: $c5 ran ${ran_tool(s.r, sid2)} ${said_tail(o5)}")
+            }
         }
         check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         kill_bg(node)
@@ -119,6 +137,59 @@ test "cli rows N: each command that needs a turn, run as built" {
         end_rig(s.r)
         assert ok
     }
+}
+
+/// The ids of every session in a `/summaries` body.
+priv fn session_ids(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let v = (try std.json.decode_value_bytes(std.bytes.of_str(body).view_of(), 64)).ok() ?? return out
+    let list = (try v.get("sessions")).ok() ?? v
+    for i in 0u64..list.len() {
+        let item = (try list.at(i)).ok() ?? return out
+        let id = ((try item.get("id")).ok() ?? std.json.Value.Null).as_str() ?? ""
+        if !id.is_empty() { out.push(id) }
+    }
+    out
+}
+
+/// `agent`'s session in a `/summaries` body that is none of `known`, or "".
+priv fn new_session_of(body: str, agent: str, known: Vec<str>) -> str {
+    let v = (try std.json.decode_value_bytes(std.bytes.of_str(body).view_of(), 64)).ok() ?? return ""
+    let list = (try v.get("sessions")).ok() ?? v
+    for i in 0u64..list.len() {
+        let item = (try list.at(i)).ok() ?? return ""
+        let a = ((try item.get("agent")).ok() ?? std.json.Value.Null).as_str() ?? ""
+        let id = ((try item.get("id")).ok() ?? std.json.Value.Null).as_str() ?? ""
+        if a == agent && !id.is_empty() && !known.contains(id) { return id }
+    }
+    ""
+}
+
+/// Runs `args` with the built CLI in the background, waits for its turn to ask, answers it with
+/// `mend answer <session> <answer>` (the session `sid`, or the new one of `agent`'s), and waits
+/// for the command to end: what it printed, and its exit code.
+priv fn answered(at: str, args: str, bg: str, sid: str, answer: str, port: u16, key: str, agent: str, known: Vec<str>) -> (str, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+    let _ = sh_run("($at $args >'$bg.out' 2>'$bg.err' </dev/null; echo $$? >'$bg.code') >/dev/null 2>&1 &")?
+    let asked = wait_for_ms(180_000, { => (std.sys.Fs.read_text("$bg.out") ?? "").contains("turn.request") })
+    let who = if !sid.is_empty() { sid.clone() } else { new_session_of((try call(port, "GET", "/summaries", key, "")).ok().map({ move r => r.body }) ?? "", agent, known) }
+    if asked && !who.is_empty() {
+        let _ = sh_run("$at answer $who $answer </dev/null >'$bg.answer' 2>&1")?
+    }
+    let _ = wait_for_ms(180_000, { => !(std.sys.Fs.read_text("$bg.code") ?? "").is_empty() })
+    ("${std.sys.Fs.read_text("$bg.out") ?? ""}${std.sys.Fs.read_text("$bg.err") ?? ""}${std.sys.Fs.read_text("$bg.answer") ?? ""}", (std.sys.Fs.read_text("$bg.code") ?? "").trim())
+}
+
+/// How many times the stand-in ran its command in session `sid`'s workspace.
+priv fn ran_tool(r: Rig, sid: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let o: Option<std.sys.Output> = try in_workspace(r, sid, "agent", "cat /workspace/repo/tool-ran.txt 2>/dev/null | wc -l")
+    (o.map({ move x => x.stdout }) ?? "?").trim()
+}
+
+/// The last lines of what a command printed, for a failure's words.
+priv fn said_tail(out: str) -> str {
+    let lines = out.lines()
+    let from = if lines.len() > 6 { lines.len() - 6 } else { 0 }
+    std.text.join(lines[from..].to_vec(), " | ")
 }
 
 /// Waits up to `ms` for `ready` to say yes.
