@@ -76,7 +76,7 @@ priv fn cm_shape(kit: Kit, shape: str, n: u64, out: str, mut lines: Vec<str>, mu
         kill_bg(b)
     }
     if sampler is .Some(s) { kill_bg(s) }
-    if !out.is_empty() { let _ = sh_out("cp '$samples' '$out/$label-mem.log'") }
+    if !out.is_empty() { let _ = sh_out("mkdir -p '$out' && cp '$samples' '$out/$label-mem.log'") }
     kill_bg(srv)
     if !out.is_empty() { let _ = sh_out("mkdir -p '$out' && cp '$node_log' '$out/$label-node.log'") }
     end_rig(r)
