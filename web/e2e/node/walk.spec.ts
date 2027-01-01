@@ -49,18 +49,25 @@ const lookDark = async (page: Page, name: string) => {
   await page.waitForFunction(() => !document.documentElement.classList.contains("dark"));
 };
 
-/** The first of `names` the page shows as a link or a button, tapped: what a person would find. */
+/**
+ * The first of `names` the page shows as a link, a button or a tab, tapped: what a person would
+ * find. A page still loading gets a while to show one, as a person waits for it.
+ */
 const tap = async (page: Page, ...names: string[]) => {
-  for (const name of names) {
-    for (const role of ["link", "button", "tab"] as const) {
-      const el = page.getByRole(role, { name, exact: true });
-      if ((await el.count()) > 0 && (await el.first().isVisible())) {
-        await el.first().click();
-        return name;
+  const until = Date.now() + 15_000;
+  for (;;) {
+    for (const name of names) {
+      for (const role of ["link", "button", "tab"] as const) {
+        const el = page.getByRole(role, { name, exact: true });
+        if ((await el.count()) > 0 && (await el.first().isVisible())) {
+          await el.first().click();
+          return name;
+        }
       }
     }
+    if (Date.now() > until) throw new Error(`none of ${names.join(", ")} is on the page`);
+    await page.waitForTimeout(250); // wait: a page still loading, looked at again
   }
-  throw new Error(`none of ${names.join(", ")} is on the page`);
 };
 
 /** To a new session's form by the page's own ways. */
