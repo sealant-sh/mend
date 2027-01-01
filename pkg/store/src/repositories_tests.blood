@@ -1,0 +1,111 @@
+namespace store
+
+/// Project `pid`'s repositories' names, in their order.
+priv fn names_of(pid: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = sql"SELECT coalesce(string_agg(name, ' ' ORDER BY position), '') FROM repositories WHERE project_id = $pid::uuid".scalar<str>()?
+    if all.is_empty() { [] } else { all.split(" ") }
+}
+
+@tag("db")
+test "each repository there is gets a name from its address when migration 31 runs, the first keeping the plain one, and each one made after is named the same way, by no change of address" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("repository names") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                // Migrations 1 to 30, and a project whose repositories are named every way an
+                // address is written.
+                assert sql.migrate(migrations().slice(0, 30))? == 30
+                let ada = sql"INSERT INTO people (name) VALUES ('Ada') RETURNING id::text".scalar<str>()?
+                let org = sql"INSERT INTO organizations (name) VALUES ('Acme') RETURNING id::text".scalar<str>()?
+                let pid = sql"INSERT INTO projects (owner_id, organization_id, name) VALUES ($ada::uuid, $org::uuid, 'app') RETURNING id::text".scalar<str>()?
+                let other = sql"INSERT INTO projects (owner_id, organization_id, name) VALUES ($ada::uuid, $org::uuid, 'other') RETURNING id::text".scalar<str>()?
+                let urls: Vec<str> = [
+                    "https://github.com/acme/App.git",
+                    "git@github.com:acme/app.git",
+                    "https://gitlab.com/acme/sub/Web-UI/",
+                    "/home/ada/src/my repo",
+                    "https://x.test/acme/___",
+                    "C:\\code\\tool.GIT",
+                    "https://x.test/acme/app",
+                ]
+                let position: i64 = 0
+                for u in urls {
+                    position += 1
+                    sql"INSERT INTO repositories (project_id, url, position) VALUES ($pid::uuid, $u, $position)".exec()?
+                }
+                // Another project's repository of the same name keeps it: names are a project's own.
+                sql"INSERT INTO repositories (project_id, url, position) VALUES ($other::uuid, 'https://github.com/acme/app', 1)".exec()?
+                assert migrate()? == migrations().len() - 30
+                assert names_of(pid)? == ["app", "app-2", "web-ui", "my-repo", "repo", "tool", "app-3"]
+                assert names_of(other)? == ["app"]
+                // One made after is named by the same function, and one given a name keeps it.
+                sql"INSERT INTO repositories (project_id, url, position) VALUES ($pid::uuid, 'https://x.test/b/App', 8)".exec()?
+                sql"INSERT INTO repositories (project_id, url, position, name) VALUES ($pid::uuid, 'https://x.test/c/d', 9, 'given')".exec()?
+                assert names_of(pid)? == ["app", "app-2", "web-ui", "my-repo", "repo", "tool", "app-3", "app-4", "given"]
+                // A name the project has already, or of the wrong shape, is refused.
+                let dup = try sql"INSERT INTO repositories (project_id, url, position, name) VALUES ($pid::uuid, 'https://x.test/e', 10, 'given')".exec()
+                assert dup is .Err(_)
+                let bad = try sql"INSERT INTO repositories (project_id, url, position, name) VALUES ($pid::uuid, 'https://x.test/f', 11, '-no')".exec()
+                assert bad is .Err(_)
+                // A new address never renames it.
+                sql"UPDATE repositories SET url = 'https://x.test/acme/renamed' WHERE project_id = $pid::uuid AND position = 2".exec()?
+                assert names_of(pid)?[1] == "app-2"
+                // The first repository is the one of the lowest position, however they are numbered.
+                assert sql"SELECT url FROM first_repositories WHERE project_id = $pid::uuid".scalar<str>()? == "https://github.com/acme/App.git"
+                sql"UPDATE repositories SET position = 50 WHERE project_id = $pid::uuid AND position = 1".exec()?
+                assert sql"SELECT name FROM first_repositories WHERE project_id = $pid::uuid".scalar<str>()? == "app-2"
+                assert sql"SELECT count(*)::bigint FROM first_repositories".scalar<i64>()? == 2
+                // Every checkpoint and landing there is is of the first repository.
+                assert sql"SELECT column_default FROM information_schema.columns WHERE table_name = 'checkpoints' AND column_name = 'repository'".scalar<str>()? == "1"
+                assert sql"SELECT column_default FROM information_schema.columns WHERE table_name = 'landings' AND column_name = 'repository'".scalar<str>()? == "1"
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a session of a project with a second repository reads its first, as it always did: the turn's, the change's, its old addresses and what a machine keeps" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("first repository reads") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (_, carol, _, sid) = two_people()?
+                let pid = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                let first = sql"SELECT url FROM repositories WHERE project_id = $pid::uuid AND position = 1".scalar<str>()?
+                sql"INSERT INTO repositories (project_id, url, position) VALUES ($pid::uuid, 'https://x.test/acme/second', 2)".exec()?
+                let second = sql"SELECT id::text FROM repositories WHERE project_id = $pid::uuid AND position = 2".scalar<str>()?
+                let rid = sql"SELECT id::text FROM repositories WHERE project_id = $pid::uuid AND position = 1".scalar<str>()?
+                sql"INSERT INTO repository_addresses (repository_id, url) VALUES ($rid::uuid, 'https://x.test/acme/was')".exec()?
+                sql"INSERT INTO repository_addresses (repository_id, url) VALUES ($second::uuid, 'https://x.test/acme/second-was')".exec()?
+                // The change a diff, a landing or a tool call reads.
+                assert (change_by_id(sid)? ?? fail sql.Error.NotFound).repo == first
+                // The turn's repository, and where its origin may have been.
+                let t = p_queue_prompt(carol, sid, "first")? ?? fail sql.Error.NotFound
+                let tid = t.id.clone()
+                let row = sql"${sql.frag(turn_select())} WHERE t.id = $tid::uuid".query_one<TurnRow>()?
+                assert row.repo == first && row.repo_was == "https://x.test/acme/was"
+                assert addresses_was(pid)? == ["https://x.test/acme/was"]
+                // What the machine the session runs on keeps.
+                sql"UPDATE sessions SET node_id = 'node-a' WHERE id = $sid::uuid".exec()?
+                let kept = kept_for_node("node-a")?
+                assert kept.len() == 1 && kept[0].repo == first
+                assert kept_for_nodes(["node-a"])?.all({ k => k.repo == first })
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

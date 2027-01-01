@@ -54,6 +54,7 @@ store.a restore's take is its last step: only while the heads it restored are th
 store.a session goes back to the node that still holds its worktree when the node it moved to never took it
 store.a session has changes never pushed when its latest checkpoint's files differ from its start and from what was last landed or exported, and never when it only asked questions
 store.a session is gone to those who saw it by its project when it is made private or deleted, and to no one else
+store.a session of a project with a second repository reads its first, as it always did: the turn's, the change's, its old addresses and what a machine keeps
 store.a session's events read in pages cut by bytes in the query: each once, in order, and one larger than a page alone
 store.a session's wait is written when its words change and only then, a hundred looks or two at once alike
 store.a shared project with another member's session is its creator's to delete no more, an owner's still, and never one that gained a session since it was shown
@@ -90,6 +91,7 @@ store.asks open before they are sent, a status closes what it covers, and a save
 store.asks waiting on their people never fill the lander's look: 65 of them, and the newest landing still comes
 store.checked packs, walked directories and project keys are kept by project
 store.deleting a session: its owner alone, on the code of what they were shown, its workspaces discarded on the ledger, and nothing of it left once they are removed
+store.each repository there is gets a name from its address when migration 31 runs, the first keeping the plain one, and each one made after is named the same way, by no change of address
 store.eight prompts sent at once under one operation id make one turn, and every one is answered with it
 store.error reporting is off until the operator turns it on, from the revision they read
 store.events appended at once from many tasks get every sequence number once

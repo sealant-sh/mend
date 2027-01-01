@@ -184,7 +184,7 @@ pub fn change_of(g: access.Grant, id: str) -> Option<ChangeOf> needs { sql.Db } 
 }
 
 priv fn change_row(id: str) -> Option<ChangeOf> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT s.id::text AS id, s.owner_id::text AS owner_id, p.name AS owner_name, s.project_id::text AS project_id, coalesce(w.id::text, '') AS worktree_id, s.base_commit, coalesce((SELECT r.url FROM repositories r WHERE r.project_id = s.project_id ORDER BY r.position LIMIT 1), '') AS repo, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled') AS busy, s.save_state AS save_state FROM sessions s JOIN people p ON p.id = s.owner_id LEFT JOIN worktrees w ON w.session_id = s.id WHERE s.id = $id::uuid".query_opt<ChangeOf>()?
+    sql"SELECT s.id::text AS id, s.owner_id::text AS owner_id, p.name AS owner_name, s.project_id::text AS project_id, coalesce(w.id::text, '') AS worktree_id, s.base_commit, coalesce((SELECT r.url FROM first_repositories r WHERE r.project_id = s.project_id), '') AS repo, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled') AS busy, s.save_state AS save_state FROM sessions s JOIN people p ON p.id = s.owner_id LEFT JOIN worktrees w ON w.session_id = s.id WHERE s.id = $id::uuid".query_opt<ChangeOf>()?
 }
 
 /// The same, by id alone: for the server's own threads.
