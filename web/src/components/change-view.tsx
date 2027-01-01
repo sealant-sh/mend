@@ -8,7 +8,7 @@ import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Failure } from "#/api/client.ts";
 import type { ChangeList } from "#/api/generated.ts";
 import { LandingPanel } from "#/components/landing.tsx";
-import { CopyableShown, Shown } from "#/components/marked.tsx";
+import { CopyableShown, MARKS_DRAWN_IN_LIST, Shown } from "#/components/marked.tsx";
 import { checkpointChange, columnsOf, type DiffLine, parseDiff, ReadQueue, readChange, readDiff, retryable, turnChange, type Which } from "#/lib/change.ts";
 import type { Conversation } from "#/lib/conversation.ts";
 import { lineParts, type Part, pathParts, pathShown, textParts } from "#/lib/marks.ts";
@@ -311,20 +311,20 @@ function FileDiff({ session, turn, checkpoint, file, queue }: { readonly session
           <span className="min-w-0 truncate font-mono text-meta">
             {file.old_path === undefined || file.old_path === "" ? null : (
               <span className="text-foreground-2">
-                <Shown parts={pathParts(file.old_path, file.old_path_hex)} ltr /> →{" "}
+                <Shown parts={pathParts(file.old_path, file.old_path_hex)} ltr limit={MARKS_DRAWN_IN_LIST} /> →{" "}
               </span>
             )}
             {fromBytes ? (
               <span className="text-foreground">
-                <Shown parts={pathParts(file.path, file.path_hex)} ltr />
+                <Shown parts={pathParts(file.path, file.path_hex)} ltr limit={MARKS_DRAWN_IN_LIST} />
               </span>
             ) : (
               <>
                 <span className="text-foreground-2">
-                  <Shown parts={textParts(dir)} ltr />
+                  <Shown parts={textParts(dir)} ltr limit={MARKS_DRAWN_IN_LIST} />
                 </span>
                 <span className="text-foreground">
-                  <Shown parts={textParts(name)} ltr />
+                  <Shown parts={textParts(name)} ltr limit={MARKS_DRAWN_IN_LIST} />
                 </span>
               </>
             )}

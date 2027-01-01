@@ -66,3 +66,30 @@ describe("text an agent wrote, as a person is shown it", () => {
     expect(pathHidden("src/login.ts", "")).toBe(false);
   });
 });
+
+describe("how many marks are drawn as elements of their own", async () => {
+  const { bounded, MARKS_DRAWN, MARKS_DRAWN_IN_LIST } = await import("#/components/marked.tsx");
+  const spelled = (parts: ReadonlyArray<{ readonly text: string }>) => parts.map((p) => p.text).join("");
+
+  it("draws at most the limit, whatever the marks, and spells the rest out whole", () => {
+    for (const text of ["\u200b".repeat(65_536), "\u200b\u200c".repeat(32_768), `a\u202eb`.repeat(20_000)]) {
+      const parts = textParts(text);
+      const { drawn, rest } = bounded(parts, MARKS_DRAWN);
+      expect(drawn.filter((p) => p.mark)).toHaveLength(MARKS_DRAWN);
+      // Nothing hidden or left out: what is drawn, then the rest, spell the whole text.
+      expect(spelled(drawn) + rest.join("")).toBe(spelled(parts));
+      // A long rest comes in blocks, none split inside a character's mark.
+      expect(rest.length).toBeGreaterThan(1);
+      for (const block of rest) expect(block).toMatch(/^(?:[^⟨⟩]|⟨(?:U\+[0-9A-F]{4,6}|0x[0-9A-F]{2})⟩)*$/);
+    }
+  });
+
+  it("leaves a text under the limit as it is, and a short rest one run", () => {
+    const few = textParts("a\u200bb\u200cc");
+    expect(bounded(few, MARKS_DRAWN)).toEqual({ drawn: few, rest: [] });
+    const path = textParts(`src/${"\u200b".repeat(12)}auth.ts`);
+    const { drawn, rest } = bounded(path, MARKS_DRAWN_IN_LIST);
+    expect(drawn.filter((p) => p.mark)).toHaveLength(MARKS_DRAWN_IN_LIST);
+    expect(rest).toEqual([`${"⟨U+200B⟩".repeat(4)}auth.ts`]);
+  });
+});

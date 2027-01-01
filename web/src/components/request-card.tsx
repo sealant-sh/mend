@@ -9,7 +9,7 @@ import { type FormEvent, memo, type ReactNode, useEffect, useMemo, useRef, useSt
 import { newOperation } from "#/api/client.ts";
 import type { AnswerDraft } from "#/api/generated.ts";
 import { answerRequest } from "#/api/routes.ts";
-import { Mark, Shown, ShownText } from "#/components/marked.tsx";
+import { Mark, MARKS_DRAWN_IN_LIST, Shown, ShownText } from "#/components/marked.tsx";
 import type { Landed, PublishAsk, Request } from "#/lib/conversation.ts";
 import { shortCommit } from "#/lib/landing.ts";
 import { pathParts } from "#/lib/marks.ts";
@@ -261,12 +261,12 @@ function PublishCard({ sessionId, request, publish: p, landed, owner, ownerName,
       <p className="text-row text-foreground">
         {pull ? (
           <>
-            <strong className="font-semibold">The agent wants to open a pull request</strong> on <bdi dir="ltr">{p.repository}</bdi>, from <Mono>{p.branch}</Mono> into <Mono>{p.base ?? ""}</Mono>, {login}
+            <strong className="font-semibold">The agent wants to open a pull request</strong> on <bdi dir="ltr">{p.repository}</bdi>, from <Mono><ShownText text={p.branch} ltr limit={MARKS_DRAWN_IN_LIST} /></Mono> into <Mono><ShownText text={p.base ?? ""} ltr limit={MARKS_DRAWN_IN_LIST} /></Mono>, {login}
             {saved}
           </>
         ) : (
           <>
-            <strong className="font-semibold">The agent wants to push</strong> <Mono>{p.branch}</Mono> to <bdi dir="ltr">{p.repository}</bdi>, {login}
+            <strong className="font-semibold">The agent wants to push</strong> <Mono><ShownText text={p.branch} ltr limit={MARKS_DRAWN_IN_LIST} /></Mono> to <bdi dir="ltr">{p.repository}</bdi>, {login}
             {saved}
           </>
         )}
@@ -283,7 +283,7 @@ function PublishCard({ sessionId, request, publish: p, landed, owner, ownerName,
             <ul tabIndex={0} aria-label="The files the host may run" className="grid max-h-40 gap-0.5 overflow-y-auto pl-6 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
               {runs.slice(0, FILES_DRAWN).map((f) => (
                 <li key={f.path_hex ?? f.path} className="font-mono text-meta break-words text-foreground">
-                  <Shown parts={pathParts(f.path, f.path_hex)} ltr />
+                  <Shown parts={pathParts(f.path, f.path_hex)} ltr limit={MARKS_DRAWN_IN_LIST} />
                 </li>
               ))}
               {runsMore > 0 || runs.length > FILES_DRAWN ? <li className="text-meta text-foreground-2">And {(runsCount - Math.min(runs.length, FILES_DRAWN)).toLocaleString("en")} more.</li> : null}
@@ -305,7 +305,7 @@ function PublishCard({ sessionId, request, publish: p, landed, owner, ownerName,
             {earlier.slice(0, FILES_DRAWN).map((e, i) => (
               // oxlint-disable-next-line no-array-index-key -- the ask doesn't change while it is shown
               <li key={i} className="font-mono text-meta break-words text-foreground">
-                <ShownText text={e} ltr />
+                <ShownText text={e} ltr limit={MARKS_DRAWN_IN_LIST} />
               </li>
             ))}
             {p.earlier_cut === true || earlier.length > FILES_DRAWN ? <li className="text-meta text-foreground-2">And more.</li> : null}
@@ -331,7 +331,7 @@ function PublishCard({ sessionId, request, publish: p, landed, owner, ownerName,
                 // oxlint-disable-next-line no-array-index-key -- the ask doesn't change while it is shown
                 <span key={i}>
                   {i === 0 ? null : ", "}
-                  <ShownText text={n} />
+                  <ShownText text={n} limit={MARKS_DRAWN_IN_LIST} />
                 </span>
               ))}
             </p>
@@ -343,9 +343,9 @@ function PublishCard({ sessionId, request, publish: p, landed, owner, ownerName,
                 {links.map((l, i) => (
                   // oxlint-disable-next-line no-array-index-key -- the ask doesn't change while it is shown
                   <li key={i} className="break-words">
-                    {l.image === true ? "An image, " : null}“<ShownText text={l.words} />” →{" "}
+                    {l.image === true ? "An image, " : null}“<ShownText text={l.words} limit={MARKS_DRAWN_IN_LIST} />” →{" "}
                     <span className="font-mono text-meta">
-                      <ShownText text={l.address} ltr />
+                      <ShownText text={l.address} ltr limit={MARKS_DRAWN_IN_LIST} />
                     </span>
                   </li>
                 ))}
@@ -435,10 +435,10 @@ const FileList = memo(function FileList({ files, total, cut, checkpoint, at, onS
             <li key={f.path_hex ?? f.path} className="font-mono text-meta break-words text-foreground">
               {f.old_path === undefined || f.old_path === "" ? null : (
                 <span className="text-foreground-2">
-                  <Shown parts={pathParts(f.old_path, f.old_path_hex)} ltr /> →{" "}
+                  <Shown parts={pathParts(f.old_path, f.old_path_hex)} ltr limit={MARKS_DRAWN_IN_LIST} /> →{" "}
                 </span>
               )}
-              <Shown parts={pathParts(f.path, f.path_hex)} ltr />
+              <Shown parts={pathParts(f.path, f.path_hex)} ltr limit={MARKS_DRAWN_IN_LIST} />
             </li>
           ))}
           {rest > 0 || cut ? <li className="py-1 text-meta text-foreground-2">And {known ? `${rest.toLocaleString("en")} more` : "more"}: See the change lists {!known || total > 10_000 ? "the first 10,000" : "them all"}.</li> : null}

@@ -273,19 +273,40 @@ test("an ask to open a pull request shows its title and description exactly as t
   await expectAccessible(page);
 });
 
-test("a description of 65,536 characters, every one marked, scrolls in its box, and the card still answers", async ({ page, server, ada, pg }) => {
+test("a description of 65,536 characters, every one marked, two kinds alternating, scrolls in its box, and the card answers within a second on a CPU four times slower", async ({ page, server, ada, pg }) => {
   const { id, turn } = await session(server, ada);
   appendEvent(pg, server, id, turn, "turn.running", { turn_id: turn });
-  askedToPublish(pg, server, id, turn, "r1", { ...land(), tool: "pull_request", files: [file("src/login.ts")], forge_runs: [], base: "main", title: "Fix the login redirect loop", body: "\u200b".repeat(65_536) });
+  // Two hidden characters alternating: joining runs of one would not bound this.
+  askedToPublish(pg, server, id, turn, "r1", { ...land(), tool: "pull_request", files: [file("src/login.ts")], forge_runs: [], base: "main", title: "Fix the login redirect loop", body: "\u200b\u200c".repeat(32_768) });
   await signIn(page, server, ada);
+  // The longest time the page doesn't react, from Chromium's own long tasks, while it draws the card.
+  await page.addInitScript(() => {
+    const w = window as unknown as { mendLongest: number };
+    w.mendLongest = 0;
+    new PerformanceObserver((l) => {
+      for (const e of l.getEntries()) w.mendLongest = Math.max(w.mendLongest, e.duration);
+    }).observe({ type: "longtask", buffered: true });
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+  const start = Date.now();
   await page.goto(`${server.url}/s/${id}`);
   const card = page.getByRole("region", { name: "The agent asks to open a pull request" });
   await expect(card.getByRole("button", { name: "Open it" })).toBeVisible();
+  const shownIn = Date.now() - start;
+  const longest = await page.evaluate(() => (window as unknown as { mendLongest: number }).mendLongest);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+  test.info().annotations.push({ type: "at 4x", description: `shown in ${shownIn} ms, longest task ${Math.round(longest)} ms` });
+  // The card, and its answer, within about a second; the page never held for one.
+  expect(shownIn).toBeLessThan(2_000);
+  expect(longest).toBeLessThan(1_000);
   const description = card.getByLabel("The description");
   const box = await description.boundingBox();
   expect(box?.height ?? 0).toBeLessThanOrEqual(260);
   expect(await description.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
-  expect(await description.evaluate((el) => (el.textContent ?? "").length)).toBe(65_536 * "⟨U+200B⟩".length);
+  // Every character is in the page, each spelled out; a few hundred of them are elements.
+  expect(await description.evaluate((el) => (el.textContent ?? "").length)).toBe(32_768 * "⟨U+200B⟩⟨U+200C⟩".length);
+  expect(await description.evaluate((el) => el.querySelectorAll("*").length)).toBeLessThan(1_000);
   // Text streams on while it is open: the card isn't worked out again for it.
   appendEvent(pg, server, id, turn, "turn.text", { turn_id: turn, text: "Waiting for your answer." });
   await expect(page.getByText("Waiting for your answer.")).toBeVisible();
