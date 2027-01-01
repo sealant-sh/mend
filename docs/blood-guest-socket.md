@@ -129,9 +129,14 @@ to the node's. Now the node opens the monitor's socket itself (`runtime.vm.hybri
 quarter of the connect's limit and at most `DIRECT_MS`, 2 s), and the channel's threads move its
 bytes as they do a dialled socket's (`Channel.direct`, started by `start_socket`), with no relay.
 
-A monitor that does not answer in time, or a guest not listening yet (just after its boot), is
-reached through the relay as before, said at Debug (`reason` `no_direct`); `direct` at Debug says
-it went the direct way. Nothing needs to be let in: only the node's own user can open the
+A guest not listening yet, just after its boot, is tried again every 15 ms within that time
+(`hybrid_open_within`). Both monitors say it the same way: once the guest's kernel refuses the
+port, they close the connection before any answer. The first connection after a boot is the
+slot's, which lasts the session, so it would otherwise run on the relay for no reason, and the
+`vm` suite's check of the direct way failed whenever the node came a few milliseconds early. A
+guest still not listening once the time is up, or a monitor that does not answer in time or
+answers anything but `OK`, is reached through the relay as before, said at Debug (`reason`
+`no_direct`); `direct` at Debug says it went the direct way. Nothing needs to be let in: only the node's own user can open the
 monitor's socket, in its own directory. `MEND_NODE_GUEST_SOCKET=off` keeps every microVM on its
 relay too. A short connection costs the same either way: measured on a CI runner (the `vm` suite's
 `measured: a short connection to vm`, ten each way, one after another), a median of 9 ms through
