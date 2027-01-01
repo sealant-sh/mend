@@ -75,7 +75,7 @@ pub fn change_address(g: access.Grant, n: i64, checked: str, url: str, host_chan
         let _ = tx.exec(sql"UPDATE repositories SET url = $url, named_by = $by::uuid, reach = 'unknown', reach_checked_at = NULL WHERE id = $rid::uuid")?
         let old = row.url.clone()
         let _ = tx.exec(sql"INSERT INTO repository_addresses (repository_id, url, changed_by) VALUES ($rid::uuid, $old, $by::uuid) ON CONFLICT (repository_id, url) DO UPDATE SET until = now(), changed_by = EXCLUDED.changed_by")?
-        audit(tx, org, by, "project.repository_changed", id, sql"jsonb_build_object('repository', $n::bigint, 'host_changed', $host_changed::boolean)")?
+        audit(tx, org, by, api.AuditAction.ProjectRepositoryChanged, id, sql"jsonb_build_object('repository', $n::bigint, 'host_changed', $host_changed::boolean)")?
         AddressChanged.Done
     })?
 }
