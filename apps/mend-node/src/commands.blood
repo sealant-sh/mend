@@ -203,7 +203,7 @@ pub fn open_workspace(ctx: Ctx, wanted: Want) -> (WorkspaceRecord, guesthost.Con
             fail e
         }
     }
-    if !w.repo_was.is_empty() && is_url(w.repo) { follow_origin(mut c, w) }
+    follow_origin(mut c, w)
     (rec, c)
 }
 
@@ -219,14 +219,29 @@ pub fn brings_code(w: Want, base: str) -> bool { base.is_empty() && !w.no_code &
 /// bounded (`timeout`, `FOLLOW_SECS`: `exec` waits for as long as a process runs) and runs no hook
 /// and no fsmonitor its config names.
 pub fn follow_origin(mut c: guesthost.Conn<runtime.Channel>, w: Want) needs { std.Log, std.sys.Clock, std.sys.Random } {
-    let got = try exec(mut c, w.user, follow_git(["remote", "get-url", "origin"]), "/", [])
+    if w.repos.len() > 1 {
+        // A session of several: each repository in its own directory, by its own earlier addresses.
+        for r in w.repos {
+            if !r.was.is_empty() && is_url(r.url) { follow_origin_at(mut c, w, "$REPO/${r.name}", r.name, r.url, r.was) }
+        }
+        return
+    }
+    if !w.repo_was.is_empty() && is_url(w.repo) { follow_origin_at(mut c, w, REPO, "", w.repo, w.repo_was) }
+}
+
+/// `follow_origin` for the repository at `dir` (`name`, '' for a session of one's), whose address
+/// is `repo` and earlier addresses `was`.
+priv fn follow_origin_at(mut c: guesthost.Conn<runtime.Channel>, w: Want, dir: str, name: str, repo: str, was: Vec<str>) needs { std.Log, std.sys.Clock, std.sys.Random } {
+    let got = try exec(mut c, w.user, follow_git_in(dir, ["remote", "get-url", "origin"]), "/", [])
     let .Ok(r) = got else { return }
     if !r.ok() { return }
     let origin = std.text.from_utf8_lossy(r.out.view_of()).trim()
-    if origin == w.repo || !follows(origin, w.repo_was) { return }
-    let set = try exec(mut c, w.user, follow_git(["remote", "set-url", "origin", w.repo.clone()]), "/", [])
+    if origin == repo || !follows(origin, was) { return }
+    let set = try exec(mut c, w.user, follow_git_in(dir, ["remote", "set-url", "origin", repo.clone()]), "/", [])
     let done = set is .Ok(s) && s.ok()
-    std.Log.log(.Info, "node.slot", if done { "workspace ${w.id}: its origin follows its repository's new address" } else { "workspace ${w.id}: its origin could not be set to its repository's new address" }, [.Str(telemetry.SESSION_ID, w.session), .Str(telemetry.OUTCOME, if done { "followed" } else { "kept" })])
+    let whose = if name.is_empty() { "its repository's" } else { "$name's" }
+    let its = if name.is_empty() { "its" } else { "$name's" }
+    std.Log.log(.Info, "node.slot", if done { "workspace ${w.id}: $its origin follows $whose new address" } else { "workspace ${w.id}: $its origin could not be set to $whose new address" }, [.Str(telemetry.SESSION_ID, w.session), .Str(telemetry.OUTCOME, if done { "followed" } else { "kept" })])
 }
 
 // Each step of a workspace's start is a span of its own under the turn's trace, as the steps ran:
@@ -625,8 +640,11 @@ priv fn printable(p: [u8]) -> str {
 pub const FOLLOW_SECS: u64 = 10
 
 /// git in the workspace's repository with `args`, under `timeout`, running no hook or fsmonitor.
-pub fn follow_git(args: Vec<str>) -> Vec<str> {
-    let argv: Vec<str> = ["timeout", "-s", "KILL", "$FOLLOW_SECS", "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", REPO]
+pub fn follow_git(args: Vec<str>) -> Vec<str> { follow_git_in(REPO, args) }
+
+/// `follow_git` in the repository at `dir`.
+pub fn follow_git_in(dir: str, args: Vec<str>) -> Vec<str> {
+    let argv: Vec<str> = ["timeout", "-s", "KILL", "$FOLLOW_SECS", "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", dir.clone()]
     for a in args { argv.push(a.clone()) }
     argv
 }

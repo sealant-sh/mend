@@ -20,11 +20,23 @@ pub fn several_names_problem(repos: Vec<SessRepo>) -> str {
 /// The repositories a session holds after a turn that names `repos`: what its first turn named,
 /// for good. `repo` is the session's repository before this turn, '' before its first. A session of
 /// one stays one whatever a later turn names, and one of several keeps the ones it was made with:
-/// a repository added to the project joins new sessions only. Pure.
+/// a repository added to the project joins new sessions only. Each keeps its name and place; its
+/// earlier addresses are what the latest turn says, and it takes a new address only from one of
+/// those (`follows`), as a session of one does. Pure.
 pub fn session_repos_after(repo: str, held: Vec<SessRepo>, repos: Vec<nodeproto.RunRepo>) -> Vec<SessRepo> {
-    if !repo.is_empty() { return held.clone() }
     let out: Vec<SessRepo> = []
-    for r in repos { out.push(SessRepo { name: r.name.clone(), url: r.url.clone(), was: r.was.clone() }) }
+    if repo.is_empty() {
+        for r in repos { out.push(SessRepo { name: r.name.clone(), url: r.url.clone(), was: r.was.clone() }) }
+        return out
+    }
+    for h in held {
+        let next = h.clone()
+        if (repos.find { r => r.name == h.name }) is .Some(r) {
+            if r.url != h.url && follows(h.url, r.was) { next.url = r.url.clone() }
+            next.was = r.was.clone()
+        }
+        out.push(next)
+    }
     out
 }
 
@@ -183,6 +195,119 @@ pub fn taken_of(out: [u8]) -> Vec<str> {
         k += 2
     }
     paths
+}
+
+/// How one repository of a session of several came back in a restore, as the guest found it.
+@derive(Eq, Show)
+pub enum RepoBack {
+    /// At a commit.
+    At { commit: str },
+    /// On a branch with no commit yet (`git switch --orphan`): nothing to say.
+    Unborn,
+    /// There, but git cannot read its HEAD; with what git said.
+    Unreadable { why: str },
+    /// Not in the workspace when it was saved.
+    Missing,
+}
+
+/// A repository and how it came back.
+@derive(Eq, Show)
+pub struct Restored {
+    pub name: str
+    pub back: RepoBack
+}
+
+/// The most of what git said of a repository it cannot read that is kept.
+pub const RESTORED_WHY_MAX: u64 = 300
+
+/// What `RESTORED_LOOK` said, one record of three NUL-ended fields a repository: its kind, its
+/// name and what goes with it. Any bytes: a record of a kind it does not know is left out. Pure.
+pub fn parse_restored(out: [u8]) -> Vec<Restored> {
+    let fields: Vec<str> = []
+    let start: u64 = 0
+    for i in 0u64..out.len() {
+        if out[i] == 0 {
+            fields.push(std.text.from_utf8_lossy(out[start..i]))
+            start = i + 1
+        }
+    }
+    let found: Vec<Restored> = []
+    let k: u64 = 0
+    while k + 3 <= fields.len() {
+        let name = fields[k + 1].clone()
+        let more = fields[k + 2].clone()
+        let back: Option<RepoBack> = match fields[k] {
+            "at" => .Some(.At { commit: more }),
+            "unborn" => .Some(.Unborn),
+            "unreadable" => .Some(.Unreadable { why: if more.len() > RESTORED_WHY_MAX { more[0..more.floor_char_boundary(RESTORED_WHY_MAX)].clone() } else { more } }),
+            "missing" => .Some(.Missing),
+            _ => .None,
+        }
+        if back is .Some(b) { found.push(Restored { name, back: b }) }
+        k += 3
+    }
+    found
+}
+
+/// What the session is told, once, of a repository as it came back: "" for one at a commit or on
+/// a branch with no commit yet. A repository git cannot read is restored as it was saved, never
+/// failed: that is how it was then, and the others are there. One the save did not hold is not
+/// brought in again: the person removed it. Pure.
+pub fn restored_words(r: Restored) -> str {
+    match r.back {
+        .Unreadable { why } => "${r.name} is as it was saved, but git can't read its HEAD${if why.trim().is_empty() { "" } else { ": ${why.trim().replace("\n", " ")}" }}",
+        .Missing => "${r.name} was not in the workspace when it was last saved, so it is not there now",
+        _ => "",
+    }
+}
+
+/// The commit a restored workspace of several says its code started from: its first repository's,
+/// or "HEAD" when that one has none, is unreadable, is gone or was not looked at. Never "": a
+/// workspace whose saves came back has its code, and "" would have the next start bring it in
+/// again over what was restored (`brings_code`). Pure.
+pub fn restored_base(names: Vec<str>, found: Vec<Restored>) -> str {
+    if names.is_empty() { return RESTORED_NO_COMMIT }
+    for r in found {
+        if r.name == names[0] {
+            if r.back is .At { commit } && !commit.is_empty() { return commit.clone() }
+            return RESTORED_NO_COMMIT
+        }
+    }
+    RESTORED_NO_COMMIT
+}
+
+/// Each repository of a restored workspace of several, as it came back, in the guest as the
+/// agent's own user: `at` and its commit, `unborn`, `unreadable` and what git said, or `missing`,
+/// one record of three NUL-ended fields each. Git reads only (no hook runs for these), each
+/// bounded by `timeout`.
+priv const RESTORED_LOOK: str = r#"cd "$0" || exit 0; for r in "$@"; do if [ ! -e "$r" ] && [ ! -L "$r" ]; then printf 'missing\0%s\0\0' "$r"; continue; fi; c=$(timeout 20 git -c core.fsmonitor=false -C "$r" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null); if [ -n "$c" ]; then printf 'at\0%s\0%s\0' "$r" "$c"; continue; fi; ref=$(timeout 20 git -c core.fsmonitor=false -C "$r" symbolic-ref -q HEAD 2>/dev/null); if [ -n "$ref" ] && ! timeout 20 git -c core.fsmonitor=false -C "$r" show-ref --verify -q -- "$ref" 2>/dev/null; then printf 'unborn\0%s\0\0' "$r"; continue; fi; w=$(timeout 20 git -c core.fsmonitor=false -C "$r" rev-parse --verify 'HEAD^{commit}' 2>&1 | head -c 300 | tr '\0' ' '); printf 'unreadable\0%s\0%s\0' "$r" "$w"; done"#
+
+/// After a restore of a session of several (`restore_from_server`): how each of its repositories
+/// came back, and `base`. Never fails the restore: the chain's own checks said what came back is
+/// what was saved. Returns `base` and the words to say once (`restored_words`).
+pub fn look_restored(mut c: guesthost.Conn<runtime.Channel>, user: str, session: str, names: Vec<str>) -> (str, Vec<str>) needs { std.Log, std.sys.Clock, std.sys.Random } {
+    let args: Vec<str> = ["sh", "-c", RESTORED_LOOK, REPO]
+    for n in names { args.push(n.clone()) }
+    let look = try exec(mut c, user, args, "/", [])
+    let found = match look {
+        .Ok(r) => if r.ok() { parse_restored(r.out.view_of()) } else {
+            std.Log.log(.Warn, "node.restore", "session $session: its repositories could not be looked at after the restore: ${r.why()}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "restore.unlooked"), .Str(telemetry.ERROR_PLACE, "node.several.look_restored")])
+            []
+        },
+        .Err(b) => {
+            std.Log.log(.Warn, "node.restore", "session $session: its repositories could not be looked at after the restore: ${b.why}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "restore.unlooked"), .Str(telemetry.ERROR_PLACE, "node.several.look_restored")])
+            []
+        },
+    }
+    let words: Vec<str> = []
+    for r in found {
+        let w = restored_words(r)
+        if !w.is_empty() {
+            std.Log.log(.Info, "node.restore", "session $session: $w", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.STATE, if r.back is .Missing { "restore.missing" } else { "restore.unreadable" })])
+            words.push(w)
+        }
+    }
+    (restored_base(names, found), words)
 }
 
 /// For tests: `Want.end_in_start` of `between:PATH` stops the workspace before its second

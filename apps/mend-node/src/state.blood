@@ -78,6 +78,10 @@ pub struct WorkspaceRecord {
     /// Its code has files in Git LFS, which stay pointers in the workspace: Mend fetches no LFS
     /// objects yet.
     pub lfs: bool = false
+    /// What its restore found to say of a session of several's repositories, said once on the
+    /// session's record and then forgotten (`look_restored`).
+    @std.Json(omit_empty)
+    pub restored: Vec<str> = []
     /// An agent was started in this workspace: written before its process starts, and made anew
     /// with the workspace, so what a session's earlier workspace did never keeps this one.
     pub agent_started: bool = false

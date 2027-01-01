@@ -133,3 +133,12 @@ pub fn without_words(chain: str, chains: Vec<str>, at: str, count: u64, named: V
 pub fn earlier_words(chain: str, chains: Vec<str>, at: str) -> str {
     "${sentence_start(part_name(chain, chains))} goes back to its save at $at. What was saved of it after that isn't used, and can't be gone back to."
 }
+
+/// Why an export of a stale workspace of a session of several is refused, and what is true of its
+/// work then: when its code was last saved (`at`, "" for never), and that anything since is only in
+/// the workspace, which is left as it is. An export is for work that could not be saved, so it
+/// never says the work is in its saves. Pure.
+pub fn several_export_refusal(at: str) -> str {
+    let saved = if at.is_empty() { "Nothing of its code was ever saved" } else { "Its code was last saved at $at" }
+    "This session has several repositories, and exporting them isn't offered yet. $saved; anything done in the workspace since is only there, and the workspace is left as it is."
+}
