@@ -120,6 +120,8 @@ test "on a microVM a forge's repository is kept in the background through the pr
             let one = session_in(port, r.key, p, mut failures)?
             check(mut failures, kept_first_turn(port, r.key, one, mut failures)? == "completed", "her first turn on a microVM completed")
             check(mut failures, kept_now(node_log, CLONED_MS) == 1, "its first start cloned")
+            // Its own time, read now: later starts clone too.
+            let first_ms = kept_last_ms(node_log, CLONED_MS)
             check(mut failures, wait_said(node_log, kept_ready(p), 1, 300_000), "the background kept it, through the proxy's own socket")
             let (h1, w1, s1) = vm_repo_said(r, one)
             check(mut failures, h1 == forge_head && w1 == "whole" && s1.is_empty(), "the first start's repository is at the forge's main, whole, and clean: $h1 $w1 '$s1'")
@@ -161,7 +163,7 @@ test "on a microVM a forge's repository is kept in the background through the pr
             let (hl, wl, sl) = vm_repo_said(r, l2)
             let local_head = sh_out("git -C '$local' rev-parse HEAD")
             check(mut failures, hl == local_head && wl == "whole" && sl.is_empty(), "its repository is at the machine's HEAD, whole, and clean: $hl $wl '$sl'")
-            std.sys.Stdio.eprintln("kept-vm: the first start cloned in ${kept_last_ms(node_log, CLONED_MS)} ms at most; the second came from what is kept in $second_ms ms; a hung listing's start cloned in $hung_ms ms")
+            std.sys.Stdio.eprintln("kept-vm: the first start cloned in $first_ms ms; the second came from what is kept in $second_ms ms; a hung listing's start cloned in $hung_ms ms")
         }
         check(mut failures, ran.is_some(), "ran without errors")
         kill_bg(node)

@@ -349,6 +349,11 @@ priv fn owner_left(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dn
         let s1 = json_field(made1.body, "id")
         let t1 = prompt(l.port, carol_key, s1, "on-a", mut failures)?
         check(mut failures, wait_running_as(l, carol_key, s1, t1, 60_000), "session one's turn runs")
+        // Held open by its stand-in agent until session two has run, so laptop A stays full while B
+        // is paired and started, however long that takes: the 60 s of its words are only the time
+        // the hold has to go in.
+        let ws_one = sh_out("'${l.r.kit.docker}' ps -q --filter label=sh.mend.owner=${(std.sys.Fs.read_text(std.path.join(a.state, "node-id")) ?? "").trim()}")
+        check(mut failures, !ws_one.is_empty() && sh_out("'${l.r.kit.docker}' exec $ws_one touch /workspace/repo/codex-hold && echo held") == "held", "session one's turn is held open on laptop A")
         let clock = std.path.join(b.dir, "clock")
         std.sys.Fs.write(clock, std.bytes.of_str("+0\n"))?
         b.env = ["LD_PRELOAD=$faketime", "FAKETIME_TIMESTAMP_FILE=$clock", "FAKETIME_CACHE_DURATION=1", "FAKETIME_DONT_RESET=1"]
@@ -358,6 +363,7 @@ priv fn owner_left(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dn
         let t2 = prompt(l.port, carol_key, s2, "on-b", mut failures)?
         let seen2 = read_until_settled(l.port, carol_key, s2, t2, 240_000)?
         check(mut failures, turn_text(seen2.view_of(), t2).1 == "completed" && starts_of(codex_lines(l, b, s2), "on-b") == 1, "Carol's second session runs on laptop B, A being full")
+        check(mut failures, sh_out("'${l.r.kit.docker}' exec $ws_one rm -f /workspace/repo/codex-hold && echo let-go") == "let-go", "session one's turn is let go")
         let seen1 = read_until_settled(l.port, carol_key, s1, t1, 240_000)?
         check(mut failures, turn_text(seen1.view_of(), t1).1 == "completed" && starts_of(codex_lines(l, a, s1), "on-a") == 1, "Carol's first session runs on laptop A")
         // Ada, a colleague who reads Carol's shared session, is told it runs on one of Carol's own

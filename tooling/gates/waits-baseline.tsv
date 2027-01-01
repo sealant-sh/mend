@@ -10,7 +10,6 @@ apps/mend-guest/src/saves_tests.blood	the guest sleeps while its saves wait for 
 apps/mend-guest/src/saves_tests.blood	the guest sleeps while its saves wait for a worker, and a Restore answers the saves it overtook	sleep_ms(3_000)
 apps/mend-server/src/join_tests.blood	a prompt waits for a machine, runs on the node, and the next one reaches the same Codex thread	sleep_ms(1_000)
 apps/mend-server/src/join_tests.blood	with two slots, five sessions all run; a third waits for a free slot; an idle session comes back to the same Codex	sleep_ms(1_500)
-apps/mend-server/src/landing_e2e_tests.blood	landing_faults	sleep_ms(3_000)
 apps/mend-server/src/removal_e2e_tests.blood	no_saves	sleep_ms(15_000)
 apps/mend-server/src/removal_e2e_tests.blood	prompt_in_grace	sleep_ms(30_000)
 apps/mend-server/src/removal_e2e_tests.blood	removal_killed	sleep_ms(20_000)

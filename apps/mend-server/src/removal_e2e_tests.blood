@@ -542,10 +542,11 @@ priv fn store_away(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dn
         let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' MEND_TEST_ARGV_LOG='${rig_path(s.r, "runs.log")}' '$cli'"
         let login = sh_run("printf '%s\\n' '${s.r.key}' | $at login http://127.0.0.1:${s.port}")?
         check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "the CLI logs in")
-        // A turn runs in the workspace (a stand-in reply of 100 words, 0.2 s apart): its owner is
-        // told what a discard loses, but the discard itself is refused while the turn runs, by
-        // the route and by the CLI, in words, and the workspace is left as it was.
-        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf '0.2\\n' > codex-delay")?
+        // A turn runs in the workspace (a stand-in reply of 100 words, 0.2 s apart, held open by the
+        // stand-in agent until both refusals are in): its owner is told what a discard loses, but
+        // the discard itself is refused while the turn runs, by the route and by the CLI, in words,
+        // and the workspace is left as it was.
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf '0.2\\n' > codex-delay && touch codex-hold")?
         let slow = prompt(s.port, s.r.key, s.sid, "slow", mut failures)?
         let running = false
         let deadline_r = now_ns() + 120_000_000_000
@@ -561,6 +562,7 @@ priv fn store_away(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dn
         let busy = call(s.port, "POST", "/sessions/${s.sid}/discard", s.r.key, "{\"confirm\": \"$pcode\"}")?
         check(mut failures, busy.status == 409 && busy.body.contains("\"busy\"") && busy.body.contains("stop the session first (mend stop)"), "a discard in the middle of a turn is refused as busy: ${busy.status} ${busy.body}")
         let cli_busy = sh_run("$at discard ${s.sid} --confirm $pcode </dev/null")?
+        let _ = in_workspace(s.r, s.sid, "agent", "rm -f /workspace/repo/codex-hold")?
         check(mut failures, cli_busy.status != (std.sys.Exit.Code { code: 0 }) && cli_busy.stderr.contains("a turn of the session runs in that workspace") && cli_busy.stderr.contains("mend stop"), "`mend discard --confirm` in the middle of a turn says why nothing was discarded: ${std.text.show(cli_busy.status)} ${cli_busy.stdout}${cli_busy.stderr}")
         let settled = read_until_settled(s.port, s.r.key, s.sid, slow, 180_000)?
         check(mut failures, turn_text(settled.view_of(), slow).1 == "completed", "the turn runs on to its end through both")
