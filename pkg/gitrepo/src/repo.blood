@@ -33,6 +33,24 @@ pub fn index_err(r: Ran) -> capture.git.RepoError {
     capture.git.RepoError { why: "git index-pack: ${r.why()}", refused: false }
 }
 
+/// Which of `ids` (hex) are commits the repository at `dir` holds, asked once, with nothing fetched
+/// to answer (`GIT_NO_LAZY_FETCH`: a partial clone would otherwise fetch what it lacks). `None` when
+/// git could not be asked.
+pub fn commits_held(g: Git, dir: str, ids: Vec<str>) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    if ids.is_empty() { return .Some([]) }
+    let text = "${std.text.join(ids, "\n")}\n"
+    let input = (try input_file(g, std.bytes.of_str(text).view_of())).ok() ?? return .None
+    let r = run(g, dir, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], input, 4_194_304, ["GIT_NO_LAZY_FETCH=1"])
+    let _ = try std.sys.Fs.remove(input) // discard: a leftover input file is in the scratch git's runs clean up
+    if !r.ok() { return .None }
+    let out: Vec<str> = []
+    for line in std.text.from_utf8_lossy(r.out.view_of()).lines() {
+        let parts = line.split(" ")
+        if parts.len() == 2 && parts[1] == "commit" { out.push(parts[0].clone()) }
+    }
+    .Some(out)
+}
+
 pub layer capture.git.Repo.Git(g: Git, dir: str): capture.git.Repo needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
     let st: std.sync.Shared<std.sync.Mutex<Open>> = std.sync.Shared.new_mutex<Open>(Open {})
 

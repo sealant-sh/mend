@@ -6,6 +6,8 @@ namespace mend
 
 /// The longest a request waits for its whole answer.
 pub const REQUEST_MS: u64 = 60_000
+/// When a request that may take long (`call`'s `slow`) says so, if no answer has come by then.
+pub const SLOW_NOTE_MS: u64 = 5_000
 /// How long connecting may take.
 pub const CONNECT_MS: u64 = 10_000
 /// The largest JSON answer read.
@@ -285,15 +287,24 @@ pub struct Reply {
 }
 
 /// Reads until the head is whole. Returns it with every byte read so far.
-priv fn read_head(mut io: Io, fd: std.os.Fd, deadline_ms: u64) -> (Head, std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+priv fn read_head(mut io: Io, fd: std.os.Fd, deadline_ms: u64, slow: str = "") -> (Head, std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
     let raw = std.bytes.Bytes.new()
+    // A request that may take long says so once, when no answer has come in `SLOW_NOTE_MS`.
+    let note_at = if slow.is_empty() { deadline_ms } else { std.num.min(deadline_ms, now_ms() + SLOW_NOTE_MS) }
+    let noted = slow.is_empty()
     loop {
         if head_end(raw.view_of()) is .Some(end) {
             let head = parse_head(raw.view_of(), end) catch { _ => fail Trouble.Garbled }
             return (head, raw)
         }
         if raw.len() > MAX_HEAD { fail Trouble.Garbled }
-        match recv_some(mut io, fd, mut raw, deadline_ms)? {
+        let got = recv_some(mut io, fd, mut raw, if noted { deadline_ms } else { note_at })?
+        let early = !noted && now_ms() < deadline_ms
+        match got {
+            .None if early => {
+                noted = true
+                say(slow)
+            },
             .None => fail Trouble.Unreachable { why: "it did not answer in time" },
             .Some(0) => fail Trouble.Unreachable { why: "it closed the connection before answering" },
             .Some(_) => (),
@@ -344,21 +355,21 @@ pub fn trouble_of(r: Reply) -> Trouble {
 
 /// Sends one request on its own connection and reads the whole answer. A redirect or a
 /// refused key is a failure; any other status is returned for the caller to judge.
-pub fn call(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str) -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
-    let (status, bytes) = call_raw(mut io, at, verb, path, body)?
+pub fn call(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str, ms: u64 = REQUEST_MS, slow: str = "") -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let (status, bytes) = call_raw(mut io, at, verb, path, body, ms, slow)?
     // An answer that is not text is not one mend understands; it is never read as empty.
     let text = bytes.to_str() catch { _ => fail Trouble.Garbled }
     Reply { status, body: text }
 }
 
 /// `call`, with the body as the bytes the server sent: a diff may hold any bytes.
-pub fn call_raw(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str) -> (u16, std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+pub fn call_raw(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str, ms: u64 = REQUEST_MS, slow: str = "") -> (u16, std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
     // Without an operation id, once: the server might act twice.
-    if at.operation.is_empty() { return call_once(mut io, at, verb, path, body)? }
+    if at.operation.is_empty() { return call_once(mut io, at, verb, path, body, ms, slow)? }
     let tries: u64 = 0
     loop {
         tries += 1
-        match try call_once(mut io, at, verb, path, body) {
+        match try call_once(mut io, at, verb, path, body, ms, slow) {
             .Ok(got) => return got,
             .Err(.Unreachable { why }) => {
                 if tries >= OPERATION_TRIES { fail Trouble.Unreachable { why } }
@@ -370,12 +381,12 @@ pub fn call_raw(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str) -> (
 }
 
 /// `call_raw`, sent once.
-priv fn call_once(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str) -> (u16, std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
-    let deadline = now_ms() + REQUEST_MS
+priv fn call_once(mut io: Io, at: Endpoint, verb: Verb, path: str, body: str, ms: u64 = REQUEST_MS, slow: str = "") -> (u16, std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let deadline = now_ms() + ms
     let fd = dial(mut io, at.server)?
     let got = try {
         send_all(mut io, fd, request_bytes(at, verb, path, body, 0), deadline)?
-        let (head, raw) = read_head(mut io, fd, deadline)?
+        let (head, raw) = read_head(mut io, fd, deadline, slow)?
         let bytes = read_body(mut io, fd, head, raw, deadline)?
         (head.status, bytes)
     }

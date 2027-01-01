@@ -245,11 +245,11 @@ priv fn key_refused(r: Reply) -> bool {
 
 /// One request: with the key, and when the server says a key may not, again with a password
 /// sign-in that ends with it.
-priv fn act(mut io: Io, at: Endpoint, a: Args, mut secrets: Secrets, verb: Verb, path: str, body: str) -> Reply needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
-    let first = call(mut io, at, verb, path, body)?
+priv fn act(mut io: Io, at: Endpoint, a: Args, mut secrets: Secrets, verb: Verb, path: str, body: str, ms: u64 = REQUEST_MS, slow: str = "") -> Reply needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let first = call(mut io, at, verb, path, body, ms, slow)?
     if !key_refused(first) { return first }
     let signed = password_endpoint(mut io, at, a, mut secrets)?
-    let got = try call(mut io, signed, verb, path, body)
+    let got = try call(mut io, signed, verb, path, body, ms, slow)
     sign_out(mut io, signed)
     got?
 }
@@ -561,7 +561,8 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
                     return 2
                 }
                 let n = std.num.parse_u64(a.flags.lookup("--repository") ?? "1") ?? 0
-                let w = act(mut io, at, a, mut secrets, .Post, api.Route.ChangeAddress.path_for(id), std.json.encode(api.AddressDraft { url, repository: n }))?
+                // The server may compare the histories for its check's whole bound: this waits past it.
+                let w = act(mut io, at, a, mut secrets, .Post, api.Route.ChangeAddress.path_for(id), std.json.encode(api.AddressDraft { url, repository: n }), ADDRESS_MS, "comparing the repository's histories at its new address, which can take up to two minutes...")?
                 if w.status == 404 {
                     say("the project has no repository $n, or you may not change it: mend project ls lists what it has.")
                     return 2
@@ -574,7 +575,7 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
                 let d = expect<api.AddressAnswer>(w, 200)?
                 if json { put_json(w.body) } else if d.result == "unchanged" { say("it has that address already.") } else {
                     say("the project's repository is at its new address now. Its sessions fetch and push there, and each person's Git consent is asked again.")
-                    for c in d.commands { std.sys.Stdio.eprintln("  a rule of the network policy is for that host; it only opens more now: ${clean_text(c)}") }
+                    for c in d.commands { std.sys.Stdio.eprintln("  a rule of the network policy is for this repository: if it was only for it, it is no longer needed: ${clean_text(c)}") }
                 }
                 return 0
             }
@@ -950,3 +951,8 @@ priv fn egress_lower(s: str) -> str {
     }
     b.to_str() ?? s.clone()
 }
+
+/// How long `mend project address` waits for the server: past its check's own bounds (the
+/// advertisement's 10 s and the fetch's 2 minutes), so it is never told of a failure the server then
+/// does not make.
+pub const ADDRESS_MS: u64 = 180_000

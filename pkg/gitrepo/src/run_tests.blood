@@ -82,3 +82,21 @@ test "a landing written into a person's repository keeps the server's own umask;
         assert open_server == "0"
     }
 }
+
+@tag("git")
+test "which of a list of ids are commits a repository holds is asked once, and a missing one is not one" {
+    provide { std.sys.Host } {
+    let d = scratch("held")?
+    let g = Git { scratch: d.clone(), path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin" }
+    let dir = std.path.join(d, "repo")
+    assert run(g, "/", ["init", "--quiet", dir.clone()], "", 4_096, []).ok()
+    assert run(g, dir, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "--allow-empty", "-m", "one"], "", 4_096, []).ok()
+    let head = std.text.from_utf8_lossy(run(g, dir, ["rev-parse", "HEAD"], "", 4_096, []).out.view_of()).trim()
+    let tree = std.text.from_utf8_lossy(run(g, dir, ["rev-parse", "HEAD^{tree}"], "", 4_096, []).out.view_of()).trim()
+    let missing = "0123456789012345678901234567890123456789"
+    let held = commits_held(g, dir, [head.clone(), missing, tree.clone()]) ?? ["git could not be asked"]
+    assert held == [head]
+    assert commits_held(g, dir, []) == Option<Vec<str>>.Some([])
+    done(d)
+    }
+}

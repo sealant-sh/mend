@@ -85,6 +85,22 @@ test "a project's repository takes a new address only when it shares its history
             let sid = first_turn(port, r.key, pid, mut failures)?
             let known = base_of(port, r.key, sid, 120_000)
             check(mut failures, known.len() == 40, "the session has a base commit: '$known'")
+            // A second session, to be saved and started again after the change.
+            let saved_sid = first_turn(port, r.key, pid, mut failures)?
+            // The ordinary move: a repository whose history holds the base commit, though it moved
+            // on past it, on a branch that is not its default; its default is another line.
+            let moved_on = "${f.dir}/smart/open/moved-on.git"
+            let script = std.text.join([
+                "set -e; ${fixture_git(f.dir)}",
+                "git clone -q --bare '${f.dir}/smart/open/pub.git' '$moved_on'",
+                "w=$$(mktemp -d '${f.dir}/work-moved-on.XXXXXX'); git clone -q '$moved_on' \"$$w/r\"; cd \"$$w/r\"",
+                "git config user.email t@example.com; git config user.name t",
+                "git checkout -q -b old-line; echo more > more.txt; git add more.txt; git commit -qm more; git push -q origin old-line",
+                "git checkout -q --orphan fresh; git read-tree --empty; echo fresh > fresh.txt; git add fresh.txt; git commit -qm fresh; git push -q -f origin fresh:main",
+                "cd '$moved_on'; test \"$$(git rev-parse main)\" != '$known'; git merge-base --is-ancestor '$known' old-line",
+            ], "\n")
+            let made = sh_run(script)?
+            check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the moved-on repository is made: ${made.stderr}")
             check(mut failures, origin_of(r, sid) == "$base/smart/open/pub.git", "its workspace's origin is the project's address")
             // The built mend, as a person runs it: signed in, with the password from a file.
             let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
@@ -97,6 +113,10 @@ test "a project's repository takes a new address only when it shares its history
             check(mut failures, other.status != (std.sys.Exit.Code { code: 0 }) && other.stdout.contains("shares no history"), "a repository sharing no history is refused: ${other.stdout}")
             let still = call(port, "GET", "/projects", r.key, "")?
             check(mut failures, still.body.contains("smart/open/pub.git"), "and the address is as it was: ${still.body}")
+            // History that moved on: the base commit is no tip, and on no default branch. The
+            // commits-only look at every branch finds it, and the address is taken.
+            let on = sh_run("$at project address $ref '$base/smart/open/moved-on.git' --login ada --password-file '$pw' 2>&1")?
+            check(mut failures, on.status == (std.sys.Exit.Code { code: 0 }) && on.stdout.contains("at its new address"), "a repository whose history holds the base commit off its tips is taken: ${on.stdout}")
             // The same repository at another address: changed, by its advertised tips alone.
             let moved = "$base/open/pub.git"
             let changed = sh_run("$at project address $ref '$moved' --login ada --password-file '$pw' 2>&1")?
@@ -112,6 +132,16 @@ test "a project's repository takes a new address only when it shares its history
             check(mut failures, origin_of(r, sid) == moved, "its workspace's origin follows the new address: ${origin_of(r, sid)}")
             let fetched = try in_workspace(r, sid, "agent", "GIT_TERMINAL_PROMPT=0 git -C /workspace/repo fetch --quiet origin 2>&1; echo status=$$?")
             check(mut failures, fetched is .Ok(o) && o.stdout.contains("status=0"), "and fetches from it, Restricted: ${std.text.show(fetched)}")
+            // A session saved before it knew: stopped, saved, and started again, its workspace's
+            // origin follows too.
+            let stopped = call(port, "POST", "/sessions/$saved_sid/stop", r.key, "")?
+            check(mut failures, stopped.status == 202, "the other session is stopped: ${stopped.status}")
+            let (was_saved, sbody) = wait_saves(port, r.key, saved_sid, "state", "saved", 300_000)
+            check(mut failures, was_saved, "and saved: $sbody")
+            let t3 = prompt(port, r.key, saved_sid, "back", mut failures)?
+            let (_, o3) = turn_text(read_until_settled(port, r.key, saved_sid, t3, 300_000)?.view_of(), t3)
+            check(mut failures, o3 == "completed", "it starts again and its turn completes: $o3")
+            check(mut failures, origin_of(r, saved_sid) == moved, "its origin, from before the change, follows the new address: ${origin_of(r, saved_sid)}")
             // No log holds either address.
             let slog = std.sys.Fs.read_text(server_log) ?? ""
             check(mut failures, !slog.contains("open/pub.git") && !slog.contains("open/other"), "the server's log holds no address")

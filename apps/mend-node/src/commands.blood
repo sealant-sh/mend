@@ -173,15 +173,17 @@ pub fn open_workspace(ctx: Ctx, wanted: Want) -> (WorkspaceRecord, guesthost.Con
 
 /// Sets the workspace's `origin` to `w.repo` when it is one of the repository's earlier addresses:
 /// a workspace made before the change, or restored from saves made before it. An `origin` the agent
-/// or the person set is left as it is. Nothing of it stops the start: a workspace that cannot say
-/// its `origin` goes on with it as it is.
+/// or the person set is left as it is. Nothing of it stops the start or the turn: a workspace that
+/// cannot say its `origin` goes on with it as it is. The repository is the agent's, so each git is
+/// bounded (`timeout`, `FOLLOW_SECS`: `exec` waits for as long as a process runs) and runs no hook
+/// and no fsmonitor its config names.
 pub fn follow_origin(mut c: guesthost.Conn<runtime.Channel>, w: Want) needs { std.Log, std.sys.Clock, std.sys.Random } {
-    let got = try exec(mut c, w.user, ["git", "-C", REPO, "remote", "get-url", "origin"], "/", [])
+    let got = try exec(mut c, w.user, follow_git(["remote", "get-url", "origin"]), "/", [])
     let .Ok(r) = got else { return }
     if !r.ok() { return }
     let origin = std.text.from_utf8_lossy(r.out.view_of()).trim()
     if origin == w.repo || !follows(origin, w.repo_was) { return }
-    let set = try exec(mut c, w.user, ["git", "-C", REPO, "remote", "set-url", "origin", w.repo.clone()], "/", [])
+    let set = try exec(mut c, w.user, follow_git(["remote", "set-url", "origin", w.repo.clone()]), "/", [])
     let done = set is .Ok(s) && s.ok()
     std.Log.log(.Info, "node.slot", if done { "workspace ${w.id}: its origin follows its repository's new address" } else { "workspace ${w.id}: its origin could not be set to its repository's new address" }, [.Str(telemetry.SESSION_ID, w.session), .Str(telemetry.OUTCOME, if done { "followed" } else { "kept" })])
 }
@@ -573,4 +575,14 @@ priv fn printable(p: [u8]) -> str {
         }
     }
     out.to_str() ?? ""
+}
+
+/// How long each of `follow_origin`'s gits may take before `timeout` ends it.
+pub const FOLLOW_SECS: u64 = 10
+
+/// git in the workspace's repository with `args`, under `timeout`, running no hook or fsmonitor.
+pub fn follow_git(args: Vec<str>) -> Vec<str> {
+    let argv: Vec<str> = ["timeout", "-s", "KILL", "$FOLLOW_SECS", "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", REPO]
+    for a in args { argv.push(a.clone()) }
+    argv
 }

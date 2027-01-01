@@ -45,6 +45,7 @@ mend.server.after a landing, with the agent's head in it and the tree the same, 
 mend.server.after a landing, work only in the work tree is committed on the last landing, so it fast-forwards
 mend.server.an Accept-Encoding takes a coding only when it names it without q=0
 mend.server.an access key is 32 random bytes in hex and only its SHA-256 is kept
+mend.server.an address change names a rule of the policy only when it opens that repository and nothing wider
 mend.server.an agent key whose endpoint names a port is brokered on that port, and on the provider's own otherwise
 mend.server.an agent that committed beside the last landing is joined with it, never rewritten
 mend.server.an agent's own host is said once in a session, not again in a later turn, while another host is said in each

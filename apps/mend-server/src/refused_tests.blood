@@ -66,3 +66,16 @@ test "the words a session waits with for a Git answer give the commands as mend 
     assert words.contains(api.git_answer_command("without", "id:3f2a9c1e"))
     assert !words.contains("<project>")
 }
+
+test "an address change names a rule of the policy only when it opens that repository and nothing wider" {
+    let u = forge.RepoUrl { host: "github.com", path: "/acme/app.git" }
+    assert rule_only_for(api.NetworkHost { host: "github.com", ports: [443], paths: ["/acme/app.git/"] }, u)
+    assert rule_only_for(api.NetworkHost { host: "GitHub.com", ports: [443], paths: ["/acme/app.git"] }, u)
+    // The whole host, another port, a path past the repository's, another repository: not named.
+    assert !rule_only_for(api.NetworkHost { host: "github.com", ports: [443] }, u)
+    assert !rule_only_for(api.NetworkHost { host: "github.com", ports: [8443], paths: ["/acme/app.git/"] }, u)
+    assert !rule_only_for(api.NetworkHost { host: "github.com", ports: [443], paths: ["/acme/"] }, u)
+    assert !rule_only_for(api.NetworkHost { host: "github.com", ports: [443], paths: ["/acme/app.git/", "/acme/lib/"] }, u)
+    assert !rule_only_for(api.NetworkHost { host: "github.com", ports: [443], paths: ["/acme/app.gitx/"] }, u)
+    assert !rule_only_for(api.NetworkHost { host: "gitlab.com", ports: [443], paths: ["/acme/app.git/"] }, u)
+}

@@ -244,8 +244,9 @@ pub fn AddressDraft.problem(d: AddressDraft) -> str {
 }
 
 /// What an address change did: `changed` or `unchanged`, and the rules of the project's network
-/// policy whose host covers the old address or the new one, with the command that removes each:
-/// the repository is fetched through its own binding, so such a rule only opens more.
+/// policy that open the old address's repository or the new one's and nothing wider, with the
+/// command that removes each, offered as a choice: the repository is fetched through its own
+/// binding now. A rule for the whole host is not named.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct AddressAnswer {
     pub result: str
