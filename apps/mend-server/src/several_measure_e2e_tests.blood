@@ -105,12 +105,12 @@ test "a first and a second start of 1, 2 and 8 forge repositories, timed" {
                         // Would side by side help on this machine? The same clones by hand, one
                         // after another and then all at once, once the machine's own fetches are done.
                         if n == 8 {
-                            let seq = "cd /tmp && rm -rf s && mkdir s && cd s && for i in 1 2 3 4 5 6 7 8; do GIT_LFS_SKIP_SMUDGE=1 git clone -q '$base/private/m$$i.git' m$$i || exit 1; done && echo ok"
-                            let par = "cd /tmp && rm -rf p && mkdir p && cd p && for i in 1 2 3 4 5 6 7 8; do (GIT_LFS_SKIP_SMUDGE=1 git clone -q '$base/private/m$$i.git' m$$i) & done; wait && ls | wc -l"
+                            let seq = "cd /tmp && rm -rf s && mkdir s && cd s && for i in 1 2 3 4 5 6 7 8; do GIT_LFS_SKIP_SMUDGE=1 git clone -q \"$base/private/m$$i.git\" m$$i || exit 1; done && echo ok"
+                            let par = "cd /tmp && rm -rf p && mkdir p && cd p && for i in 1 2 3 4 5 6 7 8; do (GIT_LFS_SKIP_SMUDGE=1 git clone -q \"$base/private/m$$i.git\" m$$i) & done; wait && ls | wc -l"
                             for (label, cmd) in [("one after another", seq.clone()), ("all at once", par.clone()), ("one after another, again", seq.clone()), ("all at once, again", par.clone())] {
                                 let c0 = std.sys.Clock.now()
                                 let got = try in_workspace(r, sid, "agent", cmd)
-                                report_lines.push("several measure: 8 bare clones inside the workspace, $label: ${(std.sys.Clock.now() - c0) / 1_000_000} ms (${if got is .Ok(b) { std.text.show(b.stdout) } else { "failed" }})")
+                                report_lines.push("several measure: 8 bare clones inside the workspace, $label: ${(std.sys.Clock.now() - c0) / 1_000_000} ms (${if got is .Ok(b) { "${std.text.show(b.stdout)} ${std.text.show(b.stderr)}" } else { "failed" }})")
                             }
                             let cores = try in_workspace(r, sid, "agent", "nproc")
                             report_lines.push("several measure: cores in the workspace: ${if cores is .Ok(b) { std.text.show(b.stdout) } else { "?" }}")
