@@ -18,7 +18,7 @@ pub const ASK_EARLIER_MAX: u64 = 200
 
 /// One look of the askers: one landing of an agent's call whose commit is made and that has asked
 /// nothing yet, asked. Whether it did one.
-pub fn asker_once(r: Repos, logins: Option<LoginKey>) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+pub fn asker_once(r: Repos, logins: Option<LoginKey>) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     let due = store.asks_due()?
     first_taken(due) { l =>
         let slot = "ask:${l.id}"
@@ -29,7 +29,7 @@ pub fn asker_once(r: Repos, logins: Option<LoginKey>) -> bool needs { std.Log, s
     }?
 }
 
-priv fn ask_one(r: Repos, logins: Option<LoginKey>, l: store.LandingRow) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+priv fn ask_one(r: Repos, logins: Option<LoginKey>, l: store.LandingRow) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     // Another asker, or the lander, may have moved it on since the read.
     let .Some(now) = store.landing(l.id)? else { return false }
     if now.state != "asking" || store.publish_request_of(l.id)? is .Some(_) { return false }
@@ -51,7 +51,7 @@ priv fn end_asking(l: store.LandingRow, to: str, why: str) needs { std.Log, sql.
 
 /// Asks the person about landing `l`, or refuses it without asking: one the search finds a secret
 /// in, or cannot search, or that the person declined before in the turn.
-pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return end_asking(l, "failed", "its checkpoint is gone")? }
     if store.declined_in_turn(l.session_id, l.turn_id, l.branch, cp.tree_id)? { return end_asking(l, "refused", DECLINED_AGAIN)? }
     let ends = match move ask_ends(c, r, l.checkpoint_n)? {
@@ -100,9 +100,20 @@ pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: sto
     let (forge_runs, earlier, earlier_cut) = ask_lists(all, runs, ends.files, pushed.paths)
     let login = ""
     let kind = tools.Forge.Unknown
-    if gitrepo.is_url(c.repo) && push_decision(l.by_id, l.session_id, c.repo)?.login is .Some(gl) {
+    let decision: Option<PushDecision> = if gitrepo.is_url(c.repo) { .Some(push_decision(l.by_id, l.session_id, c.repo)?) } else { .None }
+    if decision is .Some(d) && d.login is .Some(gl) {
         login = gl.account.clone()
         kind = match forge.Kind.parse(gl.forge) { .Some(k) => if k == forge.Kind.GitLab { tools.Forge.GitLab } else { tools.Forge.GitHub }, .None => tools.Forge.Unknown }
+    }
+    // A pull request's base as the person is shown it, and as it opens: the one the agent named,
+    // or the repository's default branch read from its forge now, never a default found later.
+    let shown = BaseShown {}
+    if pull is .Some(p) {
+        let read: Result<str, str> = match decision { .Some(d) => default_branch_of(logins, d, l.session_id), .None => .Err("the project's repository is not reached over HTTPS") }
+        match ask_base(p.base, read) {
+            .Shown(b) => { shown = b },
+            .Unread(why) => return end_asking(l, "refused", base_unread_words(c.repo, why))?,
+        }
     }
     // Whom the text that goes out notifies: a pull request's description as the forge renders
     // it, and its title and every commit message the push sends (the agent's own; Mend's names no
@@ -120,22 +131,20 @@ pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: sto
             for x in tools.links_in(t) { links.push(api.AskLink { words: x.words.clone(), address: x.address.clone(), image: x.image }) }
         }
     }
-    let default_base = gitrepo.default_branch(r.git, c.repo)
     let ask = api.PublishAsk {
         tool: if pull.is_some() { "pull_request" } else { "land" }, landing: l.id.clone(), branch: l.branch.clone(), repository: c.repo.clone(), login,
         checkpoint: if l.checkpoint_n > 0 { l.checkpoint_n.to_u64() } else { 0 }, commit: l.commit_id.clone(), saved_at: cp.registered_at.clone(),
         files: ends.files.clone(), cut: ends.cut, files_count: all.len(),
         forge_runs_count: forge_runs.len(), forge_runs, forge_runs_unknown: unknown,
         commits: pushed.commits, earlier, earlier_cut,
-        base: match pull { .Some(p) => if p.base.is_empty() { default_base.clone() } else { p.base.clone() }, .None => "" },
-        base_default: if pull.is_some() { default_base.clone() } else { "" },
+        base: shown.base.clone(), base_default: shown.base_default.clone(), base_default_unread: shown.unread,
         title: match pull { .Some(p) => p.title.clone(), .None => "" },
         body: match pull { .Some(p) => p.body.clone(), .None => "" },
         notifies: tools.notifies(markdown, kind, plain), links,
     }
     let data = bounded_ask(bounded_lists(ask))
     let title = match pull {
-        .Some(p) => "The agent wants to open a pull request from ${l.branch} into ${if p.base.is_empty() { if default_base.is_empty() { "the default branch" } else { default_base } } else { p.base }} of ${if c.repo.is_empty() { "the project's repository" } else { c.repo }}",
+        .Some(_) => "The agent wants to open a pull request from ${l.branch} into ${shown.base} of ${if c.repo.is_empty() { "the project's repository" } else { c.repo }}",
         .None => "The agent wants to push ${l.branch} to ${if c.repo.is_empty() { "the project's repository" } else { c.repo }}",
     }
     if !store.open_publish_request(l.session_id, l.turn_id, l.id, "publish-${l.id}", title, data, store.REQUEST_WAIT_S)? {
@@ -144,6 +153,39 @@ pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: sto
     std.Log.log(.Info, "server.tools", "session ${l.session_id}: landing ${l.id} asks the person, ${all.len()} files, ${pushed.commits} commits", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, "asked")])
     Hub.changed(l.session_id)
     Hub.kick()
+}
+
+/// The base an ask for a pull request shows and opens into (`base`), the repository's default
+/// branch shown beside it (`base_default`), and whether that default could not be read
+/// (`unread`), so that a missing mark is never taken for a good sign.
+pub struct BaseShown {
+    pub base: str = ""
+    pub base_default: str = ""
+    pub unread: bool = false
+}
+
+/// What an ask for a pull request does with its base, once the repository's default branch was
+/// read, or not.
+pub enum AskBase {
+    Shown(BaseShown)
+    /// None was named and the default could not be read: nothing is asked, in these words.
+    Unread(str)
+}
+
+/// The base shown for one the agent named (`named`, "" for none), with the default branch as it
+/// was read (`read`): always a name, and that name is what opens. With none named and no default,
+/// there is nothing to show.
+pub fn ask_base(named: str, read: Result<str, str>) -> AskBase {
+    match read {
+        .Ok(d) => .Shown(BaseShown { base: if named.is_empty() { d.clone() } else { named.clone() }, base_default: d.clone(), unread: false }),
+        .Err(why) => if named.is_empty() { .Unread(why.clone()) } else { .Shown(BaseShown { base: named.clone(), base_default: "", unread: true }) },
+    }
+}
+
+/// What the agent is told when none was named and the default branch could not be read: so it can
+/// call again, or name a base.
+pub fn base_unread_words(repo: str, why: str) -> str {
+    "the default branch of ${if repo.is_empty() { "the project's repository" } else { repo }} could not be read ($why), so the person could not be shown a base; call pull_request again, or name its base with `base`"
 }
 
 /// The files a forge runs, as `files` (the change's list as shown) has each, and the paths earlier

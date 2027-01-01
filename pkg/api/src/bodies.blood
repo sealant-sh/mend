@@ -169,6 +169,9 @@ pub struct PublishAsk {
     /// that is not it is shown marked.
     @std.Json(omit_empty) pub base: str = ""
     @std.Json(omit_empty) pub base_default: str = ""
+    /// The repository's default branch could not be read when this was asked: `base` is the one
+    /// the agent named, and whether it is the default is not known.
+    pub base_default_unread: bool = false
     @std.Json(omit_empty) pub title: str = ""
     @std.Json(omit_empty) pub body: str = ""
     /// Read by the server from the title and description (`pull_request`) and from every commit

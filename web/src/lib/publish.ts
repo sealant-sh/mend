@@ -15,6 +15,9 @@ export const opensPull = (p: PublishAsk): boolean => p.tool === "pull_request";
 export const yesWords = (p: PublishAsk): string => (opensPull(p) ? "Open it" : "Push it");
 
 /** A pull request into a branch that is not the repository's default, which the card marks. */
+/** The repository's default branch could not be read when the person was asked: a base left unmarked is no good sign then. */
+export const baseDefaultUnread = (p: PublishAsk): boolean => opensPull(p) && p.base_default_unread === true;
+export const BASE_DEFAULT_UNREAD = "the repository's default branch could not be read, so whether this is it is not known";
 export const baseNotDefault = (p: PublishAsk): boolean => opensPull(p) && (p.base ?? "") !== "" && (p.base_default ?? "") !== "" && p.base !== p.base_default;
 
 /** ", and N more" when a list the ask holds is cut (its count in all is more than it shows), or "". */

@@ -55,7 +55,7 @@
         - group "The title": Fix the login redirect loop
         - paragraph: Description, exactly as github.com will get it
         - group "The description": "Fixes #41. The redirect now stops after the first 302. <!-- hidden from readers --> See [the docs](https://example.com/phish) ⟨U+202E⟩txt.exe"
-        - paragraph: "It would notify: @alice, @acme/security, #41"
+        - paragraph: "It would notify, or close: @alice, @acme/security, #41"
         - paragraph: "Its links go to:"
         - list:
           - listitem: “the docs” → https://example.com/phish

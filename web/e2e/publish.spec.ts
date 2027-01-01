@@ -267,10 +267,45 @@ test("an ask to open a pull request shows its title and description exactly as t
   await expect(card.getByLabel("The title")).toHaveText("Fix the login redirect loop");
   // Raw: the comment and the link's address are there as they will be sent, and the override marked.
   await expect(card.getByLabel("The description")).toHaveText("Fixes #41. The redirect now stops after the first 302.\n<!-- hidden from readers -->\nSee [the docs](https://example.com/phish) ⟨U+202E⟩txt.exe");
-  await expect(card).toContainText("It would notify: @alice, @acme/security, #41");
+  await expect(card).toContainText("It would notify, or close: @alice, @acme/security, #41");
   await expect(card).toContainText("“the docs” → https://example.com/phish");
   await expect(card.getByRole("button")).toHaveText(["See the change", "Open it", "Don't"]);
   await expectAccessible(page);
+});
+
+test("an ask to open a pull request whose lists the server cut says how many more it would notify and how many more links there are", async ({ page, server, ada, pg }) => {
+  const { id, turn } = await session(server, ada);
+  appendEvent(pg, server, id, turn, "turn.running", { turn_id: turn });
+  // The server keeps the first 200 it would notify and the first 100 links, and counts them all.
+  askedToPublish(pg, server, id, turn, "r1", {
+    ...land(),
+    tool: "pull_request",
+    files: [file("src/login.ts")],
+    forge_runs: [],
+    base: "main",
+    title: "Fix the login redirect loop",
+    body: "Fixes #41.",
+    notifies: ["@alice", "#41"],
+    notifies_count: 1_202,
+    links: [{ words: "the docs", address: "https://example.com/docs" }],
+    links_count: 41,
+  });
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${id}`);
+  const card = page.getByRole("region", { name: "The agent asks to open a pull request" });
+  await expect(card).toContainText("It would notify, or close: @alice, #41, and 1,200 more");
+  await expect(card.getByRole("listitem").filter({ hasText: "and 40 more" })).toHaveText("and 40 more");
+  await expectAccessible(page);
+});
+
+test("an ask to push a branch whose commits would notify more than the server kept says how many more", async ({ page, server, ada, pg }) => {
+  const { id, turn } = await session(server, ada);
+  appendEvent(pg, server, id, turn, "turn.running", { turn_id: turn });
+  askedToPublish(pg, server, id, turn, "r1", { ...land(), files: [file("src/login.ts")], forge_runs: [], notifies: ["@bob"], notifies_count: 3 });
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${id}`);
+  const card = page.getByRole("region", { name: "The agent asks to push a branch" });
+  await expect(card).toContainText("Its commits' messages would notify, or close: @bob, and 2 more");
 });
 
 test("a description of 65,536 characters, every one marked, two kinds alternating, scrolls in its box, and the card answers within a second on a CPU four times slower", async ({ page, server, ada, pg }) => {

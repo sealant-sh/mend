@@ -89,4 +89,9 @@ test "a pull request's ask shows its title and description raw, every hidden par
     let b = a.clone()
     b.base = "main"
     assert !publish_text(b, "ab12cd34").contains("NOT the default")
+    // The default unread when asked: said so, never left unmarked.
+    let c = a.clone()
+    c.base_default = ""
+    c.base_default_unread = true
+    assert publish_text(c, "ab12cd34").contains("into `release` (the repository's default branch could not be read, so whether this is it is not known)")
 }

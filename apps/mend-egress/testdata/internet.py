@@ -23,7 +23,8 @@ A UDP echo listens too, on the port ports.json calls "udp".
   /api/v3/repos/O/R[/pulls[/N]]
                     GitHub's pull requests, as its REST documentation (2022-11-28) gives them,
                     for the repositories under DIR/smart (O is `private` or `open`), with the
-                    same Bearer token: the repository (default branch `main`), the open pull
+                    same Bearer token: the repository (its default branch from DIR/repo-default,
+                    else `main`; 502 while DIR/repo-read-down exists), the open pull
                     requests from `head` into `base`, one made (422 when one is open already, or
                     the branch has no commits the base lacks), and one by its number. They are
                     kept in DIR/pulls.json, which a test edits to merge or close one as GitHub
@@ -254,7 +255,7 @@ async def read_chunked(reader):
 
 
 def gh_reply(writer, status, doc):
-    reason = {200: "OK", 201: "Created", 401: "Unauthorized", 404: "Not Found", 422: "Unprocessable Entity"}.get(status, "OK")
+    reason = {200: "OK", 201: "Created", 401: "Unauthorized", 404: "Not Found", 422: "Unprocessable Entity", 502: "Bad Gateway"}.get(status, "OK")
     body = json.dumps(doc).encode()
     writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nX-GitHub-Api-Version-Selected: 2022-11-28\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
 
@@ -318,8 +319,10 @@ async def gh_pulls(writer, method, target, auth, body_in):
     except (OSError, ValueError):
         pulls = []
     mine = [p for p in pulls if p["owner"] == owner and p["repo"] == repo]
-    if len(parts) == 2 and method == "GET":
-        gh_reply(writer, 200, {"id": 1, "name": repo, "full_name": f"{owner}/{repo}", "private": owner == "private", "default_branch": "main", "allow_merge_commit": "merge" in gh_methods(), "allow_squash_merge": "squash" in gh_methods(), "allow_rebase_merge": "rebase" in gh_methods()})
+    if len(parts) == 2 and method == "GET" and os.path.exists(os.path.join(DIR, "repo-read-down")):
+        gh_reply(writer, 502, {"message": "Server Error"})
+    elif len(parts) == 2 and method == "GET":
+        gh_reply(writer, 200, {"id": 1, "name": repo, "full_name": f"{owner}/{repo}", "private": owner == "private", "default_branch": gl_file("repo-default", "main"), "allow_merge_commit": "merge" in gh_methods(), "allow_squash_merge": "squash" in gh_methods(), "allow_rebase_merge": "rebase" in gh_methods()})
     elif len(parts) == 3 and parts[2] == "pulls" and method == "GET":
         head = query.get("head", [""])[0]
         base = query.get("base", [""])[0]

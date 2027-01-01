@@ -100,3 +100,16 @@ test "a pushed branch whose pull request is another, opened before this call, is
     assert r.contains("Pushed mend/fix-login") && r.contains("opened before this call") && r.contains("this call's title and description were not used, and it opened none")
     assert r.contains("\"opened\":false") && !r.contains("opened pull request")
 }
+
+test "a pull request's base is always a name when asked, the default as read from the forge then, and with none named and no default read nothing is asked" {
+    // None named: the default branch, as read, is the base shown and the one that opens.
+    assert ask_base("", .Ok("trunk")) is .Shown(b) && b.base == "trunk" && b.base_default == "trunk" && !b.unread
+    // One named: kept, with the default beside it, so one that isn't the default is marked.
+    assert ask_base("release", .Ok("main")) is .Shown(b2) && b2.base == "release" && b2.base_default == "main" && !b2.unread
+    // Named, and the default unread: asked all the same, and the card says it could not be read.
+    assert ask_base("release", .Err("the server could not reach GitHub")) is .Shown(b3) && b3.base == "release" && b3.base_default.is_empty() && b3.unread
+    // None named, and the default unread: not asked, in words that say how to go on.
+    assert ask_base("", .Err("the server could not reach GitHub")) is .Unread(why) && why == "the server could not reach GitHub"
+    let words = base_unread_words("https://github.com/acme/app", "the server could not reach GitHub")
+    assert words.contains("default branch of https://github.com/acme/app could not be read (the server could not reach GitHub)") && words.contains("call pull_request again, or name its base")
+}

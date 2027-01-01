@@ -426,11 +426,14 @@ by running them with no network:
 - **One ask for the push and the pull request together.** The call lands as `land` does: the mid-turn save, the checkpoint and the commit. Its landing carries what the pull request is to be (`landings.pull_ask`, migration 30).
   - The `publish` request shows, with `tool: "pull_request"`:
     - the title and description raw, every hidden character made visible;
-    - the base, marked when it is not the repository's default (`base_default`);
+    - the base, always by its name, marked when it is not the repository's default (`base_default`);
     - whom it would notify, and each link's words beside its real address.
   - The console and `mend answer` draw it from the same server-made lists.
   - The secrets search takes the title and the description as two more places.
   - A branch that already holds this work, from an earlier landing, is asked about all the same; it is never "nothing".
+- **The base is read from the forge when the person is asked.** Before asking, the asker reads the repository from its forge with the owner's Git login, as a pusher does, within `ASK_FACTS_MS` (5 s; `default_branch_of`). Its default branch is `base_default`, and it is the `base` when the agent named none. So the person always sees a name, and that name is the one it opens into, even when the default changes before their yes (`ask_tool_pull` takes the base from the ask). When the default cannot be read (`ask_base`):
+  - with a base named, the person is asked all the same, and the ask says so (`base_default_unread`). The console and `mend answer` then say that whether this is the default is not known, so that a missing mark is never taken for a good sign;
+  - with none named, nothing is asked or pushed. The call ends `refused`, in words that say the default branch could not be read and that the agent can call again or name its base.
 - **Once it is pushed, the pull request is asked for in the same transaction** that marks the landing pushed, as the person who said yes saw it. A pusher makes it through the forge's API, as JSON, with that person's login (`push_pull`), and finds an open one before it makes one. So a cut channel, a repeated call or a server started again never makes a second.
 - **One already open.** A call for a branch whose pull request is asked, open or being merged answers at once with it (its number, address and state). It pushes nothing and asks nothing, and says plainly that this call's title and description were not used. To change what the branch holds, the agent calls `land` with the same name.
 - **Half done is said so.** The forge may refuse the pull request after the push: a base that does not exist, no right to open one. The agent is then told that the branch is on the forge and why there is no pull request, and the person reads the same in the pull request's state. That is not "not done".

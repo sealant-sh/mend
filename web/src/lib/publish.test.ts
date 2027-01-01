@@ -4,7 +4,7 @@ import { answerWords } from "#/components/request-card.tsx";
 
 import { whichQuery } from "./change.ts";
 import { EMPTY, fold, type PublishAsk, type Request, type SessionEvent } from "./conversation.ts";
-import { baseNotDefault, moreWords, commitsWords, descriptionWords, filesCount, firstMarks, forgeRunsCount, forgeRunsWords, hostOf, linksUnknownWords, noAnswerWords, notifiesWords, publishOutcome, savedAt, yesWords } from "./publish.ts";
+import { baseDefaultUnread, baseNotDefault, moreWords, commitsWords, descriptionWords, filesCount, firstMarks, forgeRunsCount, forgeRunsWords, hostOf, linksUnknownWords, noAnswerWords, notifiesWords, publishOutcome, savedAt, yesWords } from "./publish.ts";
 
 /** An ask to push, as 8a's `turn.request` says it (docs/blood-git-logins.md, 8). */
 const land: PublishAsk = {
@@ -48,6 +48,10 @@ describe("an ask to publish", () => {
     expect(baseNotDefault({ ...pull, base: "main", base_default: "main" })).toBe(false);
     expect(baseNotDefault({ ...pull, base: "release" })).toBe(false);
     expect(baseNotDefault({ ...land, base: "release", base_default: "main" })).toBe(false);
+    // The default unread when asked: said so on a pull request's ask, never on a branch's.
+    expect(baseDefaultUnread({ ...pull, base: "release", base_default_unread: true })).toBe(true);
+    expect(baseDefaultUnread({ ...pull, base: "release", base_default_unread: false })).toBe(false);
+    expect(baseDefaultUnread({ ...land, base_default_unread: true })).toBe(false);
     expect(notifiesWords(pull)).toBe("It would notify, or close:");
     expect(notifiesWords(land)).toBe("Its commits' messages would notify, or close:");
     // A list the ask holds cut: how many more there are; none when all are shown, or an older server's.

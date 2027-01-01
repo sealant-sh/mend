@@ -11888,6 +11888,11 @@
                       "type": "string",
                       "default": ""
                     },
+                    "base_default_unread": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "The repository's default branch could not be read when this was asked: `base` is the one\nthe agent named, and whether it is the default is not known."
+                    },
                     "title": {
                       "type": "string",
                       "default": ""
@@ -16367,6 +16372,11 @@
                   "base_default": {
                     "type": "string",
                     "default": ""
+                  },
+                  "base_default_unread": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "The repository's default branch could not be read when this was asked: `base` is the one\nthe agent named, and whether it is the default is not known."
                   },
                   "title": {
                     "type": "string",

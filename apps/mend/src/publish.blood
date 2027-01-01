@@ -45,7 +45,8 @@ pub fn publish_text(a: api.PublishAsk, short: str) -> str {
     let repo = if a.repository.is_empty() { "the project's repository" } else { shown(a.repository) }
     if a.tool == "pull_request" {
         let into = if a.base.is_empty() { "the default branch" } else { "`${shown(a.base)}`" }
-        let marked = if !a.base.is_empty() && !a.base_default.is_empty() && a.base != a.base_default { " (NOT the default branch, `${shown(a.base_default)}`)" } else { "" }
+        // A mark that could not be made is said, never left out: no mark is no good sign then.
+        let marked = if a.base_default_unread { " (the repository's default branch could not be read, so whether this is it is not known)" } else if !a.base.is_empty() && !a.base_default.is_empty() && a.base != a.base_default { " (NOT the default branch, `${shown(a.base_default)}`)" } else { "" }
         lines.push("The agent wants to open a pull request from `${a.branch}` into $into$marked on $repo$under, pushing the change saved at ${saved_words(a.saved_at)} (commit `${short_commit(a.commit)}`) first.")
         lines.push("Its title and description are the agent's, exactly as the forge is sent them; each character that hides what they are is shown as its code point.")
         lines.push("Title: ${shown(a.title)}")

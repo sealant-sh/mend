@@ -159,12 +159,13 @@ test "an agent's pull_request asks once with its text as written, opens it byte 
             put_pr_args(r, sid, PrArgs { name: "half", title: "Into a branch that is not there", base: "no-such-base" })?
             let t3 = prompt(port, r.key, sid, "pr:half", mut failures)?
             let q3 = open_publish(port, r.key, sid, 240_000)
+            check(mut failures, q3 is .Some(x) && x.publish is .Some(a) && a.base == "no-such-base" && a.base_default == "main" && !a.base_default_unread, "a base that is not the default is asked with the default beside it, so it is marked: ${std.text.show(q3)}")
             if q3 is .Some(x) {
                 let _ = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"accept\"}")?
             }
             let got3 = call_answer(r, sid, "half", 1, 300_000)
             check(mut failures, got3.contains("Pushed mend/half") && got3.contains("but there is no pull request") && got3.contains("\"isError\":false"), "half done, said so: $got3")
-            let pushed_half = forge_ref(f, "private/app.git", "refs/heads/mend/half")
+            let pushed_half = forge_ref(f, "private/app", "refs/heads/mend/half")
             check(mut failures, !pushed_half.is_empty(), "the branch is on the forge")
             let _ = read_until_settled(port, r.key, sid, t3, 300_000)?
             // Called again with a base that is there: nothing new to push, the person is asked
@@ -178,9 +179,50 @@ test "an agent's pull_request asks once with its text as written, opens it byte 
             }
             let got3b = call_answer(r, sid, "half", 2, 300_000)
             check(mut failures, got3b.contains("opened pull request #2"), "the pull request opens, with no second push: $got3b")
-            check(mut failures, forge_ref(f, "private/app.git", "refs/heads/mend/half") == pushed_half, "the branch is where it was")
+            check(mut failures, forge_ref(f, "private/app", "refs/heads/mend/half") == pushed_half, "the branch is where it was")
             check(mut failures, gh_pull_rows(f).any({ x => x.0 == 2 && x.3 == "main" && x.4 == "mend/half" }) && gh_pull_rows(f).len() == 2, "GitHub has #2 from mend/half into main, and no more: ${gh_pulls(f)}")
             let _ = read_until_settled(port, r.key, sid, t3b, 300_000)?
+
+            // 3c. None named: the person is shown the default branch as the forge has it when
+            // asked, and that is where it opens, though the default changes before the yes.
+            let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'moved\\n' >> landed.txt")?
+            put_pr_args(r, sid, PrArgs { name: "moved", title: "Into the default as shown" })?
+            let t3c = prompt(port, r.key, sid, "pr:moved", mut failures)?
+            let q3c = open_publish(port, r.key, sid, 240_000)
+            check(mut failures, q3c is .Some(x) && x.publish is .Some(a) && a.base == "main" && a.base_default == "main" && x.title.contains("into main of"), "asked with the default branch by its name: ${std.text.show(q3c)}")
+            let _ = sh_run("printf 'develop' > '${f.dir}/repo-default'")?
+            if q3c is .Some(x) {
+                let _ = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"accept\"}")?
+            }
+            let got3c = call_answer(r, sid, "moved", 1, 300_000)
+            check(mut failures, got3c.contains("opened pull request #3"), "it opens: $got3c")
+            check(mut failures, gh_pull_rows(f).any({ x => x.0 == 3 && x.3 == "main" && x.4 == "mend/moved" }), "into main, the one shown, not the default of the moment: ${gh_pulls(f)}")
+            let _ = sh_run("rm -f -- '${f.dir}/repo-default'")?
+            let _ = read_until_settled(port, r.key, sid, t3c, 300_000)?
+
+            // 3d. The default cannot be read, with a base named: asked all the same, saying it
+            // could not be read, so the missing mark is never a good sign.
+            let _ = sh_run("touch '${f.dir}/repo-read-down'")?
+            let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'unread\\n' >> landed.txt")?
+            put_pr_args(r, sid, PrArgs { name: "unread", title: "Named, the default unread", base: "main" })?
+            let t3d = prompt(port, r.key, sid, "pr:unread", mut failures)?
+            let q3d = open_publish(port, r.key, sid, 240_000)
+            check(mut failures, q3d is .Some(x) && x.publish is .Some(a) && a.base == "main" && a.base_default.is_empty() && a.base_default_unread, "asked, the default said to be unread: ${std.text.show(q3d)}")
+            if q3d is .Some(x) {
+                let _ = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"decline\"}")?
+            }
+            let _ = call_answer(r, sid, "unread", 1, 300_000)
+            let _ = read_until_settled(port, r.key, sid, t3d, 300_000)?
+
+            // 3e. The default cannot be read, with none named: nothing is asked or pushed, and
+            // the agent is told how to go on.
+            put_pr_args(r, sid, PrArgs { name: "nobase", title: "None named, the default unread" })?
+            let t3e = prompt(port, r.key, sid, "pr:nobase", mut failures)?
+            let got3e = call_answer(r, sid, "nobase", 1, 300_000)
+            check(mut failures, got3e.contains("could not be read") && got3e.contains("name its base") && got3e.contains("\"isError\":true"), "not asked, said so, with how to go on: $got3e")
+            check(mut failures, forge_ref(f, "private/app", "refs/heads/mend/nobase").is_empty(), "and mend/nobase is not on the forge")
+            let _ = sh_run("rm -f -- '${f.dir}/repo-read-down'")?
+            let _ = read_until_settled(port, r.key, sid, t3e, 300_000)?
 
             // 4. A project secret in the title: refused before anything is asked, in words that
             // name where and never the value. One under 8 bytes is not searched for.
