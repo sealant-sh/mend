@@ -110,7 +110,8 @@ test "an agent's call of land starts one landing, asks once, takes only yes or n
                 assert landing_step(l4.id, "deriving", "committing", "", 7, 7, "", false)?
                 assert landing_step(l4.id, "committing", "asking", "", 7, 7, "f".repeat(40), true)?
                 let rid4 = "publish-${l4.id}"
-                assert open_publish_request(sid, tid, l4.id, rid4, "yes just in time", ask, 3_600)?
+                let ask4 = std.json.encode(api.PublishAsk { tool: "land", landing: l4.id.clone(), branch: "mend/u", repository: "/tmp/repo", login: "", checkpoint: 7, commit: "f".repeat(40), saved_at: "2027-01-01T00:00:00Z", files: [] })
+                assert open_publish_request(sid, tid, l4.id, rid4, "yes just in time", ask4, 3_600)?
                 assert answer_request(ans, sid, rid4, "accept", [], "owner")? == .Taken
                 sql.tx({ mut tx => close_turn_requests(tx, tid)? })?
                 let kept = publish_request_of(l4.id)? ?? fail sql.Error.NotFound
@@ -170,7 +171,8 @@ test "a call of the next turn is taken once the turn of a landing still asking i
                 let .Started(l3) = start_tool_call(g, sid, "tool-third0000000000000000000", t3.id, "mend/c", 1_700_000_000, 7, "busy", "over words", "gone words")? else { fail sql.Error.Decode }
                 assert landing_step(l3.id, "deriving", "committing", "", 7, 7, "", false)?
                 assert landing_step(l3.id, "committing", "asking", "", 7, 7, "d".repeat(40), true)?
-                assert open_publish_request(sid, t3.id, l3.id, "publish-${l3.id}", "asks", ask, 3_600)?
+                let ask3 = std.json.encode(api.PublishAsk { tool: "land", landing: l3.id.clone(), branch: "mend/c", repository: "/tmp/repo", login: "", checkpoint: 7, commit: "d".repeat(40), saved_at: "2027-01-01T00:00:00Z", files: [] })
+                assert open_publish_request(sid, t3.id, l3.id, "publish-${l3.id}", "asks", ask3, 3_600)?
                 let .Some(ans) = grant_as(ada, .AnswerRequest, sid)? else { fail sql.Error.Decode }
                 assert answer_request(ans, sid, "publish-${l3.id}", "accept", [], "owner")? == .Taken
                 sql.tx({ mut tx => close_turn_requests(tx, t3.id)? })?
@@ -179,6 +181,26 @@ test "a call of the next turn is taken once the turn of a landing still asking i
                 let _ = sql"UPDATE turns SET phase = 'running' WHERE id = ${t4.id}::uuid".exec()?
                 assert start_tool_call(g, sid, "tool-fourth000000000000000000", t4.id, "mend/d", 1_700_000_000, 9, "busy", "over words", "gone words")? is .Busy(_)
                 assert (landing(l3.id)? ?? fail sql.Error.NotFound).state == "asking"
+                assert landing_step(l3.id, "asking", "failed", "ended by the test", 7, 7, "d".repeat(40), true)?
+                // A yes is only for what was shown: an ask that does not read as a PublishAsk (one
+                // of a shape this server does not know), or that is another landing's, is never
+                // accepted; a no always is.
+                for k in 0u64..2 {
+                    let .Some(tk) = p_queue_prompt(ada, sid, "land:e$k")? else { fail sql.Error.NotFound }
+                    let _ = sql"UPDATE turns SET phase = 'running' WHERE id = ${tk.id}::uuid".exec()?
+                    let .Started(lk) = start_tool_call(g, sid, "tool-unread${k}0000000000000000000", tk.id, "mend/e$k", 1_700_000_000, 11 + k.to_i64(), "busy", "over words", "gone words")? else { fail sql.Error.Decode }
+                    assert landing_step(lk.id, "deriving", "committing", "", 11 + k.to_i64(), 11 + k.to_i64(), "", false)?
+                    assert landing_step(lk.id, "committing", "asking", "", 11 + k.to_i64(), 11 + k.to_i64(), "e".repeat(40), true)?
+                    let rk = "publish-${lk.id}"
+                    // Round 0: its own ask, then the row's copy made one this server cannot read (the
+                    // record keeps what was shown). Round 1: another landing's ask.
+                    let own = std.json.encode(api.PublishAsk { tool: "land", landing: lk.id.clone(), branch: "mend/e$k", repository: "/tmp/repo", login: "", checkpoint: 11, commit: "e".repeat(40), saved_at: "2027-01-01T00:00:00Z", files: [] })
+                    assert open_publish_request(sid, tk.id, lk.id, rk, "asks", if k == 0 { own } else { ask3 }, 3_600)?
+                    if k == 0 { let _ = sql"UPDATE agent_requests SET data = '{}' WHERE session_id = $sid::uuid AND id = $rk".exec()? }
+                    assert answer_request(ans, sid, rk, "accept", [], "owner")? is .Invalid { .. }
+                    assert answer_request(ans, sid, rk, "decline", [], "owner")? == .Taken
+                    assert landing_step(lk.id, "asking", "declined", "declined by the test", 11 + k.to_i64(), 11 + k.to_i64(), "e".repeat(40), true)?
+                }
             }
         }
         provide { tls.Disabled } { pool.close() }

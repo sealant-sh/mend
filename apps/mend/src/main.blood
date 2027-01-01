@@ -1647,11 +1647,12 @@ priv fn answer(mut io: Io, at: Endpoint, wanted: str, request: str, decision: st
     // A publish is shown whole, and asked on its own: yes or no.
     if r.kind == "publish" {
         if decision.is_empty() {
-            if r.publish is .Some(a) { out_text(publish_text(a, short)) } else { say("the agent asks to publish: ${clean_text(r.title)}. Answer it with --accept or --decline.") }
+            if r.publish is .Some(a) { out_text(publish_text(a, short)) } else { say("the agent asks to publish: ${clean_text(r.title)}. $PUBLISH_UNSHOWN") }
             fail done(2)
         }
-        if decision != "accept" && decision != "decline" {
-            say("each publish is asked on its own: answer it with --accept or --decline.")
+        // A yes is only for what was shown: one this mend cannot show is never accepted.
+        if publish_refusal(r.publish is .Some(_), decision) is .Some(why) {
+            say(why)
             fail done(2)
         }
     }

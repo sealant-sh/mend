@@ -99,6 +99,12 @@ pub fn open_publish_request(session_id: str, turn_id: str, landing: str, id: str
     })?
 }
 
+/// Whether publish request `r`'s `data` reads as an `api.PublishAsk` of its own landing.
+priv fn publish_readable(r: RequestRow) -> bool {
+    let read: Option<api.PublishAsk> = try std.json.decode<api.PublishAsk>(r.data)
+    read is .Some(a) && !r.landing_id.is_empty() && a.landing == r.landing_id
+}
+
 /// The `publish` request of landing `landing`, if it has one.
 pub fn publish_request_of(landing: str) -> Option<RequestRow> needs { sql.Db } fails { sql.Error } {
     let select = request_select()
@@ -178,6 +184,9 @@ pub fn answer_request(g: access.Grant, session_id: str, id: str, decision: str, 
         if r.state != "open" { return .Gone { state: r.state.clone(), why: r.why.clone() } }
         // A publish is asked on its own, each time: yes or no.
         if r.kind == "publish" && ((decision != "accept" && decision != "decline") || !answers.is_empty()) { return .Invalid { why: "a publish request takes accept or decline: each publish is asked on its own" } }
+        // A yes is only for what was shown: an ask that does not read as this landing's is
+        // never accepted, whatever showed it.
+        if r.kind == "publish" && decision == "accept" && !publish_readable(r) { return .Invalid { why: "this publish request's ask can't be read, so it can't be accepted: decline it" } }
         if !claim_op(tx, owner, op, session_id)? { return .NotFound }
         let clean: Vec<AnswerDoc> = []
         for a in answers { clean.push(AnswerDoc { question: without_nul(a.question), answer: without_nul(a.answer) }) }

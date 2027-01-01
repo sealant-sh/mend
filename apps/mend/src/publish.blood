@@ -24,6 +24,18 @@ priv fn saved_words(at: str) -> str {
 
 priv fn short_commit(c: str) -> str { if c.len() > 7 { c[0..7].clone() } else { c.clone() } }
 
+/// What `mend answer` says of a publish request it cannot show: it is never accepted here, since
+/// a yes is only for what was shown.
+pub const PUBLISH_UNSHOWN: str = "mend can't show what this asks, so it can't be accepted here: answer --decline, or update mend."
+
+/// Whether `mend answer` refuses `decision` on a publish request, and its words: anything but a yes
+/// or a no, and a yes to an ask it cannot show (`shown` false).
+pub fn publish_refusal(shown: bool, decision: str) -> Option<str> {
+    if decision != "accept" && decision != "decline" { return .Some("each publish is asked on its own: answer it with --accept or --decline.") }
+    if decision == "accept" && !shown { return .Some(PUBLISH_UNSHOWN) }
+    .None
+}
+
 /// What `mend answer` prints of publish ask `a` of session `short`.
 pub fn publish_text(a: api.PublishAsk, short: str) -> str {
     let lines: Vec<str> = []

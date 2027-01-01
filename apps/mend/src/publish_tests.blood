@@ -55,6 +55,13 @@ test "mend answer says every commit the push sends, what earlier ones hold, and 
     assert publish_text(c, "1a2b3c4d").contains("It edits a file the forge runs: .github/workflows/ci.yml, and 4 more")
 }
 
+test "mend answer takes a yes only for a publish it showed, and a no always" {
+    assert publish_refusal(true, "accept") is .None && publish_refusal(true, "decline") is .None
+    assert publish_refusal(false, "decline") is .None
+    assert publish_refusal(false, "accept") == .Some(PUBLISH_UNSHOWN)
+    assert publish_refusal(true, "accept_for_session") is .Some(_) && publish_refusal(false, "cancel") is .Some(_)
+}
+
 test "mend diff takes a checkpoint, never with a turn" {
     assert parse_args(["diff", "1a2b", "--checkpoint", "7"])? == Cmd.Diff { session: "1a2b", checkpoint: "7" }
     let both = try parse_args(["diff", "1a2b", "--checkpoint", "7", "--turn", "2"])
