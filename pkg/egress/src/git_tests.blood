@@ -279,3 +279,30 @@ test "TLS is read on every port a secret or a Git binding names, and a rule's on
     assert Policy.from_json(git_doc("restricted", rules, binding("git.test", r#""/a/b.git""#)))?.tls_ports() == [443, 9443]
     assert Policy.from_json(git_doc("standard", rules, binding("git.test", r#""/a/b.git""#)))?.tls_ports() == [443]
 }
+
+priv fn answer(p: Policy, method: str, target: str, status: u64, location: str) -> Option<(str, str)> {
+    p.git_answer("github.test", 443, method, target, status, location)
+}
+
+test "a 401 to a fetch with no login says it needs a Git login, a 301 or 308 to its info/refs says where it moved, and nothing else says either" {
+    let both = "${bind_as("none", "github.test", r#""/acme/pub.git""#, "")}, ${bind_as("lent", "github.test", r#""/acme/app.git""#, GIT_AUTH)}"
+    let p = Policy.from_json(git_doc("restricted", "", both))?
+    let refs = "/acme/pub.git/info/refs?service=git-upload-pack"
+    assert answer(p, "GET", refs, 401, "") == .Some(("git_login_needed", ""))
+    assert answer(p, "POST", "/acme/pub.git/git-upload-pack", 401, "") == .Some(("git_login_needed", ""))
+    // A lent login answered 401 is the server's to see, with the forge: not this.
+    assert answer(p, "GET", "/acme/app.git/info/refs?service=git-upload-pack", 401, "") == Option.None
+    for s in [301u64, 308] {
+        assert answer(p, "GET", refs, s, "https://github.test/acme/renamed.git/info/refs?service=git-upload-pack") == .Some(("repository_moved", "https://github.test/acme/renamed.git"))
+        assert answer(p, "GET", "/acme/app.git/info/refs?service=git-upload-pack", s, "/acme/app2.git/info/refs") == .Some(("repository_moved", "https://github.test/acme/app2.git"))
+        // A move to something that is not a clean https address is still a move, said without one.
+        assert answer(p, "GET", refs, s, "http://elsewhere.test/x") == .Some(("repository_moved", ""))
+        // Only info/refs: a pack's redirect is git's own business.
+        assert answer(p, "POST", "/acme/pub.git/git-upload-pack", s, "/x") == Option.None
+    }
+    for s in [200u64, 302, 304, 403, 404, 500] { assert answer(p, "GET", refs, s, "/x") == Option.None }
+    // Not a fetch of a bound repository: nothing, whatever the answer.
+    assert answer(p, "GET", "/acme/other.git/info/refs?service=git-upload-pack", 401, "") == Option.None
+    assert p.git_answer("other.test", 443, "GET", refs, 401, "") == Option.None
+    assert p.git_answer("github.test", 8443, "GET", refs, 401, "") == Option.None
+}

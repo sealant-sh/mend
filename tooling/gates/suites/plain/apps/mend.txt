@@ -19,6 +19,8 @@ mend.a pull request is asked with mend pr, or with mend land --pr, and its flags
 mend.a pull request is shown before it is asked, and merged by --merge with its own flags only
 mend.a record reads as text, a span's end with how long it took, and other lines as they are
 mend.a record's text reaches the terminal with no control sequence, and a newline in it starts no line of its own
+mend.a refusal is said in the server's words, with its command alone on the next line
+mend.a refusal of the followed turn, or of none, is said with its command; another turn's is not
 mend.a registry's answer to the start's ask is read plainly, and what it cannot tell never refuses the start
 mend.a response head gives its status, length and framing
 mend.a sequence split between two pieces is still removed
@@ -46,7 +48,8 @@ mend.reconnecting waits longer each time and gives up after the deadline
 mend.short ids are eight characters unless another id shares them
 mend.sizes, in MiB
 mend.text keeps every character while the sequences around it go, however it is cut
-mend.the command a refusal's words name is the CLI's own, and allows that host in that project
+mend.the command a refusal names is the CLI's own, and allows that host in that project
+mend.the commands a Git login's and a move's refusals name are the CLI's own
 mend.the console is MEND_WEB_DIR, else mend-web next to mend when it holds a build, else none
 mend.the keeper says how the server or the node ended: a trap, out of memory, a signal or a failure
 mend.the property catches a filter that starts afresh at each event

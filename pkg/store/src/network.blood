@@ -97,12 +97,12 @@ pub fn project_placed(project: str) -> Vec<Placed> needs { sql.Db } fails { sql.
 /// Writes a `network.refused` event of session `session_id`, from node `node`, in turn `turn_id`
 /// ("" outside one), when the session is placed on that node: another node's word of a session
 /// is never written. The session is locked first, as every writer of its events does.
-pub fn record_refused(session_id: str, node: str, turn_id: str, host: str, code: str, count: u64, words: str, agent_own: str = "") -> bool needs { sql.Db } fails { sql.Error } {
+pub fn record_refused(session_id: str, node: str, turn_id: str, host: str, code: str, count: u64, words: str, agent_own: str = "", command: str = "") -> bool needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
         let .Some(placed) = tx.scalar_opt<str>(sql"SELECT node_id FROM sessions WHERE id = $session_id::uuid FOR UPDATE")? else { return false }
         if placed != node { return false }
         let n = count.to_i64()
-        let _ = append_event(tx, session_id, turn_id, "network.refused", sql"jsonb_build_object('host', $host::text, 'code', $code::text, 'count', $n::bigint, 'words', $words::text) || CASE WHEN $agent_own::text = '' THEN '{}'::jsonb ELSE jsonb_build_object('agent_own', $agent_own::text) END")?
+        let _ = append_event(tx, session_id, turn_id, "network.refused", sql"CASE WHEN $turn_id::text = '' THEN '{}'::jsonb ELSE jsonb_build_object('turn_id', $turn_id::text) END || jsonb_build_object('host', $host::text, 'code', $code::text, 'count', $n::bigint, 'words', $words::text) || CASE WHEN $agent_own::text = '' THEN '{}'::jsonb ELSE jsonb_build_object('agent_own', $agent_own::text) END || CASE WHEN $command::text = '' THEN '{}'::jsonb ELSE jsonb_build_object('command', $command::text) END")?
         true
     })?
 }

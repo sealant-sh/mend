@@ -498,7 +498,7 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
         // A proxy that started again counts from 0: behind the cursor, it is read again whole.
         let d = if first.seq < since { egress.node.refused_within(egress_place(config, id), 0, wait_ms) ?? first } else { first }
         let hosts: Vec<runtime.RefusedHost> = []
-        for e in d.entries { hosts.push(runtime.RefusedHost { host: e.host.clone(), code: e.code.clone(), count: e.count }) }
+        for e in d.entries { hosts.push(runtime.RefusedHost { host: e.host.clone(), code: e.code.clone(), count: e.count, detail: e.detail.clone() }) }
         runtime.Refused { seq: d.seq, dropped: d.dropped, hosts }
     }
 

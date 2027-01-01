@@ -52,6 +52,8 @@ A UDP echo listens too, on the port ports.json calls "udp".
                     merged, with a squash commit when squash was asked.
   /private/R.git/... and /open/R.git/...: the same as /smart/private/... and /smart/open/...,
                     where GitHub keeps a repository (`/<owner>/<name>.git`)
+  /smart/moved/...  301 to the same path under /smart/open/, as GitHub answers for a renamed
+                    repository
   /smart/...        smart HTTP by `git http-backend` over DIR/smart, as a forge serves it:
                     a repository under smart/private/ answers 401 unless Authorization is Basic
                     with the password in DIR/smart-token; receive-pack is on, so a push that
@@ -202,6 +204,11 @@ async def serve_http(reader, writer, scheme):
                 continue
             if path == "/api/v4/user" or path.startswith("/api/v4/projects/"):
                 await gl_api(writer, method, target, headers.get("private-token", ""), body_in)
+                continue
+            if path.startswith("/smart/moved/"):
+                to = "/smart/open/" + target[len("/smart/moved/"):]
+                writer.write(f"HTTP/1.1 301 Moved Permanently\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n".encode())
+                await writer.drain()
                 continue
             if path.startswith("/smart/"):
                 await smart(writer, method, target, headers, body_in)

@@ -6,6 +6,7 @@ api.a known kind with a field every server writes missing, or of the wrong type,
 api.a newer server's added field is ignored, and a word a field did not have is kept as it is
 api.a project draft reads from JSON with its repositories optional
 api.a repository URL that holds a login is refused, and one that names only a user is not
+api.a repository that needs a Git login, or moved, is said with what to do, and the command on its own
 api.a uuid is checked by shape
 api.an SSH address of a repository is refused with the https address to use, and a local path or an https address never is
 api.an agent key's endpoint keeps its port: the one it names, else the scheme's, and a bad one is refused

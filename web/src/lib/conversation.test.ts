@@ -91,13 +91,15 @@ describe("a conversation folded from its record", () => {
   it("says what the network policy refused in the server's words, and an agent's own call quietly", () => {
     seq = 0;
     const c = all([
-      ev("network.refused", { host: "pypi.org", code: "not_listed", count: 3, words: "pypi.org is not on this project's network policy. An owner can allow it: mend project network web allow pypi.org" }),
+      ev("network.refused", { host: "pypi.org", code: "not_listed", count: 3, words: "pypi.org is not on this project's network policy. An owner can allow it.", command: "mend project network web allow pypi.org" }),
       ev("network.refused", { host: "api.anthropic.com", code: "not_listed", count: 1, agent_own: "claude", words: "Claude Code itself calls api.anthropic.com, for its own use" }),
     ]);
     expect(c.entries.map((e) => (e.kind === "note" ? `${e.note.tone}: ${e.note.words}` : e.id))).toEqual([
-      "warning: pypi.org is not on this project's network policy. An owner can allow it: mend project network web allow pypi.org.",
+      "warning: pypi.org is not on this project's network policy. An owner can allow it.",
       "plain: Claude Code itself calls api.anthropic.com, for its own use.",
     ]);
+    // The command comes apart from the words, to copy whole; none where there is none.
+    expect(c.entries.map((e) => (e.kind === "note" ? e.note.command : ""))).toEqual(["mend project network web allow pypi.org", ""]);
   });
 
   it("leaves routine saves and checkpoints out, and says a move only when the machine is another, by its name", () => {
