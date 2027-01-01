@@ -40,15 +40,28 @@ test("a project's creator renames it, and focus comes back to Rename", async ({ 
   await expect(page.getByRole("button", { name: "Rename…" })).toBeFocused();
 });
 
-test("a new address the server can't read says so in its words, with the way to connect a Git login; one it takes lists the rules that open it", async ({ page, server, ada }) => {
+test("a new address the server can't read says so in its words, with the way to connect a Git login; one it takes shows the new address and lists the rules that open the old", async ({ page, server, ada }) => {
   const { id } = await project(server, ada);
   let answer: "refuse" | "take" = "refuse";
+  // The rig reaches no forge to check a history with: once the change is answered, the projects are
+  // read as the server would read them after it, with the new address.
+  let moved = false;
+  await page.route(
+    (url) => url.pathname === "/projects",
+    async (r) => {
+      if (r.request().method() !== "GET" || !moved) return r.fallback();
+      const real = await r.fetch();
+      const body = (await real.json()) as { projects: Array<{ id: string; repositories: string[] }> };
+      for (const p of body.projects) if (p.id === id) p.repositories = ["https://git.acme.test/acme/checkout.git"];
+      return r.fulfill({ response: real, json: body });
+    },
+  );
   await page.route(
     (url) => url.pathname === `/projects/${id}/address`,
     (r) =>
       answer === "refuse"
         ? r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "not_readable", message: "https://git.acme.test/acme/checkout.git cannot be read with your Git login for its host, or with none if you have none: connect one that reads it, or check the address. Nothing was changed" }) })
-        : r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "changed", rules: [{ host: "github.com", paths: ["/acme/checkout.git"] }], commands: ["mend project network id:00000000 remove github.com"] }) }),
+        : ((moved = true), r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "changed", rules: [{ host: "github.com", paths: ["/acme/checkout.git"] }], commands: ["mend project network id:00000000 remove github.com"] }) })),
   );
   await signIn(page, server, ada);
   await page.goto(`${server.url}/p/${id}`);
@@ -64,6 +77,9 @@ test("a new address the server can't read says so in its words, with the way to 
   await form.getByRole("button", { name: "Change the address" }).click();
   const said = page.getByRole("status").filter({ hasText: "Its address is changed." });
   await expect(said).toBeFocused();
+  // The row shows the new address, and its answer stays with it.
+  await expect(page.getByRole("button", { name: "Change address of https://git.acme.test/acme/checkout.git…" })).toBeVisible();
+  await expect(said).toBeVisible();
   await expect(page.getByRole("list", { name: "Rules that open the repository" })).toContainText("github.com");
   // The rules are removed where the policy is changed, never by a command pasted in a terminal.
   await expect(said).not.toContainText("mend project network");
@@ -93,6 +109,10 @@ test("a project is deleted once its name is typed, and the person lands on Proje
   const said = page.getByRole("status").filter({ hasText: "Deleted checkout and its 1 session." });
   await expect(said).toBeFocused();
   await expect(page.getByRole("link", { name: "checkout" })).toHaveCount(0);
+  // Said once: a reload doesn't say it again.
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Projects", level: 1 })).toBeVisible();
+  await expect(page.getByText("Deleted checkout")).toHaveCount(0);
   expect((await op.get<{ projects: ReadonlyArray<{ id: string }> }>("/projects")).body.projects.some((p) => p.id === id)).toBe(false);
 });
 

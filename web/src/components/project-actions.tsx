@@ -250,8 +250,10 @@ function RepositoryRow({ p, url, n, owner, onNetwork }: { readonly p: Project; r
 export function RepositoryRows({ p, owner, onNetwork }: { readonly p: Project; readonly owner: boolean; readonly onNetwork: () => void }) {
   return (
     <>
+      {/* By its place, never its address: a new address is the same row, and its answer stays with it. */}
       {p.repositories.map((r, i) => (
-        <RepositoryRow key={r} p={p} url={r} n={i + 1} owner={owner} onNetwork={onNetwork} />
+        // oxlint-disable-next-line react/no-array-index-key
+        <RepositoryRow key={i} p={p} url={r} n={i + 1} owner={owner} onNetwork={onNetwork} />
       ))}
     </>
   );

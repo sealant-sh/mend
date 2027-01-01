@@ -58,9 +58,17 @@ function PageHeader({ title, action, back = false }: { readonly title: string; r
 export function ProjectsPage() {
   const projects = useQuery(projectsQuery());
   const [adding, setAdding] = useState(false);
-  // What was deleted from its own page, said once, with focus, where the person lands.
-  const deleted = useRouterState({ select: (s) => s.location.state.deleted ?? "" });
+  // What was deleted from its own page, said once, with focus, where the person lands; the history
+  // entry then forgets it, so a reload or Back doesn't say it again.
+  const navigate = useNavigate();
+  const arrived = useRouterState({ select: (s) => s.location.state.deleted ?? "" });
+  const [deleted, setDeleted] = useState(arrived);
   const said = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (arrived === "") return;
+    setDeleted(arrived);
+    void navigate({ to: "/p", replace: true, state: {} });
+  }, [arrived, navigate]);
   useEffect(() => {
     if (deleted === "") return;
     // After the dialog it came from has let go.

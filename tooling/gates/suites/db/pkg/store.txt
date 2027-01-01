@@ -20,6 +20,7 @@ store.a key revoked, or a sign-in ended, after its grant was taken does nothing 
 store.a landed session that works on reads as changed since its landing, and not once it lands again or its newest checkpoint holds nothing new
 store.a landing the server ends while the node's word on its mark comes is ended once, and never brought back
 store.a list pages newest first, and a feed from its cursor sends each change after it once, and a reply's pieces not at all
+store.a list's facts for each project are those one project's decision reads, in one query, a project gone left out
 store.a look takes no lock and leaves no mark on the rows it decides by
 store.a mark or final save of the repository is a checkpoint from its register, needed until it is made, and only then
 store.a member following the feed is told nothing of another's private session running a whole turn

@@ -287,3 +287,38 @@ test "a session has changes never pushed when its latest checkpoint's files diff
         checked?
     }
 }
+
+@tag("db")
+test "a list's facts for each project are those one project's decision reads, in one query, a project gone left out" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("project targets") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, sid) = two_people()?
+                let pid = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                let own = p_create_project(ada, "ada's", ["/tmp/repo"])?.id
+                // Another person's session in Carol's project, shared as she made it: a fact her
+                // deletion reads.
+                let _ = sql"UPDATE projects SET shared = true WHERE id = $pid::uuid".exec()?
+                let _ = p_create_session(ada, pid, "")? ?? fail sql.Error.NotFound
+                let gone = "00000000-0000-4000-8000-000000000000"
+                let listed = project_targets([pid.clone(), own.clone(), gone.clone(), "not-a-uuid"])?
+                assert listed.len() == 2 && listed.lookup(gone) is .None
+                let actor = actor_of_person(carol)? ?? fail sql.Error.NotFound
+                for id in [pid.clone(), own.clone()] {
+                    let one = target_of(actor, access.Action.DeleteProject, id)?
+                    std.test.assert_eq("the facts of $id", listed.lookup(id), .Some(one))
+                }
+                assert listed.lookup(pid) is .Some(access.Target.Project { others: true, creator_member: true, shared: true, .. })
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
