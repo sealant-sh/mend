@@ -11,7 +11,7 @@
   "db": {
     "why": "the server on Postgres, with a node and Docker workspaces",
     "split": true,
-    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access", "--skip-tag", "agents", "--skip-tag", "machines", "--skip-tag", "gitexport", "--skip-tag", "restricted-move", "--skip-tag", "slowstore", "--skip-tag", "kept-vm", "--skip-tag", "console-node"],
+    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access", "--skip-tag", "agents", "--skip-tag", "machines", "--skip-tag", "gitexport", "--skip-tag", "restricted-move", "--skip-tag", "slowstore", "--skip-tag", "kept-vm", "--skip-tag", "console-node", "--skip-tag", "slots-stress"],
     "show": "^(collector|secrets|git token[^:]*|terminal|kept): |^measured: a fixed piece"
   },
   "docker": {
@@ -155,6 +155,11 @@
   "gitlend-vm": {
     "why": "a Git login lent to a microVM workspace's proxy",
     "args": ["--tag", "db", "apps/mend-server/src/gitlend_e2e_tests.blood"]
+  },
+  "slots-stress": {
+    "why": "measurement only, on a branch never merged: the slots part of join_tests over and over",
+    "args": ["--tag", "slots-stress"],
+    "show": "^slots-stress:"
   },
   "kept-vm": {
     "why": "what the machine keeps, taken by a microVM's starts: a forge's repository through the proxy's own socket, and one on the machine's disk",

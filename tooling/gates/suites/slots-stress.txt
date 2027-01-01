@@ -1,0 +1,5 @@
+# The tests suite `slots-stress` runs: measurement only, on a branch never merged: the slots part of join_tests over and over
+# Written by `gates.py lists --update slots-stress`; read by `gates.py run slots-stress`.
+mend.server.measurement one: two held slots, a third waiting, one let go, all three end, round after round
+mend.server.measurement three: two held slots, a third waiting, one let go, all three end, round after round
+mend.server.measurement two: two held slots, a third waiting, one let go, all three end, round after round

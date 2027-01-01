@@ -1,0 +1,151 @@
+namespace mend.server
+
+// Measurement only, on a branch never to be merged: the slots part of join_tests' "with two
+// slots…" over and over, under load, until one round fails or the time is up. Each round: two
+// held turns (`codex-hold`), both running; a silence of 0 to 60 s; a third turn queued; one of the
+// two let go (either order), as the third is queued or once it waits; all three end. The first
+// failure prints each session's own records and its stand-in's, and copies the node's and the
+// server's logs whole to $MEND_STRESS_OUT.
+
+/// How many silences the rounds go through.
+priv const STRESS_KINDS: u64 = 7
+
+/// How long round `k` holds the two silent before the third is sent, in seconds.
+priv fn stress_silence(k: u64) -> u64 {
+    match k % STRESS_KINDS { 0 => 0, 1 => 0, 2 => 1, 3 => 3, 4 => 8, 5 => 20, _ => 60 }
+}
+
+/// Whether session `sid`'s turn `t` settles completed with the reply of `label`, within `ms`.
+priv fn stress_done(port: u16, key: str, sid: str, t: str, label: str, ms: u64) -> (bool, str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let seen = read_until_settled(port, key, sid, t, ms)?
+    let (text, outcome) = turn_text(seen.view_of(), t)
+    (outcome == "completed" && text == reply_to(label, 10), outcome)
+}
+
+/// Rounds of the slots part from variation `offset` on, on a rig of its own, until one fails or
+/// the time is up. Returns whether every round passed.
+priv fn stress_rounds(kit: Kit, offset: u64) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } fails { store.ControlError, std.sys.IoError, std.sys.Nonzero } {
+    let budget_s = std.num.parse_u64(std.sys.Env.var("MEND_STRESS_SECS") ?? "") ?? 1_200
+    let out_dir = std.sys.Env.var("MEND_STRESS_OUT") ?? ""
+    let r = new_rig(kit)?
+    let failures: Vec<str> = []
+    let port = free_port(r)?
+    let server_log = rig_path(r, "server.log")
+    let node_log = rig_path(r, "node.log")
+    let srv = bg_server(r, port, server_log, 0)?
+    let node = try bg_node_with(r, port, node_log, ["--max-sessions", "2"], ["MEND_NODE_TEST_IDLE_MS=300"])
+    let watched: Vec<(str, str)> = []
+    let rounds: u64 = 0
+    let said_round = ""
+    let ran = try {
+        let dirs: Vec<str> = []
+        for i in 0u64..3 {
+            let d = rig_path(r, "stress$i")
+            std.sys.Fs.make_dir_all(d)?
+            // The two held sessions' repositories carry the hold; the third's does not.
+            if i < 2 { std.sys.Fs.write(std.path.join(d, "codex-hold"), std.bytes.of_str("held\n"))? }
+            make_repo(d, "normal", 10)?
+            dirs.push(d)
+        }
+        let a = session_on(port, r.key, dirs[0], mut failures)?
+        let b = session_on(port, r.key, dirs[1], mut failures)?
+        let c = session_on(port, r.key, dirs[2], mut failures)?
+        watched.push(("a", a.clone()))
+        watched.push(("b", b.clone()))
+        watched.push(("the third", c.clone()))
+        let t0 = now_ns()
+        while failures.is_empty() && (now_ns() - t0) / 1_000_000_000 < budget_s {
+            let k = rounds + offset
+            let silence = stress_silence(k)
+            let a_first = (k / STRESS_KINDS) % 2 == 0
+            let as_queued = (k / (2 * STRESS_KINDS)) % 2 == 0
+            said_round = "round $k: silence $silence s, ${if a_first { "a" } else { "b" }} let go first, ${if as_queued { "as the third is queued" } else { "once the third waits" }}"
+            // Each later round puts the holds back in the workspaces.
+            if k > 0 {
+                for sid in [a.clone(), b.clone()] {
+                    let held = match try in_workspace(r, sid, "agent", "touch /workspace/repo/codex-hold && echo held") { .Ok(o) => o.stdout.trim(), .Err(e) => std.text.show(e) }
+                    check(mut failures, held == "held", "$said_round: the hold goes back in $sid: $held")
+                }
+                if !failures.is_empty() { break }
+            }
+            let ta = prompt(port, r.key, a, "hold a $k", mut failures)?
+            let tb = prompt(port, r.key, b, "hold b $k", mut failures)?
+            let deadline = now_ns() + 120_000_000_000
+            while now_ns() < deadline && (phase_of(port, r.key, a)? != "running" || phase_of(port, r.key, b)? != "running") { sleep_ms(100) }
+            let (pa, pb) = (phase_of(port, r.key, a)?, phase_of(port, r.key, b)?)
+            check(mut failures, pa == "running" && pb == "running", "$said_round: both held turns run at once within 120 s: $pa, $pb")
+            if !failures.is_empty() { break }
+            if silence > 0 { sleep_ms(silence * 1_000) } // wait: the silence of a held turn is what this round varies
+            let tc = prompt(port, r.key, c, "third $k", mut failures)?
+            if !as_queued {
+                sleep_ms(1_500) // wait: the third is sent to the node and waits for a slot, as join_tests checks
+                let pc = phase_of(port, r.key, c)?
+                check(mut failures, pc == "sending", "$said_round: the third waits while both slots are busy: $pc")
+            }
+            let (first, t_first, l_first, second, t_second, l_second) = if a_first { (a.clone(), ta.clone(), "hold a $k", b.clone(), tb.clone(), "hold b $k") } else { (b.clone(), tb.clone(), "hold b $k", a.clone(), ta.clone(), "hold a $k") }
+            check(mut failures, let_go(r, first), "$said_round: the first is let go in its own workspace")
+            let (c_ok, c_out) = stress_done(port, r.key, c, tc, "third $k", 120_000)?
+            check(mut failures, c_ok, "$said_round: the third ran once a slot was free: $c_out")
+            let (f_ok, f_out) = stress_done(port, r.key, first, t_first, l_first, 120_000)?
+            check(mut failures, f_ok, "$said_round: the first let go completed: $f_out")
+            check(mut failures, let_go(r, second), "$said_round: the second is let go in its own workspace")
+            let (s_ok, s_out) = stress_done(port, r.key, second, t_second, l_second, 120_000)?
+            check(mut failures, s_ok, "$said_round: the second let go completed: $s_out")
+            if failures.is_empty() { rounds += 1 }
+        }
+    }
+    if node is .Ok(n) { kill_bg(n) }
+    kill_bg(srv)
+    check(mut failures, node.is_ok() && ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    std.sys.Stdio.eprintln("slots-stress: from variation $offset, $rounds rounds passed${if failures.is_empty() { "" } else { "; then $said_round failed" }}")
+    if !failures.is_empty() {
+        for (label, sid) in watched {
+            let agent = match try in_workspace(r, sid, "agent", "cat /tmp/fake-codex.hold 2>&1; tail -n 20 /tmp/fake-codex.in 2>&1") { .Ok(o) => o.stdout, .Err(e) => std.text.show(e) }
+            std.sys.Stdio.eprintln("--- $label ($sid)\n  node:\n    ${records_of(node_log, sid)}\n  server:\n    ${records_of(server_log, sid)}\n  its stand-in:\n$agent")
+        }
+        if !out_dir.is_empty() {
+            let _ = try sh_run("mkdir -p '$out_dir/from-$offset' && cp '$node_log' '$server_log' '$out_dir/from-$offset'/") // discard: the logs' copy is for the artifact; the records above are printed whatever it does
+        }
+    }
+    end_rig(r)
+    report(failures)
+}
+
+@tag("db")
+@tag("slots-stress")
+@timeout(ms: 2_400_000)
+test "measurement one: two held slots, a third waiting, one let go, all three end, round after round" {
+    provide { linux.Sys, std.sys.Host } {
+        let .Some(kit) = needs_node("measurement one: two held slots, a third waiting, one let go, all three end, round after round") else {
+            assert node_unset()
+            return
+        }
+        assert stress_rounds(kit, 0)?
+    }
+}
+
+@tag("db")
+@tag("slots-stress")
+@timeout(ms: 2_400_000)
+test "measurement two: two held slots, a third waiting, one let go, all three end, round after round" {
+    provide { linux.Sys, std.sys.Host } {
+        let .Some(kit) = needs_node("measurement two: two held slots, a third waiting, one let go, all three end, round after round") else {
+            assert node_unset()
+            return
+        }
+        assert stress_rounds(kit, 7)?
+    }
+}
+
+@tag("db")
+@tag("slots-stress")
+@timeout(ms: 2_400_000)
+test "measurement three: two held slots, a third waiting, one let go, all three end, round after round" {
+    provide { linux.Sys, std.sys.Host } {
+        let .Some(kit) = needs_node("measurement three: two held slots, a third waiting, one let go, all three end, round after round") else {
+            assert node_unset()
+            return
+        }
+        assert stress_rounds(kit, 21)?
+    }
+}
