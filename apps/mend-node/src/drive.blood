@@ -1078,6 +1078,7 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
     let who = agent_name(agent_of(s.st))
     loop {
         if !take_msgs(mut s, inbox, up)? { return false }
+        say_overtaken(mut s)
         // A landing's mark, while the agent is up between turns: on the connection the slot has.
         // A turn that runs is not one: the server lands only between turns.
         if !s.marks.is_empty() && !has_work(s) {
@@ -1085,10 +1086,11 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
             if ask > 0 { mark_live(s, mut c, ask) }
         }
         // A removal that waits for the workspace ends the agent's idle time at once: the
-        // session's work is saved and nothing is asked of it.
+        // session's work is saved and nothing is asked of it. So does a stop: the person pressed
+        // it, and a prompt that came meanwhile would find its save not yet begun, and overtake it.
         if has_work(s) {
             idle_since = now_ms()
-        } else if s.release || now_ms() > idle_since + s.cfg.idle_ms {
+        } else if s.release || s.stop_ask > 0 || now_ms() > idle_since + s.cfg.idle_ms {
             return true
         }
         // A project's network policy reaches the proxy while the agent is up too, in a turn or

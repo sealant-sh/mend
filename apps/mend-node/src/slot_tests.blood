@@ -1,5 +1,16 @@
 namespace node
 
+test "a turn the server sent after a stop overtakes it, and one sent before it does not" {
+    // A stop pending (ask 7 of the session, ask 12 of its workspace); a turn asked after it.
+    assert overtakes(7, 12, 13)
+    // A turn opened before the stop, or the stop itself again: the stop stands.
+    assert !overtakes(7, 12, 12) && !overtakes(7, 12, 11)
+    // No stop pending, or one begun (its ask cleared as its final save starts): nothing to overtake.
+    assert !overtakes(0, 12, 13) && !overtakes(0, 0, 1)
+    // A stop that asked nothing of this workspace is overtaken by any turn of it.
+    assert overtakes(7, 0, 1)
+}
+
 test "a workspace follows its repository's new address only from one of its earlier ones" {
     let was: Vec<str> = ["https://git.test/acme/old", "https://git.test/acme/older"]
     assert follows("https://git.test/acme/old", was)

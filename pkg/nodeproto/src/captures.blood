@@ -93,7 +93,9 @@ pub struct RegisterAnswer {
 pub struct SaveWord {
     pub session: str
     pub ask: u64
-    /// `saving` (the final save is made and ships: `heads`), or `not_saved` and why.
+    /// `saving` (the final save is made and ships: `heads`), `not_saved` and why, or `overtaken`: a
+    /// newer turn came before the final save began, and none was made. `overtaken` is no new
+    /// version: no node that says it was ever released before the server that takes it.
     pub state: str
     pub why: str = ""
     pub heads: Vec<ChainHead> = []

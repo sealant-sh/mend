@@ -241,7 +241,7 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
         },
         SAVE_ROUTE => {
             let .Some(word) = body_of<nodeproto.SaveWord>(req) else { return refuse(400, "invalid", "a save body") }
-            if word.state != "saving" && word.state != "not_saved" && word.state != "empty" { return refuse(400, "invalid", "a state") }
+            if word.state != "saving" && word.state != "not_saved" && word.state != "empty" && word.state != "overtaken" { return refuse(400, "invalid", "a state") }
             let .Some(w) = store.worktree_of(word.session)? else { return refuse(404, "not_found", "no such session") }
             // A session this node never had a workspace for has no holder: nothing of it to save.
             // Only the holder's word can make a save `saved`. A word that it is not saved changes

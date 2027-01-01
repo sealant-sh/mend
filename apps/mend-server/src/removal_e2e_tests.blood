@@ -369,7 +369,7 @@ priv fn prompt_during_save(name: str, slow: bool) -> bool needs { linux.Sys, std
     if !failures.is_empty() {
         let ends = saves_body(s.port, s.r.key, s.sid)
         std.sys.Stdio.eprintln("the saves at the end: $ends")
-        std.sys.Stdio.eprintln("the node said:\n${said_lines(s.node_log, ["node.slot", "final save", "thaw", "turn", "Frozen", "frozen"])}")
+        std.sys.Stdio.eprintln("the node said:\n${said_lines(s.node_log, ["node.slot", "final save", "thaw", "turn", "Frozen", "frozen", "overtaken"])}")
     }
     let _ = try std.sys.Fs.remove(delay) // the test's own mark in its temporary directory, gone already once an upload took it
     end_saving(s, srv, node, failures)
@@ -432,10 +432,69 @@ priv fn prompt_after_running_stop(name: str) -> bool needs { linux.Sys, std.sys.
     check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
     if !failures.is_empty() {
         std.sys.Stdio.eprintln("the saves at the end: ${saves_body(s.port, s.r.key, s.sid)}")
-        std.sys.Stdio.eprintln("the node said:\n${said_lines(s.node_log, ["node.slot", "final save", "thaw", "turn", "Frozen", "frozen"])}")
+        std.sys.Stdio.eprintln("the node said:\n${said_lines(s.node_log, ["node.slot", "final save", "thaw", "turn", "Frozen", "frozen", "overtaken"])}")
     }
     end_saving(s, srv, node, failures)
     report(failures)
+}
+
+/// Whether file `path` appears within `ms`.
+priv fn file_appears(path: str, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    while now_ns() < deadline {
+        if std.sys.Fs.exists(path) ?? false { return true }
+        sleep_ms(200)
+    }
+    false
+}
+
+/// A prompt that comes while the stop's final save is being made: the node holds the save open
+/// once the guest made it and stopped every process (`MEND_NODE_TEST_SAVE_HOLD_FILE`), the prompt
+/// goes in, and the hold is let go. The save finishes, and the turn thaws the workspace before it
+/// runs: it completes in the same workspace, with what it held, and nothing is left frozen.
+priv fn prompt_while_saving(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+    let failures: Vec<str> = []
+    let hold = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/save-hold-${now_ns()}"
+    let .Some((s, srv, node)) = saving(name, removing_env(600), ["MEND_NODE_TEST_IDLE_MS=3000", "MEND_NODE_TEST_SAVE_HOLD_FILE=$hold"], mut failures) else { return node_unset() }
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let made = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'here\\n' > here.txt")?
+        check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the work is made: ${made.stderr}")
+        let stopped = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+        check(mut failures, stopped.status == 200 || stopped.status == 202, "the session is stopped: ${stopped.status} ${stopped.body}")
+        // The agent idles, so the stop's save begins at once, and the node holds it once made.
+        check(mut failures, file_appears(hold, 120_000), "the stop's final save is made and held")
+        let t = prompt(s.port, s.r.key, s.sid, "while saving", mut failures)?
+        sleep_ms(2_000) // wait: the prompt reaches the node while the save is held; nothing marks its arrival there
+        let _ = try std.sys.Fs.remove(hold) // the test's hold, in its own temporary directory: the save goes on
+        let (text, outcome) = settled_text(s, t)
+        check(mut failures, outcome == "completed", "a prompt sent while the final save was made completes: $outcome $text")
+        let got = in_workspace(s.r, s.sid, "agent", "grep -c -F 'while saving' /tmp/fake-codex.in || true")?
+        check(mut failures, (std.num.parse_u64(got.stdout.trim()) ?? 0) > 0, "the agent got the prompt: ${got.stdout}${got.stderr}")
+        check(mut failures, not_frozen(s), "the workspace takes a command once its agent has gone idle")
+        let live = saves_body(s.port, s.r.key, s.sid)
+        check(mut failures, json_field(live, "state") == "live", "a newer prompt makes the session live again: $live")
+        let same = in_workspace(s.r, s.sid, "root", "test -f /workspace/repo/here.txt && grep -c '\"thread/resume\"' /tmp/fake-codex.in || true")?
+        check(mut failures, same.status == (std.sys.Exit.Code { code: 0 }) && same.stdout.trim() == "0", "the same workspace, with its files, its Codex never resumed: ${same.stdout}${same.stderr}")
+        check(mut failures, !live.contains("\"inc\":2"), "no second workspace: $live")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    if !failures.is_empty() {
+        std.sys.Stdio.eprintln("the saves at the end: ${saves_body(s.port, s.r.key, s.sid)}")
+        std.sys.Stdio.eprintln("the node said:\n${said_lines(s.node_log, ["node.slot", "final save", "thaw", "turn", "Frozen", "frozen", "overtaken"])}")
+    }
+    let _ = try std.sys.Fs.remove(hold) // the test's hold, gone already unless the test stopped before letting it go
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("removal")
+@timeout(ms: 1_800_000)
+test "a prompt that comes while a stop's final save is being made runs once the save is done, in the same workspace, thawed" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert prompt_while_saving("a prompt that comes while a stop's final save is being made runs once the save is done, in the same workspace, thawed")
+    }
 }
 
 @tag("db")

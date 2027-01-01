@@ -142,6 +142,13 @@ and voids a removal not yet issued. After them, the next prompt makes the next w
 node, from the registered saves (step 4). A prompt that comes while a removal is issued waits for
 it, and reads why.
 
+The newest thing the person asked wins. A prompt sent right after a stop, whose turn reaches the
+node before the stop's final save begins, overtakes the stop: no save is made, nothing freezes the
+workspace under the turn, and the node tells the server `overtaken`, which leaves the session live
+and says nothing to the person. A stop's save begins as soon as the agent has nothing to do, never
+after its idle wait. One already begun finishes, and the turn thaws the workspace before it runs.
+Either way the prompt runs in the same workspace.
+
 ## A session goes on after its workspace is gone
 
 The next prompt opens an ask on the next incarnation; the node makes it, restores it from the
@@ -369,6 +376,10 @@ container, the proxy, the runtime's state directory and the socket directory wer
   while it was held waited, and then ran in a new workspace restored from the final save, with its
   conversation.
 - **A prompt soon after a stop** goes on in the same workspace, which then stays past the grace.
+- **A prompt right after a stop**, at once, with the save slow to ship, during a running turn ten
+  times at different moments, and while the final save is held open
+  (`MEND_NODE_TEST_SAVE_HOLD_FILE`): each completes in the same workspace, its agent got it, and the
+  workspace is not frozen once the agent has gone idle.
 - **Never removed**: a store out of reach (every put refused: the stop reads `not saved`, the
   workspace `kept`, long past the grace); a guest that does not answer (its container paused: the
   node keeps it, saying `no answer from the workspace`, and removes it once it answers again); a
