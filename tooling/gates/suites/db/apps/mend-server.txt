@@ -5,6 +5,7 @@ mend.server.a Restricted project keeps its own repositories, fetched with no log
 mend.server.a Restricted project's private repository with no login, and one that moved, are said with what to do, the command on its own
 mend.server.a bundle git cuts short is never cloned: the turn fails with git's words, nothing of it is left, and the next turn clones whole
 mend.server.a collector that is slow, refuses, hangs, is frozen or is dead changes no turn of the real server and node, holds their memory to the queue's bound, and what is lost is counted and said
+mend.server.a deleted project that cannot be purged is said and passed over, and the projects after it are purged in the same look
 mend.server.a deleted session that cannot be purged is said and passed over, and the sessions after it are purged in the same look
 mend.server.a host a Restricted workspace is refused is said once in its session, with what an owner can do only where one can, and in no log
 mend.server.a landing pushes with the person's Git login: pinned, never forced, once when cut off, asked first in another's project, refused in the forge's words, and no part of the login in any word

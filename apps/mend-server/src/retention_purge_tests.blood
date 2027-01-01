@@ -3,7 +3,7 @@ namespace mend.server
 // A deleted session that cannot be purged holds up no other (retention's step 6): it is said, with
 // its error, and passed over, and the sessions after it and the rest of the look go on. `purge_due`
 // takes the oldest first, so one that failed and stopped the look would have stopped every purge
-// after it for good.
+// after it for good. A deleted project (step 6b) is passed over the same way.
 
 /// Makes the purge of session `sid` fail, as a row nothing deletes would: its last write refused.
 priv fn fail_purge_of(sid: str) -> str {
@@ -69,5 +69,72 @@ test "a deleted session that cannot be purged is said and passed over, and the s
         assert newer_purged
         let recs = buf.snapshot()
         assert recs.any({ r => r.target == "server.retention" && r.fields.any({ f => f.key == telemetry.ERROR_PLACE && f.value is .Str(v) && v == "server.retention.purge" }) && r.fields.any({ f => f.key == telemetry.SESSION_ID && f.value is .Str(v) && v == older }) })
+    }
+}
+
+/// Makes the purge of project `pid` fail, as a row nothing deletes would: its last write refused.
+priv fn fail_project_purge_of(pid: str) -> str {
+    std.text.join([
+        "CREATE FUNCTION test_fail_project_purge() RETURNS trigger LANGUAGE plpgsql AS $$$$",
+        "BEGIN",
+        "    RAISE EXCEPTION 'planted failure' USING ERRCODE = '23503';",
+        "END $$$$;",
+        "CREATE TRIGGER test_fail_project_purge BEFORE UPDATE OF purged_at ON projects FOR EACH ROW",
+        "    WHEN (NEW.id = '$pid'::uuid AND NEW.purged_at IS NOT NULL) EXECUTE FUNCTION test_fail_project_purge();",
+    ], "\n")
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a deleted project that cannot be purged is said and passed over, and the projects after it are purged in the same look" {
+    let buf = log.Ring.Buffer.new(512)
+    defer buf.close()
+    provide { std.sys.Host, std.tasks.PoolTasks, ossl.Sys, Hub.Memory, std.Log.Null, log.Ring(buf) } {
+        let .Some(url) = store.test_database_url("project purge passed over") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let got = try {
+            let (older, newer) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?
+                let a = (store.create_project(store.grant_as(ada.id, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["/tmp/none"], false)? ?? fail sql.Error.NotFound).id
+                let b = (store.create_project(store.grant_as(ada.id, .CreateProject, "")? ?? fail sql.Error.NotFound, "api", ["/tmp/none"], false)? ?? fail sql.Error.NotFound).id
+                // Both deleted with no session and nothing in the store, the first an hour before
+                // the second: it comes first in a look.
+                let _ = sql"UPDATE projects SET deleted_at = now() - interval '1 hour' WHERE id = $a::uuid".exec()?
+                let _ = sql"UPDATE projects SET deleted_at = now() WHERE id = $b::uuid".exec()?
+                (a, b)
+            }
+            let opened = provide { tls.Disabled, crypto.Unaudited } { try pg.connect(config) }
+            let planted = match move opened {
+                .Ok(admin) => {
+                    let ran = provide { tls.Disabled } { try admin.simple_query(fail_project_purge_of(older)) }
+                    provide { tls.Disabled } { admin.close() }
+                    ran.is_ok()
+                },
+                .Err(_) => false,
+            }
+            assert planted
+            let looked = try retention_once(pool, .None, 0, 0)
+            let purged = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                (sql"SELECT purged_at IS NOT NULL FROM projects WHERE id = $older::uuid".scalar<bool>()?, sql"SELECT purged_at IS NOT NULL FROM projects WHERE id = $newer::uuid".scalar<bool>()?)
+            }
+            (looked.is_ok(), purged, older)
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let (looked_ok, (older_purged, newer_purged), older) = got?
+        // The look ended as a look does, not on the first project's error.
+        assert looked_ok
+        // The first is not purged, and said, with its error, by project; the second is purged.
+        assert !older_purged
+        assert newer_purged
+        let recs = buf.snapshot()
+        assert recs.any({ r => r.target == "server.retention" && r.fields.any({ f => f.key == telemetry.ERROR_PLACE && f.value is .Str(v) && v == "server.retention.project_purge" }) && r.fields.any({ f => f.key == telemetry.PROJECT_ID && f.value is .Str(v) && v == older }) })
     }
 }
