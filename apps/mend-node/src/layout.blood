@@ -54,7 +54,7 @@ pub fn note_text(repos: Vec<RepoNote>) -> str {
     }
     lines.push("")
     lines.push("Run git commands inside a repository, never here: this directory is not one.")
-    lines.push("Each repository's slash commands and skills are here too, under its name: a skill as `<name>-<skill>`.")
+    lines.push("Each repository's slash commands and skills are linked here too, each link under the repository's name: a skill's as `<name>-<skill>`.")
     lines.push("Mend writes this file, and it is part of no repository.")
     "${std.text.join(lines, "\n")}\n"
 }
