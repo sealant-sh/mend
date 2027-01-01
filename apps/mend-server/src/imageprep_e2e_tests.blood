@@ -12,6 +12,10 @@ priv fn base_tag_here() -> str needs { std.sys.Process } {
     "mend-base:ctx-${sh_out("sha256sum \"$$(git rev-parse --show-toplevel)/images/base/Dockerfile\" | cut -c1-16")}"
 }
 
+/// Held by each test that removes the base tag and has its node build it. A file lock, so tests
+/// run side by side in one process, or in two, take it one at a time.
+priv const BASE_TAG_LOCK: str = "/tmp/mend-test-base-tag.lock"
+
 /// What the node's `image.json` says now: its state.
 priv fn image_state_of(r: Rig) -> str needs { std.sys.Process } {
     sh_out("cat \"$$(find '${rig_path(r, "state")}' -maxdepth 3 -name image.json | head -1)\" 2>/dev/null")
@@ -52,6 +56,10 @@ test "a node without its image prepares it in the background, and a prompt sent 
             assert node_unset()
             return
         }
+        // The base tag is the product's own (`runtime.base_tag`), which this test removes and has a
+        // node build: one such test at a time, or one finds the image the other just made.
+        let lock = std.sys.Fs.lock_path(BASE_TAG_LOCK)?
+        let passed: Option<bool> = try {
         let tag = base_tag_here()
         let k = kit.clone()
         k.image = tag.clone()
@@ -87,7 +95,11 @@ test "a node without its image prepares it in the background, and a prompt sent 
         kill_bg(srv)
         if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}") }
         end_rig(r)
-        assert report(failures)
+        report(failures)
+        }
+        std.sys.Fs.Lock.release(move lock)
+        if passed is .None { std.sys.Stdio.eprintln("stopped on an error before its checks ended") }
+        assert passed ?? false
     }
 }
 
@@ -100,6 +112,10 @@ test "a node stopped while it prepares its image prepares it again when it start
             assert node_unset()
             return
         }
+        // The base tag is the product's own (`runtime.base_tag`), which this test removes and has a
+        // node build: one such test at a time, or one finds the image the other just made.
+        let lock = std.sys.Fs.lock_path(BASE_TAG_LOCK)?
+        let passed: Option<bool> = try {
         let tag = base_tag_here()
         let k = kit.clone()
         k.image = tag.clone()
@@ -134,7 +150,11 @@ test "a node stopped while it prepares its image prepares it again when it start
         kill_bg(srv)
         if !failures.is_empty() { std.sys.Stdio.eprintln("the node started again said:\n${std.sys.Fs.read_text(rig_path(r, "node2.log")) ?? ""}") }
         end_rig(r)
-        assert report(failures)
+        report(failures)
+        }
+        std.sys.Fs.Lock.release(move lock)
+        if passed is .None { std.sys.Stdio.eprintln("stopped on an error before its checks ended") }
+        assert passed ?? false
     }
 }
 
@@ -173,6 +193,10 @@ test "an upgrade to a new image: a session whose workspace is here goes on at on
             assert node_unset()
             return
         }
+        // The base tag is the product's own (`runtime.base_tag`), which this test removes and has a
+        // node build: one such test at a time, or one finds the image the other just made.
+        let lock = std.sys.Fs.lock_path(BASE_TAG_LOCK)?
+        let passed: Option<bool> = try {
         // Made on the job's own image; the node started again on this version's base tag, which
         // is not here yet, as on a machine's first upgrade.
         let tag = base_tag_here()
@@ -228,7 +252,11 @@ test "an upgrade to a new image: a session whose workspace is here goes on at on
         kill_bg(srv)
         if !failures.is_empty() { std.sys.Stdio.eprintln("the node started again said:\n${std.sys.Fs.read_text(rig_path(r, "node2.log")) ?? ""}") }
         end_rig(r)
-        assert report(failures)
+        report(failures)
+        }
+        std.sys.Fs.Lock.release(move lock)
+        if passed is .None { std.sys.Stdio.eprintln("stopped on an error before its checks ended") }
+        assert passed ?? false
     }
 }
 
