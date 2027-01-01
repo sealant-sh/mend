@@ -55,9 +55,11 @@ only), and removed when the shell's process is forgotten or the guest starts aga
 ## What a shell can reach
 
 A shell runs as the agent's user (`agent`, the workspace record's user), in its home, with the
-agent's environment: `agent_env`, the project's variables and Direct secrets, and each Brokered
-secret's placeholder. The network policy holds for it as for every process in the workspace. Its
-`TERM` is `xterm-256color`.
+agent's environment: `workspace_env`, the project's variables and Direct secrets, and each
+Brokered secret's placeholder. The network policy holds for it as for every process in the
+workspace. Its `TERM` is `xterm-256color`. The image has what a person at a terminal reaches for:
+`less`, `vi` (vim-tiny), `nano`, `ps` and `top`. The agents get `PAGER=cat` and `GIT_PAGER=cat`
+(`agent_env`), so no command of theirs waits in `less`; a terminal doesn't, so a person pages.
 
 **It may do nothing the agent may not, and everything the agent may,** and that cuts both ways.
 The agent can already read the login copy in `.codex/auth.json` (the owner's own), the Direct
@@ -171,10 +173,10 @@ session's slot, its turns and the node's channel never wait on one. Since #2435 
 a socket the guest dials, with two threads of the node's own to carry it: a terminal costs its
 worker and those two, so 16 terminals cost a node 48 threads. The shell is a guest process
 named `term-<id>`: `bash -l` when the image has bash, else `sh -l`, as the agent's user, in
-`/workspace/repo`, on a PTY of the size asked. Its environment is the agent's (`HOME`, `PATH`,
-the language) with `TERM=xterm-256color`, and the project's variables, Direct secrets and
+`/workspace/repo`, on a PTY of the size asked. Its environment is the workspace's (`HOME`,
+`PATH`, the language) with `TERM=xterm-256color`, and the project's variables, Direct secrets and
 Brokered placeholders the node holds for the session. The agent's own login is left out: it is
-the agent's. The guest adds the workspace's proxy, so the network policy holds for it as for the
+the agent's; so is its `PAGER=cat`. The guest adds the workspace's proxy, so the network policy holds for it as for the
 agent. When the terminal ends the node stops the shell (TERM, then KILL after 5 s) and forgets it.
 The node finds its terminals in the guest's own list of processes by that name.
 

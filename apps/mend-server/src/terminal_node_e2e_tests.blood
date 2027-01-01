@@ -93,7 +93,7 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
                 check(mut failures, st == 101, "its WebSocket opens: $st")
                 // Each wait is for words the typed line does not hold, since the terminal echoes
                 // what is typed before the shell runs it: `printf '%s-%s\n' mark 1` prints mark-1.
-                tn_send(fd, "stty size; tty; pwd; id -un; echo \"port=$$APP_PORT term=$$TERM proxy=$${HTTPS_PROXY:+set}\"; printf '%s-%s\\n' mark 1\r")?
+                tn_send(fd, "stty size; tty; pwd; id -un; echo \"port=$$APP_PORT term=$$TERM proxy=$${HTTPS_PROXY:+set} pager=$${PAGER:-none}\"; echo \"tools=$$(command -v less vi nano ps top | wc -l)\"; printf '%s-%s\\n' mark 1\r")?
                 check(mut failures, tn_until(fd, mut rx, mut sc, "mark-1", 60_000), "the shell answers: ${std.text.show(sc.text())}")
                 let all = sc.text()
                 check(mut failures, all.contains("24 80"), "its PTY is the size asked: $all")
@@ -101,6 +101,9 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
                 check(mut failures, all.contains("/workspace/repo"), "it opens in the repository: $all")
                 check(mut failures, all.contains("\nagent") || all.contains("\r\nagent"), "it runs as the agent's user: $all")
                 check(mut failures, all.contains("port=8080") && all.contains("term=xterm-256color") && all.contains("proxy=set"), "it has the project's variable, a terminal's TERM and the workspace's proxy: $all")
+                // A person's pager, not the agent's `cat`; and what a person reaches for is there.
+                check(mut failures, all.contains("pager=none"), "a terminal has no PAGER of the agent's: $all")
+                check(mut failures, all.contains("tools=5"), "the image has less, vi, nano, ps and top: $all")
                 // What a command costs over the real path: typed through the server, the node and
                 // the guest, run by the shell, and its output back the same way.
                 let worst: u64 = 0
