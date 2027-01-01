@@ -150,9 +150,9 @@ addresses), and optionally **ports**, **methods** and **path prefixes**.
   again on each change for a session it serves. It keeps them in memory only: never in the
   session's directory, its log, `workspace.json` or the ledger file. A node that starts again asks
   for them again before it starts an agent.
-- Variables and Direct secrets go in the `env` of the guest's `Start` of the agent's process, and of
-  each process started in the workspace on the person's behalf (a terminal, `mend-node exec`).
-  They are never on a command line.
+- Variables and Direct secrets go in the `env` of the guest's `Start` of the agent's process.
+  They are never on a command line. Nothing else gets them today: `mend-node exec` starts a
+  process without them, and a terminal will get them when it is built (`docs/blood-terminals.md`).
 - Brokered secrets go to the workspace's proxy as `Brokered`, the agent logins' way; their
   placeholders go in the `env` as the variable.
 
