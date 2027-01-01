@@ -116,6 +116,10 @@ request's `X-Sentry-Auth`: `mend-telemetry/0.1`). The page says so beside the sw
 
 ## Its nodes
 
+**Not yet so.** Until step 3 is in, a node does not follow the switch: one started with its own
+`SENTRY_DSN` sends its errors there whatever the switch says, and off does not stop it. It never
+sends to the built-in destination. Step 3 removes this paragraph.
+
 A node sends its own errors with its own DSN today. Under the switch, a node sends only while its
 server says so, and to the destination the server's yes was for:
 

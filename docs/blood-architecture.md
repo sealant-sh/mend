@@ -308,7 +308,7 @@ Cloud Hypervisor stays the default until someone outside the team has reviewed M
 - **The library is young.** `http` clients dial IPv4 only, and `crypto.openssl` and `tls.openssl` are
   marked early. We test each before we rely on it.
 
-## Open questions for Yiannis
+## Open questions for Mend's owner
 
 1. Does Blood Mend support Boat? The plan leaves it out until after Phase 4.
 2. Existing installs start fresh at cut-over, with no data migration. Is that right, given there are

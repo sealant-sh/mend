@@ -185,7 +185,7 @@ he uses today's Mend for each day.
   access lands, the other two threads use the one person there is, and join in the PR that merges
   second.
 
-## Questions for Yiannis
+## Questions for Mend's owner
 
 Work goes on with the recommendation until he says otherwise.
 

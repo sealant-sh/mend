@@ -2,7 +2,7 @@
 
 This page measures what a new session's start costs, step by step, in containers and in
 microVMs, and says what is worth doing about each part. It comes before any code, for the
-orchestrator and Yiannis to read. The numbers are CI's (`ubuntu-24.04`, 4 CPUs, 16 GiB) from the
+orchestrator and Mend's owner to read. The numbers are CI's (`ubuntu-24.04`, 4 CPUs, 16 GiB) from the
 measuring runs of #2343, which was never merged. The spans they read are #2341's
 (`docs/blood-telemetry.md`, "What a session's start costs, step by step").
 
@@ -82,8 +82,8 @@ registry cannot install Mend today either.
 | Both architectures | the Dockerfile has both (`TARGETARCH`) | one index with both |
 
 **My proposal: B**, with A kept as `mend server image build`, for an operator who would rather
-build. Publishing needs Yiannis's yes: where, under which name, who signs, and whether we may hand
-it out at all (below, "For Yiannis"). The image holds Codex's binaries and Claude Code's. Built on
+build. Publishing needs Mend's owner's yes: where, under which name, who signs, and whether we may hand
+it out at all (below, "For Mend's owner"). The image holds Codex's binaries and Claude Code's. Built on
 a person's machine, each comes from its maker. Published, we distribute them. Codex is open
 source; Claude Code's terms may not allow it. If they don't, B is a base of Debian, git, curl and
 Codex, and each machine adds Claude Code from its maker, checked by its SHA-256 as the Dockerfile
@@ -360,9 +360,9 @@ They are worth asking about again when either is true:
    Measured on both shapes before and after.
 4. **The forge's clone, measured** through the stand-in forge over TLS and the proxy.
 5. **A kept mirror,** only if 4 says the clone is most of the start.
-6. **B, the published image,** on Yiannis's yes.
+6. **B, the published image,** on Mend's owner's yes.
 
-## 5. For Yiannis
+## 5. For Mend's owner
 
 - **May we hand out Claude Code inside our image?** Published, the image would carry its binary,
   so we would be the ones distributing it. If its terms don't allow that, the published image is
