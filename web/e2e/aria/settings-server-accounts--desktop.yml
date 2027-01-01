@@ -21,7 +21,7 @@
   - listitem:
     - link "Activity":
       - /url: /settings/activity
-- text: Server
+- text: Operator
 - list:
   - listitem:
     - link "Server":
@@ -33,7 +33,7 @@
       - listitem:
         - link "Settings":
           - /url: /settings
-      - listitem: Server
+      - listitem: Operator
       - listitem: Server
   - heading "Server" [level=1]
   - paragraph: Only this server's operator

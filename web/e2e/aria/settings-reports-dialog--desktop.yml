@@ -1,6 +1,5 @@
 - alertdialog "Send error reports to the people who make Mend?":
   - heading "Send error reports to the people who make Mend?" [level=2]
-  - paragraph: "What a report holds:"
   - list:
     - listitem: A report holds the kind of error, where in Mend it happened, the program and its version, and when.
     - listitem: It never holds a message's words, a name, a repository, a path, a prompt, code or a secret.

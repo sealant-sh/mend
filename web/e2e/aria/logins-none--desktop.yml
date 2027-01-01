@@ -21,7 +21,7 @@
   - listitem:
     - link "Activity":
       - /url: /settings/activity
-- text: Server
+- text: Operator
 - list:
   - listitem:
     - link "Server":

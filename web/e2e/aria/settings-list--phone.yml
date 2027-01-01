@@ -22,8 +22,8 @@
       - listitem:
         - link "Activity":
           - /url: /settings/activity
-  - region "Server":
-    - heading "Server" [level=2]
+  - region "Operator":
+    - heading "Operator" [level=2]
     - list:
       - listitem:
         - link "Server":

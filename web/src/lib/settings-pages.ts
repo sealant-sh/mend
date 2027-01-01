@@ -28,7 +28,7 @@ export const SETTINGS_PAGES: ReadonlyArray<SettingsPageInfo> = [
 /** The groups a person's settings show: the server's only to its operator. */
 export const groupsFor = (me: { readonly operator: boolean }): ReadonlyArray<SettingsGroup> => (me.operator ? ["account", "organization", "server"] : ["account", "organization"]);
 
-export const GROUP_NAMES: Readonly<Record<SettingsGroup, string>> = { account: "Account", organization: "Organization", server: "Server" };
+export const GROUP_NAMES: Readonly<Record<SettingsGroup, string>> = { account: "Account", organization: "Organization", server: "Operator" };
 
 export const audienceLine = (a: SettingsAudience): string => {
   switch (a) {

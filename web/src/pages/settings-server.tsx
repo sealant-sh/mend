@@ -459,7 +459,6 @@ function ErrorReports() {
                 <AlertDialogContent>
                   <AlertDialogHeader>
                     <AlertDialogTitle>{dialog.title}</AlertDialogTitle>
-                    <AlertDialogDescription>What a report holds:</AlertDialogDescription>
                   </AlertDialogHeader>
                   <ul className="grid list-disc gap-1 pl-5 text-row text-foreground-2">
                     {dialog.lines.map((l) => (
@@ -469,7 +468,7 @@ function ErrorReports() {
                     ))}
                   </ul>
                   <AlertDialogFooter>
-                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogCancel className="max-lg:h-11">Cancel</AlertDialogCancel>
                     <Button className="max-lg:h-11" onClick={() => void change(true)} disabled={pending}>
                       Turn on
                     </Button>
